@@ -681,7 +681,7 @@ fn tag_layers(
 pub(crate) mod wayland {
     use wayland_client::{
         Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
-        protocol::{wl_output::WlOutput, wl_registry::WlRegistry, wl_surface::WlSurface},
+        protocol::{wl_output::WlOutput, wl_registry::WlRegistry},
     };
     use wayland_protocols::wp::color_management::v1::client::{
         wp_color_management_output_v1::WpColorManagementOutputV1,
@@ -798,31 +798,8 @@ pub(crate) mod wayland {
                  + winit::raw_window_handle::HasDisplayHandle
              ),
         ) -> Option<Self> {
-            use winit::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
-            let RawDisplayHandle::Wayland(display) = window.display_handle().ok()?.as_raw() else {
-                return None;
-            };
-            let RawWindowHandle::Wayland(handle) = window.window_handle().ok()?.as_raw() else {
-                return None;
-            };
-            // SAFETY: winit's wl_display outlives the window, and the app (which holds
-            // this) is dropped before winit's event loop. A foreign backend never
-            // closes the display.
-            let backend = unsafe {
-                wayland_backend::client::Backend::from_foreign_display(
-                    display.display.as_ptr().cast(),
-                )
-            };
-            let connection = Connection::from_backend(backend);
-            // SAFETY: the window handle's surface is a live wl_surface of this display.
-            let id = unsafe {
-                wayland_backend::client::ObjectId::from_ptr(
-                    WlSurface::interface(),
-                    handle.surface.as_ptr().cast(),
-                )
-            }
-            .ok()?;
-            let surface = WlSurface::from_id(&connection, id).ok()?;
+            // SAFETY: The editor drops the reader before winit closes the display.
+            let (connection, surface) = unsafe { super::super::wayland::window_surface(window) }?;
             let mut queue = connection.new_event_queue();
             let handle = queue.handle();
             connection.display().get_registry(&handle, ());

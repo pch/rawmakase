@@ -702,6 +702,10 @@ Some features span several owners; each module's docs describe its part:
   revalidates each action before calling the existing editor operations. Close and
   Quit keep the normal save guard. `window_platform::titlebar` owns the macOS header's
   drag area and double-click.
+- `window_platform::tablet` translates pen motion, tip contact and barrel buttons
+  from the Wayland tablet protocol into egui's pointer input. A reader wakes the
+  editor for queued tablet events. The editor dispatches them on winit's thread
+  and stops the reader before winit closes the display.
 - The community camera-profile catalogue: the model's `camera_profiles::catalogue`
   owns the data, its validation, matching and verification and never reaches the
   network; `app::develop::profile_download` owns the request, the task and the offer, and
