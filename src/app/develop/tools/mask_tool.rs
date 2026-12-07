@@ -204,8 +204,6 @@ pub(in crate::app) struct MaskTool {
     /// Whether the selected part's tool settings card (Brush, Luminance Range,
     /// etc.) below `New mask` is collapsed to its header bar.
     part_collapsed: bool,
-    /// Session preference. A small canvas can temporarily dock the list.
-    pub(in crate::app) float_list: bool,
     pub(in crate::app) palette_fits: bool,
 }
 /// What a box is sampled from: the photo it was made for, reduced to
@@ -288,7 +286,6 @@ impl Default for MaskTool {
             exits: 0,
             auto_select: true,
             part_collapsed: false,
-            float_list: false,
             palette_fits: false,
         }
     }
@@ -2067,7 +2064,12 @@ impl Editor {
                 });
                 let response = response.on_hover_text(label);
                 if response.clicked() {
-                    self.view.masking.float_list = float;
+                    self.core.session.masks_floating = float;
+                    if let Err(error) = self.save_session() {
+                        self.core
+                            .messages
+                            .warn(format!("Could not save the Masks layout. {error:#}"));
+                    }
                     ui.ctx().request_repaint();
                 }
                 response.rect

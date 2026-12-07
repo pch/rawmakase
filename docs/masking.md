@@ -181,9 +181,10 @@ model's; removing the sky model removes it.
   to a mask is dropped when another mask, or none, is selected.
 - The **Float Masks** icon moves the list onto the photo once the photo has a
   mask. Drag the dotted grip in the palette header to move it, or use the
-  **Dock Masks** icon to return the list to the drawer. The list docks
-  automatically when the photo area is too small. On photos with no masks, the
-  creation tools stay in the drawer.
+  **Dock Masks** icon to return the list to the drawer. RAWmakase remembers
+  your choice between launches. The list docks automatically when the photo
+  area is too small. On photos with no masks, the creation tools stay in the
+  drawer.
 - **Part settings and adjustments:** when the selected part has settings
   of its own (a brush, radial gradient's feather, color or luminance range, or
   an AI selection's Regenerate / Refine), they appear in a collapsible card

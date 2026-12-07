@@ -400,6 +400,13 @@ pub struct Session {
     /// The panels Develop and the Library show; all of them by default.
     #[serde(default, deserialize_with = "lenient_panels")]
     pub panels: WorkspacePanels,
+    /// The user floated the Masks list when there are masks and room to show it.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub masks_floating: bool,
     /// The first-run setup was completed; until then it opens on launch.
     #[serde(default, deserialize_with = "lenient")]
     pub onboarding_done: bool,

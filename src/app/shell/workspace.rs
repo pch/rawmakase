@@ -639,7 +639,7 @@ impl Editor {
             // The panels on the right run up to the bar; the toolbar sits
             // under the photos.
             self.egui_views.floating_masks =
-                self.view.masking.float_list && self.mask_list_can_float();
+                self.core.session.masks_floating && self.mask_list_can_float();
             self.develop_side_panels(ui);
             if self.core.chrome.shown(self.core.module) {
                 self.toolbar(ui);

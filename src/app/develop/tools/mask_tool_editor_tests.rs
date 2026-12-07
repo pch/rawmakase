@@ -5162,9 +5162,19 @@ fn mask_palette_harness(
 
 #[test]
 fn mask_palette_docks_and_leaves_the_empty_drawer_and_brush_controls_in_place() {
+    use crate::app::preferences::session::Session;
     use egui_kittest::kittest::Queryable;
 
     let mut h = mask_palette_harness(vec![]);
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("session.json");
+    h.state_mut()
+        .as_mut()
+        .unwrap()
+        .core
+        .session
+        .set_file(Some(file.clone()));
+    let saved = || -> Session { serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap() };
     assert!(h.query_by_label("Float Masks").is_none());
     assert!(h.query_by_label("Dock Masks").is_none());
     h.get_by_label("New Brush mask").click();
@@ -5188,6 +5198,7 @@ fn mask_palette_docks_and_leaves_the_empty_drawer_and_brush_controls_in_place() 
     h.run_steps(5);
     assert!(h.query_by_label("Dock Masks").is_none());
     assert!(h.get_by_label("Create New Mask").rect().is_positive());
+    assert!(saved().masks_floating, "a narrow window is temporary");
     h.set_size(egui::vec2(1600., 950.));
     h.run_steps(5);
     assert!(h.query_by_label("Dock Masks").is_some());
@@ -5196,6 +5207,7 @@ fn mask_palette_docks_and_leaves_the_empty_drawer_and_brush_controls_in_place() 
     h.run_steps(5);
     assert!(h.query_by_label("Dock Masks").is_none());
     assert_eq!(h.get_by_label("Create New Mask").rect(), docked_list);
+    assert!(!saved().masks_floating, "an explicit dock is saved");
     h.get_by_label("Float Masks").click();
     h.run_steps(5);
     let ctx = h.ctx.clone();
@@ -5206,6 +5218,11 @@ fn mask_palette_docks_and_leaves_the_empty_drawer_and_brush_controls_in_place() 
     assert!(h.query_by_label("Float Masks").is_none());
     assert!(h.query_by_label("Dock Masks").is_none());
     assert!(h.query_by_label("New Brush mask").is_some());
+    let relaunched = Editor::with_context(&egui::Context::default(), None, saved(), None);
+    assert!(
+        relaunched.core.session.masks_floating,
+        "an empty photo does not change the preference restored at launch"
+    );
 }
 
 #[test]
