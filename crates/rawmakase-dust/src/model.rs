@@ -8,8 +8,8 @@ use ort::value::TensorRef;
 use rawmakase_cancel::Cancel;
 use rawmakase_inference::runtime::{self, LoadOptions, Provider};
 
-/// What answers one square tile: a confidence in 0 to 1 per pixel for a tile of
-/// intensity, both `side` × `side` row by row.
+/// What answers one square tile: a confidence in 0 to 1 per pixel (`side` × `side`
+/// row by row) for a planar tile of `channels` × `side` × `side` inputs.
 pub trait TileModel {
     fn run(
         &mut self,
@@ -86,8 +86,8 @@ impl DustModel {
         self.provider
     }
 
-    /// Runs the network on one `[1, 1, height, width]` tensor and returns its
-    /// `[1, 1, height, width]` answer, checked finite and in `0..=1`.
+    /// Runs the network on one `[1, channels, height, width]` planar tensor and
+    /// returns its `[1, 1, height, width]` answer, checked finite and in `0..=1`.
     pub fn run_tensor(
         &mut self,
         input: &[f32],
@@ -96,12 +96,18 @@ impl DustModel {
         cancel: Cancel<'_>,
     ) -> Result<Vec<f32>, InferenceError> {
         runtime::cancelled(cancel)?;
-        let expected_len = width.checked_mul(height).ok_or_else(|| {
-            InferenceError::Failed(format!("a tensor of {width} × {height} overflows"))
-        })?;
+        let channels = self.pack.contract.input.channels;
+        let expected_len = channels
+            .checked_mul(width)
+            .and_then(|n| n.checked_mul(height))
+            .ok_or_else(|| {
+                InferenceError::Failed(format!(
+                    "a tensor of {channels} × {width} × {height} overflows"
+                ))
+            })?;
         if input.len() != expected_len || expected_len == 0 {
             return Err(InferenceError::Failed(format!(
-                "a tensor of {} values is not {width} × {height}",
+                "a tensor of {} values is not {channels} × {width} × {height}",
                 input.len()
             )));
         }
@@ -111,7 +117,7 @@ impl DustModel {
         );
         let session = &mut self.session;
         let out = runtime::guarded(cancel, |options| {
-            let tensor = TensorRef::from_array_view(([1usize, 1, height, width], input))
+            let tensor = TensorRef::from_array_view(([1usize, channels, height, width], input))
                 .map_err(runtime::failed)?;
             let outputs = session
                 .run_with_options(ort::inputs![input_name.as_str() => tensor], options)

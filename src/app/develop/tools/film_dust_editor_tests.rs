@@ -438,7 +438,7 @@ fn shots_film_dust() {
         draw_drawer,
     );
 
-    // 4. Healed with 2 active + 1 excluded region on Colour negative (shows advisory + Reset exclusions).
+    // 4. Healed with 2 active + 1 excluded region on Colour negative (shows Reset exclusions).
     let healed_specks = three_specks;
     crate::app::ui::shots::shot(
         "film-dust-healed",

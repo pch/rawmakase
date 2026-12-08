@@ -1,11 +1,13 @@
 //! Headless desktop orchestration for AI Film Dust Removal:
 //! - [`Installer`]: downloads, verifies and removes the pinned `gradusnikov/film-dust`
-//!   `v0.1.0` model pack (`r4-mixed`) on its own thread via `rawmakase-install`.
-//! - [`detect_on_image`]: prepares linear transmission intensity (exact SilverFast
-//!   16-bit scanner samples when within contract, else camera-gain RAW or linear RGB),
-//!   runs `rawmakase-dust` tile by tile through `rawmakase-inference`'s shared runtime,
-//!   computes SciPy-exact contrast on candidates, and registers the sparse [`DustMap`]
-//!   in `mask_assets` so saved edits render without the model installed.
+//!   `v0.2.0` model pack (`r8-rgb-syn`, 3-channel RGB + monochrome) on its own thread
+//!   via `rawmakase-install`.
+//! - [`detect_on_image`]: prepares linear transmission RGB (or 1-channel intensity for
+//!   v1 packs) from exact SilverFast 16-bit scanner samples when within contract, else
+//!   camera-gain RAW or linear rendered RGB, runs `rawmakase-dust` tile by tile through
+//!   `rawmakase-inference`'s shared runtime, computes SciPy-exact contrast on candidates,
+//!   and registers the sparse [`DustMap`] in `mask_assets` so saved edits render without
+//!   the model installed.
 use crate::app::shell::host::Wake;
 use crate::app::task::lifecycle::Stopping;
 use crate::app::worker::Event;
@@ -116,7 +118,7 @@ impl Installer {
         };
         self.forget();
     }
-    /// Starts downloading (or importing from `import`) the pinned v1 pack.
+    /// Starts downloading (or importing from `import`) the pinned model pack.
     pub fn install(&mut self, import: Option<PathBuf>, tx: Sender<Event>, wake: Wake) {
         if self.busy() || self.installed() {
             return;
@@ -213,11 +215,16 @@ pub fn detect_on_image(
     let pack = Pack::open(pack_dir).map_err(|e| e.to_string())?;
     let manifest_sha256 = pack.digest.clone();
     let tiling = pack.contract.tiling;
+    let input_channels = pack.contract.input.channels;
     let (w, h) = (image.width as usize, image.height as usize);
     if w == 0 || h == 0 || image.pixels.len() != w * h {
         return Err("the photo has no full-resolution pixels yet".into());
     }
-    let (values, within_contract) = prepare_intensity(path, image, cancel)?;
+    let PreparedInputs {
+        model_input,
+        intensity,
+        within_contract,
+    } = prepare_inputs(path, image, input_channels, cancel)?;
     cancel
         .check("Detection cancelled")
         .map_err(|e| e.to_string())?;
@@ -231,14 +238,24 @@ pub fn detect_on_image(
     let mut on_progress = |done: usize, total: usize| {
         progress.set(done, total);
     };
-    let confidence = tiler::run_frame(&mut model, &values, w, h, tiling, cancel, &mut on_progress)
-        .map_err(|e| e.to_string())?;
+    let confidence = tiler::run_frame_channels(
+        &mut model,
+        &model_input,
+        input_channels,
+        w,
+        h,
+        tiling,
+        cancel,
+        &mut on_progress,
+    )
+    .map_err(|e| e.to_string())?;
+    let intensity = intensity.unwrap_or(model_input);
     cancel
         .check("Detection cancelled")
         .map_err(|e| e.to_string())?;
 
     let raw_cands =
-        operating::extract_candidates(&confidence, &values, w, h, operating::CANDIDATE_FLOOR)
+        operating::extract_candidates(&confidence, &intensity, w, h, operating::CANDIDATE_FLOOR)
             .map_err(|e| e.to_string())?;
     let candidates: Vec<DustCandidate> = raw_cands
         .into_iter()
@@ -268,28 +285,82 @@ pub fn detect_on_image(
     })
 }
 
-fn prepare_intensity(
+struct PreparedInputs {
+    model_input: Vec<f32>,
+    intensity: Option<Vec<f32>>,
+    within_contract: bool,
+}
+
+/// Prepares model input and contrast-filter intensity for `detect_on_image`.
+/// When `input_channels == 3`, `model_input` is planar `[3, H, W]` linear RGB and
+/// `intensity` holds the 1-channel `[H, W]` intensity used by the contrast filter.
+/// When `input_channels == 1`, `model_input` is already the 1-channel intensity and
+/// `intensity` is `None`.
+fn prepare_inputs(
     path: Option<&Path>,
     image: &CameraImage,
+    input_channels: usize,
     cancel: Cancel<'_>,
-) -> Result<(Vec<f32>, bool), String> {
+) -> Result<PreparedInputs, String> {
     if let Some(p) = path
         && let Ok(Some(scan)) = crate::raster::scanner::read_contract(p, cancel)
         && (scan.width, scan.height) == (image.width, image.height)
-        && let Some(values) = intensity::from_samples(&scan.samples, scan.channels)
     {
-        return Ok((values, true));
+        if input_channels == 3
+            && let (Some(rgb), Some(values)) = (
+                intensity::rgb_from_samples(&scan.samples, scan.channels),
+                intensity::from_samples(&scan.samples, scan.channels),
+            )
+        {
+            return Ok(PreparedInputs {
+                model_input: rgb,
+                intensity: Some(values),
+                within_contract: true,
+            });
+        }
+        if input_channels == 1
+            && let Some(values) = intensity::from_samples(&scan.samples, scan.channels)
+        {
+            return Ok(PreparedInputs {
+                model_input: values,
+                intensity: None,
+                within_contract: true,
+            });
+        }
     }
     if !image.metadata.is_rendered() {
+        if input_channels == 3 {
+            let (rgb, values, _) = intensity::rgb_from_camera_rgb(&image.pixels, image.metadata.wb);
+            return Ok(PreparedInputs {
+                model_input: rgb,
+                intensity: Some(values),
+                within_contract: false,
+            });
+        }
         let (values, _) = intensity::from_camera_rgb(&image.pixels, image.metadata.wb);
-        return Ok((values, false));
+        return Ok(PreparedInputs {
+            model_input: values,
+            intensity: None,
+            within_contract: false,
+        });
     }
     // Rendered non-SilverFast scans carry pseudo-scene values in `CameraImage::pixels`;
-    // invert back to linear file values before computing transmission intensity.
+    // invert back to linear file values before computing transmission samples.
     let linear: Vec<[f32; 3]> = image
         .pixels
         .iter()
         .map(|p| crate::develop::rendered::rendered_from_scene(*p))
         .collect();
-    Ok((intensity::from_linear_rgb(&linear), false))
+    if input_channels == 3 {
+        return Ok(PreparedInputs {
+            model_input: intensity::rgb_from_linear_rgb(&linear),
+            intensity: Some(intensity::from_linear_rgb(&linear)),
+            within_contract: false,
+        });
+    }
+    Ok(PreparedInputs {
+        model_input: intensity::from_linear_rgb(&linear),
+        intensity: None,
+        within_contract: false,
+    })
 }

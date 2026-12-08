@@ -13,9 +13,12 @@ pub const MANIFEST: &str = "dust-model.json";
 /// The manifest format this crate reads.
 pub const FORMAT: &str = "rawmakase-film-dust-pack";
 pub const FORMAT_VERSION: u32 = 1;
-/// The preprocessing this crate implements; a pack naming another is refused.
+/// The 1-channel preprocessing contract (`v1`).
 pub const PREPROCESSING: &str = "scanner-intensity-transmission";
 pub const PREPROCESSING_VERSION: u32 = 1;
+/// The 3-channel RGB preprocessing contract (`v2`; monochrome scans replicated to `[I, I, I]`).
+pub const PREPROCESSING_RGB: &str = "scanner-rgb-transmission";
+pub const PREPROCESSING_RGB_VERSION: u32 = 1;
 const MAX_TILE: usize = 2048;
 const MIN_TILE: usize = 32;
 
@@ -89,16 +92,25 @@ impl Contract {
                 self.format, self.format_version
             ));
         }
-        if self.preprocessing.name != PREPROCESSING
-            || self.preprocessing.version != PREPROCESSING_VERSION
-        {
+        let expected_input_channels = match (
+            self.preprocessing.name.as_str(),
+            self.preprocessing.version,
+        ) {
+            (PREPROCESSING, PREPROCESSING_VERSION) => 1,
+            (PREPROCESSING_RGB, PREPROCESSING_RGB_VERSION) => 3,
+            _ => {
+                return invalid(format!(
+                    "the model takes {} version {}, not {PREPROCESSING} version \
+                     {PREPROCESSING_VERSION} or {PREPROCESSING_RGB} version \
+                     {PREPROCESSING_RGB_VERSION}",
+                    self.preprocessing.name, self.preprocessing.version
+                ));
+            }
+        };
+        if self.input.channels != expected_input_channels || self.output.channels != 1 {
             return invalid(format!(
-                "the model takes {} version {}, not {PREPROCESSING} version {PREPROCESSING_VERSION}",
-                self.preprocessing.name, self.preprocessing.version
+                "the model must take {expected_input_channels} channel(s) and answer one channel"
             ));
-        }
-        if self.input.channels != 1 || self.output.channels != 1 {
-            return invalid("the model must take and answer one channel".into());
         }
         let Tiling { tile, overlap } = self.tiling;
         if !(MIN_TILE..=MAX_TILE).contains(&tile) || !tile.is_multiple_of(16) {
@@ -266,5 +278,24 @@ mod tests {
             Pack::open(dir.path()),
             Err(InferenceError::ModelInvalid(_))
         ));
+    }
+
+    #[test]
+    fn rgb_contract_is_accepted_with_three_input_channels_only() {
+        let mut rgb = manifest(b"weights");
+        rgb.preprocessing = Preprocessing {
+            name: PREPROCESSING_RGB.into(),
+            version: PREPROCESSING_RGB_VERSION,
+        };
+        rgb.input = Tensor {
+            name: "rgb".into(),
+            channels: 3,
+        };
+        assert!(rgb.check().is_ok());
+        rgb.input.channels = 1;
+        assert!(rgb.check().is_err());
+        rgb.input.channels = 3;
+        rgb.output.channels = 3;
+        assert!(rgb.check().is_err());
     }
 }

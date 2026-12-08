@@ -1,5 +1,5 @@
-//! The pinned v1 film dust model pack (`film-dust-unet` 0.4.0-mixed / `r4-mixed`),
-//! published at `gradusnikov/film-dust` release `v0.1.0`.
+//! The pinned v2 film dust model pack (`r8-rgb-syn`, 3-channel RGB + monochrome),
+//! published at `gradusnikov/film-dust` release `v0.2.0`.
 //!
 //! Which files the pack holds and where they live under the app's local data
 //! folder live here; downloading and verifying them is `rawmakase-install`'s job,
@@ -7,36 +7,36 @@
 use rawmakase_pack::PinnedFile;
 use std::path::{Path, PathBuf};
 
-/// Folder name under `<local_data>/models/` for the v1 `r4-mixed` pack.
-pub const DIR_NAME: &str = "film-dust-r4-mixed-v1";
-/// Release URL prefix for the pinned v1 pack.
-pub const RELEASE_BASE: &str = "https://github.com/gradusnikov/film-dust/releases/download/v0.1.0";
+/// Folder name under `<local_data>/models/` for the v2 `r8-rgb-syn` pack.
+pub const DIR_NAME: &str = "film-dust-r8-rgb-syn-v2";
+/// Release URL prefix for the pinned v2 pack.
+pub const RELEASE_BASE: &str = "https://github.com/gradusnikov/film-dust/releases/download/v0.2.0";
 
-/// The manifest file (`dust-model.json`) pinned to release `v0.1.0`.
+/// The manifest file (`dust-model.json`) pinned to release `v0.2.0`.
 pub const MANIFEST_FILE: PinnedFile = PinnedFile {
     name: "dust-model.json",
-    size_bytes: 10_583,
-    sha256: "6d092d8d8e5d37de4349b046045f437e45abb871a730fe870c2f71a595328986",
-    url: "https://github.com/gradusnikov/film-dust/releases/download/v0.1.0/dust-model.json",
+    size_bytes: 27_653,
+    sha256: "dc3e3f050bd718ef72c88a061637b4a9a8c7c2b41b0c0a23929a5f59dac5ac6a",
+    url: "https://github.com/gradusnikov/film-dust/releases/download/v0.2.0/dust-model.json",
     fallback: None,
 };
 
-/// The ONNX weights (`model.onnx`) pinned to release `v0.1.0`.
+/// The ONNX weights (`model.onnx`) pinned to release `v0.2.0`.
 pub const MODEL_FILE: PinnedFile = PinnedFile {
     name: "model.onnx",
-    size_bytes: 7_859_301,
-    sha256: "ab6a11d8ad41a9889600094349875d517b7ce0f80a3fcf8022e3be3076f4030a",
-    url: "https://github.com/gradusnikov/film-dust/releases/download/v0.1.0/model.onnx",
+    size_bytes: 7_862_302,
+    sha256: "902e6c9baf450112b16b7606130d7dfcfe9781e4a2fecf68074a8e2021255ab5",
+    url: "https://github.com/gradusnikov/film-dust/releases/download/v0.2.0/model.onnx",
     fallback: None,
 };
 
 /// Credit and licence note shown before downloading the pack.
-pub const ATTRIBUTION: &str = "AI Film Dust Removal uses film-dust-unet 0.4.0-mixed (r4-mixed) \
+pub const ATTRIBUTION: &str = "AI Film Dust Removal uses film-dust v2 (r8-rgb-syn, RGB + monochrome) \
 from https://github.com/gradusnikov/film-dust (MIT licence). Trained on synthetic pairs using \
 defect shapes from FILM-AA / FilmDamageSimulator (D. Ivanova, J. Williamson, P. Henderson, \
 Eurographics 2023, https://doi.org/10.1111/cgf.14749).";
 
-/// The files of the v1 film dust model pack.
+/// The files of the v2 film dust model pack.
 pub fn files() -> Vec<PinnedFile> {
     vec![MANIFEST_FILE, MODEL_FILE]
 }

@@ -13,7 +13,6 @@ use crate::app::ui::widgets::slider_with;
 use crate::camera_data::CameraImage;
 use crate::develop::retouch::film_dust::{Found, Refusal, Region};
 use crate::model::film_dust::{DEFAULT_SENSITIVITY, FilmDust, MAX_EXCLUDED, SENSITIVITY_MAX};
-use crate::model::negative::FilmType;
 use eframe::egui::{self, Color32, Pos2, Vec2};
 use std::sync::Arc;
 
@@ -31,17 +30,9 @@ impl Editor {
         let Some(im) = self.core.document.full().cloned() else {
             return;
         };
-        let Some(film_type) = self
-            .core
-            .document
-            .edit
-            .recipe()
-            .negative
-            .as_ref()
-            .map(|n| n.film)
-        else {
+        if self.core.document.edit.recipe().negative.is_none() {
             return;
-        };
+        }
 
         crate::app::ui::widgets::set_edit_context(ui, "AI Film Dust");
         let mut draft = self.begin_draft();
@@ -92,7 +83,7 @@ impl Editor {
 
         if !installed {
             band(ui, "Model", |ui| {
-                title(ui, "film-dust-unet 0.4.0 (r4-mixed)");
+                title(ui, "film-dust v2 (r8-rgb-syn)");
                 note(ui, rawmakase_dust::pack::ATTRIBUTION);
                 if let Some(why) = &install_failure {
                     warning(ui, &format!("The download failed: {why}"));
@@ -242,16 +233,6 @@ impl Editor {
                     detect_progress,
                     found.as_deref(),
                 ),
-            );
-        }
-        if dust.enabled
-            && let Some(asset) = &dust.asset
-            && (!asset.within_contract || film_type == FilmType::Colour)
-        {
-            hint(
-                ui,
-                "Validated on monochrome SilverFast linear scans; review detections before \
-                 exporting.",
             );
         }
 
