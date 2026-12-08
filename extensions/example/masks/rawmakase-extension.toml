@@ -26,6 +26,18 @@ name = "Blob"
 name = "Not Blob"
 invert = true
 
+# What the clicks and box outline, as `blob`'s, and nothing by itself: its
+# rasters' parts are picked while they are selected.
+[[mask-generator]]
+id = "pick"
+input = ["prompt"]
+prompt-hint = "Click a part, or drag a box around it"
+[[mask-generator.tile]]
+name = "Pick"
+[[mask-generator.tile]]
+name = "Not Pick"
+invert = true
+
 # The whole photo, with no clicks.
 [[mask-generator]]
 id = "flat"

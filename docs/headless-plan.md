@@ -1,9 +1,9 @@
 # Headless binary, server mode and S3 output: plan
 
-Status: Steps 1–4 built (the `rawmakase-cli` binary, captured jobs, server
-mode, S3 output). Older-glibc Linux release packaging and Step 5 (S3 in the
-desktop Export dialog) remain deferred until needed. What can be done today is
-in [Headless rendering](headless.md).
+Status: Steps 1–4 and older-glibc Linux release packaging built (the
+`rawmakase-cli` binary, older-glibc 2.34 Linux release archives, captured jobs,
+server mode, S3 output). Step 5 (S3 in the desktop Export dialog) was skipped.
+What can be done today is in [Headless rendering](headless.md).
 
 ## Goal
 
@@ -34,6 +34,15 @@ destination. It works on files: a photo and its edit in, rendered files out.
   system's default font and lists the installed-font folders itself. It
   bundles no font (Inter is in the crate for its tests only).
 - `--quality` for JPEG output.
+- **Older-glibc Linux release packaging** (`packaging/linux/build-cli-in-container.sh`,
+  `packaging/linux/bundle_cli.py`, `packaging/linux/verify-cli.sh`,
+  `.github/workflows/release.yml`, `.github/workflows/packaging.yml`):
+  builds `rawmakase-cli` for Linux `x86_64` and `aarch64` inside
+  `amazonlinux:2023` (glibc 2.34), bundles the pinned `libonnxruntime.so` and
+  notices beside it, checks `ldd` and `objdump -T` (`GLIBC <= 2.34`,
+  `GLIBCXX <= 3.4.29`, `CXXABI <= 1.3.13`), and runs `inspect`, CPU render,
+  `install-model`, and an AI Denoise render inside a clean `amazonlinux:2023`
+  container before publishing `rawmakase-cli-<version>-<arch>-linux.tar.gz`.
 - **Captured jobs** (Step 2, `crates/rawmakase-cli/src/captured_job/`): a
   `RenderRequest` is captured once, before queueing, into an immutable
   `CapturedJob`: a private copy of the local file opened under an allowed root
@@ -84,16 +93,20 @@ Open points from the Steps 2–4 review:
 - S3 uploads aren't retried on transient errors, and nothing has been run
   against real AWS S3 or MinIO yet (only the mock server).
 
-### 1. Older-glibc Linux release packaging for `rawmakase-cli` (follow-up)
+### 1. Older-glibc Linux release packaging for `rawmakase-cli` (built)
 
-The standalone `rawmakase-cli` binary is built and tested in workspace CI; what
-remains from Step 1 is dedicated older-glibc Linux release infrastructure:
+Built in `packaging/linux/build-cli-in-container.sh`,
+`packaging/linux/bundle_cli.py`, `packaging/linux/verify-cli.sh`,
+`.github/workflows/release.yml` (`linux-cli`), and
+`.github/workflows/packaging.yml` (`linux-cli`):
 
-- Built for Linux x86_64 and aarch64 in an older-glibc container (2.34: Amazon
-  Linux 2023 and Lambda). The pinned ONNX Runtime needs only glibc 2.27. CI checks
-  `objdump -T` of the binary and every bundled library, and runs an AI Denoise
-  render on the oldest supported image. The release checklist gains its version
-  pins and standalone `rawmakase-cli` archive packaging.
+- Built for Linux x86_64 and aarch64 in `amazonlinux:2023` (glibc 2.34: Amazon
+  Linux 2023 and Lambda). The pinned ONNX Runtime needs only glibc 2.27.
+  `bundle_cli.py` checks `ldd` and `objdump -T` of `rawmakase-cli` and
+  `libonnxruntime.so`, and `verify-cli.sh` runs a CPU render and an AI Denoise
+  render in a clean `amazonlinux:2023` container. `packaging/RELEASING.md`
+  documents the standalone `rawmakase-cli-<version>-<arch>-linux.tar.gz`
+  archives and verification checks.
 
 ### 2. Captured jobs (built)
 

@@ -472,6 +472,24 @@ impl LookFile {
         super::look_source::register(self.source.clone(), true);
         Ok(p)
     }
+    /// Composes this look over a rendered file's `Embedded` profile, ignoring its
+    /// RAW base-profile name so rendered files (JPEG/PNG/WebP) can preview film looks.
+    pub(super) fn compose_over_embedded(&self, base: &CameraProfile) -> Result<CameraProfile> {
+        ensure!(
+            base.is_embedded() && base.enhanced.is_none(),
+            "Expected Embedded base camera profile"
+        );
+        let mut p = base.clone();
+        p.name = self.name.clone();
+        p.copyright = self.copyright.clone();
+        p.enhanced = Some(Enhanced {
+            base_name: base.name.clone(),
+            ..self.look.clone()
+        });
+        p.validate()?;
+        super::look_source::register(self.source.clone(), true);
+        Ok(p)
+    }
     /// A look file's name and UUID, without reading its tables: what an import
     /// checks the names it gives against.
     pub(super) fn identity(text: &str) -> Result<(String, String)> {

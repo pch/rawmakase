@@ -485,6 +485,7 @@ impl Processor {
         dispatch(&mut encoder, pipeline, &[&group], (gx, gy));
         cancel.check("Render superseded")?;
         super::submit_on(&self.queue, encoder, self.shared_with_surface);
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let samples = Arc::new(samples);
         let resident = self.resident();
         resident.samples.insert(0, (key, samples.clone()));

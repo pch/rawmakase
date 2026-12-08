@@ -32,8 +32,8 @@ pub(super) fn editor() -> (tempfile::TempDir, tempfile::TempDir, Editor, Vec<Pho
     ids.sort();
     let data = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::sync_channel(256);
-    e.controls = Hub::new(Settings::default(), rx);
-    e.controls.socket = Some(
+    e.core.controls = Hub::new(Settings::default(), rx);
+    e.core.controls.socket = Some(
         socket::start_at(
             tx,
             e.core.wake.clone(),
@@ -46,6 +46,7 @@ pub(super) fn editor() -> (tempfile::TempDir, tempfile::TempDir, Editor, Vec<Pho
 
 fn members(e: &Editor, id: i64) -> Vec<PhotoId> {
     let mut photos: Vec<PhotoId> = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -63,6 +64,7 @@ fn a_set_of_collections_is_made_and_filled_by_command_with_undo() {
     let (_dir, data, mut e, ids) = editor();
     let id = |p: PhotoId| p.0;
     let files: Vec<_> = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -161,7 +163,8 @@ fn a_set_of_collections_is_made_and_filled_by_command_with_undo() {
 #[test]
 fn collection_commands_refuse_what_the_panel_cant_do() {
     let (_dir, data, mut e, ids) = editor();
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .session

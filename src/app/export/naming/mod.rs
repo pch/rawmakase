@@ -7,4 +7,4 @@
 pub(in crate::app) mod editor;
 pub(in crate::app) mod menu;
 pub(in crate::app) mod presets;
-pub(in crate::app) mod read;
+pub(in crate::app) use rawmakase_app::app::export::naming::read;

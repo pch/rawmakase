@@ -37,13 +37,13 @@ fn a_folder_moves_into_another_with_its_photos_once_confirmed() -> anyhow::Resul
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/2025/day1/sub/b.RAF").is_file());
     assert!(!d.path().join("photos/2024/day1").exists());
     assert_eq!(at(&e, &d, a), "2025/day1/a.RAF");
     assert_eq!(at(&e, &d, b), "2025/day1/sub/b.RAF");
     assert_eq!(folder(&e, "2025/day1"), Some(day1), "the same folder");
-    assert_eq!(e.messages.line(), "Moved folder day1 into 2025");
+    assert_eq!(e.core.messages.line(), "Moved folder day1 into 2025");
     Ok(())
 }
 
@@ -71,11 +71,11 @@ fn a_folder_into_itself_is_refused_and_says_why() -> anyhow::Result<()> {
     e.request_folder_move(r, "2024/day1".into(), r, "2024/day1/sub".into());
     settle(&mut e);
     assert!(!e.file_ops.confirming());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(
-        e.messages.line().contains("into itself"),
+        e.core.messages.line().contains("into itself"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert!(d.path().join("photos/2024/day1/sub/b.RAF").is_file());
     Ok(())
@@ -143,7 +143,7 @@ fn a_folder_with_no_catalog_folder_of_its_own_moves_with_those_below() -> anyhow
     assert!(d.path().join("photos/2025/2024/day2/b.RAF").is_file());
     assert_eq!(at(&e, &d, a), "2025/2024/day1/a.RAF");
     assert_eq!(folder(&e, "2025/2024/day1"), Some(day1), "the same folder");
-    assert_eq!(e.messages.line(), "Moved folder 2024 into 2025");
+    assert_eq!(e.core.messages.line(), "Moved folder 2024 into 2025");
     Ok(())
 }
 
@@ -185,8 +185,8 @@ pub(super) fn editor_with_two_roots(
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.library = Some(Box::new(crate::app::library::Library::load(&path, ctx)?));
-    e.module = Module::Library;
+    e.set_library(crate::app::library::Library::load(&path, ctx)?);
+    e.core.module = Module::Library;
     Ok((d, e, mine, other))
 }
 
@@ -205,16 +205,16 @@ fn a_folder_moves_into_another_roots_folder_once_confirmed() -> anyhow::Result<(
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("elsewhere/trips/day1/sub/b.RAF").is_file());
     assert!(!d.path().join("photos/2024/day1").exists());
-    let now = &e.library.as_ref().unwrap().photo(a).unwrap().path;
+    let now = &e.core.library.as_ref().unwrap().photo(a).unwrap().path;
     assert_eq!(
         now.canonicalize()?,
         d.path().join("elsewhere/trips/day1/a.RAF").canonicalize()?
     );
     assert_eq!(folder(&e, "trips/day1"), Some(day1), "the same folder");
-    assert_eq!(e.messages.line(), "Moved folder day1 into trips");
+    assert_eq!(e.core.messages.line(), "Moved folder day1 into trips");
     Ok(())
 }
 
@@ -242,7 +242,7 @@ fn move_folder_says_where_each_row_is_even_one_located_on_its_own() -> anyhow::R
     let day = folder(&e, "trips/day").unwrap();
     crate::catalog::Catalog::open(&path)?.relink_folder(day, &away.join("day"))?;
     let ctx = eframe::egui::Context::default();
-    e.library = Some(Box::new(crate::app::library::Library::load(&path, ctx)?));
+    e.set_library(crate::app::library::Library::load(&path, ctx)?);
     e.choose_parent_for(mine, "2024/day1".into());
     let same = |p: Option<std::path::PathBuf>, want: std::path::PathBuf| {
         p.and_then(|p| p.canonicalize().ok()) == want.canonicalize().ok()
@@ -290,14 +290,14 @@ fn a_root_moves_into_another_roots_folder_once_confirmed() -> anyhow::Result<()>
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(
         d.path()
             .join("elsewhere/trips/photos/2024/day1/b.xmp")
             .is_file()
     );
     assert!(!d.path().join("photos").exists());
-    let now = &e.library.as_ref().unwrap().photo(b).unwrap().path;
+    let now = &e.core.library.as_ref().unwrap().photo(b).unwrap().path;
     assert_eq!(
         now.canonicalize()?,
         d.path()
@@ -310,6 +310,7 @@ fn a_root_moves_into_another_roots_folder_once_confirmed() -> anyhow::Result<()>
         "the same folder"
     );
     let roots: Vec<RootId> = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -319,7 +320,7 @@ fn a_root_moves_into_another_roots_folder_once_confirmed() -> anyhow::Result<()>
         .map(|r| r.0)
         .collect();
     assert_eq!(roots, [other], "the root left");
-    assert_eq!(e.messages.line(), "Moved folder photos into trips");
+    assert_eq!(e.core.messages.line(), "Moved folder photos into trips");
     Ok(())
 }
 
@@ -329,11 +330,11 @@ fn a_root_into_itself_is_refused_and_says_why() -> anyhow::Result<()> {
     e.request_folder_move(mine, String::new(), mine, "2024".into());
     settle(&mut e);
     assert!(!e.file_ops.confirming());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(
-        e.messages.line().contains("into itself"),
+        e.core.messages.line().contains("into itself"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert!(d.path().join("photos/2024/day1/a.RAF").is_file());
     Ok(())
@@ -359,8 +360,9 @@ fn a_root_located_again_under_a_new_name_is_followed_by_that_name() -> anyhow::R
     let path = d.path().join("test.rawmakase");
     crate::catalog::Catalog::open(&path)?.relink_root(mine, &d.path().join("renamed"))?;
     let ctx = eframe::egui::Context::default();
-    e.library = Some(Box::new(crate::app::library::Library::load(&path, ctx)?));
-    e.library
+    e.set_library(crate::app::library::Library::load(&path, ctx)?);
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .click_folder_for_tests(&format!("root:{mine}/2024/day1"));
@@ -377,9 +379,9 @@ fn a_root_located_again_under_a_new_name_is_followed_by_that_name() -> anyhow::R
             .is_file()
     );
     assert_eq!(
-        e.library.as_ref().unwrap().source_key(),
+        e.core.library.as_ref().unwrap().source_key(),
         format!("root:{other}/trips/renamed/2024/day1")
     );
-    assert_eq!(e.messages.line(), "Moved folder renamed into trips");
+    assert_eq!(e.core.messages.line(), "Moved folder renamed into trips");
     Ok(())
 }

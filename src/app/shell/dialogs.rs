@@ -42,14 +42,7 @@ pub(in crate::app) enum CatalogDialog {
     Folder(FolderAction),
 }
 
-#[derive(Clone)]
-pub(crate) enum FolderAction {
-    Add,
-    RelinkRoot(crate::catalog::RootId),
-    /// The folder of a root at a logical path, with or without a catalog
-    /// folder of its own.
-    RelinkFolder(crate::catalog::RootId, String),
-}
+pub(crate) use crate::app::shell::host::FolderAction;
 
 /// Continuation carried across an asynchronous [`HostRequest`] file dialog
 /// until its [`Event::HostDialog`] completion arrives.
@@ -205,9 +198,9 @@ impl Editor {
         purpose: DialogPurpose,
     ) -> DialogId {
         let id = self.pending_dialogs.insert(purpose);
-        let tx = self.tx.clone();
+        let tx = self.core.tx.clone();
         let wake = self.core.wake.clone();
-        (self.core.dialog_runner)(
+        self.core.run_dialog(
             request,
             Box::new(move |result| {
                 let _ = tx.send(Event::HostDialog { id, result });
@@ -218,7 +211,7 @@ impl Editor {
     }
 
     pub(in crate::app) fn dialog(&mut self, kind: FileDialog, _ctx: &egui::Context) {
-        if !self.activity.begin_dialog() {
+        if !self.core.activity.begin_dialog() {
             return;
         }
         let request = match kind {
@@ -289,20 +282,20 @@ impl Editor {
                         FileDialog::SavePreset => Event::PresetSave(paths.remove(0)),
                     }
                 };
-                let _ = self.tx.send(event);
+                let _ = self.core.tx.send(event);
             }
             DialogPurpose::CatalogCreate => match paths.into_iter().next() {
                 Some(path) => self.run_catalog_create(path, ctx),
                 None => {
-                    self.core.catalog_work = None;
-                    self.activity.finish_dialog();
+                    self.core.set_catalog_work(None);
+                    self.core.activity.finish_dialog();
                 }
             },
             DialogPurpose::CatalogOpen => match paths.into_iter().next() {
                 Some(path) => self.run_catalog_open(path, ctx),
                 None => {
-                    self.core.catalog_work = None;
-                    self.activity.finish_dialog();
+                    self.core.set_catalog_work(None);
+                    self.core.activity.finish_dialog();
                 }
             },
             DialogPurpose::CatalogImportLightroomSource => match paths.into_iter().next() {
@@ -322,8 +315,8 @@ impl Editor {
                     );
                 }
                 None => {
-                    self.core.catalog_work = None;
-                    self.activity.finish_dialog();
+                    self.core.set_catalog_work(None);
+                    self.core.activity.finish_dialog();
                 }
             },
             DialogPurpose::CatalogImportLightroomDestination(source) => {
@@ -332,20 +325,20 @@ impl Editor {
                         self.run_catalog_import_lightroom(source, destination, ctx)
                     }
                     None => {
-                        self.core.catalog_work = None;
-                        self.activity.finish_dialog();
+                        self.core.set_catalog_work(None);
+                        self.core.activity.finish_dialog();
                     }
                 }
             }
             DialogPurpose::CatalogImportLightroomHere => match paths.into_iter().next() {
                 Some(source) => self.run_import_lightroom_here(source, ctx),
                 None => {
-                    self.core.catalog_work = None;
-                    self.activity.finish_dialog();
+                    self.core.set_catalog_work(None);
+                    self.core.activity.finish_dialog();
                 }
             },
             DialogPurpose::CatalogImportCatalog => {
-                self.activity.finish_dialog();
+                self.core.activity.finish_dialog();
                 if let Some(source) = paths.into_iter().next() {
                     self.start_catalog_import(source, ctx);
                 }
@@ -353,8 +346,8 @@ impl Editor {
             DialogPurpose::CatalogFolder { action, current } => match paths.into_iter().next() {
                 Some(path) => self.run_catalog_folder_action(action, current, path, ctx),
                 None => {
-                    self.core.catalog_work = None;
-                    self.activity.finish_dialog();
+                    self.core.set_catalog_work(None);
+                    self.core.activity.finish_dialog();
                 }
             },
             DialogPurpose::CatalogExport { catalog, request } => match paths.into_iter().next() {
@@ -362,14 +355,14 @@ impl Editor {
                 None => self.catalog_exported(Ok(None)),
             },
             DialogPurpose::FileOnDisk(photo) => {
-                self.activity.finish_dialog();
+                self.core.activity.finish_dialog();
                 if let Some(file) = paths.into_iter().next() {
                     self.start_find_on_disk(photo, file);
                 }
             }
             DialogPurpose::ExportPresets { paths: src, zip } => match paths.into_iter().next() {
                 Some(to) => self.run_export_presets(src, to, zip, ctx),
-                None => self.activity.finish_dialog(),
+                None => self.core.activity.finish_dialog(),
             },
             DialogPurpose::Extension(target) => {
                 let chosen = paths.into_iter().next();
@@ -442,15 +435,17 @@ mod tests {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let queue = Arc::new(Mutex::new(replies.into_iter().collect::<VecDeque<_>>()));
         let recorded = Arc::clone(&requests);
-        editor.core.dialog_runner = Arc::new(move |request, complete| {
-            recorded.lock().unwrap().push(request);
-            let reply = queue
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or(HostDialogResult::Cancelled);
-            complete(reply);
-        });
+        editor
+            .core
+            .set_dialog_runner(Arc::new(move |request, complete| {
+                recorded.lock().unwrap().push(request);
+                let reply = queue
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(HostDialogResult::Cancelled);
+                complete(reply);
+            }));
         requests
     }
 
@@ -466,10 +461,10 @@ mod tests {
         let ctx = editor.context.clone();
 
         editor.dialog(FileDialog::MonitorProfile, &ctx);
-        assert!(editor.activity.is_busy());
+        assert!(editor.core.activity.is_busy());
         editor.events(&ctx);
 
-        assert!(!editor.activity.is_busy());
+        assert!(!editor.core.activity.is_busy());
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
         assert!(matches!(
@@ -495,14 +490,14 @@ mod tests {
         let ctx = editor.context.clone();
 
         editor.catalog_dialog(CatalogDialog::ImportLightroom, &ctx);
-        assert!(editor.activity.is_busy());
-        assert!(editor.core.catalog_work.is_none());
+        assert!(editor.core.activity.is_busy());
+        assert!(editor.core.catalog_work().is_none());
 
         // Step 1 completes and issues step 2 (`SaveFile`), which immediately replies `Cancelled`.
         editor.events(&ctx);
 
-        assert!(!editor.activity.is_busy());
-        assert!(editor.core.catalog_work.is_none());
+        assert!(!editor.core.activity.is_busy());
+        assert!(editor.core.catalog_work().is_none());
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
         assert!(matches!(
@@ -567,9 +562,11 @@ mod tests {
         type DialogComplete = Box<dyn FnOnce(HostDialogResult) + Send>;
         let held: Arc<Mutex<Option<DialogComplete>>> = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&held);
-        editor.core.dialog_runner = Arc::new(move |_request, complete| {
-            *slot.lock().unwrap() = Some(complete);
-        });
+        editor
+            .core
+            .set_dialog_runner(Arc::new(move |_request, complete| {
+                *slot.lock().unwrap() = Some(complete);
+            }));
 
         editor.choose_import_folder(ImportPick::Destination);
         // Close and reopen Import Photos while the first dialog is still open.
@@ -599,9 +596,11 @@ mod tests {
         type DialogComplete = Box<dyn FnOnce(HostDialogResult) + Send>;
         let held: Arc<Mutex<Vec<DialogComplete>>> = Arc::new(Mutex::new(Vec::new()));
         let slot = Arc::clone(&held);
-        editor.core.dialog_runner = Arc::new(move |_request, complete| {
-            slot.lock().unwrap().push(complete);
-        });
+        editor
+            .core
+            .set_dialog_runner(Arc::new(move |_request, complete| {
+                slot.lock().unwrap().push(complete);
+            }));
 
         // Open Watermark Editor #1 and launch picker A.
         editor.open_watermark_editor_for_test();

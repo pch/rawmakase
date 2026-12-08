@@ -150,6 +150,7 @@ impl std::fmt::Debug for WeakTextureId {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<TextureLease>();
@@ -396,14 +397,21 @@ pub(super) struct Presenter {
     histogram: wgpu::Buffer,
     histogram_staging: wgpu::Buffer,
     scratch: Option<wgpu::Buffer>,
-    /// The photo's ProPhoto render, which its histogram and clipping overlay judge.
+    /// The photo's ProPhoto render, which its histogram and clipping overlay judge;
+    /// retained across unjudged frames so alternating with regions or overlays does
+    /// not reallocate it.
     judged: Option<wgpu::Buffer>,
     lut: Option<(Arc<MonitorLut>, wgpu::Buffer)>,
     no_lut: wgpu::Buffer,
     pool: TargetPool<wgpu::Texture>,
-    /// `present_hdr.wgsl`'s bindings and encode, blur_horizontal, sharpen and present,
+    /// `present_hdr.wgsl`'s bindings, encode/blur_horizontal/sharpen/present pipelines,
+    /// and a 1×1 stand-in storage texture view bound when reading back the master,
     /// made when an HDR master is first presented.
-    hdr: Option<(wgpu::BindGroupLayout, [wgpu::ComputePipeline; 4])>,
+    hdr: Option<(
+        wgpu::BindGroupLayout,
+        [wgpu::ComputePipeline; 4],
+        wgpu::TextureView,
+    )>,
 }
 impl Presenter {
     fn new(device: &wgpu::Device) -> Self {
@@ -523,11 +531,15 @@ impl Presenter {
             hdr: None,
         }
     }
-    /// `present_hdr.wgsl`'s layout and pipelines, made on first use.
+    /// `present_hdr.wgsl`'s layout, pipelines and 1×1 stand-in view, made on first use.
     fn hdr_pipelines(
         &mut self,
         device: &wgpu::Device,
-    ) -> (wgpu::BindGroupLayout, [wgpu::ComputePipeline; 4]) {
+    ) -> (
+        wgpu::BindGroupLayout,
+        [wgpu::ComputePipeline; 4],
+        wgpu::TextureView,
+    ) {
         self.hdr
             .get_or_insert_with(|| {
                 let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
@@ -589,7 +601,23 @@ impl Presenter {
                         cache: None,
                     })
                 });
-                (layout, pipelines)
+                let stand_in = device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("HDR master stand-in"),
+                        size: wgpu::Extent3d {
+                            width: 1,
+                            height: 1,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        usage: wgpu::TextureUsages::STORAGE_BINDING,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default());
+                (layout, pipelines, stand_in)
             })
             .clone()
     }
@@ -649,6 +677,11 @@ impl Processor {
             && width.div_ceil(16).max(height.div_ceil(16))
                 <= limits.max_compute_workgroups_per_dimension
     }
+    /// The cached `Judged render` storage buffer, if one has been allocated.
+    #[cfg(test)]
+    pub(super) fn judged_buffer(&self) -> Option<&wgpu::Buffer> {
+        self.presenter.as_ref().and_then(|p| p.judged.as_ref())
+    }
     /// Develops `samples` and finishes them into a texture for `display`, reading back
     /// what `display` asks for and, for the whole photo when `histogram` is wanted,
     /// its histogram in Melissa RGB. With a `threshold` view, `params` develop in
@@ -707,31 +740,21 @@ impl Processor {
         cancel: Cancel<'_>,
     ) -> Result<HdrFrame> {
         ensure!(
-            params.get(crate::develop::pipeline::pixel_params::slot::HDR)[0] >= 0.,
-            "Not an HDR master's parameters"
-        );
-        ensure!(
             headroom.is_finite() && headroom >= 1.,
             "Invalid display headroom"
         );
-        self.check_develop(input, params, cancel)?;
-        let (width, height) = input.size();
-        let [x, y, w, h] = finish.crop;
-        ensure!(
-            w > 0 && h > 0 && x + w <= width && y + h <= height,
-            "Invalid preview crop"
-        );
-        // The crop's dispatch too: `present_hdr_inner` dispatches over it.
-        ensure!(
-            self.fits_present(width, height, finish.crop),
-            "Preview exceeds GPU texture limits"
-        );
-        let to = HdrTo::Window { display, headroom };
-        self.scoped(|gpu| gpu.present_hdr_inner(input, params, recipe, finish, to, cancel))
-            .map(|done| match done {
-                HdrDone::Frame(frame) => frame,
-                HdrDone::Master(_) => unreachable!("a window's frame was asked for"),
-            })
+        self.run_hdr(
+            input,
+            params,
+            recipe,
+            finish,
+            HdrTo::Window { display, headroom },
+            cancel,
+        )
+        .map(|done| match done {
+            HdrDone::Frame(frame) => frame,
+            HdrDone::Master(_) => unreachable!("a window's frame was asked for"),
+        })
     }
     /// As [`Self::present_hdr`], read back instead of presented: the master's pixels
     /// in `finish.crop` after sharpening and the limit of `recipe` (linear ProPhoto,
@@ -745,6 +768,21 @@ impl Processor {
         finish: &Finish,
         cancel: Cancel<'_>,
     ) -> Result<Rendered> {
+        self.run_hdr(input, params, recipe, finish, HdrTo::Master, cancel)
+            .map(|done| match done {
+                HdrDone::Master(master) => master,
+                HdrDone::Frame(_) => unreachable!("the master was asked for"),
+            })
+    }
+    fn run_hdr(
+        &mut self,
+        input: Input,
+        params: &PixelParams,
+        recipe: &Recipe,
+        finish: &Finish,
+        to: HdrTo,
+        cancel: Cancel<'_>,
+    ) -> Result<HdrDone> {
         ensure!(
             params.get(crate::develop::pipeline::pixel_params::slot::HDR)[0] >= 0.,
             "Not an HDR master's parameters"
@@ -756,17 +794,12 @@ impl Processor {
             w > 0 && h > 0 && x + w <= width && y + h <= height,
             "Invalid preview crop"
         );
+        // The crop's dispatch too: `present_hdr_inner` dispatches over it.
         ensure!(
             self.fits_present(width, height, finish.crop),
             "Preview exceeds GPU texture limits"
         );
-        self.scoped(|gpu| {
-            gpu.present_hdr_inner(input, params, recipe, finish, HdrTo::Master, cancel)
-        })
-        .map(|done| match done {
-            HdrDone::Master(master) => master,
-            HdrDone::Frame(_) => unreachable!("the master was asked for"),
-        })
+        self.scoped(|gpu| gpu.present_hdr_inner(input, params, recipe, finish, to, cancel))
     }
     fn present_hdr_inner(
         &mut self,
@@ -783,7 +816,8 @@ impl Processor {
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
-        let (layout, [encode, blur, sharpening, present]) = presenter.hdr_pipelines(&device);
+        let (layout, [encode, blur, sharpening, present], stand_in) =
+            presenter.hdr_pipelines(&device);
         let (width, height) = input.size();
         let n = width as u64 * height as u64;
         if presenter.scratch.as_ref().is_none_or(|b| b.size() < n * 4) {
@@ -844,33 +878,16 @@ impl Processor {
             contents: bytemuck::bytes_of(&values),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        // The master is written back into `pixels`; the texture bound is a stand-in.
+        // The master is written back into `pixels`; the cached 1×1 texture is a stand-in.
         let photo = match to {
             HdrTo::Window { display, .. } => {
                 Some(presenter.target(&device, Kind::Hdr(display.slot), cw, ch))
             }
             HdrTo::Master => None,
         };
-        let stand_in = photo.is_none().then(|| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("HDR master stand-in"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba16Float,
-                usage: wgpu::TextureUsages::STORAGE_BINDING,
-                view_formats: &[],
-            })
-        });
-        let view = match (&photo, &stand_in) {
-            (Some(photo), _) => photo.texture().create_view(&Default::default()),
-            (None, Some(stand_in)) => stand_in.create_view(&Default::default()),
-            (None, None) => unreachable!("a target or its stand-in"),
+        let view = match &photo {
+            Some(photo) => photo.texture().create_view(&Default::default()),
+            None => stand_in,
         };
         let scratch = presenter.scratch.clone().unwrap();
         let buffers = [&pixels, &scratch, &weights, &uniform];
@@ -1032,7 +1049,9 @@ impl Processor {
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
-        presenter.judged = judged.clone();
+        if let Some(buffer) = &judged {
+            presenter.judged = Some(buffer.clone());
+        }
         if presenter.scratch.as_ref().is_none_or(|b| b.size() < n * 4) {
             presenter.scratch = None;
             presenter.scratch = Some(device.create_buffer(&wgpu::BufferDescriptor {

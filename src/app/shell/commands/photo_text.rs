@@ -1,25 +1,12 @@
 //! A catalog photo's Title, Caption and Note by command: one undoable step
 //! through the Library's own descriptive edit, as the Metadata panel makes
 //! it, on the photo named and never on the selection.
+use super::reply::PhotoText;
 use super::{Error, Outcome, Result};
 use crate::app::Editor;
 use crate::catalog::PhotoId;
 use crate::catalog_session::DescriptiveEdit;
 use crate::metadata::{TextField, Value};
-use serde::Serialize;
-
-/// The fields a change set, as they are after it: a field not asked about,
-/// the private note above all, is never read back to the client.
-#[derive(Debug, Serialize)]
-pub(in crate::app) struct PhotoText {
-    pub id: PhotoId,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub caption: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
 
 impl Editor {
     /// Sets the fields given of `photo`, trailing whitespace trimmed as the
@@ -35,10 +22,13 @@ impl Editor {
         // A field still being typed in the Library panel saves first, or the
         // next frame's reload would commit the draft over this change.
         if !self.commit_library_drafts() {
-            return Err(Error::new("save_failed", self.messages.line().to_string()));
+            return Err(Error::new(
+                "save_failed",
+                self.core.messages.line().to_string(),
+            ));
         }
         let asked = (title.is_some(), caption.is_some(), note.is_some());
-        let library = self.library.as_mut().expect("checked above");
+        let library = self.core.library.as_mut().expect("checked above");
         let trimmed = |text: String| text.trim_end().to_string();
         let texts = [(TextField::Title, title), (TextField::Caption, caption)]
             .into_iter()

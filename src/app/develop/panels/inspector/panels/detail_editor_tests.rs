@@ -25,12 +25,9 @@ pub(in crate::app) fn frame(
             ..Default::default()
         },
         |ui| {
-            let frame = e.begin_develop_frame();
+            e.ensure_aspect_read();
             egui::CentralPanel::default().show(ui, |ui| e.controls(ui));
-            e.finish_edit_frame(
-                frame,
-                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-            );
+            e.reconcile_view();
         },
     );
     output.textures_delta.clear();
@@ -85,8 +82,8 @@ fn a_sharpening_slider_held_with_alt_shows_its_view_while_held() {
     assert_eq!(e.overlay(), Overlay::Sharpening(SharpeningPreview::Masking));
     // A command between frames (a MIDI dial, a script's save) draws no slider
     // and keeps it.
-    crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.recipe_mut().exposure = 0.3;
+    e.change_edit(None, |r| {
+        r.exposure = 0.3;
     });
     assert_eq!(e.overlay(), Overlay::Sharpening(SharpeningPreview::Masking));
     frame(&ctx, &mut e, alt, vec![]);
@@ -112,11 +109,11 @@ fn a_sharpening_slider_held_with_alt_shows_its_view_while_held() {
 #[test]
 fn the_loupe_never_shows_a_sharpening_view() -> anyhow::Result<()> {
     let (_d, mut e, ids) = crate::app::testing::editor_with_catalog(&["a.RAF"])?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
-    e.library.as_mut().unwrap().open_loupe();
-    e.document.catalog_photo = Some(ids[0]);
-    e.core.loupe_tried = Some(ids[0]);
-    e.module = Module::Library;
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
+    e.library_host().unwrap().open_loupe();
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.set_loupe_tried(Some(ids[0]));
+    e.core.module = Module::Library;
     e.view.alt_view = Some(crate::app::develop::state::AltView::Sharpening(
         SharpeningPreview::Masking,
     ));
@@ -232,26 +229,28 @@ fn a_sharpening_view_render_keeps_histogram_scope_and_samples() {
     let id = e.preview.task.id();
     // Simulate the sharpening view's Fit render landing with empty/none
     // edit-derived measurements.
-    e.tx.send(crate::app::worker::Event::Rendered {
-        id,
-        pane: crate::app::worker::Pane::After,
-        preview: crate::app::worker::PreviewSurface::CpuRgb8 {
-            image: crate::rendered::Rendered {
-                width: 4,
-                height: 4,
-                pixels: vec![[0.5, 0.5, 0.5]; 16],
+    e.core
+        .tx
+        .send(crate::app::worker::Event::Rendered {
+            id,
+            pane: crate::app::worker::Pane::After,
+            preview: crate::app::worker::PreviewSurface::CpuRgb8 {
+                image: crate::rendered::Rendered {
+                    width: 4,
+                    height: 4,
+                    pixels: vec![[0.5, 0.5, 0.5]; 16],
+                },
+                display_rgb: vec![255; 4 * 4 * 3],
+                navigator: None,
             },
-            display_rgb: vec![255; 4 * 4 * 3],
-            navigator: None,
-        },
-        histogram: Box::new(crate::rendered::Histogram::EMPTY),
-        thumbnail: None,
-        samples: None,
-        scope: None,
-        stage: crate::app::worker::RenderStage::Fit,
-        status: String::new(),
-    })
-    .unwrap();
+            histogram: Box::new(crate::rendered::Histogram::EMPTY),
+            thumbnail: None,
+            samples: None,
+            scope: None,
+            stage: crate::app::worker::RenderStage::Fit,
+            status: String::new(),
+        })
+        .unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.histogram, before_histogram);
     assert!(
@@ -290,10 +289,13 @@ fn a_threshold_view_render_keeps_the_histogram_live() {
         crate::rendered::ClipSide::Highlights,
     ));
     // Only the result sent here arrives: the renderer takes the job and holds it.
-    crate::app::task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    crate::app::task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
     let (taken_tx, taken) = std::sync::mpsc::channel();
     let (_release, release) = std::sync::mpsc::channel();
-    e.renderer = crate::app::worker::holding(taken_tx, release);
+    e.core.renderer = crate::app::worker::holding(taken_tx, release);
     e.schedule();
     assert_eq!(
         taken.recv_timeout(std::time::Duration::from_secs(5)),
@@ -302,22 +304,24 @@ fn a_threshold_view_render_keeps_the_histogram_live() {
     let id = e.preview.task.id();
     let mut held = crate::rendered::Histogram::EMPTY;
     held.add([1.; 3]);
-    e.tx.send(crate::app::worker::Event::Rendered {
-        id,
-        pane: crate::app::worker::Pane::After,
-        preview: crate::app::worker::PreviewSurface::CpuRgb8 {
-            image: out.clone(),
-            display_rgb: vec![255; 4 * 4 * 3],
-            navigator: None,
-        },
-        histogram: Box::new(held),
-        thumbnail: None,
-        samples: None,
-        scope: None,
-        stage: crate::app::worker::RenderStage::Fit,
-        status: String::new(),
-    })
-    .unwrap();
+    e.core
+        .tx
+        .send(crate::app::worker::Event::Rendered {
+            id,
+            pane: crate::app::worker::Pane::After,
+            preview: crate::app::worker::PreviewSurface::CpuRgb8 {
+                image: out.clone(),
+                display_rgb: vec![255; 4 * 4 * 3],
+                navigator: None,
+            },
+            histogram: Box::new(held),
+            thumbnail: None,
+            samples: None,
+            scope: None,
+            stage: crate::app::worker::RenderStage::Fit,
+            status: String::new(),
+        })
+        .unwrap();
     e.events(&ctx);
     assert_eq!(e.preview.histogram, held, "the histogram counts on");
     assert!(

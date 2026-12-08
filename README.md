@@ -217,7 +217,7 @@ rawmakase-cli serve --config /etc/rawmakase/server.toml --listen 127.0.0.1:8484
 rawmakase-cli worker --allow-root /srv/photos --allow-output-root /srv/exports < jobs.jsonl
 ```
 
-Build `rawmakase-cli` from source with `cargo build --release -p rawmakase-cli`, or use the prebuilt `rawmakase` release packages. The Linux release build needs glibc 2.39 or newer (Ubuntu 24.04+, Debian 13+, Fedora 43+), so AWS Lambda needs a container image. See [Headless rendering](docs/headless.md) for server configuration, S3 profiles, folders, AI Denoise's model, a container example and the limits.
+Prebuilt `rawmakase-cli` Linux archives (`rawmakase-cli-<version>-x86_64-linux.tar.gz` and `rawmakase-cli-<version>-aarch64-linux.tar.gz`, targeting glibc 2.34+ such as Amazon Linux 2023 / AWS Lambda, RHEL 9, Ubuntu 22.04+, Debian 12+) ship on the Releases page; on macOS and Windows, build from source with `cargo build --release -p rawmakase-cli` or use the desktop `rawmakase` release packages. See [Headless rendering](docs/headless.md) for server configuration, S3 profiles, folders, AI Denoise's model, a container example and the limits.
 
 ### Where data lives
 

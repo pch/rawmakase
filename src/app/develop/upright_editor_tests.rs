@@ -13,30 +13,39 @@ fn undoing_an_upright_mode_turns_it_off_once_analysed() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    let original = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().upright.mode = UprightMode::Vertical;
+    let original = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().upright.mode = UprightMode::Vertical;
     e.commit_edit(original, None);
     // The analysis arrives after the click that chose the mode.
-    let (generation, _) = e.document.upright.start();
-    let analysed = e.document.edit.recipe().clone();
+    let (generation, _) = e.core.document.upright.start();
+    let analysed = e.core.document.edit.recipe().clone();
     // Copied to Before while the analysis runs: Before gets it too.
     e.transfer(crate::app::develop::before_after::Transfer::AfterToBefore);
     let mut corrections = vec![[1., 0., 0., 0., 1., 0., 0., 0., 1.]; 6];
     corrections[4][6] = 0.1;
     e.upright_ready(generation, &analysed, Ok(corrections.clone()));
-    assert_eq!(e.document.edit.recipe().upright.corrections, corrections);
     assert_eq!(
-        e.document.before.as_ref().unwrap().upright.corrections,
+        e.core.document.edit.recipe().upright.corrections,
+        corrections
+    );
+    assert_eq!(
+        e.core.document.before.as_ref().unwrap().upright.corrections,
         corrections
     );
     // It is not a step of its own: one undo leaves Upright off, redo brings it back
     // corrected.
-    assert_eq!(e.document.edit.history().steps().1, 1);
+    assert_eq!(e.core.document.edit.history().steps().1, 1);
     e.undo();
-    assert_eq!(e.document.edit.recipe().upright.mode, UprightMode::Off);
+    assert_eq!(e.core.document.edit.recipe().upright.mode, UprightMode::Off);
     e.redo();
-    assert_eq!(e.document.edit.recipe().upright.mode, UprightMode::Vertical);
-    assert_eq!(e.document.edit.recipe().upright.corrections, corrections);
+    assert_eq!(
+        e.core.document.edit.recipe().upright.mode,
+        UprightMode::Vertical
+    );
+    assert_eq!(
+        e.core.document.edit.recipe().upright.corrections,
+        corrections
+    );
 }
 
 #[test]
@@ -52,28 +61,31 @@ fn upright_analysis_stays_with_its_photo_and_keeps_imported_guided() {
     let identity = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
     let mut guided = identity;
     guided[2] = 0.05;
-    e.document.edit.setup_mut().upright.mode = UprightMode::Guided;
-    e.document.edit.setup_mut().upright.corrections =
+    e.core.document.edit.setup_mut().upright.mode = UprightMode::Guided;
+    e.core.document.edit.setup_mut().upright.corrections =
         vec![identity, identity, identity, identity, identity, guided];
     // Update analyses the other modes; Lightroom's Guided correction survives.
-    let (generation, _) = e.document.upright.start();
-    let analysed = e.document.edit.recipe().clone();
+    let (generation, _) = e.core.document.upright.start();
+    let analysed = e.core.document.edit.recipe().clone();
     e.upright_ready(generation, &analysed, Ok(vec![identity; 5]));
-    assert_eq!(e.document.edit.recipe().upright.corrections[5], guided);
+    assert_eq!(e.core.document.edit.recipe().upright.corrections[5], guided);
     // Pasted onto another photo, the mode comes along but not the corrections: that
     // photo keeps its own, here none yet, for the editor to analyse.
-    e.document.edit.setup_mut().upright.mode = UprightMode::Vertical;
-    e.document.metadata = Some(Metadata {
+    e.core.document.edit.setup_mut().upright.mode = UprightMode::Vertical;
+    e.core.document.metadata = Some(Metadata {
         wb: [2., 1., 1.8],
         daylight_wb: [2., 1., 1.8],
         matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         ..Default::default()
     });
     e.copy_settings(crate::model::settings_groups::GroupSelection::default());
-    e.document.edit.replace(Recipe::default());
+    e.core.document.edit.replace(Recipe::default());
     e.paste_settings();
-    assert_eq!(e.document.edit.recipe().upright.mode, UprightMode::Vertical);
-    assert!(e.document.edit.recipe().upright.corrections.is_empty());
+    assert_eq!(
+        e.core.document.edit.recipe().upright.mode,
+        UprightMode::Vertical
+    );
+    assert!(e.core.document.edit.recipe().upright.corrections.is_empty());
 }
 
 #[test]
@@ -86,19 +98,19 @@ fn upright_analysis_yields_to_corrections_applied_meanwhile() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.document.edit.setup_mut().upright.mode = UprightMode::Level;
-    let (generation, _) = e.document.upright.start();
-    let analysed = e.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().upright.mode = UprightMode::Level;
+    let (generation, _) = e.core.document.upright.start();
+    let analysed = e.core.document.edit.recipe().clone();
     // A Lightroom preset with its own corrections lands before the analysis.
     let mut imported = vec![[1., 0., 0., 0., 1., 0., 0., 0., 1.]; 6];
     imported[3][2] = 0.02;
-    e.document.edit.setup_mut().upright.corrections = imported.clone();
+    e.core.document.edit.setup_mut().upright.corrections = imported.clone();
     e.upright_ready(
         generation,
         &analysed,
         Ok(vec![[1., 0., 0., 0., 1., 0., 0., 0., 1.]; 5]),
     );
-    assert_eq!(e.document.edit.recipe().upright.corrections, imported);
+    assert_eq!(e.core.document.edit.recipe().upright.corrections, imported);
 }
 
 /// Stripes falling 3° to the right, which Auto straighten levels at about −3°.
@@ -137,6 +149,7 @@ fn falling_stripes() -> Arc<CameraImage> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 
@@ -149,11 +162,11 @@ fn auto_straighten_sets_the_level_angle_as_one_step_and_measures_again_after_a_t
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.document.set_image(falling_stripes());
-    e.document.edit.setup_mut().wb = [1.; 3];
-    let upright = e.document.edit.recipe().upright.clone();
+    e.core.document.set_image(falling_stripes());
+    e.core.document.edit.setup_mut().wb = [1.; 3];
+    let upright = e.core.document.edit.recipe().upright.clone();
     let next = |e: &mut Editor| loop {
-        match e.rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        match e.core.rx.recv_timeout(std::time::Duration::from_secs(30)) {
             Ok(worker::Event::Straighten {
                 generation,
                 analysed,
@@ -165,39 +178,39 @@ fn auto_straighten_sets_the_level_angle_as_one_step_and_measures_again_after_a_t
         }
     };
     e.start_auto_straighten();
-    assert!(e.document.straighten.is_running());
+    assert!(e.core.document.straighten.is_running());
     // Measured before the photo was turned: it is measured again, and nothing changes yet.
     let (generation, analysed, result) = next(&mut e);
     crate::model::orientation::turn(
-        e.document.edit.setup_mut(),
+        e.core.document.edit.setup_mut(),
         crate::model::orientation::QuarterTurn::Right,
     );
     crate::model::orientation::turn(
-        e.document.edit.setup_mut(),
+        e.core.document.edit.setup_mut(),
         crate::model::orientation::QuarterTurn::Left,
     );
-    e.document.edit.setup_mut().flip_x = true;
+    e.core.document.edit.setup_mut().flip_x = true;
     e.auto_straighten_ready(generation, &analysed, result);
-    assert_eq!(e.document.edit.recipe().straighten, 0.);
-    assert!(e.document.straighten.is_running(), "measured again");
-    e.document.edit.setup_mut().flip_x = false;
+    assert_eq!(e.core.document.edit.recipe().straighten, 0.);
+    assert!(e.core.document.straighten.is_running(), "measured again");
+    e.core.document.edit.setup_mut().flip_x = false;
     let (generation, analysed, result) = next(&mut e);
     e.auto_straighten_ready(generation, &analysed, result);
     // The stale analysis restarted once more for the flip back; take its result.
     let (generation, analysed, result) = next(&mut e);
     e.auto_straighten_ready(generation, &analysed, result);
-    let angle = e.document.edit.recipe().straighten;
+    let angle = e.core.document.edit.recipe().straighten;
     assert!((angle + 3.).abs() < 0.2, "{angle}");
-    let (steps, applied) = e.document.edit.history().steps();
+    let (steps, applied) = e.core.document.edit.history().steps();
     assert_eq!(applied, 1);
     assert_eq!(
         (steps[0].name.as_str(), steps[0].value.as_str()),
         ("Straighten", "Auto")
     );
     // Upright is left as it was.
-    assert_eq!(e.document.edit.recipe().upright, upright);
+    assert_eq!(e.core.document.edit.recipe().upright, upright);
     e.undo();
-    assert_eq!(e.document.edit.recipe().straighten, 0.);
+    assert_eq!(e.core.document.edit.recipe().straighten, 0.);
 }
 
 /// Pasting the Crop of a photo whose angle was Auto measures this photo, as Sync does
@@ -214,33 +227,31 @@ fn pasting_an_auto_straighten_measures_this_photo_within_the_paste() {
         None,
     );
     let image = falling_stripes();
-    e.document.metadata = Some(image.metadata.clone());
-    e.document.set_image(image);
-    e.document.edit.setup_mut().wb = [1.; 3];
+    e.core.document.metadata = Some(image.metadata.clone());
+    e.core.document.set_image(image);
+    e.core.document.edit.setup_mut().wb = [1.; 3];
     // The Crop copied from a photo Auto turned by 5°.
-    e.document.edit.setup_mut().set_auto_straighten(Some(5.));
+    e.core
+        .document
+        .edit
+        .setup_mut()
+        .set_auto_straighten(Some(5.));
     let mut crop = crate::model::settings_groups::GroupSelection::none();
     crop.set(
         crate::model::settings_groups::SettingGroup::Crop,
         crate::model::settings_groups::GroupInclusion::Included,
     );
     e.copy_settings(crop);
-    *e.document.edit.setup_mut() = Recipe {
+    *e.core.document.edit.setup_mut() = Recipe {
         wb: [1.; 3],
         ..Default::default()
     };
-    // Pasted as the menu does, within a frame, which records the step.
-    let frame = e.begin_edit_frame();
     e.paste_settings();
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
-    let r = e.document.edit.recipe();
+    let r = e.core.document.edit.recipe();
     assert_eq!(r.straighten_auto, Some(AutoStraighten::Pending(0.)));
-    assert!(e.document.straighten.is_running());
+    assert!(e.core.document.straighten.is_running());
     let (generation, analysed, result) = loop {
-        match e.rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        match e.core.rx.recv_timeout(std::time::Duration::from_secs(30)) {
             Ok(worker::Event::Straighten {
                 generation,
                 analysed,
@@ -252,20 +263,20 @@ fn pasting_an_auto_straighten_measures_this_photo_within_the_paste() {
         }
     };
     e.auto_straighten_ready(generation, &analysed, result);
-    let r = e.document.edit.recipe();
+    let r = e.core.document.edit.recipe();
     let angle = r.straighten;
     assert!((angle + 3.).abs() < 0.2, "{angle}");
     assert_eq!(r.auto_straighten(), Some(AutoStraighten::Measured(angle)));
-    assert!(!e.document.straighten.is_running());
-    let (steps, applied) = e.document.edit.history().steps();
+    assert!(!e.core.document.straighten.is_running());
+    let (steps, applied) = e.core.document.edit.history().steps();
     assert_eq!(applied, 1);
     assert_eq!(steps[0].name, "Paste Settings");
     e.undo();
-    assert_eq!(e.document.edit.recipe().straighten, 0.);
-    assert_eq!(e.document.edit.recipe().auto_straighten(), None);
+    assert_eq!(e.core.document.edit.recipe().straighten, 0.);
+    assert_eq!(e.core.document.edit.recipe().auto_straighten(), None);
     e.redo();
-    assert_eq!(e.document.edit.recipe().straighten, angle);
-    assert!(!e.document.straighten.is_running());
+    assert_eq!(e.core.document.edit.recipe().straighten, angle);
+    assert!(!e.core.document.straighten.is_running());
 }
 
 /// A photo flipped while its pasted Auto straighten is being measured is measured
@@ -281,32 +292,36 @@ fn a_pasted_auto_straighten_flipped_before_it_is_measured_is_measured_again() {
         None,
     );
     let image = falling_stripes();
-    e.document.metadata = Some(image.metadata.clone());
-    e.document.set_image(image);
-    e.document.edit.setup_mut().set_auto_straighten(Some(5.));
+    e.core.document.metadata = Some(image.metadata.clone());
+    e.core.document.set_image(image);
+    e.core
+        .document
+        .edit
+        .setup_mut()
+        .set_auto_straighten(Some(5.));
     let mut crop = crate::model::settings_groups::GroupSelection::none();
     crop.set(
         crate::model::settings_groups::SettingGroup::Crop,
         crate::model::settings_groups::GroupInclusion::Included,
     );
     e.copy_settings(crop);
-    *e.document.edit.setup_mut() = Recipe {
+    *e.core.document.edit.setup_mut() = Recipe {
         wb: [1.; 3],
         straighten: 1.,
         ..Default::default()
     };
     e.paste_settings();
-    assert!(e.document.straighten.is_running());
+    assert!(e.core.document.straighten.is_running());
     crate::model::orientation::mirror(
-        e.document.edit.setup_mut(),
+        e.core.document.edit.setup_mut(),
         crate::model::orientation::Mirror::Horizontal,
     );
     assert_eq!(
-        e.document.edit.recipe().straighten_auto,
+        e.core.document.edit.recipe().straighten_auto,
         Some(AutoStraighten::Pending(-1.))
     );
     let next = |e: &mut Editor| loop {
-        match e.rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        match e.core.rx.recv_timeout(std::time::Duration::from_secs(30)) {
             Ok(worker::Event::Straighten {
                 generation,
                 analysed,
@@ -319,11 +334,11 @@ fn a_pasted_auto_straighten_flipped_before_it_is_measured_is_measured_again() {
     };
     // Measured before the flip: it doesn't fit, and the photo is measured again.
     next(&mut e);
-    assert!(e.document.edit.recipe().straighten_pending());
-    assert!(e.document.straighten.is_running(), "measured again");
+    assert!(e.core.document.edit.recipe().straighten_pending());
+    assert!(e.core.document.straighten.is_running(), "measured again");
     next(&mut e);
     // Flipped, the stripes rise to the right.
-    let r = e.document.edit.recipe();
+    let r = e.core.document.edit.recipe();
     assert!((r.straighten - 3.).abs() < 0.2, "{}", r.straighten);
     assert_eq!(
         r.auto_straighten(),
@@ -346,17 +361,17 @@ fn upright_is_analysed_on_the_full_size_image_not_its_draft() {
         crate::app::preferences::session::Session::default(),
         true,
     );
-    e.document.edit.setup_mut().upright.mode = UprightMode::Auto;
-    assert!(e.document.edit.recipe().upright.needs_analysis());
+    e.core.document.edit.setup_mut().upright.mode = UprightMode::Auto;
+    assert!(e.core.document.edit.recipe().upright.needs_analysis());
     // The draft arrives: nothing is analysed yet.
-    e.document.set_image(Arc::new(CameraImage {
+    e.core.document.set_image(Arc::new(CameraImage {
         fast: true,
         ..(*image).clone()
     }));
     e.ensure_analysis();
-    assert!(!e.document.upright.is_running());
+    assert!(!e.core.document.upright.is_running());
     // The full-size image arrives: now it is.
-    e.document.set_image(image);
+    e.core.document.set_image(image);
     e.ensure_analysis();
-    assert!(e.document.upright.is_running());
+    assert!(e.core.document.upright.is_running());
 }

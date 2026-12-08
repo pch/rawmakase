@@ -115,7 +115,7 @@ fn take_queued(e: &mut Editor, count: usize) -> Vec<Msg> {
     let until = Instant::now() + Duration::from_secs(10);
     let mut taken = Vec::new();
     while taken.len() < count {
-        taken.extend(e.controls.rx.try_iter());
+        taken.extend(e.core.controls.rx.try_iter());
         assert!(Instant::now() < until, "nothing was queued");
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -167,7 +167,7 @@ fn fixture() -> Fixture {
         .map(|p| (p.id, p.path.clone()))
         .collect();
     photos.sort_by(|a, b| a.1.cmp(&b.1));
-    editor.library = Some(Box::new(library));
+    editor.set_library(library);
     let data = dir.path().join("data");
     // Nothing is started: the MCP extension's program is launched by its
     // client, and the bundled manifest is all the host needs.
@@ -178,11 +178,11 @@ fn fixture() -> Fixture {
         env: Vec::new(),
         log: PathBuf::new(),
     };
-    editor.extensions = Host::start_for_tests(&data, never, Duration::from_secs(30));
-    assert!(editor.extensions.adapter_enabled("rawmakase.mcp/mcp"));
+    editor.core.extensions = Host::start_for_tests(&data, never, Duration::from_secs(30));
+    assert!(editor.core.extensions.adapter_enabled("rawmakase.mcp/mcp"));
     let (tx, rx) = mpsc::sync_channel(256);
-    editor.controls = Hub::new(Settings::default(), rx);
-    editor.controls.socket = Some(
+    editor.core.controls = Hub::new(Settings::default(), rx);
+    editor.core.controls.socket = Some(
         socket::start_at(
             tx.clone(),
             editor.core.wake.clone(),
@@ -191,10 +191,10 @@ fn fixture() -> Fixture {
         .unwrap(),
     );
     // The first photo, open in Develop and loaded.
-    editor.module = Module::Develop;
+    editor.core.module = Module::Develop;
     editor.open_raw(photos[0].1.clone(), Some(photos[0].0));
     let until = Instant::now() + Duration::from_secs(30);
-    while editor.document.loading() || editor.document.full().is_none() {
+    while editor.core.document.loading() || editor.core.document.full().is_none() {
         assert!(Instant::now() < until, "the photo never opened");
         editor.events(&ctx);
         std::thread::sleep(Duration::from_millis(5));
@@ -238,7 +238,7 @@ fn an_mcp_client_edits_through_the_bundled_extension_until_it_is_disabled() {
     let state = pump(e, &client, &mut early, read);
     assert_eq!(code(&state), None, "{state}");
     let state = &state["result"]["structuredContent"]["state"];
-    let steps = e.document.edit.history().steps().0.len();
+    let steps = e.core.document.edit.history().steps().0.len();
     let target = json!({
         "photo_id": state["photo_id"],
         "generation": state["generation"],
@@ -250,31 +250,31 @@ fn an_mcp_client_edits_through_the_bundled_extension_until_it_is_disabled() {
     );
     let reply = pump(e, &client, &mut early, set);
     assert_eq!(code(&reply), None, "{reply}");
-    assert!((e.document.edit.recipe().exposure - 0.75).abs() < 1e-6);
-    assert_eq!(e.document.edit.history().steps().0.len(), steps + 1);
+    assert!((e.core.document.edit.recipe().exposure - 0.75).abs() < 1e-6);
+    assert_eq!(e.core.document.edit.history().steps().0.len(), steps + 1);
 
     // A wait parked: opening the second photo waits for it to load, which
     // it can't while only control requests run.
     let open = client.call("open_photo", json!({"id": f.photos[1].0.0}));
     let until = Instant::now() + Duration::from_secs(10);
-    while e.controls.waits.is_empty() {
+    while e.core.controls.waits.is_empty() {
         e.control_commands(&e.context.clone());
         assert!(Instant::now() < until, "the open never waited");
         std::thread::sleep(Duration::from_millis(1));
     }
-    let parked_until = e.controls.waits[0].deadline;
+    let parked_until = e.core.controls.waits[0].deadline;
     // A request queued, not yet run.
     let queued = client.call("get_state", json!({}));
     let taken = take_queued(e, 1);
 
     e.set_extension_enabled(MCP, false);
-    assert!(!e.extensions.adapter_enabled("rawmakase.mcp/mcp"));
+    assert!(!e.core.extensions.adapter_enabled("rawmakase.mcp/mcp"));
     for message in taken {
         f.tx.send(message).unwrap();
     }
     e.control_commands(&e.context.clone());
     // The parked wait was refused, not left to time out.
-    assert!(e.controls.waits.is_empty());
+    assert!(e.core.controls.waits.is_empty());
     assert!(Instant::now() < parked_until, "the wait timed out instead");
     let reply = pump(e, &client, &mut early, queued);
     assert_eq!(code(&reply), Some("adapter_disabled"), "{reply}");

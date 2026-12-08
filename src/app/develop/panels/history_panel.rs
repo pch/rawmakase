@@ -11,13 +11,13 @@ impl Editor {
     /// the photo's imported Lightroom steps. Clicking a step of this session
     /// goes back (or forward) to it; later steps stay until the next edit.
     pub(in crate::app) fn history_section(&mut self, ui: &mut egui::Ui) {
-        if self.document.metadata.is_none() {
+        if self.core.document.metadata.is_none() {
             return;
         }
         let mut go_to = None;
         let mut to_before = None;
         let mut lightroom = None;
-        let history = self.document.edit.history();
+        let history = self.core.document.edit.history();
         let (steps, applied) = history.steps();
         let start = history.start();
         // A click goes to the step's state; its menu copies it to Before, as in
@@ -47,13 +47,13 @@ impl Editor {
             for (i, step) in steps.iter().enumerate().rev() {
                 row(ui, i + 1, step.at(), &step.name, &step.value);
             }
-            let opened = if self.document.lightroom_history.is_empty() {
+            let opened = if self.core.document.lightroom_history.is_empty() {
                 "Opened"
             } else {
                 "Opened with Lightroom edit"
             };
             row(ui, 0, start, opened, "");
-            if self.document.lightroom_history.is_empty() {
+            if self.core.document.lightroom_history.is_empty() {
                 return;
             }
             ui.add_space(space::L);
@@ -63,7 +63,14 @@ impl Editor {
                     .color(theme::palette(ui.ctx()).tone(Tone::FAINT)),
             );
             ui.add_space(space::XS);
-            for (i, step) in self.document.lightroom_history.iter().enumerate().rev() {
+            for (i, step) in self
+                .core
+                .document
+                .lightroom_history
+                .iter()
+                .enumerate()
+                .rev()
+            {
                 let name = if step.name.is_empty() {
                     "Edit"
                 } else {
@@ -98,28 +105,26 @@ impl Editor {
             self.before_from_history(at);
         }
         if let Some(at) = go_to {
-            // A resize still being grouped is a step before the jump, so it isn't lost.
-            self.finish_wheel_gesture();
-            if self.document.edit.jump(at) {
-                self.ensure_analysis();
-            }
+            self.jump_history(at);
         }
         if let Some((i, use_step)) = lightroom
-            && let Some(m) = &self.document.metadata
+            && let Some(m) = &self.core.document.metadata
         {
-            let step = &self.document.lightroom_history[i];
+            let step = &self.core.document.lightroom_history[i];
             match crate::lr_develop::convert_develop(
                 &step.text,
                 m,
-                &self.document.profiles,
-                self.document
+                &self.core.document.profiles,
+                self.core
+                    .document
                     .measures()
                     .as_ref()
                     .map(|m| m as &dyn crate::xmp::PhotoMeasures),
             ) {
                 Ok((recipe, skipped)) if use_step == LightroomStep::ToBefore => {
                     if !skipped.is_empty() {
-                        self.messages
+                        self.core
+                            .messages
                             .note(format!("Before · not rendered: {}", skipped.join(", ")));
                     }
                     self.set_before(recipe);
@@ -127,16 +132,16 @@ impl Editor {
                 Ok((recipe, skipped)) => {
                     let name = format!("Lightroom: {}", step.name);
                     if skipped.is_empty() {
-                        self.messages.note(name.clone());
+                        self.core.messages.note(name.clone());
                     } else {
-                        self.messages
+                        self.core
+                            .messages
                             .warn(format!("{name} · not rendered: {}", skipped.join(", ")));
                     }
-                    self.document
-                        .edit
-                        .replace_as_step(recipe, Some(crate::app::history::Step::new(name, "")));
+                    self.replace_edit(recipe, Some(crate::app::history::Step::new(name, "")));
                 }
                 Err(e) => self
+                    .core
                     .messages
                     .fail(format!("History step not applied: {e:#}")),
             }
@@ -230,7 +235,7 @@ fn formats_lightroom_history_dates() {
 #[cfg(test)]
 mod tests {
     use crate::app::testing::{centre, community_editor, labelled, press_and_release};
-    use crate::edit_session::{Gesture, history::Step};
+    use crate::edit_session::history::Step;
     use eframe::egui;
 
     /// The History panel alone, in a frame given `events`; its accessibility tree.
@@ -268,22 +273,27 @@ mod tests {
         let mut e = community_editor(&ctx, "X100F", false);
         // One past the limit: the oldest step already dropped as the rows draw.
         for i in 1..=101 {
-            e.document
+            e.core
+                .document
                 .edit
                 .change(Some(Step::new(format!("Step {i}"), "")), |r| {
                     r.exposure = i as f32 / 100.;
                 });
         }
-        let held = e.document.edit.begin();
-        e.document.edit.recipe_mut().contrast = 10.;
-        e.document.edit.finish(held, Gesture::Held);
-        e.view.wheel.scrolled_for_tests();
+        e.edit_gesture(
+            crate::app::develop::gestures::id::WHEEL,
+            crate::app::develop::gestures::HoldKind::Timed {
+                deadline: e.now() + std::time::Duration::from_millis(400),
+            },
+            None,
+            |r| r.contrast = 10.,
+        );
         let tree = frame(&ctx, &mut e, Vec::new());
         let row = centre(labelled(&tree, "Step 50").expect("row 50 drawn"));
         let [down, up] = press_and_release(row);
         frame(&ctx, &mut e, down);
         frame(&ctx, &mut e, up);
-        assert!(!e.document.edit.history().in_gesture());
-        assert_eq!(e.document.edit.recipe().exposure, 0.50);
+        assert!(!e.core.document.edit.history().in_gesture());
+        assert_eq!(e.core.document.edit.recipe().exposure, 0.50);
     }
 }

@@ -119,7 +119,8 @@ impl Editor {
     pub(in crate::app) fn set_external_editors(&mut self, editors: Vec<PathBuf>) {
         self.edit_in.set_editors(editors);
         if let Err(e) = self.save_session() {
-            self.messages
+            self.core
+                .messages
                 .fail(format!("External editors not saved: {e:#}"));
         }
     }

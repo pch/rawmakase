@@ -1065,6 +1065,8 @@ impl Editor {
             }
         }
 
+        self.egui_views.vectorscope = true;
+        self.egui_views.reference_scope = true;
         let due = self.vectorscope_due();
         let due_mask = self.scope_mask();
         let reference = self.reference_scope_due();
@@ -1381,7 +1383,7 @@ impl Editor {
         mask: usize,
         (centre, reach): (Pos2, f32),
     ) {
-        let Some(group) = self.document.edit.recipe().masks.get(mask) else {
+        let Some(group) = self.core.document.edit.recipe().masks.get(mask) else {
             return;
         };
         let name = group.display_name(mask);
@@ -1727,12 +1729,8 @@ mod tests {
             },
             |ui| {
                 crate::app::ui::shots::panel(ui.ctx(), 330., |ui| {
-                    let frame = e.begin_edit_frame();
                     e.scope_cards(ui, enabled);
-                    e.finish_edit_frame(
-                        frame,
-                        crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-                    );
+                    e.reconcile_view();
                 });
             },
         );
@@ -1749,12 +1747,8 @@ mod tests {
             },
             |ui| {
                 crate::app::ui::shots::panel(ui.ctx(), 330., |ui| {
-                    let frame = e.begin_edit_frame();
                     e.scope_cards(ui, true);
-                    e.finish_edit_frame(
-                        frame,
-                        crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-                    );
+                    e.reconcile_view();
                 });
             },
         );
@@ -1777,7 +1771,7 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        e.module = crate::app::Module::Develop;
+        e.core.module = crate::app::Module::Develop;
         e.view.vectorscope.shown = true;
         card_frame(ctx, &mut e, vec![]);
         e
@@ -1833,7 +1827,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut e, _) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
-        e.module = crate::app::Module::Develop;
+        e.core.module = crate::app::Module::Develop;
         e.view.vectorscope.shown = true;
         e.toggle_sample_points();
         let flat = |rgb: [f32; 3]| crate::rendered::Rendered {
@@ -1841,7 +1835,7 @@ mod tests {
             height: 30,
             pixels: vec![rgb; 1200],
         };
-        let recipe = e.document.edit.recipe().clone();
+        let recipe = e.core.document.edit.recipe().clone();
         let marked = |e: &mut Editor, reference: bool| {
             card_frame(&ctx, e, vec![]);
             card_frame(&ctx, e, vec![]);
@@ -1872,7 +1866,7 @@ mod tests {
         e.view.set_tool(Tool::None);
 
         let reference = crate::catalog::PhotoId(9);
-        e.show_reference(reference, e.document.full().unwrap().clone(), recipe);
+        e.show_reference(reference, e.core.document.full().unwrap().clone(), recipe);
         e.view.sample_points = placed(true, Some([0.25, 0.5]), Some((reference, [0.5, 0.5])));
         let start = std::time::Instant::now();
         while marked(&mut e, true).is_none() {
@@ -1894,7 +1888,7 @@ mod tests {
         ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.);
         let (mut e, _) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
-        e.module = crate::app::Module::Develop;
+        e.core.module = crate::app::Module::Develop;
         e.view.vectorscope.shown = true;
         e.toggle_sample_points();
         let flat = crate::rendered::Rendered {
@@ -1902,7 +1896,7 @@ mod tests {
             height: 30,
             pixels: vec![[0.7, 0.45, 0.35]; 1200],
         };
-        let recipe = e.document.edit.recipe().clone();
+        let recipe = e.core.document.edit.recipe().clone();
         e.show_rendered(&flat, recipe);
         e.view.sample_points = crate::app::develop::sample_points::SamplePoints::placed(
             true,
@@ -1951,7 +1945,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut e, _) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
-        e.module = crate::app::Module::Develop;
+        e.core.module = crate::app::Module::Develop;
         e.view.vectorscope.shown = true;
         e.toggle_sample_points();
         let flat = |v: f32| crate::rendered::Rendered {
@@ -1959,7 +1953,7 @@ mod tests {
             height: 30,
             pixels: vec![[v; 3]; 1200],
         };
-        let recipe = e.document.edit.recipe().clone();
+        let recipe = e.core.document.edit.recipe().clone();
         let tick = |e: &mut Editor| {
             card_frame(&ctx, e, vec![]);
             card_frame(&ctx, e, vec![]);
@@ -2028,10 +2022,10 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut e, _) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
-        e.module = crate::app::Module::Develop;
+        e.core.module = crate::app::Module::Develop;
         e.view.vectorscope.shown = true;
         assert!(!e.view.sample_points.on());
-        let recipe = e.document.edit.recipe().clone();
+        let recipe = e.core.document.edit.recipe().clone();
         e.show_rendered(
             &crate::rendered::Rendered {
                 width: 40,
@@ -2077,9 +2071,9 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut e, _) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
-        e.module = crate::app::Module::Develop;
+        e.core.module = crate::app::Module::Develop;
         e.view.vectorscope.shown = true;
-        let recipe = e.document.edit.recipe().clone();
+        let recipe = e.core.document.edit.recipe().clone();
         e.show_rendered(
             &crate::rendered::Rendered {
                 width: 40,
@@ -2409,12 +2403,8 @@ mod tests {
                 },
                 |ui| {
                     crate::app::ui::shots::panel(ui.ctx(), 330., |ui| {
-                        let frame = e.begin_edit_frame();
                         e.scope_cards(ui, true);
-                        e.finish_edit_frame(
-                            frame,
-                            crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-                        );
+                        e.reconcile_view();
                     });
                 },
             );
@@ -2594,6 +2584,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         })
     }
 
@@ -2834,14 +2825,14 @@ mod tests {
                 Vec2::new(width + 20., 560.),
                 pointer,
                 move |e, _| {
-                    e.module = crate::app::Module::Develop;
+                    e.core.module = crate::app::Module::Develop;
                     e.view.vectorscope = view;
                     if !photo {
                         return;
                     }
                     let image = scene(name == "vectorscope-clipping");
-                    e.document.metadata = Some(image.metadata.clone());
-                    e.document.set_image(image.clone());
+                    e.core.document.metadata = Some(image.metadata.clone());
+                    e.core.document.set_image(image.clone());
                     let recipe = e.effective_recipe();
                     let recipe = recipe.checked().unwrap();
                     let out = crate::develop::render(
@@ -2945,12 +2936,8 @@ mod tests {
                             ui,
                             crate::app::ui::widgets::SectionGroup::DevelopRight,
                         );
-                        let frame = e.begin_edit_frame();
                         e.scope_cards(ui, photo);
-                        e.finish_edit_frame(
-                            frame,
-                            crate::app::develop::editing::frame_input_from_ctx(ctx),
-                        );
+                        e.reconcile_view();
                     });
                 },
             );
@@ -2979,7 +2966,7 @@ mod tests {
         } else {
             "Skin"
         };
-        e.document.edit.setup_mut().masks = vec![MaskGroup {
+        e.core.document.edit.setup_mut().masks = vec![MaskGroup {
             name: name.into(),
             components,
             ..Default::default()
@@ -2992,7 +2979,7 @@ mod tests {
     /// waits at most twenty seconds for `e`'s scope of it.
     fn measured(e: &mut Editor) {
         let recipe = e.effective_recipe();
-        let image = e.document.full().unwrap().clone();
+        let image = e.core.document.full().unwrap().clone();
         let out = crate::develop::render(
             &image,
             &recipe.checked().unwrap(),
@@ -3068,12 +3055,12 @@ mod tests {
             invert,
             ..Default::default()
         };
-        e.document.edit.setup_mut().masks = vec![half("Left", false), half("Right", true)];
+        e.core.document.edit.setup_mut().masks = vec![half("Left", false), half("Right", true)];
         e.set_scope_pin(Some(1));
         measured(&mut e);
         // The first mask goes, and the pin moves up with its own mask, before
         // a frame of the new list arrives.
-        e.document.edit.setup_mut().masks.remove(0);
+        e.core.document.edit.setup_mut().masks.remove(0);
         e.set_scope_pin(Some(0));
         card_frame(&ctx, &mut e, vec![]);
         card_frame(&ctx, &mut e, vec![]);
@@ -3191,10 +3178,10 @@ mod tests {
                         &name,
                         Vec2::new(300., 560.),
                         move |e, _| {
-                            e.module = crate::app::Module::Develop;
+                            e.core.module = crate::app::Module::Develop;
                             e.view.vectorscope = view;
-                            e.document.metadata = Some(ours.metadata.clone());
-                            e.document.set_image(ours.clone());
+                            e.core.document.metadata = Some(ours.metadata.clone());
+                            e.core.document.set_image(ours.clone());
                             let recipe = e.effective_recipe();
                             let reference = if apart {
                                 crate::model::recipe::Recipe {
@@ -3232,12 +3219,8 @@ mod tests {
                                     ui,
                                     crate::app::ui::widgets::SectionGroup::DevelopRight,
                                 );
-                                let frame = e.begin_edit_frame();
                                 e.scope_cards(ui, true);
-                                e.finish_edit_frame(
-                                    frame,
-                                    crate::app::develop::editing::frame_input_from_ctx(ctx),
-                                );
+                                e.reconcile_view();
                             });
                         },
                     );
@@ -3268,12 +3251,12 @@ mod tests {
                     crate::app::ui::icons::install(ui.ctx());
                     let session = crate::app::preferences::session::Session::default();
                     let mut e = Editor::with_context(ui.ctx(), None, session, None);
-                    e.module = crate::app::Module::Develop;
+                    e.core.module = crate::app::Module::Develop;
                     e.view.vectorscope.shown = true;
-                    e.document.opened_at("/photos/Portrait.ARW".into());
+                    e.core.document.opened_at("/photos/Portrait.ARW".into());
                     let image = scene(false);
-                    e.document.metadata = Some(image.metadata.clone());
-                    e.document.set_image(image.clone());
+                    e.core.document.metadata = Some(image.metadata.clone());
+                    e.core.document.set_image(image.clone());
                     let recipe = e.effective_recipe();
                     let render = |r: &crate::model::recipe::Recipe| {
                         crate::develop::render(
@@ -3437,11 +3420,11 @@ mod tests {
                     crate::app::ui::icons::install(ui.ctx());
                     let session = crate::app::preferences::session::Session::default();
                     let mut e = Editor::with_context(ui.ctx(), None, session, None);
-                    e.module = crate::app::Module::Develop;
+                    e.core.module = crate::app::Module::Develop;
                     e.view.histogram_shown = histogram;
                     e.view.vectorscope.shown = vectorscope;
                     e.view.vectorscope.side = side;
-                    e.document.opened_at("/photos/Portrait.ARW".into());
+                    e.core.document.opened_at("/photos/Portrait.ARW".into());
                     // A real photo when RAWMAKASE_VECTORSCOPE_PHOTOS names one, its
                     // first path; else the synthetic scene.
                     let image = match std::env::var_os("RAWMAKASE_VECTORSCOPE_PHOTOS")
@@ -3465,8 +3448,8 @@ mod tests {
                         metadata.aperture = 2.8;
                         metadata.shutter = 1. / 250.;
                     }
-                    e.document.metadata = Some(metadata);
-                    e.document.set_image(image.clone());
+                    e.core.document.metadata = Some(metadata);
+                    e.core.document.set_image(image.clone());
                     let recipe = e.effective_recipe();
                     let recipe = recipe.checked().unwrap();
                     let out = crate::develop::render(

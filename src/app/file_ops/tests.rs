@@ -52,7 +52,7 @@ pub(super) fn settle(e: &mut Editor) {
         e.events(&ctx);
         let settled = |e: &Editor| {
             let waiting = e.file_ops.ordering_cancel().is_some() || e.file_ops.rename_planning();
-            !e.activity.is_busy()
+            !e.core.activity.is_busy()
                 || e.file_ops.confirming()
                 || (e.file_ops.dialog_open() && !waiting)
         };
@@ -70,7 +70,8 @@ pub(super) fn settle(e: &mut Editor) {
 }
 
 pub(super) fn ids_left(e: &Editor) -> Vec<PhotoId> {
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session
@@ -82,7 +83,7 @@ pub(super) fn ids_left(e: &Editor) -> Vec<PhotoId> {
 
 /// How many photos the Quick Collection holds.
 fn quick_count(e: &Editor) -> usize {
-    let session = &e.library.as_ref().unwrap().session;
+    let session = &e.core.library.as_ref().unwrap().session;
     session
         .quick_collection()
         .and_then(|q| session.collection_photos().get(&q))
@@ -90,7 +91,7 @@ fn quick_count(e: &Editor) -> usize {
 }
 
 pub(super) fn select(e: &mut Editor, ids: &[PhotoId]) {
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(ids.first().copied());
     if let Some(last) = ids.last() {
         library.select_range_to(*last);
@@ -101,6 +102,7 @@ pub(super) fn select(e: &mut Editor, ids: &[PhotoId]) {
 fn delete_asks_with_exact_counts_and_cancel_has_the_focus() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
     let copy = e
+        .core
         .library
         .as_mut()
         .unwrap()
@@ -117,7 +119,7 @@ fn delete_asks_with_exact_counts_and_cancel_has_the_focus() -> anyhow::Result<()
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
     assert!(!e.file_ops.confirming());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(ids_left(&e).len(), 4);
     assert!(ids_left(&e).contains(&copy));
     // Escape too.
@@ -158,13 +160,13 @@ fn a_held_key_does_nothing_until_released_and_tab_then_return_removes() -> anyho
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(ids_left(&e), [ids[1]]);
     assert!(d.path().join("photos/a.RAF").is_file(), "the file stays");
     assert!(
-        e.messages.line().contains("Removed"),
+        e.core.messages.line().contains("Removed"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -190,7 +192,7 @@ fn option_delete_and_the_menu_ask_the_same() -> anyhow::Result<()> {
 #[test]
 fn delete_in_the_quick_collection_takes_photos_out_of_it_only() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.toggle_quick(&ids)?;
     library.show_quick()?;
     select(&mut e, &ids[..2]);
@@ -211,7 +213,7 @@ fn delete_in_the_quick_collection_takes_photos_out_of_it_only() -> anyhow::Resul
 #[test]
 fn delete_in_an_imported_collection_takes_photos_out_of_it_only() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let id = library.session.catalog().db_for_tests().query_row(
         "INSERT INTO collections(name, parent, kind) VALUES ('Trip', NULL, 'com.adobe.ag.library.collection') RETURNING id",
         [],
@@ -230,7 +232,7 @@ fn delete_in_an_imported_collection_takes_photos_out_of_it_only() -> anyhow::Res
     assert!(!e.file_ops.confirming(), "no question for a collection");
     assert_eq!(ids_left(&e).len(), 2, "still in the catalog");
     let in_trip = |e: &crate::app::Editor| {
-        e.library.as_ref().unwrap().session.collection_photos()[&collection].len()
+        e.core.library.as_ref().unwrap().session.collection_photos()[&collection].len()
     };
     assert_eq!(in_trip(&e), 1);
     e.sync_undo();
@@ -242,13 +244,14 @@ fn delete_in_an_imported_collection_takes_photos_out_of_it_only() -> anyhow::Res
 #[test]
 fn the_open_edit_is_saved_first_and_a_failed_save_asks_nothing() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    e.document.catalog_photo = Some(ids[1]);
-    e.document.opened_at(d.path().join("photos/b.RAF"));
-    let before = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 1.;
+    e.core.document.catalog_photo = Some(ids[1]);
+    e.core.document.opened_at(d.path().join("photos/b.RAF"));
+    let before = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = 1.;
     e.commit_edit(before, None);
     // The save fails, as on a full disk: nothing is planned.
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session
@@ -261,10 +264,11 @@ fn the_open_edit_is_saved_first_and_a_failed_save_asks_nothing() -> anyhow::Resu
     e.request_photo_removal(vec![ids[0]]);
     settle(&mut e);
     assert!(!e.file_ops.confirming());
-    assert!(!e.activity.is_busy());
-    assert!(e.document.edit.save_state().needs_save());
+    assert!(!e.core.activity.is_busy());
+    assert!(e.core.document.edit.save_state().needs_save());
     // Once it can be saved, it is, before anything is asked.
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session
@@ -274,18 +278,18 @@ fn the_open_edit_is_saved_first_and_a_failed_save_asks_nothing() -> anyhow::Resu
     e.request_photo_removal(vec![ids[0]]);
     settle(&mut e);
     assert!(e.file_ops.confirming());
-    assert!(!e.document.edit.save_state().needs_save());
+    assert!(!e.core.document.edit.save_state().needs_save());
     Ok(())
 }
 
 #[test]
 fn removing_the_open_photo_closes_it_and_forgets_it() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(d.path().join("photos/a.RAF"));
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(d.path().join("photos/a.RAF"));
     e.reference.photo = Some(ids[0]);
-    e.library.as_mut().unwrap().edit_metadata(
+    e.core.library.as_mut().unwrap().edit_metadata(
         ids[0],
         crate::app::library::photo_metadata::Edit::Rating(3),
         false,
@@ -295,10 +299,13 @@ fn removing_the_open_photo_closes_it_and_forgets_it() -> anyhow::Result<()> {
     settle(&mut e);
     e.confirm_file_op();
     settle(&mut e);
-    assert_eq!(e.document.catalog_photo, None, "nothing can save into it");
-    assert!(e.module == Module::Library);
+    assert_eq!(
+        e.core.document.catalog_photo, None,
+        "nothing can save into it"
+    );
+    assert!(e.core.module == Module::Library);
     assert_eq!(e.reference.photo, None);
-    assert_eq!(e.undo_log.len(), (0, 0), "its undo goes with it");
+    assert_eq!(e.core.undo_log.len(), (0, 0), "its undo goes with it");
     assert_eq!(ids_left(&e), [ids[1]]);
     Ok(())
 }
@@ -311,6 +318,7 @@ fn the_outcome_is_read_from_the_journal_even_when_the_worker_stopped() -> anyhow
     // The run happens, but its thread reports only that it stopped.
     let (batch, plan) = e.file_ops.take_confirmed_for_tests();
     let location = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -321,12 +329,12 @@ fn the_outcome_is_read_from_the_journal_even_when_the_worker_stopped() -> anyhow
     let mut other = crate::catalog::Catalog::open(&location)?;
     let _ = crate::catalog::file_ops::execute(&mut other, plan, &Unavailable, Cancel::NEVER)?;
     e.file_op_done(batch, Err("Stopped unexpectedly".into()));
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(ids_left(&e), [ids[1]]);
     assert!(
-        e.messages.line().contains("Removed"),
+        e.core.messages.line().contains("Removed"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -339,9 +347,9 @@ fn an_outcome_for_another_catalog_is_dropped() -> anyhow::Result<()> {
     let (batch, _plan) = e.file_ops.take_confirmed_for_tests();
     // Another catalog is open now.
     let (_d2, other, _) = editor_with_catalog(&["x.RAF"])?;
-    e.library = other.library;
+    e.core.library = other.core.library;
     e.file_op_done(batch, Ok(Default::default()));
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(ids_left(&e).len(), 1);
     Ok(())
 }
@@ -354,16 +362,16 @@ fn closing_waits_for_a_file_operation() -> anyhow::Result<()> {
     assert!(e.file_ops.confirming());
     assert!(e.quitting_would_cut_off_work());
     // Autosave and undo wait while it holds the catalog.
-    assert!(e.activity.holds_catalog_writes());
+    assert!(e.core.activity.holds_catalog_writes());
     Ok(())
 }
 
 #[test]
 fn delete_in_develop_asks_for_the_open_photo_unless_a_tool_is_open() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[1]);
-    e.document.opened_at(d.path().join("photos/b.RAF"));
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[1]);
+    e.core.document.opened_at(d.path().join("photos/b.RAF"));
     // A tool takes Delete for its own (a spot, a mask, a guide).
     e.view.set_tool(crate::app::develop::state::Tool::Crop);
     tap(&mut e, Key::Delete, Modifiers::NONE);
@@ -390,20 +398,22 @@ fn rated_sidecar(rating: u8) -> String {
 fn a_file_operation_stops_read_metadata_from_files() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     std::fs::write(d.path().join("photos/a.RAF.xmp"), rated_sidecar(5))?;
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .read_metadata_from_files(&[ids[0]])?;
     e.request_photo_removal(vec![ids[1]]);
     assert!(
-        e.library
+        e.core
+            .library
             .as_ref()
             .unwrap()
             .messages
             .line()
             .contains("stopped"),
         "{}",
-        e.library.as_ref().unwrap().messages.line()
+        e.core.library.as_ref().unwrap().messages.line()
     );
     settle(&mut e);
     e.confirm_file_op();
@@ -412,7 +422,16 @@ fn a_file_operation_stops_read_metadata_from_files() -> anyhow::Result<()> {
     for _ in 0..20 {
         frame(&mut e, Vec::new());
     }
-    assert_eq!(e.library.as_ref().unwrap().photo(ids[0]).unwrap().rating, 0);
+    assert_eq!(
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .photo(ids[0])
+            .unwrap()
+            .rating,
+        0
+    );
     Ok(())
 }
 
@@ -420,7 +439,7 @@ fn a_file_operation_stops_read_metadata_from_files() -> anyhow::Result<()> {
 fn what_files_said_before_the_catalog_was_read_again_is_dropped() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
     std::fs::write(d.path().join("photos/a.RAF.xmp"), rated_sidecar(5))?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.read_metadata_from_files(&[ids[0]])?;
     // Another change read the catalog again meanwhile.
     library.refresh()?;
@@ -441,19 +460,22 @@ fn what_files_said_before_the_catalog_was_read_again_is_dropped() -> anyhow::Res
 #[test]
 fn background_reads_stay_stopped_until_the_catalog_is_let_go() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    let generation = e.library.as_ref().unwrap().session.generation();
+    let generation = e.core.library.as_ref().unwrap().session.generation();
     e.request_photo_removal(vec![ids[0]]);
     settle(&mut e);
     assert!(e.file_ops.confirming());
     // What read before is dropped when it comes back.
-    assert_ne!(e.library.as_ref().unwrap().session.generation(), generation);
+    assert_ne!(
+        e.core.library.as_ref().unwrap().session.generation(),
+        generation
+    );
     // Knowing which photos are online again would start them; not now.
-    e.library.as_mut().unwrap().refresh()?;
+    e.core.library.as_mut().unwrap().refresh()?;
     for _ in 0..50 {
         frame(&mut e, Vec::new());
         std::thread::sleep(Duration::from_millis(2));
     }
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert!(!library.session.reading_capture_times());
     assert!(!library.reading_photo_info());
     Ok(())
@@ -462,31 +484,32 @@ fn background_reads_stay_stopped_until_the_catalog_is_let_go() -> anyhow::Result
 #[test]
 fn a_load_of_the_open_photo_under_way_is_dropped_when_it_is_removed() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(d.path().join("photos/a.RAF"));
-    let (loading, _) = e.document.start_load();
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(d.path().join("photos/a.RAF"));
+    let (loading, _) = e.core.document.start_load();
     e.request_photo_removal(vec![ids[0]]);
     settle(&mut e);
     e.confirm_file_op();
     settle(&mut e);
     assert!(
-        !e.document.load_counts(loading),
+        !e.core.document.load_counts(loading),
         "its result must not bring it back"
     );
-    assert_eq!(e.document.path, None);
+    assert_eq!(e.core.document.path, None);
     Ok(())
 }
 
 #[test]
 fn an_unreadable_outcome_forgets_every_photo_that_may_be_gone() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(d.path().join("photos/a.RAF"));
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(d.path().join("photos/a.RAF"));
     e.request_photo_removal(vec![ids[0]]);
     settle(&mut e);
     let (batch, plan) = e.file_ops.take_confirmed_for_tests();
     let location = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -502,13 +525,13 @@ fn an_unreadable_outcome_forgets_every_photo_that_may_be_gone() -> anyhow::Resul
         .db_for_tests()
         .execute_batch("ALTER TABLE file_operations RENAME TO hidden")?;
     e.file_op_done(batch, Err("Stopped unexpectedly".into()));
-    assert!(!e.activity.is_busy());
-    assert_eq!(e.document.catalog_photo, None, "it may be gone");
+    assert!(!e.core.activity.is_busy());
+    assert_eq!(e.core.document.catalog_photo, None, "it may be gone");
     assert_eq!(ids_left(&e), [ids[1]], "the lists are read again");
     assert!(
-        !e.messages.line().contains("not removed"),
+        !e.core.messages.line().contains("not removed"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -516,7 +539,7 @@ fn an_unreadable_outcome_forgets_every_photo_that_may_be_gone() -> anyhow::Resul
 #[test]
 fn remove_from_catalog_always_means_the_catalog_even_in_a_collection() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.toggle_quick(&ids)?;
     library.show_quick()?;
     select(&mut e, &ids[..1]);
@@ -534,10 +557,10 @@ fn a_plan_confirmed_for_a_catalog_no_longer_shown_is_not_run() -> anyhow::Result
     e.request_photo_removal(vec![ids[0]]);
     settle(&mut e);
     let (_d2, other, _) = editor_with_catalog(&["x.RAF"])?;
-    e.library = other.library;
+    e.core.library = other.core.library;
     e.confirm_file_op();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     let first = crate::catalog::Catalog::open(d.path().join("test.rawmakase"))?;
     assert_eq!(first.photos()?.len(), 1, "nothing was removed from it");
     Ok(())
@@ -596,7 +619,7 @@ fn stop_asks_the_run_to_stop_between_photos() -> anyhow::Result<()> {
     e.confirm_file_op();
     assert!(e.file_ops.stopping());
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(ids_left(&e), ids);
     Ok(())
 }
@@ -883,7 +906,7 @@ fn stop_says_a_batch_of_photos_finishes_when_photos_go_in_batches() {
 fn delete_rejected_in_a_smart_collection_saves_before_it_chooses() -> anyhow::Result<()> {
     use crate::collection_rules::{Combine, Group, Item, Rule, lua::Value};
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let colour = Group::new(
         Combine::Intersect,
         vec![
@@ -918,19 +941,19 @@ fn delete_rejected_in_a_smart_collection_saves_before_it_chooses() -> anyhow::Re
     }
     // Photo a open in Develop, turned Black & White, not saved yet.
     let path = library.photo(ids[0]).unwrap().path.clone();
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(path);
-    e.document.edit.setup_mut().effects.monochrome = true;
-    e.document.edit.save_state_mut().mark_changed();
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(path);
+    e.core.document.edit.setup_mut().effects.monochrome = true;
+    e.core.document.edit.save_state_mut().mark_changed();
     e.request_rejected_delete();
     assert!(
         matches!(e.file_ops.state, State::Idle),
         "nothing is planned while the members are stale"
     );
     assert!(
-        !e.document.edit.save_state().needs_save(),
+        !e.core.document.edit.save_state().needs_save(),
         "the edit was saved"
     );
-    assert!(!e.library.as_ref().unwrap().source_settled());
+    assert!(!e.core.library.as_ref().unwrap().source_settled());
     Ok(())
 }

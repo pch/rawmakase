@@ -23,77 +23,15 @@
 //! photos show with the next read. The program is then answered with the
 //! photos its files are.
 use super::Answer;
+pub(crate) use super::types::ReportDone;
+pub(in crate::app) use super::types::{OpenCatalog, WriteGate};
 use crate::app::Editor;
-use crate::catalog::{CatalogLocation, FileRefusal as Refusal, FilesAdded};
+use crate::catalog::FileRefusal as Refusal;
 use rawmakase_extensions::protocol::method::{
     FileRefusal, RefusedFile, Reported, ReportedPhoto, SourceReport,
 };
 use rawmakase_extensions::protocol::{ErrorCode, RemoteError};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
-
-/// The catalog open in the editor, as sources' scopes know it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app) struct OpenCatalog {
-    /// What `extensions.json` records a source as on for: the catalog's file.
-    pub key: String,
-    /// What `source-started` names it.
-    pub name: String,
-}
-
-impl OpenCatalog {
-    pub(in crate::app) fn of(location: &CatalogLocation) -> Self {
-        let CatalogLocation::File(path) = location;
-        Self {
-            key: path.to_string_lossy().into_owned(),
-            name: location.name(),
-        }
-    }
-}
-
-/// Whether a report's worker may still write, decided once: closed before
-/// the write began, it writes nothing; once begun, closing it changes
-/// nothing, and the write's outcome stands.
-#[derive(Debug, Default)]
-pub(in crate::app) struct WriteGate(AtomicU8);
-
-const OPEN: u8 = 0;
-const CLOSED: u8 = 1;
-const WRITING: u8 = 2;
-
-impl WriteGate {
-    /// Closes the gate; false when the write has begun.
-    pub(in crate::app) fn close(&self) -> bool {
-        match self
-            .0
-            .compare_exchange(OPEN, CLOSED, Ordering::SeqCst, Ordering::SeqCst)
-        {
-            Ok(_) => true,
-            Err(state) => state == CLOSED,
-        }
-    }
-    /// Whether the gate was closed: a worker that sees it closed doesn't
-    /// read the files at all.
-    fn is_closed(&self) -> bool {
-        self.0.load(Ordering::SeqCst) == CLOSED
-    }
-    /// Begins the write; false when the gate was closed first.
-    fn begin(&self) -> bool {
-        self.0
-            .compare_exchange(OPEN, WRITING, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-    }
-}
-
-/// What a report's worker sends back.
-pub(crate) struct ReportDone {
-    ticket: u64,
-    title: String,
-    /// The catalog the files were added to.
-    catalog: CatalogLocation,
-    show: bool,
-    result: Result<FilesAdded, RemoteError>,
-}
 
 impl Editor {
     /// Starts adding the files of `report`, admitted in its scope, to the
@@ -105,6 +43,7 @@ impl Editor {
         ticket: u64,
     ) -> Answer {
         let Some(location) = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
@@ -116,7 +55,7 @@ impl Editor {
         };
         // Excludes Add Folder, Synchronize, batch edits, file operations,
         // another report and a catalog change until the worker reports back.
-        if !self.activity.begin_folder_change() {
+        if !self.core.activity.begin_folder_change() {
             return Answer::Now(Err(RemoteError::new(
                 ErrorCode::Busy,
                 "RAWmakase is busy with the catalog; report again shortly",
@@ -130,8 +69,8 @@ impl Editor {
         #[cfg(test)]
         let hook = self.report_hook.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
-            self.context.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let withdrawn =
                     || RemoteError::new(ErrorCode::Cancelled, "the report was withdrawn");
@@ -197,19 +136,21 @@ impl Editor {
             show,
             result,
         } = done;
-        self.activity.finish_dialog();
+        self.core.activity.finish_dialog();
         let added = match result {
             Ok(added) => added,
             Err(err) => {
                 if err.code != ErrorCode::Cancelled {
-                    self.messages
+                    self.core
+                        .messages
                         .fail(format!("{title}: photos not added: {}", err.message));
                 }
-                self.extensions.finish_report(ticket, Err(err));
+                self.core.extensions.finish_report(ticket, Err(err));
                 return;
             }
         };
         let same = self
+            .core
             .library
             .as_ref()
             .is_some_and(|l| *l.session.catalog().location() == catalog);
@@ -219,17 +160,17 @@ impl Editor {
         if same
             && !added.added.is_empty()
             && self.commit_library_drafts()
-            && let Some(library) = &mut self.library
+            && let Some(mut library) = self.library_host()
         {
             match library.reread_after_added() {
                 Ok(()) => library.start_background_reads(),
-                Err(e) => self.messages.fail(format!(
+                Err(e) => self.core.messages.fail(format!(
                     "{title}: photos added, but the catalog could not be read again: {e:#}"
                 )),
             }
         }
         if !added.report.unreadable.is_empty() {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{title}: {} sidecars could not be read",
                 added.report.unreadable.len()
             ));
@@ -265,13 +206,15 @@ impl Editor {
         if !added.added.is_empty() {
             let n = added.added.len();
             let s = if n == 1 { "" } else { "s" };
-            self.messages.note(format!("{title}: added {n} photo{s}"));
+            self.core
+                .messages
+                .note(format!("{title}: added {n} photo{s}"));
         }
         if show && let Some(last) = last_added {
             self.show_reported(last);
         }
         let value = serde_json::to_value(&reported).expect("a reply is JSON");
-        self.extensions.finish_report(ticket, Ok(value));
+        self.core.extensions.finish_report(ticket, Ok(value));
     }
 
     /// Shows a photo a source just added, as a tethered capture is shown:
@@ -279,11 +222,13 @@ impl Editor {
     /// click takes, which saves the open edit first and opens nothing when
     /// that fails; otherwise selected in the Library.
     fn show_reported(&mut self, id: crate::catalog::PhotoId) {
-        if self.module == crate::app::Module::Develop && self.document.catalog_photo.is_some() {
-            if self.document.catalog_photo != Some(id) {
+        if self.core.module == crate::app::Module::Develop
+            && self.core.document.catalog_photo.is_some()
+        {
+            if self.core.document.catalog_photo != Some(id) {
                 self.develop_catalog_photo(id);
             }
-        } else if let Some(library) = &mut self.library {
+        } else if let Some(library) = &mut self.core.library {
             library.show(id);
         }
     }

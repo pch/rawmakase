@@ -55,6 +55,10 @@ pub enum SettingGroup {
     /// Film negative conversion: RAWmakase's own, not in Lightroom's dialog. A roll's
     /// frames share their film, so Paste and Sync carry it.
     NegativeConversion,
+    /// Infrared Dust Removal's switch and sensitivity: RAWmakase's own. A roll shares
+    /// them, where it doesn't share spots, so it is a group apart from Spot Removal;
+    /// each photo's mask is worked out from its own infrared plane.
+    InfraredDustRemoval,
 }
 
 /// A heading in Copy Settings, with the groups under it.
@@ -65,7 +69,7 @@ pub struct Section {
 }
 
 impl SettingGroup {
-    pub const ALL: [SettingGroup; 36] = [
+    pub const ALL: [SettingGroup; 37] = [
         SettingGroup::WhiteBalance,
         SettingGroup::Exposure,
         SettingGroup::Contrast,
@@ -102,6 +106,7 @@ impl SettingGroup {
         SettingGroup::Crop,
         SettingGroup::Masking,
         SettingGroup::NegativeConversion,
+        SettingGroup::InfraredDustRemoval,
     ];
     /// Whether this group's settings scale with a preset's Amount, so a preset
     /// holding it may offer one. Adobe's own presets with lens or chromatic
@@ -122,6 +127,7 @@ impl SettingGroup {
                 | Masking
                 | HighDynamicRange
                 | NegativeConversion
+                | InfraredDustRemoval
         )
     }
     /// Copy Settings' sections: Negative Conversion, which Lightroom lacks and which
@@ -192,7 +198,7 @@ impl SettingGroup {
             },
             Section {
                 title: "Spot Removal & Masking",
-                groups: &[SpotRemoval, Masking],
+                groups: &[SpotRemoval, InfraredDustRemoval, Masking],
             },
         ]
     };
@@ -236,6 +242,7 @@ impl SettingGroup {
             Crop => "Crop",
             Masking => "Masking",
             NegativeConversion => "Negative Conversion",
+            InfraredDustRemoval => "Infrared Dust Removal",
         }
     }
     /// The panel whose switch travels with this group: every group of a panel with a
@@ -406,6 +413,7 @@ impl SettingGroup {
                 }
             }
             NegativeConversion => to.negative = from.negative.clone(),
+            InfraredDustRemoval => to.infrared_dust = from.infrared_dust.clone(),
         }
         if let Some(panel) = self.panel() {
             to.panels.set(panel, from.panels.state(panel));
@@ -422,6 +430,7 @@ impl Default for GroupSelection {
     /// As Lightroom's Paste Settings: everything but spot removal and masks, which
     /// belong to the photo they were made on, and Upright Transforms, which copies the
     /// correction made for that photo rather than analysing this one.
+    /// Infrared Dust Removal, which Lightroom lacks, is chosen by hand.
     fn default() -> Self {
         Self(
             SettingGroup::ALL
@@ -432,6 +441,7 @@ impl Default for GroupSelection {
                         SettingGroup::SpotRemoval
                             | SettingGroup::Masking
                             | SettingGroup::UprightTransforms
+                            | SettingGroup::InfraredDustRemoval
                     )
                 })
                 .collect(),
@@ -508,6 +518,20 @@ impl GroupSelection {
     /// Adds `other`'s groups to this selection.
     pub fn add(&mut self, other: &Self) {
         self.0.extend(other.groups());
+    }
+    /// Whether [`transfer`] reads the target photo's [`Metadata`].
+    pub fn needs_target_metadata(&self) -> bool {
+        self.contains(SettingGroup::AiDenoise)
+            || self.contains(SettingGroup::LensProfileCorrections)
+            || self.contains(SettingGroup::WhiteBalance)
+            || self.contains(SettingGroup::TreatmentAndProfile)
+            || self.contains(SettingGroup::NegativeConversion)
+            || self.contains(SettingGroup::TransformAdjustments)
+            || self.contains(SettingGroup::ProcessVersion)
+    }
+    /// Whether [`transfer`] reads the target photo's installed camera profiles.
+    pub fn needs_target_profiles(&self) -> bool {
+        self.contains(SettingGroup::TreatmentAndProfile)
     }
 }
 
@@ -590,12 +614,24 @@ pub fn transfer(
     // A conversion's film base is in the decoded values of its scan, which a RAW's
     // camera RGB and a rendered file's linear ProPhoto RGB don't share: between them,
     // the target keeps its own.
-    if selection.contains(SettingGroup::NegativeConversion)
-        && source.metadata.is_rendered() != m.is_rendered()
-        && from.negative != to.negative
-    {
-        recipe.negative = to.negative.clone();
-        notes.push("Negative Conversion applies to RAW and rendered files separately".into());
+    if selection.contains(SettingGroup::NegativeConversion) {
+        // Kept even when equal: the same values are in light the two don't share.
+        if source.metadata.is_rendered() != m.is_rendered() {
+            recipe.negative = to.negative.clone();
+            if from.negative != to.negative {
+                notes.push(
+                    "Negative Conversion applies to RAW and rendered files separately".into(),
+                );
+            }
+        } else {
+            // In the decoded values of the photo it comes from, which a linear scan
+            // (`NegativeConversion::transferred`) mustn't take for an earlier
+            // release's and carry again.
+            recipe.negative = from
+                .negative
+                .as_ref()
+                .map(|n| n.transferred(source.metadata, m));
+        }
     }
     // Masks made from a selection are rasters of the photo they were made on: the
     // source's do not come along, and the target keeps its own.
@@ -748,6 +784,7 @@ pub(crate) fn every_setting(r: &Recipe) -> Vec<(&'static str, Kind)> {
         lens_manual_distortion: _,
         lens_ca: _,
         negative: _,
+        infrared_dust: _,
         effects,
         preset_name: _,
         profile: _,
@@ -841,6 +878,7 @@ pub(crate) fn every_setting(r: &Recipe) -> Vec<(&'static str, Kind)> {
         ("lens_manual_distortion", Group(LensProfileCorrections)),
         ("lens_ca", Group(ChromaticAberration)),
         ("negative", Group(NegativeConversion)),
+        ("infrared_dust", Group(InfraredDustRemoval)),
         ("preset_name", PhotosOwn),
         ("profile", Group(TreatmentAndProfile)),
         ("profile_amount", Group(TreatmentAndProfile)),

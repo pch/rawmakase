@@ -10,6 +10,7 @@
 //! oriented photo before lens correction, Transform, crop and straightening. Sizes are
 //! fractions of the photo's long edge.
 mod heal;
+pub mod infrared;
 mod layer;
 mod patch;
 pub mod rendition;

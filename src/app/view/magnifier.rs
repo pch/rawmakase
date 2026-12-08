@@ -399,8 +399,8 @@ impl Editor {
             return Some("Fit the photo to use the magnifier · Z or Cmd+1");
         }
         // The Loupe's own view magnifies the file, or an offline RAW's 1:1 preview.
-        let nothing = self.module == crate::app::Module::Library
-            && self.library.as_ref().is_some_and(|l| {
+        let nothing = self.core.module == crate::app::Module::Library
+            && self.library_host_ref().is_some_and(|l| {
                 l.loupe_open() && l.loupe_develops().is_none() && !l.loupe_zoomable()
             });
         nothing.then_some("Offline, with no 1:1 preview to magnify")
@@ -421,7 +421,7 @@ impl Editor {
         let Some(pos) = hover.filter(|p| rect.contains(*p)) else {
             return;
         };
-        let Some(image) = self.document.full().cloned() else {
+        let Some(image) = self.core.document.full().cloned() else {
             return;
         };
         let recipe = self.effective_recipe();
@@ -477,7 +477,7 @@ impl Editor {
         let (id, cancel) = magnifier.task.start();
         magnifier.pending = Some(region);
         magnifier.submitted = Some(job.clone());
-        self.renderer.submit(crate::app::worker::RenderJob {
+        self.core.renderer.submit(crate::app::worker::RenderJob {
             id,
             pane: crate::app::worker::Pane::Magnifier,
             image: job.image,
@@ -578,9 +578,10 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         });
-        editor.document.set_image(image);
-        editor.module = crate::app::Module::Develop;
+        editor.core.document.set_image(image);
+        editor.core.module = crate::app::Module::Develop;
         editor.preview.texture = Some(
             ctx.load_texture(
                 "photo",

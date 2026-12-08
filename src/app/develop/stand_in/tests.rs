@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 fn editor(names: &[&str]) -> (tempfile::TempDir, Editor, Vec<PhotoId>, PathBuf) {
     let (dir, mut e, ids) = editor_with_catalog(names).unwrap();
     let cache = dir.path().join("previews.sqlite3");
-    let tx = e.tx.clone();
+    let tx = e.core.tx.clone();
     e.core.stand_ins = StandIns::new(
         move |stand_in| {
             let _ = tx.send(Event::StandIn(Box::new(stand_in)));
@@ -37,9 +37,9 @@ fn store(e: &Editor, cache: &Path, photo: PhotoId, color: u8) {
 }
 /// Starts loading `photo` as `load_raw` does, without decoding anything.
 fn open(e: &mut Editor, photo: PhotoId, neighbour: Option<PhotoId>) -> u64 {
-    e.document.catalog_photo = Some(photo);
+    e.core.document.catalog_photo = Some(photo);
     e.preview.clear_document();
-    let (id, _) = e.document.start_load();
+    let (id, _) = e.core.document.start_load();
     e.request_stand_ins(id, photo, neighbour);
     id
 }
@@ -54,11 +54,13 @@ fn until(e: &mut Editor, done: impl Fn(&Editor) -> bool) {
     }
 }
 fn embedded(e: &mut Editor, load: u64) {
-    e.tx.send(Event::Embedded {
-        id: load,
-        image: image::RgbImage::new(30, 20),
-    })
-    .unwrap();
+    e.core
+        .tx
+        .send(Event::Embedded {
+            id: load,
+            image: image::RgbImage::new(30, 20),
+        })
+        .unwrap();
     let ctx = e.context.clone();
     e.events(&ctx);
 }
@@ -79,14 +81,14 @@ fn the_stored_preview_shows_before_or_after_the_embedded_one() {
     assert!(e.preview.texture.is_none());
     // The embedded JPEG first: the stored preview replaces it.
     e.preview.clear_document();
-    let (load, _) = e.document.start_load();
+    let (load, _) = e.core.document.start_load();
     embedded(&mut e, load);
     assert!(e.preview.texture.is_some() && e.preview.embedded);
     e.request_stand_ins(load, ids[0], None);
     until(&mut e, |e| e.preview.stand_in.is_some());
     assert!(e.preview.standing_in());
     // Nothing that reads the photo sees it.
-    assert!(e.preview.samples.is_none() && e.document.full().is_none());
+    assert!(e.preview.samples.is_none() && e.core.document.full().is_none());
     // The first render takes over.
     live_render(&mut e);
     assert!(!e.preview.standing_in());
@@ -102,15 +104,17 @@ fn a_failed_load_takes_the_embedded_preview_down() {
     let load = open(&mut e, ids[0], None);
     embedded(&mut e, load);
     assert!(e.preview.texture.is_some() && e.preview.embedded);
-    e.tx.send(Event::Failed {
-        id: load,
-        task: crate::app::worker::TaskKind::Load,
-        error: "disconnected".into(),
-    })
-    .unwrap();
+    e.core
+        .tx
+        .send(Event::Failed {
+            id: load,
+            task: crate::app::worker::TaskKind::Load,
+            error: "disconnected".into(),
+        })
+        .unwrap();
     let ctx = e.context.clone();
     e.events(&ctx);
-    assert_eq!(e.document.failed.as_deref(), Some("disconnected"));
+    assert_eq!(e.core.document.failed.as_deref(), Some("disconnected"));
     assert!(e.preview.texture.is_none());
     assert!(!e.preview.embedded);
     assert!(e.preview.status.is_empty());
@@ -155,6 +159,7 @@ fn a_preview_stored_for_another_edit_is_not_shown() {
     store(&e, &cache, ids[0], 200);
     // The edit changes after the preview was built.
     let path = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -162,7 +167,8 @@ fn a_preview_stored_for_another_edit_is_not_shown() {
         .unwrap()
         .path
         .clone();
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .session
@@ -203,14 +209,14 @@ fn an_offline_raw_in_the_loupe_gets_its_stored_preview_identity() {
     let (_dir, mut e, ids, _) = editor(&["a.ARW"]);
     let wanted = e.stand_in_for(ids[0]).unwrap();
     std::fs::remove_file(&wanted.path).unwrap();
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.refresh().unwrap();
     library.wait_for_availability();
     library.select(Some(ids[0]));
     library.open_loupe();
     e.loupe_stored_preview();
     assert_eq!(
-        e.library.as_ref().unwrap().loupe_stored(),
+        e.core.library.as_ref().unwrap().loupe_stored(),
         Some(&(ids[0], wanted.identity))
     );
 }
@@ -221,7 +227,7 @@ fn an_offline_raw_in_the_loupe_gets_its_stored_preview_identity() {
 fn an_edited_jpeg_has_a_stored_preview_and_an_unedited_one_does_not() {
     let (_dir, mut e, ids, _) = editor(&["a.jpg"]);
     assert!(e.stand_in_for(ids[0]).is_none());
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let path = library.photo(ids[0]).unwrap().path.clone();
     library
         .session
@@ -237,14 +243,14 @@ fn an_edited_jpeg_has_a_stored_preview_and_an_unedited_one_does_not() {
     let wanted = e.stand_in_for(ids[0]).expect("a stored preview");
     // Offline in the Loupe, it is shown.
     std::fs::remove_file(&path).unwrap();
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.refresh().unwrap();
     library.wait_for_availability();
     library.select(Some(ids[0]));
     library.open_loupe();
     e.loupe_stored_preview();
     assert_eq!(
-        e.library.as_ref().unwrap().loupe_stored(),
+        e.core.library.as_ref().unwrap().loupe_stored(),
         Some(&(ids[0], wanted.identity))
     );
 }
@@ -255,12 +261,14 @@ fn a_load_that_fails_lets_go_of_the_stored_preview() {
     store(&e, &cache, ids[0], 200);
     let load = open(&mut e, ids[0], None);
     until(&mut e, |e| e.preview.stand_in.is_some());
-    e.tx.send(Event::Failed {
-        id: load,
-        task: crate::app::worker::TaskKind::Load,
-        error: "unreadable".into(),
-    })
-    .unwrap();
+    e.core
+        .tx
+        .send(Event::Failed {
+            id: load,
+            task: crate::app::worker::TaskKind::Load,
+            error: "unreadable".into(),
+        })
+        .unwrap();
     let ctx = e.context.clone();
     e.events(&ctx);
     assert!(!e.preview.standing_in());
@@ -301,7 +309,7 @@ fn stepping_onto_a_neighbour_prepared_ahead_does_not_hang() {
     store(&e, &cache, ids[1], 200);
     open(&mut e, ids[0], Some(ids[1]));
     until(&mut e, |e| e.core.stand_ins.prepared_len() > 0);
-    e.module = crate::app::Module::Develop;
+    e.core.module = crate::app::Module::Develop;
     // → in Develop, as a key: showing the prepared preview uploads a texture,
     // which must not happen while the frame's input is locked (issue 455).
     let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -323,7 +331,11 @@ fn stepping_onto_a_neighbour_prepared_ahead_does_not_hang() {
             |ui| e.draw(ui),
         );
         output.textures_delta.clear();
-        let _ = done_tx.send((e.document.catalog_photo, e.preview.stand_in.is_some(), dir));
+        let _ = done_tx.send((
+            e.core.document.catalog_photo,
+            e.preview.stand_in.is_some(),
+            dir,
+        ));
     });
     let (photo, standing_in, _dir) = done_rx
         .recv_timeout(Duration::from_secs(10))

@@ -335,6 +335,7 @@ pub(crate) fn hdr_file_scene(im: &CameraImage, gain: f32) -> Result<CameraImage>
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 
@@ -379,6 +380,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }
         .with_hdr(std::sync::Arc::new(light))
         .unwrap()
@@ -535,6 +537,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }
     }
     fn hdr_recipe(im: &CameraImage) -> Recipe {

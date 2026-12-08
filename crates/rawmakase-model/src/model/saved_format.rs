@@ -40,12 +40,18 @@ pub const GENERATED_SPOTS_SCHEMA: u32 = 15;
 /// as: releases before it read up to [`GENERATED_SPOTS_SCHEMA`] and refuse it
 /// rather than fail to read the mask or save it without the area.
 pub const AREA_SAMPLES_SCHEMA: u32 = 16;
+/// The version a recipe with a mid-stack mask inversion (`invert_after`) is
+/// written as: releases before it read up to [`AREA_SAMPLES_SCHEMA`] and refuse
+/// it rather than fail to read the mask component.
+pub const MASK_INVERT_AFTER_SCHEMA: u32 = 17;
 /// The newest version this release reads.
-pub const NEWEST: u32 = AREA_SAMPLES_SCHEMA;
+pub const NEWEST: u32 = MASK_INVERT_AFTER_SCHEMA;
 
 /// The version to save `recipe` as: the newest any of its settings needs.
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
-    if recipe.uses_area_samples() {
+    if recipe.uses_mask_invert_after() {
+        MASK_INVERT_AFTER_SCHEMA
+    } else if recipe.uses_area_samples() {
         AREA_SAMPLES_SCHEMA
     } else if recipe.uses_generated() {
         GENERATED_SPOTS_SCHEMA
@@ -229,11 +235,11 @@ mod tests {
             assert!(v["recipe"].get("engine").is_none(), "{version}");
             assert_eq!(v["recipe"]["exposure"], 0.5);
         }
-        for version in [12, 13, 14, 15, 16] {
+        for version in [12, 13, 14, 15, 16, 17] {
             let mut v = serde_json::json!({"schema": version, "pipeline": version, "recipe": {}});
             assert!(super::migrate_recipe(&mut v).is_ok());
         }
-        let mut v = serde_json::json!({"schema": 17, "pipeline": 17, "recipe": {}});
+        let mut v = serde_json::json!({"schema": 18, "pipeline": 18, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
         let mut v = serde_json::json!({"schema": 5, "pipeline": 6, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
@@ -632,5 +638,44 @@ mod tests {
         let area = &saved["recipe"]["masks"][1]["components"][0]["shape"]["ColorRange"]["samples"];
         assert!(serde_json::from_value::<Vec<[f32; 3]>>(area.clone()).is_err());
         const { assert!(super::AREA_SAMPLES_SCHEMA > super::GENERATED_SPOTS_SCHEMA) };
+    }
+
+    #[test]
+    fn a_mid_stack_mask_invert_is_saved_as_its_own_schema() {
+        use crate::model::masks::{MaskComponent, MaskGroup, MaskOp, MaskShape};
+        use crate::model::recipe::Recipe;
+        let line = || {
+            MaskComponent::new(MaskShape::Linear {
+                from: [0.; 2],
+                to: [1.; 2],
+            })
+        };
+        let mut r = Recipe::default();
+        let mut g = MaskGroup {
+            components: vec![
+                line(),
+                MaskComponent {
+                    op: MaskOp::Subtract,
+                    ..line()
+                },
+            ],
+            invert: true,
+            ..Default::default()
+        };
+        r.masks.push(g.clone());
+        assert_eq!(super::schema_for(&r), super::SCHEMA);
+        g.add_component(line()).unwrap();
+        r.masks[0] = g;
+        assert_eq!(super::schema_for(&r), super::MASK_INVERT_AFTER_SCHEMA);
+        let saved = serde_json::json!({
+            "schema": super::schema_for(&r),
+            "pipeline": super::schema_for(&r),
+            "recipe": r,
+        });
+        assert!(!super::reads(&saved, super::AREA_SAMPLES_SCHEMA));
+        assert!(super::reads(&saved, super::NEWEST));
+        let read: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
+        assert_eq!(read.masks, r.masks);
+        const { assert!(super::MASK_INVERT_AFTER_SCHEMA > super::AREA_SAMPLES_SCHEMA) };
     }
 }

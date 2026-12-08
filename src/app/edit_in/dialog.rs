@@ -16,7 +16,8 @@ impl Editor {
         };
         // Its photos are another catalog's ids once another is open.
         if !self.asking_here(&asking) {
-            self.messages
+            self.core
+                .messages
                 .warn("Edit In cancelled: another catalog is open now");
             return;
         }

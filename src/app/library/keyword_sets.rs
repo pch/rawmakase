@@ -5,7 +5,6 @@
 //! it, else adds it to all. ⌥1–⌥9 click them and ⌥0 / ⌥⇧0 go to the next or
 //! previous set. A set's slots are typed keywords, found as typed ones are;
 //! Recent Keywords' are the keywords themselves.
-use super::Library;
 use super::descriptive::{DescriptiveEdit, parse_keyword};
 use crate::app::ui::design::{self, Tone, button, inset, size, space, text};
 use crate::app::ui::theme;
@@ -230,11 +229,15 @@ impl KeywordSetPanel {
     }
 }
 
-impl Library {
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     /// The nine slots as they are now.
     pub(super) fn keyword_slots(&mut self) -> [Slot; SLOTS] {
         let mut slots: [Slot; SLOTS] = std::array::from_fn(|_| Slot::Empty);
-        match self.keyword_sets.typed_slots() {
+        match self.ui.keyword_sets.typed_slots() {
             None => {
                 let keywords = self.session.keywords();
                 // The latest three on the top row, as Lightroom lays them.
@@ -273,7 +276,7 @@ impl Library {
     /// Clicks slot `slot` (0 to 8) for the photos the Keywording panel edits.
     pub(in crate::app) fn click_keyword_slot(&mut self, slot: usize) {
         self.sync_fields();
-        let targets = self.fields.targets.clone();
+        let targets = self.ui.fields.targets.clone();
         if targets.is_empty() {
             return;
         }
@@ -285,7 +288,7 @@ impl Library {
             Slot::Typed { label, found, .. } => (label.clone(), *found),
             Slot::Keyword { label, id, .. } => (label.clone(), Some(*id)),
         };
-        let all = id.and_then(|id| self.fields.keyword_state(id)) == Some(true);
+        let all = id.and_then(|id| self.ui.fields.keyword_state(id)) == Some(true);
         let edit = match (all, chosen) {
             (true, _) => DescriptiveEdit::RemoveKeyword(id.expect("a keyword all have")),
             (false, Slot::Keyword { id, .. }) => DescriptiveEdit::AddKeyword(id),
@@ -301,13 +304,9 @@ impl Library {
     }
     /// Shows the next keyword set, or the one before.
     pub(in crate::app) fn step_keyword_set(&mut self, forward: bool) {
-        self.keyword_sets.step(forward);
-        let title = self.keyword_sets.title();
+        self.ui.keyword_sets.step(forward);
+        let title = self.ui.keyword_sets.title();
         self.messages.note(format!("Keyword Set: {title}"));
-    }
-    /// Whether one of the section's windows is open.
-    pub(in crate::app) fn keyword_set_dialog_open(&self) -> bool {
-        self.keyword_sets.dialog.is_some()
     }
     /// The Keyword Set section, under the keyword field: the set's menu,
     /// then its nine keywords as a keypad of even tiles.
@@ -323,7 +322,7 @@ impl Library {
         ui.horizontal(|ui| self.keyword_set_menu(ui));
         ui.add_space(space::S);
         let slots = self.keyword_slots();
-        let enabled = !self.fields.targets.is_empty();
+        let enabled = !self.ui.fields.targets.is_empty();
         let (grid, _) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), 3. * TILE_HEIGHT + 2. * TILE_GAP),
             egui::Sense::hover(),
@@ -341,7 +340,7 @@ impl Library {
                 Slot::Typed { label, found, .. } => (label.clone(), *found),
                 Slot::Keyword { label, id, .. } => (label.clone(), Some(*id)),
             };
-            let state = id.and_then(|id| self.fields.keyword_state(id));
+            let state = id.and_then(|id| self.ui.fields.keyword_state(id));
             if keyword_tile(ui, rect, slot, &label, state, enabled).is_some_and(|r| r.clicked()) {
                 clicked = Some(slot);
             }
@@ -354,10 +353,10 @@ impl Library {
     /// The section's menu: Recent Keywords, the sets, and what can be done
     /// with them, in Lightroom's order.
     fn keyword_set_menu(&mut self, ui: &mut egui::Ui) {
-        let title = self.keyword_sets.title();
-        let sets: Vec<KeywordSet> = self.keyword_sets.sets().sets.clone();
-        let current = self.keyword_sets.set();
-        let edited = matches!(self.keyword_sets.shown, Shown::Edited { .. });
+        let title = self.ui.keyword_sets.title();
+        let sets: Vec<KeywordSet> = self.ui.keyword_sets.sets().sets.clone();
+        let current = self.ui.keyword_sets.set();
+        let edited = matches!(self.ui.keyword_sets.shown, Shown::Edited { .. });
         let slots = self.keyword_slots();
         crate::app::ui::widgets::named_menu(
             crate::app::ui::widgets::dropdown(ui, "keyword-set")
@@ -367,12 +366,12 @@ impl Library {
                 .show_ui(ui, |ui| {
                     if ui
                         .selectable_label(
-                            self.keyword_sets.shown == Shown::Recent,
+                            self.ui.keyword_sets.shown == Shown::Recent,
                             "Recent Keywords",
                         )
                         .clicked()
                     {
-                        self.keyword_sets.shown = Shown::Recent;
+                        self.ui.keyword_sets.shown = Shown::Recent;
                     }
                     ui.separator();
                     if edited {
@@ -380,21 +379,21 @@ impl Library {
                         ui.separator();
                     }
                     for set in &sets {
-                        let on = self.keyword_sets.shown == Shown::Set(set.name.clone());
+                        let on = self.ui.keyword_sets.shown == Shown::Set(set.name.clone());
                         if ui.selectable_label(on, &set.name).clicked() {
-                            self.keyword_sets.shown = Shown::Set(set.name.clone());
+                            self.ui.keyword_sets.shown = Shown::Set(set.name.clone());
                         }
                     }
                     ui.separator();
                     if ui.button("New Keyword Set…").clicked() {
-                        self.keyword_sets.dialog = Some(Dialog::New {
+                        self.ui.keyword_sets.dialog = Some(Dialog::New {
                             name: String::new(),
                             focused: false,
                             slots: Box::default(),
                         });
                     }
                     if ui.button("Save Current Settings as New Preset…").clicked() {
-                        self.keyword_sets.dialog = Some(Dialog::SaveAs {
+                        self.ui.keyword_sets.dialog = Some(Dialog::SaveAs {
                             name: String::new(),
                             focused: false,
                         });
@@ -416,7 +415,8 @@ impl Library {
                                 .on_disabled_hover_text(lightroom)
                                 .clicked()
                             {
-                                self.keyword_sets.dialog = Some(Dialog::Delete(set.name.clone()));
+                                self.ui.keyword_sets.dialog =
+                                    Some(Dialog::Delete(set.name.clone()));
                             }
                             if ui
                                 .add_enabled(
@@ -426,7 +426,7 @@ impl Library {
                                 .on_disabled_hover_text(lightroom)
                                 .clicked()
                             {
-                                self.keyword_sets.dialog = Some(Dialog::Rename {
+                                self.ui.keyword_sets.dialog = Some(Dialog::Rename {
                                     from: set.name.clone(),
                                     name: set.name.clone(),
                                     focused: false,
@@ -436,7 +436,7 @@ impl Library {
                     }
                     ui.separator();
                     if ui.button("Edit Set…").clicked() {
-                        self.keyword_sets.dialog = Some(Dialog::Edit(slot_texts(&slots)));
+                        self.ui.keyword_sets.dialog = Some(Dialog::Edit(slot_texts(&slots)));
                     }
                 }),
             "Keyword Set",
@@ -445,10 +445,10 @@ impl Library {
     /// Saves `slots` as set `name`, replacing RAWmakase's own of that name
     /// when `replace`, and shows it.
     fn save_keyword_set(&mut self, name: &str, slots: &[String; SLOTS], replace: bool) {
-        match self.keyword_sets.store.save(name, slots, replace) {
+        match self.ui.keyword_sets.store.save(name, slots, replace) {
             Ok(_) => {
-                self.keyword_sets.list = None;
-                self.keyword_sets.shown = Shown::Set(name.trim().to_string());
+                self.ui.keyword_sets.list = None;
+                self.ui.keyword_sets.shown = Shown::Set(name.trim().to_string());
                 self.messages
                     .done(format!("Keyword set {} saved", name.trim()));
             }
@@ -458,7 +458,7 @@ impl Library {
     /// The section's window, while one is open.
     pub(in crate::app) fn keyword_set_window(&mut self, ctx: &egui::Context) {
         let palette = theme::palette(ctx);
-        let Some(dialog) = &mut self.keyword_sets.dialog else {
+        let Some(dialog) = &mut self.ui.keyword_sets.dialog else {
             return;
         };
         let mut done: Option<bool> = None;
@@ -548,10 +548,10 @@ impl Library {
             done = Some(false);
         }
         if done == Some(true) {
-            let dialog = self.keyword_sets.dialog.take();
+            let dialog = self.ui.keyword_sets.dialog.take();
             self.finish_keyword_set_dialog(dialog);
         } else if done == Some(false) {
-            self.keyword_sets.dialog = None;
+            self.ui.keyword_sets.dialog = None;
         }
     }
     fn finish_keyword_set_dialog(&mut self, dialog: Option<Dialog>) {
@@ -561,23 +561,23 @@ impl Library {
                 self.save_keyword_set(&name, &slots, false);
             }
             Some(Dialog::Rename { from, name, .. }) => {
-                match self.keyword_sets.store.rename(&from, &name) {
+                match self.ui.keyword_sets.store.rename(&from, &name) {
                     Ok(()) => {
-                        self.keyword_sets.list = None;
-                        self.keyword_sets.shown = Shown::Set(name.trim().to_string());
+                        self.ui.keyword_sets.list = None;
+                        self.ui.keyword_sets.shown = Shown::Set(name.trim().to_string());
                     }
                     Err(e) => self
                         .messages
                         .fail(format!("Keyword set not renamed: {e:#}")),
                 }
             }
-            Some(Dialog::Delete(name)) => match self.keyword_sets.store.delete(&name) {
+            Some(Dialog::Delete(name)) => match self.ui.keyword_sets.store.delete(&name) {
                 Ok(()) => {
-                    self.keyword_sets.list = None;
+                    self.ui.keyword_sets.list = None;
                     // Lightroom's or the built-in set of that name, if any, or
                     // Recent Keywords.
-                    let left = self.keyword_sets.sets().get(&name).is_some();
-                    self.keyword_sets.shown = if left {
+                    let left = self.ui.keyword_sets.sets().get(&name).is_some();
+                    self.ui.keyword_sets.shown = if left {
                         Shown::Set(name)
                     } else {
                         Shown::Recent
@@ -593,8 +593,8 @@ impl Library {
             }
             Some(Dialog::Edit(slots)) => {
                 let slots = slots.map(|s| s.trim().to_string());
-                let set = self.keyword_sets.set();
-                self.keyword_sets.shown = match set {
+                let set = self.ui.keyword_sets.set();
+                self.ui.keyword_sets.shown = match set {
                     Some(set) if set.keywords == slots => Shown::Set(set.name),
                     set => Shown::Edited {
                         from: set.map(|s| s.name),
@@ -764,6 +764,15 @@ fn keyword_tile(
     )))
 }
 
+impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target = super::LibraryUi>>
+    super::LibraryHost<C, U>
+{
+    /// Whether one of the section's windows is open.
+    pub(in crate::app) fn keyword_set_dialog_open(&self) -> bool {
+        self.ui.keyword_sets.dialog.is_some()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -857,22 +866,22 @@ mod tests {
     fn the_library_lists_the_keyword_sets_it_is_given() -> anyhow::Result<()> {
         let (d, mut e, _) = crate::app::testing::editor_with_catalog(&["a.RAF"])?;
         let data = crate::environment::data_dir();
-        let keyword_sets = e.core.keyword_sets.clone();
-        let library = e.library.as_mut().unwrap();
+        let keyword_sets = e.core.keyword_sets().clone();
+        let library = e.library_host().unwrap();
         // A list read before the catalog's libraries arrive is read again.
-        library.keyword_sets.store = KeywordSets::default();
-        let built_in = library.keyword_sets.sets().sets.len();
+        library.ui.keyword_sets.store = KeywordSets::default();
+        let built_in = library.ui.keyword_sets.sets().sets.len();
         let own = KeywordSets {
             dir: Some(d.path().join("own")),
             lightroom: None,
         };
         own.save("Studio", &Default::default(), false)?;
-        library.keyword_sets.set_store(own);
-        assert_eq!(library.keyword_sets.sets().sets.len(), built_in + 1);
+        library.ui.keyword_sets.set_store(own);
+        assert_eq!(library.ui.keyword_sets.sets().sets.len(), built_in + 1);
         // The editor's own, in its data folder.
-        library.keyword_sets.set_store(keyword_sets);
+        library.ui.keyword_sets.set_store(keyword_sets);
         assert_eq!(
-            library.keyword_sets.store.dir,
+            library.ui.keyword_sets.store.dir,
             Some(data.join("Keyword Sets"))
         );
         Ok(())
@@ -881,22 +890,22 @@ mod tests {
     #[test]
     fn a_new_keyword_set_is_saved_as_typed_and_shown() -> anyhow::Result<()> {
         let (d, mut e, _) = crate::app::testing::editor_with_catalog(&["a.RAF"])?;
-        let library = e.library.as_mut().unwrap();
-        library.keyword_sets.store = KeywordSets {
+        let mut library = e.library_host().unwrap();
+        library.ui.keyword_sets.store = KeywordSets {
             dir: Some(d.path().join("own")),
             lightroom: None,
         };
         let mut slots: Box<[String; SLOTS]> = Box::default();
         slots[6] = " Studio < Places ".into();
-        library.keyword_sets.dialog = Some(Dialog::New {
+        library.ui.keyword_sets.dialog = Some(Dialog::New {
             name: " Studio ".into(),
             focused: true,
             slots,
         });
-        let dialog = library.keyword_sets.dialog.take();
+        let dialog = library.ui.keyword_sets.dialog.take();
         library.finish_keyword_set_dialog(dialog);
-        assert_eq!(library.keyword_sets.shown, Shown::Set("Studio".into()));
-        let set = library.keyword_sets.set().unwrap();
+        assert_eq!(library.ui.keyword_sets.shown, Shown::Set("Studio".into()));
+        let set = library.ui.keyword_sets.set().unwrap();
         assert_eq!(
             (set.origin, set.keywords[6].as_str()),
             (Origin::Own, "Studio < Places")

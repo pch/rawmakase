@@ -17,7 +17,7 @@ impl Window {
         ctx.enable_accesskit();
         ctx.all_styles_mut(|s| s.animation_time = 0.);
         let (mut e, _) = editor_with_blue_photo(&ctx, Default::default(), true);
-        e.module = Module::Develop;
+        e.core.module = Module::Develop;
         e.onboarding.visible = false;
         setup(&mut e);
         let mut w = Self {
@@ -69,7 +69,7 @@ impl Window {
         self.wait(LABEL_CLICK + 0.05);
     }
     fn exposure(&self) -> f32 {
-        self.e.document.edit.recipe().exposure
+        self.e.core.document.edit.recipe().exposure
     }
     fn shown(&self) -> Recipe {
         self.e.effective_recipe()
@@ -79,7 +79,7 @@ impl Window {
     }
 }
 fn exposed() -> Window {
-    let mut w = Window::new(|e| e.document.edit.setup_mut().exposure = 1.);
+    let mut w = Window::new(|e| e.core.document.edit.setup_mut().exposure = 1.);
     w.at_label("Exposure");
     w
 }
@@ -99,9 +99,9 @@ fn holding_a_label_shows_the_default_until_released_and_edits_nothing() {
     }
     w.button(false);
     assert_eq!((w.shown().exposure, w.rendering()), (1., 1.));
-    assert!(!w.e.document.edit.save_state().needs_save());
-    assert!(!w.e.document.edit.history().can_undo());
-    assert!(!w.e.document.edit.history().in_gesture());
+    assert!(!w.e.core.document.edit.save_state().needs_save());
+    assert!(!w.e.core.document.edit.history().can_undo());
+    assert!(!w.e.core.document.edit.history().in_gesture());
     assert_eq!(w.e.view.selected_setting, None, "a hold is no click");
 }
 
@@ -117,7 +117,7 @@ fn a_label_still_selects_on_a_click_and_resets_on_a_double_click() {
     w.button(true);
     w.button(false);
     assert_eq!(w.exposure(), 0.);
-    let (steps, _) = w.e.document.edit.history().steps();
+    let (steps, _) = w.e.core.document.edit.history().steps();
     assert_eq!(steps.len(), 1);
     assert_eq!(steps[0].name, "Exposure");
 }
@@ -180,29 +180,29 @@ fn an_assistive_edit_made_during_a_peek_is_kept() {
     w.frame(0.1, vec![egui::Event::AccessKitActionRequest(click)]);
     w.wait(0.1);
     let treatment = |r: &Recipe| r.treatment() == Treatment::BlackWhite;
-    assert!(treatment(w.e.document.edit.recipe()));
+    assert!(treatment(w.e.core.document.edit.recipe()));
     assert_eq!((w.shown().exposure, w.exposure()), (0., 1.));
     w.button(false);
     assert_eq!(w.shown().exposure, 1.);
-    assert!(treatment(w.e.document.edit.recipe()));
+    assert!(treatment(w.e.core.document.edit.recipe()));
 }
 
 #[test]
 fn a_peek_is_never_the_photos_thumbnail_and_names_no_step() -> anyhow::Result<()> {
     let mut w = exposed();
     let (_dir, _ctx, mut other, [a, _]) = two_photo_editor()?;
-    w.e.library = other.library.take();
-    w.e.document.catalog_photo = Some(a);
-    w.e.document.path = Some("a.ARW".into());
+    w.e.core.library = other.core.library.take();
+    w.e.core.document.catalog_photo = Some(a);
+    w.e.core.document.path = Some("a.ARW".into());
     assert!(w.e.shows_library_edit());
     w.hold();
     assert!(!w.e.shows_library_edit());
     w.button(false);
     assert!(w.e.shows_library_edit());
-    let before = w.e.document.edit.recipe().clone();
-    w.e.document.edit.setup_mut().contrast = 0.5;
+    let before = w.e.core.document.edit.recipe().clone();
+    w.e.core.document.edit.setup_mut().contrast = 0.5;
     w.e.commit_edit(before, None);
-    let (steps, _) = w.e.document.edit.history().steps();
+    let (steps, _) = w.e.core.document.edit.history().steps();
     assert_ne!(steps[0].name, "Exposure");
     Ok(())
 }
@@ -212,7 +212,7 @@ fn a_peek_ends_with_its_sliders_or_its_photo() {
     let mut w = exposed();
     w.hold();
     assert!(w.e.preview.peek.is_peeking());
-    w.e.module = Module::Library;
+    w.e.core.module = Module::Library;
     w.wait(0.1);
     assert!(!w.e.preview.peek.is_peeking());
     let mut w = exposed();
@@ -221,7 +221,7 @@ fn a_peek_ends_with_its_sliders_or_its_photo() {
     assert!(!w.e.preview.peek.is_peeking());
     w.wait(0.1);
     assert!(!w.e.preview.peek.is_peeking());
-    assert!(!w.e.document.edit.save_state().needs_save());
+    assert!(!w.e.core.document.edit.save_state().needs_save());
 }
 
 #[test]
@@ -241,9 +241,9 @@ fn a_peek_at_a_masks_slider_leaves_its_overlay_on_but_out_of_the_way() {
             })],
             ..Default::default()
         };
-        e.document.edit.setup_mut().masks.push(mask);
+        e.core.document.edit.setup_mut().masks.push(mask);
         e.view.set_tool(Tool::Mask);
-        let mask = e.document.edit.mask_id(0).expect("a mask");
+        let mask = e.core.document.edit.mask_id(0).expect("a mask");
         e.view.masking.select_after_selection(mask, 0, &e.context);
     });
     assert!(matches!(w.e.overlay(), Overlay::Mask { .. }));
@@ -304,5 +304,5 @@ fn a_number_being_typed_is_entered_once_the_label_is_released() {
     w.button(false);
     w.wait(0.016);
     assert_eq!(w.exposure(), 1.);
-    assert_eq!(w.e.document.edit.recipe().vibrance, 0.5);
+    assert_eq!(w.e.core.document.edit.recipe().vibrance, 0.5);
 }

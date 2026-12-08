@@ -217,6 +217,7 @@ fn gpu_clarity_reconstructs_fine_edges_like_the_cpu() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let samples = Arc::new(Samples {
         width: w,
@@ -338,6 +339,7 @@ fn gpu_measured_tails_match_cpu_globally_and_in_masks() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let samples = Arc::new(Samples {
         width: 240,
@@ -547,6 +549,7 @@ fn gpu_preview_preserves_regions_spatial_effects_and_falls_back() -> Result<()> 
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let mut renderer = PreviewRenderer::with_gpu(&Default::default());
     assert!(
@@ -705,6 +708,7 @@ fn a_region_beyond_the_gpu_limits_renders_on_the_cpu_and_keeps_the_gpu() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     p.render(&image, &Recipe::default(), 0, None, Cancel::new(&cancel))
         .unwrap();
@@ -749,6 +753,7 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     // The same with its darkest level lifted to about 2^-6, where Camera Raw's default
     // black adapts to it (`GlobalTone`'s default black).
@@ -1014,6 +1019,7 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
         // Valid extreme channel range whose dark pixels hit the exponent clamp.
         recipes.push(Recipe {
             negative: Some(NegativeConversion {
+                decode: Default::default(),
                 film: FilmType::Colour,
                 base: [1.; 3],
                 dmin: [0.; 3],
@@ -1050,6 +1056,7 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
     // their prints have no lift.
     let dim = Recipe {
         negative: Some(crate::model::negative::NegativeConversion {
+            decode: Default::default(),
             film: crate::model::negative::FilmType::Colour,
             base: [1.25; 3],
             dmin: [0.05; 3],
@@ -1326,6 +1333,7 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let profile = CameraProfile::camera_matrix_default(&metadata)
         .unwrap()
@@ -1634,6 +1642,7 @@ fn panning_never_writes_the_drawn_region() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let recipe = Recipe {
         profile: Some(std::sync::Arc::new(
@@ -1730,6 +1739,7 @@ fn gpu_masks_match_cpu_pixel_stage() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     let n = 4000;
     let samples = Arc::new(Samples {
@@ -1997,6 +2007,7 @@ fn the_device_lets_go_of_a_photo_left_when_the_next_render_uploads_none() -> Res
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let profile = CameraProfile::camera_matrix_default(&metadata)
         .unwrap()
@@ -2088,6 +2099,7 @@ fn kept_stages_present_the_frames_of_a_fresh_renderer() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     let profile = CameraProfile::camera_matrix_default(&metadata)
         .unwrap()
@@ -2179,6 +2191,7 @@ fn an_unsubmitted_pass_leaves_its_kept_colour_unwritten() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let samples = |step: usize| {
         Arc::new(Samples {
@@ -2490,6 +2503,7 @@ fn check_lens_render(
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let cancel = AtomicBool::new(false);
     let mut cpu = PreviewRenderer::default();
@@ -2622,6 +2636,7 @@ fn hdr_fixture() -> (
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let samples = std::sync::Arc::new(Samples {
         width: w,
@@ -3268,6 +3283,7 @@ fn hdr_file_fixture() -> crate::camera_data::CameraImage {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
     .with_hdr(std::sync::Arc::new(hdr))
     .unwrap()
@@ -3487,6 +3503,7 @@ fn gpu_local_laplacian_guided_upsampling_matches_cpu_across_edges() -> Result<()
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let samples = Arc::new(Samples {
         width: w,
@@ -3633,6 +3650,7 @@ fn preview_renderer_uses_shared_gpu_pyramids_for_nr_and_texture_with_cpu_and_exp
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let profile = Arc::new(CameraProfile::camera_matrix_default(&image.metadata).unwrap());
 
@@ -4010,6 +4028,7 @@ fn rendered_s3_tone_controls_match_cpu_and_preserve_default_identity() -> Result
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let samples = Arc::new(Samples {
         width: w,
@@ -4171,6 +4190,7 @@ fn gpu_rendered_exposure_matches_cpu_and_identity() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     let samples = Arc::new(Samples {
         width: w,
@@ -4421,6 +4441,7 @@ fn sliced_upload_cancellation_and_prompt_release_lifecycle() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let profile = CameraProfile::camera_matrix_default(&metadata)
         .unwrap()
@@ -4620,6 +4641,7 @@ fn gpu_halve_rgb_and_sliced_readback_match_cpu() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     let mut cpu_pyramid = crate::develop::pyramid::Pyramid::new(&photo);
 
@@ -4815,6 +4837,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }
     };
     let profile = Arc::new(
@@ -5608,6 +5631,7 @@ fn threshold_photo() -> (
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let profile = crate::camera_profiles::CameraProfile::camera_matrix_default(&metadata)
         .unwrap()
@@ -5828,6 +5852,7 @@ fn judging_keeps_the_photos_gpu_use() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let recipe = Recipe::default();
     let mut gpu = PreviewRenderer::with_gpu(&Default::default());
@@ -5864,7 +5889,7 @@ fn an_unjudged_renderer_counts_no_histogram_but_keeps_its_warnings() -> Result<(
     assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
     gpu.set_judged(false);
     let cancel = AtomicBool::new(false);
-    let mut frame = |clipping: ClipOverlay| {
+    let frame = |gpu: &mut PreviewRenderer, clipping: ClipOverlay| {
         let display = super::Display {
             slot: super::Slot::Whole,
             clipping,
@@ -5887,12 +5912,15 @@ fn an_unjudged_renderer_counts_no_histogram_but_keeps_its_warnings() -> Result<(
             _ => panic!("not presented"),
         }
     };
-    let plain = frame(ClipOverlay::NONE);
+    let plain = frame(&mut gpu, ClipOverlay::NONE);
     assert_eq!(*plain.histogram, Histogram::EMPTY);
-    let warned = frame(ClipOverlay {
-        highlights: true,
-        ..ClipOverlay::NONE
-    });
+    let warned = frame(
+        &mut gpu,
+        ClipOverlay {
+            highlights: true,
+            ..ClipOverlay::NONE
+        },
+    );
     assert_eq!(*warned.histogram, Histogram::EMPTY);
     let (_, _, rgba) = warned.pixels.as_ref().expect("the frame's pixels");
     assert!(
@@ -5901,6 +5929,30 @@ fn an_unjudged_renderer_counts_no_histogram_but_keeps_its_warnings() -> Result<(
             .iter()
             .any(|p| [p[0], p[1], p[2]] == ClipOverlay::HIGHLIGHT_COLOR),
         "the warnings show"
+    );
+    let kept_judged = gpu
+        .gpu()
+        .unwrap()
+        .judged_buffer()
+        .expect("judged buffer allocated")
+        .clone();
+    let _ = frame(&mut gpu, ClipOverlay::NONE);
+    assert_eq!(
+        gpu.gpu().unwrap().judged_buffer(),
+        Some(&kept_judged),
+        "an unjudged frame keeps the judged buffer"
+    );
+    let _ = frame(
+        &mut gpu,
+        ClipOverlay {
+            highlights: true,
+            ..ClipOverlay::NONE
+        },
+    );
+    assert_eq!(
+        gpu.gpu().unwrap().judged_buffer(),
+        Some(&kept_judged),
+        "the next judged frame reuses the kept buffer"
     );
     Ok(())
 }
@@ -6153,6 +6205,7 @@ fn a_threshold_view_leaves_no_cpu_denoised_copy_behind() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let recipe = Recipe {
         profile: Some(Arc::new(
@@ -6376,18 +6429,15 @@ fn an_hdr_threshold_view_on_the_gpu_judges_the_cpu_master() -> Result<()> {
     Ok(())
 }
 
-/// On the GPU too, an HDR master's threshold view leaves the corners a transform
-/// leaves outside the photo unclipped, though sharpening takes their white above
-/// white along its edge: at Fit, at 100% and in a region's drag preview, which reads
-/// the master back on the pyramid level's grid.
-#[test]
-#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
-fn an_hdr_threshold_view_on_the_gpu_shows_the_corners_unclipped() -> Result<()> {
+/// Synthetic identity-matrix camera image and matching HDR-enabled recipe for GPU
+/// HDR threshold corner tests.
+fn synthetic_hdr_image(
+    w: u32,
+    h: u32,
+    pixels: Vec<[f32; 3]>,
+) -> (crate::camera_data::CameraImage, Recipe) {
     use crate::camera_data::{CameraImage, Metadata};
     use crate::camera_profiles::CameraProfile;
-    use crate::develop::{HdrThreshold, PreviewRenderer};
-    use crate::rendered::ClipSide;
-    let (w, h) = (320u32, 240u32);
     let metadata = Metadata {
         width: w,
         height: h,
@@ -6397,24 +6447,39 @@ fn an_hdr_threshold_view_on_the_gpu_shows_the_corners_unclipped() -> Result<()> 
         cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         ..Default::default()
     };
-    // A dark photo, which nothing takes above white.
     let image = CameraImage {
         width: w,
         height: h,
-        pixels: vec![[0.02, 0.02, 0.01]; (w * h) as usize].into(),
+        pixels: pixels.into(),
         metadata,
         recovered: Default::default(),
         fast: false,
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let mut recipe = Recipe {
         profile: CameraProfile::camera_matrix_default(&image.metadata).map(std::sync::Arc::new),
-        sharpening: 1.,
         ..Default::default()
     };
     recipe.hdr.enabled = true;
+    (image, recipe)
+}
+
+/// On the GPU too, an HDR master's threshold view leaves the corners a transform
+/// leaves outside the photo unclipped, though sharpening takes their white above
+/// white along its edge: at Fit, at 100% and in a region's drag preview, which reads
+/// the master back on the pyramid level's grid.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn an_hdr_threshold_view_on_the_gpu_shows_the_corners_unclipped() -> Result<()> {
+    use crate::develop::{HdrThreshold, PreviewRenderer};
+    use crate::rendered::ClipSide;
+    let (w, h) = (320u32, 240u32);
+    // A dark photo, which nothing takes above white.
+    let (image, mut recipe) = synthetic_hdr_image(w, h, vec![[0.02, 0.02, 0.01]; (w * h) as usize]);
+    recipe.sharpening = 1.;
     recipe.transform.rotate = 10.;
     recipe.transform.scale = 0.8;
     let mut renderer = PreviewRenderer::with_gpu(&Default::default());
@@ -6453,41 +6518,15 @@ fn an_hdr_threshold_view_on_the_gpu_shows_the_corners_unclipped() -> Result<()> 
 #[test]
 #[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
 fn an_hdr_threshold_view_on_the_gpu_marks_the_corners_on_its_grid() -> Result<()> {
-    use crate::camera_data::{CameraImage, Metadata};
-    use crate::camera_profiles::CameraProfile;
     use crate::develop::{HdrThreshold, PreviewRenderer};
     use crate::rendered::ClipSide;
     let (w, h) = (128u32, 65u32);
-    let metadata = Metadata {
-        width: w,
-        height: h,
-        wb: [1.; 3],
-        daylight_wb: [1.; 3],
-        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
-        cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
-        ..Default::default()
-    };
-    let image = CameraImage {
-        width: w,
-        height: h,
-        pixels: (0..w * h)
-            .map(|i| [0.05 + 0.3 * (i % w) as f32 / w as f32; 3])
-            .collect::<Vec<_>>()
-            .into(),
-        metadata,
-        recovered: Default::default(),
-        fast: false,
-        scale_factor: 1.,
-        scale_clipped: 0,
-        hdr: Default::default(),
-    };
-    let mut recipe = Recipe {
-        profile: CameraProfile::camera_matrix_default(&image.metadata).map(std::sync::Arc::new),
-        sharpening: 0.,
-        exposure: 3.,
-        ..Default::default()
-    };
-    recipe.hdr.enabled = true;
+    let pixels = (0..w * h)
+        .map(|i| [0.05 + 0.3 * (i % w) as f32 / w as f32; 3])
+        .collect();
+    let (image, mut recipe) = synthetic_hdr_image(w, h, pixels);
+    recipe.sharpening = 0.;
+    recipe.exposure = 3.;
     recipe.transform.rotate = 10.;
     let mut renderer = PreviewRenderer::with_gpu(&Default::default());
     let display = super::Display {

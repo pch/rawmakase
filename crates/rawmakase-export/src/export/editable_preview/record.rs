@@ -73,6 +73,10 @@ pub(super) fn of(
         dng_matrix_profile_signature,
         source,
         hdr_source,
+        // Only a rendered file is a linear scan, which the copy refuses below.
+        linear_scan: _,
+        // An editable preview carries no infrared plane: the copy opens without one.
+        has_infrared: _,
         levels,
         // The user's imported lens profiles, matched again when the copy
         // opens, as `photo::open` matches them.

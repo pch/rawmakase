@@ -8,7 +8,7 @@ use crate::catalog::PhotoId;
 use crate::catalog_session::KeywordListEdit;
 use anyhow::Result;
 
-fn names(library: &super::Library, id: PhotoId) -> Vec<String> {
+fn names(library: &super::LibraryCore, id: PhotoId) -> Vec<String> {
     library
         .session
         .photos()
@@ -18,7 +18,7 @@ fn names(library: &super::Library, id: PhotoId) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn listed(library: &super::Library) -> Vec<String> {
+fn listed(library: &super::LibraryCore) -> Vec<String> {
     library
         .session
         .keywords()
@@ -30,7 +30,7 @@ fn listed(library: &super::Library) -> Vec<String> {
 #[test]
 fn a_keyword_chosen_by_id_is_that_one_among_duplicates() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.session.catalog().db_for_tests().execute_batch(
         "INSERT INTO keywords(id, name, parent) VALUES (1, 'A', NULL), (2, 'Dup', 1), (3, 'B', NULL), (4, 'Dup', 3);",
     )?;
@@ -61,7 +61,7 @@ fn a_keyword_chosen_by_id_is_that_one_among_duplicates() -> Result<()> {
 #[test]
 fn deleting_a_keyword_and_its_children_is_one_step_undo_puts_back() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.edit_descriptive(
         &ids,
         DescriptiveEdit::AddKeywords(vec![vec!["Places".into(), "Paris".into()]]),
@@ -72,25 +72,25 @@ fn deleting_a_keyword_and_its_children_is_one_step_undo_puts_back() -> Result<()
         .find_typed_keyword(&["Places".into()])?
         .unwrap();
     e.sync_undo();
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.edit_keyword_list(KeywordListEdit::Delete(vec![places]), "Delete Keyword");
-    assert!(listed(library).is_empty());
-    assert!(names(library, ids[0]).is_empty());
+    assert!(listed(&library).is_empty());
+    assert!(names(&library, ids[0]).is_empty());
     e.sync_undo();
-    assert_eq!(e.undo_log.len(), (2, 0));
+    assert_eq!(e.core.undo_log.len(), (2, 0));
     e.undo();
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert_eq!(listed(library), ["Places", "Paris"]);
     assert_eq!(names(library, ids[1]), ["Paris < Places"]);
-    assert!(e.messages.line().starts_with("Undo Delete Keyword"));
+    assert!(e.core.messages.line().starts_with("Undo Delete Keyword"));
     e.redo();
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert!(listed(library).is_empty());
     assert!(names(library, ids[0]).is_empty());
     // And back again, then the keyword itself is undone.
     e.undo();
     e.undo();
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert!(names(library, ids[0]).is_empty());
     Ok(())
 }
@@ -98,7 +98,7 @@ fn deleting_a_keyword_and_its_children_is_one_step_undo_puts_back() -> Result<()
 #[test]
 fn rename_create_and_purge_are_each_undone() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.edit_descriptive(&ids, DescriptiveEdit::AddKeywords(vec![vec!["Sea".into()]]))?;
     let sea = library
         .session
@@ -112,7 +112,7 @@ fn rename_create_and_purge_are_each_undone() -> Result<()> {
         },
         "Rename Keyword",
     );
-    assert_eq!(names(library, ids[0]), ["Ocean"]);
+    assert_eq!(names(&library, ids[0]), ["Ocean"]);
     library.edit_keyword_list(
         KeywordListEdit::Create {
             name: "Unused".into(),
@@ -130,14 +130,17 @@ fn rename_create_and_purge_are_each_undone() -> Result<()> {
     );
     assert!(library.messages.line().contains("is already taken"));
     library.edit_keyword_list(KeywordListEdit::PurgeUnused, "Purge Unused Keywords");
-    assert_eq!(listed(library), ["Ocean"]);
+    assert_eq!(listed(&library), ["Ocean"]);
     e.sync_undo();
     e.undo();
-    assert_eq!(listed(e.library.as_ref().unwrap()), ["Ocean", "Unused"]);
+    assert_eq!(
+        listed(e.core.library.as_ref().unwrap()),
+        ["Ocean", "Unused"]
+    );
     e.undo();
-    assert_eq!(listed(e.library.as_ref().unwrap()), ["Ocean"]);
+    assert_eq!(listed(e.core.library.as_ref().unwrap()), ["Ocean"]);
     e.undo();
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert_eq!(names(library, ids[0]), ["Sea"]);
     Ok(())
 }
@@ -145,7 +148,7 @@ fn rename_create_and_purge_are_each_undone() -> Result<()> {
 #[test]
 fn a_set_button_finds_its_keyword_as_typed_and_toggles_it() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.edit_descriptive(
         &ids[..1],
         DescriptiveEdit::AddKeywords(vec![vec!["Places".into(), "Paris".into()]]),
@@ -158,7 +161,7 @@ fn a_set_button_finds_its_keyword_as_typed_and_toggles_it() -> Result<()> {
     let mut slots: [String; 9] = Default::default();
     slots[0] = "paris".into();
     slots[1] = "New One".into();
-    library.keyword_sets.shown = Shown::Edited {
+    library.ui.keyword_sets.shown = Shown::Edited {
         from: None,
         slots: Box::new(slots),
     };
@@ -171,16 +174,16 @@ fn a_set_button_finds_its_keyword_as_typed_and_toggles_it() -> Result<()> {
     ));
     // Only one photo has it: added to both, no new keyword made.
     library.click_keyword_slot(0);
-    assert_eq!(names(library, ids[1]), ["Paris < Places"]);
-    assert_eq!(listed(library), ["Places", "Paris"]);
+    assert_eq!(names(&library, ids[1]), ["Paris < Places"]);
+    assert_eq!(listed(&library), ["Places", "Paris"]);
     // All have it: removed from both.
     library.sync_fields();
     library.click_keyword_slot(0);
-    assert!(names(library, ids[0]).is_empty() && names(library, ids[1]).is_empty());
+    assert!(names(&library, ids[0]).is_empty() && names(&library, ids[1]).is_empty());
     // A keyword the catalog lacks is made, as typed.
     library.sync_fields();
     library.click_keyword_slot(1);
-    assert_eq!(names(library, ids[0]), ["New One"]);
+    assert_eq!(names(&library, ids[0]), ["New One"]);
     // An empty slot does nothing.
     library.click_keyword_slot(2);
     Ok(())
@@ -189,12 +192,12 @@ fn a_set_button_finds_its_keyword_as_typed_and_toggles_it() -> Result<()> {
 #[test]
 fn recent_keywords_fill_the_top_row_first_and_toggle_by_id() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.select(Some(ids[0]));
     for name in ["One", "Two"] {
         library.edit_descriptive(&ids, DescriptiveEdit::AddKeywords(vec![vec![name.into()]]))?;
     }
-    library.keyword_sets.shown = Shown::Recent;
+    library.ui.keyword_sets.shown = Shown::Recent;
     let slots = library.keyword_slots();
     let label = |slot: &Slot| match slot {
         Slot::Keyword { label, .. } => label.clone(),
@@ -204,7 +207,7 @@ fn recent_keywords_fill_the_top_row_first_and_toggle_by_id() -> Result<()> {
     assert_eq!(label(&slots[KEYPAD[1]]), "One");
     library.sync_fields();
     library.click_keyword_slot(KEYPAD[0]);
-    assert_eq!(names(library, ids[0]), ["One"]);
+    assert_eq!(names(&library, ids[0]), ["One"]);
     Ok(())
 }
 
@@ -212,18 +215,18 @@ fn recent_keywords_fill_the_top_row_first_and_toggle_by_id() -> Result<()> {
 fn option_digits_apply_a_slot_but_nothing_runs_behind_a_keyword_window() -> Result<()> {
     use eframe::egui::{Key, Modifiers};
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.select(Some(ids[0]));
     let mut slots: [String; 9] = Default::default();
     slots[0] = "Sea".into();
-    library.keyword_sets.shown = Shown::Edited {
+    library.ui.keyword_sets.shown = Shown::Edited {
         from: None,
         slots: Box::new(slots),
     };
     press(&mut e, Key::Num1, Modifiers::ALT);
-    assert_eq!(names(e.library.as_ref().unwrap(), ids[0]), ["Sea"]);
+    assert_eq!(names(e.core.library.as_ref().unwrap(), ids[0]), ["Sea"]);
     // Behind Delete's question, neither the slot's key nor Undo runs.
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     let sea = library
         .session
         .catalog()
@@ -233,7 +236,7 @@ fn option_digits_apply_a_slot_but_nothing_runs_behind_a_keyword_window() -> Resu
     assert!(e.keyword_dialog_open());
     press(&mut e, Key::Num1, Modifiers::ALT);
     press(&mut e, Key::Z, Modifiers::COMMAND);
-    assert_eq!(names(e.library.as_ref().unwrap(), ids[0]), ["Sea"]);
+    assert_eq!(names(e.core.library.as_ref().unwrap(), ids[0]), ["Sea"]);
     assert!(e.keyword_dialog_open());
     Ok(())
 }
@@ -241,7 +244,7 @@ fn option_digits_apply_a_slot_but_nothing_runs_behind_a_keyword_window() -> Resu
 #[test]
 fn the_arrow_shows_one_keyword_s_photos_beside_another_of_its_name() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.edit_descriptive(
         &ids[..1],
         DescriptiveEdit::AddKeywords(vec![vec!["France".into(), "Paris".into()]]),
@@ -251,8 +254,8 @@ fn the_arrow_shows_one_keyword_s_photos_beside_another_of_its_name() -> Result<(
         DescriptiveEdit::AddKeywords(vec![vec!["Texas".into(), "Paris".into()]]),
     )?;
     // Named apart on both photos.
-    assert_eq!(names(library, ids[0]), ["Paris < France"]);
-    assert_eq!(names(library, ids[1]), ["Paris < Texas"]);
+    assert_eq!(names(&library, ids[0]), ["Paris < France"]);
+    assert_eq!(names(&library, ids[1]), ["Paris < Texas"]);
     let texas_paris = library
         .session
         .catalog()
@@ -267,12 +270,12 @@ fn the_arrow_shows_one_keyword_s_photos_beside_another_of_its_name() -> Result<(
         .find_typed_keyword(&["France".into()])?
         .unwrap();
     library.edit_keyword_list(KeywordListEdit::Delete(vec![france]), "Delete Keyword");
-    assert_eq!(names(library, ids[1]), ["Paris < Texas"]);
+    assert_eq!(names(&library, ids[1]), ["Paris < Texas"]);
     assert_eq!(library.shown(), [ids[1]]);
     // And back, with Undo.
     e.sync_undo();
     e.undo();
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert_eq!(names(library, ids[1]), ["Paris < Texas"]);
     assert_eq!(library.shown(), [ids[1]]);
     Ok(())
@@ -281,7 +284,7 @@ fn the_arrow_shows_one_keyword_s_photos_beside_another_of_its_name() -> Result<(
 #[test]
 fn a_keyword_kept_chosen_by_its_name_alone_chooses_every_keyword_of_it() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     for (id, parent) in [(ids[0], "France"), (ids[1], "Texas")] {
         library.edit_descriptive(
             &[id],
@@ -325,7 +328,7 @@ fn a_keyword_kept_chosen_by_its_name_alone_chooses_every_keyword_of_it() -> Resu
 #[test]
 fn undoing_a_rename_keeps_the_keyword_chosen_in_the_filter() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.edit_descriptive(
         &ids[..1],
         DescriptiveEdit::AddKeywords(vec![vec!["Sea".into()]]),
@@ -338,7 +341,7 @@ fn undoing_a_rename_keeps_the_keyword_chosen_in_the_filter() -> Result<()> {
     library.show_keyword(sea);
     assert_eq!(library.shown(), [ids[0]]);
     e.sync_undo();
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.edit_keyword_list(
         KeywordListEdit::Rename {
             id: sea,
@@ -349,12 +352,12 @@ fn undoing_a_rename_keeps_the_keyword_chosen_in_the_filter() -> Result<()> {
     assert_eq!(library.shown(), [ids[0]]);
     e.sync_undo();
     e.undo();
-    assert_eq!(e.library.as_ref().unwrap().shown(), [ids[0]]);
+    assert_eq!(e.core.library.as_ref().unwrap().shown(), [ids[0]]);
     e.redo();
-    assert_eq!(e.library.as_ref().unwrap().shown(), [ids[0]]);
+    assert_eq!(e.core.library.as_ref().unwrap().shown(), [ids[0]]);
     // Gone, its name chooses no other keyword that takes it later.
     e.undo();
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.edit_keyword_list(KeywordListEdit::Delete(vec![sea]), "Delete Keyword");
     library.edit_descriptive(
         &ids[1..],

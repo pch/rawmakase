@@ -14,7 +14,7 @@ use crate::app::preferences::hint;
 use crate::app::ui::theme;
 use crate::app::ui::widgets::form_row;
 use eframe::egui;
-use rawmakase_extensions::protocol::controls::{Control, ControlKind, validate};
+use rawmakase_extensions::protocol::controls::{Control, ControlKind};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -34,24 +34,6 @@ pub(in crate::app) enum Action {
         folder: bool,
         extensions: Vec<String>,
     },
-}
-
-/// Takes a tree the program sent, when it validates.
-pub(super) fn take(view: &mut PanelView, controls: Vec<Control>) {
-    view.waiting = false;
-    match validate(&controls) {
-        Ok(()) => {
-            view.controls = controls;
-            view.error = None;
-            view.drafts.clear();
-            view.sent.clear();
-        }
-        Err(why) => {
-            view.error = Some(format!(
-                "The extension sent a panel that can't be drawn: {why}"
-            ))
-        }
-    }
 }
 
 /// The drafts of `view` that differ from what the program last has: the

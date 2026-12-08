@@ -8,7 +8,6 @@
 //! after everything else in the frame, just before the frame's pending work (save,
 //! close): see [`Editor::develop_key_steps`].
 use crate::app::Editor;
-use crate::app::history::Step;
 use crate::app::shell::frame_keys::FrameKeys;
 #[cfg(test)]
 use crate::app::shell::frame_keys::press_from_egui;
@@ -150,8 +149,9 @@ impl Editor {
             return;
         }
         // A drag, a wheel scroll or a dial turn still under way keeps the settings.
-        let held = ctx.input(|i| i.pointer.any_down()) || self.document.edit.history().in_gesture();
-        let photo = self.document.metadata.clone();
+        let held =
+            ctx.input(|i| i.pointer.any_down()) || self.core.document.edit.history().in_gesture();
+        let photo = self.core.document.metadata.clone();
         for (press, action) in actions {
             keys.take_press(&press);
             match action {
@@ -171,19 +171,28 @@ impl Editor {
                     else {
                         continue;
                     };
-                    let id = selected.for_photo(photo.as_ref());
-                    let value = id.value(self.document.edit.recipe());
-                    let stepped = id.key_stepped(value, size, up);
+                    let outcome = {
+                        let mut preview = self.core.document.edit.recipe().clone();
+                        crate::app::develop::ops::apply_key_steps(
+                            &mut preview,
+                            selected,
+                            None,
+                            &[(size, up)],
+                            photo.as_ref(),
+                        )
+                    };
                     // At the end of the slider: nothing changes, and no step.
-                    if stepped == value {
+                    let Some(step) = outcome.and_then(|o| o.step()) else {
                         continue;
-                    }
-                    let step = Step::new(id.descriptor().label, id.text(stepped));
+                    };
                     self.change_edit(Some(step), |r| {
-                        crate::model::edit::change_setting(r, id, photo.as_ref(), |r| {
-                            let value = id.value_mut(r);
-                            *value = id.key_stepped(*value, size, up);
-                        })
+                        crate::app::develop::ops::apply_key_steps(
+                            r,
+                            selected,
+                            None,
+                            &[(size, up)],
+                            photo.as_ref(),
+                        );
                     });
                     self.schedule_frame();
                 }
@@ -195,7 +204,7 @@ impl Editor {
     /// closing, being left for files dropped on the window, or waiting to close.
     pub(in crate::app) fn basic_keys_ready(&self, ctx: &egui::Context) -> bool {
         self.require_develop().is_ok()
-            && !self.activity.is_busy()
+            && !self.core.activity.is_busy()
             && !self.onboarding.visible
             && !self.workspace_modal()
             && !ctx.text_edit_focused()

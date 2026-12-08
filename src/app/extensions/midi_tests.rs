@@ -163,8 +163,9 @@ fn editor(dir: &Path) -> (Editor, Vec<PhotoId>) {
         wb: [1.; 3],
         ..Default::default()
     };
-    e.document.metadata = Some(metadata.clone());
-    e.document
+    e.core.document.metadata = Some(metadata.clone());
+    e.core
+        .document
         .set_image(Arc::new(crate::camera_data::CameraImage {
             recovered: Default::default(),
             width: 12,
@@ -175,6 +176,7 @@ fn editor(dir: &Path) -> (Editor, Vec<PhotoId>) {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }));
     let photos = dir.join("photos");
     std::fs::create_dir(&photos).unwrap();
@@ -192,8 +194,8 @@ fn editor(dir: &Path) -> (Editor, Vec<PhotoId>) {
     for _ in 1..4 {
         ids.push(library.navigate(*ids.last().unwrap(), 1).unwrap());
     }
-    e.library = Some(Box::new(library));
-    e.module = Module::Develop;
+    e.set_library(library);
+    e.core.module = Module::Develop;
     (e, ids)
 }
 
@@ -209,7 +211,7 @@ fn pump(e: &mut Editor, what: &str, done: impl Fn(&Editor) -> bool) {
         assert!(
             Instant::now() < until,
             "timed out waiting for {what}; top bar: {}",
-            e.messages.line()
+            e.core.messages.line()
         );
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -234,18 +236,19 @@ fn enable_midi(data: &Path) {
 
 /// The program start's number while MIDI runs.
 fn session(e: &Editor) -> Option<u64> {
-    e.extensions.get(MIDI)?.run.as_ref().map(|r| r.number)
+    e.core.extensions.get(MIDI)?.run.as_ref().map(|r| r.number)
 }
 /// Whether `device` is connected in `epoch` in the current program start.
 fn connected(e: &Editor, device: &str, epoch: u64) -> bool {
-    e.extensions
+    e.core
+        .extensions
         .get(MIDI)
         .and_then(|m| m.run.as_ref())
         .is_some_and(|r| r.devices.current("midi", device, epoch).is_some())
 }
 
 fn exposure(e: &Editor) -> f32 {
-    e.document.edit.recipe().exposure
+    e.core.document.edit.recipe().exposure
 }
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-4
@@ -311,13 +314,13 @@ fn devices_drive_the_editor_through_the_midi_program() {
     let original = std::fs::read(data.join("midi.json")).unwrap();
     plug(&inputs, &["a", "b"]);
     let (mut e, photos) = editor(dir.path());
-    e.extensions = Host::with_bundled_for_tests(
+    e.core.extensions = Host::with_bundled_for_tests(
         &data,
         MIDI,
         launch("midi_program", INPUTS, &inputs),
         rawmakase_extensions::session::QUEUE,
     );
-    assert_eq!(e.extensions.get(MIDI).unwrap().origin, Origin::Bundled);
+    assert_eq!(e.core.extensions.get(MIDI).unwrap().origin, Origin::Bundled);
     pump(&mut e, "both devices", |e| {
         connected(e, "1", 1) && connected(e, "2", 1)
     });
@@ -343,12 +346,12 @@ fn devices_drive_the_editor_through_the_midi_program() {
     // The photo dial does nothing in the Library grid, and that tick counts
     // for nothing: the first tick in the Loupe moves, then one per detent of
     // two.
-    e.module = Module::Library;
-    let selected = |e: &Editor| e.library.as_ref().unwrap().selected();
+    e.core.module = Module::Library;
+    let selected = |e: &Editor| e.core.library.as_ref().unwrap().selected();
     send(&inputs, "a", &["b0 30 01"]);
     pump_for(&mut e, Duration::from_millis(250));
     assert_eq!(selected(&e), Some(photos[0]), "the grid ignores the dial");
-    e.library.as_mut().unwrap().open_loupe();
+    e.library_host().unwrap().open_loupe();
     send(&inputs, "a", &["b0 30 01"]);
     pump(&mut e, "the first Loupe tick", |e| {
         selected(e) == Some(photos[1])
@@ -361,13 +364,13 @@ fn devices_drive_the_editor_through_the_midi_program() {
     // A gesture, then input queued behind a disconnection and a
     // reconnection: none of it runs, the gesture and the held Shift end.
     // Exposure is at the top of its slider: the dials turn it down.
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     let before = exposure(&e);
     send(&inputs, "a", &["b0 21 7f"]);
     pump(&mut e, "a turn", |e| exposure(e) < before);
     let turned = exposure(&e);
     assert!(matches!(
-        e.automation.turn_source(),
+        e.core.automation.turn_source(),
         Some(Source::Device { .. })
     ));
     send(
@@ -384,7 +387,7 @@ fn devices_drive_the_editor_through_the_midi_program() {
         connections(&inputs, "a") == 2
     });
     assert!(
-        !e.automation.has_turn(),
+        !e.core.automation.has_turn(),
         "the disconnection ended the gesture"
     );
     send(&inputs, "a", &["b0 21 01"]);
@@ -409,21 +412,21 @@ fn devices_drive_the_editor_through_the_midi_program() {
     pump(&mut e, "input b read again", |_| {
         connections(&inputs, "b") == 2
     });
-    assert!(!e.automation.has_turn(), "the crash ended the gesture");
-    assert_eq!(e.extensions.get(MIDI).unwrap().crashes, 1);
+    assert!(!e.core.automation.has_turn(), "the crash ended the gesture");
+    assert_eq!(e.core.extensions.get(MIDI).unwrap().crashes, 1);
     send(&inputs, "b", &["b0 21 7f"]);
     pump(&mut e, "a turn after the restart", |e| {
         exposure(e) < before_restart
     });
     // A turn that applied is useful work.
-    assert_eq!(e.extensions.get(MIDI).unwrap().crashes, 0);
+    assert_eq!(e.core.extensions.get(MIDI).unwrap().crashes, 0);
     send(&inputs, "b", &["90 5f 7f"]);
     pump(&mut e, "the undo", |e| near(exposure(e), before_restart));
 
     // Disabled, its operations are refused, even one already read, and its
     // program stops.
-    let index = e.extensions.index(MIDI).unwrap();
-    e.extensions.extensions[index].entry.enabled = false;
+    let index = e.core.extensions.index(MIDI).unwrap();
+    e.core.extensions.extensions[index].entry.enabled = false;
     let operate = ProgramRequest::AdapterOperate(AdapterOperate {
         adapter: "midi".into(),
         device: "2".into(),
@@ -433,18 +436,23 @@ fn devices_drive_the_editor_through_the_midi_program() {
             ticks: 1,
         }],
     });
-    let Answer::Now(Err(refused)) =
-        e.extensions
-            .program_request(index, 0, operate, &mut |_| unreachable!(), &mut Vec::new())
-    else {
+    let Answer::Now(Err(refused)) = e.core.extensions.program_request(
+        index,
+        0,
+        operate,
+        &mut |_| unreachable!(),
+        &mut Vec::new(),
+    ) else {
         panic!("a disabled extension's operation is answered at once, refused");
     };
     assert_eq!(refused.code, ErrorCode::Other("adapter_disabled".into()));
-    e.extensions.extensions[index].entry.enabled = true;
+    e.core.extensions.extensions[index].entry.enabled = true;
     e.set_extension_enabled(MIDI, false);
     assert!(session(&e).is_none());
-    assert!(!e.extensions.device_current(first + 1, 1, 1));
-    e.extensions.stop(Instant::now() + Duration::from_secs(2));
+    assert!(!e.core.extensions.device_current(first + 1, 1, 1));
+    e.core
+        .extensions
+        .stop(Instant::now() + Duration::from_secs(2));
 }
 
 /// Three starts that each do their handshake and report a device, then
@@ -458,20 +466,22 @@ fn three_starts_that_crash_after_connecting_fail_the_extension() {
     plug(&inputs, &["a"]);
     std::fs::write(inputs.join("crash"), b"").unwrap();
     let (mut e, _) = editor(dir.path());
-    e.extensions = Host::with_bundled_for_tests(
+    e.core.extensions = Host::with_bundled_for_tests(
         &data,
         MIDI,
         launch("midi_program", INPUTS, &inputs),
         rawmakase_extensions::session::QUEUE,
     );
-    pump(&mut e, "Failed", |e| e.extensions.get(MIDI).unwrap().failed);
-    let midi = e.extensions.get(MIDI).unwrap();
+    pump(&mut e, "Failed", |e| {
+        e.core.extensions.get(MIDI).unwrap().failed
+    });
+    let midi = e.core.extensions.get(MIDI).unwrap();
     assert_eq!(midi.crashes, super::CRASHES);
     assert!(midi.run.is_none());
-    assert_eq!(e.extensions.next_number, 4, "three starts");
+    assert_eq!(e.core.extensions.next_number, 4, "three starts");
     pump_for(&mut e, Duration::from_millis(50));
     assert!(
-        e.extensions.get(MIDI).unwrap().run.is_none(),
+        e.core.extensions.get(MIDI).unwrap().run.is_none(),
         "Failed stays stopped"
     );
 }
@@ -541,7 +551,7 @@ fn a_disconnection_overtakes_a_full_queue() {
     std::fs::create_dir(&script).unwrap();
     let (mut e, _) = editor(dir.path());
     enable_midi(&data);
-    e.extensions =
+    e.core.extensions =
         Host::with_bundled_for_tests(&data, MIDI, launch("scripted_adapter", SCRIPT, &script), 4);
     // The second poll starts the program; then nothing is read until it has
     // sent everything.
@@ -573,7 +583,9 @@ fn a_disconnection_overtakes_a_full_queue() {
         assert_eq!(replies[id], "channel_full", "{id}");
     }
     assert_eq!(exposure(&e), 0., "no operation changed the editor");
-    e.extensions.stop(Instant::now() + Duration::from_secs(2));
+    e.core
+        .extensions
+        .stop(Instant::now() + Duration::from_secs(2));
 }
 
 /// On its first start the extension takes the core's `midi.json` over: a
@@ -597,7 +609,7 @@ fn the_cores_midi_settings_are_copied_once_and_left() {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        e.extensions = Host::with_bundled_for_tests(data, MIDI, missing.clone(), 64);
+        e.core.extensions = Host::with_bundled_for_tests(data, MIDI, missing.clone(), 64);
         for _ in 0..2 {
             let (outcomes, _) = e.extensions_poll(Instant::now());
             e.extension_outcomes(outcomes);
@@ -623,7 +635,7 @@ fn the_cores_midi_settings_are_copied_once_and_left() {
     std::fs::create_dir_all(other.join("midi.json")).unwrap();
     let (e, outcomes) = start(&other);
     assert!(
-        format!("{outcomes:?} {}", e.messages.line()).contains("wasn't copied"),
+        format!("{outcomes:?} {}", e.core.messages.line()).contains("wasn't copied"),
         "{outcomes:?}"
     );
     assert!(
@@ -696,36 +708,39 @@ fn the_built_program_runs_its_page() {
     let data = dir.path().join("data");
     let (mut e, _) = editor(dir.path());
     enable_midi(&data);
-    e.extensions = Host::with_search_dirs_for_tests(&data, vec![target]);
+    e.core.extensions = Host::with_search_dirs_for_tests(&data, vec![target]);
     pump(&mut e, "the program", |e| {
-        e.extensions
+        e.core
+            .extensions
             .get(MIDI)
             .unwrap()
             .run
             .as_ref()
             .is_some_and(|r| r.ready())
     });
-    e.extensions.open_panel(MIDI, "devices").unwrap();
+    e.core.extensions.open_panel(MIDI, "devices").unwrap();
     pump(&mut e, "its page", |e| {
-        e.extensions
+        e.core
+            .extensions
             .panel(MIDI, "devices")
             .is_some_and(|p| !p.waiting && !p.controls.is_empty())
     });
     let page = format!(
         "{:?}",
-        e.extensions.panel(MIDI, "devices").unwrap().controls
+        e.core.extensions.panel(MIDI, "devices").unwrap().controls
     );
     assert!(page.contains("add-loupedeck"), "{page}");
     if cfg!(not(any(target_os = "macos", target_os = "windows"))) {
         assert!(page.contains("supported on macOS and Windows"), "{page}");
     }
-    e.extensions
+    e.core
+        .extensions
         .panel_clicked(MIDI, "devices", "add-loupedeck")
         .unwrap();
     pump(&mut e, "the device", |e| {
         format!(
             "{:?}",
-            e.extensions.panel(MIDI, "devices").unwrap().controls
+            e.core.extensions.panel(MIDI, "devices").unwrap().controls
         )
         .contains("\"name\"")
     });
@@ -733,8 +748,10 @@ fn the_built_program_runs_its_page() {
     assert_eq!(saved.devices.len(), 1);
     assert_eq!(saved.devices[0].profile, Profile::Loupedeck);
     // Nothing reported a device: Linux lists no inputs, and none is chosen.
-    assert!(!e.extensions.device_current(1, 1, 1));
-    e.extensions.stop(Instant::now() + Duration::from_secs(2));
+    assert!(!e.core.extensions.device_current(1, 1, 1));
+    e.core
+        .extensions
+        .stop(Instant::now() + Duration::from_secs(2));
 }
 
 /// Disconnecting a device mid-gesture ends both the automation turn and the
@@ -745,7 +762,7 @@ fn end_device_gesture_finishes_open_history_gesture() {
 
     let dir = tempfile::tempdir().unwrap();
     let (mut e, _) = editor(dir.path());
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     let ctx = e.context.clone();
     let source = Source::Device {
         session: 1,
@@ -761,16 +778,16 @@ fn end_device_gesture_finishes_open_history_gesture() {
         &ctx,
     )
     .unwrap();
-    assert!(e.automation.has_turn());
+    assert!(e.core.automation.has_turn());
     assert!(
-        e.document.edit.history().in_gesture(),
+        e.core.document.edit.history().in_gesture(),
         "dial turn should open a History gesture"
     );
     // Device 1/1/1 is not current in the inert host, matching a disconnect.
     e.extensions_poll(Instant::now());
-    assert!(!e.automation.has_turn());
+    assert!(!e.core.automation.has_turn());
     assert!(
-        !e.document.edit.history().in_gesture(),
+        !e.core.document.edit.history().in_gesture(),
         "ending a disconnected device's turn must also finish the History gesture"
     );
 }

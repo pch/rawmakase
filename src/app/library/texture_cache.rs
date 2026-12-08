@@ -22,6 +22,8 @@ pub(super) struct LibraryTextureCache {
     screen: HashMap<ScreenKey, (u64, egui::TextureHandle)>,
     screen_revision: u64,
     zoom_region: Option<(u64, egui::TextureHandle)>,
+    /// Compare's 1:1 regions, the select's and the candidate's.
+    compare_regions: [Option<(u64, egui::TextureHandle)>; 2],
 }
 
 impl LibraryTextureCache {
@@ -155,10 +157,7 @@ impl LibraryTextureCache {
     /// Drops the Loupe 1:1 region GPU texture whenever `regions.region` was
     /// released, cleared or replaced. Needs no [`egui::Context`].
     pub(super) fn prune_zoom(&mut self, regions: &Regions) {
-        let current = regions.region.as_ref().map(|(buf, _)| buf.generation());
-        if self.zoom_region.as_ref().map(|(g, _)| *g) != current {
-            self.zoom_region = None;
-        }
+        prune_region(&mut self.zoom_region, regions);
     }
 
     /// Returns the GPU texture for the Loupe's 1:1 region buffer, uploading on
@@ -170,29 +169,68 @@ impl LibraryTextureCache {
         ctx: &egui::Context,
         buf: &mut RgbBuffer,
     ) -> Option<&egui::TextureHandle> {
-        let generation = buf.generation();
-        let needs_upload = self
-            .zoom_region
-            .as_ref()
-            .is_none_or(|(cached, _)| *cached != generation);
-        if needs_upload {
-            let pixels = buf.take_pixels()?;
-            let handle = upload_rgb(
-                ctx,
-                "library-loupe-region".to_owned(),
-                buf.usize_size(),
-                &pixels,
-                egui::TextureOptions::NEAREST,
-            );
-            self.zoom_region = Some((generation, handle));
-        }
-        self.zoom_region.as_ref().map(|(_, t)| t)
+        region_texture(&mut self.zoom_region, ctx, "library-loupe-region", buf)
+    }
+
+    /// [`Self::prune_zoom`] for Compare's photo on `side` (0 the select, 1 the
+    /// candidate).
+    pub(super) fn prune_compare_zoom(&mut self, side: usize, regions: &Regions) {
+        prune_region(&mut self.compare_regions[side], regions);
+    }
+
+    /// [`Self::zoom_texture`] for Compare's photo on `side`.
+    pub(super) fn compare_zoom_texture(
+        &mut self,
+        side: usize,
+        ctx: &egui::Context,
+        buf: &mut RgbBuffer,
+    ) -> Option<&egui::TextureHandle> {
+        region_texture(
+            &mut self.compare_regions[side],
+            ctx,
+            "library-compare-region",
+            buf,
+        )
     }
 
     #[cfg(test)]
     pub(super) fn preview_counts(&self) -> (usize, usize) {
         (self.thumbs.len(), self.edited.len())
     }
+}
+
+/// Drops the texture in `slot` unless it is of `regions`' current region.
+fn prune_region(slot: &mut Option<(u64, egui::TextureHandle)>, regions: &Regions) {
+    let current = regions.region.as_ref().map(|(buf, _)| buf.generation());
+    if slot.as_ref().map(|(g, _)| *g) != current {
+        *slot = None;
+    }
+}
+
+/// The texture in `slot` for the region buffer `buf`, uploaded under `name`
+/// when `buf` is newer.
+fn region_texture<'a>(
+    slot: &'a mut Option<(u64, egui::TextureHandle)>,
+    ctx: &egui::Context,
+    name: &str,
+    buf: &mut RgbBuffer,
+) -> Option<&'a egui::TextureHandle> {
+    let generation = buf.generation();
+    if slot
+        .as_ref()
+        .is_none_or(|(cached, _)| *cached != generation)
+    {
+        let pixels = buf.take_pixels()?;
+        let handle = upload_rgb(
+            ctx,
+            name.to_owned(),
+            buf.usize_size(),
+            &pixels,
+            egui::TextureOptions::NEAREST,
+        );
+        *slot = Some((generation, handle));
+    }
+    slot.as_ref().map(|(_, t)| t)
 }
 
 fn upload_rgb(

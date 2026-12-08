@@ -20,8 +20,8 @@ impl crate::app::Editor {
     /// color photo with the current process, and the Color Mixer on its Point Color
     /// tab.
     pub(in crate::app) fn point_color_tab_shown(&self) -> bool {
-        let r = self.document.edit.recipe();
-        self.module == Module::Develop
+        let r = self.core.document.edit.recipe();
+        self.core.module == Module::Develop
             && !self.view.compare.before_only()
             && self.view.mixer_tab == crate::app::develop::state::MixerTab::PointColor
             && r.treatment() == crate::model::recipe::Treatment::Color
@@ -32,19 +32,19 @@ impl crate::app::Editor {
     ///
     /// [`Event::PointColorSample`]: crate::app::worker::Event::PointColorSample
     pub(in crate::app) fn start_point_color_sample(&mut self, u: f32, v: f32) {
-        let Some(im) = self.document.full().cloned() else {
+        let Some(im) = self.core.document.full().cloned() else {
             return;
         };
-        if self.document.point_color_pick.is_running() {
+        if self.core.document.point_color_pick.is_running() {
             return;
         }
-        let (generation, cancel) = self.document.point_color_pick.start();
-        let id = self.document.load_id();
-        let sampled = self.document.edit.recipe().clone();
+        let (generation, cancel) = self.core.document.point_color_pick.start();
+        let id = self.core.document.load_id();
+        let sampled = self.core.document.edit.recipe().clone();
         let on_panic = sampled.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
-            self.context.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = crate::develop::quality::point_color_pick(
                     &im,
@@ -80,28 +80,29 @@ impl crate::app::Editor {
         sampled: &Recipe,
         result: Result<[f32; 3], String>,
     ) {
-        self.document.point_color_pick.invalidate();
+        self.core.document.point_color_pick.invalidate();
         // The dropper was put away meanwhile (another tab or module, or clicked off).
         if !self.view.is(Tool::PointColor) || !self.point_color_tab_shown() {
             return;
         }
-        if *sampled != *self.document.edit.recipe() {
-            self.messages
+        if *sampled != *self.core.document.edit.recipe() {
+            self.core
+                .messages
                 .warn("The photo changed while sampling; pick the color again");
             return;
         }
         let source = match result {
             Ok(source) => source,
             Err(e) => {
-                self.messages.fail(e);
+                self.core.messages.fail(e);
                 return;
             }
         };
         // A drag still under way is recorded first, so undoing it keeps the swatch.
-        if self.document.edit.history().in_gesture() {
-            self.document.edit.finish_gesture();
+        if self.core.document.edit.history().in_gesture() {
+            self.finish_gesture();
         }
-        let mut swatches = self.document.edit.recipe().point_colors.clone();
+        let mut swatches = self.core.document.edit.recipe().point_colors.clone();
         match add_sample(&mut swatches, source) {
             Ok(i) => {
                 // Selected, with the dropper put away, before the render is
@@ -111,7 +112,7 @@ impl crate::app::Editor {
                 let step = crate::app::history::Step::new("Point Color", "Add Swatch");
                 self.change_edit(Some(step), |r| r.point_colors = swatches);
             }
-            Err(refusal) => self.messages.warn(refusal.message()),
+            Err(refusal) => self.core.messages.warn(refusal.message()),
         }
     }
 }
@@ -178,7 +179,6 @@ pub(in crate::app) fn point_color_panel(
             ranges(ui, step, swatch);
         }
         ui.horizontal(|ui| {
-            ui.add_space(crate::app::ui::widgets::label_column(ui));
             ui.checkbox(&mut pc.visualize, "Visualize Range")
                 .on_hover_text("Show the colors this swatch selects; everything else turns gray");
         });
@@ -196,7 +196,7 @@ fn swatch_row(
     let palette = theme::palette(ui.ctx());
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.), Sense::hover());
     let dropper = Rect::from_center_size(
-        Pos2::new(row.left() + 70., row.center().y),
+        Pos2::new(row.left() + 13., row.center().y),
         Vec2::new(26., 20.),
     );
     let response = ui.interact(dropper, ui.id().with("point-color-dropper"), Sense::click());
@@ -222,25 +222,29 @@ fn swatch_row(
     let toggle = response
         .on_hover_text("Point Color dropper: click a color in the photo to add a swatch")
         .clicked();
-    let pitch = ((row.right() - row.left() - 88.) / MAX_SWATCHES as f32).min(24.);
+    let swatches_left = row.left() + 32.;
+    let pitch = ((row.right() - swatches_left) / MAX_SWATCHES as f32).min(24.);
+    let dot = if pitch < 20. { 6.5 } else { 8. };
+    let empty_dot = if pitch < 20. { 5.5 } else { 7. };
+    let ring = if pitch < 20. { 8.5 } else { 10.5 };
     let mut delete = None;
     for slot in 0..MAX_SWATCHES {
-        let center = Pos2::new(
-            row.left() + 88. + pitch * (slot as f32 + 0.5),
-            row.center().y,
-        );
+        let center = Pos2::new(swatches_left + pitch * (slot as f32 + 0.5), row.center().y);
         let Some(swatch) = list.get(slot) else {
-            ui.painter()
-                .circle_stroke(center, 7., Stroke::new(1., palette.tone(Tone::HOVER)));
+            ui.painter().circle_stroke(
+                center,
+                empty_dot,
+                Stroke::new(1., palette.tone(Tone::HOVER)),
+            );
             continue;
         };
         let rect = Rect::from_center_size(center, Vec2::splat(pitch));
         let response = ui.interact(rect, ui.id().with(("swatch", slot)), Sense::click());
         ui.painter()
-            .circle_filled(center, 8., display(swatch.source_prophoto()));
+            .circle_filled(center, dot, display(swatch.source_prophoto()));
         if pc.selected == Some(slot) {
             ui.painter()
-                .circle_stroke(center, 10.5, Stroke::new(1.5, palette.tone(Tone::TEXT)));
+                .circle_stroke(center, ring, Stroke::new(1.5, palette.tone(Tone::TEXT)));
         }
         if response.clicked() {
             pc.selected = Some(slot);
@@ -276,8 +280,8 @@ fn swatch_row(
 fn comparison(ui: &mut egui::Ui, swatch: &PointColor) {
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.), Sense::hover());
     let rect = Rect::from_min_max(
-        Pos2::new(row.left() + 88., row.top() + 2.),
-        Pos2::new(row.right() - 4., row.bottom() - 2.),
+        Pos2::new(row.left(), row.top() + 2.),
+        Pos2::new(row.right(), row.bottom() - 2.),
     );
     let source = swatch.source_prophoto();
     let adjusted = PointColors::new(std::slice::from_ref(swatch))
@@ -318,15 +322,27 @@ fn range_points(
     let before = swatch.range_points(range);
     let label = range.label();
     ui.push_id(label, |ui| {
+        // On the label column: the caption ends short of it and the rail
+        // starts past it, as a control row's control does.
+        let column = crate::app::ui::widgets::label_column(ui);
         let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.), Sense::hover());
         ui.painter().text(
-            Pos2::new(row.left() + 78., row.center().y),
+            Pos2::new(
+                row.left() + column - crate::app::ui::widgets::LABEL_GAP,
+                row.center().y,
+            ),
             egui::Align2::RIGHT_CENTER,
             label,
             egui::FontId::proportional(text::SMALL),
             palette.tone(Tone::SOFT),
         );
-        let area = Rect::from_min_max(Pos2::new(row.left() + 88., row.top()), row.max);
+        let area = Rect::from_min_max(
+            Pos2::new(
+                row.left() + crate::app::ui::widgets::control_left(ui),
+                row.top(),
+            ),
+            row.max,
+        );
         let rail = Rect::from_min_max(
             Pos2::new(area.left() + 5., area.center().y - 3.),
             Pos2::new(area.right() - 9., area.center().y + 3.),
@@ -402,7 +418,6 @@ fn range_points(
 /// A "Ranges" disclosure row.
 fn disclosure(ui: &mut egui::Ui, open: &mut bool) {
     ui.horizontal(|ui| {
-        ui.add_space(crate::app::ui::widgets::label_column(ui));
         let text = if *open { "▾ Ranges" } else { "▸ Ranges" };
         if ui
             .add(
@@ -422,14 +437,14 @@ fn disclosure(ui: &mut egui::Ui, open: &mut bool) {
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.horizontal(|ui| {
-        ui.add_space(crate::app::ui::widgets::control_left(ui));
-        ui.label(
+    ui.add(
+        egui::Label::new(
             egui::RichText::new(text)
                 .size(text::SMALL)
                 .color(theme::palette(ui.ctx()).tone(Tone::SECONDARY)),
-        );
-    });
+        )
+        .wrap(),
+    );
 }
 
 /// HSV of linear ProPhoto RGB (hue in radians) as a display color.

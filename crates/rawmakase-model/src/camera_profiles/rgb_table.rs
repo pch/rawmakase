@@ -112,8 +112,8 @@ impl Gamma {
         match self {
             Self::Linear => v,
             Self::Srgb => srgb_encode(v),
-            Self::Power18 => v.powf(1. / 1.8),
-            Self::Power22 => v.powf(1. / 2.2),
+            Self::Power18 => crate::color::pow_inv18(v),
+            Self::Power22 => crate::color::pow_inv22(v),
             Self::Rec2020 => rec2020_encode(v),
         }
     }
@@ -121,8 +121,8 @@ impl Gamma {
         match self {
             Self::Linear => v,
             Self::Srgb => srgb_decode(v),
-            Self::Power18 => v.powf(1.8),
-            Self::Power22 => v.powf(2.2),
+            Self::Power18 => crate::color::pow_18(v),
+            Self::Power22 => crate::color::pow_22(v),
             Self::Rec2020 => rec2020_decode(v),
         }
     }

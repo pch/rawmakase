@@ -36,6 +36,8 @@ pub(in crate::app) struct RetouchTool {
     /// Visualize Spots (A) and its threshold.
     pub(in crate::app) visualize: bool,
     pub(in crate::app) threshold: f32,
+    /// Infrared Dust Removal's Show Detected Dust: the view's, not the photo's.
+    pub(in crate::app) show_dust: bool,
     drag: Drag,
     /// Sources already offered for the selected spot, so `/` moves on to new ones.
     tried: TriedSources,
@@ -51,6 +53,7 @@ impl Default for RetouchTool {
             hide_pins: false,
             visualize: false,
             threshold: 0.5,
+            show_dust: false,
             drag: Drag::None,
             tried: TriedSources::default(),
             generator: None,
@@ -109,7 +112,7 @@ impl Editor {
         response: &egui::Response,
         rect: Rect,
     ) {
-        let Some(im) = self.document.full().cloned() else {
+        let Some(im) = self.core.document.full().cloned() else {
             return;
         };
         self.fit_retouch_selection();
@@ -136,7 +139,7 @@ impl Editor {
             Vec2::new(rx * rect.width(), ry * rect.height())
         };
         let source_of = |op: &RetouchOp, p: [f32; 2]| [p[0] + op.offset[0], p[1] + op.offset[1]];
-        let ops = self.document.edit.recipe().retouch.clone();
+        let ops = self.core.document.edit.recipe().retouch.clone();
         let selected = self.view.retouch.selected.filter(|i| *i < ops.len());
         let hit = |pos: Pos2| -> Option<Target> {
             // The selected spot's source first, then pins and shapes, newest on top.
@@ -179,8 +182,11 @@ impl Editor {
             self.view.retouch.drag =
                 match edit_retouch::press(&ops, hit(origin), at, command && !generating) {
                     Press::Place(drag) => {
-                        self.add_spot(at, [0., 0.]);
-                        Drag::Spot(drag)
+                        if self.add_spot(at, [0., 0.], true) {
+                            Drag::Spot(drag)
+                        } else {
+                            Drag::None
+                        }
                     }
                     Press::Select(i, drag) => {
                         self.view.retouch.select(Some(i));
@@ -199,7 +205,7 @@ impl Editor {
             let units = map.frame().long_edges();
             let moved = match &mut self.view.retouch.drag {
                 Drag::Spot(drag) => selected
-                    .and_then(|i| self.document.edit.recipe().retouch.get(i))
+                    .and_then(|i| self.core.document.edit.recipe().retouch.get(i))
                     .map(|op| drag.update(at, op)),
                 Drag::Stroke(stroke) => {
                     stroke.drag_to(at, size, units);
@@ -208,9 +214,18 @@ impl Editor {
                 Drag::None => None,
             };
             if let (Some(op), Some(i)) = (moved, selected)
-                && i < self.document.edit.recipe().retouch.len()
+                && i < self.core.document.edit.recipe().retouch.len()
             {
-                self.document.edit.recipe_mut().retouch[i] = op;
+                self.edit_gesture(
+                    crate::app::develop::gestures::id::RETOUCH_DRAG,
+                    crate::app::develop::gestures::HoldKind::Pointer,
+                    None,
+                    |r| {
+                        if let Some(slot) = r.retouch.get_mut(i) {
+                            *slot = op;
+                        }
+                    },
+                );
             }
         }
         if response.drag_stopped() {
@@ -223,6 +238,7 @@ impl Editor {
                 }
             }
             self.view.retouch.drag = Drag::None;
+            self.release_gesture(crate::app::develop::gestures::id::RETOUCH_DRAG);
         }
         if response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
@@ -231,13 +247,18 @@ impl Editor {
                 Some(Target::Spot(i) | Target::Source(i)) => self.view.retouch.select(Some(i)),
                 // A click in AI Retouch is a stroke of one dab.
                 None if generating => self.add_ai_stroke(vec![to_image(pos)]),
-                None => self.add_spot(to_image(pos), [f32::NAN; 2]),
+                None => {
+                    self.add_spot(to_image(pos), [f32::NAN; 2], false);
+                }
             }
         }
 
+        let dust = (!generating && self.view.retouch.show_dust)
+            .then(|| self.found_dust(&im, &recipe.infrared_dust))
+            .flatten();
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         let tool = &self.view.retouch;
-        for (i, op) in self.document.edit.recipe().retouch.iter().enumerate() {
+        for (i, op) in self.core.document.edit.recipe().retouch.iter().enumerate() {
             if op.is_generated() != generating {
                 continue;
             }
@@ -259,6 +280,15 @@ impl Editor {
             if !tool.hide_pins {
                 overlay::pin(&painter, to_screen(op.pin()), selected);
             }
+        }
+        // Infrared Dust Removal's regions, where the photo's last render found them.
+        if let Some(found) = &dust {
+            crate::app::develop::tools::infrared_dust::draw_regions(
+                &painter,
+                found,
+                to_screen,
+                radius_on_screen,
+            );
         }
         if let Drag::Stroke(stroke) = &tool.drag {
             let dabs = stroke.dabs();
@@ -462,31 +492,46 @@ impl Editor {
         Some(egui::Shape::mesh(mesh))
     }
     /// A new spot at image position `at` with the tool's brush. A NaN offset asks
-    /// for an automatic source.
-    fn add_spot(&mut self, at: [f32; 2], offset: [f32; 2]) {
-        self.push_op(self.view.retouch.brush.spot(at, offset));
+    /// for an automatic source. When `as_gesture` is true (Cmd-drag placement),
+    /// the new spot opens `RETOUCH_DRAG` so placing and dragging its source
+    /// coalesce into one History step. Returns `false` if the spot limit was hit.
+    fn add_spot(&mut self, at: [f32; 2], offset: [f32; 2], as_gesture: bool) -> bool {
+        self.push_op(self.view.retouch.brush.spot(at, offset), as_gesture)
     }
     /// A brushed area along `stroke` with the tool's brush, its source found
     /// automatically.
     fn add_brush(&mut self, stroke: Stroke) {
-        self.push_op(self.view.retouch.brush.brushed(stroke, [f32::NAN; 2]));
+        self.push_op(
+            self.view.retouch.brush.brushed(stroke, [f32::NAN; 2]),
+            false,
+        );
     }
-    fn push_op(&mut self, op: RetouchOp) {
-        let ops = &self.document.edit.recipe().retouch;
+    fn push_op(&mut self, op: RetouchOp, as_gesture: bool) -> bool {
+        let ops = &self.core.document.edit.recipe().retouch;
         let op = match edit_retouch::spot_to_add(ops, op, |op| self.automatic_source(op, &[])) {
             Ok(op) => op,
             Err(full) => {
-                self.messages.warn(full.message());
-                return;
+                self.core.messages.warn(full.message());
+                return false;
             }
         };
-        self.document.edit.recipe_mut().add_retouch(op);
-        let i = self.document.edit.recipe().retouch.len() - 1;
+        if as_gesture {
+            self.edit_gesture(
+                crate::app::develop::gestures::id::RETOUCH_DRAG,
+                crate::app::develop::gestures::HoldKind::Pointer,
+                None,
+                |r| r.add_retouch(op),
+            );
+        } else {
+            self.change_edit(None, |r| r.add_retouch(op));
+        }
+        let i = self.core.document.edit.recipe().retouch.len() - 1;
         self.view.retouch.select(Some(i));
+        true
     }
     fn automatic_source(&self, op: &RetouchOp, avoid: &[[f32; 2]]) -> Option<[f32; 2]> {
-        let im = self.document.full()?;
-        retouch::find_source(im, op, &self.document.edit.recipe().retouch, avoid)
+        let im = self.core.document.full()?;
+        retouch::find_source(im, op, &self.core.document.edit.recipe().retouch, avoid)
     }
     /// The Remove tool's keys: `[` `]` size, with Shift feather, `/` next source,
     /// Delete, H pins and A Visualize Spots.
@@ -524,9 +569,16 @@ impl Editor {
             .view
             .retouch
             .selected
-            .filter(|i| *i < self.document.edit.recipe().retouch.len())
-            .map(|i| &mut self.document.edit.recipe_mut().retouch[i]);
-        self.view.retouch.brush.choose_mode(mode, selected);
+            .filter(|i| *i < self.core.document.edit.recipe().retouch.len());
+        let mut brush = self.view.retouch.brush;
+        if let Some(i) = selected {
+            self.change_edit(None, |r| {
+                brush.choose_mode(mode, r.retouch.get_mut(i));
+            });
+        } else {
+            brush.choose_mode(mode, None);
+        }
+        self.view.retouch.brush = brush;
     }
     /// Whether AI Retouch is the open tool: new spots go to a generator, and
     /// only generated spots are shown and taken.
@@ -536,7 +588,8 @@ impl Editor {
     /// Whether spot `i` belongs to the open spot tool: a generated one to AI
     /// Retouch, a Heal or Clone one to Spot Removal.
     pub(in crate::app) fn spot_in_tool(&self, i: usize) -> bool {
-        self.document
+        self.core
+            .document
             .edit
             .recipe()
             .retouch
@@ -552,7 +605,7 @@ impl Editor {
     /// (the list shortened under it) is left for its users' bounds checks, as
     /// it was, so whether it is let go of never hangs on when the photo drew.
     pub(in crate::app) fn fit_retouch_selection(&mut self) {
-        let ops = &self.document.edit.recipe().retouch;
+        let ops = &self.core.document.edit.recipe().retouch;
         if let Some(i) = self.view.retouch.selected
             && i < ops.len()
             && !self.spot_in_tool(i)
@@ -563,13 +616,11 @@ impl Editor {
     /// Reset: removes the open tool's spots, keeping the other's.
     pub(in crate::app) fn reset_tool_spots(&mut self) {
         let generating = self.ai_retouching();
-        let ops = &self.document.edit.recipe().retouch;
+        let ops = &self.core.document.edit.recipe().retouch;
         if ops.iter().any(|op| op.is_generated() == generating) {
-            self.document
-                .edit
-                .recipe_mut()
-                .retouch
-                .retain(|op| op.is_generated() != generating);
+            self.change_edit(None, |r| {
+                r.retouch.retain(|op| op.is_generated() != generating);
+            });
         }
         self.view.retouch.select(None);
     }
@@ -595,7 +646,7 @@ impl Editor {
         let Some(i) = self.view.retouch.selected else {
             return;
         };
-        let Some(op) = self.document.edit.recipe().retouch.get(i).cloned() else {
+        let Some(op) = self.core.document.edit.recipe().retouch.get(i).cloned() else {
             return;
         };
         let Some(avoid) = self.view.retouch.tried.next(&op) else {
@@ -603,44 +654,62 @@ impl Editor {
         };
         let avoid = avoid.to_vec();
         if let Some(offset) = self.automatic_source(&op, &avoid) {
-            self.document.edit.recipe_mut().retouch[i].offset = offset;
+            self.change_edit(None, |r| {
+                if let Some(spot) = r.retouch.get_mut(i) {
+                    spot.offset = offset;
+                }
+            });
         }
     }
     pub(in crate::app) fn delete_spot(&mut self) {
         self.fit_retouch_selection();
         if let Some(i) = self.view.retouch.selected.take()
-            && i < self.document.edit.recipe().retouch.len()
+            && i < self.core.document.edit.recipe().retouch.len()
         {
-            self.document.edit.recipe_mut().retouch.remove(i);
+            self.change_edit(None, |r| {
+                if i < r.retouch.len() {
+                    r.retouch.remove(i);
+                }
+            });
         }
     }
     /// `[` and `]`: brush size, or the selected spot's; with Shift, feather.
     pub(in crate::app) fn step_retouch_size(&mut self, grow: bool, feather: bool) {
         self.fit_retouch_selection();
-        let tool = &mut self.view.retouch;
-        let op = tool
-            .selected
-            .and_then(|i| self.document.edit.recipe_mut().retouch.get_mut(i));
         let steps = if grow { Steps::Larger } else { Steps::Smaller };
-        tool.brush.step(Adjust::with_shift(feather), steps, op);
+        let selected = self
+            .view
+            .retouch
+            .selected
+            .filter(|&i| i < self.core.document.edit.recipe().retouch.len());
+        let mut brush = self.view.retouch.brush;
+        if let Some(i) = selected {
+            self.change_edit(None, |r| {
+                brush.step(Adjust::with_shift(feather), steps, r.retouch.get_mut(i));
+            });
+        } else {
+            brush.step(Adjust::with_shift(feather), steps, None);
+        }
+        self.view.retouch.brush = brush;
     }
     /// Spot Removal's and AI Retouch's drawer below the tool strip: the same
     /// brush and pins, each with its own modes and spots.
     pub(in crate::app) fn retouch_panel(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
-        let long = self.document.full().map_or(1000., |im| {
+        let long = self.core.document.full().map_or(1000., |im| {
             crate::model::image_frame::ImageFrame::new(im).long_edge()
         });
         let selected = self
             .view
             .retouch
             .selected
-            .filter(|i| *i < self.document.edit.recipe().retouch.len());
+            .filter(|i| *i < self.core.document.edit.recipe().retouch.len());
         crate::app::ui::widgets::set_edit_context(ui, "Spot");
         let generating = self.ai_retouching();
         let selected = selected.filter(|i| self.spot_in_tool(*i));
-        let size_fixed = selected
-            .is_some_and(|i| edit_retouch::size_fixed(&self.document.edit.recipe().retouch[i]));
+        let size_fixed = selected.is_some_and(|i| {
+            edit_retouch::size_fixed(&self.core.document.edit.recipe().retouch[i])
+        });
         if generating {
             // An extension's generators share one rail tool, a tab each;
             // a generator's panel holds any modes it has.
@@ -649,6 +718,7 @@ impl Editor {
                 self.ai_controls(ui, &offer, why);
             }
         } else {
+            self.infrared_dust_section(ui);
             control_label(ui, "Mode", |ui| {
                 // What a stroke now makes, or the selected spot's mode, which
                 // Mode changes.
@@ -656,7 +726,7 @@ impl Editor {
                     .view
                     .retouch
                     .brush
-                    .shown_mode(selected.map(|i| &self.document.edit.recipe().retouch[i]));
+                    .shown_mode(selected.map(|i| &self.core.document.edit.recipe().retouch[i]));
                 let w = ui.available_width();
                 let modes = [(RetouchMode::Heal, "Heal"), (RetouchMode::Clone, "Clone")];
                 if segmented(ui, &mut mode, &modes, w) {
@@ -679,7 +749,9 @@ impl Editor {
             .view
             .retouch
             .brush
-            .shown(selected.map(|i| &self.document.edit.recipe().retouch[i]));
+            .shown(selected.map(|i| &self.core.document.edit.recipe().retouch[i]));
+        let mut step = crate::app::develop::step_name::StepName::default();
+        crate::app::ui::widgets::take_peeked(ui);
         // Without a spot, these are the next one's: nothing to peek at.
         let no_peek = selected
             .is_none()
@@ -687,7 +759,7 @@ impl Editor {
         ui.add_enabled_ui(!size_fixed, |ui| {
             slider_with(
                 ui,
-                &mut self.step_name,
+                &mut step,
                 "Size",
                 &mut shown.size,
                 retouch_model::MIN_SIZE..=retouch_model::MAX_SIZE,
@@ -698,7 +770,7 @@ impl Editor {
         });
         slider_with(
             ui,
-            &mut self.step_name,
+            &mut step,
             "Feather",
             &mut shown.feather,
             0. ..=1.,
@@ -708,7 +780,7 @@ impl Editor {
         );
         slider_with(
             ui,
-            &mut self.step_name,
+            &mut step,
             "Opacity",
             &mut shown.opacity,
             0. ..=1.,
@@ -717,10 +789,30 @@ impl Editor {
             None,
         );
         drop(no_peek);
-        // The next spot takes the settings, but not those only peeked at.
-        let follow = !crate::app::ui::widgets::peeked(ui);
-        let op = selected.map(|i| &mut self.document.edit.recipe_mut().retouch[i]);
-        self.view.retouch.brush.set(shown, op, follow);
+        let peeked = crate::app::ui::widgets::take_peeked(ui);
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+        if let Some(i) = selected {
+            let mut draft = self.begin_draft();
+            let mut brush = self.view.retouch.brush;
+            brush.set(shown, draft.retouch.get_mut(i), !peeked);
+            if peeked {
+                self.report_peek(
+                    (*draft != *self.core.document.edit.recipe()).then(|| draft.into_recipe()),
+                );
+            } else {
+                self.view.retouch.brush = brush;
+                self.commit_pointer_draft(
+                    crate::app::develop::gestures::id::RETOUCH_DRAG,
+                    primary_down,
+                    drag_cancelled,
+                    step.take(),
+                    draft,
+                );
+            }
+        } else {
+            self.view.retouch.brush.set(shown, None, !peeked);
+        }
         // Painting and sending: below the brush that paints.
         if generating && let Some((offer, _)) = self.ai_remove_offer() {
             ui.add_space(space::L);
@@ -734,9 +826,10 @@ impl Editor {
         if self.view.retouch.visualize {
             // The view's, not the photo's: nothing to peek at.
             let _no_peek = crate::app::ui::widgets::PeekScope::forbid(ui);
+            let mut threshold_step = crate::app::develop::step_name::StepName::default();
             slider_with(
                 ui,
-                &mut self.step_name,
+                &mut threshold_step,
                 "Threshold",
                 &mut self.view.retouch.threshold,
                 0. ..=1.,
@@ -769,6 +862,7 @@ impl Editor {
         indented(ui, |ui| {
             let w = (ui.available_width() - 4.) / 2.;
             let any = self
+                .core
                 .document
                 .edit
                 .recipe()
@@ -865,6 +959,42 @@ pub(in crate::app) fn indented(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui
         ui.add_space(crate::app::ui::widgets::label_column(ui));
         add(ui);
     });
+}
+/// Buttons under the label column, as [`indented`] lays them out: side by
+/// side where they fit there, and in a narrow panel one to a line, a long
+/// name wrapping, so they never widen it. Each is its label and whether it is
+/// [small](egui::Button::small); returns the index of the one clicked.
+pub(in crate::app) fn indented_buttons(
+    ui: &mut egui::Ui,
+    buttons: &[(&str, bool)],
+) -> Option<usize> {
+    let indent = crate::app::ui::widgets::label_column(ui);
+    let gaps = ui.spacing().item_spacing.x * buttons.len().saturating_sub(1) as f32;
+    let width = buttons
+        .iter()
+        .map(|(label, _)| crate::app::ui::widgets::button_width(ui, label))
+        .sum::<f32>()
+        + gaps;
+    let side_by_side = indent + width <= ui.available_width();
+    let mut clicked = None;
+    let mut add = |ui: &mut egui::Ui| {
+        for (i, (label, small)) in buttons.iter().enumerate() {
+            let button = egui::Button::new(*label);
+            let button = if *small { button.small() } else { button };
+            if ui.add(button).clicked() {
+                clicked = Some(i);
+            }
+        }
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(indent);
+        if side_by_side {
+            add(ui);
+        } else {
+            ui.vertical(add);
+        }
+    });
+    clicked
 }
 pub(in crate::app) fn hint(ui: &mut egui::Ui, text: &str) {
     indented(ui, |ui| {

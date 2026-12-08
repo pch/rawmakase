@@ -26,11 +26,14 @@ inference='rawmakase-inference|rawmakase-selection|ort.*'
 leaf="rawmakase|wgpu.*|naga|$gui|$native|$inference"
 status=0
 # `check crate forbidden [allowed]` with every feature on; FEATURES, when set,
-# names the features to check with instead.
+# names the features to check with instead, and NO_DEFAULT_FEATURES=1 checks
+# with `--no-default-features`.
 check() {
     local crate=$1 forbidden="^($2) "
     local features=(--all-features)
-    if [ -n "${FEATURES:-}" ]; then
+    if [ "${NO_DEFAULT_FEATURES:-0}" = "1" ]; then
+        features=(--no-default-features)
+    elif [ -n "${FEATURES:-}" ]; then
         features=(--features "$FEATURES")
     fi
     # Every platform's dependencies, not only this machine's.
@@ -86,6 +89,10 @@ if [ -n "$asm" ]; then
     status=1
 fi
 check rawmakase-export "rawmakase|$gui|$c_imaging|$inference"
+# The WebAssembly bindings sit on decoding, rendering, interop and the model
+# alone: never the desktop app, GUI, catalog/SQLite, HTTP clients, C imaging
+# libraries, or ONNX Runtime inference.
+check rawmakase-wasm "rawmakase|rawmakase-app|rawmakase-catalog|rusqlite|libsqlite3-sys|sqlite.*|ureq|rustls.*|$gui|$c_imaging|$inference"
 # The library is what an app outside the workspace links: never the app, its
 # GUI (egui's parts emath and ecolor named too), its file chooser or the
 # extension host, and no C imaging library or HTTP client. Inference comes
@@ -96,7 +103,17 @@ FEATURES=edit,export,gpu-metal,gpu-vulkan,gpu-dx12 check rawmakase-core "$infere
 # its GUI/windowing stack, its file chooser, SQLite/catalogs, the edit session,
 # extensions, selection models, merge tools, or C imaging libraries. wgpu stays
 # linked through the engine (docs/headless-plan.md).
-check rawmakase-cli "rawmakase|rawmakase-catalog|rawmakase-editing|rawmakase-extensions|rawmakase-extension.*|rawmakase-selection|rawmakase-remote|rawmakase-ai-masks|rawmakase-mcp|rawmakase-midi|rawmakase-ctl|rawmakase-hdr-merge|rawmakase-pano|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|$gui|$c_imaging"
+check rawmakase-cli "rawmakase|rawmakase-app|rawmakase-catalog|rawmakase-editing|rawmakase-extensions|rawmakase-extension.*|rawmakase-selection|rawmakase-remote|rawmakase-ai-masks|rawmakase-mcp|rawmakase-midi|rawmakase-ctl|rawmakase-hdr-merge|rawmakase-pano|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|$gui|$c_imaging"
+# Headless desktop application core (`rawmakase-app`): never the root binary/UI
+# crate, its GUI/windowing stack (`egui`, `eframe`, `winit`, `rfd`, `emath`,
+# `ecolor`, GUI `fastframe-*` crates — `fastframe-update` stays allowed),
+# Wayland client crates, AppKit (`objc2-app-kit`), bundled extension programs,
+# selection models, remote worker, or C imaging libraries.
+check rawmakase-app "rawmakase|rfd|emath|ecolor|wayland-.*|objc2-app-kit|$gui|rawmakase-mcp|rmcp.*|rawmakase-midi|midir|coremidi|alsa.*|rawmakase-ai-masks|rawmakase-selection|rawmakase-remote|$c_imaging"
+# The root desktop crate with `--no-default-features` builds the desktop CLI
+# without linking egui, eframe, winit, rfd, GUI fastframe-* crates, Wayland
+# client bindings, or AppKit (`fastframe-update` stays allowed).
+NO_DEFAULT_FEATURES=1 check rawmakase "rfd|emath|ecolor|wayland-.*|objc2-app-kit|$gui"
 # S3 storage (rawmakase-s3) is an HTTP client and nothing else: no app,
 # catalog or SQLite, GUI, GPU, decoder, C imaging library or inference.
 check rawmakase-s3 "rawmakase|rawmakase-catalog|rawmakase-model|rawmakase-engine|rawmakase-decode|rawmakase-export|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|wgpu.*|naga|$gui|$native|$inference"

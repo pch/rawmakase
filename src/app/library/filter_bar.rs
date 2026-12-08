@@ -5,7 +5,6 @@
 //! file types and keywords, from buttons in the bar or the strip under it
 //! (`metadata_bar.rs`), as Lightroom's Metadata filter does. Cmd+L turns the bar off and on; changing
 //! it turns it on.
-use super::Library;
 use super::filter::{Kind, Label, RatingOp, toggle};
 use super::grid::filter_caption;
 use super::metadata_bar::bar_button;
@@ -19,7 +18,11 @@ use eframe::egui::{self, Rect, Vec2};
 /// The height of the bar's toggles and stars.
 const TOGGLE_HEIGHT: f32 = size::ROW;
 
-impl Library {
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     pub(super) fn filter_bar(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         egui::Frame::new()
@@ -87,9 +90,9 @@ impl Library {
             });
     }
     /// Lightroom's Cmd+F: the grid, with its Search field taking the keyboard.
-    pub(in crate::app) fn find(&mut self) {
+    pub(in crate::app) fn find(&mut self, pass: u64) {
         self.show_grid();
-        self.focus_search = Some(self.ctx.cumulative_pass_nr());
+        self.ui.focus_search = Some(pass);
     }
     /// Cmd+L: turns the filter bar off or back on, keeping what is set.
     pub(super) fn toggle_filters(&mut self) {
@@ -106,7 +109,7 @@ impl Library {
                 .min_size(Vec2::new(0., COMPACT_SEGMENT_HEIGHT))
                 .vertical_align(egui::Align::Center),
         );
-        if self.focus_search.take() == Some(ui.ctx().cumulative_pass_nr()) {
+        if self.ui.focus_search.take() == Some(ui.ctx().cumulative_pass_nr()) {
             field.request_focus();
         }
         let changed = crate::app::ui::widgets::named(field, "Search")

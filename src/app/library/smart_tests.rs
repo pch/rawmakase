@@ -164,7 +164,7 @@ fn create_smart_collection_makes_and_shows_it() -> Result<()> {
         .session
         .set_ratings(&[(photos[2], 4, 0, String::new())])?;
     library.new_smart_collection();
-    let mut dialog = library.smart_editor.take().unwrap();
+    let mut dialog = library.ui.smart_editor.take().unwrap();
     assert_eq!(dialog.rules.items.len(), 1);
     dialog.name = "Good".into();
     dialog.rules = rule("rating", ">=", Value::Number(4.));
@@ -197,7 +197,7 @@ fn edit_smart_collection_shows_an_unsupported_rule_and_can_remove_it() -> Result
     settle(&mut library);
     assert_eq!(library.smart_counts()[&smart[0]], SmartCount::Unknown);
     library.edit_smart_collection(smart[0]);
-    let mut dialog = library.smart_editor.take().unwrap();
+    let mut dialog = library.ui.smart_editor.take().unwrap();
     assert_eq!(dialog.name, "Imported");
     assert!(dialog.rules.unsupported().is_some());
     dialog.rules.items.remove(1);
@@ -227,7 +227,7 @@ fn edit_smart_collection_shows_an_unsupported_rule_and_can_remove_it() -> Result
 fn rules_lightroom_wrote_that_cant_be_read_are_shown_as_text() -> Result<()> {
     let (_d, mut library, smart) = library_with(&[("Broken", Err("s = { os.exit() }"))])?;
     library.edit_smart_collection(smart[0]);
-    let dialog = library.smart_editor.as_ref().unwrap();
+    let dialog = library.ui.smart_editor.as_ref().unwrap();
     let (_, text) = dialog.unreadable.as_ref().unwrap();
     assert_eq!(text, "s = { os.exit() }");
     assert!(dialog.rules.items.is_empty());
@@ -241,7 +241,7 @@ fn the_editor_draws_every_field_and_a_nested_group() -> Result<()> {
     use crate::collection_rules::fields::FIELDS;
     let (_d, mut library, _) = library_with(&[])?;
     library.new_smart_collection();
-    let dialog = library.smart_editor.as_mut().unwrap();
+    let dialog = library.ui.smart_editor.as_mut().unwrap();
     let mut items = Vec::new();
     for field in FIELDS {
         for op in field.operations {
@@ -281,7 +281,7 @@ fn the_editor_draws_every_field_and_a_nested_group() -> Result<()> {
 fn the_editor_refuses_values_that_dont_read() -> Result<()> {
     let (_d, mut library, _) = library_with(&[])?;
     library.new_smart_collection();
-    let mut dialog = library.smart_editor.take().unwrap();
+    let mut dialog = library.ui.smart_editor.take().unwrap();
     dialog.name = "Bad date".into();
     dialog.rules = rule("captureTime", "==", Value::Str("2026-02-30".into()));
     let error = library.save_smart_editor(&dialog).unwrap_err().to_string();
@@ -399,7 +399,7 @@ fn shots_of_smart_collections() -> Result<()> {
         library
             .create_collection(true, "Japan", Some(trips), &[], false)
             .unwrap();
-        e.library = Some(Box::new(library));
+        e.set_library(library);
         trips
     };
     let today = "2026-11-21";
@@ -429,15 +429,15 @@ fn shots_of_smart_collections() -> Result<()> {
             egui::vec2(1000., 640.),
             move |e, ctx| {
                 let trips = open(e, ctx, "smart.rawmakase");
-                let library = e.library.as_mut().unwrap();
+                let mut library = e.library_host().unwrap();
                 library.new_smart_collection();
-                let dialog = library.smart_editor.as_mut().unwrap();
+                let dialog = library.ui.smart_editor.as_mut().unwrap();
                 dialog.name = "Best of Japan".into();
                 dialog.inside = true;
                 dialog.parent = Some(trips);
                 dialog.rules = rules;
             },
-            |e, ctx| e.library.as_mut().unwrap().smart_editor_window(ctx),
+            |e, ctx| e.library_host().unwrap().smart_editor_window(ctx),
         );
     }
     crate::app::ui::shots::shot(
@@ -445,13 +445,12 @@ fn shots_of_smart_collections() -> Result<()> {
         egui::vec2(640., 480.),
         move |e, ctx| {
             let trips = open(e, ctx, "new.rawmakase");
-            e.library
-                .as_mut()
+            e.library_host()
                 .unwrap()
                 .ask_create_collection(false, Some(trips));
         },
         |e, ctx| {
-            e.library.as_mut().unwrap().collection_dialog_window(ctx);
+            e.library_host().unwrap().collection_dialog_window(ctx);
         },
     );
     Ok(())
@@ -469,7 +468,7 @@ fn lightroom_rules_saved_unchanged_keep_their_meaning() -> Result<()> {
         crate::catalog_session::DescriptiveEdit::Note("Ask Anna".into()),
     )?;
     library.edit_smart_collection(smart[0]);
-    let dialog = library.smart_editor.take().unwrap();
+    let dialog = library.ui.smart_editor.take().unwrap();
     library.save_smart_editor(&dialog)?;
     assert_eq!(
         library

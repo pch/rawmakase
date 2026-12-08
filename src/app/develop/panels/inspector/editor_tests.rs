@@ -82,12 +82,9 @@ fn the_crop_drawer_keeps_its_layout_whatever_its_buttons_show() {
                 },
                 |ui| {
                     ui.set_width(width);
-                    let frame = e.begin_edit_frame();
+                    e.ensure_aspect_read();
                     rect = ui.scope(|ui| e.tool_drawer(ui)).response.rect;
-                    e.finish_edit_frame(
-                        frame,
-                        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-                    );
+                    e.reconcile_view();
                 },
             );
             output.textures_delta.clear();
@@ -96,7 +93,7 @@ fn the_crop_drawer_keeps_its_layout_whatever_its_buttons_show() {
     };
     let plain = size(&mut e, 320.);
     e.view.ruler = crate::app::develop::tools::crop_tool::Ruler::Armed;
-    let _ = e.document.straighten.start();
+    let _ = e.core.document.straighten.start();
     e.view.aspect = 0.8;
     e.view
         .crop_guides
@@ -123,8 +120,8 @@ fn the_basic_panel_offers_relative_white_balance_for_a_jpeg() {
         ..Default::default()
     };
     let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&m);
-    editor.document.reset(None);
-    let (generation, _) = editor.document.start_load();
+    editor.core.document.reset(None);
+    let (generation, _) = editor.core.document.start_load();
     for event in [
         Event::Header(Box::new(worker::LoadedHeader {
             from: Default::default(),
@@ -144,7 +141,7 @@ fn the_basic_panel_offers_relative_white_balance_for_a_jpeg() {
             imported: false,
         },
     ] {
-        editor.tx.send(event).unwrap();
+        editor.core.tx.send(event).unwrap();
     }
     editor.events(&ctx);
     controls_frame(&ctx, &mut editor, vec![]);
@@ -248,7 +245,8 @@ fn the_crop_aspect_names_the_crops_ratio_beside_its_padlock() {
             },
             None,
         );
-        e.document
+        e.core
+            .document
             .set_image(std::sync::Arc::new(crate::camera_data::CameraImage {
                 recovered: Default::default(),
                 width: 300,
@@ -263,8 +261,9 @@ fn the_crop_aspect_names_the_crops_ratio_beside_its_padlock() {
                 scale_factor: 1.,
                 scale_clipped: 0,
                 hdr: Default::default(),
+                infrared: Default::default(),
             }));
-        e.document.edit.setup_mut().crop = crop;
+        e.core.document.edit.setup_mut().crop = crop;
         e.view.toggle(crate::app::develop::state::Tool::Crop);
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -272,12 +271,9 @@ fn the_crop_aspect_names_the_crops_ratio_beside_its_padlock() {
                 ..Default::default()
             },
             |ui| {
-                let frame = e.begin_edit_frame();
+                e.ensure_aspect_read();
                 e.tool_drawer(ui);
-                e.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
-                );
+                e.reconcile_view();
             },
         );
         output.textures_delta.clear();
@@ -316,7 +312,8 @@ fn clicking_the_crop_padlock_locks_and_unlocks_the_aspect() {
         },
         None,
     );
-    e.document
+    e.core
+        .document
         .set_image(std::sync::Arc::new(crate::camera_data::CameraImage {
             recovered: Default::default(),
             width: 300,
@@ -331,8 +328,9 @@ fn clicking_the_crop_padlock_locks_and_unlocks_the_aspect() {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }));
-    e.document.edit.setup_mut().crop = [0., 0., 0.75, 1.];
+    e.core.document.edit.setup_mut().crop = [0., 0., 0.75, 1.];
     e.view.toggle(crate::app::develop::state::Tool::Crop);
     let frame = |e: &mut Editor, events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(
@@ -342,12 +340,9 @@ fn clicking_the_crop_padlock_locks_and_unlocks_the_aspect() {
                 ..Default::default()
             },
             |ui| {
-                let frame = e.begin_edit_frame();
+                e.ensure_aspect_read();
                 e.tool_drawer(ui);
-                e.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
-                );
+                e.reconcile_view();
             },
         );
         output.textures_delta.clear();
@@ -397,12 +392,9 @@ fn picking_an_overlay_from_the_crop_panel_starts_it_upright() {
                 ..Default::default()
             },
             |ui| {
-                let frame = e.begin_edit_frame();
+                e.ensure_aspect_read();
                 e.tool_drawer(ui);
-                e.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
-                );
+                e.reconcile_view();
             },
         );
         output.textures_delta.clear();
@@ -514,12 +506,9 @@ fn shots_of_the_crop_drawer() {
         |e, _| e.view.set_tool(crate::app::develop::state::Tool::Crop),
         |e, ctx| {
             crate::app::ui::shots::panel(ctx, 320., |ui| {
-                let frame = e.begin_edit_frame();
+                e.ensure_aspect_read();
                 e.tool_drawer(ui);
-                e.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(ctx),
-                );
+                e.reconcile_view();
             });
         },
     );
@@ -629,7 +618,42 @@ fn shots_of_lens_corrections_stored_in_the_file() {
     let sony = sony_photo();
     lens_corrections_shot("lens-corrections-sony-off", sony.clone(), false, true);
     lens_corrections_shot("lens-corrections-sony-file-off", sony.clone(), false, false);
-    lens_corrections_shot("lens-corrections-sony-on", sony, true, true);
+    lens_corrections_shot("lens-corrections-sony-on", sony.clone(), true, true);
+    // An imported Adobe profile without chromatic models keeps Sony's lateral CA,
+    // so the switch stays live and the note says what the profile keeps.
+    let ca = Radial::new(vec![0., 1.], vec![1., 1.0004]).unwrap();
+    let mut sony_lcp = Metadata {
+        lens: Some(LensCorrection {
+            source: LensCorrection::SONY_BUILTIN.into(),
+            default_on: true,
+            chromatic: Some([ca.clone(), ca]),
+            ..Default::default()
+        }),
+        focal: 35.,
+        aperture: 2.,
+        ..sony
+    };
+    let lcp = crate::lens::lcp::test_profile(
+        "SONY",
+        &sony_lcp.lens_model,
+        "Adobe (Sony FE 55mm F1.8 ZA)",
+        -0.05,
+        -0.5,
+    );
+    sony_lcp.lens_profiles =
+        crate::lens::lcp::Library::from_texts([("sony.lcp", lcp.as_str())]).for_photo(&sony_lcp);
+    lens_corrections_shot(
+        "lens-corrections-sony-profile-on",
+        sony_lcp.clone(),
+        true,
+        true,
+    );
+    lens_corrections_shot(
+        "lens-corrections-sony-profile-file-off",
+        sony_lcp,
+        true,
+        false,
+    );
 }
 
 /// A Sony photo whose lateral CA always applies and whose fuller tables stand in
@@ -835,7 +859,7 @@ fn pasting_the_same_curve_leaves_no_history_step_and_does_not_name_the_next_edit
         None,
     );
     e.view.parametric_curve = false;
-    e.document.edit.setup_mut().curve.points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
+    e.core.document.edit.setup_mut().curve.points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
     let frame = |e: &mut Editor, events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -844,20 +868,25 @@ fn pasting_the_same_curve_leaves_no_history_step_and_does_not_name_the_next_edit
                 ..Default::default()
             },
             |ui| {
-                let edit = e.begin_edit_frame();
-                let (r, _) = e.document.recipe_and_colors();
+                let mut draft = e.begin_draft();
+                let mut step = crate::app::develop::step_name::StepName::default();
                 super::panels::tone_curve::show(
                     ui,
-                    &mut e.step_name,
-                    r,
+                    &mut step,
+                    &mut draft,
                     &mut e.view,
                     || [[0; 256]; 3],
                     None,
                     &[],
                 );
-                e.finish_edit_frame(
-                    edit,
-                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
+                let primary_down = ui.input(|i| i.pointer.primary_down());
+                let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+                e.commit_pointer_draft(
+                    crate::app::develop::gestures::id::INSPECTOR,
+                    primary_down,
+                    drag_cancelled,
+                    step.take(),
+                    draft,
                 );
             },
         );
@@ -901,15 +930,10 @@ fn pasting_the_same_curve_leaves_no_history_step_and_does_not_name_the_next_edit
     choose(&mut e, "Copy RGB Curve");
     // Pasting RGB back onto RGB changes nothing: no History step, no leaked name.
     choose(&mut e, "Paste RGB Curve");
-    assert_eq!(e.document.edit.history().steps().1, 0);
+    assert_eq!(e.core.document.edit.history().steps().1, 0);
     // The next unnamed edit keeps its own name rather than "Point Curve".
-    let edit = e.begin_edit_frame();
-    e.document.edit.recipe_mut().exposure = 0.5;
-    e.finish_edit_frame(
-        edit,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
-    let (steps, applied) = e.document.edit.history().steps();
+    e.change_edit(None, |r| r.exposure = 0.5);
+    let (steps, applied) = e.core.document.edit.history().steps();
     assert_eq!(applied, 1);
     assert_ne!(
         steps[0].name, "Point Curve",
@@ -1153,12 +1177,8 @@ fn right_clicking_the_histogram_offers_the_vectorscope() {
                 ..Default::default()
             },
             |ui| {
-                let edit = e.begin_edit_frame();
                 e.histogram_ui(ui);
-                e.finish_edit_frame(
-                    edit,
-                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-                );
+                e.reconcile_view();
             },
         );
         output.textures_delta.clear();
@@ -1191,7 +1211,7 @@ fn right_clicking_the_histogram_offers_the_vectorscope() {
         frame(&mut e, events);
     }
     assert!(e.view.vectorscope.shown);
-    assert_eq!(e.document.edit.history().steps().1, 0, "no tone drag");
+    assert_eq!(e.core.document.edit.history().steps().1, 0, "no tone drag");
 }
 
 /// Show Histogram in the histogram's menu hides it. With the vectorscope hidden
@@ -1220,13 +1240,9 @@ fn the_histogram_hides_from_its_menu_and_returns_from_the_vectorscopes() {
                 ..Default::default()
             },
             |ui| {
-                let edit = e.begin_edit_frame();
                 e.scope_cards(ui, true);
                 card = ui.min_rect();
-                e.finish_edit_frame(
-                    edit,
-                    crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-                );
+                e.reconcile_view();
             },
         );
         output.textures_delta.clear();
@@ -1293,4 +1309,1196 @@ fn the_histogram_hides_from_its_menu_and_returns_from_the_vectorscopes() {
     assert!(e.view.histogram_shown && e.view.vectorscope.shown);
     let (_, both) = frame(&mut e, vec![]);
     assert!(both.height() > scope_alone.height() + 96.);
+}
+
+/// Every adjustment section, mode, scope card and tool drawer in Develop's right
+/// panel fits at every width from
+/// [`crate::app::shell::workspace::ADJUSTMENTS_MIN`] to
+/// [`crate::app::shell::workspace::ADJUSTMENTS_DEFAULT`], so dragging the panel
+/// never leaves a black gap beside it, including just past a width where a
+/// layout switches between one row and two.
+#[test]
+fn every_right_panel_view_fits_every_panel_width() {
+    use crate::app::develop::state::{MixerTab, Tool};
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    use crate::app::ui::widgets::{LabelColumn, SectionGroup, SectionSide};
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use crate::model::point_color::PointColor;
+    use crate::model::recipe::Treatment;
+    use crate::model::transform::UprightMode;
+
+    let assert_fits = |name: &str,
+                       setup: fn(&mut Editor, &egui::Context),
+                       draw: fn(&mut Editor, &mut egui::Ui)| {
+        let ctx = egui::Context::default();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        setup(&mut e, &ctx);
+        // Each whole point of panel width, less its frame's margins on both
+        // sides.
+        for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+            let width = panel as f32 - 2. * 8.;
+            let mut used = Rect::NOTHING;
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                        let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                        used = ui
+                            .scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                                draw(&mut e, ui);
+                            })
+                            .response
+                            .rect;
+                    },
+                );
+                output.textures_delta.clear();
+            }
+            assert!(
+                used.right() <= width + 0.5,
+                "{name} reaches {:.1} pt in a {width:.1} pt column (panel {panel} pt)",
+                used.right(),
+            );
+        }
+    };
+
+    fn close_others_and_open(ui: &egui::Ui, only: &str) {
+        use crate::app::ui::widgets::set_section_open;
+        for name in [
+            "Basic",
+            "Tone Curve",
+            "Color Mixer",
+            "B&W",
+            "Color Grading",
+            "Detail",
+            "Lens Corrections",
+            "Transform",
+            "Effects",
+            "Calibration",
+            "Negative",
+        ] {
+            set_section_open(ui, name, name == only);
+        }
+    }
+
+    assert_fits(
+        "scopes (hist+vec)",
+        |e, _| {
+            e.view.histogram_shown = true;
+            e.view.vectorscope.shown = true;
+        },
+        |e, ui| e.scope_cards(ui, true),
+    );
+    assert_fits(
+        "Basic",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Basic");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Basic (profiles unavailable)",
+        |e, _| {
+            e.core.document.metadata = Some(crate::camera_data::Metadata {
+                make: "Fujifilm".into(),
+                model: "X-T5".into(),
+                ..Default::default()
+            });
+            e.core.adobe_profiles_mut().insert(
+                ("Fujifilm".into(), "X-T5".into()),
+                vec!["Fujifilm X-T5 Camera Standard.dcp".into()],
+            );
+            e.core.document.profile_errors = vec!["a profile that would not read".into()];
+        },
+        |e, ui| {
+            close_others_and_open(ui, "Basic");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Basic (profiles unavailable, no Adobe)",
+        |e, _| {
+            e.core.document.profile_errors = vec!["a profile that would not read".into(); 12];
+        },
+        |e, ui| {
+            close_others_and_open(ui, "Basic");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Tone Curve (Parametric)",
+        |e, _| e.view.parametric_curve = true,
+        |e, ui| {
+            close_others_and_open(ui, "Tone Curve");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Tone Curve (Point)",
+        |e, _| e.view.parametric_curve = false,
+        |e, ui| {
+            close_others_and_open(ui, "Tone Curve");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Color Mixer (HSL)",
+        |e, _| {
+            e.view.mixer_tab = MixerTab::Mixer;
+            e.view.mixer_color = false;
+        },
+        |e, ui| {
+            close_others_and_open(ui, "Color Mixer");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Color Mixer (Color)",
+        |e, _| {
+            e.view.mixer_tab = MixerTab::Mixer;
+            e.view.mixer_color = true;
+        },
+        |e, ui| {
+            close_others_and_open(ui, "Color Mixer");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Color Mixer (PointColor)",
+        |e, _| {
+            e.view.mixer_tab = MixerTab::PointColor;
+            e.core
+                .document
+                .edit
+                .setup_mut()
+                .point_colors
+                .push(PointColor::sampled([1., 0.5, 0.5]));
+            e.view.point_color.selected = Some(0);
+        },
+        |e, ui| {
+            close_others_and_open(ui, "Color Mixer");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Color Mixer (PointColor empty)",
+        |e, _| e.view.mixer_tab = MixerTab::PointColor,
+        |e, ui| {
+            close_others_and_open(ui, "Color Mixer");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "B&W Mix",
+        |e, _| {
+            use crate::develop::black_white::TreatmentChoice;
+            e.core
+                .document
+                .edit
+                .setup_mut()
+                .set_treatment(Treatment::BlackWhite, None);
+        },
+        |e, ui| {
+            close_others_and_open(ui, "B&W");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Color Grading (3-Way)",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Color Grading");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Detail",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Detail");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Lens Corrections",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Lens Corrections");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Transform",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Transform");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Transform (Guided)",
+        |e, _| {
+            e.core.document.edit.setup_mut().upright.mode = UprightMode::Guided;
+            e.view.set_tool(Tool::Guided);
+        },
+        |e, ui| {
+            close_others_and_open(ui, "Transform");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Effects",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Effects");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Calibration",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Calibration");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Negative",
+        |_, _| {},
+        |e, ui| {
+            close_others_and_open(ui, "Negative");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Drawer: Crop",
+        |e, _| e.view.set_tool(Tool::Crop),
+        |e, ui| {
+            let _l = LabelColumn::enter(
+                ui,
+                crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+            );
+            e.tool_drawer(ui);
+        },
+    );
+    assert_fits(
+        "Drawer: Remove",
+        |e, _| e.view.set_tool(Tool::Remove),
+        |e, ui| {
+            let _l = LabelColumn::enter(
+                ui,
+                crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+            );
+            e.tool_drawer(ui);
+        },
+    );
+    assert_fits(
+        "Drawer: Red Eye",
+        |e, _| e.view.set_tool(Tool::RedEye),
+        |e, ui| {
+            let _l = LabelColumn::enter(
+                ui,
+                crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+            );
+            e.tool_drawer(ui);
+        },
+    );
+    assert_fits(
+        "Drawer: Mask (empty)",
+        |e, _| e.view.set_tool(Tool::Mask),
+        |e, ui| {
+            let _l = LabelColumn::enter(
+                ui,
+                crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+            );
+            e.tool_drawer(ui);
+        },
+    );
+    assert_fits(
+        "Drawer: Mask (brush)",
+        |e, _| {
+            e.view.set_tool(Tool::Mask);
+            e.core.document.edit.setup_mut().masks.push(MaskGroup {
+                name: "Mask 1".into(),
+                components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
+                ..Default::default()
+            });
+            e.select_mask(Some(0), Some(0));
+        },
+        |e, ui| {
+            let _l = LabelColumn::enter(
+                ui,
+                crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+            );
+            e.tool_drawer(ui);
+        },
+    );
+}
+
+/// Develop's right panel at its narrowest width (`ADJUSTMENTS_MIN`), across the
+/// sections and tool drawers whose layouts adapt to it, for `RAWMAKASE_UI_SHOTS`.
+#[test]
+fn shots_of_the_narrow_adjustments_panel() {
+    use crate::app::develop::state::{MixerTab, Tool};
+    use crate::app::shell::workspace::ADJUSTMENTS_MIN;
+    use crate::app::ui::widgets::{LabelColumn, SectionGroup, SectionSide, set_section_open};
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use crate::model::point_color::PointColor;
+
+    let draw_panel_at =
+        |ctx: &egui::Context, panel: f32, height: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+            let inner = panel - 2. * 8.;
+            let fill =
+                crate::app::ui::theme::palette(ctx).tone(crate::app::ui::design::Tone::WINDOW);
+            egui::Area::new(egui::Id::new("narrow-shot-panel"))
+                .fixed_pos(Pos2::ZERO)
+                .show(ctx, |ui| {
+                    egui::Frame::side_top_panel(&ctx.global_style())
+                        .fill(fill)
+                        .show(ui, |ui| {
+                            let size = Vec2::new(inner, height);
+                            ui.set_min_size(size);
+                            ui.set_max_size(size);
+                            let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                            add(ui);
+                        });
+                });
+        };
+    let draw_panel = |ctx: &egui::Context, height: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+        draw_panel_at(ctx, ADJUSTMENTS_MIN, height, add);
+    };
+
+    fn only_open(ui: &egui::Ui, keep: &[&str]) {
+        for name in [
+            "Basic",
+            "Tone Curve",
+            "Color Mixer",
+            "B&W",
+            "Color Grading",
+            "Detail",
+            "Lens Corrections",
+            "Transform",
+            "Effects",
+            "Calibration",
+            "Negative",
+        ] {
+            set_section_open(ui, name, keep.contains(&name));
+        }
+    }
+
+    crate::app::ui::shots::shot(
+        "narrow-adjustments-basic",
+        Vec2::new(ADJUSTMENTS_MIN, 1300.),
+        |_, _| {},
+        |e, ctx| {
+            draw_panel(ctx, 1284., &mut |ui| {
+                e.scope_cards(ui, true);
+                only_open(ui, &["Basic"]);
+                e.controls(ui);
+            });
+        },
+    );
+
+    // Profiles that would not read, with Adobe's to import instead.
+    crate::app::ui::shots::shot(
+        "narrow-adjustments-basic-profile-errors",
+        Vec2::new(ADJUSTMENTS_MIN, 1300.),
+        |e, _| {
+            e.core.document.metadata = Some(crate::camera_data::Metadata {
+                make: "Fujifilm".into(),
+                model: "X-T5".into(),
+                ..Default::default()
+            });
+            e.core.adobe_profiles_mut().insert(
+                ("Fujifilm".into(), "X-T5".into()),
+                vec!["Fujifilm X-T5 Camera Standard.dcp".into()],
+            );
+            e.core.document.profile_errors = vec!["a profile that would not read".into()];
+        },
+        |e, ctx| {
+            draw_panel(ctx, 1284., &mut |ui| {
+                only_open(ui, &["Basic"]);
+                e.controls(ui);
+            });
+        },
+    );
+
+    crate::app::ui::shots::shot(
+        "narrow-adjustments-curve-and-mixer",
+        Vec2::new(ADJUSTMENTS_MIN, 1100.),
+        |e, _| {
+            e.view.parametric_curve = false;
+            e.view.mixer_tab = MixerTab::Mixer;
+            e.view.mixer_color = true;
+        },
+        |e, ctx| {
+            draw_panel(ctx, 1084., &mut |ui| {
+                only_open(ui, &["Tone Curve", "Color Mixer"]);
+                e.controls(ui);
+            });
+        },
+    );
+
+    crate::app::ui::shots::shot(
+        "narrow-adjustments-point-color-and-grading",
+        Vec2::new(ADJUSTMENTS_MIN, 1300.),
+        |e, _| {
+            e.view.mixer_tab = MixerTab::PointColor;
+            e.core
+                .document
+                .edit
+                .setup_mut()
+                .point_colors
+                .push(PointColor::sampled([1., 0.5, 0.5]));
+            e.view.point_color.selected = Some(0);
+            // H 180 and S 100: the fields' widest numbers.
+            e.core.document.edit.setup_mut().grading = [[0.5, 1., 0.]; 3];
+        },
+        |e, ctx| {
+            draw_panel(ctx, 1284., &mut |ui| {
+                only_open(ui, &["Color Mixer", "Color Grading"]);
+                e.controls(ui);
+            });
+        },
+    );
+
+    // HSL's Adjust row sits beside its label wherever its tabs fit there,
+    // and above them only in a narrow panel.
+    for (name, panel) in [
+        ("narrow-adjustments-hsl", ADJUSTMENTS_MIN),
+        (
+            "default-adjustments-hsl",
+            crate::app::shell::workspace::ADJUSTMENTS_DEFAULT,
+        ),
+    ] {
+        crate::app::ui::shots::shot(
+            name,
+            Vec2::new(panel, 1000.),
+            |e, _| {
+                e.view.mixer_tab = MixerTab::Mixer;
+                e.view.mixer_color = false;
+            },
+            move |e, ctx| {
+                draw_panel_at(ctx, panel, 984., &mut |ui| {
+                    only_open(ui, &["Color Mixer"]);
+                    e.controls(ui);
+                });
+            },
+        );
+    }
+
+    // The rows the review found crowded at the narrowest width: an
+    // exposure baseline to apply, a negative's levels, a guided Upright's
+    // guides, the file's own lens correction and Point Color's ranges.
+    crate::app::ui::shots::shot(
+        "narrow-adjustments-crowded-rows",
+        Vec2::new(ADJUSTMENTS_MIN, 2400.),
+        |e, _| {
+            use crate::optics::{LensCorrection, Radial};
+            let m = Metadata {
+                lens_model: "Samsung Galaxy S23 Rear Main Camera".into(),
+                baseline_exposure: Some(0.5),
+                wb: [2., 1., 1.5],
+                daylight_wb: [2., 1., 1.5],
+                ..lens_photo(LensCorrection {
+                    source: LensCorrection::DNG_OPCODES.into(),
+                    default_on: true,
+                    distortion: Radial::new(vec![0., 1.], vec![1., 1.02]),
+                    ..Default::default()
+                })
+            };
+            let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+            let profile = crate::camera_profiles::fitted::matrix_base(&m, identity).unwrap();
+            let mut r = crate::model::recipe::Recipe {
+                lens_file_correction: true,
+                ..crate::model::recipe::Recipe::for_metadata(&m)
+            };
+            r.profile = Some(std::sync::Arc::new(profile));
+            r.camera_exposure = 0.;
+            r.negative = Some(crate::model::negative::NegativeConversion::new(
+                crate::model::negative::FilmType::Colour,
+            ));
+            r.upright.mode = crate::model::transform::UprightMode::Guided;
+            r.point_colors.push(PointColor::sampled([1., 0.5, 0.5]));
+            *e.core.document.edit.setup_mut() = r;
+            e.core.document.metadata = Some(m);
+            e.view.set_tool(Tool::Guided);
+            e.view.mixer_tab = MixerTab::PointColor;
+            e.view.point_color.selected = Some(0);
+            e.view.point_color.ranges = true;
+        },
+        |e, ctx| {
+            draw_panel(ctx, 2384., &mut |ui| {
+                only_open(ui, &["Color Mixer", "Lens Corrections"]);
+                e.controls(ui);
+            });
+        },
+    );
+
+    crate::app::ui::shots::shot(
+        "narrow-adjustments-crowded-rows-2",
+        Vec2::new(ADJUSTMENTS_MIN, 2700.),
+        |e, _| {
+            use crate::optics::{LensCorrection, Radial};
+            let m = Metadata {
+                lens_model: "Samsung Galaxy S23 Rear Main Camera".into(),
+                baseline_exposure: Some(0.5),
+                wb: [2., 1., 1.5],
+                daylight_wb: [2., 1., 1.5],
+                ..lens_photo(LensCorrection {
+                    source: LensCorrection::DNG_OPCODES.into(),
+                    default_on: true,
+                    distortion: Radial::new(vec![0., 1.], vec![1., 1.02]),
+                    ..Default::default()
+                })
+            };
+            let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+            let profile = crate::camera_profiles::fitted::matrix_base(&m, identity).unwrap();
+            let mut r = crate::model::recipe::Recipe {
+                lens_file_correction: true,
+                ..crate::model::recipe::Recipe::for_metadata(&m)
+            };
+            r.profile = Some(std::sync::Arc::new(profile));
+            r.camera_exposure = 0.;
+            r.negative = Some(crate::model::negative::NegativeConversion::new(
+                crate::model::negative::FilmType::Colour,
+            ));
+            r.upright.mode = crate::model::transform::UprightMode::Guided;
+            r.point_colors.push(PointColor::sampled([1., 0.5, 0.5]));
+            *e.core.document.edit.setup_mut() = r;
+            e.core.document.metadata = Some(m);
+            e.view.set_tool(Tool::Guided);
+            e.view.mixer_tab = MixerTab::PointColor;
+            e.view.point_color.selected = Some(0);
+            e.view.point_color.ranges = true;
+        },
+        |e, ctx| {
+            draw_panel(ctx, 2684., &mut |ui| {
+                only_open(ui, &["Transform", "Calibration", "Negative"]);
+                e.controls(ui);
+            });
+        },
+    );
+
+    // Golden Spiral, the longest overlay name, just wide enough for Show to
+    // sit beside it.
+    crate::app::ui::shots::shot(
+        "narrow-drawer-crop-golden-spiral",
+        Vec2::new(290., 410.),
+        |e, _| {
+            use crate::app::develop::tools::crop_tool::{CropGuides, Guide, GuideShow};
+            e.view.set_tool(Tool::Crop);
+            e.view.crop_guides = CropGuides::new(Guide::GoldenSpiral, 3, GuideShow::Auto);
+        },
+        |e, ctx| {
+            draw_panel_at(ctx, 290., 394., &mut |ui| {
+                let _l = LabelColumn::enter(
+                    ui,
+                    crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                );
+                e.ensure_aspect_read();
+                e.tool_drawer(ui);
+                e.reconcile_view();
+            });
+        },
+    );
+
+    crate::app::ui::shots::shot(
+        "narrow-drawer-crop",
+        Vec2::new(ADJUSTMENTS_MIN, 410.),
+        |e, _| e.view.set_tool(Tool::Crop),
+        |e, ctx| {
+            draw_panel(ctx, 394., &mut |ui| {
+                let _l = LabelColumn::enter(
+                    ui,
+                    crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                );
+                e.ensure_aspect_read();
+                e.tool_drawer(ui);
+                e.reconcile_view();
+            });
+        },
+    );
+
+    crate::app::ui::shots::shot(
+        "narrow-drawer-mask",
+        Vec2::new(ADJUSTMENTS_MIN, 1850.),
+        |e, _| {
+            e.view.set_tool(Tool::Mask);
+            e.core.document.edit.setup_mut().masks.push(MaskGroup {
+                name: "Mask 1".into(),
+                components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
+                ..Default::default()
+            });
+            e.select_mask(Some(0), Some(0));
+        },
+        |e, ctx| {
+            draw_panel(ctx, 1834., &mut |ui| {
+                let _l = LabelColumn::enter(
+                    ui,
+                    crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                );
+                e.tool_drawer(ui);
+                e.reconcile_view();
+            });
+        },
+    );
+}
+
+/// Each Color Grading wheel's hue and saturation fields stay side by side
+/// without overlapping at every panel width, even holding their widest
+/// numbers, so a drag or click on one never lands on the other.
+#[test]
+fn color_grading_fields_stay_apart_at_every_panel_width() {
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    use crate::app::ui::widgets::{SectionGroup, SectionSide, set_section_open};
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    // H 180 and S 100: three digits each.
+    e.core.document.edit.setup_mut().grading = [[0.5, 1., 0.]; 3];
+    for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+        let width = panel as f32 - 2. * 8.;
+        let mut tree = None;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                    let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                        for name in ["Basic", "Tone Curve", "Color Mixer", "B&W", "Color Grading"] {
+                            set_section_open(ui, name, name == "Color Grading");
+                        }
+                        e.controls(ui);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            tree = output.platform_output.accesskit_update;
+        }
+        let tree = tree.expect("accessibility is on");
+        let field = |label: &str| {
+            let node = crate::app::testing::labelled(&tree, label)
+                .unwrap_or_else(|| panic!("no {label} field at {panel} pt"));
+            node.bounds().expect("placed")
+        };
+        for region in ["Shadow", "Midtone", "Highlight"] {
+            let hue = field(&format!("{region} Hue"));
+            let saturation = field(&format!("{region} Saturation"));
+            assert!(
+                hue.x1 <= saturation.x0,
+                "{region}'s hue field ends at {:.1} past its saturation field's start {:.1} \
+                 in a {panel} pt panel",
+                hue.x1,
+                saturation.x0
+            );
+        }
+    }
+}
+
+/// The controls and captions of Develop's right panel in states the default
+/// editor doesn't reach (a photo's exposure baseline to apply, a negative, a
+/// guided Upright, a lens correction the file stores, Point Color's ranges, a
+/// long overlay name) keep apart from each other and inside the panel at every
+/// width from [`crate::app::shell::workspace::ADJUSTMENTS_MIN`] to
+/// [`crate::app::shell::workspace::ADJUSTMENTS_DEFAULT`], so none is drawn over
+/// another or hidden past the panel's edge.
+#[test]
+fn right_panel_controls_keep_apart_at_every_panel_width() {
+    use crate::app::develop::state::{MixerTab, Tool};
+    use crate::app::develop::tools::crop_tool::{CropGuides, Guide, GuideShow};
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    use crate::app::ui::widgets::{LabelColumn, SectionGroup, SectionSide, set_section_open};
+    use crate::model::point_color::PointColor;
+    use crate::model::transform::UprightMode;
+
+    const SECTIONS: [&str; 11] = [
+        "Basic",
+        "Tone Curve",
+        "Color Mixer",
+        "B&W",
+        "Color Grading",
+        "Detail",
+        "Lens Corrections",
+        "Transform",
+        "Effects",
+        "Calibration",
+        "Negative",
+    ];
+    let run = |name: &str, setup: &dyn Fn(&mut Editor), section: Option<&str>| {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        setup(&mut e);
+        let mut failures = Vec::new();
+        for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+            let width = panel as f32 - 2. * 8.;
+            let mut tree = None;
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                        let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                        ui.scope_builder(
+                            egui::UiBuilder::new().max_rect(column),
+                            |ui| match section {
+                                Some(only) => {
+                                    for s in SECTIONS {
+                                        set_section_open(ui, s, s == only);
+                                    }
+                                    e.controls(ui);
+                                }
+                                None => {
+                                    let _l = LabelColumn::enter(
+                                        ui,
+                                        crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                                    );
+                                    e.tool_drawer(ui);
+                                }
+                            },
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                tree = output.platform_output.accesskit_update;
+            }
+            let tree = tree.expect("accessibility is on");
+            failures.extend(
+                crowded_controls(&tree, width)
+                    .into_iter()
+                    .map(|f| format!("{panel} pt: {f}")),
+            );
+        }
+        // The first few at the narrowest width each fails at.
+        failures.dedup();
+        failures.truncate(6);
+        failures
+            .into_iter()
+            .map(|f| format!("{name}: {f}"))
+            .collect::<Vec<_>>()
+    };
+    let mut failures = Vec::new();
+
+    failures.extend(run(
+        "Calibration with an exposure baseline to apply",
+        &|e| {
+            let m = Metadata {
+                make: "Canon".into(),
+                model: "EOS R5".into(),
+                baseline_exposure: Some(0.5),
+                wb: [2., 1., 1.5],
+                daylight_wb: [2., 1., 1.5],
+                ..Default::default()
+            };
+            let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+            let profile = crate::camera_profiles::fitted::matrix_base(&m, identity).unwrap();
+            e.core.document.metadata = Some(m);
+            let r = e.core.document.edit.setup_mut();
+            r.profile = Some(std::sync::Arc::new(profile));
+            r.camera_exposure = 0.;
+        },
+        Some("Calibration"),
+    ));
+    failures.extend(run(
+        "Negative",
+        &|e| {
+            use crate::model::negative::{FilmType, NegativeConversion};
+            e.core.document.edit.setup_mut().negative =
+                Some(NegativeConversion::new(FilmType::Colour));
+        },
+        Some("Negative"),
+    ));
+    failures.extend(run(
+        "Transform (Guided)",
+        &|e| {
+            e.core.document.edit.setup_mut().upright.mode = UprightMode::Guided;
+            e.view.set_tool(Tool::Guided);
+        },
+        Some("Transform"),
+    ));
+    failures.extend(run(
+        "Lens Corrections stored in the file",
+        &|e| {
+            use crate::optics::{LensCorrection, Radial};
+            let m = lens_photo(LensCorrection {
+                source: LensCorrection::DNG_OPCODES.into(),
+                default_on: true,
+                distortion: Radial::new(vec![0., 1.], vec![1., 1.02]),
+                ..Default::default()
+            });
+            *e.core.document.edit.setup_mut() = crate::model::recipe::Recipe {
+                lens_file_correction: true,
+                ..crate::model::recipe::Recipe::for_metadata(&m)
+            };
+            e.core.document.metadata = Some(m);
+        },
+        Some("Lens Corrections"),
+    ));
+    failures.extend(run(
+        "Point Color ranges",
+        &|e| {
+            e.view.mixer_tab = MixerTab::PointColor;
+            e.core
+                .document
+                .edit
+                .setup_mut()
+                .point_colors
+                .push(PointColor::sampled([1., 0.5, 0.5]));
+            e.view.point_color.selected = Some(0);
+            e.view.point_color.ranges = true;
+        },
+        Some("Color Mixer"),
+    ));
+    for guide in [Guide::GoldenSpiral, Guide::GoldenRatio] {
+        failures.extend(run(
+            &format!("Crop with {}", guide.name()),
+            &|e| {
+                e.view.set_tool(Tool::Crop);
+                e.view.crop_guides = CropGuides::new(guide, 3, GuideShow::Auto);
+            },
+            None,
+        ));
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Calibration's baseline button and Basic's unavailable-profiles note stay
+/// inside the section's left and right content edges at every panel width
+/// (including without Adobe profiles installed, and with a wider interface
+/// font).
+#[test]
+fn rail_button_and_profile_errors_stay_inside_section_margins() {
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    use crate::app::ui::design::inset;
+    use crate::app::ui::widgets::{SectionGroup, SectionSide, set_section_open};
+
+    // Calibration: "Use camera exposure baseline" must never step left of the
+    // section's content inset (e.g. via negative add_space when unindented).
+    {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        let m = Metadata {
+            make: "Canon".into(),
+            model: "EOS R5".into(),
+            baseline_exposure: Some(0.5),
+            wb: [2., 1., 1.5],
+            daylight_wb: [2., 1., 1.5],
+            ..Default::default()
+        };
+        let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let profile = crate::camera_profiles::fitted::matrix_base(&m, identity).unwrap();
+        e.core.document.metadata = Some(m);
+        let r = e.core.document.edit.setup_mut();
+        r.profile = Some(std::sync::Arc::new(profile));
+        r.camera_exposure = 0.;
+
+        for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+            let width = panel as f32 - 2. * 8.;
+            let mut tree = None;
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                        let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                            for name in [
+                                "Basic",
+                                "Tone Curve",
+                                "Color Mixer",
+                                "B&W",
+                                "Color Grading",
+                                "Detail",
+                                "Lens Corrections",
+                                "Transform",
+                                "Effects",
+                                "Calibration",
+                                "Negative",
+                            ] {
+                                set_section_open(ui, name, name == "Calibration");
+                            }
+                            e.controls(ui);
+                        });
+                    },
+                );
+                output.textures_delta.clear();
+                tree = output.platform_output.accesskit_update;
+            }
+            let tree = tree.expect("accessibility is on");
+            let bounds = labelled(&tree, "Use camera exposure baseline")
+                .and_then(|n| n.bounds())
+                .expect("baseline button");
+            let content_left = f64::from(inset::ADJUSTMENT_CONTENT);
+            let content_right = f64::from(width - inset::ADJUSTMENT_CONTENT);
+            assert!(
+                bounds.x0 >= content_left - 0.5,
+                "baseline button starts at {:.1}, left of content edge {content_left:.1} \
+                 in a {panel} pt panel",
+                bounds.x0
+            );
+            assert!(
+                bounds.x1 <= content_right + 0.5,
+                "baseline button ends at {:.1}, past content edge {content_right:.1} \
+                 in a {panel} pt panel",
+                bounds.x1
+            );
+        }
+    }
+
+    // Basic: "12 profiles unavailable" without Adobe profiles must stay inside
+    // the section's content edges even at the narrowest panel and with a wider
+    // interface font.
+    for font_scale in [1., 1.2] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        if font_scale != 1. {
+            let mut warmup = ctx.run_ui(Default::default(), |_| {});
+            warmup.textures_delta.clear();
+            let mut fonts = ctx.fonts(|f| f.definitions().clone());
+            for font in fonts.font_data.values_mut() {
+                std::sync::Arc::make_mut(font).tweak.scale *= font_scale;
+            }
+            ctx.set_fonts(fonts);
+        }
+        e.core.document.profile_errors = vec!["a profile that would not read".into(); 12];
+
+        for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+            let width = panel as f32 - 2. * 8.;
+            let mut tree = None;
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                        let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                            for name in [
+                                "Basic",
+                                "Tone Curve",
+                                "Color Mixer",
+                                "B&W",
+                                "Color Grading",
+                                "Detail",
+                                "Lens Corrections",
+                                "Transform",
+                                "Effects",
+                                "Calibration",
+                                "Negative",
+                            ] {
+                                set_section_open(ui, name, name == "Basic");
+                            }
+                            e.controls(ui);
+                        });
+                    },
+                );
+                output.textures_delta.clear();
+                tree = output.platform_output.accesskit_update;
+            }
+            let tree = tree.expect("accessibility is on");
+            let bounds = labelled(&tree, "12 profiles unavailable")
+                .and_then(|n| n.bounds())
+                .expect("unavailable profiles note");
+            let content_left = f64::from(inset::ADJUSTMENT_CONTENT);
+            let content_right = f64::from(width - inset::ADJUSTMENT_CONTENT);
+            assert!(
+                bounds.x0 >= content_left - 0.5,
+                "profiles note starts at {:.1}, left of content edge {content_left:.1} \
+                 in a {panel} pt panel (font {font_scale})",
+                bounds.x0
+            );
+            assert!(
+                bounds.x1 <= content_right + 0.5,
+                "profiles note ends at {:.1}, past content edge {content_right:.1} \
+                 in a {panel} pt panel (font {font_scale})",
+                bounds.x1
+            );
+        }
+    }
+}
+
+/// Captions the panels paint rather than lay out keep to their places at
+/// every panel width: Lens Corrections' long switch caption ends short of
+/// its switch, and Point Color's range captions end on the label column, as
+/// a control row's caption does.
+#[test]
+fn painted_captions_keep_clear_of_their_controls_at_every_panel_width() {
+    use crate::app::develop::state::MixerTab;
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    use crate::app::ui::widgets::{LABEL_GAP, SectionGroup, SectionSide, set_section_open};
+    use crate::model::point_color::PointColor;
+    use crate::optics::{LensCorrection, Radial};
+
+    const SWITCH_CAPTION: &str = "Lens correction stored in the file";
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    let m = lens_photo(LensCorrection {
+        source: LensCorrection::DNG_OPCODES.into(),
+        default_on: true,
+        distortion: Radial::new(vec![0., 1.], vec![1., 1.02]),
+        ..Default::default()
+    });
+    *e.core.document.edit.setup_mut() = crate::model::recipe::Recipe {
+        lens_file_correction: true,
+        ..crate::model::recipe::Recipe::for_metadata(&m)
+    };
+    e.core.document.metadata = Some(m);
+    e.view.mixer_tab = MixerTab::PointColor;
+    e.core
+        .document
+        .edit
+        .setup_mut()
+        .point_colors
+        .push(PointColor::sampled([1., 0.5, 0.5]));
+    e.view.point_color.selected = Some(0);
+    e.view.point_color.ranges = true;
+
+    for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+        let width = panel as f32 - 2. * 8.;
+        let mut output = None;
+        let mut caption_end = 0.;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                    let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                        caption_end = crate::app::ui::widgets::label_column(ui) - LABEL_GAP;
+                        for name in ["Basic", "Tone Curve", "Color Grading", "B&W"] {
+                            set_section_open(ui, name, false);
+                        }
+                        set_section_open(ui, "Color Mixer", true);
+                        set_section_open(ui, "Lens Corrections", true);
+                        e.controls(ui);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            output = Some(out);
+        }
+        let output = output.unwrap();
+        let painted = |text: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(text) => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no {text:?} painted at {panel} pt"))
+        };
+        let tree = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("accessibility is on");
+        let switch = labelled(tree, SWITCH_CAPTION)
+            .and_then(|n| n.bounds())
+            .expect("the file's correction has a switch");
+        let caption = painted(SWITCH_CAPTION);
+        assert!(
+            f64::from(caption.right()) <= switch.x0,
+            "the switch caption ends at {:.1}, past its switch at {:.1}, in a {panel} pt panel",
+            caption.right(),
+            switch.x0
+        );
+        // From the section's contents' left, where Visualize Range starts.
+        let left = labelled(tree, "Visualize Range")
+            .and_then(|n| n.bounds())
+            .expect("Point Color shows Visualize Range")
+            .x0 as f32;
+        let caption_end = left + caption_end;
+        for range in ["Hue Range", "Sat Range", "Lum Range"] {
+            let caption = painted(range);
+            assert!(
+                (caption.right() - caption_end).abs() <= 1.,
+                "{range} ends at {:.1}, not on the label column's {caption_end:.1}, \
+                 in a {panel} pt panel",
+                caption.right()
+            );
+        }
+    }
+}
+
+/// Spot Removal's and Red Eye's experimental tags keep clear of their
+/// drawers' captions at every panel width.
+#[test]
+fn the_experimental_tag_keeps_clear_of_the_drawer_caption_at_every_panel_width() {
+    use crate::app::develop::state::Tool;
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    use crate::app::ui::widgets::{LabelColumn, SectionGroup, SectionSide};
+
+    for (tool, caption) in [(Tool::Remove, "SPOT REMOVAL"), (Tool::RedEye, "RED EYE")] {
+        let ctx = egui::Context::default();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        e.view.set_tool(tool);
+        for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+            let width = panel as f32 - 2. * 8.;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 2000.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                    let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 2000.));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                        let _l = LabelColumn::enter(
+                            ui,
+                            crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                        );
+                        e.tool_drawer(ui);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            let painted = |text: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(t) if t.galley.text().starts_with(text) => {
+                            Some(t.galley.rect.translate(t.pos.to_vec2()))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("no {text:?} painted at {panel} pt"))
+            };
+            let title = painted(caption);
+            let tag = painted("Experimental");
+            assert!(
+                title.right() < tag.left(),
+                "{caption} ends at {:.1}, past its tag's start {:.1}, in a {panel} pt panel",
+                title.right(),
+                tag.left()
+            );
+        }
+    }
 }

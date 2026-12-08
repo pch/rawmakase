@@ -8,29 +8,35 @@
 //! Background are the bundled `rawmakase.ai-masks` extension's, whose program
 //! runs the models. A request has its input rendered and its answer kept on
 //! the selection thread (`worker`), so neither does pixel work on the UI
-//! thread. Aiming collects clicks and a box with
+//! thread. An Object, and any generator that only takes clicks, is picked
+//! in parts while its component is selected ([`Prompting`]), the clicks and
+//! boxes collected with
 //! [`viewer_input`](crate::app::extensions::viewer_input). Saved masks, their
 //! rasters and their labels are the core's, and render whether or not the
 //! extension that made them is there.
+pub(in crate::app) use rawmakase_app::app::develop::tools::subject_mask::types;
 mod ui;
-mod worker;
+pub(in crate::app) use rawmakase_app::app::develop::tools::subject_mask::worker;
 
-pub(in crate::app) use ui::{Said, paint_feature_icon};
-pub(in crate::app) use worker::{Worker, keep, render_input};
+pub(crate) use types::{Done, Failure, Generated};
+pub(in crate::app) use types::{Feature, Target, feature_of};
+pub(in crate::app) use ui::{Said, paint_feature_icon_scaled};
+pub(in crate::app) use worker::Worker;
 
 use crate::app::Editor;
 use crate::app::extensions::mask_generator::{self, Offer};
 use crate::app::extensions::viewer_input::Collector;
 use crate::app::task::{Stopping, Task};
 use crate::edit_session::EditSession;
+use crate::model::masks::BitmapSource;
 use crate::model::masks::{
-    BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_SKY, FEATURE_SUBJECT, MaskComponent,
+    BITMAP_SAMPLING, BitmapMask, FEATURE_OBJECT, FEATURE_SKY, FEATURE_SUBJECT, MaskComponent,
     MaskGroup, MaskId, MaskOp, MaskShape,
 };
 use crate::model::recipe::Recipe;
 use rawmakase_extensions::protocol::RemoteError;
 use rawmakase_extensions::protocol::message::NeedsSetup;
-use rawmakase_extensions::protocol::method::{MaskGenerate, MaskGenerated};
+use rawmakase_extensions::protocol::method::{MaskEdge, MaskGenerate, MaskGenerated};
 use rawmakase_extensions::protocol::viewer::ViewerInput;
 use rawmakase_extensions::shm::Returned;
 use serde_json::Value;
@@ -38,104 +44,12 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-/// The selections that came before extensions, as their saved masks name them:
-/// Subject, Sky, and Background, the same coverage as Subject with the
-/// component inverted, so adding a brush to it still adds coverage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Feature {
-    Subject,
-    Sky,
-    Background,
-}
-/// Which selection a generated component is, from where it came from and whether it
-/// is inverted (Background is an inverted subject).
-pub(in crate::app) fn feature_of(b: &BitmapMask, invert: bool) -> Feature {
-    match b.source.as_ref().map(|s| s.feature.as_str()) {
-        Some(FEATURE_SKY) => Feature::Sky,
-        _ if invert => Feature::Background,
-        _ => Feature::Subject,
-    }
-}
-
-/// What a finished selection does to the edit. A mask is named by its
-/// identity in the edit session, so a request kept for later (on a card,
-/// while aiming, during a setup) joins the mask it was made for wherever
-/// that mask is then, or none once it is gone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Target {
-    /// A new mask holding the selection.
-    NewMask,
-    /// A component of the selected mask, combined with `op`.
-    Component { mask: MaskId, op: MaskOp },
-    /// Replace the raster of one generated component, keeping everything
-    /// else. The component is named by its place in its mask.
-    Regenerate { mask: MaskId, component: usize },
-}
-impl Target {
-    /// The mask it names, if it names one.
-    fn mask(self) -> Option<MaskId> {
-        match self {
-            Self::NewMask => None,
-            Self::Component { mask, .. } | Self::Regenerate { mask, .. } => Some(mask),
-        }
-    }
-}
-
 /// A request, as it was made: the generator it asks, through one of its
 /// tiles or as the one a saved raster names, and what its result does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) struct Request {
     pub(in crate::app) generator: Offer,
     pub(in crate::app) target: Target,
-}
-
-/// Why a selection did not make a mask; the drawer says so with a way to try again.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Failure {
-    Cancelled,
-    /// The model found nothing; no mask is made.
-    NoSubject,
-    NoSky,
-    /// Nothing at the clicked place.
-    NothingThere,
-    /// An extension's generator found nothing by itself.
-    NothingFound,
-    /// The generator has to be set up (its model downloaded) first.
-    NeedsSetup(NeedsSetup),
-    /// The inference runtime could not be loaded or has no support here.
-    RuntimeUnavailable(String),
-    Failed(String),
-}
-impl Failure {
-    fn message(&self) -> String {
-        match self {
-            Self::Cancelled => "Cancelled".into(),
-            Self::NoSubject => "No person or animal found".into(),
-            Self::NoSky => "No sky found".into(),
-            Self::NothingThere => "Nothing selected there; click on the subject itself".into(),
-            Self::NothingFound => "Nothing found".into(),
-            Self::NeedsSetup(setup) => format!("{} has to be downloaded first", setup.what),
-            Self::RuntimeUnavailable(why) => format!("Selection is unavailable here: {why}"),
-            Self::Failed(why) => format!("Selection failed: {why}"),
-        }
-    }
-}
-
-/// A raster a selection produced, registered in the mask asset store.
-#[derive(Debug)]
-pub(crate) struct Generated {
-    pub(crate) id: String,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) source: BitmapSource,
-}
-
-/// A selection's outcome, tagged with what it was started for.
-pub(crate) struct Done {
-    /// The photo's load, and the task generation, it was started under.
-    pub(crate) load: u64,
-    pub(crate) generation: u64,
-    pub(crate) result: Result<Generated, Failure>,
 }
 
 /// A selection that failed, for the drawer's card to show and try again.
@@ -151,6 +65,15 @@ pub(in crate::app) struct Failed {
     input: Option<ViewerInput>,
     /// It was the open aiming's ([`Pending::aimed`]).
     aimed: bool,
+    /// The parts it was to join ([`Pending::join`]), which Try again joins
+    /// it to again.
+    join: Option<Join>,
+    /// Visible photo region when it started ([`Pending::viewport`]).
+    viewport: Option<[f32; 4]>,
+    /// Requested candidate index ([`Pending::candidate`]).
+    candidate: Option<u8>,
+    /// Requested edge refinement ([`Pending::edge`]).
+    edge: Option<MaskEdge>,
 }
 
 /// What a selection, aiming, a failed selection's card or a setup found:
@@ -162,6 +85,8 @@ pub(in crate::app) struct Failed {
 pub(in crate::app) struct Guard {
     /// The spots and red eye the model saw. Different ones select different content.
     content: u64,
+    /// For a new component, which side of the target mask the operation was for.
+    mask_invert: Option<bool>,
     /// For a regeneration, the component as it was when asked for.
     expected: Option<Asked>,
 }
@@ -185,6 +110,10 @@ impl Asked {
 }
 impl Guard {
     fn of(edit: &EditSession, target: Target) -> Self {
+        let mask_invert = match target {
+            Target::Component { mask, .. } => mask_of(edit, mask).map(|m| m.invert),
+            _ => None,
+        };
         let expected = match target {
             Target::Regenerate { mask, component } => {
                 component_of(edit, mask, component).map(Asked::of)
@@ -193,6 +122,7 @@ impl Guard {
         };
         Self {
             content: content(edit.recipe()),
+            mask_invert,
             expected,
         }
     }
@@ -206,14 +136,15 @@ impl Guard {
     fn still_names(&self, edit: &EditSession, target: Target) -> bool {
         target == Target::NewMask || self.same_target(edit, target)
     }
-    /// Whether `target` still names what it named: its mask is still there,
-    /// and a regenerated component, by its place in that mask, combines,
-    /// inverts and has the shape as it did ([`Asked`]). The spots may have
-    /// changed.
+    /// Whether `target` still names what it named. A new component needs the
+    /// same mask and inversion. A component to regenerate must still combine,
+    /// invert and have the shape as it did ([`Asked`]). The spots may have changed.
     fn same_target(&self, edit: &EditSession, target: Target) -> bool {
         match target {
             Target::NewMask => true,
-            Target::Component { mask, .. } => edit.mask_index(mask).is_some(),
+            Target::Component { mask, .. } => {
+                mask_of(edit, mask).is_some_and(|m| Some(m.invert) == self.mask_invert)
+            }
             Target::Regenerate { mask, component } => {
                 self.expected.is_some()
                     && component_of(edit, mask, component).map(Asked::of) == self.expected
@@ -221,50 +152,83 @@ impl Guard {
         }
     }
 }
+fn mask_of(edit: &EditSession, mask: MaskId) -> Option<&MaskGroup> {
+    let index = edit.mask_index(mask)?;
+    edit.recipe().masks.get(index)
+}
 /// Component `component` of the mask with identity `mask`, if both are there.
 fn component_of(edit: &EditSession, mask: MaskId, component: usize) -> Option<&MaskComponent> {
-    let m = edit.mask_index(mask)?;
-    edit.recipe().masks[m].components.get(component)
+    mask_of(edit, mask)?.components.get(component)
 }
-/// Why a request for a mask or component is refused once that mask is gone,
-/// or the component is no longer the one asked for.
+/// The bitmap raster ID of `component` in `mask`, if it is a bitmap component.
+fn component_raster(edit: &EditSession, mask: MaskId, component: usize) -> Option<&str> {
+    match &component_of(edit, mask, component)?.shape {
+        MaskShape::Bitmap(b) => Some(b.id.as_str()),
+        _ => None,
+    }
+}
+/// Tight bounding box (`[x0, y0, x1, y1]` in `[0, 1]²` image-frame space) of
+/// the selected pixels in `raster_id`, falling back to `input`'s box or click.
+fn coverage_bounds(raster_id: &str, input: &ViewerInput) -> [f32; 4] {
+    if let Ok(bitmap) = crate::storage::mask_assets::resolve_coverage(raster_id)
+        && bitmap.width > 0
+        && bitmap.height > 0
+    {
+        let (w, h) = (bitmap.width as usize, bitmap.height as usize);
+        let scan = |threshold: u8| -> Option<[f32; 4]> {
+            let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
+            for y in 0..h {
+                let row = &bitmap.data[y * w..(y + 1) * w];
+                for (x, &v) in row.iter().enumerate() {
+                    if v > threshold {
+                        x0 = x0.min(x);
+                        y0 = y0.min(y);
+                        x1 = x1.max(x + 1);
+                        y1 = y1.max(y + 1);
+                    }
+                }
+            }
+            (x1 > x0 && y1 > y0).then_some([
+                x0 as f32 / w as f32,
+                y0 as f32 / h as f32,
+                x1 as f32 / w as f32,
+                y1 as f32 / h as f32,
+            ])
+        };
+        if let Some(bounds) = scan(127).or_else(|| scan(0)) {
+            return bounds;
+        }
+    }
+    match input {
+        ViewerInput::Prompt {
+            bounds: Some(b), ..
+        } => [b.x0, b.y0, b.x1, b.y1],
+        ViewerInput::Prompt { clicks, .. } if !clicks.is_empty() => {
+            let c = clicks[0];
+            [c.x, c.y, c.x, c.y]
+        }
+        _ => [0.5, 0.5, 0.5, 0.5],
+    }
+}
+/// Why a request is refused when its mask or component no longer matches.
 fn masks_changed(generator: &Offer) -> String {
     format!(
         "The masks changed. Start {} again from the mask you want.",
         generator.name()
     )
 }
-/// The bounding box (fractions of the photo) of a raster's selected pixels.
-fn raster_extent(id: &str) -> Option<[f32; 4]> {
-    let raster = crate::storage::mask_assets::resolve_coverage(id).ok()?;
-    let (w, h) = (raster.width as usize, raster.height as usize);
-    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
-    for (i, v) in raster.data.iter().enumerate() {
-        if *v >= 128 {
-            let (x, y) = (i % w, i / w);
-            x0 = x0.min(x);
-            x1 = x1.max(x + 1);
-            y0 = y0.min(y);
-            y1 = y1.max(y + 1);
-        }
-    }
-    (x1 > x0 && y1 > y0).then(|| {
-        [
-            x0 as f32 / w as f32,
-            y0 as f32 / h as f32,
-            x1 as f32 / w as f32,
-            y1 as f32 / h as f32,
-        ]
-    })
-}
 /// What the model is given besides pixels the settings do not change: spots and red
 /// eye, which alter the content to select (and the content AI Remove regenerates
-/// from).
+/// from), and Infrared Dust Removal, which heals a scan's dust before both (its
+/// threshold while on; on a photo without a plane a change of it drops a result it
+/// didn't affect, which is only redone).
 pub(in crate::app) fn content(recipe: &Recipe) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    let dust = &recipe.infrared_dust;
     serde_json::to_string(&(
         &recipe.retouch,
         &recipe.red_eye,
+        dust.enabled.then(|| dust.threshold().to_bits()),
         recipe.camera_exposure.to_bits(),
         [
             crate::model::panels::Panel::SpotRemoval,
@@ -280,15 +244,36 @@ pub(in crate::app) fn content(recipe: &Recipe) -> u64 {
 struct Pending {
     request: Request,
     guard: Guard,
-    /// Started by the open aiming's click or box: its result is the one
-    /// aiming refines next. A selection from a mask's menu meanwhile is
-    /// not, nor one of an aiming that has since been replaced
+    /// Started by the open picking's click or box: its result is the
+    /// component that picking goes on with. A selection from a mask's menu
+    /// meanwhile is not, nor a part of a picking that has since ended
     /// ([`Selection::begin_prompting`]).
     aimed: bool,
     /// The clicks and box it carried, if aiming made it, whether or not
     /// that aiming is still open: a request made by hand is never run
     /// without them ([`Resume::Aim`]).
     input: Option<ViewerInput>,
+    /// For a part of [`Parts`]: the parts its result joins, whose union
+    /// is the component's raster. Carried with the request, so a result
+    /// joins the parts it was asked beside whether or not aiming is still
+    /// open.
+    join: Option<Join>,
+    /// Visible photo region in `[0, 1]²` image-frame space when this request
+    /// started, so zoomed-in clicks crop to the viewport and retries match.
+    viewport: Option<[f32; 4]>,
+    /// Requested candidate index (`0..candidates`, smallest to largest), or
+    /// `None` for the generator's default choice.
+    candidate: Option<u8>,
+    /// Requested edge refinement settings for this pick.
+    edge: Option<MaskEdge>,
+    /// Whether the floating Refine Edge popover was open when this request started.
+    edge_open: bool,
+    /// Anchor bounds (`[x0, y0, x1, y1]` in `[0, 1]²`) preserved while
+    /// switching candidates or refining edges of the same pick so the floating
+    /// popup stays put.
+    anchor_bounds: Option<[f32; 4]>,
+    /// Rendered selection input reused when switching scopes or refining edges.
+    cached_input: Option<mask_generator::CachedInput>,
     /// From its input rendered until its answer is kept.
     call: Call,
 }
@@ -316,6 +301,7 @@ enum Phase {
     Sent {
         ticket: u64,
         asked: Box<MaskGenerate>,
+        crop: Option<crate::develop::masks::SelectionCrop>,
     },
     /// Answered: the coverage is being kept as a raster on the selection
     /// worker, then applied.
@@ -343,8 +329,8 @@ pub(in crate::app) enum Prompt {
 pub(in crate::app) enum Resume {
     /// Runs again, automatic as it was.
     Select,
-    /// Goes back to aiming at what it was aimed at: it carried clicks, so a
-    /// raster refined by hand is never found again by itself.
+    /// Goes back to waiting for a part of what it was for: it carried
+    /// clicks, so a raster picked by hand is never found again by itself.
     Aim,
     /// Nothing: it was being aimed, and the user has left the Mask tool
     /// since. The generator is ready the next time they aim.
@@ -358,44 +344,506 @@ impl Prompt {
     }
 }
 
-/// A selection being aimed: the clicks and box so far. The first one makes the mask;
-/// each further one refines that same mask until the user is done.
-pub(in crate::app) struct Prompting {
-    pub(in crate::app) request: Request,
-    pub(in crate::app) input: Collector,
-    /// The mask and component the first result made (or the one being regenerated).
-    applied: Option<(MaskId, usize)>,
-    /// What aiming found when it began, or the latest result was applied:
-    /// the mask list and Undo stay live while aiming.
-    guard: Guard,
-}
-impl Prompting {
-    fn new(request: Request, applied: Option<(MaskId, usize)>, edit: &EditSession) -> Self {
-        Self {
-            guard: Guard::of(edit, aimed_target(request.target, applied)),
-            request,
-            input: Collector::default(),
-            applied,
-        }
-    }
-    /// What the next click or box does.
-    fn target(&self) -> Target {
-        aimed_target(self.request.target, self.applied)
-    }
-}
-/// What a click or box does while aiming at `asked`: makes it, or, once a
-/// result was `applied`, refines that.
-fn aimed_target(asked: Target, applied: Option<(MaskId, usize)>) -> Target {
-    match applied {
-        Some((mask, component)) => Target::Regenerate { mask, component },
-        None => asked,
-    }
+/// Picking an Object's parts on the photo: while a tile or menu waits for
+/// the first click (as a gradient waits for its drag), and then for as long
+/// as the component the parts make stays selected. Selecting an Object made
+/// earlier picks its parts again ([`split`]). Generators that find what they
+/// mask by themselves (Subject, Sky) are never picked this way: Add or
+/// Subtract with Object corrects them.
+/// The last Object part picked when SAM 2 offered multiple distinct scopes
+/// (ordered tightest to broadest), so the user can step `<` / `>` through them
+/// without re-clicking.
+#[derive(Clone, Debug)]
+pub(in crate::app) struct LastPick {
+    /// Raster ID of the component after this pick landed, used to ignore stale
+    /// state after Undo/Redo.
+    pub(in crate::app) raster: String,
+    pub(in crate::app) input: ViewerInput,
+    pub(in crate::app) viewport: Option<[f32; 4]>,
+    join: Join,
+    pub(in crate::app) candidate: Option<u8>,
+    pub(in crate::app) candidates: u8,
+    /// Edge settings currently displayed in the floating popup (updated live
+    /// while dragging sliders).
+    pub(in crate::app) edge: MaskEdge,
+    /// Edge settings that produced `raster`, so releasing a slider only
+    /// re-runs when the value actually changed.
+    pub(in crate::app) applied_edge: MaskEdge,
+    /// Edge settings last asked for. A refinement that failed or was
+    /// cancelled leaves `edge` unapplied; it runs again only once the user
+    /// changes it (or uses Try again), never by itself on the next frame.
+    pub(in crate::app) asked_edge: MaskEdge,
+    /// Whether the Refine Edge popover below the scope pill is open.
+    pub(in crate::app) edge_open: bool,
+    /// Bounding box (`[x0, y0, x1, y1]` in `[0, 1]²`) of the picked part,
+    /// anchoring the floating scope popup underneath it.
+    pub(in crate::app) bounds: [f32; 4],
+    /// Rendered selection input and content hash from when this pick ran, so
+    /// switching scopes or tweaking Refine Edge skips re-developing the RAW photo.
+    pub(in crate::app) cached_input: Option<(u64, mask_generator::CachedInput)>,
 }
 
+pub(in crate::app) struct Prompting {
+    pub(in crate::app) request: Request,
+    /// The mask and component selected that the picking belongs to: the
+    /// component the parts make, or, until the first part, what was selected
+    /// when the tile or menu began it. Selecting anything else ends it.
+    at: Option<(MaskId, usize)>,
+    pub(in crate::app) parts: Parts,
+    /// Visible portion of the photo in `[0, 1]²` image-frame space, updated
+    /// each frame by the viewport overlay so zoomed-in clicks crop to it.
+    pub(in crate::app) viewport: Option<[f32; 4]>,
+    /// Last part's scope choices, when the generator offered more than one.
+    pub(in crate::app) last_pick: Option<LastPick>,
+}
+/// Picking parts, as Color Range picks colors: a click or box selects a
+/// part, replacing the parts picked so far; with Shift it selects another
+/// part beside them; in Deselect, or with Alt, a click or box takes out
+/// what the model finds there. Each part is a prompt of its own, as one prompt
+/// is one object to the model: two windows clicked in one prompt would be
+/// read as the wall holding both. The parts make one component, whose
+/// raster is their union, as Subject's people make one; aiming keeps each
+/// part's own raster until it ends.
+pub(in crate::app) struct Parts {
+    /// The mask the parts are in: the one the request names, or the one its
+    /// first part made.
+    mask: Option<MaskId>,
+    /// The component the parts made, once the first has.
+    made: Option<Made>,
+    /// Oldest first.
+    pub(in crate::app) parts: Vec<Part>,
+    /// Each set of parts this aiming has applied, by the raster of their
+    /// union: Undo and Redo put a component back to one of them, and
+    /// aiming goes on from the parts it was made of.
+    seen: Vec<(String, Vec<Part>)>,
+    /// Reads the pointer, and draws the box being dragged.
+    pointer: Collector,
+}
+/// The component a set of parts made, as it made it.
+#[derive(Clone, Copy, Debug)]
+struct Made {
+    component: usize,
+    op: MaskOp,
+    invert: bool,
+}
+/// One part of a selection: the raster the model drew, and whether it is
+/// added or taken out.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::app) struct Part {
+    /// The part's own raster, unsaved and named by no edit unless it is
+    /// the only part.
+    raster: String,
+    /// [`BitmapSource::input`] of the raster: what the model was given.
+    given: String,
+    /// Whether the part is taken out of the parts before it (Deselect)
+    /// rather than added to them.
+    remove: bool,
+}
+/// How a part's result joins the parts picked so far: `others` with the
+/// new part at `at`, taken out of them with `remove`. A part selected
+/// afresh joins none.
+#[derive(Clone, Debug)]
+struct Join {
+    others: Vec<Part>,
+    at: usize,
+    remove: bool,
+}
+impl Join {
+    /// A part selected afresh, alone.
+    fn alone() -> Self {
+        Self {
+            others: Vec::new(),
+            at: 0,
+            remove: false,
+        }
+    }
+}
+impl Prompting {
+    /// Waiting for the first part of what `request` makes, a new mask or a
+    /// component of the mask it names, with `at` selected.
+    fn parts(request: Request, at: Option<(MaskId, usize)>) -> Self {
+        let mask = request.target.mask();
+        Self {
+            request,
+            at,
+            parts: Parts {
+                mask,
+                made: None,
+                parts: Vec::new(),
+                seen: Vec::new(),
+                pointer: Collector::default(),
+            },
+            viewport: None,
+            last_pick: None,
+        }
+    }
+    /// Picking the parts of component `component` of `mask`, made by
+    /// `request`'s generator, as its raster's patches ([`split`]).
+    /// `held` are rasters let go of once the running selection finishes,
+    /// which take memory until then ([`prune`]).
+    fn editing(
+        request: Request,
+        mask: MaskId,
+        component: usize,
+        edit: &EditSession,
+        held: &[String],
+    ) -> Self {
+        let mut prompting = Self::parts(request, Some((mask, component)));
+        if let Some(c) = component_of(edit, mask, component) {
+            prompting.parts.made = Some(Made {
+                component,
+                op: c.op,
+                invert: c.invert,
+            });
+        }
+        prune(
+            &mut prompting.parts,
+            &prompting.request.generator.provenance,
+            edit,
+            held,
+        );
+        prompting
+    }
+}
+impl Parts {
+    /// Every raster aiming made for a part alone, which nothing else names:
+    /// a union, or a part that was a union by itself, may be in the edit
+    /// or its History.
+    fn own_rasters(&self) -> Vec<String> {
+        let unions: std::collections::HashSet<&str> =
+            self.seen.iter().map(|(id, _)| id.as_str()).collect();
+        let mut own: Vec<String> = (self.parts.iter())
+            .chain(self.seen.iter().flat_map(|(_, parts)| parts))
+            .map(|p| p.raster.clone())
+            .filter(|id| !unions.contains(id.as_str()))
+            .collect();
+        own.sort_unstable();
+        own.dedup();
+        own
+    }
+}
+/// The patches of a `w` by `h` coverage: each set of selected pixels apart
+/// from the others, pixels touching on an edge or a corner being one, with
+/// its pixels' indices and its extent in pixels, in the order they start.
+fn patches(data: &[u8], w: usize, h: usize) -> Vec<(Vec<usize>, [usize; 4])> {
+    let mut label = vec![false; w * h];
+    let mut patches = Vec::new();
+    for start in 0..w * h {
+        if data[start] == 0 || label[start] {
+            continue;
+        }
+        label[start] = true;
+        let (mut pixels, mut stack) = (Vec::new(), vec![start]);
+        let mut extent = [w, h, 0, 0];
+        while let Some(i) = stack.pop() {
+            pixels.push(i);
+            let (x, y) = (i % w, i / w);
+            extent = [
+                extent[0].min(x),
+                extent[1].min(y),
+                extent[2].max(x + 1),
+                extent[3].max(y + 1),
+            ];
+            for ny in y.saturating_sub(1)..(y + 2).min(h) {
+                for nx in x.saturating_sub(1)..(x + 2).min(w) {
+                    let j = ny * w + nx;
+                    if data[j] != 0 && !label[j] {
+                        label[j] = true;
+                        stack.push(j);
+                    }
+                }
+            }
+        }
+        patches.push((pixels, extent));
+    }
+    patches
+}
+/// Morphological dilation or erosion of a `w` by `h` binary mask with a
+/// `(2r + 1)²` square structuring element, clamped at the image borders.
+fn morph_mask(src: &[bool], w: usize, h: usize, r: usize, erode: bool) -> Vec<bool> {
+    if r == 0 || w == 0 || h == 0 {
+        return src.to_vec();
+    }
+    let mut tmp = vec![false; w * h];
+    let mut prefix = vec![0usize; w + 1];
+    for y in 0..h {
+        let row = &src[y * w..(y + 1) * w];
+        prefix[0] = 0;
+        for x in 0..w {
+            prefix[x + 1] = prefix[x] + usize::from(row[x]);
+        }
+        for x in 0..w {
+            let (a, b) = (x.saturating_sub(r), (x + r + 1).min(w));
+            let sum = prefix[b] - prefix[a];
+            tmp[y * w + x] = if erode { sum == b - a } else { sum > 0 };
+        }
+    }
+    let mut out = vec![false; w * h];
+    let mut col_prefix = vec![0usize; h + 1];
+    for x in 0..w {
+        col_prefix[0] = 0;
+        for y in 0..h {
+            col_prefix[y + 1] = col_prefix[y] + usize::from(tmp[y * w + x]);
+        }
+        for y in 0..h {
+            let (a, b) = (y.saturating_sub(r), (y + r + 1).min(h));
+            let sum = col_prefix[b] - col_prefix[a];
+            out[y * w + x] = if erode { sum == b - a } else { sum > 0 };
+        }
+    }
+    out
+}
+
+/// Takes `removed` out of `data`, then cleans up two kinds of stray edge
+/// remnants left because the model never draws the exact same edge twice:
+/// 1. thin attached fringes along the outside of `removed` (e.g. a sleeve's
+///    outer rim still connected to the torso), stripped via a localized
+///    morphological opening restricted to a narrow band around `removed`;
+/// 2. disconnected remnant patches under a tenth of the original patch (e.g. a
+///    cow deselected after it was selected).
+fn take_out(data: &mut [u8], removed: &[u8], w: usize, h: usize) {
+    let before = patches(data, w, h);
+    let mut was = vec![0usize; w * h];
+    for (pixels, _) in &before {
+        for &i in pixels {
+            was[i] = pixels.len();
+        }
+    }
+    for (d, r) in data.iter_mut().zip(removed) {
+        *d = (u16::from(*d) * (255 - u16::from(*r)) / 255) as u8;
+    }
+    let r = (w.max(h) / 160).min(18);
+    if r > 0 {
+        // Threshold solid coverage (> 64) rather than > 0 so faint soft-edge
+        // subtraction residue doesn't artificially widen a thin fringe past 2r.
+        let removed_bin: Vec<bool> = removed.iter().map(|&v| v > 64).collect();
+        let near_removed = morph_mask(&removed_bin, w, h, r + 4, false);
+        let remaining: Vec<bool> = data.iter().map(|&v| v > 64).collect();
+        let eroded = morph_mask(&remaining, w, h, r, true);
+        let core = morph_mask(&eroded, w, h, r, false);
+        for i in 0..w * h {
+            if near_removed[i] && !core[i] {
+                data[i] = 0;
+            }
+        }
+    }
+    for (pixels, _) in patches(data, w, h) {
+        if pixels.len() * 10 < was[pixels[0]] {
+            for i in pixels {
+                data[i] = 0;
+            }
+        }
+    }
+}
+/// Most parts a raster is split into; its smaller patches stay as one part
+/// that is kept, but not picked again.
+const MAX_PARTS: usize = 32;
+/// The parts of raster `id`: each patch of it apart from the others (pixels
+/// touching on an edge or a corner are one patch), largest first, with its
+/// own raster. Patches under a ten-thousandth of the raster, and those past
+/// [`MAX_PARTS`] or past what the memory allows, are grouped into one part:
+/// they stay in the union until a click replaces every part. Their union is
+/// the raster itself.
+///
+/// Each part is a raster the size of the whole, kept unsaved while the
+/// picking goes on, so the parts together take at most half of `free`, the
+/// bytes left of [`EDIT_BYTES`](crate::storage::mask_assets::EDIT_BYTES):
+/// the other half leaves room for the parts picked next. With no room for a
+/// part beside the rest, the raster is one part by itself, which takes
+/// nothing more.
+fn split(id: &str, free: usize) -> Vec<Part> {
+    let Ok(raster) = crate::storage::mask_assets::resolve_coverage(id) else {
+        return Vec::new();
+    };
+    let (w, h) = (raster.width as usize, raster.height as usize);
+    let data = &raster.data;
+    let mut patches = patches(data, w, h);
+    patches.sort_by_key(|(pixels, _)| std::cmp::Reverse(pixels.len()));
+    let least = (w * h / 10_000).max(1);
+    // Room for this many rasters, one of them the grouped rest.
+    let room = free / 2 / (w * h).max(1);
+    if room < 2 {
+        return vec![Part {
+            raster: id.to_owned(),
+            given: format!("{id}/rest"),
+            remove: false,
+        }];
+    }
+    let picked = patches
+        .iter()
+        .take(MAX_PARTS.min(room.saturating_sub(1)))
+        .take_while(|(pixels, _)| pixels.len() >= least)
+        .count();
+    let keep = |pixels: &mut dyn Iterator<Item = &usize>| {
+        let mut own = vec![0u8; w * h];
+        for &i in pixels {
+            own[i] = data[i];
+        }
+        crate::storage::mask_assets::register(crate::storage::bitmaps::Bitmap {
+            width: raster.width,
+            height: raster.height,
+            channels: 1,
+            depth: 1,
+            data: own,
+        })
+        .ok()
+    };
+    let mut parts = Vec::new();
+    for (n, (pixels, _)) in patches[..picked].iter().enumerate() {
+        let Some(raster) = keep(&mut pixels.iter()) else {
+            return Vec::new();
+        };
+        parts.push(Part {
+            raster,
+            given: format!("{id}/{n}"),
+            remove: false,
+        });
+    }
+    if picked < patches.len() {
+        let Some(raster) = keep(&mut patches[picked..].iter().flat_map(|(p, _)| p)) else {
+            return Vec::new();
+        };
+        parts.push(Part {
+            raster,
+            given: format!("{id}/rest"),
+            remove: false,
+        });
+    }
+    parts
+}
+/// What `parts` select together, oldest first: each part's raster added to
+/// those before it, or taken out of them ([`take_out`]); kept as an unsaved
+/// raster: its ID, size and provenance, which records what each part's
+/// model was given, plus whether the combined raster is all-zero.
+fn union(parts: &[Part], source: &BitmapSource) -> Result<(Generated, bool), String> {
+    let rasters = parts
+        .iter()
+        .map(|p| crate::storage::mask_assets::resolve_coverage(&p.raster))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("A part's selection is gone: {e}"))?;
+    let (width, height) = rasters
+        .iter()
+        .max_by_key(|r| u64::from(r.width) * u64::from(r.height))
+        .map(|r| (r.width, r.height))
+        .expect("union called with at least one part");
+    let mut data = vec![0u8; width as usize * height as usize];
+    for (p, r) in parts.iter().zip(&rasters) {
+        let resampled;
+        let pixels: &[u8] = if (r.width, r.height) == (width, height) {
+            &r.data
+        } else {
+            resampled =
+                crate::develop::masks::resample_coverage(r.width, r.height, &r.data, width, height);
+            &resampled
+        };
+        if p.remove {
+            take_out(&mut data, pixels, width as usize, height as usize);
+        } else {
+            for (d, v) in data.iter_mut().zip(pixels) {
+                *d = (*d).max(*v);
+            }
+        }
+    }
+    let empty = data.iter().all(|v| *v == 0);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in parts {
+        (&p.given, p.remove).hash(&mut h);
+    }
+    let source = BitmapSource {
+        input: format!("{:016x}", h.finish()),
+        ..source.clone()
+    };
+    let id = crate::storage::mask_assets::register(crate::storage::bitmaps::Bitmap {
+        width,
+        height,
+        channels: 1,
+        depth: 1,
+        data,
+    })
+    .map_err(|e| format!("{e:#}"))?;
+    Ok((
+        Generated {
+            id,
+            width,
+            height,
+            source,
+            candidate: None,
+            candidates: None,
+        },
+        empty,
+    ))
+}
+/// What a part's click or box does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pick {
+    /// Selects another part, beside the others (Shift).
+    Another,
+    /// Selects a part afresh, in place of every part so far.
+    Replace,
+    /// Takes what the model finds out of the parts so far (Deselect).
+    Remove,
+}
+/// Goes on from what the parts' component is now: after Undo or Redo, the
+/// parts it was made of; a raster it has not seen (an Object selected again,
+/// or changed otherwise), the raster's own patches ([`split`]). Once the
+/// component is no Object's raster combined as it made it, none, and once
+/// the mask is gone, the next part makes a new one.
+///
+/// `held` are other rasters still in memory (those set aside while a
+/// selection runs), which a split leaves room for.
+fn prune(parts: &mut Parts, feature: &str, edit: &EditSession, held: &[String]) {
+    let Some(mask) = parts.mask.filter(|&m| edit.mask_index(m).is_some()) else {
+        parts.mask = None;
+        parts.made = None;
+        parts.parts.clear();
+        return;
+    };
+    let now = parts.made.and_then(|made| {
+        let c = component_of(edit, mask, made.component)?;
+        match &c.shape {
+            MaskShape::Bitmap(b)
+                if c.op == made.op
+                    && c.invert == made.invert
+                    && b.source.as_ref().is_some_and(|s| s.feature == feature) =>
+            {
+                Some(&b.id)
+            }
+            _ => None,
+        }
+    });
+    let Some(id) = now else {
+        parts.made = None;
+        parts.parts.clear();
+        return;
+    };
+    match parts.seen.iter().rev().find(|(u, _)| u == id) {
+        Some((_, was)) => parts.parts = was.clone(),
+        None => {
+            // What the edit, its History, this picking's parts and the
+            // rasters set aside hold already: a split may take half of what
+            // is left.
+            let history = edit.history().saved(edit.recipe());
+            let saved = history.mask_asset_ids();
+            let own = parts.own_rasters();
+            let used = crate::storage::mask_assets::decoded_bytes(
+                (edit.recipe().mask_asset_ids())
+                    .chain(saved.iter().copied())
+                    .chain(own.iter().map(String::as_str))
+                    .chain(held.iter().map(String::as_str)),
+            );
+            let free = crate::storage::mask_assets::EDIT_BYTES.saturating_sub(used);
+            parts.parts = split(id, free);
+            parts.seen.push((id.clone(), parts.parts.clone()));
+        }
+    }
+}
 #[derive(Default)]
 pub(in crate::app) struct Selection {
     /// Waiting for clicks on the photo.
     pub(in crate::app) prompting: Option<Prompting>,
+    /// Whether a click or box on an Object takes out what the model finds
+    /// rather than selecting it (Deselect; Alt for the moment of a click).
+    pub(in crate::app) deselect: bool,
     /// The running selection's generation; a newer request or a new photo supersedes.
     task: Task,
     pending: Option<Pending>,
@@ -421,6 +869,13 @@ impl Selection {
     pub(in crate::app) fn running(&self) -> Option<&Request> {
         self.pending.as_ref().map(|p| &p.request)
     }
+    /// Whether the running selection is a scope switch or edge refinement on
+    /// the active pick (rather than a fresh click or box).
+    pub(in crate::app) fn is_refining_pick(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.aimed && p.anchor_bounds.is_some())
+    }
     /// Stops the running selection, whatever it is for (a new photo, Cancel).
     /// A request in flight is withdrawn: its answer can't apply any more, and
     /// the host cancels it at the program.
@@ -438,23 +893,51 @@ impl Selection {
         {
             self.withdrawn.push((request.generator.extension, ticket));
         }
+        // Discard any queued unsubmitted Refine Edge change so cancelling an
+        // active refinement does not immediately submit another on the next draw.
+        if let Some(pick) = self.prompting.as_mut().and_then(|p| p.last_pick.as_mut()) {
+            pick.edge = pick.applied_edge;
+            pick.asked_edge = pick.applied_edge;
+        }
     }
     /// The extensions' requests to cancel at the program.
     pub(in crate::app) fn take_withdrawn(&mut self) -> Vec<(String, u64)> {
         std::mem::take(&mut self.withdrawn)
     }
-    /// Starts aiming as `prompting` says. A click of an earlier aiming
-    /// still running is not this one's: its result is applied, but not
-    /// refined by this aiming's clicks.
+    /// Starts picking parts as `prompting` says. A part of an earlier
+    /// picking still running is not this one's: its result is applied, but
+    /// joins none of this one's parts.
     fn begin_prompting(&mut self, prompting: Prompting) {
         if let Some(pending) = &mut self.pending {
             pending.aimed = false;
         }
+        self.end_prompting();
         self.prompting = Some(prompting);
     }
-    /// Stops aiming (Done, Escape, a new photo).
+    /// Stops picking parts (another component selected, Escape before the
+    /// first part, a new photo). The parts' own rasters are let go of once
+    /// no selection runs ([`Editor::settle_deferred`]); a part's result still
+    /// running joins the parts as they were asked.
     pub(in crate::app) fn end_prompting(&mut self) {
-        self.prompting = None;
+        if let Some(prompting) = self.prompting.take() {
+            self.deferred.extend(prompting.parts.own_rasters());
+            if let Some(last) = prompting.last_pick {
+                self.deferred
+                    .extend(last.join.others.into_iter().map(|p| p.raster));
+            }
+        }
+    }
+    /// Cancel or Escape while a tile or menu waits for the first part: the
+    /// waiting ends, and with it what its last part failed with.
+    pub(in crate::app) fn cancel_waiting(&mut self) {
+        self.end_prompting();
+        self.failure = None;
+    }
+    /// Whether a tile or menu waits for the first part on the photo.
+    pub(in crate::app) fn waits_for_a_part(&self) -> bool {
+        self.prompting
+            .as_ref()
+            .is_some_and(|p| p.parts.made.is_none())
     }
     /// The photo changed: nothing asked for the previous one applies.
     pub(in crate::app) fn clear_document(&mut self) {
@@ -480,18 +963,18 @@ impl Selection {
 impl Editor {
     /// Why Subject and Background cannot be made now, for the drawer to say.
     pub(in crate::app) fn selection_unavailable(&self) -> Option<&'static str> {
-        if self.library.is_none() || self.document.catalog_photo.is_none() {
+        if self.core.library.is_none() || self.core.document.catalog_photo.is_none() {
             return Some("Add this photo to a catalog to use AI masks");
         }
         // Masks already made keep rendering, but none is made from an editable
         // preview.
-        if self.document.opened_from_copy() {
+        if self.core.document.opened_from_copy() {
             return Some("Connect the original to use AI masks");
         }
-        if self.document.full().is_none() {
+        if self.core.document.full().is_none() {
             return Some("Available once the photo has finished developing");
         }
-        if self.document.edit.save_state().is_protected() {
+        if self.core.document.edit.save_state().is_protected() {
             return Some("This edit is protected and cannot be changed here");
         }
         None
@@ -500,7 +983,7 @@ impl Editor {
     /// run. What its generator needs set up it says when asked.
     pub(in crate::app) fn request_selection(&mut self, request: Request) {
         // The frame that shows what a click did comes after it: ask for one.
-        self.context.request_repaint();
+        self.core.wake_now();
         if self.refused(&request) {
             return;
         }
@@ -511,8 +994,8 @@ impl Editor {
         }
         self.selection.prompt = None;
         self.selection.failure = None;
-        // The models find the subject and the sky by themselves; clicks only refine.
-        self.start_selection(request, None, false);
+        // The models find the subject and the sky by themselves.
+        self.start_selection(request, None, false, None, None, None, None, None, false);
     }
     /// Whether `request` can't run now, saying why: one is running, the
     /// photo can't take a selection, the masks have no room for it (asked
@@ -527,12 +1010,12 @@ impl Editor {
             Some(why) => Some(why.to_owned()),
             None => self
                 .room_for(request)
-                .and_then(|()| self.extensions.mask_ready(&request.generator))
+                .and_then(|()| self.core.extensions.mask_ready(&request.generator))
                 .err(),
         };
         match why {
             Some(why) => {
-                self.messages.warn(why);
+                self.core.messages.warn(why);
                 true
             }
             None => false,
@@ -542,7 +1025,7 @@ impl Editor {
     /// another component of the mask it names) and still have the mask or
     /// component it names. `Err` is the sentence to show.
     fn room_for(&self, request: &Request) -> Result<(), String> {
-        let edit = &self.document.edit;
+        let edit = &self.core.document.edit;
         let masks = &edit.recipe().masks;
         // A mask or component that is gone was deleted since the request
         // was made, as a failed selection's card keeps it: the photo may
@@ -556,7 +1039,7 @@ impl Editor {
                 Some(m) => masks[m].room_for_another().map_err(|f| f.message()),
                 None => Err(changed()),
             },
-            // Only a raster is refined; another shape there is another
+            // Only a raster is made again; another shape there is another
             // component than the one asked for.
             Target::Regenerate { mask, component } => component_of(edit, mask, component)
                 .filter(|c| matches!(c.shape, MaskShape::Bitmap(_)))
@@ -566,13 +1049,14 @@ impl Editor {
     }
     /// The failed request on the drawer's card, to try again. When the mask
     /// it names is gone since (deleted, undone away), or the component it
-    /// refines changed, the card goes and the user is asked to choose again.
+    /// regenerates changed, the card goes and the user is asked to choose
+    /// again.
     pub(in crate::app) fn take_failed_request(&mut self) -> Option<Request> {
         let failed = self.selection.failure.as_ref()?;
         let request = &failed.request;
         if !failed
             .guard
-            .still_names(&self.document.edit, request.target)
+            .still_names(&self.core.document.edit, request.target)
         {
             let why = masks_changed(&request.generator);
             // The open aiming's own request names what aiming does: every
@@ -581,31 +1065,50 @@ impl Editor {
                 self.selection.end_prompting();
             }
             self.selection.failure = None;
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return None;
         }
         Some(request.clone())
     }
-    /// Try again, on the drawer's card and on the aiming card alike: runs
-    /// the request that failed again, as it was made. An automatic one runs
-    /// by itself; one that carried clicks runs with them, as the open
-    /// aiming's own when it was that aiming's (its result is what aiming
-    /// refines next), so a raster refined by hand is never found again by
-    /// itself.
+    /// Try again, on the drawer's card: runs the request that failed again,
+    /// as it was made. An automatic one runs by itself; a part runs with its
+    /// clicks and box, joined to the parts it was asked beside, as the open
+    /// picking's own when it was that picking's, so a raster picked by hand
+    /// is never found again by itself.
     pub(in crate::app) fn retry_failed_selection(&mut self) {
         let Some(request) = self.take_failed_request() else {
             return;
         };
-        let Some(Failed { input, aimed, .. }) = self.selection.failure.take() else {
+        let Some(Failed {
+            input,
+            aimed,
+            join,
+            viewport,
+            candidate,
+            edge,
+            ..
+        }) = self.selection.failure.take()
+        else {
             return;
         };
         match input {
             None => self.request_selection(request),
             Some(input) => {
-                self.context.request_repaint();
+                self.core.wake_now();
                 if !self.refused(&request) {
                     let aimed = aimed && self.selection.prompting.is_some();
-                    self.start_selection(request, Some(input), aimed);
+                    // A part joins the parts it was asked beside again.
+                    self.start_selection(
+                        request,
+                        Some(input),
+                        aimed,
+                        join,
+                        viewport,
+                        candidate,
+                        edge,
+                        None,
+                        false,
+                    );
                 }
             }
         }
@@ -613,22 +1116,23 @@ impl Editor {
     /// Whether `generator` can be aimed with now: it takes clicks, and its
     /// extension can run. What its models need it says at the first click.
     fn can_aim(&self, generator: &Offer) -> bool {
-        generator.takes_prompt() && self.extensions.mask_ready(generator).is_ok()
+        generator.takes_prompt() && self.core.extensions.mask_ready(generator).is_ok()
     }
-    /// Aims at the subject by hand, for what the models do not know (a sign, a car, a
-    /// rocket): the clicks make the mask, a new one or the one `request` names.
-    /// A photo or a mask with no room for what `request` adds starts no
-    /// aiming, whether a tile, a failed selection's card or a finished setup
-    /// begins it: each click would be refused.
+    /// Waits for the first part of what `request` makes on the photo: a new
+    /// mask, or a component of the mask it names. A photo or a mask with no
+    /// room for it starts no waiting, whether a tile, a menu or a finished
+    /// setup begins it: each click would be refused.
     ///
     /// One that can't be aimed with now runs by itself if its generator
     /// can, as [`Self::request_selection`] runs it; any other is refused
     /// here, with [`Self::refused`]'s reason when it has one (a generator
     /// taking neither input, which no manifest declares, has none).
     /// [`Self::request_selection`] sends here only a generator that can't
-    /// run by itself, so neither sends a request back to the other.
+    /// run by itself, so neither sends a request back to the other. A
+    /// component already made is picked by selecting it
+    /// ([`Self::follow_selected_object`]).
     pub(in crate::app) fn begin_aiming(&mut self, request: Request) {
-        self.context.request_repaint();
+        self.core.wake_now();
         if self.selection_unavailable().is_some() || !self.can_aim(&request.generator) {
             if request.generator.takes_none() {
                 self.request_selection(request);
@@ -638,72 +1142,104 @@ impl Editor {
             return;
         }
         if let Err(why) = self.room_for(&request) {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
         self.selection.failure = None;
         // What an earlier stay in Masking left goes first: this aiming is
         // this stay's.
         self.end_aiming_off_mask();
-        let hint = request.generator.aim_hint();
-        let applied = match request.target {
-            Target::Regenerate { mask, component } => Some((mask, component)),
-            _ => None,
-        };
-        let prompting = Prompting::new(request, applied, &self.document.edit);
-        self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
-        self.messages.note(hint);
+        if let Target::Regenerate { mask, component } = request.target {
+            if let Some(m) = self.core.document.edit.mask_index(mask) {
+                self.select_mask(Some(m), Some(component));
+            }
+            return;
+        }
+        // A shape waiting to be drawn gives way to it.
+        self.view.masking.drop_waiting(&self.context);
+        let hint = request.generator.aim_hint();
+        let at = self.selected_object_at();
+        self.selection
+            .begin_prompting(Prompting::parts(request, at));
+        self.core.messages.note(hint);
     }
-    /// Aims at a generated component: clicks on the photo add to it and leave things
-    /// out of it, each one refining the same mask. Only a generator that takes
-    /// clicks refines; one that can't run now says why.
-    pub(in crate::app) fn begin_refining(&mut self, mask: usize, component: usize) {
-        self.context.request_repaint();
-        let Some(c) = self
-            .document
-            .edit
-            .recipe()
-            .masks
-            .get(mask)
-            .and_then(|m| m.components.get(component))
+    /// The selected mask and component, by the mask's identity.
+    fn selected_object_at(&mut self) -> Option<(MaskId, usize)> {
+        let (m, c) = self.selected_component()?;
+        Some((self.core.document.edit.mask_id(m)?, c))
+    }
+    /// Picks the parts of the component selected while it is a raster of a
+    /// generator that only takes clicks (Object): from the first pass it is
+    /// selected in Masking, the photo takes clicks and boxes for it. Picking
+    /// ends once anything else is selected, a shape waits to be drawn, or
+    /// Masking closes. Runs every pass, with [`Self::end_aiming_off_mask`].
+    fn follow_selected_object(&mut self) {
+        let at = self.selected_object_at();
+        if self.shape_waits() {
+            self.selection.end_prompting();
+            return;
+        }
+        match &mut self.selection.prompting {
+            // The parts drawn follow Undo and Redo at once, not at the next
+            // click.
+            Some(p) if p.at == at => {
+                let had_made = p.parts.made.is_some();
+                prune(
+                    &mut p.parts,
+                    &p.request.generator.provenance,
+                    &self.core.document.edit,
+                    &self.selection.deferred,
+                );
+                if had_made && p.parts.made.is_none() {
+                    self.selection.end_prompting();
+                } else {
+                    return;
+                }
+            }
+            Some(_) => self.selection.end_prompting(),
+            None => {}
+        }
+        if self.view.tool() != crate::app::develop::state::Tool::Mask
+            || self.selection_unavailable().is_some()
+        {
+            return;
+        }
+        let Some((mask, component)) = at else {
+            return;
+        };
+        let Some(MaskComponent {
+            shape: MaskShape::Bitmap(b),
+            invert,
+            ..
+        }) = component_of(&self.core.document.edit, mask, component)
         else {
             return;
         };
-        let MaskShape::Bitmap(b) = &c.shape else {
+        let Ok(generator) = self.raster_generator(b, *invert) else {
             return;
         };
-        let generator = match self.raster_generator(b, c.invert) {
-            Ok(generator) => generator,
-            Err(why) => {
-                self.messages.warn(why);
-                return;
-            }
-        };
-        if !generator.takes_prompt() {
+        if generator.takes_none() || !self.can_aim(&generator) {
             return;
         }
-        let Some(id) = self.document.edit.mask_id(mask) else {
-            return;
-        };
         let request = Request {
             generator,
-            target: Target::Regenerate {
-                mask: id,
-                component,
-            },
+            target: Target::Regenerate { mask, component },
         };
-        if self.selection_unavailable().is_some() || !self.can_aim(&request.generator) {
-            self.request_selection(request);
-            return;
+        // The picking before lets go of its parts first, so a split of
+        // this Object leaves room for them while they are still held.
+        if let Some(pending) = &mut self.selection.pending {
+            pending.aimed = false;
         }
-        self.selection.failure = None;
-        self.end_aiming_off_mask();
-        let prompting = Prompting::new(request, Some((id, component)), &self.document.edit);
+        self.selection.end_prompting();
+        let prompting = Prompting::editing(
+            request,
+            mask,
+            component,
+            &self.core.document.edit,
+            &self.selection.deferred,
+        );
         self.selection.begin_prompting(prompting);
-        self.view.set_tool(crate::app::develop::state::Tool::Mask);
-        self.messages
-            .note("Click the part of the photo to add, Alt-click to leave out");
     }
     /// Aiming belongs to one stay in Masking: once Develop switches to
     /// another tool (Crop, a key, a panel's tool, Done), aiming has ended,
@@ -714,20 +1250,19 @@ impl Editor {
     /// earlier in the same pass (two keys, or a key and the rail). Aiming
     /// that waits for its generator's setup ends the same way: the download
     /// goes on, but once it is done aiming doesn't start again over the
-    /// tool the user switched to.
+    /// tool the user switched to. Then picking follows what is selected
+    /// ([`Self::follow_selected_object`]).
     pub(in crate::app) fn end_aiming_off_mask(&mut self) {
-        if !self.masking_left_since_aiming() {
-            return;
-        }
-        self.selection.masking_exits = self.view.masking.exits();
-        if self.selection.prompting.is_some() {
+        if self.masking_left_since_aiming() {
+            self.selection.masking_exits = self.view.masking.exits();
             self.selection.end_prompting();
+            if let Some(Prompt::Setup { then, .. }) = &mut self.selection.prompt
+                && *then == Resume::Aim
+            {
+                *then = Resume::Nothing;
+            }
         }
-        if let Some(Prompt::Setup { then, .. }) = &mut self.selection.prompt
-            && *then == Resume::Aim
-        {
-            *then = Resume::Nothing;
-        }
+        self.follow_selected_object();
     }
     /// Whether aiming begun now would not be the aiming already open (or
     /// waiting for a setup): Mask isn't the tool, or Masking was left
@@ -751,121 +1286,405 @@ impl Editor {
             .source
             .as_ref()
             .map_or(FEATURE_SUBJECT, |s| s.feature.as_str());
-        self.extensions.mask_generator(provenance, invert)
+        self.core.extensions.mask_generator(provenance, invert)
     }
-    /// Where a mask's raster came from, for the component settings: Subject's
-    /// and Sky's as [`source_text`] says, from their saved provenance alone,
-    /// another extension's generator by name, whether it is installed or not.
-    pub(in crate::app) fn raster_source_text(&self, b: &BitmapMask) -> String {
+    /// Where a third-party extension's raster came from, for the component
+    /// settings: built-in Subject, Sky, Background and Object masks are
+    /// already identified by the card header, so they need no extra line.
+    pub(in crate::app) fn raster_source_text(&self, b: &BitmapMask) -> Option<String> {
         match b.source.as_ref().map(|s| s.feature.as_str()) {
-            None | Some(FEATURE_SUBJECT | FEATURE_SKY) => source_text(b),
-            Some(provenance) => self.extensions.mask_source_text(provenance),
+            None | Some(FEATURE_SUBJECT | FEATURE_SKY | FEATURE_OBJECT) => None,
+            Some(provenance) => Some(self.core.extensions.mask_source_text(provenance)),
         }
     }
-    /// A click on the photo while aiming: a point on the object (or, with `positive`
-    /// false, on something to leave out). Starts or refines the selection.
+    /// A click on the photo while picking parts: with `positive`, it selects
+    /// a part afresh, replacing the parts so far; an Alt-click, or any click
+    /// in Deselect, takes out what the model finds there.
     pub(in crate::app) fn prompt_click(&mut self, at: [f32; 2], positive: bool) {
-        self.context.request_repaint();
-        if self.selection.pending.is_some() {
-            return;
-        }
-        let edit = &self.document.edit;
-        let Some(p) = &mut self.selection.prompting else {
-            return;
-        };
-        // A negative point means nothing without something to be negative about: when
-        // refining a mask already made, that is the mask's own extent.
-        let applied = p.applied;
-        let extent = || {
-            let (m, c) = applied?;
-            match &component_of(edit, m, c)?.shape {
-                MaskShape::Bitmap(b) => raster_extent(&b.id),
-                _ => None,
-            }
-        };
-        if p.input.click(at, positive, extent) {
-            self.run_prompt();
-        }
+        self.aim_click(
+            at,
+            Self::pick_for(positive && !self.selection.deselect, false),
+        );
     }
-    /// A box dragged on the photo while aiming (image space corners).
+    /// A Shift-click while picking parts: another part, joined to the others.
+    pub(in crate::app) fn add_part_click(&mut self, at: [f32; 2]) {
+        self.aim_click(at, Self::pick_for(!self.selection.deselect, true));
+    }
+    /// A box dragged on the photo while picking parts (image space corners):
+    /// a part afresh, replacing the parts so far.
     pub(in crate::app) fn prompt_box(&mut self, a: [f32; 2], b: [f32; 2]) {
+        self.aim_box(a, b, Self::pick_for(!self.selection.deselect, false));
+    }
+    /// A box Shift-dragged while picking parts: another part.
+    pub(in crate::app) fn add_part_box(&mut self, a: [f32; 2], b: [f32; 2]) {
+        self.aim_box(a, b, Self::pick_for(!self.selection.deselect, true));
+    }
+    /// A box Alt-dragged while picking parts: takes out what the model finds
+    /// in it.
+    pub(in crate::app) fn deselect_box(&mut self, a: [f32; 2], b: [f32; 2]) {
+        self.aim_box(a, b, Pick::Remove);
+    }
+    /// What a gesture does: selects (afresh, or `another` with Shift), or
+    /// takes out.
+    fn pick_for(select: bool, another: bool) -> Pick {
+        match (select, another) {
+            (false, _) => Pick::Remove,
+            (true, true) => Pick::Another,
+            (true, false) => Pick::Replace,
+        }
+    }
+    fn aim_click(&mut self, at: [f32; 2], pick: Pick) {
+        self.core.wake_now();
         if self.selection.pending.is_some() {
             return;
         }
+        let edit = &self.core.document.edit;
         let Some(p) = &mut self.selection.prompting else {
             return;
         };
-        if p.input.drag(a, b) {
-            self.run_prompt();
+        prune(
+            &mut p.parts,
+            &p.request.generator.provenance,
+            edit,
+            &self.selection.deferred,
+        );
+        let mut input = Collector::default();
+        if input.click(at, true, || None) {
+            self.run_part(pick, input);
         }
     }
-    /// Forgets the clicks and box, so the next click starts the selection over (the
-    /// mask made so far is replaced by it), and the failure they ended in.
-    pub(in crate::app) fn clear_prompt(&mut self) {
-        if let Some(p) = &mut self.selection.prompting {
-            p.input.clear();
-            // What the clicks ended in goes with them: Try again would send
-            // them again.
-            self.selection.failure = None;
-        }
-    }
-    /// Runs the model on the clicks and box so far.
-    pub(in crate::app) fn run_prompt(&mut self) {
-        let Some(p) = &self.selection.prompting else {
+    fn aim_box(&mut self, a: [f32; 2], b: [f32; 2], pick: Pick) {
+        if self.selection.pending.is_some() {
             return;
+        }
+        let edit = &self.core.document.edit;
+        let Some(p) = &mut self.selection.prompting else {
+            return;
+        };
+        prune(
+            &mut p.parts,
+            &p.request.generator.provenance,
+            edit,
+            &self.selection.deferred,
+        );
+        let mut input = Collector::default();
+        if input.drag(a, b) {
+            self.run_part(pick, input);
+        }
+    }
+    /// Switches the last picked Object part directly to candidate `index`
+    /// (`0..candidates`, ordered tightest to broadest) from the same prompt,
+    /// reusing the cached image embedding and keeping the popup's anchor steady.
+    pub(in crate::app) fn select_candidate(&mut self, index: u8) {
+        if self.selection.pending.is_some() {
+            return;
+        }
+        let edit = &self.core.document.edit;
+        let Some(p) = &mut self.selection.prompting else {
+            return;
+        };
+        prune(
+            &mut p.parts,
+            &p.request.generator.provenance,
+            edit,
+            &self.selection.deferred,
+        );
+        let (Some(mask), Some(made), Some(last)) =
+            (p.parts.mask, p.parts.made, p.last_pick.clone())
+        else {
+            return;
+        };
+        if component_raster(edit, mask, made.component) != Some(last.raster.as_str()) {
+            p.last_pick = None;
+            return;
+        }
+        let next = index.min(last.candidates.saturating_sub(1));
+        if last.candidate == Some(next) {
+            return;
+        }
+        let target = Target::Regenerate {
+            mask,
+            component: made.component,
         };
         let request = Request {
             generator: p.request.generator.clone(),
-            target: p.target(),
+            target,
         };
-        // Clicks, boxes and Try again alike: the mask aimed at must still be
-        // there, and a component refined still the one aimed at.
-        if !p.guard.still_names(&self.document.edit, request.target) {
+        if !Guard::of(edit, target).still_names(edit, target) {
             self.selection.end_prompting();
             self.selection.failure = None;
-            self.messages.warn(masks_changed(&request.generator));
+            self.core.messages.warn(masks_changed(&request.generator));
             return;
         }
-        let input = p.input.input();
+        let cached = last
+            .cached_input
+            .filter(|(c, _)| *c == content(edit.recipe()))
+            .map(|(_, input)| input);
         self.selection.failure = None;
-        self.start_selection(request, Some(input), true);
+        self.start_selection_with_cache(
+            request,
+            Some(last.input),
+            true,
+            Some(last.join),
+            last.viewport,
+            Some(next),
+            Some(last.edge),
+            Some(last.bounds),
+            last.edge_open,
+            cached,
+        );
+    }
+    /// Re-refines the last picked Object part with `edge`, reusing the cached
+    /// image embedding and keeping the popup's anchor and popover state steady.
+    pub(in crate::app) fn refine_last_pick(&mut self, edge: MaskEdge) {
+        if self.selection.pending.is_some() {
+            return;
+        }
+        let edit = &self.core.document.edit;
+        let Some(p) = &mut self.selection.prompting else {
+            return;
+        };
+        prune(
+            &mut p.parts,
+            &p.request.generator.provenance,
+            edit,
+            &self.selection.deferred,
+        );
+        let (Some(mask), Some(made), Some(last)) =
+            (p.parts.mask, p.parts.made, p.last_pick.clone())
+        else {
+            return;
+        };
+        if component_raster(edit, mask, made.component) != Some(last.raster.as_str()) {
+            p.last_pick = None;
+            return;
+        }
+        if let Some(pick) = p.last_pick.as_mut() {
+            pick.asked_edge = edge;
+        }
+        if edge == last.applied_edge {
+            return;
+        }
+        if let Some(pick) = p.last_pick.as_mut() {
+            pick.edge = edge;
+        }
+        let target = Target::Regenerate {
+            mask,
+            component: made.component,
+        };
+        let request = Request {
+            generator: p.request.generator.clone(),
+            target,
+        };
+        if !Guard::of(edit, target).still_names(edit, target) {
+            self.selection.end_prompting();
+            self.selection.failure = None;
+            self.core.messages.warn(masks_changed(&request.generator));
+            return;
+        }
+        let cached = last
+            .cached_input
+            .filter(|(c, _)| *c == content(edit.recipe()))
+            .map(|(_, input)| input);
+        self.selection.failure = None;
+        self.start_selection_with_cache(
+            request,
+            Some(last.input),
+            true,
+            Some(last.join),
+            last.viewport,
+            last.candidate,
+            Some(edge),
+            Some(last.bounds),
+            last.edge_open,
+            cached,
+        );
+    }
+    /// Active `(candidate, candidates, bounds)` for the last picked Object
+    /// part, when the component still holds that part's raster and more than
+    /// one scope exists.
+    #[cfg(test)]
+    pub(in crate::app) fn active_candidates(&self) -> Option<(u8, u8, [f32; 4])> {
+        let p = self.selection.prompting.as_ref()?;
+        let (mask, made, last) = (p.parts.mask?, p.parts.made?, p.last_pick.as_ref()?);
+        if last.candidates <= 1
+            || component_raster(&self.core.document.edit, mask, made.component)
+                != Some(last.raster.as_str())
+        {
+            return None;
+        }
+        Some((last.candidate?, last.candidates, last.bounds))
+    }
+    /// Active floating popup state for the last picked Object part, when the
+    /// component still holds that part's raster.
+    pub(in crate::app) fn active_pick_mut(&mut self) -> Option<&mut LastPick> {
+        let edit = &self.core.document.edit;
+        let p = self.selection.prompting.as_mut()?;
+        let (mask, made) = (p.parts.mask?, p.parts.made?);
+        let last = p.last_pick.as_mut()?;
+        if component_raster(edit, mask, made.component) != Some(last.raster.as_str()) {
+            return None;
+        }
+        Some(last)
+    }
+    /// Closes the floating Refine Edge popover if it is open on the active pick.
+    pub(in crate::app) fn close_active_edge_popover(&mut self) -> bool {
+        if let Some(last) = self.active_pick_mut()
+            && last.edge_open
+        {
+            last.edge_open = false;
+            return true;
+        }
+        false
+    }
+    /// Runs the model on `input` for the part `pick` names. The first part
+    /// makes what the request asks for, a new mask or a component of the
+    /// mask it names; each after it regenerates that component, as the
+    /// union of the parts.
+    fn run_part(&mut self, pick: Pick, input: Collector) {
+        let edit = &self.core.document.edit;
+        let Some(Prompting {
+            request,
+            parts,
+            viewport,
+            ..
+        }) = &self.selection.prompting
+        else {
+            return;
+        };
+        let generator = request.generator.clone();
+        let viewport = *viewport;
+        if pick == Pick::Remove && parts.made.is_none() {
+            self.core
+                .messages
+                .note("Nothing selected yet. Click an object to select it first.");
+            return;
+        }
+        let (target, join) = match (parts.mask, parts.made) {
+            (Some(mask), Some(made)) => {
+                let target = Target::Regenerate {
+                    mask,
+                    component: made.component,
+                };
+                let join = match pick {
+                    Pick::Another | Pick::Remove => Join {
+                        others: parts.parts.clone(),
+                        at: parts.parts.len(),
+                        remove: pick == Pick::Remove,
+                    },
+                    Pick::Replace => Join::alone(),
+                };
+                (target, join)
+            }
+            _ => (request.target, Join::alone()),
+        };
+        let request = Request { generator, target };
+        // The mask a part joins, and the component it regenerates, must
+        // still be there ([`prune`] let go of a component that isn't).
+        if !Guard::of(edit, target).still_names(edit, target) {
+            self.selection.end_prompting();
+            self.selection.failure = None;
+            self.core.messages.warn(masks_changed(&request.generator));
+            return;
+        }
+        self.selection.failure = None;
+        self.start_selection(
+            request,
+            Some(input.input()),
+            true,
+            Some(join),
+            viewport,
+            None,
+            None,
+            None,
+            false,
+        );
     }
     /// Starts `request`, automatic or with the clicks and box of `input`, as
     /// the open aiming's own when `aimed` ([`Pending::aimed`]): the worker
     /// thread renders its input, which is then handed back to be sent.
+    /// A part's result is joined to the parts `join` names
+    /// ([`Pending::join`]).
     /// Every start is checked against the limits, as the masks can change
     /// while aiming; the result then applies only to the masks as they were
     /// here ([`Guard`]).
-    fn start_selection(&mut self, request: Request, input: Option<ViewerInput>, aimed: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn start_selection(
+        &mut self,
+        request: Request,
+        input: Option<ViewerInput>,
+        aimed: bool,
+        join: Option<Join>,
+        viewport: Option<[f32; 4]>,
+        candidate: Option<u8>,
+        edge: Option<MaskEdge>,
+        anchor_bounds: Option<[f32; 4]>,
+        edge_open: bool,
+    ) {
+        self.start_selection_with_cache(
+            request,
+            input,
+            aimed,
+            join,
+            viewport,
+            candidate,
+            edge,
+            anchor_bounds,
+            edge_open,
+            None,
+        );
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn start_selection_with_cache(
+        &mut self,
+        request: Request,
+        input: Option<ViewerInput>,
+        aimed: bool,
+        join: Option<Join>,
+        viewport: Option<[f32; 4]>,
+        candidate: Option<u8>,
+        edge: Option<MaskEdge>,
+        anchor_bounds: Option<[f32; 4]>,
+        edge_open: bool,
+        cached_input: Option<mask_generator::CachedInput>,
+    ) {
         if let Err(why) = self.room_for(&request) {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
-        let Some(image) = self.document.full().cloned() else {
+        let Some(image) = self.core.document.full().cloned() else {
             return;
         };
-        let load = self.document.load_id();
+        let load = self.core.document.load_id();
         let offer = request.generator.clone();
         let (Some(ledger), Some(lifecycle)) = (
-            self.extensions.mask_ledger(&offer.extension),
-            self.extensions.mask_lifecycle(&offer.extension),
+            self.core.extensions.mask_ledger(&offer.extension),
+            self.core.extensions.mask_lifecycle(&offer.extension),
         ) else {
-            self.messages
+            self.core
+                .messages
                 .warn(format!("{} isn't installed", offer.extension));
             return;
         };
-        self.context.request_repaint();
+        self.core.wake_now();
         let text: String = match &input {
             None => format!("Finding the {}…", request.generator.name().to_lowercase()),
             Some(_) => "Selecting…".into(),
         };
-        self.messages.note(text);
+        self.core.messages.note(text);
         let (generation, cancel) = self.selection.task.start();
-        let recipe = self.document.edit.recipe().clone();
+        let recipe = self.core.document.edit.recipe().clone();
         self.selection.pending = Some(Pending {
-            guard: Guard::of(&self.document.edit, request.target),
+            guard: Guard::of(&self.core.document.edit, request.target),
             aimed,
             input: input.clone(),
+            join,
+            viewport,
+            candidate,
+            edge,
+            edge_open,
+            anchor_bounds,
+            cached_input: cached_input.clone(),
             request,
             call: Call {
                 load,
@@ -875,7 +1694,7 @@ impl Editor {
                 phase: Phase::Preparing,
             },
         });
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let tx = self.core.tx.clone();
         let job = mask_generator::Prepare {
             load,
             generation,
@@ -885,19 +1704,23 @@ impl Editor {
             ledger,
             generator: offer.generator,
             input,
+            viewport,
+            candidate,
+            edge,
+            cached_input,
         };
         self.selection.worker.call(
             move || mask_generator::prepare(job),
             move || mask_generator::done(load, generation, Err(stopped())),
             tx,
-            ctx,
+            self.core.wake.clone(),
         );
     }
     /// A request has its input rendered: it is sent, unless it was given up
     /// on meanwhile, when its buffers are let go of.
     pub(in crate::app) fn mask_prepared(&mut self, prepared: mask_generator::Prepared) {
         let (load, generation) = (prepared.load, prepared.generation);
-        if load != self.document.load_id() || generation != self.selection.task.id() {
+        if load != self.core.document.load_id() || generation != self.selection.task.id() {
             return self.settle_deferred();
         }
         let Some(Pending {
@@ -926,15 +1749,20 @@ impl Editor {
             }
         };
         let asked = ready.params.clone();
+        let crop = ready.crop;
+        let cached_input = ready.cached_input;
         match self
+            .core
             .extensions
             .generate_mask(&offer, ready.params, ready.buffers)
         {
             Ok(ticket) => {
                 if let Some(pending) = self.selection.pending.as_mut() {
+                    pending.cached_input = Some(cached_input);
                     pending.call.phase = Phase::Sent {
                         ticket,
                         asked: Box::new(asked),
+                        crop,
                     };
                 }
             }
@@ -965,7 +1793,8 @@ impl Editor {
         {
             return self.settle_deferred();
         }
-        let Phase::Sent { asked, .. } = std::mem::replace(&mut call.phase, Phase::Finishing) else {
+        let Phase::Sent { asked, crop, .. } = std::mem::replace(&mut call.phase, Phase::Finishing)
+        else {
             return;
         };
         let (load, generation, cancel) = (call.load, call.generation, call.cancel.clone());
@@ -999,13 +1828,14 @@ impl Editor {
             answer,
             buffers,
             provenance,
+            crop,
         };
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let (tx, wake) = (self.core.tx.clone(), self.core.wake.clone());
         self.selection.worker.call(
             move || mask_generator::finish(job),
             move || mask_generator::done(load, generation, Err(stopped())),
             tx,
-            ctx,
+            wake,
         );
     }
     /// After the host's outcomes: a request whose extension moved on in its
@@ -1030,6 +1860,7 @@ impl Editor {
             ..
         }) = &self.selection.pending
             && !self
+                .core
                 .extensions
                 .mask_in_flight(&request.generator.extension, *ticket)
         {
@@ -1045,10 +1876,10 @@ impl Editor {
             self.selection_done(done);
         }
         if let Some(Prompting { request, .. }) = &self.selection.prompting
-            && let Err(why) = self.extensions.mask_ready(&request.generator)
+            && let Err(why) = self.core.extensions.mask_ready(&request.generator)
         {
             self.selection.end_prompting();
-            self.messages.note(why);
+            self.core.messages.note(why);
         }
         self.settle_deferred();
     }
@@ -1062,13 +1893,14 @@ impl Editor {
             return false;
         };
         let offer = &request.generator;
-        let now = self.extensions.mask_lifecycle(&offer.extension);
+        let now = self.core.extensions.mask_lifecycle(&offer.extension);
         if now == Some(call.lifecycle) {
             return false;
         }
         let name = offer.extension.clone();
         self.selection.cancel();
-        self.messages
+        self.core
+            .messages
             .note(format!("Selection stopped: {name} was stopped"));
         self.settle_deferred();
         true
@@ -1084,12 +1916,13 @@ impl Editor {
     }
     /// The setup card's Download: asks the generator's extension to set it up.
     pub(in crate::app) fn setup_generator(&mut self, offer: &Offer) {
-        self.context.request_repaint();
+        self.core.wake_now();
         if let Err(why) = self
+            .core
             .extensions
             .setup_mask(&offer.extension, &offer.generator)
         {
-            self.messages.fail(why);
+            self.core.messages.fail(why);
         }
     }
     /// A generator's setup finished: the request that asked for it goes on,
@@ -1118,11 +1951,11 @@ impl Editor {
                 let what = waiting
                     .as_ref()
                     .map_or_else(|| "The model".to_owned(), |(_, what, ..)| what.clone());
-                self.messages.done(format!("{what} installed"));
+                self.core.messages.done(format!("{what} installed"));
                 if let Some((request, _, guard, then)) = waiting {
                     self.selection.prompt = None;
-                    if !guard.still_names(&self.document.edit, request.target) {
-                        self.messages.warn(format!(
+                    if !guard.still_names(&self.core.document.edit, request.target) {
+                        self.core.messages.warn(format!(
                             "The masks changed while setting up. Start {} again from the mask you want.",
                             request.generator.name()
                         ));
@@ -1131,8 +1964,9 @@ impl Editor {
                         // cleanup: a setup finishing in the pass the user
                         // left Masking in is handled before the cleanup.
                         let on_mask = !self.masking_left_since_aiming();
-                        // A selection started meanwhile (a component's Refine
-                        // or Regenerate, which the setup card leaves shown)
+                        // A selection started meanwhile (a component's
+                        // Regenerate, or an Object's part, which the setup
+                        // card leaves shown)
                         // holds the worker, and a request made now would be
                         // dropped as a second click: say to ask again instead.
                         // Aiming waits for no worker, so it begins as asked.
@@ -1140,7 +1974,7 @@ impl Editor {
                             && request.generator.takes_none()
                             && self.selection.pending.is_some()
                         {
-                            self.messages.warn(format!(
+                            self.core.messages.warn(format!(
                                 "{what} installed; choose Select {} again once the running \
                                  selection finishes",
                                 request.generator.name()
@@ -1160,16 +1994,19 @@ impl Editor {
                 }
             }
             Err(e) if e.code == rawmakase_extensions::protocol::ErrorCode::Cancelled => {
-                self.messages.note("Download cancelled");
+                self.core.messages.note("Download cancelled");
             }
-            Err(e) => self.messages.fail(format!("Not set up: {}", e.message)),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Not set up: {}", e.message)),
         }
     }
     pub(in crate::app) fn cancel_selection(&mut self) {
-        self.context.request_repaint();
+        self.core.wake_now();
         self.selection.cancel();
         self.settle_deferred();
-        self.messages.note("Selection cancelled");
+        self.core.messages.note("Selection cancelled");
     }
     /// A selection finished: apply it if it is still the one wanted and the edit it
     /// was made for still stands, else drop it.
@@ -1180,7 +2017,8 @@ impl Editor {
     }
     fn apply_done(&mut self, done: Done) {
         let result = done.result;
-        if done.load != self.document.load_id() || done.generation != self.selection.task.id() {
+        if done.load != self.core.document.load_id() || done.generation != self.selection.task.id()
+        {
             self.discard_generated(result.ok());
             return;
         }
@@ -1210,49 +2048,152 @@ impl Editor {
                 return;
             }
             Err(failure) => {
-                self.messages.fail(failure.message());
+                self.core.messages.fail(failure.message());
                 self.selection.failure = Some(Failed {
                     request,
                     failure,
                     guard: pending.guard,
                     input: pending.input,
                     aimed,
+                    join: pending.join,
+                    viewport: pending.viewport,
+                    candidate: pending.candidate,
+                    edge: pending.edge,
                 });
                 return;
             }
         };
         // An extension disabled, uninstalled or loaded again since: its
         // answer is void, even one that came before.
-        if self.extensions.mask_lifecycle(&request.generator.extension)
+        if self
+            .core
+            .extensions
+            .mask_lifecycle(&request.generator.extension)
             != Some(pending.call.lifecycle)
         {
             self.discard_generated(Some(generated));
             return;
         }
-        if !pending.guard.holds(&self.document.edit, request.target) {
-            self.messages
+        if !pending
+            .guard
+            .holds(&self.core.document.edit, request.target)
+        {
+            self.core
+                .messages
                 .warn("The masks changed while selecting; nothing was added");
             self.discard_generated(Some(generated));
             return;
         }
-        // The rasters this would add, with every other the edit and its History refer to.
-        let edit = &self.document.edit;
+        // A part's raster joins the parts beside it: the component takes
+        // their union.
+        let part_id = generated.id.clone();
+        let part = generated.id.clone();
+        let (candidate, candidates) = (generated.candidate, generated.candidates);
+        let joined = match &pending.join {
+            Some(join) => {
+                let mut parts = join.others.clone();
+                parts.insert(
+                    join.at.min(parts.len()),
+                    Part {
+                        raster: generated.id.clone(),
+                        given: generated.source.input.clone(),
+                        remove: join.remove,
+                    },
+                );
+                Some(parts)
+            }
+            None => None,
+        };
+        let generated = match joined.as_deref() {
+            Some(parts) if parts.len() > 1 => match union(parts, &generated.source) {
+                Ok((union, empty)) => {
+                    // When a fresh Deselect's scope removes the entire mask
+                    // (e.g. Alt-clicking a sleeve selects the whole shirt),
+                    // step down to the next tighter candidate automatically.
+                    // Explicitly picking a broader scope in the popup is still
+                    // allowed to leave the mask empty so the user can explore.
+                    if empty
+                        && pending.anchor_bounds.is_none()
+                        && let Some(next) = candidate.and_then(|c| c.checked_sub(1))
+                        && pending.candidate.is_none_or(|asked| next < asked)
+                        && let Some(ref join) = pending.join
+                        && join.remove
+                        && let Some(input) = pending.input
+                    {
+                        let join = join.clone();
+                        // Release rejected rasters before starting the next
+                        // retry so the pending-request guard does not retain
+                        // them for the whole Deselect chain.
+                        if !join.others.iter().any(|p| p.raster == union.id) {
+                            self.discard_generated(Some(union));
+                        }
+                        if !join.others.iter().any(|p| p.raster == generated.id) {
+                            self.discard_generated(Some(generated));
+                        }
+                        self.start_selection_with_cache(
+                            request,
+                            Some(input),
+                            aimed,
+                            Some(join),
+                            pending.viewport,
+                            Some(next),
+                            pending.edge,
+                            None,
+                            false,
+                            pending.cached_input,
+                        );
+                        return;
+                    }
+                    union
+                }
+                Err(why) => {
+                    self.discard_generated(Some(generated));
+                    self.core.messages.warn(why);
+                    return;
+                }
+            },
+            _ => generated,
+        };
+        // The raster of a part alone, once its union is kept: aiming holds
+        // it while it is open, and lets go of it after.
+        let part = (part != generated.id).then_some(part);
+        if let Some(part) = &part
+            && !(aimed && self.selection.prompting.is_some())
+        {
+            self.selection.deferred.push(part.clone());
+        }
+        // The rasters this would add, with every other the edit and its History
+        // refer to, and the parts' own rasters, which stay in memory unsaved
+        // while the picking goes on.
+        let edit = &self.core.document.edit;
         let history = edit.history().saved(edit.recipe());
         let held = history.mask_asset_ids();
+        let picking = self
+            .selection
+            .prompting
+            .as_ref()
+            .map(|p| p.parts.own_rasters())
+            .unwrap_or_default();
         let ids: Vec<&str> = edit
             .recipe()
             .mask_asset_ids()
             .chain(held.iter().copied())
+            .chain(picking.iter().map(String::as_str))
+            .chain(joined.iter().flatten().map(|p| p.raster.as_str()))
             .chain([generated.id.as_str()])
             .collect();
         let bytes = crate::storage::mask_assets::decoded_bytes(ids);
         if bytes > crate::storage::mask_assets::EDIT_BYTES {
-            self.messages
+            self.core
+                .messages
                 .warn("This photo's masks use too much memory for another selection");
             self.discard_generated(Some(generated));
+            if let Some(part) = &part {
+                self.discard_raster(part);
+            }
             return;
         }
-        let id = generated.id.clone();
+        let raster = generated.id.clone();
         let shape = MaskShape::Bitmap(BitmapMask {
             id: generated.id,
             width: generated.width,
@@ -1263,8 +2204,10 @@ impl Editor {
         // The mask and its History step are named as a mask holds the name.
         let name = crate::model::masks::fit_name(request.generator.name()).to_owned();
         let invert = request.generator.invert;
+        // Each part picked is a selection, whatever it does to the
+        // component; Regenerate finds one again.
         let step = match request.target {
-            Target::Regenerate { .. } => format!("Refine {name}"),
+            Target::Regenerate { .. } if pending.join.is_none() => format!("Regenerate {name}"),
             _ => format!("Select {name}"),
         };
         // `start_selection` asked for room, and the guard held its mask, so
@@ -1273,7 +2216,7 @@ impl Editor {
         let at = request
             .target
             .mask()
-            .map(|id| self.document.edit.mask_index(id));
+            .map(|id| self.core.document.edit.mask_index(id));
         let added =
             self.change_edit(
                 Some(crate::app::history::Step::new(step, "")),
@@ -1313,21 +2256,75 @@ impl Editor {
             Ok(at) => Some(at),
             Err(why) => {
                 if let Some(why) = why {
-                    self.messages.warn(why);
+                    self.core.messages.warn(why);
                 }
                 None
             }
         };
         if selected.is_none() {
-            // Not added: nothing refers to the raster.
-            self.discard_raster(&id);
+            // Not added: nothing refers to the raster, nor to the part's.
+            self.discard_raster(&raster);
+            if let Some(part) = &part {
+                self.discard_raster(part);
+            }
         }
         if let Some((mask, component)) = selected
-            && let Some(id) = self.document.edit.mask_id(mask)
+            && let Some(id) = self.core.document.edit.mask_id(mask)
         {
-            if aimed && let Some(p) = &mut self.selection.prompting {
-                p.applied = Some((id, component));
-                p.guard = Guard::of(&self.document.edit, p.target());
+            if aimed
+                && let Some(p) = &mut self.selection.prompting
+                && let Some(joined) = joined
+            {
+                let edit = &self.core.document.edit;
+                let parts = &mut p.parts;
+                if let Some(c) = component_of(edit, id, component) {
+                    parts.made = Some(Made {
+                        component,
+                        op: c.op,
+                        invert: c.invert,
+                    });
+                }
+                parts.mask = Some(id);
+                parts.seen.push((raster.clone(), joined.clone()));
+                parts.parts = joined;
+                p.last_pick = match (pending.input, pending.join) {
+                    (Some(input), Some(join)) => {
+                        let bounds = pending
+                            .anchor_bounds
+                            .unwrap_or_else(|| coverage_bounds(&part_id, &input));
+                        let applied_edge = pending.edge.unwrap_or_default();
+                        // Preserve any edge/popover changes the user made while
+                        // a refinement on this same pick was still in flight so
+                        // the next frame immediately applies them instead of
+                        // reverting the slider.
+                        let in_flight_pick = p
+                            .last_pick
+                            .as_ref()
+                            .filter(|_| pending.anchor_bounds.is_some());
+                        let edge = in_flight_pick.map_or(applied_edge, |old| old.edge);
+                        let edge_open =
+                            in_flight_pick.map_or(pending.edge_open, |old| old.edge_open);
+                        Some(LastPick {
+                            raster: raster.clone(),
+                            input,
+                            viewport: pending.viewport,
+                            join,
+                            candidate,
+                            candidates: candidates.unwrap_or(1),
+                            edge,
+                            applied_edge,
+                            // Changes made while this refinement ran are
+                            // still to be asked for.
+                            asked_edge: applied_edge,
+                            edge_open,
+                            bounds,
+                            cached_input: pending.cached_input.map(|c| (pending.guard.content, c)),
+                        })
+                    }
+                    _ => None,
+                };
+                // The picking goes on with the component it made selected.
+                p.at = Some((id, component));
             }
             self.view
                 .masking
@@ -1336,7 +2333,7 @@ impl Editor {
             // selected, so it draws no overlay; with neutral sliders nothing else would
             // show the mask until some later change. Render again, now with it.
             self.schedule();
-            self.messages.note(format!("{name} selected"));
+            self.core.messages.note(format!("{name} selected"));
         }
     }
     /// Forgets the raster of a result the edit did not take, so results the user never
@@ -1351,18 +2348,37 @@ impl Editor {
     fn discard_raster(&mut self, id: &str) {
         // A selection still running may produce the same coverage, and so the same ID:
         // decided once it has finished.
-        if self.selection.pending.is_some() {
+        //
+        // A part that failed joins the parts it was asked beside when it is
+        // tried again, so their rasters wait for as long as Try again is
+        // offered.
+        let retry_joins = (self.selection.failure.as_ref())
+            .and_then(|f| f.join.as_ref())
+            .is_some_and(|j| j.others.iter().any(|p| p.raster == id));
+        if self.selection.pending.is_some() || retry_joins {
             self.selection.deferred.push(id.to_string());
             return;
         }
-        let edit = &self.document.edit;
-        let named = edit.recipe().mask_asset_ids().any(|i| i == id)
+        let prompting_holds = self.selection.prompting.as_ref().is_some_and(|p| {
+            p.parts.parts.iter().any(|part| part.raster == id)
+                || p.parts
+                    .seen
+                    .iter()
+                    .any(|(u, parts)| u == id || parts.iter().any(|part| part.raster == id))
+                || p.last_pick.as_ref().is_some_and(|last| {
+                    last.raster == id || last.join.others.iter().any(|part| part.raster == id)
+                })
+        });
+        let edit = &self.core.document.edit;
+        let named = prompting_holds
+            || edit.recipe().mask_asset_ids().any(|i| i == id)
             || edit
                 .history()
                 .saved(edit.recipe())
                 .mask_asset_ids()
                 .contains(id)
             || self
+                .core
                 .document
                 .before
                 .as_ref()
@@ -1378,18 +2394,21 @@ impl Editor {
     ) {
         match result {
             Ok(()) => {
-                self.messages.done("AI Denoise model installed");
-                self.document.ai = Default::default();
+                self.core.messages.done("AI Denoise model installed");
+                self.core.document.ai = Default::default();
                 self.schedule();
             }
-            Err(why) => self.messages.fail(format!("Model not installed: {why}")),
+            Err(why) => self
+                .core
+                .messages
+                .fail(format!("Model not installed: {why}")),
         }
     }
     /// Asks the installer to download AI Denoise's model.
     pub(in crate::app) fn install_model(&mut self) {
-        self.context.request_repaint();
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
-        self.ai_denoise_model.install(None, tx, ctx);
+        self.core.wake_now();
+        let (tx, wake) = (self.core.tx.clone(), self.core.wake.clone());
+        self.core.ai_denoise_model.install(None, tx, wake);
     }
 }
 
@@ -1398,18 +2417,9 @@ fn stopped() -> Failure {
     Failure::Failed("the selection stopped unexpectedly".into())
 }
 
-/// Where a mask's raster came from, for the component settings, from its saved
-/// provenance alone: Subject's and Sky's, made by the AI masks extension or by
-/// the app before it, are labelled whether or not the extension is there.
-pub(in crate::app) fn source_text(b: &BitmapMask) -> String {
-    match b.source.as_ref().map(|s| s.feature.as_str()) {
-        Some(FEATURE_SUBJECT) => "Found by the subject models".into(),
-        Some(FEATURE_SKY) => "Found by the sky detector".into(),
-        _ => "A raster mask".into(),
-    }
-}
-
 #[cfg(test)]
 mod extension_tests;
+#[cfg(test)]
+mod shots;
 #[cfg(test)]
 mod tests;

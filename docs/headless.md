@@ -39,16 +39,21 @@ option, and [XMP presets](xmp-presets.md) for what a preset carries.
 
 ## What a server needs
 
-- **The binary.** Build `rawmakase-cli` from source (`cargo build --release -p
-  rawmakase-cli`) for a standalone binary with no GUI or SQLite dependencies, or
-  use the release Linux tarball (`rawmakase-<version>-<arch>-linux.tar.gz`, DEB
-  or RPM) for prebuilt `rawmakase`. In the tarball, `usr/bin/rawmakase` is a
-  launcher for `usr/lib/rawmakase/rawmakase`; keep the folder together, as ONNX
-  Runtime (`libonnxruntime.so`, for AI Denoise) sits beside the binary.
-- **A new enough system.** The Linux build needs glibc 2.39 or newer: Ubuntu
-  24.04+, Debian 13+, Fedora 43+. AWS Lambda's own runtimes (Amazon Linux 2023,
-  glibc 2.34) are too old: use a container-image function on one of those
-  bases.
+- **The binary.** Download the prebuilt Linux `rawmakase-cli` tarball
+  (`rawmakase-cli-<version>-x86_64-linux.tar.gz` or
+  `rawmakase-cli-<version>-aarch64-linux.tar.gz`, containing `rawmakase-cli`,
+  `libonnxruntime.so` for AI Denoise, and their notices — zero GUI or SQLite
+  dependencies), or build from source (`cargo build --release -p
+  rawmakase-cli`). Keep `libonnxruntime.so` beside `rawmakase-cli` (a symlink
+  to `rawmakase-cli` works; `rawmakase-cli` resolves its real path when looking
+  for the runtime). For `--catalog` commands, use the desktop `rawmakase`
+  tarball (`rawmakase-<version>-<arch>-linux.tar.gz`, DEB or RPM) instead; in
+  that tarball `usr/bin/rawmakase` is a launcher for `usr/lib/rawmakase/rawmakase`.
+- **A new enough system.** The prebuilt `rawmakase-cli` Linux archives target
+  **glibc 2.34 or newer**: Amazon Linux 2023 and AWS Lambda, RHEL 9 / Rocky 9 /
+  AlmaLinux 9, Ubuntu 22.04+, Debian 12+, and Fedora 35+. The desktop
+  `rawmakase` Linux build needs glibc 2.39 or newer (Ubuntu 24.04+, Debian 13+,
+  Fedora 43+).
 - **Memory.** A full-size render of a 24–60 MP RAW needs several gigabytes;
   `--max-edge` reduces the render, not the decode.
 - **No GPU, no display server, no desktop session.**
@@ -134,16 +139,19 @@ A job names a source, an edit and a destination:
 }
 ```
 
-- **Sources and destinations.** A local path opens only under an
-  `--allow-root` folder (outputs under an `--allow-output-root` folder):
-  `..` is refused, and so is a symlink anywhere below the root, even one
-  that points inside it, and (on Unix) an input with more than one hard
-  link. Make the output roots writable only by the server's user: the server
-  refuses symlinks as it creates folders, but cannot stop another user who
-  can write there from swapping a folder between its check and its write.
-  An S3 source or destination names one of the
-  administrator's profiles and a key; endpoints and credentials never appear
-  in a job.
+- **Sources and destinations.** Only two kinds are supported: `local` files
+  and configured `s3` storage profiles — arbitrary HTTP/HTTPS URLs are not
+  accepted. A local path opens only under an `--allow-root` folder (outputs
+  under an `--allow-output-root` folder): `..` is refused, and so is a symlink
+  anywhere below the root, even one that points inside it, and (on Unix) an
+  input with more than one hard link. Make the output roots writable only by
+  the server's user: the server refuses symlinks as it creates folders, but
+  cannot stop another user who can write there from swapping a folder between
+  its check and its write. An S3 source or destination names one of the
+  administrator's profiles and a key (for example,
+  `{"kind": "s3", "profile": "originals", "key": "2026/IMG_0412.CR3"}`, plus an
+  optional `"etag"` on a source to verify before queueing); endpoints and
+  credentials never appear in a job.
 - **The edit.** `recipe` (a RAWmakase recipe or preset as JSON), `xmp` (a
   develop preset) and `profile` (a `.dcp` or look `.xmp`) are given inline or
   by a path under an allowed root, then `exposure`, `auto_wb` and `auto`, as
@@ -230,7 +238,7 @@ SIGTERM or Ctrl-C stops admitting jobs (`draining`, HTTP 503), lets admitted
 jobs finish within `drain_seconds`, cancels the rest, and exits; a second
 signal exits at once. See [shutdown](shutdown.md#headless-server).
 
-## Writing to S3
+## S3 sources and outputs
 
 `serve` and `worker` upload outputs to S3-compatible storage themselves
 (single `PUT` below 8 MiB, multipart above, aborted if it fails or is
@@ -260,14 +268,15 @@ rclone copyto /tmp/out.jpg "remote:bucket/renders/$(basename "$in" .ARW).jpg"
 ## A container
 
 ```dockerfile
-FROM ubuntu:24.04
+FROM amazonlinux:2023
 ARG VERSION
-ADD rawmakase-${VERSION}-x86_64-linux.tar.gz /opt/rawmakase/
-ENV PATH=/opt/rawmakase/usr/bin:$PATH \
-    RAWMAKASE_DATA_DIR=/opt/rawmakase/data \
+RUN dnf install -y --setopt=install_weak_deps=False tar gzip && dnf clean all
+ADD rawmakase-cli-${VERSION}-x86_64-linux.tar.gz /opt/
+RUN ln -s /opt/rawmakase-cli-${VERSION}-x86_64-linux/rawmakase-cli /usr/local/bin/rawmakase-cli
+ENV RAWMAKASE_DATA_DIR=/opt/rawmakase/data \
     RAWMAKASE_CACHE_DIR=/tmp/rawmakase-cache
 COPY profiles/ /tmp/profiles/
-RUN rawmakase import-profiles /tmp/profiles && rm -rf /tmp/profiles
+RUN rawmakase-cli import-profiles /tmp/profiles && rm -rf /tmp/profiles
 ```
 
 Each render is its own process, so a queue worker runs one command per photo;
@@ -282,10 +291,12 @@ develops a photo once for several presets or sizes.
   patches are refused.
 - The HTTP server has no TLS: keep it on loopback or behind a proxy that
   terminates TLS.
-- The desktop Export dialog has no S3 destination yet.
-- Prebuilt Linux release archives target glibc 2.39 (older-glibc 2.34 container
-  release archives for `rawmakase-cli` remain a follow-up in the
-  [headless plan](headless-plan.md)).
+- Remote sources come only from configured S3 profiles (no arbitrary HTTP/HTTPS
+  URLs).
+- The desktop Export dialog writes local files only (S3 is server-mode only).
+- Prebuilt `rawmakase-cli` release archives are published for Linux (`x86_64`
+  and `aarch64`, glibc 2.34+); on macOS and Windows, build `rawmakase-cli` from
+  source with `cargo build --release -p rawmakase-cli`.
 
-What remains (older-glibc release packaging, S3 in the Export dialog) is in
-the [headless plan](headless-plan.md).
+Design notes and open review items are tracked in the
+[headless plan](headless-plan.md).

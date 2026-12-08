@@ -327,7 +327,8 @@ impl Editor {
         {
             change(&mut previous);
             if let Err(e) = previous.save_to(&file) {
-                self.messages
+                self.core
+                    .messages
                     .fail(format!("Export settings not saved: {e:#}"));
             }
         }

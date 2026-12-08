@@ -2,11 +2,13 @@
 //! and Background, made by RAWmakase's selection models on this computer or
 //! on a remote worker (docs/subject-and-background-masks.md).
 //!
-//! Two mask generators (`rawmakase-extension.toml`): `subject`, automatic or
+//! Three mask generators (`rawmakase-extension.toml`): `subject`, automatic or
 //! aimed with clicks and a box, whose tiles are Subject and Background (an
-//! inverted Subject, which the app makes), and `sky`, automatic. Their masks
-//! record `subject` and `sky` as their source, as masks did before this
-//! extension, so saved masks find their generator again.
+//! inverted Subject, which the app makes); `sky`, automatic; and `object`,
+//! only aimed, which answers clicks and boxes with the same selection models
+//! as an aimed Subject. Subject's and Sky's masks record `subject` and `sky`
+//! as their source, as masks did before this extension, so saved masks find
+//! their generator again; Object's record `rawmakase.ai-masks/object`.
 //!
 //! The app renders the photo as the models see it and keeps the coverage as a
 //! raster. This program runs the models ([`engine`]) or asks the remote worker
@@ -32,11 +34,11 @@ pub use remote::Remote;
 
 use inference::{Ask, State};
 use models::{Models, Pack};
-use rawmakase_extension::protocol::method::{CommandRun, EmptyMask, MaskGenerated};
+use rawmakase_extension::protocol::method::{CommandRun, EmptyMask, MaskEdgeMode, MaskGenerated};
 use rawmakase_extension::protocol::viewer::ViewerInput;
 use rawmakase_extension::{Context, ErrorCode, Extension, MaskAsk, MaskGenerator, RemoteError};
 use rawmakase_install::models::{InstallError, Progress};
-use rawmakase_selection::{Point, Prompt as ModelPrompt, RgbImage};
+use rawmakase_selection::{EdgeMode, EdgeOptions, Point, Prompt as ModelPrompt, RgbImage};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -46,6 +48,7 @@ pub const ID: &str = "rawmakase.ai-masks";
 /// The generators' ids.
 pub const SUBJECT: &str = "subject";
 pub const SKY: &str = "sky";
+pub const OBJECT: &str = "object";
 /// The command that deletes the downloaded models.
 pub const REMOVE_MODELS: &str = "remove-models";
 
@@ -159,6 +162,13 @@ pub fn extension(options: Options) -> Extension {
                 masks: masks.clone(),
             },
         )
+        .mask_generator(
+            OBJECT,
+            Generator {
+                id: OBJECT,
+                masks: masks.clone(),
+            },
+        )
         .mask_generator(SKY, Generator { id: SKY, masks })
         .command(REMOVE_MODELS, move |_: &Context, _run: CommandRun| {
             remove_models(&remove)
@@ -194,11 +204,25 @@ impl MaskGenerator for Generator {
                     .ok_or_else(|| pack.needs_setup().error())?,
             ),
         };
+        let edge = ask
+            .request
+            .edge
+            .map(|e| EdgeOptions {
+                mode: match e.mode {
+                    MaskEdgeMode::Crisp => EdgeMode::Crisp,
+                    MaskEdgeMode::Soft => EdgeMode::Soft,
+                },
+                shift: e.shift,
+                feather: e.feather,
+            })
+            .unwrap_or_default();
         let answer = inference::generate(
             &Ask {
                 rgb: &rgb,
                 image_key: &ask.request.image_key,
                 action: &action,
+                candidate: ask.request.candidate,
+                edge,
                 model: model.as_deref(),
                 endpoint: endpoint.as_deref(),
                 cancel: cx.cancel_flag(),
@@ -237,6 +261,8 @@ impl MaskGenerator for Generator {
             model: answer.model,
             model_key: answer.model_key,
             empty,
+            candidate: answer.candidate,
+            candidates: answer.candidates,
         })
     }
 
@@ -293,17 +319,19 @@ fn action(generator: &str, input: Option<&ViewerInput>) -> Result<Action, Remote
     match (generator, input) {
         (SUBJECT, None) => Ok(Action::Auto(Feature::Subject)),
         (SKY, None) => Ok(Action::Auto(Feature::Sky)),
-        (SUBJECT, Some(ViewerInput::Prompt { clicks, bounds })) => Ok(Action::Click(ModelPrompt {
-            points: clicks
-                .iter()
-                .map(|c| Point {
-                    x: c.x,
-                    y: c.y,
-                    positive: c.positive,
-                })
-                .collect(),
-            bounds: bounds.map(|b| [b.x0, b.y0, b.x1, b.y1]),
-        })),
+        (SUBJECT | OBJECT, Some(ViewerInput::Prompt { clicks, bounds })) => {
+            Ok(Action::Click(ModelPrompt {
+                points: clicks
+                    .iter()
+                    .map(|c| Point {
+                        x: c.x,
+                        y: c.y,
+                        positive: c.positive,
+                    })
+                    .collect(),
+                bounds: bounds.map(|b| [b.x0, b.y0, b.x1, b.y1]),
+            }))
+        }
         _ => Err(RemoteError::new(
             ErrorCode::InvalidRequest,
             format!("{generator} takes no such input"),

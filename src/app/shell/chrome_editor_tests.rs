@@ -44,7 +44,7 @@ fn tab_hides_develops_side_panels_and_the_photo_takes_their_room() {
     );
     // The first launch's catalog opens first, in the Library.
     settle_catalog(&mut e, &ctx);
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     // Panels take their width in the first frames.
     for _ in 0..3 {
@@ -68,7 +68,7 @@ fn tab_hides_develops_side_panels_and_the_photo_takes_their_room() {
     // for Develop only.
     let saved: crate::app::preferences::session::Session =
         serde_json::from_slice(&std::fs::read(&session).unwrap()).unwrap();
-    assert_eq!(saved.panels, e.panels);
+    assert_eq!(saved.panels, e.core.panels);
     assert!(!saved.panels.library.shown(WorkspacePanel::Left));
     assert!(saved.panels.library.shown(WorkspacePanel::Right));
     // Shift+Tab hides the filmstrip and status bar too; again brings back
@@ -116,14 +116,14 @@ fn f_gives_the_photo_the_window_without_touching_the_window() -> anyhow::Result<
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     // Panels take their width in the first frames.
     for _ in 0..3 {
         panel_frame(&mut e, vec![], FocusedButton::No);
     }
     let with_chrome = e.view.viewport;
-    let layout = e.panels;
+    let layout = e.core.panels;
     let commands = panel_frame_commands(&mut e, key_down(egui::Key::F, egui::Modifiers::NONE));
     panel_frame(&mut e, vec![], FocusedButton::No);
     // The mode is the app's own: no display is filled and the window keeps its
@@ -154,7 +154,7 @@ fn f_gives_the_photo_the_window_without_touching_the_window() -> anyhow::Result<
         Vec2::new(1200., 800.) - Vec2::splat(2. * margin)
     );
     // Only what is drawn changed: the panels keep the layout saved for them.
-    assert_eq!(e.panels, layout);
+    assert_eq!(e.core.panels, layout);
     // F again brings the window back, as it was.
     panel_frame(&mut e, key_up(egui::Key::F), FocusedButton::No);
     panel_frame(
@@ -178,7 +178,7 @@ fn f_hides_the_chrome_of_the_module_it_was_turned_on_in() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Library;
+    e.core.module = Module::Library;
     e.onboarding.visible = false;
     panel_frame(
         &mut e,
@@ -189,10 +189,10 @@ fn f_hides_the_chrome_of_the_module_it_was_turned_on_in() {
     assert!(!e.panel_shown(WorkspacePanel::Left));
     // Develop draws its chrome, and the Library's is back when it returns: the
     // mode belongs to the module it was turned on in.
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     panel_frame(&mut e, vec![], FocusedButton::No);
     assert!(e.panel_shown(WorkspacePanel::Left));
-    e.module = Module::Library;
+    e.core.module = Module::Library;
     panel_frame(&mut e, vec![], FocusedButton::No);
     assert!(e.panel_shown(WorkspacePanel::Left));
     assert!(e.panel_shown(WorkspacePanel::Right));
@@ -208,7 +208,7 @@ fn escape_leaves_the_whole_window_mode() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     panel_frame(&mut e, vec![], FocusedButton::No);
     // With the chrome up, Escape is left to Develop's tools: it neither hides
@@ -247,7 +247,7 @@ fn in_the_library_f_gives_the_window_to_the_grid_then_the_photo() -> anyhow::Res
     e.onboarding.visible = false;
     panel_frame(&mut e, vec![], FocusedButton::No);
     assert!(e.panel_shown(WorkspacePanel::Left));
-    assert!(!e.library.as_ref().unwrap().loupe_open());
+    assert!(!e.core.library.as_ref().unwrap().loupe_open());
     // The first F gives the window to the grid; the photo is not opened for it.
     panel_frame(
         &mut e,
@@ -257,7 +257,7 @@ fn in_the_library_f_gives_the_window_to_the_grid_then_the_photo() -> anyhow::Res
     panel_frame(&mut e, key_up(egui::Key::F), FocusedButton::No);
     panel_frame(&mut e, vec![], FocusedButton::No);
     assert!(!e.panel_shown(WorkspacePanel::Left));
-    assert!(!e.library.as_ref().unwrap().loupe_open());
+    assert!(!e.core.library.as_ref().unwrap().loupe_open());
     // The next F gives it to the photo, in the Loupe, with the chrome still
     // hidden.
     panel_frame(
@@ -268,7 +268,7 @@ fn in_the_library_f_gives_the_window_to_the_grid_then_the_photo() -> anyhow::Res
     panel_frame(&mut e, key_up(egui::Key::F), FocusedButton::No);
     panel_frame(&mut e, vec![], FocusedButton::No);
     assert!(!e.panel_shown(WorkspacePanel::Left));
-    assert!(e.library.as_ref().unwrap().loupe_open());
+    assert!(e.core.library.as_ref().unwrap().loupe_open());
     // The third brings the chrome back, and the grid with it: the mode opened
     // the Loupe, so leaving the mode closes it again.
     panel_frame(
@@ -279,7 +279,7 @@ fn in_the_library_f_gives_the_window_to_the_grid_then_the_photo() -> anyhow::Res
     panel_frame(&mut e, key_up(egui::Key::F), FocusedButton::No);
     panel_frame(&mut e, vec![], FocusedButton::No);
     assert!(e.panel_shown(WorkspacePanel::Left));
-    assert!(!e.library.as_ref().unwrap().loupe_open());
+    assert!(!e.core.library.as_ref().unwrap().loupe_open());
     Ok(())
 }
 
@@ -290,7 +290,7 @@ fn the_mode_keeps_a_loupe_it_did_not_open() -> anyhow::Result<()> {
     e.onboarding.visible = false;
     // A photo already open is what the mode gives the window to, instead of the
     // grid, and leaving the mode leaves it open.
-    e.library.as_mut().unwrap().open_loupe();
+    e.library_host().unwrap().open_loupe();
     panel_frame(
         &mut e,
         key_down(egui::Key::F, egui::Modifiers::NONE),
@@ -299,7 +299,7 @@ fn the_mode_keeps_a_loupe_it_did_not_open() -> anyhow::Result<()> {
     panel_frame(&mut e, key_up(egui::Key::F), FocusedButton::No);
     panel_frame(&mut e, vec![], FocusedButton::No);
     assert!(!e.panel_shown(WorkspacePanel::Left));
-    assert!(e.library.as_ref().unwrap().loupe_open());
+    assert!(e.core.library.as_ref().unwrap().loupe_open());
     panel_frame(
         &mut e,
         key_down(egui::Key::Escape, egui::Modifiers::NONE),
@@ -308,7 +308,7 @@ fn the_mode_keeps_a_loupe_it_did_not_open() -> anyhow::Result<()> {
     panel_frame(&mut e, key_up(egui::Key::Escape), FocusedButton::No);
     panel_frame(&mut e, vec![], FocusedButton::No);
     assert!(e.panel_shown(WorkspacePanel::Left));
-    assert!(e.library.as_ref().unwrap().loupe_open());
+    assert!(e.core.library.as_ref().unwrap().loupe_open());
     Ok(())
 }
 
@@ -325,12 +325,12 @@ fn entering_another_module_closes_a_loupe_the_mode_opened() -> anyhow::Result<()
         panel_frame(&mut e, key_up(egui::Key::F), FocusedButton::No);
         panel_frame(&mut e, vec![], FocusedButton::No);
     }
-    assert!(e.library.as_ref().unwrap().loupe_open());
+    assert!(e.core.library.as_ref().unwrap().loupe_open());
     // D draws Develop's chrome, and the Library is back at its grid: the mode
     // belongs to the module it was turned on in.
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     panel_frame(&mut e, vec![], FocusedButton::No);
-    assert!(!e.library.as_ref().unwrap().loupe_open());
+    assert!(!e.core.library.as_ref().unwrap().loupe_open());
     Ok(())
 }
 
@@ -353,11 +353,11 @@ fn f_leaves_the_mode_over_a_loupe_opened_in_it() -> anyhow::Result<()> {
     // The grid has the window, and a photo is opened from it, as a double
     // click does: the photo has the window now, so F leaves the mode, and the
     // Loupe stays, as the mode did not open it.
-    e.library.as_mut().unwrap().open_loupe();
+    e.library_host().unwrap().open_loupe();
     panel_frame(&mut e, vec![], FocusedButton::No);
     f(&mut e);
     assert!(e.panel_shown(WorkspacePanel::Left));
-    assert!(e.library.as_ref().unwrap().loupe_open());
+    assert!(e.core.library.as_ref().unwrap().loupe_open());
     Ok(())
 }
 
@@ -371,10 +371,10 @@ fn panel_keys_bring_the_hidden_chrome_back_as_it_was() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     panel_frame(&mut e, vec![], FocusedButton::No);
-    let layout = e.panels;
+    let layout = e.core.panels;
     // Each panel key, with every panel hidden by the mode, brings the chrome
     // back with the layout it had, rather than changing one no one sees.
     for (key, modifiers) in [
@@ -394,7 +394,7 @@ fn panel_keys_bring_the_hidden_chrome_back_as_it_was() {
         panel_frame(&mut e, key_down(key, modifiers), FocusedButton::No);
         panel_frame(&mut e, key_up(key), FocusedButton::No);
         panel_frame(&mut e, vec![], FocusedButton::No);
-        assert_eq!(e.panels, layout, "{modifiers:?} {key:?}");
+        assert_eq!(e.core.panels, layout, "{modifiers:?} {key:?}");
         for panel in [
             WorkspacePanel::Left,
             WorkspacePanel::Right,
@@ -422,14 +422,14 @@ fn a_loupe_reopened_by_hand_in_the_mode_stays_on_leaving_it() -> anyhow::Result<
     // it again: that Loupe is the user's, and leaving the mode keeps it.
     press(&mut e, egui::Key::F);
     press(&mut e, egui::Key::F);
-    assert!(e.library.as_ref().unwrap().loupe_open());
-    e.library.as_mut().unwrap().close_loupe();
+    assert!(e.core.library.as_ref().unwrap().loupe_open());
+    e.library_host().unwrap().close_loupe();
     panel_frame(&mut e, vec![], FocusedButton::No);
     press(&mut e, egui::Key::E);
-    assert!(e.library.as_ref().unwrap().loupe_open());
+    assert!(e.core.library.as_ref().unwrap().loupe_open());
     press(&mut e, egui::Key::F);
-    assert!(!e.chrome.hidden(e.module));
-    assert!(e.library.as_ref().unwrap().loupe_open());
+    assert!(!e.core.chrome.hidden(e.core.module));
+    assert!(e.core.library.as_ref().unwrap().loupe_open());
     Ok(())
 }
 
@@ -440,29 +440,35 @@ fn hiding_the_chrome_saves_a_library_field_being_typed_first() -> anyhow::Result
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
     e.onboarding.visible = false;
     let copy = e
+        .core
         .library
         .as_mut()
         .unwrap()
         .create_virtual_copy(ids[0])?
         .value;
-    e.library.as_mut().unwrap().select(Some(copy));
+    e.core.library.as_mut().unwrap().select(Some(copy));
     panel_frame(&mut e, vec![], FocusedButton::No);
     // The info panel goes with the chrome, as hiding it does: what is being
     // typed in it is saved first.
-    e.library
-        .as_mut()
+    e.library_host()
         .unwrap()
         .set_copy_name_draft(copy, "Typed name");
     e.execute_action(Action::Chrome, None).unwrap();
     assert!(!e.panel_shown(WorkspacePanel::Right));
     assert_eq!(
-        e.library.as_ref().unwrap().photo(copy).unwrap().copy_name,
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .photo(copy)
+            .unwrap()
+            .copy_name,
         "Typed name"
     );
-    let view = e.chrome.show();
+    let view = e.core.chrome.show();
     e.chrome_view(view);
     // A field that cannot be saved keeps the panel, and the command says why.
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library
         .session
         .catalog_mut_for_tests()
@@ -484,7 +490,7 @@ fn state_reports_the_panels_the_chrome_hides() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     let state = serde_json::to_value(e.command_state()).unwrap();
     assert_eq!(state["panels"]["left"], "shown");
@@ -538,7 +544,7 @@ fn escape_closes_a_menu_before_it_leaves_the_mode() -> anyhow::Result<()> {
         FocusedButton::No,
     );
     assert!(!egui::Popup::is_any_open(&ctx));
-    assert!(e.chrome.hidden(e.module));
+    assert!(e.core.chrome.hidden(e.core.module));
     Ok(())
 }
 
@@ -546,7 +552,7 @@ fn escape_closes_a_menu_before_it_leaves_the_mode() -> anyhow::Result<()> {
 fn f_leaves_the_mode_over_a_library_view_with_no_photo() -> anyhow::Result<()> {
     let (_d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
     e.onboarding.visible = false;
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     let mut layout = library.layout();
     layout.query = "nothing-matches-this".into();
     layout.filters_off = false;
@@ -564,10 +570,10 @@ fn f_leaves_the_mode_over_a_library_view_with_no_photo() -> anyhow::Result<()> {
         panel_frame(e, vec![], FocusedButton::No);
     };
     f(&mut e);
-    assert!(e.chrome.hidden(e.module));
+    assert!(e.core.chrome.hidden(e.core.module));
     f(&mut e);
-    assert!(!e.chrome.hidden(e.module));
-    assert!(!e.library.as_ref().unwrap().loupe_open());
+    assert!(!e.core.chrome.hidden(e.core.module));
+    assert!(!e.core.library.as_ref().unwrap().loupe_open());
     Ok(())
 }
 
@@ -592,10 +598,11 @@ fn the_chrome_hidden_gives_the_loupe_its_toolbar_row() -> anyhow::Result<()> {
     );
     let mut library = library::Library::load(&path, ctx.clone())?;
     library.wait_for_availability();
-    library.select(Some(library.session.photos()[0].id));
+    let first = library.session.photos()[0].id;
+    library.select(Some(first));
     library.open_loupe();
-    e.library = Some(Box::new(library));
-    e.module = Module::Library;
+    e.set_library(library);
+    e.core.module = Module::Library;
     let mut view = |chrome: bool| {
         for _ in 0..2 {
             ctx.run_ui(
@@ -610,7 +617,7 @@ fn the_chrome_hidden_gives_the_loupe_its_toolbar_row() -> anyhow::Result<()> {
             .textures_delta
             .clear();
         }
-        e.library.as_ref().unwrap().loupe_view()
+        e.library_host_ref().unwrap().loupe_view()
     };
     let with_toolbar = view(true);
     let without = view(false);
@@ -647,8 +654,8 @@ fn the_chrome_hidden_keeps_the_grid_under_the_window_buttons() -> anyhow::Result
     let mut library = library::Library::load(&path, ctx.clone())?;
     library.wait_for_availability();
     library.select(None);
-    e.library = Some(Box::new(library));
-    e.module = Module::Library;
+    e.set_library(library);
+    e.core.module = Module::Library;
     let room = fastframe_titlebar::footprint(&ctx, crate::app::shell::workspace::BAR_HEIGHT);
     // Off macOS the buttons are the system's, outside the window's content.
     if room.height == 0. {
@@ -680,7 +687,7 @@ fn the_chrome_hidden_keeps_the_grid_under_the_window_buttons() -> anyhow::Result
         .textures_delta
         .clear();
     }
-    assert!(e.library.as_ref().unwrap().selected_ids().is_empty());
+    assert!(e.core.library.as_ref().unwrap().selected_ids().is_empty());
     Ok(())
 }
 
