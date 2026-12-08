@@ -17,9 +17,9 @@ impl Window {
         ctx.enable_accesskit();
         ctx.all_styles_mut(|s| s.animation_time = 0.);
         let (mut e, _) = editor_with_blue_photo(&ctx, Default::default(), true);
-        e.module = Module::Develop;
+        e.core.module = Module::Develop;
         e.onboarding.visible = false;
-        setup(e.document.edit.setup_mut());
+        setup(e.core.document.edit.setup_mut());
         let mut w = Self { ctx, e, time: 0. };
         w.wait(0.1);
         w.wait(0.1);
@@ -92,7 +92,7 @@ impl Window {
     /// Frames until Auto's estimate has landed.
     fn settle(&mut self) {
         let start = std::time::Instant::now();
-        while self.e.document.auto.is_running() {
+        while self.e.core.document.auto.is_running() {
             assert!(start.elapsed().as_secs() < 60, "Auto did not finish");
             std::thread::sleep(std::time::Duration::from_millis(10));
             self.wait(0.01);
@@ -100,10 +100,10 @@ impl Window {
         self.wait(0.01);
     }
     fn recipe(&self) -> &Recipe {
-        self.e.document.edit.recipe()
+        self.e.core.document.edit.recipe()
     }
     fn steps(&self) -> Vec<(String, String)> {
-        let (steps, _) = self.e.document.edit.history().steps();
+        let (steps, _) = self.e.core.document.edit.history().steps();
         steps
             .iter()
             .map(|s| (s.name.clone(), s.value.clone()))
@@ -113,7 +113,7 @@ impl Window {
 
 /// What Auto (the Basic panel's button) sets the open photo to.
 fn auto_tone(w: &Window) -> Recipe {
-    let image = w.e.document.full().expect("decoded").clone();
+    let image = w.e.core.document.full().expect("decoded").clone();
     let never = AtomicBool::new(false);
     crate::develop::auto_tone(&image, w.recipe(), rawmakase_cancel::Cancel::new(&never))
         .expect("estimate")
@@ -171,7 +171,7 @@ fn shift_let_go_in_the_frame_of_the_release_still_asks_for_auto() {
         Modifiers::SHIFT,
         vec![egui::Event::ModifiersChanged(Modifiers::NONE)],
     );
-    assert!(w.e.document.auto.is_running());
+    assert!(w.e.core.document.auto.is_running());
     assert_eq!(w.recipe().whites, 0.1);
 }
 
@@ -193,7 +193,7 @@ fn every_slider_auto_sets_answers_a_shift_double_click() {
         *id.value_mut(&mut expected) = *id.value_mut(&mut auto_tone(&w));
         let at = w.label(id.descriptor().label);
         w.double_click(at, Modifiers::SHIFT);
-        assert!(w.e.document.auto.is_running(), "{id:?}");
+        assert!(w.e.core.document.auto.is_running(), "{id:?}");
         w.settle();
         assert_eq!(*w.recipe(), expected, "{id:?} alone");
     }
@@ -204,7 +204,7 @@ fn a_shift_double_click_on_a_slider_auto_does_not_set_still_resets_it() {
     let mut w = Window::new(|r| r.effects.clarity = 0.3);
     let at = w.label("Clarity");
     w.double_click(at, Modifiers::SHIFT);
-    assert!(!w.e.document.auto.is_running());
+    assert!(!w.e.core.document.auto.is_running());
     assert_eq!(w.recipe().effects.clarity, 0.);
 }
 
@@ -213,6 +213,6 @@ fn a_plain_double_click_on_a_tone_slider_still_resets_it() {
     let mut w = Window::new(|r| r.whites = 0.1);
     let at = w.label("Whites");
     w.double_click(at, Modifiers::NONE);
-    assert!(!w.e.document.auto.is_running());
+    assert!(!w.e.core.document.auto.is_running());
     assert_eq!(w.recipe().whites, 0.);
 }

@@ -1,12 +1,16 @@
 //! Window-bound platform integration: display color management, macOS native
-//! menu transport, quit/close-guard wiring, title bar handling and the Windows
-//! taskbar icon. Kept separate from [`crate::platform`] so window-free modules
-//! (`catalog_session`, `thumbnail`, etc.) never depend on `winit`, `egui`, or
-//! window-bound OS adapters.
+//! menu transport, quit/close-guard wiring, title bar handling, the Windows
+//! taskbar icon and Wayland tablet input. Kept separate from [`crate::platform`]
+//! so window-free modules (`catalog_session`, `thumbnail`, etc.) never depend
+//! on `winit`, `egui`, or window-bound OS adapters.
 pub(crate) mod display;
 pub(crate) mod menu;
 pub(crate) mod quit;
+#[cfg(target_os = "linux")]
+pub(crate) mod tablet;
 pub(crate) mod titlebar;
+#[cfg(target_os = "linux")]
+mod wayland;
 
 /// The Windows taskbar uses the window class icon. eframe sets the title-bar
 /// icon with `WM_SETICON` and leaves the class on the generic application icon.

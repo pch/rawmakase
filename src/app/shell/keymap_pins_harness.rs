@@ -169,16 +169,17 @@ fn blue_photo() -> Arc<crate::camera_data::CameraImage> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 
 /// Opens the photo `id` as Develop's document, decoded, without a worker.
 fn open_decoded(e: &mut Editor, id: PhotoId) {
     let image = blue_photo();
-    e.document.metadata = Some(image.metadata.clone());
-    e.document.catalog_photo = Some(id);
-    e.document.set_image(image);
-    e.core.loupe_tried = Some(id);
+    e.core.document.metadata = Some(image.metadata.clone());
+    e.core.document.catalog_photo = Some(id);
+    e.core.document.set_image(image);
+    e.core.set_loupe_tried(Some(id));
 }
 
 /// What every editor of one place is built from: a catalog of [`PHOTOS`] small
@@ -238,10 +239,10 @@ impl Template {
         // In the catalog every editor copies: the first photo in the Quick
         // Collection and rated 2, by B and 2 as the grid takes them, and the last
         // rejected.
-        e.library = Some(Box::new(library));
-        e.module = Module::Library;
+        e.set_library(library);
+        e.core.module = Module::Library;
         e.onboarding.visible = false;
-        e.library.as_mut().unwrap().select(Some(ids[0]));
+        e.core.library.as_mut().unwrap().select(Some(ids[0]));
         let events = [Key::B, Key::Num2]
             .into_iter()
             .flat_map(|key| tap_events(key, key, Modifiers::NONE))
@@ -255,11 +256,12 @@ impl Template {
             |ui| e.draw(ui),
         );
         output.textures_delta.clear();
-        let photo = e.library.as_ref().unwrap().photo(ids[0]).unwrap();
+        let photo = e.core.library.as_ref().unwrap().photo(ids[0]).unwrap();
         assert_eq!(photo.rating, 2);
-        assert!(e.library.as_ref().unwrap().in_quick_collection(ids[0]));
+        assert!(e.core.library.as_ref().unwrap().in_quick_collection(ids[0]));
         // The last photo rejected, for Delete Rejected Photos.
-        e.library
+        e.core
+            .library
             .as_mut()
             .unwrap()
             .edit_metadata(
@@ -296,8 +298,8 @@ impl Template {
             None,
         );
         let library = crate::app::library::Library::load(&catalog, ctx).expect("the catalog loads");
-        e.library = Some(Box::new(library));
-        e.module = Module::Library;
+        e.set_library(library);
+        e.core.module = Module::Library;
         e.onboarding.visible = false;
         let f = Fixture {
             catalog,
@@ -352,7 +354,7 @@ impl Fixture {
         f.e.undo();
         assert_eq!((f.photo(0).flag, f.photo(0).label.as_str()), (1, ""));
         let (first, active) = (f.ids[1], f.ids[3]);
-        let library = f.library();
+        let mut library = f.library();
         library.select(Some(first));
         library.select_range_to(active);
         // Copied settings to paste, and the previous photo's.
@@ -363,11 +365,11 @@ impl Fixture {
             },
             metadata: blue_photo().metadata.clone(),
         };
-        f.e.clipboard = Some(crate::app::develop::settings_transfer::Clipboard {
+        f.e.core.clipboard = Some(crate::app::develop::settings_transfer::Clipboard {
             settings: settings(1.),
             groups: Default::default(),
         });
-        f.e.previous_settings = Some(settings(-1.));
+        f.e.core.previous_settings = Some(settings(-1.));
         f.e.view.selected_setting = Some(crate::model::params::ParameterId::Exposure);
         match place {
             Place::Grid | Place::GridTyping | Place::GridButton | Place::GridModal => {}
@@ -376,14 +378,14 @@ impl Fixture {
             Place::Survey => f.library().open_survey(),
             _ => {
                 assert!(place.develop());
-                f.e.module = Module::Develop;
+                f.e.core.module = Module::Develop;
                 open_decoded(&mut f.e, active);
                 // An edit for Reset to undo.
-                f.e.document.edit.setup_mut().exposure = 0.5;
+                f.e.core.document.edit.setup_mut().exposure = 0.5;
                 f.set_up_tool(place);
             }
         }
-        f.e.messages.warn(MESSAGE);
+        f.e.core.messages.warn(MESSAGE);
         f.surround = place.surround();
         if f.surround == Surround::Popup {
             egui::Popup::open_id(&f.e.context, popup_id());
@@ -399,7 +401,7 @@ impl Fixture {
         // depends on when it arrives.
         if matches!(place, Place::Loupe | Place::LoupePopup) {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-            while f.e.library.as_ref().unwrap().loupe_fit().is_none() {
+            while f.e.library_host_ref().unwrap().loupe_fit().is_none() {
                 assert!(
                     std::time::Instant::now() < deadline,
                     "the Loupe's photo never came"
@@ -415,11 +417,12 @@ impl Fixture {
         let e = &mut self.e;
         match place {
             Place::Crop => {
-                e.document.edit.setup_mut().crop = [0.1, 0.2, 0.5, 0.6];
+                e.core.document.edit.setup_mut().crop = [0.1, 0.2, 0.5, 0.6];
                 e.view.toggle(Tool::Crop);
             }
             Place::Remove => {
-                e.document
+                e.core
+                    .document
                     .edit
                     .setup_mut()
                     .retouch
@@ -438,7 +441,8 @@ impl Fixture {
                 e.view.retouch.selected = Some(0);
             }
             Place::RedEye => {
-                e.document
+                e.core
+                    .document
                     .edit
                     .setup_mut()
                     .red_eye
@@ -455,7 +459,8 @@ impl Fixture {
             }
             Place::Mask => {
                 e.view.toggle(Tool::Mask);
-                e.document
+                e.core
+                    .document
                     .edit
                     .setup_mut()
                     .masks
@@ -473,7 +478,7 @@ impl Fixture {
                 e.select_mask(Some(0), Some(0));
             }
             Place::Guided => {
-                let upright = &mut e.document.edit.setup_mut().upright;
+                let upright = &mut e.core.document.edit.setup_mut().upright;
                 upright.mode = crate::model::transform::UprightMode::Guided;
                 upright.guides = vec![crate::model::transform::UprightGuide {
                     a: [0.2, 0.1],
@@ -486,13 +491,14 @@ impl Fixture {
         }
     }
 
-    pub(super) fn library(&mut self) -> &mut crate::app::library::Library {
-        self.e.library.as_mut().expect("a catalog")
+    pub(super) fn library(&mut self) -> crate::app::library::LibraryView<'_> {
+        self.e.library_host().expect("a catalog")
     }
 
     /// The `i`th photo of the catalog, as the catalog has it now.
     pub(super) fn photo(&self, i: usize) -> crate::catalog::Photo {
         self.e
+            .core
             .library
             .as_ref()
             .and_then(|l| l.photo(self.ids[i]))
@@ -624,7 +630,7 @@ impl Fixture {
     }
 
     pub(super) fn active(&self) -> Option<PhotoId> {
-        self.e.library.as_ref().and_then(|l| l.selected())
+        self.e.core.library.as_ref().and_then(|l| l.selected())
     }
 
     /// Everything a shortcut can change, by name, each as a stable string.
@@ -633,8 +639,8 @@ impl Fixture {
         let view = &e.view;
         let mut out: Vec<(&'static str, String)> = Vec::new();
         let mut put = |name: &'static str, value: String| out.push((name, value));
-        put("module", format!("{:?}", e.module));
-        if let Some(library) = &e.library {
+        put("module", format!("{:?}", e.core.module));
+        if let Some(library) = e.library_host_ref() {
             let layout = library.layout();
             put("view", layout.view.clone());
             put("cells", layout.cell_style.clone());
@@ -705,7 +711,8 @@ impl Fixture {
         }
         put(
             "open",
-            e.document
+            e.core
+                .document
                 .catalog_photo
                 .map(|id| self.index(id))
                 .unwrap_or_else(|| "-".into()),
@@ -730,9 +737,12 @@ impl Fixture {
                 "closed".into()
             },
         );
-        put("chrome", format!("{:?}", e.chrome).replace("Chrome ", ""));
-        put("lights", format!("{:?}", e.lights));
-        put("panels", panels(&e.panels));
+        put(
+            "chrome",
+            format!("{:?}", e.core.chrome).replace("Chrome ", ""),
+        );
+        put("lights", format!("{:?}", e.core.lights));
+        put("panels", panels(&e.core.panels));
         put("tab panel", e.develop_tabs_shown().to_string());
         put(
             "clipping",
@@ -763,12 +773,12 @@ impl Fixture {
             ),
         );
         let m = &view.masking;
-        let brush = &m.brushes[m.brush];
+        let brush = &m.brushes[m.brush()];
         put(
             "mask",
             format!(
                 "brush {} size {} feather {} overlay {} selected {:?}/{:?} placing {}",
-                m.brush,
+                m.brush(),
                 brush.size,
                 brush.feather,
                 m.overlay,
@@ -785,19 +795,19 @@ impl Fixture {
             ),
         );
         put("guide", format!("{:?}", view.guided.selected));
-        let recipe = e.document.edit.recipe();
+        let recipe = e.core.document.edit.recipe();
         put(
             "recipe",
             format!("{:016x}", fnv(&serde_json::to_vec(recipe).unwrap())),
         );
         put(
             "before",
-            match &e.document.before {
+            match &e.core.document.before {
                 Some(before) => format!("{:016x}", fnv(&serde_json::to_vec(before).unwrap())),
                 None => "-".into(),
             },
         );
-        let (steps, applied) = e.document.edit.history().steps();
+        let (steps, applied) = e.core.document.edit.history().steps();
         put(
             "history",
             format!(
@@ -815,12 +825,12 @@ impl Fixture {
             "busy",
             format!(
                 "{} auto {}",
-                e.activity.is_busy(),
-                e.document.auto.is_running()
+                e.core.activity.is_busy(),
+                e.core.document.auto.is_running()
             ),
         );
-        put("message", e.messages.line().to_string());
-        put("messages", e.messages.entry_count().to_string());
+        put("message", e.core.messages.line().to_string());
+        put("messages", e.core.messages.entry_count().to_string());
         if self.surround == Surround::Typing {
             put("field", self.field.clone());
         }
@@ -872,9 +882,9 @@ impl Fixture {
 
 /// Each module's panels, upper case when shown: Left, Right, Filmstrip, the
 /// Presets tab panel and the Adjustments, then Develop's tab.
-fn panels(p: &crate::app::shell::panels::WorkspacePanels) -> String {
-    use crate::app::shell::panels::Visibility;
-    let layout = |l: &crate::app::shell::panels::PanelLayout| -> String {
+fn panels(p: &crate::session::WorkspacePanels) -> String {
+    use crate::session::{PanelLayout, Visibility};
+    let layout = |l: &PanelLayout| -> String {
         [
             (l.left, 'l'),
             (l.right, 'r'),

@@ -8,16 +8,16 @@ fn quitting_saves_an_edit_still_waiting_for_autosave() -> anyhow::Result<()> {
     // exit hook sees it; the close guard's flush never runs.
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
     let path = d.path().join("photos/a.RAF");
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(path.clone());
-    let before = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 0.7;
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(path.clone());
+    let before = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = 0.7;
     e.commit_edit(before, None);
-    assert!(e.document.edit.save_state().needs_save());
+    assert!(e.core.document.edit.save_state().needs_save());
     eframe::App::on_exit(&mut e, None);
-    assert!(!e.document.edit.save_state().needs_save());
-    let library = e.library.as_ref().unwrap();
+    assert!(!e.core.document.edit.save_state().needs_save());
+    let library = e.core.library.as_ref().unwrap();
     let saved = library.session.catalog().load_edit(ids[0], &path)?.unwrap();
     assert_eq!(saved.recipe.exposure, 0.7);
     Ok(())
@@ -27,12 +27,12 @@ fn quitting_saves_an_edit_still_waiting_for_autosave() -> anyhow::Result<()> {
 /// saves stall, as on a network share that stopped answering.
 fn editor_with_a_stalled_catalog() -> anyhow::Result<(tempfile::TempDir, Editor)> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(d.path().join("photos/a.RAF"));
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(d.path().join("photos/a.RAF"));
     e.core.autosave = crate::app::develop::autosave::Autosave::stalled();
-    let before = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 0.7;
+    let before = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = 0.7;
     e.commit_edit(before, None);
     Ok((d, e))
 }
@@ -74,7 +74,7 @@ fn quitting_gives_up_on_a_save_the_catalog_does_not_answer() -> anyhow::Result<(
     let started = std::time::Instant::now();
     e.exit_within(std::time::Duration::from_millis(100));
     assert!(started.elapsed() < std::time::Duration::from_secs(30));
-    assert!(e.document.edit.save_state().needs_save());
+    assert!(e.core.document.edit.save_state().needs_save());
     Ok(())
 }
 
@@ -94,7 +94,7 @@ fn closing_while_the_catalog_does_not_answer_keeps_the_window_open() -> anyhow::
     // Closes once the save is done, without asking again.
     assert!(e.core.close.is_waiting_for_work());
     assert!(e.core.close.deadline().is_none());
-    assert!(e.document.edit.save_state().needs_save());
+    assert!(e.core.document.edit.save_state().needs_save());
     Ok(())
 }
 
@@ -107,7 +107,7 @@ fn closing_during_a_folder_change_waits_for_it_then_closes() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     assert!(e.quitting_would_cut_off_work());
     let commands = |e: &mut Editor, input| {
         let mut output = ctx.run_ui(input, |ui| e.pending_work(ui.ctx()));
@@ -121,7 +121,7 @@ fn closing_during_a_folder_change_waits_for_it_then_closes() {
     // Still running: the window stays open and asks nothing more.
     assert!(!commands(&mut e, Default::default()).contains(&egui::ViewportCommand::Close));
     // Once the catalog opens again, the close goes ahead.
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     assert!(commands(&mut e, Default::default()).contains(&egui::ViewportCommand::Close));
     assert!(!e.core.close.is_confirming_work());
 }
@@ -135,7 +135,7 @@ fn closing_anyway_does_not_wait_for_a_folder_change() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     // Close anyway, as the question offers: the next close goes ahead.
     e.core.close.request_close_anyway();
     let mut output = ctx.run_ui(close_request(), |ui| e.pending_work(ui.ctx()));
@@ -249,7 +249,7 @@ fn keep_editing_after_quit_asks_again_next_time() {
         },
         None,
     );
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     assert!(e.core.close.answer_quit(true));
     let mut output = ctx.run_ui(close_request(), |ui| e.pending_work(ui.ctx()));
     output.textures_delta.clear();
@@ -258,7 +258,7 @@ fn keep_editing_after_quit_asks_again_next_time() {
         "the folder change holds the close"
     );
     e.keep_editing();
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     let mut output = ctx.run_ui(close_request(), |ui| e.pending_work(ui.ctx()));
     output.textures_delta.clear();
     assert!(e.core.close.is_asking_to_quit());
@@ -306,28 +306,28 @@ fn a_quit_with_an_edit_whose_next_save_fails_keeps_the_window_open() -> anyhow::
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(l));
-    editor.document.catalog_photo = Some(id);
-    editor.document.opened_at(photo.clone());
-    editor.document.edit.save_state_mut().mark_changed();
+    editor.set_library(l);
+    editor.core.document.catalog_photo = Some(id);
+    editor.core.document.opened_at(photo.clone());
+    editor.core.document.edit.save_state_mut().mark_changed();
     assert!(editor.flush());
     assert!(!editor.quitting_would_cut_off_work());
     // A copy shown keeps its saved name as the draft: nothing to save. A name
     // being typed is saved by the guard too.
-    let library = editor.library.as_mut().unwrap();
+    let mut library = editor.library_host().unwrap();
     let copy = library.create_virtual_copy(id)?.value;
     let saved_name = library.photo(copy).unwrap().copy_name.clone();
     library.set_copy_name_draft(copy, &saved_name);
     assert!(!editor.quitting_would_cut_off_work());
     editor
-        .library
-        .as_mut()
+        .library_host()
         .unwrap()
         .set_copy_name_draft(copy, "B&W");
     assert!(editor.quitting_would_cut_off_work());
-    editor.library.as_mut().unwrap().discard_drafts();
+    editor.library_host().unwrap().discard_drafts();
     // The catalog stops taking edits; the next change is not saved yet.
     editor
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -338,7 +338,7 @@ fn a_quit_with_an_edit_whose_next_save_fails_keeps_the_window_open() -> anyhow::
             "CREATE TRIGGER no_edits BEFORE UPDATE OF recipe ON photos
              BEGIN SELECT RAISE(ABORT, 'read-only'); END;",
         )?;
-    editor.document.edit.change(None, |r| r.exposure = 1.);
+    editor.core.document.edit.change(None, |r| r.exposure = 1.);
     assert!(editor.quitting_would_cut_off_work());
     // The close the Dock's quit turns into: the guard tries to save, fails, and asks.
     let mut output = ctx.run_ui(close_request(), |ui| editor.pending_work(ui.ctx()));
@@ -349,8 +349,9 @@ fn a_quit_with_an_edit_whose_next_save_fails_keeps_the_window_open() -> anyhow::
             .contains(&egui::ViewportCommand::CancelClose)
     );
     assert!(editor.core.close.is_confirming_work());
-    assert!(editor.document.edit.save_state().needs_save());
+    assert!(editor.core.document.edit.save_state().needs_save());
     let saved = editor
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -379,7 +380,7 @@ fn catalog_folder_dialog_holds_the_close_guard() -> anyhow::Result<()> {
             .commands
             .contains(&egui::ViewportCommand::CancelClose)
     );
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     assert!(!e.quitting_would_cut_off_work());
     Ok(())
 }
@@ -456,7 +457,7 @@ fn ask_before_quitting_survives_waiting_for_work_and_auto_closes() {
         },
         None,
     );
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
 
     // First close asks "Quit RAWmakase?".
     assert!(
@@ -478,7 +479,7 @@ fn ask_before_quitting_survives_waiting_for_work_and_auto_closes() {
     assert!(e.core.close.quit_answered());
 
     // Once the folder change finishes, pending_work automatically sends Close.
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     assert!(run_pending_work(&mut e, Default::default()).contains(&egui::ViewportCommand::Close));
     assert!(!e.core.close.is_confirming_work());
     assert!(!e.core.close.is_waiting_for_work());
@@ -527,7 +528,7 @@ fn restart_to_update_skips_ask_before_quitting_across_idle_and_waiting_for_work(
             },
             None,
         );
-        assert!(e.activity.begin_folder_change());
+        assert!(e.core.activity.begin_folder_change());
         e.core.close.confirm_for_restart();
         assert!(
             run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
@@ -535,7 +536,7 @@ fn restart_to_update_skips_ask_before_quitting_across_idle_and_waiting_for_work(
         assert!(e.core.close.is_waiting_for_work());
         assert!(!e.core.close.is_asking_to_quit());
 
-        e.activity.finish_dialog();
+        e.core.activity.finish_dialog();
         assert!(
             run_pending_work(&mut e, Default::default()).contains(&egui::ViewportCommand::Close)
         );
@@ -556,13 +557,13 @@ fn restart_to_update_skips_ask_before_quitting_across_idle_and_waiting_for_work(
             },
             None,
         );
-        assert!(e.activity.begin_folder_change());
+        assert!(e.core.activity.begin_folder_change());
         e.core.close.confirm_for_restart();
         assert!(
             run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
         );
         e.keep_editing();
-        e.activity.finish_dialog();
+        e.core.activity.finish_dialog();
         assert!(
             run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
         );
@@ -605,7 +606,7 @@ fn stalled_autosave_close_without_saving_preserves_quit_answer() -> anyhow::Resu
     assert!(!e.core.close.is_confirming_work());
     assert!(!e.core.close.is_waiting_for_work());
     assert!(e.core.close.quit_answered());
-    assert!(!e.document.edit.save_state().needs_save());
+    assert!(!e.core.document.edit.save_state().needs_save());
 
     // The re-requested close skips both Ask before quitting and the stalled save.
     let commands = run_pending_work(e, close_request());
@@ -623,11 +624,12 @@ fn save_failed_never_auto_closes_and_close_without_saving_proceeds() -> anyhow::
     use egui_kittest::kittest::Queryable;
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
     let photo = d.path().join("photos/a.RAF");
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(photo);
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(photo);
     e.core.close.set_confirm_quit(true);
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session
@@ -637,7 +639,7 @@ fn save_failed_never_auto_closes_and_close_without_saving_proceeds() -> anyhow::
             "CREATE TRIGGER fail_edits BEFORE UPDATE OF recipe ON photos
              BEGIN SELECT RAISE(ABORT, 'read-only'); END;",
         )?;
-    e.document.edit.change(None, |r| r.exposure = 1.);
+    e.core.document.edit.change(None, |r| r.exposure = 1.);
 
     // Ask before quitting, then answer Quit.
     assert!(
@@ -688,7 +690,7 @@ fn close_anyway_button_arms_one_shot_override_and_closes() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     assert!(
         run_pending_work(&mut e, close_request()).contains(&egui::ViewportCommand::CancelClose)
     );
@@ -724,9 +726,9 @@ fn close_anyway_button_arms_one_shot_override_and_closes() {
 fn macos_terminate_routing_and_exit_deadline_contract() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
     let photo = d.path().join("photos/a.RAF");
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(photo);
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(photo);
 
     // Table of conditions that force macOS `terminate:` through the close guard.
     assert!(!e.quitting_would_cut_off_work() && !e.core.close.confirm_quit());
@@ -736,9 +738,9 @@ fn macos_terminate_routing_and_exit_deadline_contract() -> anyhow::Result<()> {
     e.core.close.set_confirm_quit(false);
     assert!(!(e.quitting_would_cut_off_work() || e.core.close.confirm_quit()));
 
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     assert!(e.quitting_would_cut_off_work());
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     assert!(!e.quitting_would_cut_off_work());
 
     // Close-guard-approved close stores a deadline that exit() consumes.
@@ -934,13 +936,13 @@ fn host_quit_api_drives_close_guard_without_viewport_commands() -> anyhow::Resul
     assert_eq!(e.answer_quit_prompt(true), Some(QuitDecision::ExitNow));
 
     // Pending work defers with PendingWork; finishing work causes poll_quit_decision -> ExitNow.
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     assert_eq!(
         e.on_close_requested(now),
         QuitDecision::Defer(PendingModal::PendingWork)
     );
     assert_eq!(e.poll_quit_decision(), None);
-    e.activity.finish_dialog();
+    e.core.activity.finish_dialog();
     assert_eq!(e.poll_quit_decision(), Some(QuitDecision::ExitNow));
 
     // Next close proceeds with Allow and records the shared exit deadline.
@@ -965,7 +967,7 @@ fn host_quit_api_close_anyway_and_restart_to_update() {
 
     // Close anyway cancels work and allows the following close without re-prompting.
     e.core.close.set_confirm_quit(true);
-    assert!(e.activity.begin_folder_change());
+    assert!(e.core.activity.begin_folder_change());
     assert_eq!(
         e.on_close_requested(now),
         QuitDecision::Defer(PendingModal::ConfirmQuit)

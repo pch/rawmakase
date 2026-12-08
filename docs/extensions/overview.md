@@ -56,7 +56,7 @@ so. This release bundles three:
   data folder; on its first start the app copies the `midi.json` the core kept
   there, and leaves the original.
 - **AI Masks** (`rawmakase.ai-masks`, program `rawmakase-ai-masks`): Select
-  Subject, Sky and Background, two mask generators (`subject`, `sky`) run by
+  Subject, Sky, Background and Objects, three mask generators (`subject`, `object`, `sky`) run by
   the selection models on this computer or on a remote worker
   ([Subject and Background masks](../subject-and-background-masks.md)). It
   keeps the models in the local data folder's `models`, where the app always
@@ -359,16 +359,19 @@ returns.
 **Mask generators** add tiles to the Masking drawer, beside Subject, Sky and
 Background, and to a mask's Add, Subtract and Intersect menus. A tile asks its
 generator for a new mask (inverted for a Background-style tile); one that takes
-`prompt` is aimed with clicks on the photo (Alt-click to leave out), a dragged
-box, or both, each change refining the same mask, one request at a time. The
+`prompt` waits for clicks on the photo or a dragged box, one request at a
+time: a click or box picks a part, Shift picks another beside it, and Alt or
+Deselect takes what it finds out, the parts making one component. A component made by a
+generator that takes only `prompt` is picked the same way whenever it is
+selected. The
 app renders the photo for it, keeps the coverage as a raster mask stored with
 the edit, and makes one History step of each result; a result arriving after
 the photo, its masks or its spots changed is dropped. A generator that answers
 `needs_setup` shows a card with what it needs and its size; Download sends
 `mask.setup`, with its progress and Cancel, and the selection goes on once it
-is done. Refine and Regenerate find the generator from the provenance a mask
+is done. Picking and Regenerate find the generator from the provenance a mask
 saved. A disabled, Failed or missing extension's tiles go, and what would
-refine or regenerate its masks shows disabled with why; the masks themselves
+pick or regenerate its masks shows disabled with why; the masks themselves
 render as before, labelled from their provenance.
 
 **Reads and proposals**: a program reads the selection, the open photo or

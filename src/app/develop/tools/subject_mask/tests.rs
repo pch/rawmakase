@@ -19,7 +19,7 @@ use crate::storage::mask_assets;
 use eframe::egui;
 use rawmakase_cancel::Cancel;
 use rawmakase_extensions::protocol::message::NeedsSetup;
-use rawmakase_extensions::protocol::viewer::{Click, MAX_CLICKS};
+use rawmakase_extensions::protocol::viewer::Click;
 use rawmakase_extensions::session::Launch;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -150,22 +150,25 @@ fn fixture_with(level: f32, setup: Setup<'_>) -> Fixture {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library));
-    editor.document.catalog_photo = Some(id);
-    editor.document.opened_at(photo.clone());
-    editor.document.set_image(image(level));
+    editor.set_library(library);
+    editor.core.document.catalog_photo = Some(id);
+    editor.core.document.opened_at(photo.clone());
+    editor.core.document.set_image(image(level));
     let data = dir.path().join("data");
     let local = dir.path().join("local");
     if setup.models {
         rawmakase_ai_masks::fake::install_all(&local);
     }
-    editor.extensions = Host::with_bundled_for_tests(
+    editor.core.extensions = Host::with_bundled_for_tests(
         &data,
         ID,
         program(&local, setup.endpoint, setup.report),
         rawmakase_extensions::session::QUEUE,
     );
-    assert!(editor.extensions.get(ID).is_some(), "AI masks is bundled");
+    assert!(
+        editor.core.extensions.get(ID).is_some(),
+        "AI masks is bundled"
+    );
     Fixture {
         _dir: dir,
         editor,
@@ -194,12 +197,14 @@ fn image(level: f32) -> Arc<CameraImage> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 
 /// The tile `name` (Subject, Sky or Background) offers, asking for `target`.
 fn tile(e: &Editor, name: &str, target: Target) -> Request {
     let (offer, why) = e
+        .core
         .extensions
         .mask_tiles()
         .into_iter()
@@ -222,12 +227,12 @@ fn background(e: &Editor) -> Request {
 }
 /// The identity of mask `n`, which the edit session has given it.
 fn id(e: &Editor, n: usize) -> MaskId {
-    e.document.edit.recipe().masks[n]
+    e.core.document.edit.recipe().masks[n]
         .id
         .expect("an identified mask")
 }
-/// Refining the first component of the first mask.
-fn refine(e: &Editor) -> Target {
+/// The first component of the first mask, made again.
+fn regenerate_first(e: &Editor) -> Target {
     Target::Regenerate {
         mask: id(e, 0),
         component: 0,
@@ -253,7 +258,22 @@ fn generated(seed: u8) -> Generated {
             model: "test@0".into(),
             input: format!("{seed}"),
         },
+        candidate: None,
+        candidates: None,
     }
+}
+/// As [`generated`], an Object's raster.
+fn generated_object(seed: u8) -> Generated {
+    let mut g = generated(seed);
+    g.source.feature = FEATURE_OBJECT.into();
+    g
+}
+/// Selects mask `mask`'s first component in Masking, as a click on it does,
+/// and the pass after: an Object's parts are picked.
+fn pick(e: &mut Editor, mask: usize) {
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    e.select_mask(Some(mask), Some(0));
+    e.end_aiming_off_mask();
 }
 /// Starts a selection as a request would, without sending it.
 fn begin(editor: &mut Editor, request: Request) -> u64 {
@@ -265,8 +285,9 @@ fn begin_aimed(editor: &mut Editor, request: Request) -> u64 {
 }
 fn start(editor: &mut Editor, request: Request, aimed: bool) -> u64 {
     let (generation, cancel) = editor.selection.task.start();
-    let guard = Guard::of(&editor.document.edit, request.target);
+    let guard = Guard::of(&editor.core.document.edit, request.target);
     let lifecycle = editor
+        .core
         .extensions
         .mask_lifecycle(&request.generator.extension)
         .unwrap();
@@ -276,17 +297,26 @@ fn start(editor: &mut Editor, request: Request, aimed: bool) -> u64 {
         aimed,
         input: aimed.then(|| Collector::default().input()),
         call: Call {
-            load: editor.document.load_id(),
+            load: editor.core.document.load_id(),
             generation,
             cancel,
             lifecycle,
             phase: Phase::Preparing,
         },
+        // Aiming's parts each join the parts before them; this one is the
+        // first.
+        join: (aimed && editor.selection.prompting.is_some()).then(Join::alone),
+        viewport: None,
+        candidate: None,
+        edge: None,
+        edge_open: false,
+        anchor_bounds: None,
+        cached_input: None,
     });
     generation
 }
 fn finish(editor: &mut Editor, generation: u64, result: Result<Generated, Failure>) {
-    let load = editor.document.load_id();
+    let load = editor.core.document.load_id();
     editor.selection_done(Done {
         load,
         generation,
@@ -317,7 +347,7 @@ fn pump(e: &mut Editor, what: &str, done: impl Fn(&Editor) -> bool) {
         assert!(
             Instant::now() < until,
             "timed out waiting for {what}: {}",
-            e.messages.line()
+            e.core.messages.line()
         );
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -327,18 +357,19 @@ fn settled(e: &Editor) -> bool {
 }
 /// What the extension was asked so far: each request's generator and input.
 fn asked(e: &Editor) -> Vec<(String, Option<ViewerInput>)> {
-    e.extensions
+    e.core
+        .extensions
         .masks_sent()
         .iter()
         .map(|m| (m.generator.clone(), m.input.clone()))
         .collect()
 }
-/// The `n`th request's clicks and box, once it is sent.
-fn click(e: &mut Editor, n: usize) -> (Vec<Click>, Option<[f32; 4]>) {
+/// The `n`th request's clicks and box, once it is sent, from Object.
+fn object_click(e: &mut Editor, n: usize) -> (Vec<Click>, Option<[f32; 4]>) {
     pump(e, "the request to be sent", |e| asked(e).len() > n);
     match &asked(e)[n] {
         (generator, Some(ViewerInput::Prompt { clicks, bounds })) => {
-            assert_eq!(generator, rawmakase_ai_masks::SUBJECT);
+            assert_eq!(generator, rawmakase_ai_masks::OBJECT);
             (clicks.clone(), bounds.map(|b| [b.x0, b.y0, b.x1, b.y1]))
         }
         other => panic!("asked {other:?}, not clicks"),
@@ -350,11 +381,34 @@ fn answered(e: &mut Editor) {
 }
 fn aim(e: &mut Editor, request: Request) {
     e.begin_aiming(request);
-    assert!(e.selection.prompting.is_some(), "{}", e.messages.line());
+    assert!(
+        e.selection.prompting.is_some(),
+        "{}",
+        e.core.messages.line()
+    );
+}
+/// The parts picked so far.
+fn parts(e: &Editor) -> &Parts {
+    &e.selection.prompting.as_ref().expect("picking parts").parts
+}
+/// Whether pixel `at` (fractions of the photo) of raster `id` is selected.
+fn covers(id: &str, at: [f32; 2]) -> bool {
+    let Ok(raster) = crate::storage::mask_assets::resolve_coverage(id) else {
+        return false;
+    };
+    let (w, h) = (raster.width as usize, raster.height as usize);
+    let x = ((at[0] * w as f32) as usize).min(w.saturating_sub(1));
+    let y = ((at[1] * h as f32) as usize).min(h.saturating_sub(1));
+    raster.data.get(y * w + x).is_some_and(|v| *v >= 128)
+}
+
+/// Whether component `component` of mask `mask` selects the pixel at `at`.
+fn selects(e: &Editor, mask: usize, component: usize, at: [f32; 2]) -> bool {
+    covers(&raster(e, mask, component).id, at)
 }
 /// The raster of component `component` of mask `mask`.
 fn raster(e: &Editor, mask: usize, component: usize) -> BitmapMask {
-    match &e.document.edit.recipe().masks[mask].components[component].shape {
+    match &e.core.document.edit.recipe().masks[mask].components[component].shape {
         MaskShape::Bitmap(b) => b.clone(),
         other => panic!("not a raster: {other:?}"),
     }
@@ -362,7 +416,6 @@ fn raster(e: &Editor, mask: usize, component: usize) -> BitmapMask {
 
 fn draw_masking_panel(e: &mut Editor) {
     let ctx = e.context.clone();
-    let frame = e.begin_edit_frame();
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -374,10 +427,7 @@ fn draw_masking_panel(e: &mut Editor) {
         |ui| e.mask_panel(ui),
     );
     output.textures_delta.clear();
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
+    e.reconcile_view();
 }
 
 /// A generator's name longer than a mask holds names its mask, and its
@@ -399,10 +449,10 @@ fn a_generators_long_name_is_cut_to_the_longest_a_mask_holds() {
         request.generator.name = name;
         let g = begin(e, request);
         finish(e, g, Ok(generated(10 + n as u8)));
-        let masks = &e.document.edit.recipe().masks;
+        let masks = &e.core.document.edit.recipe().masks;
         assert_eq!(masks.len(), n + 1);
         assert_eq!(masks[n].name, cut);
-        let (steps, _) = e.document.edit.history().steps();
+        let (steps, _) = e.core.document.edit.history().steps();
         assert_eq!(steps.last().unwrap().name, format!("Select {cut}"));
     }
 }
@@ -426,7 +476,7 @@ fn a_selection_becomes_one_named_mask_and_one_history_step() {
         e.overlay(),
         crate::app::worker::Overlay::Mask { index: 0, .. }
     ));
-    let masks = &e.document.edit.recipe().masks;
+    let masks = &e.core.document.edit.recipe().masks;
     assert_eq!(masks.len(), 1);
     assert_eq!(masks[0].name, "Subject");
     assert!(masks[0].adjust.is_neutral());
@@ -435,18 +485,18 @@ fn a_selection_becomes_one_named_mask_and_one_history_step() {
     };
     assert_eq!((b.width, b.height, b.sampling), (4, 3, BITMAP_SAMPLING));
     assert!(!masks[0].components[0].invert);
-    assert_eq!(e.document.edit.history().steps().1, 1);
+    assert_eq!(e.core.document.edit.history().steps().1, 1);
     assert_eq!(
-        e.document.edit.history().steps().0[0].name,
+        e.core.document.edit.history().steps().0[0].name,
         "Select Subject"
     );
     assert_eq!(e.selected_mask(), Some(0));
     assert!(e.view.masking.overlay);
-    assert!(e.document.edit.save_state().needs_save());
+    assert!(e.core.document.edit.save_state().needs_save());
     assert!(e.selection.running().is_none());
     // Undo removes it in one step.
-    assert!(e.document.edit.undo());
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.undo());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
 }
 
 #[test]
@@ -455,11 +505,11 @@ fn background_is_an_inverted_component_not_an_inverted_mask() {
     let e = &mut f.editor;
     let g = begin(e, background(e));
     finish(e, g, Ok(generated(20)));
-    let mask = &e.document.edit.recipe().masks[0];
+    let mask = &e.core.document.edit.recipe().masks[0];
     assert_eq!(mask.name, "Background");
     assert!(mask.components[0].invert && !mask.invert);
     assert_eq!(
-        e.document.edit.history().steps().0[0].name,
+        e.core.document.edit.history().steps().0[0].name,
         "Select Background"
     );
 }
@@ -480,11 +530,71 @@ fn a_selection_can_join_a_mask_as_a_component() {
     );
     let g = begin(e, request);
     finish(e, g, Ok(generated(31)));
-    let mask = &e.document.edit.recipe().masks[0];
+    let mask = &e.core.document.edit.recipe().masks[0];
     assert_eq!(mask.components.len(), 2);
     assert_eq!(mask.components[1].op, MaskOp::Subtract);
     assert!(mask.components[1].invert);
     assert_eq!(e.selected_component().map(|(_, c)| c), Some(1));
+}
+
+fn subtract_subject_from_an_inverted_gradient(e: &mut Editor) -> u64 {
+    e.change_edit(None, |r| {
+        r.masks.push(MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.25, 0.5],
+                to: [0.75, 0.5],
+            })],
+            invert: true,
+            ..Default::default()
+        });
+    });
+    let request = tile(
+        e,
+        "Subject",
+        Target::Component {
+            mask: id(e, 0),
+            op: MaskOp::Subtract,
+        },
+    );
+    begin(e, request)
+}
+
+#[test]
+fn subtracting_subject_from_an_inverted_linear_gradient_reduces_coverage() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    let g = subtract_subject_from_an_inverted_gradient(e);
+    finish(e, g, Ok(generated(96)));
+
+    let photo = image(0.2);
+    let out = crate::rendered::Rendered {
+        width: photo.width,
+        height: photo.height,
+        pixels: vec![[0.2; 3]; 48],
+    };
+    let recipe = e.core.document.edit.recipe();
+    let overlay = crate::develop::masks::overlay_weights(&photo, recipe, 0, &out, None).unwrap();
+    assert_eq!(recipe.masks[0].components.len(), 2);
+    assert_eq!(
+        overlay[0], 0.,
+        "subtract must leave unselected pixels clear"
+    );
+    assert!((overlay[7] - (1. - 99. / 255.)).abs() < 0.01);
+}
+
+#[test]
+fn an_in_flight_subject_subtraction_is_discarded_if_the_mask_is_inverted_again() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    let g = subtract_subject_from_an_inverted_gradient(e);
+    e.change_edit(None, |r| r.masks[0].invert = false);
+    finish(e, g, Ok(generated(234)));
+
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 1);
+    assert_eq!(
+        e.core.messages.line(),
+        "The masks changed while selecting; nothing was added"
+    );
 }
 
 /// A mask with as many components as it holds takes no generated one, and
@@ -503,7 +613,7 @@ fn a_full_mask_refuses_another_component_for_the_component_limit() {
             ..Default::default()
         })
     });
-    let before = e.document.edit.recipe().masks.clone();
+    let before = e.core.document.edit.recipe().masks.clone();
     let request = tile(
         e,
         "Subject",
@@ -514,8 +624,8 @@ fn a_full_mask_refuses_another_component_for_the_component_limit() {
     );
     e.request_selection(request);
     assert!(e.selection.pending.is_none());
-    assert_eq!(e.document.edit.recipe().masks, before);
-    assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+    assert_eq!(e.core.document.edit.recipe().masks, before);
+    assert_eq!(e.core.messages.line(), "A mask holds up to 32 components");
 }
 
 /// A failed selection's card keeps its request. Tried again once the mask it
@@ -545,21 +655,21 @@ fn a_retry_for_a_mask_that_is_gone_says_the_masks_changed() {
     let g = begin(e, request);
     finish(e, g, Err(Failure::NoSubject));
     let request = e.selection.failure.clone().expect("a card").request;
-    let refining = tile(e, "Subject", refine(e));
+    let regenerating = tile(e, "Subject", regenerate_first(e));
     e.change_edit(None, |r| r.masks.clear());
     e.request_selection(request);
     assert!(e.selection.pending.is_none());
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed. Start Subject again from the mask you want."
     );
-    // Refining a component that is gone is refused before it runs too.
-    e.messages.clear_line();
-    e.request_selection(refining);
+    // Regenerating a component that is gone is refused before it runs too.
+    e.core.messages.clear_line();
+    e.request_selection(regenerating);
     assert!(e.selection.pending.is_none());
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed. Start Subject again from the mask you want."
     );
 }
@@ -625,7 +735,7 @@ fn a_retry_after_the_masks_moved_joins_its_own_mask() {
             to: [1.; 2],
         };
     });
-    let before = e.document.edit.recipe().masks.clone();
+    let before = e.core.document.edit.recipe().masks.clone();
     e.retry_failed_selection();
     assert!(e.selection.failure.is_none(), "the card is gone");
     let g = e
@@ -636,7 +746,7 @@ fn a_retry_after_the_masks_moved_joins_its_own_mask() {
         .call
         .generation;
     finish(e, g, Ok(generated(32)));
-    let masks = &e.document.edit.recipe().masks;
+    let masks = &e.core.document.edit.recipe().masks;
     assert_eq!(masks[0].name, "B");
     assert_eq!(masks[0].components.len(), 2, "subtracted from B");
     assert_eq!(masks[1], before[1], "C is left as it was");
@@ -648,21 +758,21 @@ fn failures_and_cancellation_record_no_edit() {
     let e = &mut f.editor;
     let g = begin(e, subject(e));
     finish(e, g, Err(Failure::NoSubject));
-    assert!(e.document.edit.recipe().masks.is_empty());
-    assert_eq!(e.document.edit.history().steps().1, 0);
-    assert!(!e.document.edit.save_state().needs_save());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
+    assert_eq!(e.core.document.edit.history().steps().1, 0);
+    assert!(!e.core.document.edit.save_state().needs_save());
     assert_eq!(
         e.selection.failure.as_ref().map(|f| &f.failure),
         Some(&Failure::NoSubject)
     );
-    assert_eq!(e.messages.line(), "No person or animal found");
+    assert_eq!(e.core.messages.line(), "No person or animal found");
     assert!(e.selection.running().is_none());
 
     e.selection.failure = None;
     let g = begin(e, subject(e));
     finish(e, g, Err(Failure::Cancelled));
     assert!(e.selection.failure.is_none() && e.selection.running().is_none());
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
 }
 
 #[test]
@@ -678,7 +788,7 @@ fn an_obsolete_result_is_dropped_and_cannot_finish_a_newer_request() {
     let late_id = late.id.clone();
     finish(e, old, Ok(late));
     finish(e, old, Err(Failure::Failed("late".into())));
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
     assert!(mask_assets::is_held(&late_id));
     let held_late = late_id;
     assert!(
@@ -689,36 +799,37 @@ fn an_obsolete_result_is_dropped_and_cannot_finish_a_newer_request() {
     let taken = generated(41);
     let taken_id = taken.id.clone();
     finish(e, new, Ok(taken));
-    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
     assert!(mask_assets::is_held(&taken_id));
     // Once the newer one finished with another raster, the late one is let go of.
     assert!(!mask_assets::is_held(&held_late));
     // Undone, the raster stays: History still names it.
-    assert!(e.document.edit.undo());
+    assert!(e.core.document.edit.undo());
     e.discard_raster(&taken_id);
     assert!(mask_assets::is_held(&taken_id));
     assert!(
-        e.document
+        e.core
+            .document
             .edit
-            .jump(e.document.edit.history().steps().0[0].at())
+            .jump(e.core.document.edit.history().steps().0[0].at())
     );
 
     // A result for another photo is dropped.
     let g = begin(e, subject(e));
-    let wrong_load = e.document.load_id() + 5;
+    let wrong_load = e.core.document.load_id() + 5;
     e.selection_done(Done {
         load: wrong_load,
         generation: g,
         result: Ok(generated(42)),
     });
-    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
     // Cancelling stops it being applied even if the worker had finished, and with
     // nothing running its raster is let go of.
     e.selection.cancel();
     let stray = generated(43);
     let stray_id = stray.id.clone();
     finish(e, g, Ok(stray));
-    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
     assert!(
         !mask_assets::is_held(&stray_id),
         "a result nobody took stays in memory"
@@ -743,8 +854,8 @@ fn a_new_masks_result_is_applied_over_masks_added_meanwhile() {
         })
     });
     finish(e, g, Ok(generated(50)));
-    let masks = &e.document.edit.recipe().masks;
-    assert_eq!(masks.len(), 2, "{}", e.messages.line());
+    let masks = &e.core.document.edit.recipe().masks;
+    assert_eq!(masks.len(), 2, "{}", e.core.messages.line());
     assert!(matches!(
         masks[0].components[0].shape,
         MaskShape::Linear { .. }
@@ -760,7 +871,7 @@ fn a_new_masks_result_is_applied_over_masks_added_meanwhile() {
         r.masks[0].hidden = true;
     });
     finish(e, g, Ok(generated(51)));
-    let r = e.document.edit.recipe();
+    let r = e.core.document.edit.recipe();
     assert_eq!(r.masks.len(), 3);
     assert_eq!(
         (
@@ -791,14 +902,14 @@ fn spots_changed_while_selecting_invalidate_the_result() {
         });
     });
     finish(e, g, Ok(generated(60)));
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
     // Changed and changed back is a different input, not the same one.
     let g = begin(e, subject(e));
-    let before = e.document.edit.recipe().retouch.clone();
+    let before = e.core.document.edit.recipe().retouch.clone();
     e.change_edit(None, |r| r.retouch.clear());
     e.change_edit(None, |r| r.retouch = before);
     finish(e, g, Ok(generated(61)));
-    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
 }
 
 #[test]
@@ -813,13 +924,13 @@ fn regeneration_replaces_only_the_raster() {
         r.masks[0].components[0].opacity = 0.5;
         r.masks[0].components[0].op = MaskOp::Intersect;
     });
-    let old = e.document.edit.recipe().masks[0].components[0]
+    let old = e.core.document.edit.recipe().masks[0].components[0]
         .shape
         .clone();
-    let regenerate = tile(e, "Subject", refine(e));
+    let regenerate = tile(e, "Subject", regenerate_first(e));
     let g = begin(e, regenerate.clone());
     finish(e, g, Ok(generated(71)));
-    let m = &e.document.edit.recipe().masks[0];
+    let m = &e.core.document.edit.recipe().masks[0];
     assert_ne!(m.components[0].shape, old);
     assert_eq!(
         (
@@ -831,15 +942,23 @@ fn regeneration_replaces_only_the_raster() {
         (0.7, true, 0.5, MaskOp::Intersect)
     );
     assert_eq!(
-        e.document.edit.history().steps().0.last().unwrap().name,
-        "Refine Subject"
+        e.core
+            .document
+            .edit
+            .history()
+            .steps()
+            .0
+            .last()
+            .unwrap()
+            .name,
+        "Regenerate Subject"
     );
 
     // A failed regeneration leaves the old result in place.
-    let before = e.document.edit.recipe().clone();
+    let before = e.core.document.edit.recipe().clone();
     let g = begin(e, regenerate.clone());
     finish(e, g, Err(Failure::Failed("boom".into())));
-    assert_eq!(*e.document.edit.recipe(), before);
+    assert_eq!(*e.core.document.edit.recipe(), before);
 
     // A correction to the shape while it runs cancels the result.
     let g = begin(e, regenerate);
@@ -849,9 +968,9 @@ fn regeneration_replaces_only_the_raster() {
             to: [1.; 2],
         }
     });
-    let edited = e.document.edit.recipe().clone();
+    let edited = e.core.document.edit.recipe().clone();
     finish(e, g, Ok(generated(72)));
-    assert_eq!(*e.document.edit.recipe(), edited);
+    assert_eq!(*e.core.document.edit.recipe(), edited);
 }
 
 #[test]
@@ -862,7 +981,7 @@ fn a_new_photo_forgets_the_selection_that_was_running() {
     e.selection.clear_document();
     assert!(e.selection.running().is_none());
     finish(e, g, Ok(generated(80)));
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
 }
 
 #[test]
@@ -878,12 +997,12 @@ fn a_selected_mask_survives_saving_and_reopening_without_the_store() {
         id = made.id.clone();
         finish(e, g, Ok(made));
         assert!(e.flush());
-        assert!(!e.document.edit.save_state().needs_save());
+        assert!(!e.core.document.edit.save_state().needs_save());
     }
     // The raster is in the catalog now; the process forgets it and reads it back.
-    let catalog = f.editor.library.as_ref().unwrap().session.catalog();
+    let catalog = f.editor.core.library.as_ref().unwrap().session.catalog();
     let loaded = catalog
-        .load_edit(f.editor.document.catalog_photo.unwrap(), &f.photo)
+        .load_edit(f.editor.core.document.catalog_photo.unwrap(), &f.photo)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -904,8 +1023,9 @@ fn masking_panel_texts(e: &mut Editor) -> Vec<String> {
             _ => {}
         }
     }
+    let prev_tool = e.view.tool();
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
     let ctx = e.context.clone();
-    let frame = e.begin_edit_frame();
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -914,13 +1034,11 @@ fn masking_panel_texts(e: &mut Editor) -> Vec<String> {
             )),
             ..Default::default()
         },
-        |ui| e.mask_panel(ui),
+        |ui| e.tool_drawer(ui),
     );
+    e.view.set_tool(prev_tool);
     output.textures_delta.clear();
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
+    e.reconcile_view();
     let mut out = Vec::new();
     output.shapes.iter().for_each(|s| walk(&s.shape, &mut out));
     out
@@ -940,7 +1058,7 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
     let e = &mut f.editor;
     let g = begin(e, subject(e));
     finish(e, g, Ok(generated(41)));
-    let mask = e.document.edit.mask_id(0).expect("the mask");
+    let mask = e.core.document.edit.mask_id(0).expect("the mask");
     e.view.masking.select_after_selection(mask, 0, &e.context);
     assert_eq!(said(e, "Regenerate"), 1, "the component is shown");
 
@@ -948,9 +1066,13 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
     e.selection.failure = Some(Failed {
         request: subject(e),
         failure: Failure::NoSubject,
-        guard: Guard::of(&e.document.edit, Target::NewMask),
+        guard: Guard::of(&e.core.document.edit, Target::NewMask),
         input: None,
         aimed: false,
+        join: None,
+        viewport: None,
+        candidate: None,
+        edge: None,
     });
     assert_eq!(said(e, "No person or animal found"), 1);
     assert_eq!(said(e, "Try again"), 1);
@@ -958,11 +1080,15 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
 
     // The component's own regeneration failed.
     e.selection.failure = Some(Failed {
-        request: tile(e, "Subject", refine(e)),
+        request: tile(e, "Subject", regenerate_first(e)),
         failure: Failure::Failed("boom".into()),
-        guard: Guard::of(&e.document.edit, refine(e)),
+        guard: Guard::of(&e.core.document.edit, regenerate_first(e)),
         input: None,
         aimed: false,
+        join: None,
+        viewport: None,
+        candidate: None,
+        edge: None,
     });
     assert_eq!(said(e, "Selection failed: boom"), 1);
     assert_eq!(said(e, "Try again"), 1);
@@ -972,7 +1098,7 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
     let g = begin(e, sky(e));
     assert_eq!(said(e, "Finding the sky…"), 1);
     finish(e, g, Err(Failure::Cancelled));
-    let g = begin(e, tile(e, "Subject", refine(e)));
+    let g = begin(e, tile(e, "Subject", regenerate_first(e)));
     assert_eq!(said(e, "Finding the subject…"), 1);
 
     // A setup waiting while the component regenerates: the top shows the
@@ -983,7 +1109,7 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
             what: "the sky model".into(),
             bytes: 243_000_000,
         },
-        guard: Guard::of(&e.document.edit, Target::NewMask),
+        guard: Guard::of(&e.core.document.edit, Target::NewMask),
         then: Resume::Select,
     };
     e.selection.prompt = Some(setup);
@@ -994,24 +1120,26 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
     assert_eq!(said(e, "Before “Select Sky” can run"), 1);
     e.selection.prompt = None;
 
-    // Refining the component with clicks, and the clicks found nothing: said
-    // in the clicking card, which can try again.
-    let mut prompting = Prompting::new(
-        tile(e, "Subject", refine(e)),
-        Some((id(e, 0), 0)),
-        &e.document.edit,
-    );
-    prompting.input = collector(vec![at(0.5, 0.5, true)], None);
-    e.selection.prompting = Some(prompting);
+    // Waiting for an Object's first part, and the part found nothing: said
+    // in the waiting card, which can try again.
+    let object = tile(e, "Object", Target::NewMask);
+    e.selection.prompting = Some(Prompting::parts(object.clone(), None));
     e.selection.failure = Some(Failed {
-        request: tile(e, "Subject", refine(e)),
+        request: object,
         failure: Failure::NothingThere,
-        guard: Guard::of(&e.document.edit, refine(e)),
+        guard: Guard::of(&e.core.document.edit, regenerate_first(e)),
         input: None,
         aimed: false,
+        join: None,
+        viewport: None,
+        candidate: None,
+        edge: None,
     });
     assert_eq!(
-        said(e, "Nothing selected there; click on the subject itself"),
+        said(
+            e,
+            "Nothing found there. Click directly on an object or drag a box around it.",
+        ),
         1
     );
     assert_eq!(said(e, "Try again"), 1);
@@ -1026,18 +1154,36 @@ fn the_drawer_draws_in_every_state_a_selection_can_be_in() {
     draw_masking_panel(e); // running
     finish(e, g, Ok(generated(100)));
     draw_masking_panel(e); // with a generated component selected
-    let guard = Guard::of(&e.document.edit, Target::NewMask);
+    let guard = Guard::of(&e.core.document.edit, Target::NewMask);
     e.selection.failure = Some(Failed {
         request: subject(e),
         failure: Failure::NoSubject,
         guard,
         input: None,
         aimed: false,
+        join: None,
+        viewport: None,
+        candidate: None,
+        edge: None,
     });
     draw_masking_panel(e);
     e.selection.failure = None;
-    let mut prompting = Prompting::new(subject(e), None, &e.document.edit);
-    prompting.input = collector(vec![at(0.5, 0.5, true)], Some([0.1, 0.1, 0.9, 0.9]));
+    // Waiting for an Object's first part, and picking one's parts.
+    let object = tile(e, "Object", Target::NewMask);
+    e.selection.prompting = Some(Prompting::parts(object.clone(), None));
+    draw_masking_panel(e);
+    let mut prompting = Prompting::parts(object, None);
+    prompting.parts.mask = Some(id(e, 0));
+    prompting.parts.made = Some(Made {
+        component: 0,
+        op: MaskOp::Add,
+        invert: false,
+    });
+    prompting.parts.parts.push(Part {
+        raster: "part".into(),
+        given: "part".into(),
+        remove: false,
+    });
     e.selection.prompting = Some(prompting);
     draw_masking_panel(e);
     e.selection.prompting = None;
@@ -1047,67 +1193,60 @@ fn the_drawer_draws_in_every_state_a_selection_can_be_in() {
             what: "the selection models".into(),
             bytes: 270_000_000,
         },
-        guard: Guard::of(&e.document.edit, Target::NewMask),
+        guard: Guard::of(&e.core.document.edit, Target::NewMask),
         then: Resume::Select,
     });
     draw_masking_panel(e);
-    e.library = None;
+    e.core.library = None;
     draw_masking_panel(e); // disabled with its reason
 }
 
-/// A click's result belongs to the aiming that clicked. Aiming that begins
-/// while it runs (a setup finishing, waiting to aim) takes up nothing of it:
-/// its first click makes its own mask, rather than refining the one the
-/// earlier aiming's click made or refined.
+/// A part's result belongs to the picking that clicked it. Waiting that
+/// begins while it runs (a setup finishing) takes up nothing of it: its
+/// first part makes its own mask, rather than joining the one the earlier
+/// picking's part made.
 #[test]
 fn a_new_aiming_takes_up_nothing_of_an_earlier_aimings_result() {
     let mut f = fixture(0.27);
     let e = &mut f.editor;
-    three_masks(e, [true, true]);
-    // The click that asked for the setup was made aiming, in Masking.
+    // The click that asked for the setup was made picking parts, in Masking.
     e.view.set_tool(crate::app::develop::state::Tool::Mask);
-    let waiting = subject(e);
+    let waiting = tile(e, "Object", Target::NewMask);
     e.selection.prompt = Some(Prompt::Setup {
         request: waiting.clone(),
         setup: NeedsSetup {
             what: "the selection models".into(),
             bytes: 270_000_000,
         },
-        guard: Guard::of(&e.document.edit, Target::NewMask),
+        guard: Guard::of(&e.core.document.edit, Target::NewMask),
         then: Resume::Aim,
     });
-    // Refining B by hand, a click in flight.
-    e.begin_refining(1, 0);
-    let g = begin_aimed(
-        e,
-        tile(
-            e,
-            "Subject",
-            Target::Regenerate {
-                mask: id(e, 1),
-                component: 0,
-            },
-        ),
-    );
-    // The setup finishes: aiming for a new mask begins.
+    // Picking an Object's parts, a part in flight.
+    aim(e, waiting.clone());
+    let g = begin_aimed(e, waiting.clone());
+    // The setup finishes: waiting for a new mask begins again.
     e.mask_setup_done(
         &waiting.generator.extension,
         &waiting.generator.generator,
         Ok(serde_json::Value::Null),
     );
-    let p = e.selection.prompting.as_ref().expect("aiming again");
+    let p = e.selection.prompting.as_ref().expect("waiting again");
     assert_eq!(p.request, waiting);
     finish(e, g, Ok(generated(120)));
-    let p = e.selection.prompting.as_ref().expect("still aiming");
-    assert_eq!(p.applied, None);
-    assert_eq!(p.target(), Target::NewMask);
+    assert_eq!(
+        e.core.document.edit.recipe().masks.len(),
+        1,
+        "the part is applied"
+    );
+    assert!(e.selection.prompting.is_some(), "still waiting");
+    let parts = parts(e);
+    assert!(parts.parts.is_empty() && parts.mask.is_none());
 }
 
-/// A setup resumes as its request was made, not as aiming is when the
-/// download was asked for: a click whose aiming ended while it ran (Done)
-/// goes back to aiming once set up, so the raster B was being refined by
-/// hand is never found again by itself; an automatic request made while
-/// aiming at something else runs again by itself.
+/// A setup resumes as its request was made, not as picking is when the
+/// download was asked for: a part whose waiting ended while it ran (Escape)
+/// goes back to waiting once set up, so nothing is found by itself; an
+/// automatic request made while waiting for a part runs again by itself.
 #[test]
 fn a_setup_resumes_as_its_request_was_made() {
     use crate::app::develop::state::Tool;
@@ -1121,39 +1260,33 @@ fn a_setup_resumes_as_its_request_was_made() {
     let e = &mut f.editor;
     three_masks(e, [true, true]);
     e.view.set_tool(Tool::Mask);
-    e.begin_refining(1, 0);
-    let refining = e
-        .selection
-        .prompting
-        .as_ref()
-        .expect("aiming")
-        .request
-        .clone();
-    let g = begin_aimed(e, refining.clone());
-    // Done while the click runs.
-    e.selection.end_prompting();
+    let object = tile(e, "Object", Target::NewMask);
+    aim(e, object.clone());
+    let g = begin_aimed(e, object.clone());
+    // Escape while the part runs.
+    e.selection.cancel_waiting();
     finish(e, g, Err(setup()));
     let Some(Prompt::Setup { then, .. }) = &e.selection.prompt else {
         panic!("a setup card")
     };
     assert_eq!(*then, Resume::Aim);
-    let before = e.document.edit.recipe().masks.clone();
+    let before = e.core.document.edit.recipe().masks.clone();
     e.mask_setup_done(
-        &refining.generator.extension,
-        &refining.generator.generator,
+        &object.generator.extension,
+        &object.generator.generator,
         Ok(serde_json::Value::Null),
     );
     assert!(e.selection.pending.is_none(), "nothing found by itself");
-    assert_eq!(e.document.edit.recipe().masks, before);
-    let p = e.selection.prompting.as_ref().expect("aiming at B again");
-    assert_eq!(p.request.target, refining.target);
+    assert_eq!(e.core.document.edit.recipe().masks, before);
+    let p = e.selection.prompting.as_ref().expect("waiting again");
+    assert_eq!(p.request, object);
 
-    // Sky from C's Add menu while aiming at a new mask: it runs again.
+    // Sky from C's Add menu while waiting for a part: it runs again.
     let mut f = fixture(0.29);
     let e = &mut f.editor;
     three_masks(e, [true, true]);
     e.view.set_tool(Tool::Mask);
-    aim(e, subject(e));
+    aim(e, tile(e, "Object", Target::NewMask));
     let g = begin(e, sky(e));
     finish(e, g, Err(setup()));
     let Some(Prompt::Setup { then, .. }) = &e.selection.prompt else {
@@ -1164,25 +1297,32 @@ fn a_setup_resumes_as_its_request_was_made() {
 
 /// One frame of the Masking panel with `events`, as its accessibility tree.
 fn masking_panel_tree(e: &mut Editor, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
+    masking_panel_tree_at(e, 400., events)
+}
+/// As [`masking_panel_tree`], the panel `width` points wide.
+fn masking_panel_tree_at(
+    e: &mut Editor,
+    width: f32,
+    events: Vec<egui::Event>,
+) -> egui::accesskit::TreeUpdate {
+    let prev_tool = e.view.tool();
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
     let ctx = e.context.clone();
     ctx.enable_accesskit();
-    let frame = e.begin_edit_frame();
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(400., 900.),
+                egui::vec2(width, 900.),
             )),
             events,
             ..Default::default()
         },
-        |ui| e.mask_panel(ui),
+        |ui| e.tool_drawer(ui),
     );
+    e.view.set_tool(prev_tool);
     output.textures_delta.clear();
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
+    e.reconcile_view();
     output
         .platform_output
         .accesskit_update
@@ -1198,9 +1338,9 @@ fn click_in_masking_panel(e: &mut Editor, label: &str) {
     }
 }
 
-/// Try again on the aiming card retries the request that failed: Sky from
-/// C's Add menu, which found nothing while aiming at a new mask, runs again
-/// as it was asked, not as aiming's clicks.
+/// Try again on the waiting card retries the request that failed: Sky from
+/// C's Add menu, which found nothing while an Object waited for its first
+/// part, runs again as it was asked, not as a part.
 #[test]
 fn the_aiming_cards_try_again_retries_the_request_that_failed() {
     use crate::app::develop::state::Tool;
@@ -1208,7 +1348,7 @@ fn the_aiming_cards_try_again_retries_the_request_that_failed() {
     let e = &mut f.editor;
     three_masks(e, [true, true]);
     e.view.set_tool(Tool::Mask);
-    aim(e, subject(e));
+    aim(e, tile(e, "Object", Target::NewMask));
     let sky = tile(
         e,
         "Sky",
@@ -1219,31 +1359,29 @@ fn the_aiming_cards_try_again_retries_the_request_that_failed() {
     );
     let g = begin(e, sky.clone());
     finish(e, g, Err(Failure::NoSky));
-    assert!(e.selection.prompting.is_some(), "still aiming");
+    assert!(e.selection.prompting.is_some(), "still waiting");
     click_in_masking_panel(e, "Try again");
     assert_eq!(e.selection.running(), Some(&sky));
     assert!(e.selection.failure.is_none());
     answered(e);
 }
 
-/// Aiming at B with a click that found nothing there: `then` runs on the
-/// aiming card with the failure shown.
+/// Waiting for an Object's first part in B, a click that found nothing
+/// there, shown on the waiting card.
 fn aimed_click_failed_on_b(e: &mut Editor) {
     use crate::app::develop::state::Tool;
     three_masks(e, [false, false]);
     e.view.set_tool(Tool::Mask);
     let request = tile(
         e,
-        "Subject",
+        "Object",
         Target::Component {
             mask: id(e, 1),
             op: MaskOp::Subtract,
         },
     );
     aim(e, request);
-    let p = e.selection.prompting.as_mut().expect("aiming");
-    p.input = collector(vec![at(0.5, 0.5, true)], None);
-    e.run_prompt();
+    e.prompt_click([0.5, 0.5], true);
     let g = e
         .selection
         .pending
@@ -1255,9 +1393,9 @@ fn aimed_click_failed_on_b(e: &mut Editor) {
     assert!(e.selection.failure.is_some());
 }
 
-/// The aiming card's Try again once the mask aimed at was deleted says the
-/// masks changed and ends that aiming too, which could only refuse every
-/// click after.
+/// The waiting card's Try again once the mask it waits for a part of was
+/// deleted says the masks changed and ends the waiting too, which could only
+/// refuse every click after.
 #[test]
 fn trying_again_once_the_mask_aimed_at_is_gone_ends_the_aiming() {
     let mut f = fixture(0.36);
@@ -1266,34 +1404,21 @@ fn trying_again_once_the_mask_aimed_at_is_gone_ends_the_aiming() {
     e.change_edit(None, |r| {
         r.masks.remove(1);
     });
+    // The drawer settles after the deletion before anyone clicks.
+    masking_panel_tree(e, vec![]);
     click_in_masking_panel(e, "Try again");
     assert!(e.selection.pending.is_none());
     assert!(e.selection.failure.is_none());
-    assert!(e.selection.prompting.is_none(), "aiming ended");
+    assert!(e.selection.prompting.is_none(), "waiting ended");
     assert_eq!(
-        e.messages.line(),
-        "The masks changed. Start Subject again from the mask you want."
+        e.core.messages.line(),
+        "The masks changed. Start Object again from the mask you want."
     );
 }
 
-/// Start over forgets the clicks and the failure they ended in: no Try
-/// again is left to send the clicks forgotten.
-#[test]
-fn start_over_forgets_the_failure_with_the_clicks() {
-    let mut f = fixture(0.37);
-    let e = &mut f.editor;
-    aimed_click_failed_on_b(e);
-    assert_eq!(said(e, "Try again"), 1);
-    click_in_masking_panel(e, "Start over");
-    assert!(e.selection.failure.is_none());
-    assert_eq!(said(e, "Try again"), 0);
-    let p = e.selection.prompting.as_ref().expect("still aiming");
-    assert!(p.input.clicks.is_empty());
-}
-
-/// Try again on the drawer's card, for a click that failed after its
-/// aiming ended (Done while it ran), sends that click again: B's raster,
-/// refined by hand, is not found again by itself.
+/// Try again on the drawer's card, for a part that failed after its
+/// waiting ended (Escape while it ran), sends that click again: a raster
+/// picked by hand is not found by itself.
 #[test]
 fn the_cards_try_again_retries_a_click_with_its_clicks() {
     use crate::app::develop::state::Tool;
@@ -1301,25 +1426,23 @@ fn the_cards_try_again_retries_a_click_with_its_clicks() {
     let e = &mut f.editor;
     three_masks(e, [true, true]);
     e.view.set_tool(Tool::Mask);
-    e.begin_refining(1, 0);
-    let p = e.selection.prompting.as_mut().expect("aiming");
-    p.input = collector(vec![at(0.5, 0.5, true)], None);
-    let clicked = p.input.input();
-    e.run_prompt();
-    let refining = e.selection.running().cloned().expect("the click runs");
-    let g = e.selection.pending.as_ref().unwrap().call.generation;
-    e.selection.end_prompting();
+    aim(e, tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.5, 0.5], true);
+    let asked = e.selection.running().cloned().expect("the click runs");
+    let pending = e.selection.pending.as_ref().unwrap();
+    let (g, clicked) = (pending.call.generation, pending.input.clone());
+    e.selection.cancel_waiting();
     finish(e, g, Err(Failure::NothingThere));
     click_in_masking_panel(e, "Try again");
-    assert_eq!(e.selection.running(), Some(&refining));
+    assert_eq!(e.selection.running(), Some(&asked));
     let pending = e.selection.pending.as_ref().unwrap();
-    assert_eq!(pending.input.as_ref(), Some(&clicked), "with its click");
-    assert!(!pending.aimed, "no aiming refines its result");
+    assert_eq!(pending.input, clicked, "with its click");
+    assert!(!pending.aimed, "no picking takes up its result");
     answered(e);
 }
 
 /// A setup that finishes while another selection runs (one started from a
-/// component's Refine or Regenerate, which the setup card doesn't hide) can't
+/// component's Regenerate, which the setup card doesn't hide) can't
 /// go on by itself: the user is told to ask again, rather than seeing
 /// "installed" and then nothing.
 #[test]
@@ -1333,7 +1456,7 @@ fn a_setup_finishing_during_another_selection_says_to_ask_again() {
             what: "the selection models".into(),
             bytes: 270_000_000,
         },
-        guard: Guard::of(&e.document.edit, Target::NewMask),
+        guard: Guard::of(&e.core.document.edit, Target::NewMask),
         then: Resume::Select,
     });
     let g = begin(e, sky(e));
@@ -1344,20 +1467,20 @@ fn a_setup_finishing_during_another_selection_says_to_ask_again() {
     );
     assert_eq!(e.selection.prompt, None);
     assert!(
-        e.messages.line().contains("Select Subject again"),
+        e.core.messages.line().contains("Select Subject again"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     finish(e, g, Err(Failure::Cancelled));
 }
 
-/// The drawer offers Subject, Sky and Background in that order, as it always
-/// did, whatever order the extension lists them in, and each asks its own
+/// The drawer offers Subject and Background across the top row, then Object
+/// and Sky, whatever order the extension lists them in; each asks its own
 /// generator: Background is Subject's, inverted.
 #[test]
-fn the_tiles_are_subject_sky_and_background() {
+fn the_tiles_are_subject_background_object_and_sky() {
     let f = fixture(0.2);
-    let tiles = f.editor.extensions.mask_tiles();
+    let tiles = f.editor.core.extensions.mask_tiles();
     let tiles = super::ui::ordered(tiles);
     let named: Vec<_> = tiles
         .iter()
@@ -1367,65 +1490,47 @@ fn the_tiles_are_subject_sky_and_background() {
         named,
         [
             ("Subject", "subject", false, Some(Feature::Subject)),
-            ("Sky", "sky", false, Some(Feature::Sky)),
             ("Background", "subject", true, Some(Feature::Background)),
+            ("Object", "object", false, Some(Feature::Object)),
+            ("Sky", "sky", false, Some(Feature::Sky)),
         ]
     );
-    // Subject aims; Sky doesn't.
-    assert!(tiles[0].0.takes_prompt() && !tiles[1].0.takes_prompt());
+    // Subject aims; Sky doesn't; Object only aims.
+    assert!(tiles[0].0.takes_prompt() && !tiles[3].0.takes_prompt());
+    assert!(tiles[2].0.takes_prompt() && !tiles[2].0.takes_none());
     assert_eq!(
         tiles[0].0.aim_hint(),
         "Click the subject on the photo, or drag a box around it"
     );
+    // What the model names an Object mask by, whether or not the extension
+    // is there.
+    assert_eq!(tiles[2].0.provenance, FEATURE_OBJECT);
 }
 
 #[test]
-fn aiming_starts_with_nothing_and_each_click_refines_the_same_mask() {
+fn aiming_at_something_new_starts_with_no_parts() {
     let mut f = fixture(0.2);
     let e = &mut f.editor;
-    e.selection.prompting = Some(Prompting::new(subject(e), None, &e.document.edit));
+    let object = tile(e, "Object", Target::NewMask);
+    e.selection.prompting = Some(Prompting::parts(object.clone(), None));
     // Outside the photo, and a leave-out click before anything is selected, do nothing.
     e.prompt_click([1.5, 0.5], true);
     e.prompt_click([0.5, 0.5], false);
     assert!(e.selection.running().is_none());
-    assert!(
-        e.selection
-            .prompting
-            .as_ref()
-            .unwrap()
-            .input
-            .clicks
-            .is_empty()
-    );
-    // A first result makes the mask and remembers it; later ones replace its raster.
-    let g = begin_aimed(e, subject(e));
-    finish(e, g, Ok(generated(110)));
-    assert_eq!(
-        e.selection.prompting.as_ref().unwrap().applied,
-        Some((id(e, 0), 0))
-    );
-    let g = begin_aimed(e, tile(e, "Subject", refine(e)));
-    finish(e, g, Ok(generated(111)));
-    assert_eq!(e.document.edit.recipe().masks.len(), 1);
-    assert_eq!(
-        e.document.edit.history().steps().0.last().unwrap().name,
-        "Refine Subject"
-    );
-    // Done ends aiming and leaves the mask; leaving the photo does too.
+    assert!(parts(e).parts.is_empty());
+    // A first result makes the mask: the first part.
+    let g = begin_aimed(e, object.clone());
+    finish(e, g, Ok(generated_object(110)));
+    assert_eq!(parts(e).mask, Some(id(e, 0)));
+    assert_eq!(parts(e).parts.len(), 1);
+    assert_eq!(parts(e).made.map(|m| m.component), Some(0));
+    // Ending leaves the mask; leaving the photo does too.
     e.selection.end_prompting();
-    assert!(e.selection.prompting.is_none() && e.document.edit.recipe().masks.len() == 1);
+    assert!(e.selection.prompting.is_none() && e.core.document.edit.recipe().masks.len() == 1);
     // Boxes too small to be a drag are ignored.
-    e.selection.prompting = Some(Prompting::new(subject(e), None, &e.document.edit));
+    e.selection.prompting = Some(Prompting::parts(object, None));
     e.prompt_box([0.5, 0.5], [0.501, 0.501]);
-    assert!(
-        e.selection
-            .prompting
-            .as_ref()
-            .unwrap()
-            .input
-            .bounds
-            .is_none()
-    );
+    assert!(e.selection.running().is_none());
     e.selection.clear_document();
     assert!(e.selection.prompting.is_none());
 }
@@ -1438,7 +1543,7 @@ fn sky_is_a_plain_mask_of_its_own_and_background_is_the_inverted_subject() {
     let mut made = generated(120);
     made.source.feature = FEATURE_SKY.into();
     finish(e, g, Ok(made));
-    let m = &e.document.edit.recipe().masks[0];
+    let m = &e.core.document.edit.recipe().masks[0];
     assert_eq!(m.name, "Sky");
     assert!(!m.components[0].invert);
     assert_eq!(m.components[0].shape.kind(), "Sky");
@@ -1447,12 +1552,15 @@ fn sky_is_a_plain_mask_of_its_own_and_background_is_the_inverted_subject() {
     };
     assert_eq!(feature_of(b, false), Feature::Sky);
     assert_eq!(feature_of(b, true), Feature::Sky);
-    assert_eq!(e.document.edit.history().steps().0[0].name, "Select Sky");
+    assert_eq!(
+        e.core.document.edit.history().steps().0[0].name,
+        "Select Sky"
+    );
     // A photo without sky says so and adds nothing.
     let g = begin(e, sky(e));
     finish(e, g, Err(Failure::NoSky));
-    assert_eq!(e.messages.line(), "No sky found");
-    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+    assert_eq!(e.core.messages.line(), "No sky found");
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
 }
 
 #[test]
@@ -1479,17 +1587,15 @@ fn a_different_mask_of_the_same_kind_in_the_same_place_is_not_the_one_asked_for(
     // Undo, a snapshot: another linear gradient now sits where the first one was.
     e.change_edit(None, |r| r.masks[0] = line(0.5));
     finish(e, g, Ok(generated(140)));
-    assert_eq!(e.document.edit.recipe().masks[0].components.len(), 1);
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 1);
 }
 
 #[test]
 fn a_box_starts_over_without_the_clicks_before_it() {
-    let f = fixture(0.2);
-    let mut p = Prompting::new(subject(&f.editor), None, &f.editor.document.edit);
-    p.input = collector(vec![at(0.2, 0.2, true)], None);
-    assert!(p.input.drag([0.3, 0.3], [0.7, 0.8]));
-    assert!(p.input.clicks.is_empty());
-    assert_eq!(p.input.bounds, Some([0.3, 0.3, 0.7, 0.8]));
+    let mut input = collector(vec![at(0.2, 0.2, true)], None);
+    assert!(input.drag([0.3, 0.3], [0.7, 0.8]));
+    assert!(input.clicks.is_empty());
+    assert_eq!(input.bounds, Some([0.3, 0.3, 0.7, 0.8]));
 }
 
 #[test]
@@ -1504,7 +1610,7 @@ fn a_stale_result_does_not_drop_the_raster_a_running_selection_may_share() {
     let id = same.id.clone();
     assert!(mask_assets::is_held(&id));
     finish(e, new, Ok(same));
-    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
     assert!(mask_assets::resolve(&id).is_ok());
 }
 
@@ -1515,7 +1621,7 @@ fn a_camera_exposure_change_while_selecting_invalidates_the_result() {
     let g = begin(e, subject(e));
     e.change_edit(None, |r| r.camera_exposure += 0.5);
     finish(e, g, Ok(generated(160)));
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
 }
 
 #[test]
@@ -1548,21 +1654,12 @@ fn a_saved_mask_is_labelled_from_its_provenance_alone() {
             Feature::Subject
         ]
     );
-    assert_eq!(
-        [&subject, &sky, &other].map(source_text),
-        [
-            "Found by the subject models",
-            "Found by the sky detector",
-            "A raster mask",
-        ]
-    );
 }
 
 /// A raster saved before extensions, by Select Subject or Sky (and one that
 /// saved no provenance, which only Select Subject made), finds the bundled
 /// generator again by its provenance: Subject's, named Background when
-/// inverted, or Sky's. Refining is offered only by Subject's, which takes
-/// clicks, as before.
+/// inverted, or Sky's. Both are automatic, so Regenerate finds them again.
 #[test]
 fn rasters_saved_before_extensions_find_the_bundled_generators() {
     let f = fixture(0.2);
@@ -1603,25 +1700,18 @@ fn rasters_saved_before_extensions_find_the_bundled_generators() {
         of(FEATURE_SKY, "Sky", false)
     );
     assert_eq!(found(None, false), of(FEATURE_SUBJECT, "Subject", false));
-    assert!(
-        e.raster_generator(&saved(Some(FEATURE_SUBJECT)), false)
-            .unwrap()
-            .takes_prompt()
-    );
-    assert!(
-        !e.raster_generator(&saved(Some(FEATURE_SKY)), false)
-            .unwrap()
-            .takes_prompt()
-    );
-    // Labelled as before, from the provenance alone.
-    assert_eq!(
-        e.raster_source_text(&saved(Some(FEATURE_SUBJECT))),
-        "Found by the subject models"
-    );
-    assert_eq!(
-        e.raster_source_text(&saved(Some(FEATURE_SKY))),
-        "Found by the sky detector"
-    );
+    for feature in [FEATURE_SUBJECT, FEATURE_SKY] {
+        assert!(
+            e.raster_generator(&saved(Some(feature)), false)
+                .unwrap()
+                .takes_none()
+        );
+    }
+    // Built-in AI masks are already identified by their card header, so they
+    // need no extra source line.
+    assert_eq!(e.raster_source_text(&saved(Some(FEATURE_SUBJECT))), None);
+    assert_eq!(e.raster_source_text(&saved(Some(FEATURE_SKY))), None);
+    assert_eq!(e.raster_source_text(&saved(None)), None);
 }
 
 /// What the extension makes records what Select Subject and Sky recorded:
@@ -1637,10 +1727,10 @@ fn each_tile_asks_its_generator_and_records_what_made_the_mask() {
         e.request_selection(request.clone());
         answered(e);
         assert_eq!(
-            e.document.edit.recipe().masks.len(),
+            e.core.document.edit.recipe().masks.len(),
             n + 1,
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         // The bundled generators' ids are the built-in selections' features,
         // which their rasters' input identities are made from.
@@ -1651,7 +1741,7 @@ fn each_tile_asks_its_generator_and_records_what_made_the_mask() {
         };
         assert_eq!(asked(e)[n], (generator.to_string(), None));
     }
-    let masks = &e.document.edit.recipe().masks;
+    let masks = &e.core.document.edit.recipe().masks;
     assert_eq!(
         masks.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
         ["Subject", "Sky", "Background"]
@@ -1707,7 +1797,7 @@ fn a_full_photo_is_not_aimed_at() {
     e.request_selection(request);
     assert!(e.selection.prompting.is_none(), "no aiming");
     assert!(e.selection.pending.is_none());
-    assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+    assert_eq!(e.core.messages.line(), "A photo holds up to 16 masks");
 }
 
 /// A setup that resumes aiming once its download finishes asks the limit
@@ -1724,7 +1814,7 @@ fn a_setup_resumed_on_a_full_photo_starts_no_aiming() {
             what: "the selection models".into(),
             bytes: 270_000_000,
         },
-        guard: Guard::of(&e.document.edit, Target::NewMask),
+        guard: Guard::of(&e.core.document.edit, Target::NewMask),
         then: Resume::Aim,
     });
     e.view.set_tool(crate::app::develop::state::Tool::Mask);
@@ -1744,7 +1834,7 @@ fn a_setup_resumed_on_a_full_photo_starts_no_aiming() {
         Ok(serde_json::Value::Null),
     );
     assert!(e.selection.prompting.is_none(), "no aiming");
-    assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+    assert_eq!(e.core.messages.line(), "A photo holds up to 16 masks");
 }
 
 /// A failed selection's card offers to aim instead. A mask made since can
@@ -1769,14 +1859,14 @@ fn aiming_from_a_failed_selections_card_on_a_full_photo_starts_no_aiming() {
     finish(e, g, Err(Failure::NoSubject));
     let request = e.selection.failure.clone().expect("a card").request;
     e.change_edit(None, |r| r.masks.push(one));
-    let before = e.document.edit.recipe().masks.clone();
+    let before = e.core.document.edit.recipe().masks.clone();
     // The card's "Click the subject…", then a click on the photo.
     e.begin_aiming(request);
     assert!(e.selection.prompting.is_none(), "no aiming");
-    assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+    assert_eq!(e.core.messages.line(), "A photo holds up to 16 masks");
     e.prompt_click([0.5, 0.5], true);
     assert!(e.selection.pending.is_none());
-    assert_eq!(e.document.edit.recipe().masks, before);
+    assert_eq!(e.core.document.edit.recipe().masks, before);
 }
 
 /// Aiming is checked against the limits at every click, not only when it
@@ -1803,13 +1893,13 @@ fn an_aimed_selection_never_passes_the_limits() {
     e.change_edit(None, |r| {
         crate::model::masks::duplicate(&mut r.masks, 0).unwrap();
     });
-    let before = e.document.edit.recipe().masks.clone();
+    let before = e.core.document.edit.recipe().masks.clone();
     e.prompt_click([0.5, 0.5], true);
     if e.selection.pending.is_some() {
         answered(e);
     }
-    assert_eq!(e.document.edit.recipe().masks, before);
-    assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+    assert_eq!(e.core.document.edit.recipe().masks, before);
+    assert_eq!(e.core.messages.line(), "A photo holds up to 16 masks");
 
     e.selection.end_prompting();
     let request = tile(
@@ -1824,179 +1914,1039 @@ fn an_aimed_selection_never_passes_the_limits() {
     e.change_edit(None, |r| {
         r.masks[0].components = vec![gradient; crate::model::masks::MAX_COMPONENTS]
     });
-    let before = e.document.edit.recipe().masks.clone();
+    let before = e.core.document.edit.recipe().masks.clone();
     e.prompt_click([0.5, 0.5], true);
     if e.selection.pending.is_some() {
         answered(e);
     }
-    assert_eq!(e.document.edit.recipe().masks, before);
+    assert_eq!(e.core.document.edit.recipe().masks, before);
     // The mask aimed at is still the one aimed at, now full.
-    assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+    assert_eq!(e.core.messages.line(), "A mask holds up to 32 components");
     e.selection.end_prompting();
     // Aiming that would begin on a full mask, as a failed selection's card
     // or a finished setup begins it, is refused for the limit before it
     // starts.
     e.begin_aiming(request);
     assert!(e.selection.prompting.is_none(), "no aiming");
-    assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+    assert_eq!(e.core.messages.line(), "A mask holds up to 32 components");
     e.prompt_click([0.5, 0.5], true);
     assert!(e.selection.pending.is_none());
-    assert_eq!(e.document.edit.recipe().masks, before);
+    assert_eq!(e.core.document.edit.recipe().masks, before);
 }
 
-/// Pins of what each gesture asks the generator (#965): a box, then clicks
-/// that each ask for the box with every click so far; every result after the
-/// first refines the mask the first made; a new box starts over.
+/// Each part is asked for alone, and the parts make one component: the
+/// union of their rasters. A click or box selects afresh, Shift adds a
+/// part, and an Alt-click takes out what the model finds there; each is
+/// one "Select Object" step.
 #[test]
-fn a_box_and_then_clicks_ask_for_the_box_with_every_click() {
-    let mut f = fixture(0.22);
-    let e = &mut f.editor;
-    aim(e, subject(e));
-    e.prompt_box([0.8, 0.9], [0.2, 0.1]);
-    let bounds = Some([0.2, 0.1, 0.8, 0.9]);
-    assert_eq!(click(e, 0), (vec![], bounds));
-    assert_eq!(e.selection.pending.as_ref().unwrap().request, subject(e));
-    answered(e);
-    e.prompt_click([0.5, 0.5], true);
-    assert_eq!(click(e, 1), (vec![at(0.5, 0.5, true)], bounds));
-    // Every result after the first refines the mask the first one made.
-    assert_eq!(
-        e.selection.pending.as_ref().unwrap().request.target,
-        refine(e)
-    );
-    answered(e);
-    e.prompt_click([0.3, 0.4], false);
-    assert_eq!(
-        click(e, 2),
-        (vec![at(0.5, 0.5, true), at(0.3, 0.4, false)], bounds)
-    );
-    answered(e);
-    assert_eq!(e.document.edit.recipe().masks.len(), 1);
-    assert_eq!(e.document.edit.history().steps().1, 3, "one step each");
-    // A new box starts over: it is sent without the clicks before it.
-    e.prompt_box([0.1, 0.1], [0.4, 0.4]);
-    assert_eq!(click(e, 3), (vec![], Some([0.1, 0.1, 0.4, 0.4])));
-    answered(e);
-
-    // Clicks and boxes while a selection runs are ignored, not queued.
-    e.selection.end_prompting();
-    aim(e, tile(e, "Subject", Target::NewMask));
-    e.prompt_click([0.5, 0.5], true);
-    e.prompt_click([0.6, 0.6], true);
-    e.prompt_box([0.1, 0.1], [0.9, 0.9]);
-    let p = e.selection.prompting.as_ref().unwrap();
-    assert_eq!((p.input.clicks.len(), p.input.bounds), (1, None));
-    assert_eq!(click(e, 4).0, [at(0.5, 0.5, true)]);
-    answered(e);
-    assert_eq!(asked(e).len(), 5, "nothing else was sent");
-    // Once it has answered, the next click is taken, and the lost ones are not.
-    e.prompt_click([0.7, 0.7], true);
-    assert_eq!(click(e, 5).0, [at(0.5, 0.5, true), at(0.7, 0.7, true)]);
-    answered(e);
-
-    // Clicks past the limit ask again without the extra point.
-    e.selection.prompting.as_mut().unwrap().input =
-        collector(vec![at(0.5, 0.5, true); MAX_CLICKS], None);
-    e.prompt_click([0.1, 0.1], true);
-    let (sent, _) = click(e, 6);
-    assert_eq!(sent.len(), MAX_CLICKS);
-    assert!(!sent.contains(&at(0.1, 0.1, true)));
-    answered(e);
-
-    // A drag under a hundredth of the photo is not a box.
-    e.prompt_box([0.5, 0.2], [0.509, 0.8]);
-    e.prompt_box([0.2, 0.5], [0.8, 0.509]);
-    assert!(settled(e));
-    e.prompt_box([0.5, 0.2], [0.52, 0.8]);
-    click(e, 7);
-    answered(e);
-    assert_eq!(asked(e).len(), 8);
-}
-
-/// Leaving something out first, when refining a mask already made, sends the
-/// mask's extent as the box, however thin.
-#[test]
-fn leaving_out_first_on_a_thin_mask_sends_its_extent_as_the_box() {
+fn picking_parts_asks_for_each_part_alone() {
     let mut f = fixture(0.23);
     let e = &mut f.editor;
-    // One column of 200 selected: an extent far under the drag minimum.
-    let mut data = vec![0; 200];
-    data[0] = 255;
-    let id = mask_assets::register(Bitmap {
-        width: 200,
-        height: 1,
+    let object = tile(e, "Object", Target::NewMask);
+    aim(e, object.clone());
+    let steps = |e: &Editor| {
+        let (steps, count) = e.core.document.edit.history().steps();
+        (count, steps[count - 1].name.clone())
+    };
+    // A first click makes the mask.
+    e.prompt_click([0.2, 0.3], true);
+    assert_eq!(object_click(e, 0), (vec![at(0.2, 0.3, true)], None));
+    assert_eq!(e.selection.pending.as_ref().unwrap().request, object);
+    answered(e);
+    let masks = &e.core.document.edit.recipe().masks;
+    assert_eq!((masks.len(), masks[0].name.as_str()), (1, "Object"));
+    assert_eq!(
+        raster(e, 0, 0).source.unwrap().feature,
+        FEATURE_OBJECT,
+        "an Object mask records the Object generator"
+    );
+    let (first, _) = steps(e);
+    let regenerate = Target::Regenerate {
+        mask: id(e, 0),
+        component: 0,
+    };
+    // Shift-click: another part, asked alone, joined into the component.
+    e.add_part_click([0.8, 0.7]);
+    assert_eq!(object_click(e, 1), (vec![at(0.8, 0.7, true)], None));
+    assert_eq!(
+        e.selection.pending.as_ref().unwrap().request.target,
+        regenerate
+    );
+    answered(e);
+    // Shift-drag: another, a box alone.
+    e.add_part_box([0.6, 0.05], [0.95, 0.2]);
+    assert_eq!(object_click(e, 2), (vec![], Some([0.6, 0.05, 0.95, 0.2])));
+    answered(e);
+    let components = &e.core.document.edit.recipe().masks[0].components;
+    assert_eq!(components.len(), 1, "{}", e.core.messages.line());
+    assert!(components[0].op == MaskOp::Add && !components[0].invert);
+    assert_eq!(parts(e).parts.len(), 3);
+    for at in [[0.2, 0.3], [0.8, 0.7], [0.8, 0.1]] {
+        assert!(selects(e, 0, 0, at), "the union selects {at:?}");
+    }
+    assert!(!selects(e, 0, 0, [0.5, 0.95]));
+    let source = raster(e, 0, 0).source.unwrap();
+    assert_eq!(
+        source.feature, FEATURE_OBJECT,
+        "the union is still an Object"
+    );
+    assert_eq!(steps(e), (first + 2, "Select Object".to_owned()));
+    // Alt-click on the second part asks what is there, alone, and takes it
+    // out; the others stay selected.
+    e.prompt_click([0.75, 0.75], false);
+    assert_eq!(object_click(e, 3), (vec![at(0.75, 0.75, true)], None));
+    assert_eq!(
+        e.selection.pending.as_ref().unwrap().request.target,
+        regenerate
+    );
+    answered(e);
+    assert!(!selects(e, 0, 0, [0.8, 0.7]), "taken out");
+    assert!(selects(e, 0, 0, [0.2, 0.3]) && selects(e, 0, 0, [0.8, 0.1]));
+    assert_eq!(steps(e), (first + 3, "Select Object".to_owned()));
+    assert_eq!(parts(e).parts.len(), 4);
+    // A plain click selects afresh: one part, in place of the others, in
+    // one step.
+    e.prompt_click([0.5, 0.5], true);
+    assert_eq!(object_click(e, 4), (vec![at(0.5, 0.5, true)], None));
+    answered(e);
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 1);
+    assert_eq!(parts(e).parts.len(), 1);
+    assert!(selects(e, 0, 0, [0.5, 0.5]) && !selects(e, 0, 0, [0.2, 0.3]));
+    assert_eq!(steps(e), (first + 4, "Select Object".to_owned()));
+    // A part alone is its own raster.
+    assert_eq!(raster(e, 0, 0).id, parts(e).parts[0].raster);
+    // So does a plain box.
+    e.add_part_click([0.1, 0.9]);
+    answered(e);
+    e.prompt_box([0.2, 0.2], [0.4, 0.6]);
+    assert_eq!(object_click(e, 6), (vec![], Some([0.2, 0.2, 0.4, 0.6])));
+    answered(e);
+    assert_eq!(parts(e).parts.len(), 1);
+
+    // Clicks and boxes while a selection runs are ignored, not queued, and
+    // so are Alt-clicks.
+    e.add_part_click([0.5, 0.5]);
+    e.add_part_click([0.6, 0.6]);
+    e.prompt_box([0.1, 0.1], [0.9, 0.9]);
+    e.prompt_click([0.3, 0.4], false);
+    assert_eq!(object_click(e, 7).0, [at(0.5, 0.5, true)]);
+    answered(e);
+    assert_eq!(asked(e).len(), 8, "nothing else was sent");
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 1);
+    assert_eq!(parts(e).parts.len(), 2);
+}
+
+/// One frame of the photo in Masking, with `events` and `modifiers` held, as
+/// the viewport reads them.
+fn photo_frame(e: &mut Editor, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
+    let ctx = e.context.clone();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::splat(200.),
+            )),
+            events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                .chain(events)
+                .collect(),
+            ..Default::default()
+        },
+        |ui| {
+            e.mask_keys(ui.ctx());
+            e.viewport_ui(ui);
+            e.reconcile_view();
+        },
+    );
+    output.textures_delta.clear();
+}
+/// A press at `a` let go at `b` on the photo, with `modifiers` held: a
+/// click when they are the same.
+fn gesture_on_photo(e: &mut Editor, a: egui::Pos2, b: egui::Pos2, modifiers: egui::Modifiers) {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    };
+    photo_frame(e, vec![egui::Event::PointerMoved(a)], modifiers);
+    photo_frame(e, vec![button(a, true)], modifiers);
+    for k in 1..=4 {
+        let at = a + (b - a) * (k as f32 / 4.);
+        photo_frame(e, vec![egui::Event::PointerMoved(at)], modifiers);
+    }
+    photo_frame(e, vec![button(b, false)], modifiers);
+    photo_frame(e, vec![], modifiers);
+}
+
+/// Escape stops an Object waiting for its first part and keeps Masking
+/// open, as it drops a gradient waiting to be drawn; the next closes it.
+#[test]
+fn escape_stops_an_object_waiting_for_its_first_part() {
+    use crate::app::develop::state::Tool;
+    let escape = || egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut f = fixture(0.28);
+    let e = &mut f.editor;
+    e.view.set_tool(Tool::Mask);
+    aim(e, tile(e, "Object", Target::NewMask));
+    assert!(e.selection.waits_for_a_part());
+    photo_frame(e, vec![escape()], egui::Modifiers::NONE);
+    assert!(e.selection.prompting.is_none(), "waiting stopped");
+    assert!(e.view.is(Tool::Mask), "Masking stays open");
+    photo_frame(e, vec![escape()], egui::Modifiers::NONE);
+    assert!(e.view.is(Tool::None), "the next Escape closes Masking");
+}
+
+/// While an Object waits for its parts, a pinch or Ctrl/Cmd+wheel zooms the
+/// photo, to pick at its edges up close, and asks for no part.
+#[test]
+fn zooming_while_an_object_waits_picks_nothing() {
+    use crate::app::develop::state::Tool;
+    use egui::{Modifiers, Pos2, Vec2};
+    let mut f = fixture(0.31);
+    let e = &mut f.editor;
+    e.preview.texture = Some(
+        e.context
+            .load_texture(
+                "photo",
+                egui::ColorImage::filled([8, 6], egui::Color32::GRAY),
+                egui::TextureOptions::LINEAR,
+            )
+            .into(),
+    );
+    e.view.set_tool(Tool::Mask);
+    aim(e, tile(e, "Object", Target::NewMask));
+    let over = egui::Event::PointerMoved(Pos2::new(100., 100.));
+    photo_frame(e, vec![over], Modifiers::NONE);
+    let fitted = e.view.zoom;
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0., 2.),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::COMMAND,
+    };
+    photo_frame(e, vec![wheel], Modifiers::COMMAND);
+    for _ in 0..60 {
+        photo_frame(e, vec![], Modifiers::NONE);
+    }
+    assert!(e.view.zoom.on);
+    assert!(e.view.zoom.level > fitted.level, "{:?}", e.view.zoom);
+    let wheeled = e.view.zoom.level;
+    // The 8-pixel photo fits far past the closest level, so pinch out.
+    photo_frame(e, vec![egui::Event::Zoom(0.5)], Modifiers::NONE);
+    assert!(e.view.zoom.level < wheeled * 0.6, "{:?}", e.view.zoom);
+    assert!(e.selection.waits_for_a_part(), "no part was asked for");
+    assert!(e.view.is(Tool::Mask));
+}
+
+#[test]
+fn a_spent_click_does_not_pick_an_object() {
+    use crate::app::develop::state::Tool;
+    use egui::{Modifiers, Pos2, Vec2};
+    let mut f = fixture(0.31);
+    let e = &mut f.editor;
+    e.preview.texture = Some(
+        e.context
+            .load_texture(
+                "photo",
+                egui::ColorImage::filled([8, 6], egui::Color32::GRAY),
+                egui::TextureOptions::LINEAR,
+            )
+            .into(),
+    );
+    e.view.set_tool(Tool::Mask);
+    aim(e, tile(e, "Object", Target::NewMask));
+    let at = Pos2::new(100., 100.);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    photo_frame(e, vec![egui::Event::PointerMoved(at)], Modifiers::NONE);
+    photo_frame(e, vec![button(true)], Modifiers::NONE);
+    e.selection.prompting.as_mut().unwrap().viewport = None;
+    let ctx = e.context.clone();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+            events: vec![button(false)],
+            ..Default::default()
+        },
+        |ui| {
+            e.view.masking.spent.spend(ui.ctx());
+            e.viewport_ui(ui);
+        },
+    );
+    output.textures_delta.clear();
+
+    assert!(e.selection.waits_for_a_part());
+    assert!(e.selection.running().is_none());
+    assert!(e.selection.prompting.as_ref().unwrap().viewport.is_some());
+}
+
+/// On the photo, what the gestures say: a click or a box selects a part,
+/// with Shift another one, and a plain box replaces them all. Alt is
+/// [`alt_click_and_alt_drag_take_out_what_is_selected_there`].
+#[test]
+fn shift_on_the_photo_adds_a_part_and_a_box_replaces_them() {
+    use crate::app::develop::state::Tool;
+    use egui::{Modifiers, Pos2};
+    let mut f = fixture(0.29);
+    let e = &mut f.editor;
+    e.preview.texture = Some(
+        e.context
+            .load_texture(
+                "photo",
+                egui::ColorImage::filled([8, 6], egui::Color32::GRAY),
+                egui::TextureOptions::LINEAR,
+            )
+            .into(),
+    );
+    e.view.set_tool(Tool::Mask);
+    aim(e, tile(e, "Object", Target::NewMask));
+    photo_frame(e, vec![], Modifiers::NONE);
+    let click = |e: &mut Editor, at: Pos2, modifiers| gesture_on_photo(e, at, at, modifiers);
+    let target = |e: &Editor| e.selection.running().map(|r| r.target);
+
+    click(e, Pos2::new(60., 100.), Modifiers::NONE);
+    let (clicks, _) = object_click(e, 0);
+    assert!(clicks.len() == 1 && clicks[0].positive);
+    assert_eq!(target(e), Some(Target::NewMask));
+    answered(e);
+    let mask = id(e, 0);
+    click(e, Pos2::new(140., 100.), Modifiers::SHIFT);
+    let (clicks, _) = object_click(e, 1);
+    assert!(clicks.len() == 1 && clicks[0].positive);
+    let another = Target::Regenerate { mask, component: 0 };
+    assert_eq!(target(e), Some(another));
+    answered(e);
+    gesture_on_photo(
+        e,
+        Pos2::new(40., 40.),
+        Pos2::new(100., 80.),
+        Modifiers::SHIFT,
+    );
+    let (clicks, bounds) = object_click(e, 2);
+    assert!(clicks.is_empty() && bounds.is_some());
+    assert_eq!(target(e), Some(another));
+    answered(e);
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 1);
+    assert_eq!(parts(e).parts.len(), 3);
+    gesture_on_photo(
+        e,
+        Pos2::new(40., 40.),
+        Pos2::new(100., 80.),
+        Modifiers::NONE,
+    );
+    object_click(e, 3);
+    answered(e);
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 1);
+    assert_eq!(parts(e).parts.len(), 1);
+}
+
+/// Alt deselects: an Alt-click asks the model what is there, as a click
+/// does, and takes it out of the Object, keeping the rest; an Alt-drag does
+/// the same with its box, rather than replacing every part with it. In
+/// Deselect, a click, Shift or not, does what an Alt-click does.
+#[test]
+fn alt_and_deselect_take_out_what_the_model_finds() {
+    use crate::app::develop::state::Tool;
+    use egui::{Modifiers, Pos2};
+    let mut f = fixture(0.29);
+    let e = &mut f.editor;
+    e.preview.texture = Some(
+        e.context
+            .load_texture(
+                "photo",
+                egui::ColorImage::filled([8, 6], egui::Color32::GRAY),
+                egui::TextureOptions::LINEAR,
+            )
+            .into(),
+    );
+    e.view.set_tool(Tool::Mask);
+    aim(e, tile(e, "Object", Target::NewMask));
+    photo_frame(e, vec![], Modifiers::NONE);
+    let click = |e: &mut Editor, at: Pos2, modifiers| gesture_on_photo(e, at, at, modifiers);
+    let steps = |e: &Editor| {
+        let (steps, count) = e.core.document.edit.history().steps();
+        (count, steps[count - 1].name.clone())
+    };
+    let target = |e: &Editor| e.selection.running().map(|r| r.target);
+    // An Alt-click before anything is selected asks nothing.
+    click(e, Pos2::new(40., 90.), Modifiers::ALT);
+    assert!(e.selection.pending.is_none());
+    // Two discs, left and right, and a band along the bottom.
+    click(e, Pos2::new(40., 90.), Modifiers::NONE);
+    object_click(e, 0);
+    answered(e);
+    click(e, Pos2::new(160., 90.), Modifiers::SHIFT);
+    object_click(e, 1);
+    answered(e);
+    gesture_on_photo(
+        e,
+        Pos2::new(20., 155.),
+        Pos2::new(180., 170.),
+        Modifiers::SHIFT,
+    );
+    object_click(e, 2);
+    answered(e);
+    let (left, right, band) = ([0.2, 0.43], [0.8, 0.43], [0.5, 0.9]);
+    for at in [left, right, band] {
+        assert!(selects(e, 0, 0, at), "{at:?} selected");
+    }
+    let first = steps(e).0;
+    let part = Target::Regenerate {
+        mask: id(e, 0),
+        component: 0,
+    };
+
+    // Alt-click on the right disc asks for what is there, and takes it out.
+    click(e, Pos2::new(160., 90.), Modifiers::ALT);
+    let (clicks, bounds) = object_click(e, 3);
+    assert!(clicks.len() == 1 && clicks[0].positive && bounds.is_none());
+    assert_eq!(target(e), Some(part));
+    answered(e);
+    assert!(!selects(e, 0, 0, right), "the right disc is out");
+    assert!(selects(e, 0, 0, left) && selects(e, 0, 0, band));
+    assert_eq!(steps(e), (first + 1, "Select Object".to_owned()));
+    let p = &parts(e).parts;
+    assert_eq!(p.len(), 4);
+    assert!(p[3].remove, "the part taken out");
+
+    // Alt-drag around the left disc takes it out; the band stays.
+    gesture_on_photo(e, Pos2::new(5., 50.), Pos2::new(85., 140.), Modifiers::ALT);
+    let (clicks, bounds) = object_click(e, 4);
+    assert!(clicks.is_empty() && bounds.is_some());
+    answered(e);
+    assert!(!selects(e, 0, 0, left), "the left disc is out");
+    assert!(selects(e, 0, 0, band), "the band stays");
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 1);
+
+    // A part added after one taken out is selected again.
+    click(e, Pos2::new(160., 90.), Modifiers::SHIFT);
+    object_click(e, 5);
+    answered(e);
+    assert!(selects(e, 0, 0, right), "selected again");
+
+    // In Deselect, a plain click and a Shift-click take out.
+    e.selection.deselect = true;
+    click(e, Pos2::new(160., 90.), Modifiers::NONE);
+    object_click(e, 6);
+    answered(e);
+    assert!(!selects(e, 0, 0, right));
+    assert!(selects(e, 0, 0, band));
+    click(e, Pos2::new(100., 162.), Modifiers::SHIFT);
+    object_click(e, 7);
+    answered(e);
+    assert!(parts(e).parts.last().unwrap().remove);
+}
+
+/// Taking a part out takes with it what is left of a patch it cut into when
+/// that is under a tenth of the patch, as the model's edges move: a cow
+/// deselected leaves no outline, and a shirt that loses its sleeve keeps
+/// the rest.
+#[test]
+fn taking_out_leaves_no_outline_of_what_it_took() {
+    let (w, h) = (30usize, 16usize);
+    let rect = |x0: usize, x1: usize, y0: usize, y1: usize| {
+        let mut d = vec![0u8; w * h];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                d[y * w + x] = 255;
+            }
+        }
+        d
+    };
+    // A cow 12 by 12, taken out one pixel in from its edge: its outline goes.
+    let mut data = rect(2, 14, 2, 14);
+    take_out(&mut data, &rect(3, 14, 2, 14), w, h);
+    assert!(data.iter().all(|v| *v == 0), "no outline left");
+    // A shirt 10 by 14 with a sleeve 2 by 14 at its side: the shirt stays.
+    let mut data = rect(16, 26, 1, 15);
+    take_out(&mut data, &rect(24, 26, 1, 15), w, h);
+    assert_eq!(data, rect(16, 24, 1, 15));
+}
+
+/// A mask's Subtract menu offers Object, which only aims: its parts are
+/// taken out of that mask.
+#[test]
+fn a_masks_subtract_menu_aims_object_at_it() {
+    use crate::app::develop::state::Tool;
+    let mut f = fixture(0.31);
+    let e = &mut f.editor;
+    let g = begin(e, sky(e));
+    finish(e, g, Ok(generated(33)));
+    e.view.set_tool(Tool::Mask);
+    e.select_mask(Some(0), Some(0));
+    click_in_masking_panel(e, "Subtract");
+    click_in_masking_panel(e, "Object");
+    let p = e.selection.prompting.as_ref().expect("waiting");
+    assert_eq!(
+        p.request.target,
+        Target::Component {
+            mask: id(e, 0),
+            op: MaskOp::Subtract
+        }
+    );
+    assert_eq!(p.request.generator.generator, rawmakase_ai_masks::OBJECT);
+    assert!(p.parts.made.is_none(), "waiting for the first part");
+}
+
+/// Undo while picking parts takes the part it undid away from the picking
+/// too, and Redo puts it back. Once the component is changed by other
+/// means, the next part starts afresh, and once the mask itself is undone,
+/// the next click makes a new one.
+#[test]
+fn undoing_a_part_takes_it_out_of_the_aiming() {
+    let mut f = fixture(0.24);
+    let e = &mut f.editor;
+    aim(e, tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.2, 0.3], true);
+    answered(e);
+    e.add_part_click([0.8, 0.7]);
+    answered(e);
+    assert!(selects(e, 0, 0, [0.8, 0.7]));
+    e.undo();
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 1);
+    assert!(!selects(e, 0, 0, [0.8, 0.7]));
+    // Another part joins the first alone.
+    e.add_part_click([0.2, 0.8]);
+    let join = e.selection.pending.as_ref().unwrap().join.clone().unwrap();
+    assert_eq!(join.others.len(), 1, "the undone part is gone");
+    assert_eq!(
+        e.selection.pending.as_ref().unwrap().request.target,
+        regenerate_first(e)
+    );
+    answered(e);
+    assert_eq!(parts(e).parts.len(), 2);
+    // Undo that, and the part undone before is still undone; Shift adds it
+    // again, and Undo then Redo keeps both.
+    e.undo();
+    e.add_part_click([0.8, 0.7]);
+    object_click(e, 3);
+    answered(e);
+    e.undo();
+    e.end_aiming_off_mask();
+    assert_eq!(parts(e).parts.len(), 1, "Undo took the part out");
+    e.redo();
+    e.end_aiming_off_mask();
+    assert_eq!(parts(e).parts.len(), 2, "Redo put the second part back");
+    // An Alt-click takes the second out of what Redo put back.
+    e.prompt_click([0.8, 0.7], false);
+    object_click(e, 4);
+    answered(e);
+    assert!(!selects(e, 0, 0, [0.8, 0.7]) && selects(e, 0, 0, [0.2, 0.3]));
+    assert_eq!(parts(e).parts.len(), 3);
+    // A component replaced with an unseen raster (even at a different size) is
+    // split into its own patches, and Shift-click joins a new part beside them.
+    e.change_edit(None, |r| {
+        if let MaskShape::Bitmap(b) = &mut r.masks[0].components[0].shape {
+            b.id = generated(77).id;
+        }
+    });
+    e.add_part_click([0.8, 0.7]);
+    object_click(e, 5);
+    answered(e);
+    assert_eq!(parts(e).parts.len(), 2, "unseen raster split and joined");
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 1);
+    // Once the mask is gone, the next part makes a new one.
+    e.change_edit(None, |r| r.masks.clear());
+    assert!(e.selection.prompting.is_some(), "still aiming");
+    e.add_part_click([0.5, 0.5]);
+    object_click(e, 6);
+    assert_eq!(
+        e.selection.pending.as_ref().unwrap().request.target,
+        Target::NewMask
+    );
+    answered(e);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
+}
+
+/// The parts make one component, however their mask asks: an inverted
+/// tile's (Background picked by hand) is inverted, so what is outside every
+/// part is selected; a mask's Subtract or Intersect parts take away, or
+/// keep, their union.
+#[test]
+fn parts_join_as_their_mask_asks() {
+    let mut f = fixture(0.25);
+    let e = &mut f.editor;
+    aim(e, background(e));
+    e.prompt_click([0.2, 0.3], true);
+    answered(e);
+    e.add_part_click([0.8, 0.7]);
+    answered(e);
+    let components = &e.core.document.edit.recipe().masks[0].components;
+    assert_eq!(
+        components
+            .iter()
+            .map(|c| (c.op, c.invert))
+            .collect::<Vec<_>>(),
+        [(MaskOp::Add, true)]
+    );
+    assert!(selects(e, 0, 0, [0.2, 0.3]) && selects(e, 0, 0, [0.8, 0.7]));
+    e.selection.end_prompting();
+
+    let aimed = |e: &Editor, op| tile(e, "Object", Target::Component { mask: id(e, 0), op });
+    for (op, n) in [(MaskOp::Subtract, 2), (MaskOp::Intersect, 3)] {
+        aim(e, aimed(e, op));
+        e.prompt_click([0.2, 0.3], true);
+        answered(e);
+        e.add_part_click([0.8, 0.7]);
+        answered(e);
+        let components = &e.core.document.edit.recipe().masks[0].components;
+        assert_eq!(components.len(), n, "{}", e.core.messages.line());
+        assert_eq!(
+            (components[n - 1].op, components[n - 1].invert),
+            (op, false)
+        );
+        assert!(selects(e, 0, n - 1, [0.2, 0.3]) && selects(e, 0, n - 1, [0.8, 0.7]));
+        // A plain click replaces the parts, in the same component.
+        e.prompt_click([0.5, 0.5], true);
+        answered(e);
+        assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), n);
+        assert!(!selects(e, 0, n - 1, [0.2, 0.3]));
+        e.selection.end_prompting();
+    }
+}
+
+/// A part that failed, tried again, joins the parts it was asked beside:
+/// another part is added, and a part selected afresh replaces them.
+#[test]
+fn trying_a_part_again_joins_the_parts_it_was_asked_beside() {
+    let mut f = fixture(0.26);
+    let e = &mut f.editor;
+    aim(e, tile(e, "Object", Target::NewMask));
+    let fail = |e: &mut Editor| {
+        let g = e
+            .selection
+            .pending
+            .as_ref()
+            .expect("the click")
+            .call
+            .generation;
+        finish(e, g, Err(Failure::NothingThere));
+    };
+    e.prompt_click([0.2, 0.3], true);
+    answered(e);
+    e.add_part_click([0.8, 0.7]);
+    fail(e);
+    e.retry_failed_selection();
+    answered(e);
+    assert_eq!(parts(e).parts.len(), 2, "{}", e.core.messages.line());
+    assert!(selects(e, 0, 0, [0.2, 0.3]) && selects(e, 0, 0, [0.8, 0.7]));
+    e.prompt_click([0.5, 0.5], true);
+    fail(e);
+    assert_eq!(parts(e).parts.len(), 2);
+    e.retry_failed_selection();
+    answered(e);
+    assert_eq!(parts(e).parts.len(), 1, "{}", e.core.messages.line());
+    assert!(!selects(e, 0, 0, [0.2, 0.3]));
+}
+
+/// A part that fails after the picking ended still joins the parts it was
+/// asked beside when it is tried again: their own rasters wait for Try
+/// again rather than being let go of with the picking.
+#[test]
+fn trying_a_part_again_after_the_picking_ended_keeps_its_parts() {
+    let mut f = fixture(0.30);
+    let e = &mut f.editor;
+    aim(e, tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.2, 0.3], true);
+    answered(e);
+    e.add_part_click([0.8, 0.7]);
+    answered(e);
+    e.add_part_click([0.5, 0.95]);
+    object_click(e, 2);
+    e.selection.end_prompting();
+    let g = e
+        .selection
+        .pending
+        .as_ref()
+        .expect("the click")
+        .call
+        .generation;
+    finish(e, g, Err(Failure::NothingThere));
+    e.check_mask_requests();
+    e.retry_failed_selection();
+    answered(e);
+    e.check_mask_requests();
+    assert!(
+        selects(e, 0, 0, [0.2, 0.3])
+            && selects(e, 0, 0, [0.8, 0.7])
+            && selects(e, 0, 0, [0.5, 0.95]),
+        "joined the parts it was asked beside: {}",
+        e.core.messages.line()
+    );
+}
+
+/// Aiming holds each part's own raster while it is open and lets go of it
+/// once it ends; the union the component names stays, as does a part that
+/// was the component by itself. A part whose answer
+/// comes after Done still joins the parts it was asked beside.
+#[test]
+fn ending_aiming_lets_go_of_the_parts_own_rasters() {
+    let mut f = fixture(0.27);
+    let e = &mut f.editor;
+    aim(e, tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.2, 0.3], true);
+    answered(e);
+    e.add_part_click([0.8, 0.7]);
+    answered(e);
+    let own: Vec<String> = parts(e).parts.iter().map(|p| p.raster.clone()).collect();
+    let union = raster(e, 0, 0).id;
+    assert!(!own.contains(&union));
+    assert!(own.iter().all(|id| mask_assets::is_held(id)));
+    // Another part, still running when aiming ends.
+    e.add_part_click([0.5, 0.95]);
+    object_click(e, 2);
+    e.selection.end_prompting();
+    answered(e);
+    e.check_mask_requests();
+    assert!(
+        selects(e, 0, 0, [0.2, 0.3])
+            && selects(e, 0, 0, [0.8, 0.7])
+            && selects(e, 0, 0, [0.5, 0.95]),
+        "joined the parts it was asked beside: {}",
+        e.core.messages.line()
+    );
+    let kept = raster(e, 0, 0).id;
+    assert!(mask_assets::is_held(&kept) && mask_assets::is_held(&union));
+    // The first part was the component by itself, as History's first step
+    // still says; the second was only ever a part.
+    assert!(mask_assets::is_held(&own[0]));
+    assert!(
+        !mask_assets::is_held(&own[1]),
+        "a part's own raster is let go of"
+    );
+}
+
+/// The parts' own rasters stay in memory, unsaved, while the picking goes
+/// on, so they count towards what a photo's masks may use: Deselects that
+/// leave the mask as it was still hold a raster each, and once they fill the
+/// budget another part is refused rather than taking more memory.
+#[test]
+fn the_parts_own_rasters_count_towards_the_masks_memory() {
+    let mut f = fixture(0.29);
+    let e = &mut f.editor;
+    aim(e, tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.2, 0.3], true);
+    answered(e);
+    // Parts picked earlier in this picking, as Deselects that took nothing
+    // out leave them: the largest rasters a mask takes, enough of them to
+    // fill the budget.
+    let side = mask_assets::MAX_SIDE;
+    let count = mask_assets::EDIT_BYTES / (side as usize * side as usize) + 1;
+    let held: Vec<Part> = (0..count)
+        .map(|n| {
+            let mut data = vec![0u8; side as usize * side as usize];
+            data[n] = 255;
+            let raster = mask_assets::register(Bitmap {
+                width: side,
+                height: side,
+                channels: 1,
+                depth: 1,
+                data,
+            })
+            .unwrap();
+            Part {
+                raster,
+                given: format!("held {n}"),
+                remove: true,
+            }
+        })
+        .collect();
+    let parts = &mut e.selection.prompting.as_mut().unwrap().parts;
+    parts.seen.push(("an earlier union".into(), held));
+    let steps = e.core.document.edit.history().steps().1;
+    e.add_part_click([0.8, 0.7]);
+    answered(e);
+    assert_eq!(
+        e.core.messages.line(),
+        "This photo's masks use too much memory for another selection"
+    );
+    assert_eq!(e.core.document.edit.history().steps().1, steps);
+    assert!(!selects(e, 0, 0, [0.8, 0.7]));
+}
+
+/// A saved Object mask is labelled and drawn as an Object, and selecting it
+/// picks its parts with its own generator; Subject, Sky and Background,
+/// which find what they mask by themselves, are never picked so.
+#[test]
+fn an_object_mask_is_named_and_picked_when_selected() {
+    let mut f = fixture(0.28);
+    let e = &mut f.editor;
+    aim(e, tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.2, 0.3], true);
+    answered(e);
+    e.selection.end_prompting();
+    let b = raster(e, 0, 0);
+    assert_eq!(feature_of(&b, false), Feature::Object);
+    assert_eq!(e.raster_source_text(&b), None);
+    let generator = e.raster_generator(&b, false).unwrap();
+    assert_eq!(generator.generator, rawmakase_ai_masks::OBJECT);
+    pick(e, 0);
+    let p = e.selection.prompting.as_ref().expect("picking its parts");
+    assert_eq!(p.request.generator.generator, rawmakase_ai_masks::OBJECT);
+    assert_eq!(p.request.target, regenerate_first(e));
+    assert_eq!(parts(e).parts.len(), 1);
+    // Another mask selected ends it; a Subject selected starts none.
+    let g = begin(e, subject(e));
+    finish(e, g, Ok(generated(28)));
+    e.end_aiming_off_mask();
+    assert!(e.selection.prompting.is_none());
+    pick(e, 1);
+    assert!(e.selection.prompting.is_none(), "a Subject is not picked");
+    pick(e, 0);
+    assert!(e.selection.prompting.is_some());
+    // Leaving Masking ends it.
+    e.view.set_tool(crate::app::develop::state::Tool::None);
+    e.end_aiming_off_mask();
+    assert!(e.selection.prompting.is_none());
+}
+
+/// A raster of the largest size holding 17 squares of 80 by 80 pixels,
+/// apart from each other, `n` moving them, so each such raster and each of
+/// its patches is another.
+fn many_patches(n: usize) -> String {
+    let side = mask_assets::MAX_SIDE as usize;
+    let mut data = vec![0u8; side * side];
+    for k in 0..17 {
+        let (x0, y0) = (100 + n + (k % 6) * 600, 100 + (k / 6) * 600);
+        for y in y0..y0 + 80 {
+            data[y * side + x0..y * side + x0 + 80].fill(255);
+        }
+    }
+    mask_assets::register(Bitmap {
+        width: side as u32,
+        height: side as u32,
         channels: 1,
         depth: 1,
         data,
     })
-    .unwrap();
-    assert_eq!(super::raster_extent(&id), Some([0.0, 0.0, 0.005, 1.0]));
-    let mut made = generated(174);
-    made.id = id;
-    (made.width, made.height) = (200, 1);
-    let g = begin(e, subject(e));
-    finish(e, g, Ok(made));
-    e.begin_refining(0, 0);
-    e.prompt_click([0.002, 0.5], false);
-    assert_eq!(
-        click(e, 0),
-        (vec![at(0.002, 0.5, false)], Some([0.0, 0.0, 0.005, 1.0]))
-    );
-    assert_eq!(
-        e.selection.pending.as_ref().unwrap().request.target,
-        refine(e)
-    );
-    answered(e);
+    .unwrap()
 }
 
-/// Nothing found, the drawer offers aiming at the subject for Background; that
-/// and refining a Background ask Subject's generator, and the result stays
-/// inverted.
+/// An Object of many patches at the largest raster size is split into no
+/// more parts than half the free memory holds; the patches past them are
+/// one part, so the union is still the whole. With no room for a part
+/// beside the rest, the Object is one part by itself.
 #[test]
-fn background_aimed_or_refined_by_hand_asks_for_the_subject_and_stays_inverted() {
+fn splitting_a_large_object_keeps_to_the_memory_budget() {
+    let id = many_patches(0);
+    let source = BitmapSource {
+        feature: FEATURE_OBJECT.into(),
+        model: "test@0".into(),
+        input: "split".into(),
+    };
+    let bytes =
+        |parts: &[Part]| mask_assets::decoded_bytes(parts.iter().map(|p| p.raster.as_str()));
+    for free in [
+        mask_assets::EDIT_BYTES,
+        mask_assets::EDIT_BYTES - (144 << 20),
+    ] {
+        let parts = split(&id, free);
+        assert!(bytes(&parts) <= free / 2, "{} parts", parts.len());
+        assert!(parts.len() > 1, "still split into parts");
+        let union = union(&parts, &source).unwrap().0;
+        assert_eq!(union.id, id, "the parts' union is the Object");
+    }
+    let raster = (mask_assets::MAX_SIDE as usize).pow(2);
+    let parts = split(&id, 4 * raster - 1);
+    assert_eq!(parts.len(), 1);
+    assert_eq!(
+        parts[0].raster, id,
+        "the Object itself, taking nothing more"
+    );
+}
+
+/// Picking an Object's parts again keeps what the edit, its History and the
+/// picking hold within the masks' memory: a split takes only what the
+/// others leave.
+#[test]
+fn picking_an_objects_parts_counts_what_the_edit_holds() {
+    let mut f = fixture(0.31);
+    let e = &mut f.editor;
+    let side = mask_assets::MAX_SIDE;
+    // Nine masks holding 144 MiB of rasters, then the Object.
+    for n in 1..=10 {
+        let mut made = generated_object(n as u8);
+        (made.id, made.width, made.height) = (many_patches(n), side, side);
+        let g = begin(e, tile(e, "Object", Target::NewMask));
+        finish(e, g, Ok(made));
+    }
+    let masks = e.core.document.edit.recipe().masks.len();
+    assert_eq!(masks, 10, "{}", e.core.messages.line());
+    pick(e, masks - 1);
+    let edit = &e.core.document.edit;
+    let history = edit.history().saved(edit.recipe());
+    let held = history.mask_asset_ids();
+    let own = parts(e).own_rasters();
+    let used = mask_assets::decoded_bytes(
+        (edit.recipe().mask_asset_ids())
+            .chain(held.iter().copied())
+            .chain(own.iter().map(String::as_str)),
+    );
+    assert!(used <= mask_assets::EDIT_BYTES, "{} MiB", used >> 20);
+    assert!(parts(e).parts.len() > 1, "the Object is still in parts");
+}
+
+/// While a selection runs, the parts of each Object picked before stay in
+/// memory, set aside until it finishes: picking one Object after another
+/// meanwhile still keeps what is held within the masks' memory.
+#[test]
+fn picking_objects_while_a_selection_runs_counts_the_parts_set_aside() {
+    let mut f = fixture(0.32);
+    let e = &mut f.editor;
+    let side = mask_assets::MAX_SIDE;
+    for n in 0..3 {
+        let mut made = generated_object(n as u8);
+        (made.id, made.width, made.height) = (many_patches(20 + n), side, side);
+        let g = begin(e, tile(e, "Object", Target::NewMask));
+        finish(e, g, Ok(made));
+    }
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 3);
+    // A selection that has not finished yet.
+    begin(e, subject(e));
+    for mask in [0, 1, 2] {
+        pick(e, mask);
+        assert!(e.selection.prompting.is_some(), "picking Object {mask}");
+        let edit = &e.core.document.edit;
+        let history = edit.history().saved(edit.recipe());
+        let saved = history.mask_asset_ids();
+        let own = parts(e).own_rasters();
+        let used = mask_assets::decoded_bytes(
+            (edit.recipe().mask_asset_ids())
+                .chain(saved.iter().copied())
+                .chain(own.iter().map(String::as_str))
+                .chain(e.selection.deferred.iter().map(String::as_str)),
+        );
+        assert!(
+            used <= mask_assets::EDIT_BYTES,
+            "Object {mask}: {} MiB",
+            used >> 20
+        );
+    }
+}
+
+/// Selecting an Object made earlier picks its patches as parts: cows apart
+/// in a field are each a part, with the box around it. Specks too
+/// small to be a part stay until a click replaces every part.
+#[test]
+fn selecting_an_object_picks_its_patches_as_parts() {
+    let mut f = fixture(0.23);
+    let e = &mut f.editor;
+    // Two cows on a 200 by 100 raster, and a speck smaller than a part.
+    let (w, h) = (200usize, 100usize);
+    let mut data = vec![0u8; w * h];
+    for (x0, x1) in [(20, 60), (120, 180)] {
+        for y in 40..80 {
+            for x in x0..x1 {
+                data[y * w + x] = 255;
+            }
+        }
+    }
+    data[4 * w + 100] = 255;
+    let id = mask_assets::register(Bitmap {
+        width: w as u32,
+        height: h as u32,
+        channels: 1,
+        depth: 1,
+        data: data.clone(),
+    })
+    .unwrap();
+    let mut made = generated_object(175);
+    (made.id, made.width, made.height) = (id.clone(), w as u32, h as u32);
+    let g = begin(e, tile(e, "Object", Target::NewMask));
+    finish(e, g, Ok(made));
+    pick(e, 0);
+    let p = parts(e);
+    assert_eq!(p.parts.len(), 3, "two cows and the speck");
+    let union = union(&p.parts, &raster(e, 0, 0).source.unwrap()).unwrap();
+    assert_eq!(union.0.id, id, "the parts make the raster");
+    // A plain click replaces every part, the speck too.
+    e.prompt_click([0.2, 0.5], true);
+    object_click(e, 0);
+    answered(e);
+    assert_eq!(parts(e).parts.len(), 1);
+    assert!(!selects(e, 0, 0, [0.5025, 0.045]));
+}
+
+/// Nothing found, the drawer offers to select it as an Object instead; for
+/// Background, the Object is inverted as the Background would have been.
+#[test]
+fn a_background_that_found_nothing_is_picked_as_an_inverted_object() {
     // An all-black photo: the stand-in finds no subject in it.
     let mut f = fixture(0.);
     let e = &mut f.editor;
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
     e.request_selection(background(e));
     answered(e);
     assert_eq!(
         e.selection.failure.as_ref().map(|f| &f.failure),
         Some(&Failure::NoSubject)
     );
-    assert_eq!(e.messages.line(), "No person or animal found");
+    assert_eq!(e.core.messages.line(), "No person or animal found");
     assert_eq!(asked(e)[0], ("subject".to_string(), None));
-    draw_masking_panel(e);
+    // Both the 2×2 tiles and the failure card underneath have a "Select Object"
+    // button; click the one in the failure card (the lower one).
+    let tree = masking_panel_tree(e, vec![]);
+    let card_button = tree
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .filter(|n| n.label() == Some("Select Object"))
+        .max_by(|a, b| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0))
+        .expect("Select Object button on failure card");
+    let at = crate::app::testing::centre(card_button);
+    for events in crate::app::testing::press_and_release(at) {
+        masking_panel_tree(e, events);
+    }
+    let p = e.selection.prompting.as_ref().expect("waiting for a part");
+    assert_eq!(p.request.generator.generator, rawmakase_ai_masks::OBJECT);
+    assert!(p.request.generator.invert);
+    assert_eq!(p.request.target, Target::NewMask);
+    assert!(e.selection.failure.is_none());
     // A box, which the stand-in fills whatever the photo.
-    aim(e, background(e));
     e.prompt_box([0.1, 0.1], [0.6, 0.6]);
-    assert_eq!(click(e, 1), (vec![], Some([0.1, 0.1, 0.6, 0.6])));
-    assert_eq!(e.selection.pending.as_ref().unwrap().request, background(e));
+    assert_eq!(object_click(e, 1), (vec![], Some([0.1, 0.1, 0.6, 0.6])));
     answered(e);
-    let c = &e.document.edit.recipe().masks[0].components[0];
-    assert!(c.invert, "{}", e.messages.line());
+    let c = &e.core.document.edit.recipe().masks[0].components[0];
+    assert!(c.invert, "{}", e.core.messages.line());
     let MaskShape::Bitmap(b) = &c.shape else {
         panic!()
     };
-    assert_eq!(feature_of(b, c.invert), Feature::Background);
-    assert_eq!(e.document.edit.recipe().masks[0].name, "Background");
-    e.selection.end_prompting();
-    // Refining it aims at the subject again, and the result keeps the inversion.
-    e.begin_refining(0, 0);
-    e.prompt_box([0.2, 0.2], [0.7, 0.7]);
-    click(e, 2);
-    let pending = e.selection.pending.as_ref().unwrap().request.clone();
-    assert_eq!(pending.generator.feature(), Some(Feature::Background));
-    assert_eq!(pending.target, refine(e));
+    assert_eq!(feature_of(b, c.invert), Feature::Object);
+    // Another part keeps the inversion.
+    e.add_part_box([0.7, 0.7], [0.9, 0.9]);
+    object_click(e, 2);
     answered(e);
-    let m = &e.document.edit.recipe().masks;
-    assert_eq!(m.len(), 1);
+    let m = &e.core.document.edit.recipe().masks;
+    assert_eq!((m.len(), m[0].components.len()), (1, 1));
     assert!(m[0].components[0].invert);
-    assert_eq!(
-        e.document.edit.history().steps().0.last().unwrap().name,
-        "Refine Background"
-    );
 }
 
+/// As [`three_masks`], `true` making an Object's raster.
+fn object_masks(e: &mut Editor, kinds: [bool; 2]) {
+    three_masks(e, [false, false]);
+    for (m, object) in kinds.into_iter().enumerate() {
+        if object {
+            let g = begin(e, tile(e, "Object", Target::NewMask));
+            finish(e, g, Ok(generated_object(60 + m as u8)));
+            e.change_edit(None, |r| {
+                let made = r.masks.pop().unwrap();
+                r.masks[m + 1].components = made.components;
+            });
+        }
+    }
+    e.select_mask(None, None);
+    e.core.messages.clear_line();
+}
 /// Masks A (a gradient), B and C, by `kinds`: `true` makes a Subject raster,
 /// `false` a gradient.
 fn three_masks(e: &mut Editor, kinds: [bool; 2]) {
@@ -2018,7 +2968,7 @@ fn three_masks(e: &mut Editor, kinds: [bool; 2]) {
         }
     }
     e.selection.end_prompting();
-    e.messages.clear_line();
+    e.core.messages.clear_line();
 }
 /// Runs what a click started, if anything.
 fn settle(e: &mut Editor) {
@@ -2046,59 +2996,46 @@ fn aiming_at_a_mask_that_moved_joins_it_where_it_is() {
     e.change_edit(None, |r| {
         r.masks.remove(0);
     });
-    let before = e.document.edit.recipe().masks.clone();
+    let before = e.core.document.edit.recipe().masks.clone();
     e.prompt_click([0.5, 0.5], true);
     settle(e);
-    let masks = &e.document.edit.recipe().masks;
-    assert_eq!(masks[0].components.len(), 2, "{}", e.messages.line());
+    let masks = &e.core.document.edit.recipe().masks;
+    assert_eq!(masks[0].components.len(), 2, "{}", e.core.messages.line());
     assert_eq!(masks[1], before[1], "C is left as it was");
     assert!(e.selection.prompting.is_some(), "still aiming");
 }
 
-/// Refining by hand names its mask by identity too: once a mask before it
-/// is deleted, a box refines it where it is now, and nothing of C, which
-/// sits where it was.
+/// Picking parts names its mask by identity too: once a mask before it is
+/// deleted, a box replaces its parts where it is now, and nothing of C,
+/// which sits where it was.
 #[test]
-fn refining_a_mask_that_moved_refines_it_where_it_is() {
+fn picking_a_mask_that_moved_picks_it_where_it_is() {
     let mut f = fixture(0.22);
     let e = &mut f.editor;
-    three_masks(e, [true, true]);
-    e.begin_refining(1, 0);
+    object_masks(e, [true, true]);
+    pick(e, 1);
     assert!(e.selection.prompting.is_some());
     e.change_edit(None, |r| {
         r.masks.remove(0);
     });
-    let before = e.document.edit.recipe().masks.clone();
+    let before = e.core.document.edit.recipe().masks.clone();
     e.prompt_box([0.2, 0.2], [0.7, 0.7]);
     settle(e);
-    let masks = &e.document.edit.recipe().masks;
-    assert_ne!(
-        raster(e, 0, 0),
-        {
-            let MaskShape::Bitmap(b) = &before[0].components[0].shape else {
-                panic!("B is a raster")
-            };
-            b.clone()
-        },
-        "{}",
-        e.messages.line()
-    );
+    let masks = &e.core.document.edit.recipe().masks;
+    assert_ne!(masks[0], before[0], "B: {}", e.core.messages.line());
     assert_eq!(masks[1], before[1], "C is left as it was");
-    assert!(e.selection.prompting.is_some());
 }
 
-/// A refine whose click failed shows the card in the component drawer; its
-/// Try again, once a mask before it is deleted, refines that mask where it
-/// is now and replaces no gradient of C, which sits where it was.
+/// A part whose click failed shows the card; its Try again, once a mask
+/// before it is deleted, picks that mask's part where it is now and replaces
+/// no gradient of C, which sits where it was.
 #[test]
-fn trying_a_refine_again_after_the_masks_moved_refines_its_own_mask() {
+fn trying_a_part_again_after_the_masks_moved_picks_its_own_mask() {
     let mut f = fixture(0.22);
     let e = &mut f.editor;
-    three_masks(e, [true, false]);
-    e.begin_refining(1, 0);
-    let p = e.selection.prompting.as_mut().expect("aiming");
-    p.input = collector(vec![at(0.5, 0.5, true)], None);
-    e.run_prompt();
+    object_masks(e, [true, false]);
+    pick(e, 1);
+    e.prompt_click([0.5, 0.5], true);
     let g = e
         .selection
         .pending
@@ -2111,25 +3048,25 @@ fn trying_a_refine_again_after_the_masks_moved_refines_its_own_mask() {
     e.change_edit(None, |r| {
         r.masks.remove(0);
     });
-    let before = e.document.edit.recipe().masks.clone();
+    let before = e.core.document.edit.recipe().masks.clone();
     e.retry_failed_selection();
-    assert!(e.selection.pending.is_some(), "{}", e.messages.line());
+    assert!(e.selection.pending.is_some(), "{}", e.core.messages.line());
     settle(e);
-    let masks = &e.document.edit.recipe().masks;
-    assert_ne!(masks[0], before[0], "B refined");
+    let masks = &e.core.document.edit.recipe().masks;
+    assert_ne!(masks[0], before[0], "B picked again");
     assert_eq!(masks[1], before[1], "C is left as it was");
 }
 
-/// A selection made from a mask's menu while aiming at another is not the
-/// aiming's: the next box refines the mask aimed at, and neither that
-/// selection nor the mask it joined.
+/// A selection made from a mask's menu while picking another's parts is not
+/// the picking's: it joins C, and selecting what it made ends the picking
+/// of B, whose parts are left as they were.
 #[test]
 fn aiming_does_not_take_up_a_result_from_a_masks_menu() {
     let mut f = fixture(0.22);
     let e = &mut f.editor;
-    three_masks(e, [true, true]);
-    e.begin_refining(1, 0);
-    assert!(e.selection.prompting.is_some());
+    object_masks(e, [true, true]);
+    pick(e, 1);
+    let b = e.core.document.edit.recipe().masks[1].clone();
     // C's Add menu ▸ Sky.
     let sky = tile(
         e,
@@ -2141,14 +3078,12 @@ fn aiming_does_not_take_up_a_result_from_a_masks_menu() {
     );
     e.request_selection(sky);
     answered(e);
-    let before = e.document.edit.recipe().masks.clone();
-    assert_eq!(before[2].components.len(), 2, "{}", e.messages.line());
-    e.prompt_box([0.2, 0.2], [0.7, 0.7]);
-    settle(e);
-    let masks = &e.document.edit.recipe().masks;
-    assert_ne!(masks[1], before[1], "B refined: {}", e.messages.line());
-    assert_eq!(masks[2], before[2], "C and its Sky are left as they were");
-    assert!(e.selection.prompting.is_some());
+    let masks = &e.core.document.edit.recipe().masks;
+    assert_eq!(masks[2].components.len(), 2, "{}", e.core.messages.line());
+    assert_eq!(masks[1], b, "B is left as it was");
+    assert_eq!(parts(e).mask, Some(id(e, 1)));
+    e.end_aiming_off_mask();
+    assert!(e.selection.prompting.is_none(), "C's Sky is selected");
 }
 
 /// Edits to a mask's values, not to which masks and components there are,
@@ -2165,11 +3100,11 @@ fn edits_to_a_masks_values_refuse_no_aimed_or_retried_selection() {
         ("opacity", |g| g.components[0].opacity = 0.5),
     ];
     for (what, edit) in edits {
-        // A click while refining B.
+        // A box while picking B's parts.
         let mut f = fixture(0.22);
         let e = &mut f.editor;
-        three_masks(e, [true, true]);
-        e.begin_refining(1, 0);
+        object_masks(e, [true, true]);
+        pick(e, 1);
         e.change_edit(None, |r| edit(&mut r.masks[1]));
         e.prompt_box([0.2, 0.2], [0.7, 0.7]);
         assert_eq!(
@@ -2179,7 +3114,7 @@ fn edits_to_a_masks_values_refuse_no_aimed_or_retried_selection() {
                 component: 0
             }),
             "{what}: {}",
-            e.messages.line()
+            e.core.messages.line()
         );
         answered(e);
 
@@ -2203,7 +3138,7 @@ fn edits_to_a_masks_values_refuse_no_aimed_or_retried_selection() {
             e.selection.running(),
             Some(&request),
             "{what}: {}",
-            e.messages.line()
+            e.core.messages.line()
         );
         answered(e);
     }
@@ -2235,9 +3170,9 @@ fn a_shape_edit_of_another_mask_refuses_no_kept_request() {
     aim(e, request);
     e.change_edit(None, move_a);
     e.prompt_click([0.5, 0.5], true);
-    assert!(e.selection.pending.is_some(), "{}", e.messages.line());
+    assert!(e.selection.pending.is_some(), "{}", e.core.messages.line());
     answered(e);
-    assert_eq!(e.document.edit.recipe().masks[1].components.len(), 2);
+    assert_eq!(e.core.document.edit.recipe().masks[1].components.len(), 2);
 
     // Try again on the card of a Subtract from B that failed.
     let mut f = fixture(0.22);
@@ -2259,10 +3194,10 @@ fn a_shape_edit_of_another_mask_refuses_no_kept_request() {
         e.selection.running(),
         Some(&request),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     answered(e);
-    assert_eq!(e.document.edit.recipe().masks[1].components.len(), 2);
+    assert_eq!(e.core.document.edit.recipe().masks[1].components.len(), 2);
 }
 
 /// Subject and Background made from one selection share a raster and differ
@@ -2280,21 +3215,25 @@ fn a_regenerate_of_a_subject_is_never_applied_to_its_background() {
         background.invert = true;
         r.masks[0].components.push(background);
     });
-    let regenerate = tile(e, "Subject", refine(e));
+    let regenerate = tile(e, "Subject", regenerate_first(e));
     // In flight.
     let g = begin(e, regenerate.clone());
     e.change_edit(None, |r| {
         r.masks[0].components.remove(0);
     });
-    let before = e.document.edit.recipe().masks.clone();
+    let before = e.core.document.edit.recipe().masks.clone();
     finish(e, g, Ok(generated(71)));
-    assert_eq!(e.document.edit.recipe().masks, before, "the Background");
     assert_eq!(
-        e.messages.line(),
+        e.core.document.edit.recipe().masks,
+        before,
+        "the Background"
+    );
+    assert_eq!(
+        e.core.messages.line(),
         "The masks changed while selecting; nothing was added"
     );
     // Kept on a card.
-    assert!(e.document.edit.undo());
+    assert!(e.core.document.edit.undo());
     let g = begin(e, regenerate);
     finish(e, g, Err(Failure::NoSubject));
     e.change_edit(None, |r| {
@@ -2302,9 +3241,9 @@ fn a_regenerate_of_a_subject_is_never_applied_to_its_background() {
     });
     e.retry_failed_selection();
     assert!(e.selection.pending.is_none());
-    assert_eq!(e.document.edit.recipe().masks, before);
+    assert_eq!(e.core.document.edit.recipe().masks, before);
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed. Start Subject again from the mask you want."
     );
 }
@@ -2317,18 +3256,18 @@ fn a_result_in_flight_is_refused_once_the_masks_are_full() {
     let mut f = fixture(0.38);
     let e = &mut f.editor;
     three_masks(e, [false, false]);
-    let gradient = e.document.edit.recipe().masks[0].clone();
+    let gradient = e.core.document.edit.recipe().masks[0].clone();
     let g = begin(e, subject(e));
     e.change_edit(None, |r| {
         r.masks
             .resize(crate::model::masks::MAX_GROUPS, gradient.clone())
     });
-    let before = e.document.edit.recipe().masks.clone();
+    let before = e.core.document.edit.recipe().masks.clone();
     let result = generated(80);
     let raster = result.id.clone();
     finish(e, g, Ok(result));
-    assert_eq!(e.document.edit.recipe().masks, before);
-    assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+    assert_eq!(e.core.document.edit.recipe().masks, before);
+    assert_eq!(e.core.messages.line(), "A photo holds up to 16 masks");
     assert!(!mask_assets::is_held(&raster), "its raster let go of");
 
     let mut f = fixture(0.38);
@@ -2347,13 +3286,13 @@ fn a_result_in_flight_is_refused_once_the_masks_are_full() {
         let c = r.masks[1].components[0].clone();
         r.masks[1].components = vec![c; crate::model::masks::MAX_COMPONENTS];
     });
-    let before = e.document.edit.recipe().masks.clone();
+    let before = e.core.document.edit.recipe().masks.clone();
     finish(e, g, Ok(generated(81)));
-    assert_eq!(e.document.edit.recipe().masks, before);
-    assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+    assert_eq!(e.core.document.edit.recipe().masks, before);
+    assert_eq!(e.core.messages.line(), "A mask holds up to 32 components");
 }
 
-/// A result in flight for B, a component to add or a raster to refine,
+/// A result in flight for B, a component to add or a raster to make again,
 /// lands on B once A is deleted before it, and once B itself is deleted
 /// and Undo brings it back: never on C, which sits where B was.
 #[test]
@@ -2369,15 +3308,15 @@ fn a_result_in_flight_lands_on_its_mask_wherever_it_moved() {
             e.change_edit(None, |r| {
                 r.masks.remove(1);
             });
-            assert!(e.document.edit.undo());
+            assert!(e.core.document.edit.undo());
         }),
     ];
     for (what, move_b) in moves {
-        for refine in [false, true] {
+        for regenerate in [false, true] {
             let mut f = fixture(0.39);
             let e = &mut f.editor;
             three_masks(e, [true, false]);
-            let target = if refine {
+            let target = if regenerate {
                 Target::Regenerate {
                     mask: id(e, 1),
                     component: 0,
@@ -2388,34 +3327,38 @@ fn a_result_in_flight_lands_on_its_mask_wherever_it_moved() {
                     op: MaskOp::Subtract,
                 }
             };
-            let b = e.document.edit.recipe().masks[1].clone();
+            let b = e.core.document.edit.recipe().masks[1].clone();
             let g = begin(e, tile(e, "Subject", target));
             move_b(e);
-            let at = e.document.edit.mask_index(b.id.unwrap()).expect("B");
-            let c = e.document.edit.recipe().masks[at + 1].clone();
+            let at = e.core.document.edit.mask_index(b.id.unwrap()).expect("B");
+            let c = e.core.document.edit.recipe().masks[at + 1].clone();
             finish(e, g, Ok(generated(90)));
-            let masks = &e.document.edit.recipe().masks;
-            assert_ne!(masks[at], b, "{what}, refine {refine}: B changed");
-            let components = if refine { 1 } else { 2 };
+            let masks = &e.core.document.edit.recipe().masks;
+            assert_ne!(masks[at], b, "{what}, regenerate {regenerate}: B changed");
+            let components = if regenerate { 1 } else { 2 };
             assert_eq!(masks[at].components.len(), components, "{what}");
-            assert_eq!(masks[at + 1], c, "{what}, refine {refine}: C as it was");
+            assert_eq!(
+                masks[at + 1],
+                c,
+                "{what}, regenerate {regenerate}: C as it was"
+            );
         }
     }
 }
 
-/// Only a raster is refined: a request naming a gradient is refused before
+/// Only a raster is made again: a request naming a gradient is refused before
 /// it runs.
 #[test]
-fn a_refine_of_a_gradient_is_refused() {
+fn regenerating_a_gradient_is_refused() {
     let mut f = fixture(0.22);
     let e = &mut f.editor;
     three_masks(e, [false, false]);
-    let before = e.document.edit.recipe().masks.clone();
-    e.request_selection(tile(e, "Subject", refine(e)));
+    let before = e.core.document.edit.recipe().masks.clone();
+    e.request_selection(tile(e, "Subject", regenerate_first(e)));
     settle(e);
-    assert_eq!(e.document.edit.recipe().masks, before);
+    assert_eq!(e.core.document.edit.recipe().masks, before);
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "The masks changed. Start Subject again from the mask you want."
     );
 }
@@ -2489,7 +3432,7 @@ fn each_selection_asks_for_its_own_models_once_and_then_runs() {
     let e = &mut f.editor;
     // The models are the first thing asked for; no download starts.
     let request = subject(e);
-    let guard = Guard::of(&e.document.edit, Target::NewMask);
+    let guard = Guard::of(&e.core.document.edit, Target::NewMask);
     e.request_selection(request.clone());
     answered(e);
     fn what(what: &'static str, megabytes: std::ops::Range<u64>) -> impl Fn(&NeedsSetup) -> bool {
@@ -2506,18 +3449,18 @@ fn each_selection_asks_for_its_own_models_once_and_then_runs() {
         }
         other => panic!("{other:?}"),
     }
-    assert!(e.document.edit.recipe().masks.is_empty());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
     draw_masking_panel(e);
     // Download: the selection goes on once they are in.
     e.setup_generator(&request.generator);
     pump(e, "the mask after the download", |e| {
-        e.document.edit.recipe().masks.len() == 1 && settled(e)
+        e.core.document.edit.recipe().masks.len() == 1 && settled(e)
     });
     assert_eq!(e.selection.prompt, None);
     assert!(
-        e.messages.line().contains("selected"),
+        e.core.messages.line().contains("selected"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     // Sky asks for its own.
     e.request_selection(sky(e));
@@ -2569,10 +3512,10 @@ fn a_selection_runs_through_the_remote_worker_into_one_mask() {
     e.request_selection(subject(e));
     answered(e);
     assert_eq!(
-        e.document.edit.recipe().masks.len(),
+        e.core.document.edit.recipe().masks.len(),
         1,
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert_eq!(e.selection.prompt, None, "nothing to download");
     let b = raster(e, 0, 0);
@@ -2587,24 +3530,34 @@ fn a_selection_runs_through_the_remote_worker_into_one_mask() {
         },
     ));
     answered(e);
-    assert_eq!(e.document.edit.recipe().masks[0].components.len(), 2);
-    // Clicks refine it from the analysis the worker kept.
-    e.begin_refining(0, 0);
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 2);
+    // An Object joins it from the analysis the worker kept.
+    aim(
+        e,
+        tile(
+            e,
+            "Object",
+            Target::Component {
+                mask: id(e, 0),
+                op: MaskOp::Add,
+            },
+        ),
+    );
     e.prompt_click([0.7, 0.5], true);
     answered(e);
     let calls = calls.lock().unwrap().clone();
     assert_eq!((calls.analyses, calls.skies, calls.segments), (1, 1, 1));
-    assert_eq!(e.document.edit.recipe().masks[0].components.len(), 2);
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 3);
     // A cancelled request applies nothing, and the drawer moves on.
     e.selection.end_prompting();
-    let before = e.document.edit.recipe().clone();
+    let before = e.core.document.edit.recipe().clone();
     e.request_selection(background(e));
     e.cancel_selection();
-    assert_eq!(e.messages.line(), "Selection cancelled");
+    assert_eq!(e.core.messages.line(), "Selection cancelled");
     pump(e, "the cancel to reach the program", |e| {
-        e.extensions.mask_ledger(ID).unwrap().in_use() == 0
+        e.core.extensions.mask_ledger(ID).unwrap().in_use() == 0
     });
-    assert_eq!(*e.document.edit.recipe(), before);
+    assert_eq!(*e.core.document.edit.recipe(), before);
     assert!(e.selection.pending.is_none());
 
     // Nothing listens here.
@@ -2623,7 +3576,7 @@ fn a_selection_runs_through_the_remote_worker_into_one_mask() {
         matches!(failure, Failure::RuntimeUnavailable(_)),
         "{failure:?}"
     );
-    assert_eq!(e.document.edit.recipe().masks.len(), 0);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 0);
 }
 
 /// The bundled program is told where the app looks for ONNX Runtime, and
@@ -2664,14 +3617,14 @@ fn saved_masks_render_and_keep_their_labels_without_the_extension() {
     answered(e);
     e.request_selection(sky(e));
     answered(e);
-    assert_eq!(e.document.edit.recipe().masks.len(), 2);
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 2);
     assert!(e.flush());
     let (subject_raster, sky_raster) = (raster(e, 0, 0), raster(e, 1, 0));
     let render = |e: &Editor, recipe: &Recipe| {
-        let image = e.document.full().cloned().unwrap();
+        let image = e.core.document.full().cloned().unwrap();
         crate::develop::render(&image, &recipe.checked().unwrap(), 400, Cancel::NEVER).unwrap()
     };
-    let mut lit = e.document.edit.recipe().clone();
+    let mut lit = e.core.document.edit.recipe().clone();
     lit.masks[0].adjust.exposure = 2.;
     lit.masks[1].adjust.exposure = -2.;
     let base = render(e, &Recipe::default());
@@ -2679,33 +3632,27 @@ fn saved_masks_render_and_keep_their_labels_without_the_extension() {
     assert_ne!(base.pixels, shown.pixels);
     let check = |e: &mut Editor, why: &str| {
         assert_eq!(render(e, &lit).pixels, shown.pixels, "{why}");
-        assert_eq!(
-            e.raster_source_text(&subject_raster),
-            "Found by the subject models"
-        );
-        assert_eq!(
-            e.raster_source_text(&sky_raster),
-            "Found by the sky detector"
-        );
+        assert_eq!(e.raster_source_text(&subject_raster), None);
+        assert_eq!(e.raster_source_text(&sky_raster), None);
         assert_eq!(e.raster_generator(&subject_raster, false), Err(why.into()));
         assert_eq!(e.raster_generator(&sky_raster, false), Err(why.into()));
-        e.begin_refining(0, 0);
+        pick(e, 0);
         assert!(e.selection.prompting.is_none());
-        let mask = e.document.edit.mask_id(0).expect("the mask");
+        let mask = e.core.document.edit.mask_id(0).expect("the mask");
         e.view.masking.select_after_selection(mask, 0, &e.context);
         draw_masking_panel(e);
     };
     e.set_extension_enabled(ID, false);
-    assert!(e.extensions.mask_tiles().is_empty());
+    assert!(e.core.extensions.mask_tiles().is_empty());
     check(e, "AI Masks is disabled");
     // Its program missing beside the app: the tiles say why.
-    e.extensions = Host::with_search_dirs_for_tests(&f.data.join("other"), Vec::new());
+    e.core.extensions = Host::with_search_dirs_for_tests(&f.data.join("other"), Vec::new());
     let missing = format!(
         "{} is not installed beside RAWmakase",
         rawmakase_extensions::bundled::program_name("rawmakase-ai-masks")
     );
-    let tiles = e.extensions.mask_tiles();
-    assert_eq!(tiles.len(), 3);
+    let tiles = e.core.extensions.mask_tiles();
+    assert_eq!(tiles.len(), 4);
     assert!(
         tiles
             .iter()
@@ -2713,7 +3660,7 @@ fn saved_masks_render_and_keep_their_labels_without_the_extension() {
     );
     check(e, &missing);
     // No extensions at all.
-    e.extensions = Host::inert();
+    e.core.extensions = Host::inert();
     check(e, "Made by rawmakase.ai-masks, which isn't installed");
 }
 
@@ -2730,7 +3677,7 @@ fn the_built_program_answers_a_request() {
     let target = program.parent().unwrap().to_path_buf();
     let mut f = fixture(0.31);
     let e = &mut f.editor;
-    e.extensions = Host::with_search_dirs_for_tests(&f.data, vec![target]);
+    e.core.extensions = Host::with_search_dirs_for_tests(&f.data, vec![target]);
     let mut aimed = sky(e);
     aimed.generator.prompt = true;
     aim(e, aimed);
@@ -2739,10 +3686,12 @@ fn the_built_program_answers_a_request() {
     let failure = e.selection.failure.clone().expect("an answer").failure;
     assert_eq!(failure, Failure::Failed("sky takes no such input".into()));
     pump(e, "the request's buffers to be let go of", |e| {
-        e.extensions.mask_ledger(ID).unwrap().in_use() == 0
+        e.core.extensions.mask_ledger(ID).unwrap().in_use() == 0
     });
-    assert!(e.document.edit.recipe().masks.is_empty());
-    e.extensions.stop(Instant::now() + Duration::from_secs(2));
+    assert!(e.core.document.edit.recipe().masks.is_empty());
+    e.core
+        .extensions
+        .stop(Instant::now() + Duration::from_secs(2));
 }
 
 /// The real models through the extension: a click on the photo's subject
@@ -2789,9 +3738,9 @@ fn the_real_model_selects_through_the_extension_and_the_mask_changes_the_render(
     let mut launch = program(&f._dir.path().join("local"), endpoint.as_deref(), None);
     launch.env.push((REAL.into(), "1".into()));
     let e = &mut f.editor;
-    e.extensions =
+    e.core.extensions =
         Host::with_bundled_for_tests(&f.data, ID, launch, rawmakase_extensions::session::QUEUE);
-    e.document.set_image(image.clone());
+    e.core.document.set_image(image.clone());
     aim(e, subject(e));
     e.prompt_click([0.5, 0.62], true);
     let until = Instant::now() + Duration::from_secs(120);
@@ -2799,17 +3748,21 @@ fn the_real_model_selects_through_the_extension_and_the_mask_changes_the_render(
     while !settled(e) {
         e.events(&ctx);
         e.extensions_frame(&ctx);
-        assert!(Instant::now() < until, "no result: {}", e.messages.line());
+        assert!(
+            Instant::now() < until,
+            "no result: {}",
+            e.core.messages.line()
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(
-        e.document.edit.recipe().masks.len(),
+        e.core.document.edit.recipe().masks.len(),
         1,
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     // The mask selects part of the photo: lift it and compare the two regions.
-    let mut recipe = e.document.edit.recipe().clone();
+    let mut recipe = e.core.document.edit.recipe().clone();
     recipe.masks[0].adjust.exposure = 2.;
     let base = crate::develop::render(
         &image,
@@ -2830,4 +3783,955 @@ fn the_real_model_selects_through_the_extension_and_the_mask_changes_the_render(
     assert!((0.01..0.9).contains(&share), "mask covers {share}");
     // And it survives a save.
     assert!(e.flush());
+}
+
+/// No control of the Masking drawer reaches past its column, at the narrowest
+/// the adjustments column goes and at the usual width, whatever a selection
+/// has to say: a failed or running one's row wraps instead. Ported from #1512.
+#[test]
+fn the_masking_drawer_fits_its_column() {
+    type Situate = fn(&mut Editor);
+    let masked: Situate = |_| {};
+    let failed: Situate = |e| {
+        e.selection.failure = Some(Failed {
+            request: subject(e),
+            failure: Failure::NoSubject,
+            guard: Guard::of(&e.core.document.edit, Target::NewMask),
+            input: None,
+            aimed: false,
+            join: None,
+            viewport: None,
+            candidate: None,
+            edge: None,
+        });
+    };
+    let running: Situate = |e| {
+        begin(e, subject(e));
+    };
+    let aiming: Situate = |e| {
+        let request = tile(e, "Object", Target::NewMask);
+        e.begin_aiming(request);
+    };
+    let picking: Situate = |e| {
+        let g = begin(e, tile(e, "Object", Target::NewMask));
+        finish(e, g, Ok(generated_object(32)));
+        pick(e, 1);
+    };
+    let setup: Situate = |e| {
+        e.selection.prompt = Some(Prompt::Setup {
+            request: subject(e),
+            setup: NeedsSetup {
+                what: "the very detailed foreground and people model".into(),
+                bytes: 176_000_000,
+            },
+            guard: Guard::of(&e.core.document.edit, Target::NewMask),
+            then: Resume::Select,
+        });
+    };
+    for column in [crate::app::shell::workspace::ADJUSTMENTS_MIN, 360.] {
+        for (what, situate, extra) in [
+            ("masks", masked, "Intersect"),
+            ("a failed selection", failed, "Dismiss"),
+            ("a running selection", running, "Cancel"),
+            ("waiting", aiming, "Select Object"),
+            (
+                "picking",
+                picking,
+                "Click or drag a box to reselect. Shift adds a part; Alt deselects.",
+            ),
+            ("a setup", setup, "Not now"),
+        ] {
+            let mut f = fixture(0.31);
+            let e = &mut f.editor;
+            let g = begin(e, sky(e));
+            finish(e, g, Ok(generated(31)));
+            e.change_edit(None, |r| {
+                r.masks[0]
+                    .components
+                    .push(crate::model::masks::MaskComponent {
+                        op: crate::model::masks::MaskOp::Intersect,
+                        ..crate::model::masks::MaskComponent::new(
+                            crate::model::masks::MaskShape::Linear {
+                                from: [0.5, 0.05],
+                                to: [0.5, 0.55],
+                            },
+                        )
+                    });
+            });
+            e.select_mask(Some(0), Some(0));
+            situate(e);
+            masking_panel_tree_at(e, column, vec![]);
+            let tree = masking_panel_tree_at(e, column, vec![]);
+            assert!(
+                crate::app::testing::labelled(&tree, extra).is_some(),
+                "{what} at {column}: no {extra}"
+            );
+            for (_, node) in &tree.nodes {
+                let (Some(label), Some(b)) = (node.label(), node.bounds()) else {
+                    continue;
+                };
+                assert!(
+                    b.x1 as f32 <= column + 0.5,
+                    "{what} at {column}: {label} ends at {}",
+                    b.x1
+                );
+            }
+        }
+    }
+}
+
+/// A row's right-click menu stays open when a selection ends and its card
+/// above the rows goes. Ported from #1512.
+#[test]
+fn a_rows_menu_stays_open_as_a_selection_ends() {
+    use egui_kittest::kittest::Queryable;
+    for (row, item) in [("Sky", "Duplicate"), ("− Brush", "Remove Brush")] {
+        let mut f = fixture(0.49);
+        let e = &mut f.editor;
+        let g = begin(e, sky(e));
+        finish(e, g, Ok(generated(49)));
+        e.change_edit(None, |r| {
+            r.masks[0]
+                .components
+                .push(crate::model::masks::MaskComponent {
+                    op: crate::model::masks::MaskOp::Subtract,
+                    ..crate::model::masks::MaskComponent::new(
+                        crate::model::masks::MaskShape::Brush {
+                            strokes: Vec::new(),
+                        },
+                    )
+                });
+        });
+        e.view.set_tool(crate::app::develop::state::Tool::Mask);
+        e.select_mask(Some(0), Some(0));
+        let request = subject(e);
+        begin(e, request);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(360., 1400.))
+            .with_step_dt(0.05)
+            .build_ui_state(
+                |ui, f: &mut Fixture| {
+                    f.editor.tool_drawer(ui);
+                    f.editor.reconcile_view();
+                },
+                f,
+            );
+        h.run_steps(4);
+        assert!(h.query_by_label("Cancel").is_some(), "a selection runs");
+        h.get_by_label(row).click_secondary();
+        h.run_steps(4);
+        h.get_by_label(item);
+        h.state_mut().editor.cancel_selection();
+        h.run_steps(4);
+        assert!(h.query_by_label("Cancel").is_none(), "the selection ended");
+        assert!(h.query_by_label(item).is_some(), "{row}");
+    }
+}
+
+/// An active AI selection status card (such as the setup prompt) counts toward
+/// the pinned layout budget so a moderately tall drawer unpins instead of
+/// squeezing the adjustment sliders into a narrow slit.
+#[test]
+fn status_card_unpins_drawer_instead_of_squeezing_adjustments() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use egui_kittest::kittest::Queryable;
+
+    let mut f = fixture(0.42);
+    let e = &mut f.editor;
+    e.core.document.edit.setup_mut().masks = vec![MaskGroup {
+        name: "Midtones".into(),
+        components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+            low: 0.5,
+            high: 1.,
+            falloff: [0.15, 0.],
+        })],
+        ..Default::default()
+    }];
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    e.select_mask(Some(0), Some(0));
+    let req = subject(e);
+    e.selection.prompt = Some(Prompt::Setup {
+        request: req,
+        setup: NeedsSetup {
+            what: "the Subject selection model".into(),
+            bytes: 271_000_000,
+        },
+        guard: Guard::of(&e.core.document.edit, Target::NewMask),
+        then: Resume::Select,
+    });
+    // 620 pt tall: Luminance Range alone pins (needs ~529 pt), but with a tall
+    // setup card above the list there isn't enough room for both pinned list
+    // and the adjustments pane.
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(320., 620.))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, f: &mut Fixture| {
+                f.editor.mask_panel(ui);
+                f.editor.reconcile_view();
+            },
+            f,
+        );
+    h.run_steps(4);
+    let midtones_before = h.get_by_label("Midtones").rect();
+    h.hover_at(egui::Pos2::new(160., 300.));
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::Vec2::new(0., -200.),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    let midtones_after = h.get_by_label("Midtones").rect();
+    assert!(
+        midtones_after.top() < midtones_before.top() - 80.,
+        "setup card should unpin the drawer so mask list and adjustments scroll together (before={midtones_before:?}, after={midtones_after:?})"
+    );
+}
+
+/// Holding Alt while picking an Object mask temporarily highlights Deselect
+/// and shows the deselect hint without mutating the stored mode.
+#[test]
+fn holding_alt_highlights_deselect_without_changing_the_stored_mode() {
+    use egui_kittest::kittest::Queryable;
+    let mut f = fixture(0.51);
+    let e = &mut f.editor;
+    let object = tile(e, "Object", Target::NewMask);
+    aim(e, object);
+    e.prompt_click([0.4, 0.4], true);
+    answered(e);
+    assert!(!e.selection.deselect);
+
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(360., 900.))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, f: &mut Fixture| {
+                f.editor.mask_panel(ui);
+            },
+            f,
+        );
+    h.run_steps(2);
+    assert!(
+        h.query_by_label("Click or drag a box to reselect. Shift adds a part; Alt deselects.")
+            .is_some()
+    );
+
+    h.ctx.input_mut(|i| i.modifiers.alt = true);
+    h.run_steps(2);
+    assert!(
+        h.query_by_label("Click or drag a box over an area to remove it.")
+            .is_some(),
+        "holding Alt shows the Deselect hint"
+    );
+    assert!(
+        !h.state().editor.selection.deselect,
+        "holding Alt must not flip the stored deselect mode"
+    );
+
+    h.ctx.input_mut(|i| i.modifiers.alt = false);
+    h.run_steps(2);
+    assert!(
+        h.query_by_label("Click or drag a box to reselect. Shift adds a part; Alt deselects.")
+            .is_some(),
+        "releasing Alt restores the Select hint"
+    );
+}
+
+/// Selecting an Object part's candidate scope re-runs the same prompt with the
+/// requested candidate index, preserves the popup's anchor bounds, ignores
+/// re-selecting the active index, and clears once Undo replaces the raster.
+#[test]
+fn stepping_object_candidate_re_asks_with_requested_scope_and_hides_after_undo() {
+    let mut f = fixture(0.51);
+    let e = &mut f.editor;
+    let object = tile(e, "Object", Target::NewMask);
+    aim(e, object);
+    e.prompt_click([0.4, 0.4], true);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    let mut first = generated_object(10);
+    first.candidate = Some(1);
+    first.candidates = Some(3);
+    finish(e, g, Ok(first));
+    let (cand, total, initial_bounds) = e.active_candidates().expect("active candidates");
+    assert_eq!((cand, total), (1, 3));
+
+    // Selecting candidate 0 re-asks for 0 and preserves the initial anchor bounds.
+    e.select_candidate(0);
+    let pending = e.selection.pending.as_ref().expect("selecting starts job");
+    assert_eq!(pending.candidate, Some(0));
+    assert_eq!(pending.anchor_bounds, Some(initial_bounds));
+    let g = pending.call.generation;
+    let mut tighter = generated_object(20);
+    tighter.candidate = Some(0);
+    tighter.candidates = Some(3);
+    finish(e, g, Ok(tighter));
+    assert_eq!(e.active_candidates(), Some((0, 3, initial_bounds)));
+
+    // Re-selecting the active candidate (0) is a no-op.
+    e.select_candidate(0);
+    assert!(e.selection.pending.is_none());
+
+    // Undo replaces the raster, so the stale scope popup disappears.
+    e.undo();
+    assert_eq!(e.active_candidates(), None);
+}
+
+/// Deselecting an attached part (like a sleeve on a shirt) whose outer edge is
+/// a few pixels tighter than the original selection strips the thin connected
+/// rim along the deleted sleeve without eroding the torso seam or thin details
+/// elsewhere on the mask.
+#[test]
+fn take_out_strips_attached_outer_fringe_without_eating_torso_or_distant_details() {
+    let (w, h) = (640usize, 640usize);
+    let mut data = vec![0u8; w * h];
+    let mut removed = vec![0u8; w * h];
+    // Torso [100..260, 100..400] + attached sleeve [260..360, 100..400].
+    for y in 100..400 {
+        for x in 100..360 {
+            data[y * w + x] = 255;
+        }
+    }
+    // Thin 4px detail on the far left of the torso [60..100, 100..104], away from the sleeve.
+    for y in 100..104 {
+        for x in 60..100 {
+            data[y * w + x] = 255;
+        }
+    }
+    // Removed sleeve is 5 px tighter on the outer right and bottom edges with a
+    // soft 2px anti-aliased ramp, leaving a connected fringe along the sleeve.
+    for y in 100..395 {
+        for x in 260..355 {
+            let edge = (354 - x).min(394 - y);
+            removed[y * w + x] = match edge {
+                0 => 180,
+                1 => 235,
+                _ => 255,
+            };
+        }
+    }
+
+    take_out(&mut data, &removed, w, h);
+
+    // Outer sleeve rim and soft-edge residue are gone.
+    assert_eq!(
+        data[250 * w + 354],
+        0,
+        "soft ramp residue should be stripped"
+    );
+    assert_eq!(
+        data[250 * w + 358],
+        0,
+        "outer sleeve rim should be stripped"
+    );
+    assert_eq!(data[398 * w + 310], 0, "bottom cuff rim should be stripped");
+    // Torso and its seam right beside the removed sleeve stay intact.
+    assert_eq!(data[250 * w + 180], 255, "torso interior stays selected");
+    assert_eq!(data[250 * w + 259], 255, "torso seam stays crisp");
+    // Thin detail away from the removed sleeve stays intact.
+    assert_eq!(
+        data[102 * w + 80],
+        255,
+        "distant thin detail stays selected"
+    );
+}
+
+/// When a fresh Alt-click's default scope removes the entire mask (e.g.
+/// Alt-clicking a sleeve picks the whole shirt), Object picking automatically
+/// retries the next tighter candidate instead of failing immediately.
+#[test]
+fn deselect_that_empties_mask_auto_tightens_to_smaller_candidate() {
+    let mut f = fixture(0.51);
+    let e = &mut f.editor;
+    let object = tile(e, "Object", Target::NewMask);
+    aim(e, object);
+
+    // Select a full 4x3 solid mask.
+    e.prompt_click([0.5, 0.5], true);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    let solid = mask_assets::register(crate::storage::bitmaps::Bitmap {
+        width: 4,
+        height: 3,
+        channels: 1,
+        depth: 1,
+        data: vec![255; 12],
+    })
+    .unwrap();
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: solid.clone(),
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "shirt".into(),
+            },
+            candidate: Some(1),
+            candidates: Some(2),
+        }),
+    );
+
+    // Alt-click: default candidate 1 also returns the full solid mask, which
+    // would leave nothing selected -> should auto-retry candidate 0.
+    e.prompt_click([0.8, 0.5], false);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: solid,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "whole-shirt".into(),
+            },
+            candidate: Some(1),
+            candidates: Some(2),
+        }),
+    );
+
+    let retry = e
+        .selection
+        .pending
+        .as_ref()
+        .expect("should auto-retry tighter candidate");
+    assert_eq!(retry.candidate, Some(0));
+    let g = retry.call.generation;
+    // Candidate 0 removes only half the mask.
+    let half = mask_assets::register(crate::storage::bitmaps::Bitmap {
+        width: 4,
+        height: 3,
+        channels: 1,
+        depth: 1,
+        data: vec![0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255],
+    })
+    .unwrap();
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: half,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "sleeve".into(),
+            },
+            candidate: Some(0),
+            candidates: Some(2),
+        }),
+    );
+    assert_eq!(e.active_candidates().map(|(c, n, _)| (c, n)), Some((0, 2)));
+
+    // Explicitly selecting candidate 1 (which empties the mask) is allowed
+    // without error and keeps the popup active so the user can switch back.
+    e.select_candidate(1);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: mask_assets::register(crate::storage::bitmaps::Bitmap {
+                width: 4,
+                height: 3,
+                channels: 1,
+                depth: 1,
+                data: vec![255; 12],
+            })
+            .unwrap(),
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "whole-shirt".into(),
+            },
+            candidate: Some(1),
+            candidates: Some(2),
+        }),
+    );
+    assert!(e.selection.pending.is_none());
+    assert_eq!(e.active_candidates().map(|(c, n, _)| (c, n)), Some((1, 2)));
+}
+
+#[test]
+fn refine_last_pick_reruns_with_edge_and_next_pick_resets_defaults() {
+    use rawmakase_extensions::protocol::method::{MaskEdge, MaskEdgeMode};
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.begin_aiming(tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.4, 0.4], true);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: generated(200).id,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "first".into(),
+            },
+            candidate: None,
+            candidates: Some(1),
+        }),
+    );
+    // Even a single-candidate pick gets LastPick so Refine Edge is available.
+    let initial_bounds = {
+        let pick = e
+            .active_pick_mut()
+            .expect("single-candidate pick is active");
+        assert_eq!(pick.edge, MaskEdge::default());
+        assert!(!pick.edge_open);
+        pick.edge_open = true;
+        pick.bounds
+    };
+
+    let custom = MaskEdge {
+        mode: MaskEdgeMode::Crisp,
+        shift: 0.25,
+        feather: 0.4,
+    };
+    e.refine_last_pick(custom);
+    let pending = e.selection.pending.as_ref().expect("refine started");
+    assert_eq!(pending.edge, Some(custom));
+    assert!(pending.edge_open);
+    assert_eq!(pending.anchor_bounds, Some(initial_bounds));
+    let g = pending.call.generation;
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: generated(180).id,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "refined".into(),
+            },
+            candidate: None,
+            candidates: Some(1),
+        }),
+    );
+    {
+        let pick = e.active_pick_mut().expect("refined pick stays active");
+        assert_eq!(pick.edge, custom);
+        assert_eq!(pick.applied_edge, custom);
+        assert!(pick.edge_open);
+        assert_eq!(pick.bounds, initial_bounds);
+    }
+
+    // A new click starts fresh with default edge settings and closed popover.
+    e.prompt_click([0.7, 0.7], true);
+    let pending = e.selection.pending.as_ref().expect("new pick started");
+    assert_eq!(pending.edge, None);
+    assert!(!pending.edge_open);
+    assert!(!e.selection.is_refining_pick());
+}
+
+/// A Refine Edge that failed, or was cancelled, stays stopped: the frames
+/// after it ask for nothing until the user changes a control again.
+#[test]
+fn a_failed_or_cancelled_refinement_is_not_asked_for_again_by_itself() {
+    use rawmakase_extensions::protocol::method::MaskEdge;
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.begin_aiming(tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.4, 0.4], true);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    finish(e, g, Ok(generated_object(201)));
+    // Develop shows the photo, with the popup over it.
+    let ctx = egui::Context::default();
+    e.core.module = crate::app::Module::Develop;
+    e.preview.texture = Some(
+        ctx.load_texture(
+            "photo",
+            egui::ColorImage::filled([8, 6], egui::Color32::GRAY),
+            egui::TextureOptions::LINEAR,
+        )
+        .into(),
+    );
+    let frame = |e: &mut Editor| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 600.),
+                )),
+                ..Default::default()
+            },
+            |ui| e.reference_and_viewport_ui(ui),
+        );
+        output.textures_delta.clear();
+    };
+    for cancel in [false, true] {
+        // Feather dragged in the open popover, and let go.
+        let feather = MaskEdge {
+            feather: if cancel { 0.6 } else { 0.3 },
+            ..MaskEdge::default()
+        };
+        {
+            let pick = e.active_pick_mut().expect("the pick");
+            pick.edge_open = true;
+            pick.edge = feather;
+        }
+        frame(e);
+        let g = e
+            .selection
+            .pending
+            .as_ref()
+            .expect("refining")
+            .call
+            .generation;
+        if cancel {
+            e.selection.cancel();
+        } else {
+            finish(e, g, Err(Failure::Failed("no".into())));
+        }
+        for _ in 0..3 {
+            frame(e);
+        }
+        assert!(
+            e.selection.pending.is_none(),
+            "asked again by itself (cancelled: {cancel})"
+        );
+        if !cancel {
+            assert!(e.selection.failure.is_some(), "the failure stays shown");
+        }
+        e.selection.failure = None;
+    }
+}
+
+#[test]
+fn in_flight_edge_edits_are_preserved_when_previous_refinement_lands() {
+    use rawmakase_extensions::protocol::method::{MaskEdge, MaskEdgeMode};
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.begin_aiming(tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.4, 0.4], true);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: generated(200).id,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "first".into(),
+            },
+            candidate: None,
+            candidates: Some(1),
+        }),
+    );
+
+    let first_edge = MaskEdge {
+        mode: MaskEdgeMode::Soft,
+        shift: 0.0,
+        feather: 0.2,
+    };
+    e.refine_last_pick(first_edge);
+    assert!(e.selection.is_refining_pick());
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+
+    // While `first_edge` is still running, the user drags Feather further.
+    let newer_edge = MaskEdge {
+        mode: MaskEdgeMode::Soft,
+        shift: 0.0,
+        feather: 0.6,
+    };
+    {
+        let pick = e
+            .active_pick_mut()
+            .expect("pick stays active while refining");
+        pick.edge = newer_edge;
+        pick.edge_open = true;
+    }
+
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: generated(180).id,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "refined-1".into(),
+            },
+            candidate: None,
+            candidates: Some(1),
+        }),
+    );
+    let pick = e
+        .active_pick_mut()
+        .expect("pick stays active after landing");
+    assert_eq!(pick.applied_edge, first_edge);
+    assert_eq!(pick.edge, newer_edge);
+    assert!(pick.edge_open);
+}
+
+#[test]
+fn deleting_or_inverting_selected_object_does_not_leave_prompting_waiting() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.begin_aiming(tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.4, 0.4], true);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: generated(200).id,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "obj-0".into(),
+            },
+            candidate: None,
+            candidates: None,
+        }),
+    );
+    e.follow_selected_object();
+    assert!(e.selection.prompting.is_some());
+    assert!(!e.selection.waits_for_a_part());
+
+    // Inverting the selected Object component should re-attach prompting with
+    // the new invert flag instead of leaving it stuck waiting for a first part.
+    e.change_edit(None, |r| {
+        r.masks[0].components[0].invert ^= true;
+    });
+    e.follow_selected_object();
+    assert!(
+        !e.selection.waits_for_a_part(),
+        "inverting Object must not leave prompting waiting for a part"
+    );
+    let p = e
+        .selection
+        .prompting
+        .as_ref()
+        .expect("still attached to the inverted Object");
+    assert!(p.parts.made.unwrap().invert);
+
+    // Add a Brush component after the Object, then delete the Object so the
+    // Brush shifts into index 0 (same `(mask, 0)`). Prompting must end.
+    e.change_edit(None, |r| {
+        r.masks[0]
+            .components
+            .push(MaskComponent::new(MaskShape::Brush {
+                strokes: Vec::new(),
+            }));
+    });
+    e.change_edit(None, |r| {
+        r.masks[0].components.remove(0);
+    });
+    e.follow_selected_object();
+    assert!(
+        e.selection.prompting.is_none(),
+        "deleting Object when another shape shifts into index 0 must end prompting"
+    );
+}
+
+#[test]
+fn discard_raster_preserves_parts_held_by_active_prompting() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.begin_aiming(tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.2, 0.2], true);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    let first = generated(180);
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: first.id,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "p1".into(),
+            },
+            candidate: None,
+            candidates: None,
+        }),
+    );
+    // Shift-add a second part with complementary coverage so the union gets its
+    // own raster and `second_id` is only held by active `prompting.parts`.
+    e.aim_click([0.8, 0.8], Pick::Another);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    let second_id = mask_assets::register(Bitmap {
+        width: 4,
+        height: 3,
+        channels: 1,
+        depth: 1,
+        data: vec![0, 0, 0, 0, 0, 0, 220, 220, 220, 220, 220, 220],
+    })
+    .unwrap();
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: second_id.clone(),
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "p2".into(),
+            },
+            candidate: None,
+            candidates: None,
+        }),
+    );
+    assert!(e.selection.pending.is_none());
+    let edit = &e.core.document.edit;
+    assert!(
+        !edit.recipe().mask_asset_ids().any(|id| id == second_id),
+        "private part raster must not be in the current recipe"
+    );
+    assert!(
+        !edit
+            .history()
+            .saved(edit.recipe())
+            .mask_asset_ids()
+            .contains(second_id.as_str()),
+        "private part raster must not be in History"
+    );
+    // Attempting to discard a part raster held by active prompting must keep it.
+    e.discard_raster(&second_id);
+    assert!(
+        crate::storage::mask_assets::resolve_coverage(&second_id).is_ok(),
+        "part raster held by active prompting was evicted"
+    );
+}
+
+#[test]
+fn deselect_auto_step_down_stops_if_extension_ignores_candidate() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.begin_aiming(tile(e, "Object", Target::NewMask));
+    e.prompt_click([0.4, 0.4], true);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: generated(200).id,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "p1".into(),
+            },
+            candidate: Some(1),
+            candidates: Some(2),
+        }),
+    );
+
+    // Deselect with full coverage (wiping the mask) and candidate: Some(2).
+    // First empty result steps down to candidate: Some(1).
+    let full_id = mask_assets::register(Bitmap {
+        width: 4,
+        height: 3,
+        channels: 1,
+        depth: 1,
+        data: vec![255u8; 12],
+    })
+    .unwrap();
+    e.selection.deselect = true;
+    e.prompt_click([0.4, 0.4], true);
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: full_id,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "rm-1".into(),
+            },
+            candidate: Some(2),
+            candidates: Some(3),
+        }),
+    );
+    let pending = e
+        .selection
+        .pending
+        .as_ref()
+        .expect("should step down once to candidate 1");
+    assert_eq!(pending.candidate, Some(1));
+    let g = pending.call.generation;
+
+    // Extension ignores candidate=1 and returns candidate=2 again with a fresh
+    // registered raster: the union runs cleanly and the step-down guard stops it.
+    let full_id_2 = mask_assets::register(Bitmap {
+        width: 4,
+        height: 3,
+        channels: 1,
+        depth: 1,
+        data: vec![255u8; 12],
+    })
+    .unwrap();
+    let steps_before = e.core.document.edit.history().steps().1;
+    finish(
+        e,
+        g,
+        Ok(Generated {
+            id: full_id_2,
+            width: 4,
+            height: 3,
+            source: BitmapSource {
+                feature: FEATURE_OBJECT.into(),
+                model: "test@0".into(),
+                input: "rm-2".into(),
+            },
+            candidate: Some(2),
+            candidates: Some(3),
+        }),
+    );
+    assert!(
+        e.selection.pending.is_none(),
+        "step-down must stop when candidate does not strictly decrease"
+    );
+    assert!(
+        e.core.document.edit.history().steps().1 > steps_before,
+        "retry result must apply cleanly rather than failing on a missing raster"
+    );
+}
+
+/// What the model is given changes with Infrared Dust Removal, which heals a scan's
+/// pixels before they are sent: its switch, and its sensitivity while it is on. A
+/// sensitivity kept while it is off changes nothing.
+#[test]
+fn infrared_dust_removal_is_part_of_what_the_model_is_given() {
+    use crate::model::infrared_dust::InfraredDust;
+    let with = |dust| crate::model::recipe::Recipe {
+        infrared_dust: dust,
+        ..Default::default()
+    };
+    let off = super::content(&with(InfraredDust::default()));
+    let on = super::content(&with(InfraredDust::new(true, 50.)));
+    assert_ne!(off, on);
+    assert_ne!(on, super::content(&with(InfraredDust::new(true, 80.))));
+    assert_eq!(off, super::content(&with(InfraredDust::new(false, 80.))));
 }

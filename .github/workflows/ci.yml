@@ -70,6 +70,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
+          rustup target add wasm32-unknown-unknown
       # Only pushes to main save caches: pull requests restore main's, and
       # release validation would save caches nothing else restores.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -84,6 +85,8 @@ jobs:
           test -n "$msrv" || { echo "Cargo.toml declares no rust-version"; exit 1; }
           rustup toolchain install "$msrv" --profile minimal
           cargo +"$msrv" check --locked --all-targets
+          cargo +"$msrv" check --locked -p rawmakase-app --all-targets
+          cargo +"$msrv" check --locked -p rawmakase --no-default-features --all-targets
           cargo +"$msrv" check --locked -p rawmakase-cli --all-targets
       - run: cargo fmt --check
       # The model, file formats, the catalog, the protocol crate, the standalone
@@ -118,7 +121,13 @@ jobs:
           cargo test --locked --lib --tests -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12
           cargo test --locked --lib --bins --tests -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi
           cargo test --locked --doc -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi
+      - name: Check rawmakase-wasm (native + wasm32)
+        run: |
+          cargo clippy --locked --all-targets -p rawmakase-wasm -- -D warnings
+          cargo test --locked --lib -p rawmakase-wasm
+          cargo clippy --locked --target wasm32-unknown-unknown -p rawmakase-wasm -- -D warnings
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy --locked --all-targets -p rawmakase --no-default-features -- -D warnings
       # The app's tests run `rawmakase mcp`, which runs this program from
       # beside it in target/debug, and the MIDI and AI masks programs found
       # there.
@@ -129,8 +138,9 @@ jobs:
       # libheif, installed above, decodes the HEIC pixel tests, which fail
       # here rather than skip without it.
       - run: |
-          PATH="/usr/bin/vendor_perl:$PATH" cargo test --locked --lib --bins --tests -p rawmakase -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-ai-masks
-          cargo test --locked --doc -p rawmakase -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-ai-masks
+          PATH="/usr/bin/vendor_perl:$PATH" cargo test --locked --lib --bins --tests -p rawmakase -p rawmakase-app -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-ai-masks
+          cargo test --locked --doc -p rawmakase -p rawmakase-app -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-ai-masks
+          cargo test --locked --lib --bins -p rawmakase --no-default-features
         env:
           RAWMAKASE_REQUIRE_EXIFTOOL: "1"
           RAWMAKASE_REQUIRE_HEIF: "1"
@@ -192,7 +202,13 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
       - if: steps.source.outputs.windows == 'true'
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo check --locked -p rawmakase-app --all-targets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo check --locked -p rawmakase --no-default-features --all-targets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # The catalog commits with synchronous=FULL into tempfile directories.
       # %TEMP% is on C:, the runner's OS disk, where each flush is slow, and
       # Defender scans every file created there: the catalog and library tests
@@ -450,12 +466,14 @@ jobs:
       - run: |
           cargo test --locked --lib --bins --tests -p rawmakase-decode
           cargo test --locked --doc -p rawmakase-decode
-      # The standalone headless CLI, with its server mode and S3 output,
-      # builds and runs on a bare Ubuntu runner with no X11, Wayland, GTK,
-      # LibRaw or Little CMS dev packages installed.
+      # The standalone headless CLI, headless desktop core (`rawmakase-app`), and
+      # root desktop crate with `--no-default-features` all build and pass tests
+      # on a bare Ubuntu runner with no X11, Wayland, GTK, LibRaw or Little CMS
+      # dev packages installed.
       - run: |
-          cargo test --locked --lib --bins --tests -p rawmakase-cli
-          cargo test --locked --doc -p rawmakase-cli
+          cargo test --locked --lib --bins --tests -p rawmakase-cli -p rawmakase-app
+          cargo test --locked --doc -p rawmakase-cli -p rawmakase-app
+          cargo test --locked --lib --bins -p rawmakase --no-default-features
 
   examples:
     name: Reference apps
@@ -539,4 +557,4 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source-ref || github.sha }}
-      - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5

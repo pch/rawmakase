@@ -837,6 +837,7 @@ fn malformed_requests_are_refused_without_touching_the_engine() {
                 points: vec![],
                 bounds: None,
             },
+            edge: None,
         },
     };
     let answer = send(&serde_json::to_vec(&request).unwrap());

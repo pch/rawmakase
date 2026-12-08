@@ -17,21 +17,20 @@ struct Params {
     // `view` 1 or 2 writes the highlights' or the shadows' threshold view into
     // `view_out` instead, judged against `judge`.
     peak: f32, headroom: f32, master: u32, view: u32,
-    // Linear ProPhoto to linear sRGB primaries, row by row.
+    // Linear ProPhoto to linear sRGB primaries, row by row, then the view and marks'
+    // thresholds and headroom: light at `beyond_at` (`HIGHLIGHT_CLIP` × peak) or above
+    // shows as beyond the headroom, a channel at or below `crushed_at` as crushed in
+    // Melissa RGB, and `judge` is the headroom light is judged by.
     m00: f32, m01: f32, m02: f32, m10: f32,
     m11: f32, m12: f32, m20: f32, m21: f32,
-    m22: f32, pad2: u32, pad3: u32, pad4: u32,
-    // The view's rule: light at `beyond_at` (`HIGHLIGHT_CLIP` × peak) or above shows
-    // as beyond the headroom, a channel at or below `low` (`SHADOW_CLIP` linear) as
-    // crushed. Its colors, packed as `unpack4x8unorm` reads them: `rendered::HdrLight`'s
-    // and, with `visualize`, `HDR_STOP_COLORS` from 0 to 3.
-    beyond_at: f32, low: f32, visualize: u32, within: u32,
-    beyond: u32, stop0: u32, stop1: u32, stop2: u32,
-    // `judge`: the headroom the view and the marks judge light by. `marks` draws the
-    // clipping warning into the window's master: 1 its light (as the view's), 2 its
-    // shadows, where all three channels are at or below `crushed_at`, in `shadow`.
-    stop3: u32, judge: f32, marks: u32, crushed_at: f32,
-    shadow: u32, pad5: u32, pad6: u32, pad7: u32,
+    m22: f32, beyond_at: f32, crushed_at: f32, judge: f32,
+    // `visualize` 1 colors light by its stop; `marks` draws the clipping warning into
+    // the window's master (1 its light, 2 its shadows). Colors are packed as
+    // `unpack4x8unorm` reads them: `rendered::HdrLight`'s, `HDR_STOP_COLORS` 0–3, and
+    // `ClipOverlay::SHADOW_COLOR`.
+    visualize: u32, marks: u32, within: u32, beyond: u32,
+    stop0: u32, stop1: u32, stop2: u32, stop3: u32,
+    shadow: u32, pad1: u32, pad2: u32, pad3: u32,
 };
 @group(0) @binding(0) var<storage, read_write> pixels: array<f32>;
 @group(0) @binding(1) var<storage, read_write> scratch: array<f32>;
@@ -169,7 +168,7 @@ fn present(@builtin(global_invocation_id) id: vec3<u32>) {
     if p.view != 0u {
         var judged = hdr_mark(c).rgb;
         if p.view == 2u {
-            judged = select(vec3(0.0), vec3(1.0), c > vec3(p.low));
+            judged = select(vec3(0.0), vec3(1.0), c > vec3(p.crushed_at));
         }
         // No photo: unclipped, as `view_hdr` shows a pixel the master marks NaN.
         if outside {

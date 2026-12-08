@@ -6,7 +6,9 @@
 //! itself: a tile then costs what a small render costs, whatever the photo's size.
 //! The copy is made as Auto tone makes its own: the photo's highlights recovered,
 //! then reduced, with its `recovered` slot pointing at itself so they are not
-//! recovered twice. It is marked `fast`, so sharpening, grain, noise reduction and
+//! recovered twice. A film scan's copy is reduced from the image its Infrared Dust
+//! Removal healed, as the tile's settings ask, so tiles show what the photo renders
+//! (the reduced copy has no plane of its own to heal from). It is marked `fast`, so sharpening, grain, noise reduction and
 //! Texture are sized in the photo's pixels, as for a reduced decode.
 //!
 //! The copy shares the photo's metadata, and with it the photo's Auto CA
@@ -16,7 +18,7 @@
 //! The renderer keeps its own [`PreviewRenderer`] on the CPU, so tiles never take
 //! the main view's cached stages or its GPU. AI Denoise is not applied (a reduced
 //! image never fits its source). An HDR edit's tile is its SDR rendition.
-use super::{PreviewRenderer, pipeline::preview, quality::recovered};
+use super::{PreviewRenderer, pipeline::preview, quality::source_recovered};
 use crate::camera_data::CameraImage;
 use crate::model::recipe::Recipe;
 use crate::rendered::Rendered;
@@ -39,9 +41,11 @@ pub struct ThumbnailRenderer {
 }
 
 /// The reduced copy and the photo it was made from, by its allocation, held
-/// weakly so the copy never keeps the photo.
+/// weakly so the copy never keeps the photo, and the Infrared Dust Removal it was
+/// healed by ([`super::retouch::infrared::applies`]).
 struct Source {
     photo: Weak<CameraImage>,
+    dust: Option<u32>,
     copy: Arc<CameraImage>,
 }
 
@@ -69,7 +73,7 @@ impl ThumbnailRenderer {
     ) -> Result<Rendered> {
         cancel.check("Cancelled")?;
         Self::prime(photo, recipe);
-        let copy = self.copy_of(photo, cancel)?;
+        let copy = self.copy_of(photo, recipe, cancel)?;
         let shown = recipe.as_rendered();
         let geometry = super::Geometry::new(&copy, &shown, 0);
         let (long, short) = (
@@ -81,33 +85,37 @@ impl ThumbnailRenderer {
         self.renderer.render(&copy, recipe, edge, None, cancel)
     }
 
-    /// The reduced copy of `photo`, made when the one kept is of another photo.
+    /// The reduced copy of `photo` for `recipe`, made when the one kept is of another
+    /// photo or another Infrared Dust Removal.
     fn copy_of(
         &mut self,
         photo: &Arc<CameraImage>,
+        recipe: &Recipe,
         cancel: Cancel<'_>,
     ) -> Result<Arc<CameraImage>> {
+        let dust = super::retouch::infrared::applies(photo, &recipe.infrared_dust);
         let kept = self
             .source
             .as_ref()
-            .is_some_and(|s| std::ptr::eq(s.photo.as_ptr(), Arc::as_ptr(photo)));
+            .is_some_and(|s| std::ptr::eq(s.photo.as_ptr(), Arc::as_ptr(photo)) && s.dust == dust);
         if !kept {
             // Let go of the last photo's copy and caches before making the next.
             self.source = None;
             self.renderer = PreviewRenderer::default();
             self.source = Some(Source {
                 photo: Arc::downgrade(photo),
-                copy: Arc::new(reduced(photo, cancel)?),
+                dust,
+                copy: Arc::new(reduced(photo, recipe, cancel)?),
             });
         }
         Ok(self.source.as_ref().expect("kept or made").copy.clone())
     }
 }
 
-/// `photo` with its highlights recovered, reduced to [`SOURCE_EDGE`] and marked
-/// `fast`; its own recovered image is itself.
-fn reduced(photo: &CameraImage, cancel: Cancel<'_>) -> Result<CameraImage> {
-    let mut small = preview(&*recovered(photo, cancel)?, SOURCE_EDGE);
+/// `photo` with its highlights recovered and its dust healed as `recipe` asks,
+/// reduced to [`SOURCE_EDGE`] and marked `fast`; its own recovered image is itself.
+fn reduced(photo: &CameraImage, recipe: &Recipe, cancel: Cancel<'_>) -> Result<CameraImage> {
+    let mut small = preview(&*source_recovered(photo, recipe, cancel)?, SOURCE_EDGE);
     small.fast = true;
     // One buffer for the copy and its recovered image.
     small.pixels.share();
@@ -119,6 +127,7 @@ fn reduced(photo: &CameraImage, cancel: Cancel<'_>) -> Result<CameraImage> {
 mod tests {
     use super::*;
     use crate::camera_data::Metadata;
+    use crate::develop::quality::recovered;
     use std::sync::atomic::AtomicBool;
 
     /// A `w` × `h` photo with fine detail, a gradient and some clipped highlights.
@@ -153,6 +162,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }
     }
 
@@ -325,7 +335,7 @@ mod tests {
         );
         // Cancelled after the copy is made: the render itself stops.
         cancel.store(false, std::sync::atomic::Ordering::Relaxed);
-        let copy = t.copy_of(&im, Cancel::NEVER).unwrap();
+        let copy = t.copy_of(&im, &Recipe::default(), Cancel::NEVER).unwrap();
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(
             t.renderer

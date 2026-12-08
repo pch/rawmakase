@@ -240,7 +240,7 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
     ) -> Result<()> {
         use super::recipe::RenderedRecipe;
-        let recovered = quality::recovered(image, cancel)?;
+        let recovered = quality::source_recovered(image, recipe, cancel)?;
         let d = recipe.denoise_with(ai.filter(|a| a.fits(image)));
         if let Some(old) = self.retouch.replaced_by(&recovered, d.as_ref()) {
             let old_key = super::stage_cache::ImageKey::cpu(&old);
@@ -305,7 +305,7 @@ impl PreviewRenderer {
         if d.chroma.is_none() && d.luminance.is_none() {
             return Ok(None);
         }
-        let recovered = quality::recovered(image, cancel)?;
+        let recovered = quality::source_recovered(image, &resolved.recipe, cancel)?;
         if self.retouch.has_denoised(&recovered, &d)
             || !self
                 .backend
@@ -689,6 +689,13 @@ impl PreviewRenderer {
         let out = self.render_in(image, recipe, max_edge, region, cancel, None, None)?;
         self.view_of(out, recipe.hdr.peak())
     }
+    /// Drops cached per-region geometry samples while keeping photo-wide
+    /// preparations (retouched source, measurements, texture). Used by strip
+    /// loops where each strip has unique coordinates and is never reused.
+    pub(crate) fn clear_region_samples(&mut self) {
+        self.cache.samples.clear();
+        self.cache.masks.clear();
+    }
     /// As [`Self::render`], presented into a texture for `display` when the GPU renders
     /// the recipe, and otherwise as pixels.
     pub fn render_to(
@@ -832,10 +839,9 @@ impl PreviewRenderer {
     ) -> Result<(Option<&'a gpu::Display>, Option<f32>)> {
         match (self.threshold, self.hdr_threshold()) {
             (Some(_), _) if hdr.is_some() => Err(quality::HdrNotOnGpu.into()),
-            (Some(_), Some(judge)) => Ok((
-                Some(display.unwrap_or(&gpu::READ_BACK)),
-                Some(judge.headroom),
-            )),
+            // `master_hdr` and `present_hdr_view` ignore `hdr` (the view uses
+            // `judge.headroom`), so `Some(1.)` merely selects the HDR master stage path.
+            (Some(_), Some(_)) => Ok((Some(display.unwrap_or(&gpu::READ_BACK)), Some(1.))),
             _ => Ok((display, hdr)),
         }
     }
@@ -855,6 +861,9 @@ impl PreviewRenderer {
         self.backend.used_gpu = false;
         cancel.check("Render superseded")?;
         let recipe = &recipe.checked()?;
+        if hdr.is_some() && !self.backend.has_gpu() {
+            return Err(quality::HdrNotOnGpu.into());
+        }
         self.hdr_files.keep_only(image);
         if let Some(headroom) = hdr
             && image.metadata.hdr_source.is_some()
@@ -1058,6 +1067,9 @@ impl PreviewRenderer {
         let recipe = shown.as_ref();
         self.backend.used_gpu = false;
         let recipe = &recipe.checked()?;
+        if hdr.is_some() && !self.backend.has_gpu() {
+            return Err(quality::HdrNotOnGpu.into());
+        }
         self.hdr_files.keep_only(image);
         if let Some(headroom) = hdr
             && image.metadata.hdr_source.is_some()
@@ -1528,6 +1540,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }
     }
     /// The GPU renders the HDR master of what the CPU's master renders, no more: a look's
@@ -1636,6 +1649,37 @@ mod tests {
         };
         assert_eq!(master(&p, false), "This HDR file's light was not decoded");
         assert_ne!(master(&p, true), "This HDR file's light was not decoded");
+    }
+    /// Without a GPU, an HDR threshold view goes straight to the CPU master without
+    /// first building a Fit pyramid or sampling the photo on the GPU path.
+    #[test]
+    fn a_cpu_only_hdr_threshold_view_skips_gpu_stage_prep() {
+        use crate::camera_profiles::CameraProfile;
+        let mut im = image(64, 48, 0.3);
+        im.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let mut recipe = Recipe {
+            profile: CameraProfile::camera_matrix_default(&im.metadata).map(Arc::new),
+            ..Default::default()
+        };
+        recipe.hdr.enabled = true;
+        let mut p = PreviewRenderer::default();
+        p.set_threshold(Some(crate::rendered::ClipSide::Highlights));
+        p.set_threshold_hdr(Some(super::super::HdrThreshold {
+            headroom: 2.,
+            visualize: false,
+        }));
+        let _ = p.render(&im, &recipe, 32, None, Cancel::NEVER).unwrap();
+        assert!(
+            p.pyramid.is_none(),
+            "no Fit pyramid built before CPU master"
+        );
+        let _ = p
+            .render_region_preview(&im, &recipe, [0, 0, 32, 24], Cancel::NEVER)
+            .unwrap();
+        assert!(
+            p.pyramid.is_none(),
+            "no drag-preview pyramid built before CPU master"
+        );
     }
     /// Point Color's Visualize Range draws on sRGB values: a threshold view, which
     /// renders in ProPhoto, judges the swatches as they adjust the photo, as an export

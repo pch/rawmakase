@@ -11,6 +11,7 @@ use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{collapsed_adjustment_section, segmented, toolbar_action_sized};
 use crate::app::worker::AutoKind;
+use crate::camera_data::Metadata;
 use crate::model::negative::{FilmType, UNPICKED_BASE, grey_before};
 use crate::model::recipe::Recipe;
 use eframe::egui::{self, Sense, Vec2};
@@ -58,6 +59,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
     step: &mut StepName,
     r: &mut Recipe,
     view: &mut ViewState,
+    metadata: Option<&Metadata>,
     facts: &View,
     palette: &theme::Palette,
 ) -> Vec<Action> {
@@ -76,6 +78,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 Film::Colour => Some(FilmType::Colour),
                 Film::BlackWhite => Some(FilmType::BlackWhite),
             };
+            // Carry an earlier-release conversion into this photo's decode before
+            // switching film, so channel averaging and levels stay in linear light.
+            if let (Some(m), Some(_), Some(n)) = (metadata, kind, r.negative.as_mut()) {
+                *n = n.for_photo(m);
+            }
             r.set_negative_film(kind);
             step.name(STEP.into(), film.label().into());
         }
@@ -101,8 +108,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
                             "Clear the picked base: the frame's thinnest film is black again",
                         );
                     if clear.clicked() {
+                        // Carry an earlier-release conversion into this photo's decode
+                        // first, so clearing the base keeps the midtones in linear light.
+                        let current = metadata.map_or_else(|| n.clone(), |m| n.for_photo(m));
                         r.negative =
-                            Some(n.with_base(UNPICKED_BASE, grey_before(r.camera_exposure)));
+                            Some(current.with_base(UNPICKED_BASE, grey_before(r.camera_exposure)));
                         step.name(STEP.into(), "Film Base".into());
                     }
                 }
@@ -132,11 +142,26 @@ pub(in crate::app::develop::panels::inspector) fn show(
             note(ui, refusal_text(refusal), palette.warning());
         }
         // The levels Auto measures, and Auto at the row's end, as Basic's sits at its
-        // heading's.
-        control_row(ui, "Levels", |ui| {
-            match n.levels_measured() {
-                false => soft(ui, "Not measured", Tone::LABEL),
-                true => soft(ui, "Measured", Tone::TEXT),
+        // heading's. In a narrow panel, where the status doesn't fit beside Auto,
+        // it goes on a line of its own under it.
+        let (status, tone) = match n.levels_measured() {
+            false => ("Not measured", Tone::LABEL),
+            true => ("Measured", Tone::TEXT),
+        };
+        let status_below = control_row(ui, "Levels", |ui| {
+            let status_width = ui
+                .painter()
+                .layout_no_wrap(
+                    status.to_owned(),
+                    egui::FontId::proportional(text::SMALL),
+                    egui::Color32::PLACEHOLDER,
+                )
+                .size()
+                .x;
+            let status_below =
+                status_width + ui.spacing().item_spacing.x + 52. > ui.available_width();
+            if !status_below {
+                soft(ui, status, tone);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let auto = toolbar_action_sized(
@@ -159,7 +184,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     actions.push(Action::Auto(AutoKind::Negative));
                 }
             });
+            status_below
         });
+        if status_below {
+            control_row(ui, "", |ui| soft(ui, status, tone));
+        }
         if facts.holder_in_crop {
             note(
                 ui,
@@ -194,7 +223,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
         r.negative = None;
     }
     // Turned off, reset or undone, the conversion takes its picker with it
-    // (`Editor::finish_edit_frame` puts it away too, for undo).
+    // (`Editor::reconcile_view` puts it away too, for undo).
     if r.negative.is_none() && view.is(Tool::FilmBase) {
         view.set_tool(Tool::None);
     }

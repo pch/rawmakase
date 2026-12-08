@@ -22,8 +22,8 @@ fn exported_trip() -> anyhow::Result<(tempfile::TempDir, Editor, FolderRemoval)>
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library::Library::load(&path, ctx)?));
-    let session = &editor.library.as_ref().unwrap().session;
+    editor.set_library(library::Library::load(&path, ctx)?);
+    let session = &editor.core.library.as_ref().unwrap().session;
     let trip: std::collections::HashSet<_> = session
         .folders()
         .iter()
@@ -42,7 +42,7 @@ fn exported_trip() -> anyhow::Result<(tempfile::TempDir, Editor, FolderRemoval)>
         empty_root: None,
         exported: export.removal.clone(),
     };
-    assert!(editor.activity.begin_dialog());
+    assert!(editor.core.activity.begin_dialog());
     editor.catalog_exported(Ok(Some(Exported {
         export,
         removal: Some(removal.clone()),
@@ -53,25 +53,25 @@ fn exported_trip() -> anyhow::Result<(tempfile::TempDir, Editor, FolderRemoval)>
 #[test]
 fn an_export_ends_its_activity_and_offers_the_folders_removal() -> anyhow::Result<()> {
     let (_dir, mut editor, removal) = exported_trip()?;
-    assert!(!editor.activity.is_busy());
+    assert!(!editor.core.activity.is_busy());
     let Some(Modal::CatalogExported(exported)) = &editor.modal else {
         panic!("no export dialog");
     };
     assert_eq!(exported.removal.as_ref(), Some(&removal));
     assert!(
-        editor.messages.line().contains("Exported 1 photo"),
+        editor.core.messages.line().contains("Exported 1 photo"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
 
     // A failure, or a panic, ends it too.
-    assert!(editor.activity.begin_dialog());
+    assert!(editor.core.activity.begin_dialog());
     editor.catalog_exported(Err("Stopped unexpectedly: boom".into()));
-    assert!(!editor.activity.is_busy());
+    assert!(!editor.core.activity.is_busy());
     assert!(
-        editor.messages.line().contains("boom"),
+        editor.core.messages.line().contains("boom"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
     Ok(())
 }
@@ -81,7 +81,7 @@ fn an_exported_folder_changed_since_is_not_removed() -> anyhow::Result<()> {
     let (_dir, mut editor, removal) = exported_trip()?;
     editor.modal = None;
     let away = {
-        let session = &editor.library.as_ref().unwrap().session;
+        let session = &editor.core.library.as_ref().unwrap().session;
         session
             .photos()
             .iter()
@@ -89,28 +89,30 @@ fn an_exported_folder_changed_since_is_not_removed() -> anyhow::Result<()> {
             .unwrap()
             .id
     };
-    let library = editor.library.as_mut().unwrap();
+    let library = editor.core.library.as_mut().unwrap();
     library
         .session
         .set_ratings(&[(away, 5, 0, String::new())])?;
     editor.remove_folders(&removal);
-    let session = &editor.library.as_ref().unwrap().session;
+    let session = &editor.core.library.as_ref().unwrap().session;
     assert_eq!(session.photos().len(), 2);
     assert!(
         editor
+            .core
             .messages
             .line()
             .contains("changed since it was exported"),
         "{}",
-        editor.messages.line()
+        editor.core.messages.line()
     );
 
-    let library = editor.library.as_mut().unwrap();
+    let library = editor.core.library.as_mut().unwrap();
     library
         .session
         .set_ratings(&[(away, 0, 0, String::new())])?;
     editor.remove_folders(&removal);
     let names: Vec<_> = editor
+        .core
         .library
         .as_ref()
         .unwrap()

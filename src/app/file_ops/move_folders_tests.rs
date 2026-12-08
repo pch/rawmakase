@@ -45,7 +45,7 @@ fn several_folders_move_into_another_root_with_one_question() -> anyhow::Result<
     let day = folder(&e, "2023/2023-04-21").unwrap();
     let set = chosen(mine, &["2023/2023-04-20", "2023/2023-04-21"]);
     // Both shown, as when chosen in the Folders panel.
-    e.library.as_mut().unwrap().select_folders_for_tests(&[
+    e.core.library.as_mut().unwrap().select_folders_for_tests(&[
         &format!("root:{mine}/2023/2023-04-20"),
         &format!("root:{mine}/2023/2023-04-21"),
     ]);
@@ -71,11 +71,20 @@ fn several_folders_move_into_another_root_with_one_question() -> anyhow::Result<
     e.request_folders_move(set, other, String::new());
     settle(&mut e);
     confirm(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("elsewhere/2023-04-20/a.xmp").is_file());
     assert!(d.path().join("elsewhere/2023-04-21/sub/c.RAF").is_file());
     assert!(d.path().join("photos/2023/2023-04-22/d.RAF").is_file());
-    let path = |id| e.library.as_ref().unwrap().photo(id).unwrap().path.clone();
+    let path = |id| {
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .photo(id)
+            .unwrap()
+            .path
+            .clone()
+    };
     assert_eq!(
         path(a).canonicalize()?,
         d.path().join("elsewhere/2023-04-20/a.RAF").canonicalize()?
@@ -87,9 +96,9 @@ fn several_folders_move_into_another_root_with_one_question() -> anyhow::Result<
             .canonicalize()?
     );
     assert_eq!(folder(&e, "2023-04-21"), Some(day), "the same folder");
-    assert_eq!(e.messages.line(), "Moved 2 folders into elsewhere");
+    assert_eq!(e.core.messages.line(), "Moved 2 folders into elsewhere");
     // What was shown still is, where the folders went.
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let mut shown = library.selected_folder_keys();
     shown.sort();
     assert_eq!(
@@ -121,11 +130,11 @@ fn a_folder_that_can_t_go_stays_and_the_others_move() -> anyhow::Result<()> {
         "{lines:?}"
     );
     confirm(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("elsewhere/2023-04-20/a.RAF").is_file());
     assert!(d.path().join("photos/2023/2023-04-21/b.RAF").is_file());
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "Moved 1 of 2 folders into elsewhere · 2023-04-21 stayed: \
          A file or folder named 2023-04-21 is already there."
     );
@@ -133,8 +142,8 @@ fn a_folder_that_can_t_go_stays_and_the_others_move() -> anyhow::Result<()> {
     e.request_folders_move(chosen(mine, &["2023/2023-04-21"]), other, String::new());
     settle(&mut e);
     assert!(!e.file_ops.confirming());
-    assert!(!e.activity.is_busy());
-    let line = e.messages.line();
+    assert!(!e.core.activity.is_busy());
+    let line = e.core.messages.line();
     assert!(line.starts_with("Folder not moved: "), "{line}");
     assert!(line.contains("already there"), "{line}");
     // A folder and one inside it refuse them all.
@@ -144,7 +153,7 @@ fn a_folder_that_can_t_go_stays_and_the_others_move() -> anyhow::Result<()> {
         String::new(),
     );
     settle(&mut e);
-    let line = e.messages.line();
+    let line = e.core.messages.line();
     assert!(line.contains("“2023-04-21” is inside “2023”"), "{line}");
     Ok(())
 }
@@ -165,12 +174,12 @@ fn a_folder_that_doesn_t_move_when_its_turn_comes_stays_and_the_rest_go() -> any
     // The second's name is taken there while the question is open.
     std::fs::write(d.path().join("elsewhere/2023-04-21"), b"notes")?;
     confirm(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("elsewhere/2023-04-20/a.RAF").is_file());
     assert!(d.path().join("photos/2023/2023-04-21/b.RAF").is_file());
     assert!(d.path().join("elsewhere/2023-04-22/d.RAF").is_file());
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "Moved 2 of 3 folders into elsewhere · 2023-04-21 not moved: \
          A file or folder named 2023-04-21 is already there."
     );
@@ -224,10 +233,8 @@ fn shots_of_moving_several_folders() -> anyhow::Result<()> {
         &["2023/2023-04-20", "2023/2023-04-21", "2023/2023-04-22"],
     );
     let load = |e: &mut Editor, ctx: &eframe::egui::Context| {
-        e.library = Some(Box::new(
-            crate::app::library::Library::load(&path, ctx.clone()).unwrap(),
-        ));
-        e.module = crate::app::Module::Library;
+        e.set_library(crate::app::library::Library::load(&path, ctx.clone()).unwrap());
+        e.core.module = crate::app::Module::Library;
         e.onboarding.visible = false;
     };
     let size = eframe::egui::Vec2::new(620., 560.);
@@ -252,7 +259,7 @@ fn shots_of_moving_several_folders() -> anyhow::Result<()> {
                 e.events(ctx);
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            assert!(e.file_ops.confirming(), "{}", e.messages.line());
+            assert!(e.file_ops.confirming(), "{}", e.core.messages.line());
         },
         |e, ctx| e.file_op_window(ctx),
     );

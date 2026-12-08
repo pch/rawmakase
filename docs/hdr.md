@@ -354,7 +354,7 @@ shows through: J no longer turns an HDR edit into its SDR rendition, whose rende
 then draws no warning of its own (`Editor::sdr_clipping`).
 
 Like Visualize HDR's overlay, which it shares slots and a key with
-(`hdr_preview::Marks`), the warning describes the master, so it shows wherever the
+(`develop::HdrMarks`), the warning describes the master, so it shows wherever the
 master renders, on an SDR display too (all light above white red, as at headroom 1),
 over the photo Develop renders (the edit, or Before alone); a side beside the edit
 shows its SDR rendition's warning (`Editor::hdr_side_refused`). Its key carries the
@@ -420,13 +420,13 @@ pass (`present_hdr.wgsl`) judges the limited master itself and writes the view i
 the texture the viewport draws, in place of the photo, with nothing read back, as the
 SDR view is presented. `threshold::view_hdr` is the reference: a render without a
 display reads the limited master back and judges it on the CPU, and where the port
-doesn't render the master, the CPU's (`render_hdr_preview`, `render_hdr_region`) is
-judged. While it shows, the
-window keeps asking for EDR, so macOS keeps reporting the headroom it marks by, and a
-headroom that moves by a tenth of a stop renders it again. The Basic panel's note says
-what it shows and what its colors mean. Where
-the master is refused (Whites above +50, say), the view judges the SDR rendition, and
-the Basic panel's note says why.
+doesn't render the master, the CPU's (`render_hdr`, `render_hdr_preview`,
+`render_hdr_region`) is judged. While it shows on an HDR-capable display, the window
+keeps asking for EDR, so macOS keeps reporting the headroom it marks by; for the
+highlights view, a headroom that moves by a tenth of a stop renders it again. The
+Basic panel's note says what the landed view shows and what its colors mean. Where the
+master is refused (Whites above +50, say), the view judges the SDR rendition, and the
+Basic panel's note falls back to its ordinary SDR presentation note.
 
 ## What the master renders
 

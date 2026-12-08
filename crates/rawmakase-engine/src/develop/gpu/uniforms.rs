@@ -141,17 +141,20 @@ uniform! {
         m20: f32,
         m21: f32,
         m22: f32,
-        pad2: u32,
-        pad3: u32,
-        pad4: u32,
-        /// The threshold view's rule ([`crate::develop::threshold::view_hdr`]):
         /// [`crate::rendered::HIGHLIGHT_CLIP`] times the peak, at or above which light
-        /// shows as beyond the headroom, and [`crate::rendered::SHADOW_CLIP`] linear,
-        /// at or below which a channel is crushed.
+        /// shows as beyond the headroom ([`crate::develop::threshold::view_hdr`]).
         beyond_at: f32,
-        low: f32,
+        /// The largest linear channel value counted as crushed in Melissa RGB, for
+        /// both the shadows' threshold view and the clipping warning.
+        crushed_at: f32,
+        /// The display headroom the view and the marks judge light by
+        /// ([`crate::develop::HdrThreshold`], [`crate::develop::HdrMarks`]).
+        judge: f32,
         /// 1 colors light by its stop, as Visualize HDR does.
         visualize: u32,
+        /// The clipping warning drawn into the window's master: 1 its light, 2 its
+        /// shadows ([`crate::rendered::hdr_clipping_mark`]).
+        marks: u32,
         /// The view's colors as `unpack4x8unorm` reads them ([`pack_color`]):
         /// [`crate::rendered::HdrLight`]'s, then [`crate::rendered::HDR_STOP_COLORS`].
         within: u32,
@@ -160,19 +163,11 @@ uniform! {
         stop1: u32,
         stop2: u32,
         stop3: u32,
-        /// The display headroom the view and the marks judge light by
-        /// ([`crate::develop::HdrThreshold`], [`crate::develop::HdrMarks`]).
-        judge: f32,
-        /// The clipping warning drawn into the window's master: 1 its light, 2 its
-        /// shadows ([`crate::rendered::hdr_clipping_mark`]).
-        marks: u32,
-        /// The largest value of a channel the warning counts as crushed.
-        crushed_at: f32,
         /// [`crate::rendered::ClipOverlay::SHADOW_COLOR`], packed.
         shadow: u32,
-        pad5: u32,
-        pad6: u32,
-        pad7: u32,
+        pad1: u32,
+        pad2: u32,
+        pad3: u32,
     }
 }
 

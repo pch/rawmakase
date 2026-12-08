@@ -232,4 +232,29 @@ mod tests {
         assert!((run_render(Some(&catalog_path), "catalog-saved")? - 0.9).abs() < 1e-4);
         Ok(())
     }
+
+    /// The command line deletes the backups earlier upgrades left once the
+    /// catalog opens again after an upgrade, keeping the one the upgrade wrote.
+    /// The session read again deletes none: the session that upgraded it may be
+    /// the one going on.
+    #[test]
+    fn the_command_line_keeps_only_the_newest_backup_and_a_reread_session_none() -> Result<()> {
+        let (f, earlier) = crate::catalog_session::upgrade_tests::with_earlier_backup()?;
+        let mut err = Vec::new();
+        let upgraded = super::open_catalog(&f.path, &mut err)?
+            .upgraded()
+            .cloned()
+            .unwrap();
+        assert!(String::from_utf8(err)?.contains("The older copy beside it"));
+        assert!(earlier.exists());
+        let location = crate::catalog::CatalogLocation::from(f.path.as_path());
+        let reread = crate::catalog_session::CatalogSession::open(&location)?;
+        assert!(reread.upgraded.is_none());
+        drop(reread);
+        assert!(earlier.exists());
+        drop(super::open_catalog(&f.path, &mut Vec::new())?);
+        assert!(!earlier.exists());
+        assert!(upgraded.backup.exists());
+        Ok(())
+    }
 }

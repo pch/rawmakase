@@ -41,6 +41,29 @@ fn camera_centre(m: &Metadata) -> [f32; 2] {
 fn camera_lens(m: &Metadata) -> Option<&LensCorrection> {
     (m.lens_stand_in.as_ref().or(m.lens.as_ref())).filter(|l| l.distortion.is_some())
 }
+/// The camera's fuller data ([`Metadata::lens_stand_in`], Sony's tables) as it renders
+/// in place of the Adobe profile Lightroom would use, when `rendered` is that data and
+/// the file's own correction has no distortion (Sony's bodies with interchangeable
+/// lenses, and the RX1 series): its distortion continued past the corner, as
+/// [`correction_from`] continues it for a profile with PreferMetadataDistort, which
+/// keeps this same table. The renderer frames it as it frames that profile
+/// ([`LensCorrection::profile_fill_scale`]), so a photo frames alike with and without
+/// the profile imported. `None` for any other correction: where the file's own
+/// correction carries the distortion (Sony's compacts), the table renders with its own
+/// framing, which is the camera's.
+pub fn stand_in_as_profile(m: &Metadata, rendered: &LensCorrection) -> Option<LensCorrection> {
+    let stand_in = m.lens_stand_in.as_ref().filter(|s| *s == rendered)?;
+    if m.lens.as_ref().is_some_and(|l| l.distortion.is_some()) {
+        return None;
+    }
+    let table = stand_in.distortion.as_ref()?;
+    let size = [m.width as f32, m.height as f32];
+    let end = stand_in.reach(size) * LensCorrection::ADOBE_MAX_FILL;
+    Some(LensCorrection {
+        distortion: Some(extend_builtin(table, end)),
+        ..stand_in.clone()
+    })
+}
 
 fn key(s: &str) -> String {
     s.to_ascii_lowercase()
@@ -260,6 +283,45 @@ enum LensEntries {
     Any,
 }
 
+/// Extends a camera's distortion table past its outermost knot along its final
+/// tangent out to `end`, as far as the values stay in [`Radial::VALUES`], so an
+/// imported profile with `PreferMetadataDistort` that zooms out past the corner
+/// follows the table's slope there instead of holding its corner value flat.
+fn extend_builtin(table: &Radial, end: f32) -> Radial {
+    let mut c = table.clone();
+    if !c.valid() || c.knots.len() >= Radial::MAX_KNOTS || !end.is_finite() {
+        return c;
+    }
+    let n = c.knots.len();
+    let (k0, k1) = (c.knots[n - 2], c.knots[n - 1]);
+    let (v0, v1) = (c.values[n - 2], c.values[n - 1]);
+    if k1 >= end {
+        return c;
+    }
+    let slope = (v1 - v0) / (k1 - k0);
+    if !slope.is_finite() || slope == 0. {
+        return c;
+    }
+    let bound = if slope < 0. {
+        *Radial::VALUES.start()
+    } else {
+        *Radial::VALUES.end()
+    };
+    let at_bound = k1 + (bound - v1) / slope;
+    let r_end = end.min(at_bound);
+    if r_end <= k1 || !r_end.is_finite() {
+        return c;
+    }
+    let v_end = if r_end == at_bound {
+        bound
+    } else {
+        (v1 + slope * (r_end - k1)).clamp(*Radial::VALUES.start(), *Radial::VALUES.end())
+    };
+    c.knots.push(r_end);
+    c.values.push(v_end);
+    c
+}
+
 /// The correction for a photo from matching profile entries.
 #[cfg(test)]
 pub fn correction(entries: &[Entry], m: &Metadata) -> Option<LensCorrection> {
@@ -368,7 +430,10 @@ fn correction_from(entries: &[Entry], m: &Metadata, which: LensEntries) -> Optio
         c
     };
     let distortion = match builtin {
-        Some(builtin) => Some(builtin.clone()),
+        Some(builtin) => Some(extend_builtin(
+            builtin,
+            reach * LensCorrection::ADOBE_MAX_FILL,
+        )),
         None => interpolate(
             &found,
             focal,
@@ -478,7 +543,7 @@ impl Profiles {
     }
     /// No imported profiles at all.
     pub fn none() -> Self {
-        Self::in_dirs(Vec::new())
+        Self::fixed(Arc::new(Library::default()))
     }
     /// The folders searched, in order.
     pub fn dirs(&self) -> &[PathBuf] {
@@ -843,6 +908,9 @@ impl LibraryCache {
     }
     /// The profiles in `dirs` as the files are now.
     fn current(&self, dirs: &[PathBuf], at: Option<&index::IndexAt>) -> Arc<Library> {
+        if dirs.is_empty() {
+            return Arc::new(Library::default());
+        }
         self.current_at(dirs, at, Instant::now(), SystemTime::now())
     }
     /// [`Self::current`] at monotonic time `now` and wall-clock time `wall`.
@@ -1238,6 +1306,249 @@ mod tests {
         assert!(end > c.reach(size) && end < c.reach(size) * LensCorrection::ADOBE_MAX_FILL);
         let fill = c.fill_scale(1., size, [0., 0., size[0], size[1]]);
         assert!(fill > 1. && fill < 1.06, "{fill}");
+    }
+    /// A profile with `PreferMetadataDistort` zooms out past the corner too, so the
+    /// camera's distortion table extends along its end slope instead of clamping at `r = 1`.
+    #[test]
+    fn prefer_metadata_distortion_extends_past_the_corner_for_zoom_out() {
+        let text = test_profile("Testcam", "20mm F4", "Adobe (Testcam 20mm F4)", 0., 0.).replace(
+            r#"stCamera:SensorFormatFactor="1""#,
+            r#"stCamera:SensorFormatFactor="1" stCamera:PreferMetadataDistort="True""#,
+        );
+        let entries = parse(&text).unwrap();
+        let knots: Vec<f32> = (0..=32).map(|i| i as f32 / 32.).collect();
+        let values: Vec<f32> = knots.iter().map(|r| 1. - 0.12 * r * r).collect();
+        let slope = (values[32] - values[31]) / (knots[32] - knots[31]);
+        let builtin = Radial::new(knots, values.clone()).unwrap();
+        let mut m = Metadata {
+            make: "Testcam".into(),
+            model: "X".into(),
+            lens_model: "20mm F4".into(),
+            focal: 20.,
+            aperture: 4.,
+            width: 6000,
+            height: 4000,
+            ..Default::default()
+        };
+        m.lens_stand_in = Some(LensCorrection {
+            source: LensCorrection::SONY_BUILTIN.into(),
+            distortion: Some(builtin),
+            ..Default::default()
+        });
+        let c = correction(&entries, &m).expect("a correction");
+        let size = [6000., 4000.];
+        let fill = c.fill_scale(1., size, [0., 0., size[0], size[1]]);
+        assert!(fill > 1.04, "{fill}");
+        let d = c.distortion.as_ref().unwrap();
+        let reach = c.reach(size);
+        assert!(
+            (*d.knots.last().unwrap() - reach * LensCorrection::ADOBE_MAX_FILL).abs() < 1e-5,
+            "last knot {:?}",
+            d.knots.last()
+        );
+        assert!((d.eval(1.) - values[32]).abs() < 1e-6);
+        let r = reach * fill;
+        let expected = values[32] + slope * (r - 1.);
+        assert!(
+            (d.eval(r) - expected).abs() < 1e-5,
+            "{r}: got {}, expected {expected} (clamped would be {})",
+            d.eval(r),
+            values[32]
+        );
+    }
+    /// Sony's tables standing in for a profile carry the distortion a profile with
+    /// `PreferMetadataDistort` keeps, so they render it as that profile does: the same
+    /// table about the same centre, continued as far past the corner, and the same
+    /// frame at any Distortion amount.
+    #[test]
+    fn stand_in_as_profile_matches_the_profile_that_keeps_its_distortion() {
+        let text = test_profile("Testcam", "20mm F4", "Adobe (Testcam 20mm F4)", 0., 0.).replace(
+            r#"stCamera:SensorFormatFactor="1""#,
+            r#"stCamera:SensorFormatFactor="1" stCamera:PreferMetadataDistort="True""#,
+        );
+        let entries = parse(&text).unwrap();
+        let knots: Vec<f32> = (0..=32).map(|i| i as f32 / 32.).collect();
+        let values: Vec<f32> = knots.iter().map(|r| 1. - 0.12 * r * r).collect();
+        let ca = Radial::new(vec![0., 1.], vec![1., 1.0005]).unwrap();
+        let stand_in = LensCorrection {
+            source: LensCorrection::SONY_BUILTIN.into(),
+            default_on: true,
+            vignetting: Radial::new(vec![0., 1.], vec![1., 1.6]),
+            distortion: Radial::new(knots, values),
+            chromatic: Some([ca.clone(), ca]),
+            centre: [0.502, 0.497],
+            ..Default::default()
+        };
+        // What Lightroom always applies on an E-mount body: the lateral CA alone.
+        let always = LensCorrection {
+            vignetting: None,
+            distortion: None,
+            ..stand_in.clone()
+        };
+        let mut m = Metadata {
+            make: "Testcam".into(),
+            model: "X".into(),
+            lens_model: "20mm F4".into(),
+            focal: 20.,
+            aperture: 4.,
+            width: 6000,
+            height: 4000,
+            crop_left: 12,
+            crop_top: 8,
+            crop_width: 5976,
+            crop_height: 3984,
+            lens: Some(always.clone()),
+            lens_stand_in: Some(stand_in.clone()),
+            ..Default::default()
+        };
+        let profile = correction(&entries, &m).expect("a correction");
+        let rendered = stand_in_as_profile(&m, &stand_in).expect("the stand-in");
+        assert_eq!(rendered.distortion, profile.distortion);
+        assert_ne!(rendered.distortion, stand_in.distortion);
+        assert_eq!(rendered.centre, profile.centre);
+        // Everything but the distortion's continuation is the stand-in's own.
+        assert_eq!(
+            LensCorrection {
+                distortion: stand_in.distortion.clone(),
+                ..rendered.clone()
+            },
+            stand_in
+        );
+        let (size, frame) = ([6000., 4000.], [12., 8., 5988., 3992.]);
+        for amount in [0.5, 1., 1.107_027, 2.] {
+            let fill = rendered.profile_fill_scale(amount, size, frame);
+            assert_eq!(fill, profile.fill_scale(amount, size, frame), "{amount}");
+            assert!(fill > 1., "{amount}: {fill}");
+            // Its own source's rule zooms in only where it has to: never for a barrel.
+            assert_eq!(rendered.fill_scale(amount, size, frame), 1., "{amount}");
+        }
+        // Only the stand-in itself: not the profile in use, nor the file's own CA with
+        // Enable Profile Corrections off.
+        assert!(stand_in_as_profile(&m, &profile).is_none());
+        assert!(stand_in_as_profile(&m, &always).is_none());
+        // A compact's own correction carries the distortion, with the camera's framing.
+        m.lens = Some(LensCorrection {
+            vignetting: None,
+            ..stand_in.clone()
+        });
+        assert!(stand_in_as_profile(&m, &stand_in).is_none());
+        // Tables without distortion frame nothing.
+        m.lens = Some(always);
+        m.lens_stand_in = Some(LensCorrection {
+            distortion: None,
+            ..stand_in
+        });
+        assert!(stand_in_as_profile(&m, m.lens_stand_in.as_ref().unwrap()).is_none());
+    }
+    /// A camera distortion table whose end tangent drops below `Radial::VALUES` before
+    /// `ADOBE_MAX_FILL` stops at the valid bound and keeps its correction usable.
+    #[test]
+    fn prefer_metadata_distortion_extension_stops_at_valid_bounds() {
+        let text = test_profile("Testcam", "20mm F4", "Adobe (Testcam 20mm F4)", 0., 0.).replace(
+            r#"stCamera:SensorFormatFactor="1""#,
+            r#"stCamera:SensorFormatFactor="1" stCamera:PreferMetadataDistort="True""#,
+        );
+        let entries = parse(&text).unwrap();
+        // Drops steeply near the corner: slope = -3.2 hits 0.2 at r = 1.125 < 1.5.
+        let builtin = Radial::new(vec![0., 0.9, 1.], vec![1., 0.92, 0.6]).unwrap();
+        let mut m = Metadata {
+            make: "Testcam".into(),
+            model: "X".into(),
+            lens_model: "20mm F4".into(),
+            focal: 20.,
+            aperture: 4.,
+            width: 6000,
+            height: 4000,
+            ..Default::default()
+        };
+        m.lens_stand_in = Some(LensCorrection {
+            source: LensCorrection::SONY_BUILTIN.into(),
+            distortion: Some(builtin),
+            ..Default::default()
+        });
+        let c = correction(&entries, &m).expect("a correction");
+        let size = [6000., 4000.];
+        let d = c.distortion.as_ref().unwrap();
+        let end = *d.knots.last().unwrap();
+        assert!(
+            end > c.reach(size) && end < c.reach(size) * LensCorrection::ADOBE_MAX_FILL,
+            "{end}"
+        );
+        assert!((*d.values.last().unwrap() - *Radial::VALUES.start()).abs() < 1e-6);
+
+        // A table whose corrected radius r * g(r) still grows at the corner but folds
+        // back on the extended segment: 0.78 - 0.7 (r - 1) makes r * g(r) peak at
+        // r = 1.48 / 1.4. The edges alone would let the profile zoom out to 1 / 0.85
+        // (the flat centre), and so would the table held flat past the corner, which
+        // never folds; the extension stops the fill at the fold instead.
+        m.lens_stand_in = Some(LensCorrection {
+            source: LensCorrection::SONY_BUILTIN.into(),
+            distortion: Some(Radial::new(vec![0., 0.9, 1.], vec![0.85, 0.85, 0.78]).unwrap()),
+            ..Default::default()
+        });
+        let c_fold = correction(&entries, &m).expect("a correction");
+        let frame = [0., 0., size[0], size[1]];
+        let fill_1 = c_fold.fill_scale(1., size, frame);
+        assert!((fill_1 - 1.48 / 1.4).abs() < 1e-3, "{fill_1}");
+        let held = LensCorrection {
+            distortion: Some(Radial::new(vec![0., 0.9, 1.], vec![0.85, 0.85, 0.78]).unwrap()),
+            ..c_fold.clone()
+        };
+        assert!(
+            held.fill_scale(1., size, frame) > 1.17,
+            "held flat, no fold"
+        );
+        assert!(
+            (c_fold.fill_scale(0., size, frame) - 1.).abs() < 1e-6,
+            "identity at amount=0"
+        );
+
+        // An off-centre camera centre reaches past 1: the extension ends at that
+        // reach times the profile's largest zoom out.
+        let centre = [0.45, 0.53];
+        let reach = crate::optics::reach(centre, size);
+        assert!(reach > 1.01, "{reach}");
+        let knots: Vec<f32> = (0..=32).map(|i| i as f32 / 32. * reach).collect();
+        let values = knots.iter().map(|r| 1. - 0.05 * r * r).collect();
+        m.lens_stand_in = Some(LensCorrection {
+            source: LensCorrection::SONY_BUILTIN.into(),
+            distortion: Some(Radial::new(knots, values).unwrap()),
+            centre,
+            ..Default::default()
+        });
+        let c_off = correction(&entries, &m).expect("a correction");
+        assert_eq!(c_off.centre, centre);
+        let last = *c_off.distortion.as_ref().unwrap().knots.last().unwrap();
+        assert!(
+            (last - reach * LensCorrection::ADOBE_MAX_FILL).abs() < 1e-5,
+            "{last}"
+        );
+
+        // Boundary guards: upper bound (5.0), flat slope, MAX_KNOTS, and malformed lengths.
+        let rising = Radial::new(vec![0., 0.9, 1.], vec![1., 3.5, 4.5]).unwrap();
+        let ext_up = extend_builtin(&rising, 1.5);
+        assert!((*ext_up.values.last().unwrap() - *Radial::VALUES.end()).abs() < 1e-6);
+        assert!(*ext_up.knots.last().unwrap() < 1.5);
+
+        let flat = Radial::new(vec![0., 1.], vec![0.9, 0.9]).unwrap();
+        assert_eq!(extend_builtin(&flat, 1.5), flat);
+
+        let full = Radial::new(
+            (0..Radial::MAX_KNOTS)
+                .map(|i| i as f32 / (Radial::MAX_KNOTS - 1) as f32)
+                .collect(),
+            (0..Radial::MAX_KNOTS)
+                .map(|i| 1. - 0.1 * i as f32 / (Radial::MAX_KNOTS - 1) as f32)
+                .collect(),
+        )
+        .unwrap();
+        assert_eq!(extend_builtin(&full, 1.5).knots.len(), Radial::MAX_KNOTS);
+
+        let malformed = Radial {
+            knots: vec![0., 0.5, 1.],
+            values: vec![1.],
+        };
+        assert_eq!(extend_builtin(&malformed, 1.5), malformed);
     }
     #[test]
     fn the_focus_distance_picks_the_entries_around_it() {

@@ -513,6 +513,7 @@ fn correction(c: &Node, frame: &Frame) -> Result<Option<MaskGroup>> {
             invert,
             opacity: 1.,
             shape,
+            invert_after: false,
         });
     }
     // Lightroom's range mask on a whole correction (before Lightroom Classic 11).

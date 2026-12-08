@@ -37,7 +37,7 @@ impl Gate {
 /// An editor whose catalog holds `names`, building through `copies`.
 fn editor(names: &[&str], copies: Copies) -> (tempfile::TempDir, Editor, Vec<PhotoId>) {
     let (dir, mut e, ids) = editor_with_catalog(names).unwrap();
-    e.core.copies = copies;
+    e.core.set_copies_for_test(copies);
     (dir, e, ids)
 }
 
@@ -60,7 +60,7 @@ fn settle(e: &mut Editor) {
     let until = Instant::now() + Duration::from_secs(10);
     // Until every file built is recorded too: the worker counts a photo done
     // before its result arrives.
-    while e.editable_builds.running() || !e.editable_builds.settled() {
+    while e.core.editable_builds.running() || !e.core.editable_builds.settled() {
         assert!(Instant::now() < until, "the builds never finished");
         std::thread::sleep(Duration::from_millis(2));
         e.poll_editable_builds();
@@ -69,13 +69,14 @@ fn settle(e: &mut Editor) {
 }
 
 fn recorded(e: &Editor, id: PhotoId) -> Option<EditablePreview> {
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     library.session.catalog().editable_preview(id).unwrap()
 }
 
 /// The files in the open catalog's copies folder.
 fn files(e: &Editor) -> Vec<String> {
     let folder = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -98,7 +99,14 @@ fn files_in(folder: &Path) -> Vec<String> {
 }
 
 fn path_of(e: &Editor, id: PhotoId) -> PathBuf {
-    e.library.as_ref().unwrap().photo(id).unwrap().path.clone()
+    e.core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(id)
+        .unwrap()
+        .path
+        .clone()
 }
 
 #[test]
@@ -122,14 +130,21 @@ fn a_build_records_each_masters_copy_once() {
             copy.file,
             crate::catalog::editable_preview_file_name(id, &identity)
         );
-        assert!(e.library.as_ref().unwrap().editable_preview(id).is_some());
+        assert!(
+            e.core
+                .library
+                .as_ref()
+                .unwrap()
+                .editable_preview(id)
+                .is_some()
+        );
     }
     assert_eq!(files(&e).len(), 2);
     // Built again from the same originals: nothing to do.
     e.build_editable_previews(&ids).unwrap();
     settle(&mut e);
     assert_eq!(files(&e).len(), 2);
-    assert!(e.editable_builds.progress().unwrap().failed.is_empty());
+    assert!(e.core.editable_builds.progress().unwrap().failed.is_empty());
 }
 
 /// A photo built again after its original changed gets a new copy, and the
@@ -157,6 +172,7 @@ fn a_copy_that_does_not_open_is_built_again() {
     settle(&mut e);
     let copy = recorded(&e, ids[0]).unwrap();
     let folder = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -168,68 +184,11 @@ fn a_copy_that_does_not_open_is_built_again() {
     e.build_editable_previews(&ids).unwrap();
     settle(&mut e);
     assert!(
-        e.core.copies.open(&path, Cancel::NEVER).is_ok(),
+        e.core.copies().open(&path, Cancel::NEVER).is_ok(),
         "the damaged copy was replaced"
     );
     assert_eq!(recorded(&e, ids[0]).unwrap().file, copy.file);
-    assert!(e.editable_builds.progress().unwrap().failed.is_empty());
-}
-
-/// A build that has finished, its file written, is counted in the step that
-/// ends it, before its result is sent: until the UI takes it, Build's and
-/// Discard's cleanup waits, so the file isn't deleted as an orphan in the
-/// moment between the worker finishing and the result arriving.
-#[test]
-fn a_finished_build_not_yet_taken_keeps_cleanup_waiting() {
-    let (tx, results) = mpsc::channel();
-    let shared = Arc::new(Shared {
-        state: Mutex::new(State::default()),
-        wake: Condvar::new(),
-    });
-    let builds = EditableBuilds {
-        builder: Some(Builder {
-            shared: shared.clone(),
-            results,
-            thread: None,
-        }),
-        catalog: None,
-        discards: 0,
-        discarded: HashMap::new(),
-        swept: None,
-        pace: Pace::Background,
-    };
-    assert!(builds.settled());
-    let item = Item {
-        catalog: CatalogLocation::File(PathBuf::from("a.rawmakase")),
-        photo: PhotoId(1),
-        name: "a.ARW".into(),
-        path: PathBuf::from("a.ARW"),
-        demosaic: Demosaic::default(),
-        decode_cache: crate::decode_cache::DecodeCache::none(),
-        folder: PathBuf::from("copies"),
-        recorded: None,
-        discards: 0,
-    };
-    shared.lock().enqueue(vec![item]);
-    let (item, _cancel, _pace) = shared.next().unwrap();
-    assert!(!builds.settled(), "under way");
-    let finished = Finished {
-        item,
-        outcome: Outcome::Built {
-            file: "1-a.dng".into(),
-            original: Identity {
-                size: 1,
-                modified_ns: 0,
-                prefix_hash: String::new(),
-            },
-        },
-    };
-    shared.finish(&finished);
-    // Ended, and not sent yet: the worker is between the two.
-    assert!(!builds.running(), "no longer running");
-    assert!(!builds.settled(), "its file is not an orphan yet");
-    tx.send(finished).unwrap();
-    assert!(!builds.settled(), "sent, not taken");
+    assert!(e.core.editable_builds.progress().unwrap().failed.is_empty());
 }
 
 #[test]
@@ -244,9 +203,9 @@ fn a_failing_or_panicking_build_clears_the_busy_state() {
     );
     e.build_editable_previews(&ids).unwrap();
     settle(&mut e);
-    assert!(!e.editable_builds.running());
+    assert!(!e.core.editable_builds.running());
     assert!(!e.work_pauses_checksums());
-    let progress = e.editable_builds.progress().unwrap();
+    let progress = e.core.editable_builds.progress().unwrap();
     assert_eq!(progress.failed.len(), 2, "{:?}", progress.failed);
     assert!(progress.failed[1].1.contains("stopped unexpectedly"));
     // The worker outlived the panic and built the last one.
@@ -261,12 +220,12 @@ fn a_cancelled_build_records_nothing_and_clears_the_busy_state() {
     let (_dir, mut e, ids, gate) = gated(&["a.ARW", "b.ARW"]);
     e.build_editable_previews(&ids).unwrap();
     gate.reached(1);
-    assert!(e.editable_builds.running());
+    assert!(e.core.editable_builds.running());
     assert!(e.work_pauses_checksums());
-    e.editable_builds.builder.as_ref().unwrap().cancel();
+    e.core.editable_builds.builder.as_ref().unwrap().cancel();
     gate.open();
     settle(&mut e);
-    assert!(!e.editable_builds.running());
+    assert!(!e.core.editable_builds.running());
     assert!(!e.work_pauses_checksums());
     assert!(recorded(&e, ids[0]).is_none());
     assert!(recorded(&e, ids[1]).is_none());
@@ -282,7 +241,7 @@ fn a_build_whose_photo_was_removed_relinked_or_rebuilt_meanwhile_records_nothing
     let (removed, relinked, rebuilt) = (ids[0], ids[1], ids[2]);
     e.build_editable_previews(&ids).unwrap();
     gate.reached(1);
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     // Relinked: the photo's file is now elsewhere.
     for photo in library.session.photos_mut_for_tests() {
         if photo.id == relinked {
@@ -300,7 +259,7 @@ fn a_build_whose_photo_was_removed_relinked_or_rebuilt_meanwhile_records_nothing
         ..Identity::read(&path_of(&e, rebuilt)).unwrap()
     };
     let elsewhere = crate::catalog::editable_preview_file_name(rebuilt, &identity);
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library
         .session
         .record_editable_preview(rebuilt, &identity)
@@ -322,7 +281,7 @@ fn a_rebuild_keeps_a_copy_another_master_now_names() {
     let (_dir, mut e, ids, gate) = gated(&["a.ARW"]);
     let a = ids[0];
     let identity = Identity::read(&path_of(&e, a)).unwrap();
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let b = library.create_virtual_copy(a).unwrap().value;
     library
         .session
@@ -335,7 +294,7 @@ fn a_rebuild_keeps_a_copy_another_master_now_names() {
     std::fs::write(folder.join(&file), b"damaged").unwrap();
     e.build_editable_previews(&[a]).unwrap();
     gate.reached(1);
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.set_copy_as_master(b).unwrap();
     library.remove_virtual_copy(a).unwrap();
     gate.open();
@@ -350,6 +309,7 @@ fn a_rebuild_keeps_a_copy_another_master_now_names() {
 fn switching_catalogs_mid_build_drops_its_results() {
     let (_dir, mut e, ids, gate) = gated(&["a.ARW", "b.ARW"]);
     let first = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -358,6 +318,7 @@ fn switching_catalogs_mid_build_drops_its_results() {
         .location()
         .clone();
     let folder = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -367,15 +328,15 @@ fn switching_catalogs_mid_build_drops_its_results() {
     e.build_editable_previews(&ids).unwrap();
     gate.reached(1);
     let (_other_dir, other, _) = editor_with_catalog(&["c.ARW"]).unwrap();
-    e.library = other.library;
+    e.core.library = other.core.library;
     e.poll_editable_builds();
     gate.open();
     settle(&mut e);
-    assert!(!e.editable_builds.running());
+    assert!(!e.core.editable_builds.running());
     let crate::catalog::CatalogLocation::File(first) = first;
     let first = crate::catalog::Catalog::open(&first).unwrap();
     assert!(first.editable_previews().unwrap().is_empty());
-    let second = e.library.as_ref().unwrap().session.catalog();
+    let second = e.core.library.as_ref().unwrap().session.catalog();
     assert!(second.editable_previews().unwrap().is_empty());
     assert!(files_in(&folder).is_empty(), "{:?}", files_in(&folder));
 }
@@ -413,7 +374,8 @@ fn discard_while_a_build_runs_leaves_no_copy() {
     assert!(recorded(&e, ids[0]).is_none());
     assert!(files(&e).is_empty(), "{:?}", files(&e));
     assert!(
-        e.library
+        e.core
+            .library
             .as_ref()
             .unwrap()
             .editable_preview(ids[0])
@@ -429,6 +391,7 @@ fn discard_deletes_the_files_after_the_catalog_forgets_them() {
     e.build_editable_previews(&ids).unwrap();
     settle(&mut e);
     let folder = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -441,16 +404,16 @@ fn discard_deletes_the_files_after_the_catalog_forgets_them() {
     let kept = recorded(&e, ids[1]).unwrap();
     assert_eq!(files(&e), vec![kept.file]);
     assert!(
-        e.messages.line().starts_with("Discarded"),
+        e.core.messages.line().starts_with("Discarded"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
 }
 
 /// Removes every folder of the open catalog through the editor, as the
 /// Folders panel's Remove does.
 fn remove_all_folders(e: &mut Editor) {
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let removal = crate::app::library::FolderRemoval {
         catalog: library.session.catalog().location().clone(),
         name: "photos".into(),
@@ -460,11 +423,11 @@ fn remove_all_folders(e: &mut Editor) {
         exported: None,
     };
     e.remove_folders(&removal);
-    assert!(library_photos(e).is_empty(), "{}", e.messages.line());
+    assert!(library_photos(e).is_empty(), "{}", e.core.messages.line());
 }
 
 fn library_photos(e: &Editor) -> Vec<PhotoId> {
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     library.session.photos().iter().map(|p| p.id).collect()
 }
 
@@ -520,7 +483,7 @@ fn closing_stops_the_worker() {
     let (_dir, mut e, ids, gate) = gated(&["a.ARW"]);
     e.build_editable_previews(&ids).unwrap();
     gate.reached(1);
-    let thread = e.editable_builds.close().expect("a worker");
+    let thread = e.core.editable_builds.close().expect("a worker");
     gate.open();
     let until = Instant::now() + Duration::from_secs(10);
     while !thread.is_finished() {
@@ -575,7 +538,7 @@ fn each_photo_is_built_at_the_pace_it_starts_at() {
     e.build_editable_previews(&ids).unwrap();
     gate.reached(1);
     assert_eq!(e.preview_pace(), Pace::Full);
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.background(&ctx);
     gate.open();
     settle(&mut e);
@@ -595,7 +558,7 @@ fn develop_opened_in_a_frame_slows_the_next_photo() {
     e.build_editable_previews(&ids).unwrap();
     gate.reached(1);
     crate::app::testing::press(&mut e, egui::Key::D, egui::Modifiers::NONE);
-    assert_eq!(e.module, Module::Develop);
+    assert_eq!(e.core.module, Module::Develop);
     gate.open();
     settle(&mut e);
     assert_eq!(*pools.lock().unwrap(), ["full", "background"]);

@@ -123,7 +123,7 @@ fn looks_are_renamed_and_regrouped() {
         &ctx,
     );
     settle(&mut editor, &ctx);
-    editor.profile_menu.hidden_groups.insert("Film".into());
+    editor.core.profile_menu.hidden_groups.insert("Film".into());
     let film: Vec<PathBuf> = ["Dusk", "Ektar", "Kodak Portra"]
         .map(|n| file(&editor, n))
         .into();
@@ -145,7 +145,7 @@ fn looks_are_renamed_and_regrouped() {
         ]
     );
     assert_eq!(
-        editor.profile_menu.hidden_groups,
+        editor.core.profile_menu.hidden_groups,
         BTreeSet::from(["Analog".to_string()])
     );
     assert!(manager(&editor).error.is_none());
@@ -204,8 +204,10 @@ fn changes_and_imports_never_overlap() {
     let temp = tempfile::tempdir().unwrap();
     let (ctx, mut editor) = open(temp.path(), None);
     let portra = file(&editor, "Portra");
-    editor.importing = Some(Arc::new(
-        crate::app::presets::bulk_import::ImportProgress::for_test(ctx.clone()),
+    editor.core.importing = Some(Arc::new(
+        crate::app::presets::bulk_import::ImportProgress::for_test(
+            crate::app::shell::host::noop_wake(),
+        ),
     ));
     editor.manage_profiles(
         Op::Rename {
@@ -221,7 +223,7 @@ fn changes_and_imports_never_overlap() {
             .as_deref()
             .is_some_and(|e| e.contains("An import"))
     );
-    editor.importing = None;
+    editor.core.importing = None;
     editor.manage_profiles(
         Op::Rename {
             file: portra,
@@ -235,7 +237,7 @@ fn changes_and_imports_never_overlap() {
         vec![temp.path().join("Film/Portra.cube")],
         &ctx,
     );
-    assert!(editor.importing.is_none(), "the import waits");
+    assert!(editor.core.importing.is_none(), "the import waits");
     settle(&mut editor, &ctx);
     assert!(names(&editor).iter().any(|(n, _)| n == "Kodak Portra"));
 }
@@ -259,8 +261,8 @@ fn the_window_opens_from_the_profile_menu() {
     // With their groups, as the library lists them: the built-in film looks go in a
     // submenu, not above the menu's actions.
     let listed = crate::camera_profiles::listed_from(&[], &m);
-    editor.document.reset(None);
-    let (generation, _) = editor.document.start_load();
+    editor.core.document.reset(None);
+    let (generation, _) = editor.core.document.start_load();
     for event in [
         Event::Header(Box::new(worker::LoadedHeader {
             from: Default::default(),
@@ -280,7 +282,7 @@ fn the_window_opens_from_the_profile_menu() {
             imported: false,
         },
     ] {
-        editor.tx.send(event).unwrap();
+        editor.core.tx.send(event).unwrap();
     }
     editor.events(&ctx);
     controls_frame(&ctx, &mut editor, vec![]);
@@ -356,9 +358,9 @@ fn closing_the_window_keeps_a_running_change_in_charge() {
         vec![temp.path().join("Film/Portra.cube")],
         &ctx,
     );
-    assert!(editor.importing.is_none(), "the import waits");
+    assert!(editor.core.importing.is_none(), "the import waits");
     editor.open_profile_manager_on(library, Arc::new(Bin(None)), &ctx);
-    let generation = editor.profile_jobs.generation;
+    let generation = editor.core.profile_jobs.generation;
     editor.manage_profiles(
         Op::Rename {
             file: portra.clone(),
@@ -367,7 +369,7 @@ fn closing_the_window_keeps_a_running_change_in_charge() {
         &ctx,
     );
     assert_eq!(
-        editor.profile_jobs.generation, generation,
+        editor.core.profile_jobs.generation, generation,
         "no second change"
     );
     settle(&mut editor, &ctx);
@@ -402,8 +404,12 @@ fn shots_of_manage_profiles() {
                 .find(|e| e.name == "Portra")
                 .unwrap()
                 .key();
-            editor.profile_menu.favorites.insert(key);
-            editor.profile_menu.hidden_groups.insert("Moody".into());
+            editor.core.profile_menu.favorites.insert(key);
+            editor
+                .core
+                .profile_menu
+                .hidden_groups
+                .insert("Moody".into());
         }),
         ("manage-profiles-selected", |editor| {
             select(editor, "Portra")

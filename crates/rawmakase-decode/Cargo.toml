@@ -31,13 +31,7 @@ half = "2.7"
 bytemuck.workspace = true
 image.workspace = true
 # JPEG XL, in pure Rust; through its `image` decoder.
-jxl-oxide = { version = "0.12.6", default-features = false, features = ["image", "rayon"] }
-# AVIF: AV1 in pure Rust, with its assembly off so the build needs no nasm.
-rav1d = { version = "1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
-# AV1's YUV to RGB, in pure Rust.
-yuv = "0.8.19"
-# The errno rav1d's C interface returns.
-libc.workspace = true
+jxl-oxide = { version = "0.12.6", default-features = false, features = ["image"] }
 # Color management of JPEG, PNG and TIFF files, in pure Rust; the version `image` uses.
 moxcms = { version = "0.8.1", features = ["options"] }
 rayon.workspace = true
@@ -52,6 +46,17 @@ serde_json.workspace = true
 # Decode fingerprints hash the unpacked sensor data.
 sha2.workspace = true
 tempfile.workspace = true
+
+# AVIF (rav1d) and multi-threaded JPEG XL stay native-only: rav1d relies on OS
+# threads and C-ABI errno types unavailable on single-threaded wasm32.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+jxl-oxide = { version = "0.12.6", default-features = false, features = ["image", "rayon"] }
+# AVIF: AV1 in pure Rust, with its assembly off so the build needs no nasm.
+rav1d = { version = "1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+# AV1's YUV to RGB, in pure Rust.
+yuv = "0.8.19"
+# The errno rav1d's C interface returns.
+libc.workspace = true
 
 # HEIC decoded by ImageIO on Apple's systems, drawn by CoreGraphics, in an
 # autorelease pool (objc2, the version the app builds).

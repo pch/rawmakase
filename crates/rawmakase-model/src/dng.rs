@@ -6,7 +6,12 @@ use crate::{
     optics::{GainGrid, LensCorrection, Radial},
     tiff::{Entry, Tiff},
 };
-use std::{collections::BTreeMap, fs::File, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{Cursor, Read, Seek},
+    path::Path,
+};
 
 #[derive(Default)]
 pub struct Dng {
@@ -48,7 +53,16 @@ const PROFILE_TAGS: &[u16] = &[
 
 /// `None` unless the file is a DNG.
 pub fn read(path: &Path) -> Option<Dng> {
-    let mut t = Tiff::open(File::open(path).ok()?, 0)?;
+    read_from(File::open(path).ok()?)
+}
+
+/// `None` unless `bytes` hold a DNG.
+pub fn read_bytes(bytes: &[u8]) -> Option<Dng> {
+    read_from(Cursor::new(bytes))
+}
+
+fn read_from<R: Read + Seek>(reader: R) -> Option<Dng> {
+    let mut t = Tiff::open(reader, 0)?;
     let ifd0 = t.ifd(t.first)?;
     ifd0.get(&50706)?; // DNGVersion
     let profile = profile_tags(&mut t, &ifd0);
@@ -94,7 +108,7 @@ pub fn read(path: &Path) -> Option<Dng> {
         .is_some_and(|v| v.first() == Some(&34892.));
     dng.neutral_calibration = neutral_calibration(&mut t, &candidates[0], linear);
     let raw = candidates.swap_remove(at);
-    let pair = |t: &mut Tiff, tag| -> Option<[u32; 2]> {
+    let pair = |t: &mut Tiff<R>, tag| -> Option<[u32; 2]> {
         let v = t.numbers(raw.get(&tag)?)?;
         (v.len() == 2 && v.iter().all(|x| x.is_finite() && *x >= 0.))
             .then(|| [v[0].round() as u32, v[1].round() as u32])
@@ -122,7 +136,7 @@ pub fn read(path: &Path) -> Option<Dng> {
             Some([(bottom - top) as u32, (right - left) as u32])
         }
         _ => {
-            let dim = |t: &mut Tiff, tag| Some(*t.numbers(raw.get(&tag)?)?.first()? as u32);
+            let dim = |t: &mut Tiff<R>, tag| Some(*t.numbers(raw.get(&tag)?)?.first()? as u32);
             dim(&mut t, 257).zip(dim(&mut t, 256)).map(|(h, w)| [h, w])
         }
     };
@@ -188,8 +202,8 @@ pub fn read(path: &Path) -> Option<Dng> {
     Some(dng)
 }
 
-fn neutral_calibration(
-    t: &mut Tiff,
+fn neutral_calibration<R: Read + Seek>(
+    t: &mut Tiff<R>,
     ifd: &BTreeMap<u16, Entry>,
     linear: bool,
 ) -> Option<crate::camera_data::NeutralCalibration> {
@@ -246,7 +260,10 @@ const COLOUR_TAGS: &[u16] = &[50721, 50722, 50938, 50939, 50964, 50965, 50982];
 /// Returns the bytes rather than a profile, since the matrix is readable from
 /// them even when the profile itself is not; `None` without color tags, an error
 /// when a tag that is there can't be read.
-fn profile_tags(t: &mut Tiff, ifd0: &BTreeMap<u16, Entry>) -> Result<Option<Vec<u8>>, ()> {
+fn profile_tags<R: Read + Seek>(
+    t: &mut Tiff<R>,
+    ifd0: &BTreeMap<u16, Entry>,
+) -> Result<Option<Vec<u8>>, ()> {
     if !COLOUR_TAGS.iter().any(|tag| ifd0.contains_key(tag)) {
         return Ok(None);
     }

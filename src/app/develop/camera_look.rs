@@ -26,21 +26,21 @@ impl Editor {
     /// already running for the photo is cancelled for this one.
     pub(in crate::app) fn start_camera_look(&mut self) {
         if let Some(why) = self.camera_look_unavailable() {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
-        let Some(path) = self.document.path.clone() else {
+        let Some(path) = self.core.document.path.clone() else {
             return;
         };
-        let (generation, cancel) = self.document.camera_look.start();
-        let id = self.document.load_id();
-        let profile = self.document.edit.recipe().profile.clone();
+        let (generation, cancel) = self.core.document.camera_look.start();
+        let id = self.core.document.load_id();
+        let profile = self.core.document.edit.recipe().profile.clone();
         let sent = profile.clone();
         let lenses = self.core.libraries.lenses.clone();
         let fits = self.core.libraries.fits.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
-            self.context.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let inputs = crate::camera_look::FitInputs::default();
                 // The file as it was when the fit started: one replaced or changed
@@ -83,25 +83,27 @@ impl Editor {
         fitted_over: Option<Arc<CameraProfile>>,
         result: Result<Box<CameraProfile>, String>,
     ) {
-        if generation != self.document.camera_look.id() {
+        if generation != self.core.document.camera_look.id() {
             return;
         }
-        self.document.camera_look.finish(generation);
+        self.core.document.camera_look.finish(generation);
         let profile = match result {
             Ok(profile) => profile,
             Err(why) => {
-                self.messages.fail(format!("No camera look fitted: {why}"));
+                self.core
+                    .messages
+                    .fail(format!("No camera look fitted: {why}"));
                 return;
             }
         };
-        if self.document.edit.recipe().profile != fitted_over {
-            self.messages.warn(
+        if self.core.document.edit.recipe().profile != fitted_over {
+            self.core.messages.warn(
                 "The profile changed while the camera look was fitted; fit it again to use it",
             );
             return;
         }
         let profile = Arc::new(*profile);
-        let metadata = self.document.metadata.clone();
+        let metadata = self.core.document.metadata.clone();
         self.change_edit(Some(Step::new("Fit Camera Look", "")), |r| {
             // Temp and Tint described the old profile's white: as a menu choice does,
             // they follow the new one, the white balance unchanged.
@@ -109,7 +111,7 @@ impl Editor {
             // Treatment follows the profile in the same step, as a menu choice's does.
             r.follow_profile_treatment(old.as_deref(), None);
         });
-        self.messages.done("Camera Look (fitted) applied");
+        self.core.messages.done("Camera Look (fitted) applied");
     }
 
     /// Why Profile → Fit Camera Look can't run for the open photo, when that is
@@ -117,7 +119,8 @@ impl Editor {
     /// JPEG to fit to. A fit already applied is part of the edit and keeps
     /// rendering.
     pub(in crate::app) fn camera_look_unavailable(&self) -> Option<&'static str> {
-        self.document
+        self.core
+            .document
             .opened_from_copy()
             .then_some("Connect the original to fit a Camera Look")
     }
@@ -126,13 +129,14 @@ impl Editor {
     /// already running.
     pub(in crate::app) fn can_fit_camera_look(&self) -> bool {
         self.camera_look_unavailable().is_none()
-            && self.document.path.is_some()
+            && self.core.document.path.is_some()
             && self
+                .core
                 .document
                 .metadata
                 .as_ref()
                 .is_some_and(|m| !m.is_rendered())
-            && !self.document.camera_look.is_running()
+            && !self.core.document.camera_look.is_running()
     }
 }
 

@@ -9,7 +9,9 @@ use crate::app::shell::dialogs::FileDialog;
 use crate::app::ui::design::{self, Tone, button, inset, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::{destructive_choice, modal_frame, plural, primary_button};
+use crate::app::ui::widgets::{
+    destructive_choice, modal_frame, paint_drag_grip, plural, primary_button,
+};
 use crate::app::worker::Event;
 use crate::import::ImportKind;
 use crate::presets::PresetLayout;
@@ -118,8 +120,8 @@ impl Editor {
             }
             return true;
         }
-        let library = self.presets.library.clone();
-        let layout = &self.presets.layout;
+        let library = self.core.presets.library.clone();
+        let layout = self.core.presets.layout();
         let groups = preset_groups(&library, "", layout, |_, _| true);
         let user = UserPresets::in_data_dir(&crate::environment::data_dir());
         let palette = theme::palette(ctx);
@@ -205,7 +207,7 @@ impl Editor {
         let Some(change) = change else {
             return true;
         };
-        let mut layout = self.presets.layout.clone();
+        let mut layout = self.core.presets.layout().clone();
         match change {
             Change::Toggle(key) => {
                 if !manager.open.remove(&key) {
@@ -266,10 +268,11 @@ impl Editor {
     }
     fn set_preset_layout(&mut self, layout: PresetLayout) {
         if let Err(e) = self.core.libraries.presets.save_layout(&layout) {
-            self.messages.fail(format!("Preset order not saved: {e:#}"));
+            self.core
+                .messages
+                .fail(format!("Preset order not saved: {e:#}"));
         }
-        self.presets.layout = layout;
-        self.presets.revision += 1;
+        self.core.presets.set_layout(layout);
     }
     /// Moves the presets at `paths` to `group`, as dropping one on a group or renaming
     /// the group `from` does; favorites, hidden presets, raw defaults and the
@@ -279,11 +282,11 @@ impl Editor {
         paths: &[PathBuf],
         group: &str,
         from: Option<String>,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
     ) {
-        let library = self.presets.library.clone();
+        let library = self.core.presets.library.clone();
         let user = UserPresets::in_data_dir(&crate::environment::data_dir());
-        let mut layout = self.presets.layout.clone();
+        let mut layout = self.core.presets.layout().clone();
         let mut defaults = self.core.raw_defaults().settings().clone();
         let (mut moved, mut failed) = (0, Vec::new());
         for p in library.presets.iter().filter(|p| paths.contains(&p.path)) {
@@ -291,9 +294,7 @@ impl Editor {
                 Ok(path) => {
                     moved += 1;
                     let id = path.to_string_lossy().to_string();
-                    if self.presets.favorites.remove(&p.id) {
-                        self.presets.favorites.insert(id.clone());
-                    }
+                    self.core.presets.rename_favorite(&p.id, id.clone());
                     if layout.hidden.remove(&p.id) {
                         layout.hidden.insert(id.clone());
                     }
@@ -319,20 +320,22 @@ impl Editor {
             .core
             .libraries
             .presets
-            .save_favorites(&self.presets.favorites);
+            .save_favorites(self.core.presets.favorites());
         self.set_preset_layout(layout);
         if let Err(e) = self.set_raw_defaults(defaults) {
             failed.push(format!("raw defaults not saved: {e:#}"));
         }
         let what = plural(moved, "preset", "presets");
         if failed.is_empty() {
-            self.messages
+            self.core
+                .messages
                 .done(format!("{what} moved to {}", group.trim()));
         } else {
-            self.messages
+            self.core
+                .messages
                 .fail(format!("{what} moved; not moved: {}", failed.join("; ")));
         }
-        self.reload_presets(ctx);
+        self.reload_presets(_ctx);
     }
     /// Asks where to save the presets at `paths`, then copies them there: one as its
     /// .xmp, a group as a .zip of them, as Lightroom's Export Group does.
@@ -343,7 +346,7 @@ impl Editor {
         zip: bool,
         _ctx: &egui::Context,
     ) {
-        if !self.activity.begin_dialog() {
+        if !self.core.activity.begin_dialog() {
             return;
         }
         let (kind, extension) = if zip {
@@ -367,11 +370,11 @@ impl Editor {
         paths: Vec<PathBuf>,
         to: PathBuf,
         zip: bool,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
     ) {
         crate::app::task::spawn(
-            self.tx.clone(),
-            ctx.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let event = Event::PresetsExported(
                     write_export(&paths, &to, zip)
@@ -394,15 +397,15 @@ impl Editor {
     /// Deletes the presets at `paths` that may be deleted here, and forgets them as
     /// favorites and as hidden.
     fn delete_presets(&mut self, paths: &[PathBuf], ctx: &egui::Context) {
-        let library = self.presets.library.clone();
+        let library = self.core.presets.library.clone();
         let user = UserPresets::in_data_dir(&crate::environment::data_dir());
-        let mut layout = self.presets.layout.clone();
+        let mut layout = self.core.presets.layout().clone();
         let (mut deleted, mut failed) = (0, Vec::new());
         for p in library.presets.iter().filter(|p| paths.contains(&p.path)) {
             match user.delete(p) {
                 Ok(()) => {
                     deleted += 1;
-                    self.presets.favorites.remove(&p.id);
+                    self.core.presets.remove_favorite(&p.id);
                     layout.hidden.remove(&p.id);
                 }
                 Err(e) => failed.push(format!("{}: {e:#}", p.name)),
@@ -412,13 +415,14 @@ impl Editor {
             .core
             .libraries
             .presets
-            .save_favorites(&self.presets.favorites);
+            .save_favorites(self.core.presets.favorites());
         self.set_preset_layout(layout);
         if failed.is_empty() {
-            self.messages
+            self.core
+                .messages
                 .done(format!("{} deleted", plural(deleted, "preset", "presets")));
         } else {
-            self.messages.fail(format!(
+            self.core.messages.fail(format!(
                 "{} deleted; not deleted: {}",
                 plural(deleted, "preset", "presets"),
                 failed.join("; ")
@@ -734,22 +738,6 @@ fn rename_field(
     Some((!name.is_empty() && name != current).then(|| name.to_string()))
 }
 
-/// Two columns of three dots: a row that can be dragged.
-fn grip(painter: &egui::Painter, center: Pos2, palette: &theme::Palette) {
-    for col in 0..2 {
-        for row in 0..3 {
-            painter.circle_filled(
-                Pos2::new(
-                    center.x - 2. + col as f32 * 4.,
-                    center.y - 4. + row as f32 * 4.,
-                ),
-                1.2,
-                palette.tone(Tone::FAINT),
-            );
-        }
-    }
-}
-
 /// What a row shows: a group's chevron (`open`) and count, a preset's name under
 /// it; `name` is None while it is being typed instead.
 struct RowLook<'a> {
@@ -775,7 +763,11 @@ fn paint_row(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, look: &RowLook)
     // A preset's grip and name sit under its group's name.
     let indent = if look.open.is_some() { 0. } else { 22. };
     if look.grip {
-        grip(painter, Pos2::new(rect.left() + 12. + indent, y), &palette);
+        paint_drag_grip(
+            painter,
+            Pos2::new(rect.left() + 12. + indent, y),
+            palette.tone(Tone::FAINT),
+        );
     }
     if let Some(open) = look.open {
         icons::paint_at(

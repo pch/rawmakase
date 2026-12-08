@@ -33,8 +33,8 @@ fn import_cube_luts_asks_the_space_before_the_files() {
     // With their groups, as the library lists them: the built-in film looks go in a
     // submenu, not above the menu's actions.
     let listed = crate::camera_profiles::listed_from(&[], &m);
-    editor.document.reset(None);
-    let (generation, _) = editor.document.start_load();
+    editor.core.document.reset(None);
+    let (generation, _) = editor.core.document.start_load();
     for event in [
         Event::Header(Box::new(worker::LoadedHeader {
             from: Default::default(),
@@ -54,7 +54,7 @@ fn import_cube_luts_asks_the_space_before_the_files() {
             imported: false,
         },
     ] {
-        editor.tx.send(event).unwrap();
+        editor.core.tx.send(event).unwrap();
     }
     editor.events(&ctx);
     controls_frame(&ctx, &mut editor, vec![]);
@@ -84,7 +84,7 @@ fn import_cube_luts_asks_the_space_before_the_files() {
     controls_frame(&ctx, &mut editor, down);
     controls_frame(&ctx, &mut editor, up);
     assert_eq!(
-        editor.lut_import,
+        editor.core.lut_import,
         Some(crate::camera_profiles::LutSpace::Srgb)
     );
 
@@ -114,7 +114,7 @@ fn import_cube_luts_asks_the_space_before_the_files() {
     assert_eq!(click(&mut editor, "sRGB"), None);
     assert_eq!(click(&mut editor, "Rec. 2020"), None);
     assert_eq!(
-        editor.lut_import,
+        editor.core.lut_import,
         Some(crate::camera_profiles::LutSpace::Rec2020)
     );
     assert_eq!(
@@ -123,7 +123,7 @@ fn import_cube_luts_asks_the_space_before_the_files() {
             crate::camera_profiles::LutSpace::Rec2020
         ))
     );
-    assert_eq!(editor.lut_import, None);
+    assert_eq!(editor.core.lut_import, None);
     // Again: sRGB, whatever was chosen before; Cancel asks for nothing.
     editor.open_lut_import();
     let (_, shown) = frame(&mut editor, vec![]);
@@ -136,7 +136,7 @@ fn import_cube_luts_asks_the_space_before_the_files() {
         middle("sRGB")
     );
     assert_eq!(click(&mut editor, "Cancel"), None);
-    assert_eq!(editor.lut_import, None);
+    assert_eq!(editor.core.lut_import, None);
     let (asked, _) = frame(&mut editor, vec![]);
     assert_eq!(asked, None);
 }

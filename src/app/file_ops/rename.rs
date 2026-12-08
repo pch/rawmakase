@@ -25,6 +25,8 @@
 //! given: one made before the files were read is replaced once they are,
 //! and Rename waits for that read. The choice is remembered for the next
 //! Rename Photos (`RenameSettings`) when Rename is asked for.
+pub(super) use super::types::RenamePlanned;
+use super::types::RenameRow as Row;
 use super::{State, Verb};
 use crate::app::export::naming::editor::{NameEditor, Outcome};
 use crate::app::export::naming::menu::{self, Choice};
@@ -92,37 +94,8 @@ struct Planned {
     plan: Option<Plan>,
 }
 
-/// A plan of the dialog's names, back from its worker.
-pub(crate) struct RenamePlanned {
-    request: u64,
-    reader: Option<crate::catalog::Catalog>,
-    /// The rows and plan; `Err` when the catalog could not be opened or the
-    /// worker stopped.
-    planned: Result<(Vec<Row>, Option<Plan>), String>,
-}
-
-#[cfg(test)]
-impl RenamePlanned {
-    /// The answer of plan `request` when its worker failed with `message`.
-    pub(super) fn failed(request: u64, message: &str) -> Self {
-        Self {
-            request,
-            reader: None,
-            planned: Err(message.into()),
-        }
-    }
-}
-
 /// Tells each plan of a rename dialog's names from every other.
 static PLANS: AtomicU64 = AtomicU64::new(0);
-
-/// A photo's name now and as renamed, and why it can't be.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Row {
-    old: String,
-    new: String,
-    problem: Option<String>,
-}
 
 /// What a rename dialog shows, for tests: once the names typed are planned.
 #[cfg(test)]
@@ -190,7 +163,7 @@ impl Renaming {
         &mut self,
         template: &NameTemplate,
         events: &std::sync::mpsc::Sender<crate::app::worker::Event>,
-        ctx: &egui::Context,
+        wake: &crate::app::shell::host::Wake,
     ) -> bool {
         if !self.needs_files(template) {
             return false;
@@ -209,7 +182,7 @@ impl Renaming {
                         lenses: Default::default(),
                     })
                     .collect();
-                self.read.start(photos, events.clone(), ctx.clone());
+                self.read.start(photos, events.clone(), wake.clone());
                 true
             }
             Status::Reading { .. } => true,
@@ -379,11 +352,12 @@ impl Editor {
         if photos.is_empty() {
             return;
         }
-        if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
-            self.messages.warn("Finish what is running first");
+        if self.core.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
+            self.core.messages.warn("Finish what is running first");
             return;
         }
         let Some(location) = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
@@ -391,15 +365,16 @@ impl Editor {
             return;
         };
         if !self.flush() {
-            self.messages
+            self.core
+                .messages
                 .fail("The open photo's edit could not be saved; nothing was renamed");
             return;
         }
-        if !self.activity.begin_file_change() {
+        if !self.core.activity.begin_file_change() {
             return;
         }
-        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
-        if let Some(library) = &mut self.library {
+        let pause_gate = self.core.library.as_ref().map(|l| l.sidecar_pause_gate());
+        if let Some(library) = &mut self.core.library {
             library.suspend_background_reads();
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -409,8 +384,8 @@ impl Editor {
         };
         let failed = (location.clone(), cancel.clone());
         crate::app::task::spawn(
-            self.tx.clone(),
-            self.context.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let ordered = super::wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
@@ -463,17 +438,21 @@ impl Editor {
         let order = match ordered {
             Ok(order) if !order.photos().is_empty() => order,
             Ok(_) => {
-                self.messages.warn("Nothing to rename");
+                self.core.messages.warn("Nothing to rename");
                 self.release_files();
                 return;
             }
             Err(e) => {
-                self.messages.fail(format!("Photos not renamed: {e}"));
+                self.core.messages.fail(format!("Photos not renamed: {e}"));
                 self.release_files();
                 return;
             }
         };
-        let generation = self.library.as_ref().map_or(0, |l| l.session.generation());
+        let generation = self
+            .core
+            .library
+            .as_ref()
+            .map_or(0, |l| l.session.generation());
         let first = std::path::Path::new(&order.photos()[0].filename);
         let stem = first
             .file_stem()
@@ -533,8 +512,8 @@ impl Editor {
         }
         let reader = r.reader.take();
         crate::app::task::spawn(
-            self.tx.clone(),
-            self.context.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let catalog = match reader {
                     Some(catalog) => Ok(catalog),
@@ -596,7 +575,7 @@ impl Editor {
             return None;
         };
         let (request, inputs) = r.planning.clone()?;
-        let catalog = &self.library.as_ref()?.session.catalog();
+        let catalog = &self.core.library.as_ref()?.session.catalog();
         Some(RenamePlanned {
             request,
             reader: None,
@@ -651,7 +630,7 @@ impl Editor {
     /// first photo named by the template being edited, its files read first
     /// if it needs them; Done makes it the dialog's template.
     fn rename_editor_window(&mut self, ctx: &egui::Context) {
-        let (tx, context) = (self.tx.clone(), self.context.clone());
+        let (tx, wake) = (self.core.tx.clone(), self.core.wake.clone());
         let State::Renaming(r) = &mut self.file_ops.state else {
             return;
         };
@@ -663,7 +642,7 @@ impl Editor {
                 let mut settings = r.settings.clone();
                 settings.choose_tokens(&template.to_lightroom());
                 let named = settings.name_template();
-                r.names_wait(&named, &tx, &context);
+                r.names_wait(&named, &tx, &wake);
                 r.example(&named)
             }
             Err(_) => Default::default(),
@@ -699,7 +678,7 @@ impl Editor {
             return;
         };
         if several && let Err(e) = self.remember_rename(&r.settings) {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "Rename Photos' choices not kept for next time: {e}"
             ));
         }
@@ -757,7 +736,8 @@ impl Editor {
     /// Rename Photo / Rename Photos: the name or the template, each photo's
     /// new name with what is wrong with it, and Rename.
     pub(super) fn rename_window(&mut self, ctx: &egui::Context) {
-        let (State::Renaming(r), Some(library)) = (&mut self.file_ops.state, &self.library) else {
+        let (State::Renaming(r), Some(library)) = (&mut self.file_ops.state, &self.core.library)
+        else {
             return;
         };
         if library.session.catalog().location() != &r.catalog {
@@ -773,7 +753,8 @@ impl Editor {
         // (here, or once the Filename Template Editor adds it); Rename waits
         // for it, and the dialog says when it could not be read.
         let template = r.settings.name_template();
-        r.names_wait(&template, &self.tx, &self.context);
+        let wake = self.core.wake.clone();
+        r.names_wait(&template, &self.core.tx, &wake);
         let read = r.read_status(&template);
         let reading = matches!(read, Some(Status::Reading { .. }));
         let example = r.example(&template);
@@ -1022,11 +1003,12 @@ impl Editor {
     /// Rename Folder… for the folder of `root` at logical path `logical`:
     /// asks its new name.
     pub(in crate::app) fn rename_folder(&mut self, root: RootId, logical: String) {
-        if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
-            self.messages.warn("Finish what is running first");
+        if self.core.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
+            self.core.messages.warn("Finish what is running first");
             return;
         }
         let Some(catalog) = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())

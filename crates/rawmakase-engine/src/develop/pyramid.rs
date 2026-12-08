@@ -191,6 +191,7 @@ fn halve(im: &CameraImage) -> CameraImage {
         scale_factor: im.scale_factor,
         scale_clipped: im.scale_clipped,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
 }
 
@@ -210,6 +211,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }
     }
     #[test]

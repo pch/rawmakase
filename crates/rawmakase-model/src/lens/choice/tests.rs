@@ -521,8 +521,15 @@ fn a_profile_leaving_distortion_to_the_camera_is_its_match() {
         .auto(&m)
         .expect("the deferring profile matches");
     let correction = c.correction(&m).unwrap();
-    // Only the camera's distortion, not its vignetting.
-    assert_eq!(correction.distortion, m.lens.as_ref().unwrap().distortion);
+    // Only the camera's distortion, not its vignetting. The distortion table
+    // keeps the camera's knots and extends past the corner for Adobe zoom-out framing.
+    let expected = m.lens.as_ref().unwrap().distortion.as_ref().unwrap();
+    let actual = correction.distortion.as_ref().unwrap();
+    assert_eq!(&actual.knots[..expected.knots.len()], &expected.knots[..]);
+    assert_eq!(
+        &actual.values[..expected.values.len()],
+        &expected.values[..]
+    );
     assert!(correction.vignetting.is_none());
 }
 

@@ -122,10 +122,13 @@ Saturation is in `tone_curve.rs`); `src/app/develop/panels/inspector.rs` draws t
 carries out the actions they return. Draw the slider with
 `setting_slider(ui, ParameterId::…, &mut value, default)` in its panel, at
 Lightroom's place, and reset it with the panel's reset. A panel edits the recipe it
-is given; anything it can't do itself (Auto, an import, a dialog) it returns as an
-action. Change the recipe
-only through the editor's frame: the frame records one History step, marks the edit
-for saving and turns on a switched-off panel.
+is given (a local draft alongside a stack-local `StepName`); anything it can't
+do itself (Auto, an import, a dialog) it returns as an action. `Editor::controls`
+commits the draft through `commit_pointer_draft`, and outside panel draws code
+changes the recipe explicitly through `change_edit`, `replace_edit` or
+`edit_gesture`: each entry point records one History step (or coalesces a held
+gesture), marks the edit for saving, turns on a switched-off panel and schedules
+a render.
 
 ## 8. History
 

@@ -70,21 +70,25 @@ impl Editor {
     /// A photo is open and loaded, so its settings are the ones shown, not the
     /// defaults a document holds while the next photo loads.
     fn settings_ready(&self) -> bool {
-        self.document.full().is_some() && !self.document.loading()
+        self.core.document.full().is_some() && !self.core.document.loading()
     }
     fn create_preset_in(&mut self, user: &UserPresets, form: &PresetForm, groups: &GroupSelection) {
-        let shown = self.document.full().map(|im| im.metadata.clone());
+        let shown = self.core.document.full().map(|im| im.metadata.clone());
         let (true, Some(shown)) = (self.settings_ready(), shown) else {
-            self.messages.warn("Preset not created: no photo is open");
+            self.core
+                .messages
+                .warn("Preset not created: no photo is open");
             return;
         };
         let info = PresetInfo::new(&form.name, &form.group);
         // Presets do not carry AI Denoise (docs/rendering-quality.md#ai-denoise), nor
-        // a negative conversion, which an XMP preset can't hold.
+        // a negative conversion or infrared dust removal, which an XMP preset can't
+        // hold.
         let mut groups = groups.clone();
         for group in [
             crate::model::settings_groups::SettingGroup::AiDenoise,
             crate::model::settings_groups::SettingGroup::NegativeConversion,
+            crate::model::settings_groups::SettingGroup::InfraredDustRemoval,
         ] {
             groups.set(
                 group,
@@ -92,35 +96,43 @@ impl Editor {
             );
         }
         if groups.is_empty() {
-            self.messages.warn("Preset not created: no settings chosen");
+            self.core
+                .messages
+                .warn("Preset not created: no settings chosen");
             return;
         }
         let groups = &groups;
-        match user.create(self.document.edit.recipe(), &shown, &info, groups) {
+        match user.create(self.core.document.edit.recipe(), &shown, &info, groups) {
             Ok(_) => {
-                self.messages
+                self.core
+                    .messages
                     .done(format!("Preset {} created in {}", info.name, info.group));
                 self.reload_presets(&self.context.clone());
             }
-            Err(e) => self.messages.fail(format!("Preset not created: {e:#}")),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Preset not created: {e:#}")),
         }
     }
     /// Carries out a preset menu's choice.
     pub(in crate::app) fn preset_action(&mut self, action: PresetAction) {
-        let library = self.presets.library.clone();
+        let library = self.core.presets.library.clone();
         let user = UserPresets::in_data_dir(&crate::environment::data_dir());
-        let result = match action {
-            PresetAction::Update(_) if !self.settings_ready() => {
-                self.messages.warn("Preset not updated: no photo is open");
-                return;
-            }
-            PresetAction::Update(i) => {
-                library
+        let result =
+            match action {
+                PresetAction::Update(_) if !self.settings_ready() => {
+                    self.core
+                        .messages
+                        .warn("Preset not updated: no photo is open");
+                    return;
+                }
+                PresetAction::Update(i) => library
                     .presets
                     .get(i)
-                    .zip(self.document.full())
+                    .zip(self.core.document.full())
                     .map(|(p, im)| {
-                        user.update(p, self.document.edit.recipe(), &im.metadata)
+                        user.update(p, self.core.document.edit.recipe(), &im.metadata)
                             .map(|backup| match backup {
                                 None => format!("Preset {} updated", p.name),
                                 Some(b) => format!(
@@ -129,49 +141,51 @@ impl Editor {
                                     b.display()
                                 ),
                             })
+                    }),
+                PresetAction::Delete(i) => library.presets.get(i).map(|p| {
+                    user.delete(p).map(|()| {
+                        // A new preset later saved at the same place starts unfavored.
+                        if self.core.presets.remove_favorite(&p.id) {
+                            let _ = self
+                                .core
+                                .libraries
+                                .presets
+                                .save_favorites(self.core.presets.favorites());
+                        }
+                        format!("Preset {} deleted", p.name)
                     })
-            }
-            PresetAction::Delete(i) => library.presets.get(i).map(|p| {
-                user.delete(p).map(|()| {
-                    // A new preset later saved at the same place starts unfavored.
-                    if self.presets.favorites.remove(&p.id) {
-                        self.presets.revision += 1;
-                        let _ = self
-                            .core
-                            .libraries
-                            .presets
-                            .save_favorites(&self.presets.favorites);
+                }),
+                PresetAction::Reveal(i) => {
+                    if let Some(Err(e)) = library
+                        .presets
+                        .get(i)
+                        .map(|p| crate::platform::reveal::reveal(&p.path))
+                    {
+                        self.core
+                            .messages
+                            .fail(format!("Couldn't show the preset: {e:#}"));
                     }
-                    format!("Preset {} deleted", p.name)
-                })
-            }),
-            PresetAction::Reveal(i) => {
-                if let Some(Err(e)) = library
-                    .presets
-                    .get(i)
-                    .map(|p| crate::platform::reveal::reveal(&p.path))
-                {
-                    self.messages
-                        .fail(format!("Couldn't show the preset: {e:#}"));
+                    return;
                 }
-                return;
-            }
-            PresetAction::StartRename(i) => {
-                if let Some(p) = library.presets.get(i) {
-                    self.modal = Some(crate::app::Modal::RenamePreset(PresetRename {
-                        path: p.path.clone(),
-                        name: p.name.clone(),
-                    }));
+                PresetAction::StartRename(i) => {
+                    if let Some(p) = library.presets.get(i) {
+                        self.modal = Some(crate::app::Modal::RenamePreset(PresetRename {
+                            path: p.path.clone(),
+                            name: p.name.clone(),
+                        }));
+                    }
+                    return;
                 }
-                return;
-            }
-        };
+            };
         match result {
             Some(Ok(status)) => {
-                self.messages.done(status);
+                self.core.messages.done(status);
                 self.reload_presets(&self.context.clone());
             }
-            Some(Err(e)) => self.messages.fail(format!("Preset not changed: {e:#}")),
+            Some(Err(e)) => self
+                .core
+                .messages
+                .fail(format!("Preset not changed: {e:#}")),
             None => {}
         }
     }
@@ -234,7 +248,7 @@ impl Editor {
         name: &str,
         ctx: &egui::Context,
     ) {
-        let library = self.presets.library.clone();
+        let library = self.core.presets.library.clone();
         let Some(preset) = library.presets.iter().find(|p| p.path == path) else {
             return;
         };
@@ -242,37 +256,38 @@ impl Editor {
             Ok(path) => {
                 let old = preset.id.clone();
                 let new = path.to_string_lossy().to_string();
-                if self.presets.favorites.remove(&old) {
-                    self.presets.favorites.insert(new.clone());
-                    self.presets.revision += 1;
+                if self.core.presets.rename_favorite(&old, new.clone()) {
                     let _ = self
                         .core
                         .libraries
                         .presets
-                        .save_favorites(&self.presets.favorites);
+                        .save_favorites(self.core.presets.favorites());
                 }
-                if self.presets.layout.hidden.remove(&old) {
-                    self.presets.layout.hidden.insert(new.clone());
-                    self.presets.revision += 1;
+                if self.core.presets.rename_hidden(&old, new.clone()) {
                     let _ = self
                         .core
                         .libraries
                         .presets
-                        .save_layout(&self.presets.layout);
+                        .save_layout(self.core.presets.layout());
                 }
                 let mut defaults = self.core.raw_defaults().settings().clone();
                 defaults.rename_preset(&old, &new, name.trim());
                 match self.set_raw_defaults(defaults) {
                     Ok(()) => self
+                        .core
                         .messages
                         .done(format!("Preset renamed to {}", name.trim())),
                     Err(e) => self
+                        .core
                         .messages
                         .fail(format!("Preset renamed; raw defaults not saved: {e:#}")),
                 }
                 self.reload_presets(ctx);
             }
-            Err(e) => self.messages.fail(format!("Preset not renamed: {e:#}")),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Preset not renamed: {e:#}")),
         }
     }
 }
@@ -304,11 +319,12 @@ mod tests {
         };
         e.create_preset_in(&user, &form, &GroupSelection::all());
         assert!(
-            e.messages.line().contains("no photo"),
+            e.core.messages.line().contains("no photo"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
-        e.document
+        e.core
+            .document
             .set_image(std::sync::Arc::new(crate::camera_data::CameraImage {
                 recovered: Default::default(),
                 width: 4,
@@ -319,8 +335,9 @@ mod tests {
                 scale_factor: 1.,
                 scale_clipped: 0,
                 hdr: Default::default(),
+                infrared: Default::default(),
             }));
-        e.document.edit.setup_mut().exposure = 0.7;
+        e.core.document.edit.setup_mut().exposure = 0.7;
         let mut groups = GroupSelection::none();
         groups.set(SettingGroup::Exposure, GroupInclusion::Included);
         e.create_preset_in(&user, &form, &groups);
@@ -328,16 +345,16 @@ mod tests {
         let preset = crate::xmp::parse(&path, &std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(preset.settings["Exposure2012"], "+0.70");
         assert!(
-            e.messages.line().contains("created"),
+            e.core.messages.line().contains("created"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         // A second one with the same name says why it wasn't made.
         e.create_preset_in(&user, &form, &groups);
         assert!(
-            e.messages.line().starts_with("Preset not created"),
+            e.core.messages.line().starts_with("Preset not created"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         ); // Presets do not carry AI Denoise: chosen alone, nothing is made.
         let mut ai_only = GroupSelection::none();
         ai_only.set(SettingGroup::AiDenoise, GroupInclusion::Included);
@@ -348,9 +365,9 @@ mod tests {
         e.create_preset_in(&user, &form, &ai_only);
         assert!(!user.dir.join("Mine/Denoised.xmp").exists());
         assert!(
-            e.messages.line().contains("no settings chosen"),
+            e.core.messages.line().contains("no settings chosen"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         ); // Nor a negative conversion, which Lightroom has no setting for.
         let mut negative_only = GroupSelection::none();
         negative_only.set(SettingGroup::NegativeConversion, GroupInclusion::Included);
@@ -361,9 +378,24 @@ mod tests {
         e.create_preset_in(&user, &form, &negative_only);
         assert!(!user.dir.join("Mine/Roll.xmp").exists());
         assert!(
-            e.messages.line().contains("no settings chosen"),
+            e.core.messages.line().contains("no settings chosen"),
             "{}",
-            e.messages.line()
+            e.core.messages.line()
+        );
+        // Nor Infrared Dust Removal, RAWmakase's own too.
+        let mut dust_only = GroupSelection::none();
+        dust_only.set(SettingGroup::InfraredDustRemoval, GroupInclusion::Included);
+        e.core.document.edit.setup_mut().infrared_dust.enabled = true;
+        let form = PresetForm {
+            name: "Dust".into(),
+            group: "Mine".into(),
+        };
+        e.create_preset_in(&user, &form, &dust_only);
+        assert!(!user.dir.join("Mine/Dust.xmp").exists());
+        assert!(
+            e.core.messages.line().contains("no settings chosen"),
+            "{}",
+            e.core.messages.line()
         );
     }
 
@@ -376,7 +408,7 @@ mod tests {
             crate::app::preferences::session::Session::default(),
             None,
         );
-        let before = e.session.copy_groups.clone();
+        let before = e.core.session.copy_groups.clone();
         e.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::NewPreset);
         let mut narrow = GroupSelection::none();
         narrow.set(SettingGroup::Exposure, GroupInclusion::Included);
@@ -385,7 +417,7 @@ mod tests {
         };
         dialog.groups = narrow;
         e.close_copy_dialog(crate::app::develop::settings_transfer::CopyChoice::Confirm);
-        assert_eq!(e.session.copy_groups, before);
+        assert_eq!(e.core.session.copy_groups, before);
     }
 
     #[test]
@@ -410,10 +442,10 @@ mod tests {
                 errors: Vec::new(),
             })
         };
-        let older = e.presets.next_scan();
-        let newer = e.presets.next_scan();
+        let older = e.core.presets.next_scan();
+        let newer = e.core.presets.next_scan();
         e.presets_scanned(newer, library("new"));
         e.presets_scanned(older, library("old"));
-        assert_eq!(e.presets.library.presets[0].name, "new");
+        assert_eq!(e.core.presets.library.presets[0].name, "new");
     }
 }

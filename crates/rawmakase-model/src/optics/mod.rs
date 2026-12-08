@@ -342,6 +342,16 @@ impl LensCorrection {
     /// same ray, so it stays inside too; a correction that folds back keeps every radius
     /// out to the farthest corner inside instead.
     pub fn fill_scale(&self, amount: f32, size: [f32; 2], frame: [f32; 4]) -> f32 {
+        let adobe = self.source.starts_with(Self::ADOBE_PROFILE);
+        self.fill_scale_as(adobe, amount, size, frame)
+    }
+    /// [`Self::fill_scale`] as an imported Adobe profile is framed, whatever this
+    /// correction's source: for camera data that renders in such a profile's place
+    /// ([`crate::lens::lcp::stand_in_as_profile`]).
+    pub fn profile_fill_scale(&self, amount: f32, size: [f32; 2], frame: [f32; 4]) -> f32 {
+        self.fill_scale_as(true, amount, size, frame)
+    }
+    fn fill_scale_as(&self, adobe: bool, amount: f32, size: [f32; 2], frame: [f32; 4]) -> f32 {
         let Some(distortion) = &self.distortion else {
             return 1.;
         };
@@ -356,7 +366,6 @@ impl LensCorrection {
         // every sample inside the image, which is convex around the centre.
         let radii = (0..=256).map(|i| reach * i as f32 / 256.);
         let whole = 1. / radii.map(green).fold(1f32, f32::max);
-        let adobe = self.source.starts_with(Self::ADOBE_PROFILE);
         // The corrected radius has to grow with the output radius out to the farthest
         // corner. An Adobe profile, which may zoom out, reads it as far out as the fill
         // takes the corner, where its polynomial can fold back: the fill stops where

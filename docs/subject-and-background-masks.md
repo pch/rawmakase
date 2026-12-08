@@ -765,7 +765,6 @@ Report private-photo, GPU and unavailable-platform coverage explicitly.
 | Feature | Reuse | Additional contract required |
 | --- | --- | --- |
 | Grow/shrink and feather | Raster sampling and operator versions | Image-space units, deterministic preview/export behavior, bounded edge processing; preserve base coverage for undo |
-| Interactive Objects | Model install, jobs, raster persistence | Prompt coordinates, encoder/decoder compatibility, bounded embedding cache and positive/negative-point UI |
 | Adaptive Copy/Sync | Captured inputs and per-photo jobs | Regenerate on each destination, carry manual corrections deliberately, batch cancellation and partial-failure semantics |
 | Sky / People | Existing mask groups and workers | Separate evaluated semantics, licensed checkpoints and component choices |
 | Depth masks | Asset store and inference | Depth representation/normalization, range evaluation and foreground boundaries |
@@ -804,6 +803,28 @@ small** (Apache-2.0, `onnx-community` export at a pinned commit), prompted per i
 with its box and points to draw the outline (as detector-prompted SAM pipelines do), and
 a guided filter moving the result onto the photo's edges. Clicks (positive, negative, box) go
 through the same SAM 2 decoder, which is how anything DETR does not know is selected.
+The **Object** tile (generator `object`, provenance `rawmakase.ai-masks/object`) is
+that path alone: SAM 2 with clicks and a box, no DETR. One SAM prompt describes one
+object, so the app picks in parts: a click or box replaces the parts picked so far,
+Shift adds a part, and in Deselect (or with Alt) a click or box is a part taken out.
+Each part's prompt is sent alone, always as positive clicks and a box, and the
+component's raster is the parts applied in order: a part selected is added (the
+per-pixel maximum), a part deselected scales what is there by its complement, and
+what is left of a patch it cut into is dropped when under a tenth of the patch, as
+SAM's edges shift between prompts. It is kept as a new raster whose provenance hashes
+every part's input and whether it was taken out, so the mask list shows one Object
+however many parts it has. Picking has no mode: a tile waits for its first part as a
+gradient waits to be drawn, and an Object component takes clicks while it is
+selected. Selecting one splits its raster into its 8-connected patches, largest
+first: up to 32 parts, each with its own raster and its box as its prompt, and the
+specks under a ten-thousandth of the frame kept as one part with no prompt, so the
+union is the raster it started from. Picking keeps each part's raster unsaved, finds
+the parts again by the union's raster after Undo and Redo, and lets go of the rasters
+no edit names when the selection moves on; a part answered after that still joins the
+parts it was asked beside. Subject, Sky and Background are automatic and are fixed by
+adding or subtracting an Object; Subject's generator still takes `prompt`, which the
+app no longer sends. Growing a part by clicking beside it would need the decoder's
+previous low-resolution logits passed back in, which the protocol does not carry yet.
 Measured on a handful of photographs only: the three people of a group portrait, a man
 in a forest and the sky of overcast, landscape and dusk scenes come out right, a
 landscape has no subject, and a dusk street picks up passers-by. ONNX Runtime is 1.23.2

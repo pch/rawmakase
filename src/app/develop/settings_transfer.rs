@@ -1,114 +1,47 @@
-//! Copy Settings, Paste Settings and Paste from Previous: settings moving from one
-//! photo to another by group (see `model::settings_groups`).
+//! Copy Settings, Paste Settings and Paste from Previous UI and `Editor` wiring
+//! (data types live in [`super::settings_transfer_state`]).
+pub(in crate::app) use super::settings_transfer_state::{
+    Clipboard, CopyChoice, CopyDialog, PresetForm, Settings, Transfer,
+};
 use crate::app::ui::design::{self, Tone, button, inset, space, text};
 use crate::app::ui::widgets::{modal_frame, primary_button};
 use crate::app::{Editor, ui::theme};
-use crate::model::recipe::Recipe;
-use crate::{
-    camera_data::Metadata,
-    model::settings_groups::{self, GroupInclusion, GroupSelection, SettingGroup, Source, Target},
+use crate::camera_data::Metadata;
+use crate::model::settings_groups::{
+    self, GroupInclusion, GroupSelection, SettingGroup, Source, Target,
 };
 use eframe::egui::{self, Color32, Vec2};
-
-/// A photo's settings with its camera, as Copy or leaving a photo keeps them.
-#[derive(Clone, Debug)]
-pub(in crate::app) struct Settings {
-    pub(in crate::app) recipe: Recipe,
-    pub(in crate::app) metadata: Metadata,
-}
-
-/// Settings copied from a photo, and the groups Paste applies.
-#[derive(Clone, Debug)]
-pub(in crate::app) struct Clipboard {
-    pub(in crate::app) settings: Settings,
-    pub(in crate::app) groups: GroupSelection,
-}
-
-/// Copy Settings or Synchronize Settings while it is open: the groups being chosen.
-#[derive(Clone, Debug)]
-pub(in crate::app) struct CopyDialog {
-    pub(in crate::app) purpose: Transfer,
-    pub(in crate::app) groups: GroupSelection,
-    /// New Develop Preset's name and group.
-    pub(in crate::app) preset: PresetForm,
-}
-
-/// What New Develop Preset asks for beside the settings.
-#[derive(Clone, Debug)]
-pub(in crate::app) struct PresetForm {
-    pub(in crate::app) name: String,
-    pub(in crate::app) group: String,
-}
-impl Default for PresetForm {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            group: "User Presets".into(),
-        }
-    }
-}
-
-/// Where the chosen groups go: the clipboard, or the other selected photos.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Transfer {
-    Copy,
-    Sync,
-    /// New Develop Preset: the chosen groups as a preset in the user library.
-    NewPreset,
-}
-impl Transfer {
-    fn title(self) -> &'static str {
-        match self {
-            Transfer::Copy => "Copy Settings",
-            Transfer::Sync => "Synchronize Settings",
-            Transfer::NewPreset => "New Develop Preset",
-        }
-    }
-    fn button(self) -> &'static str {
-        match self {
-            Transfer::Copy => "Copy",
-            Transfer::Sync => "Synchronize",
-            Transfer::NewPreset => "Create",
-        }
-    }
-}
-
-/// What the user did in the dialog.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum CopyChoice {
-    Confirm,
-    Cancel,
-}
 
 impl Editor {
     /// The open photo's settings, once its camera is known.
     pub(in crate::app) fn current_settings(&self) -> Option<Settings> {
         Some(Settings {
-            recipe: self.document.edit.recipe().clone(),
+            recipe: self.core.document.edit.recipe().clone(),
             metadata: self.document_metadata()?,
         })
     }
     /// The header's metadata, or the decoded image's while the header is pending.
     pub(in crate::app) fn document_metadata(&self) -> Option<Metadata> {
-        self.document
+        self.core
+            .document
             .metadata
             .clone()
-            .or_else(|| self.document.full().map(|im| im.metadata.clone()))
+            .or_else(|| self.core.document.full().map(|im| im.metadata.clone()))
     }
     /// Copies the open photo's settings for Paste, which applies only `groups`.
     pub(in crate::app) fn copy_settings(&mut self, groups: GroupSelection) {
         let Some(settings) = self.current_settings() else {
             return;
         };
-        self.clipboard = Some(Clipboard { settings, groups });
-        self.messages.note("Settings copied");
+        self.core.clipboard = Some(Clipboard { settings, groups });
+        self.core.messages.note("Settings copied");
     }
     /// Opens Copy Settings, or Synchronize Settings, with the groups chosen last time:
     /// Synchronize with the ones it applied, which Auto Sync applies too.
     pub(in crate::app) fn open_copy_dialog(&mut self, purpose: Transfer) {
         let groups = match purpose {
             Transfer::Sync => self.sync_groups(),
-            Transfer::Copy | Transfer::NewPreset => self.session.copy_groups.clone(),
+            Transfer::Copy | Transfer::NewPreset => self.core.session.copy_groups.clone(),
         };
         self.modal = Some(crate::app::Modal::CopySettings(CopyDialog {
             purpose,
@@ -141,7 +74,7 @@ impl Editor {
                 );
                 ui.add_space(space::XL);
                 if dialog.purpose == Transfer::NewPreset {
-                    preset_fields(ui, &mut dialog.preset, &self.presets.library);
+                    preset_fields(ui, &mut dialog.preset, &self.core.presets.library);
                     ui.add_space(space::L);
                 }
                 // Sections fill the left column, then the right, in Lightroom's order.
@@ -211,9 +144,9 @@ impl Editor {
             return;
         }
         if dialog.purpose != Transfer::NewPreset {
-            self.session.copy_groups = dialog.groups.clone();
+            self.core.session.copy_groups = dialog.groups.clone();
             if dialog.purpose == Transfer::Sync {
-                self.session.sync_groups = Some(dialog.groups.clone());
+                self.core.session.sync_groups = Some(dialog.groups.clone());
             }
             let _ = self.save_session();
         }
@@ -230,7 +163,7 @@ impl Editor {
         match click {
             TransferClick::Copy => self.open_copy_dialog(Transfer::Copy),
             TransferClick::Paste => self.paste_settings(),
-            TransferClick::Sync if self.session.auto_sync => self.start_sync(
+            TransferClick::Sync if self.core.session.auto_sync => self.start_sync(
                 crate::app::library::sync::BatchChange::Settings(self.sync_groups()),
             ),
             TransferClick::Sync => self.open_copy_dialog(Transfer::Sync),
@@ -240,14 +173,14 @@ impl Editor {
     /// Pastes the copied settings. Spot removal and masks belong to their photo and
     /// stay as they were, as with Lightroom's default Paste Settings.
     pub(in crate::app) fn paste_settings(&mut self) {
-        if let Some(Clipboard { settings, groups }) = self.clipboard.clone() {
+        if let Some(Clipboard { settings, groups }) = self.core.clipboard.clone() {
             self.apply_settings(&settings, &groups, "Paste Settings");
         }
     }
     /// Lightroom's Paste Settings from Previous: the settings of the photo open before
     /// this one, with the groups Paste uses by default.
     pub(in crate::app) fn paste_previous(&mut self) {
-        if let Some(previous) = self.previous_settings.clone() {
+        if let Some(previous) = self.core.previous_settings.clone() {
             self.apply_settings(&previous, &GroupSelection::default(), "Paste from Previous");
         }
     }
@@ -261,22 +194,20 @@ impl Editor {
                 recipe: &from.recipe,
                 metadata: &from.metadata,
             },
-            self.document.edit.recipe(),
+            self.core.document.edit.recipe(),
             groups,
             Target {
                 metadata: &metadata,
-                profiles: &self.document.profiles,
+                profiles: &self.core.document.profiles,
             },
             &self.core.libraries.lensfun,
         );
-        self.document
-            .edit
-            .replace_as_step(out.recipe, Some(crate::app::history::Step::new(step, "")));
-        self.ensure_analysis();
+        self.replace_edit(out.recipe, Some(crate::app::history::Step::new(step, "")));
         if out.notes.is_empty() {
-            self.messages.note("Settings pasted");
+            self.core.messages.note("Settings pasted");
         } else {
-            self.messages
+            self.core
+                .messages
                 .warn(format!("Settings pasted · {}", out.notes.join(" · ")));
         }
     }
@@ -487,8 +418,9 @@ fn section_checkboxes(
     purpose: Transfer,
 ) {
     // A preset never carries one photo's Upright correction: it names the mode only.
-    // Nor AI Denoise, nor a negative conversion, which Lightroom has no setting for and
-    // an XMP preset can't hold: its section is left out.
+    // Nor AI Denoise, nor a negative conversion or infrared dust removal, which
+    // Lightroom has no setting for and an XMP preset can't hold: its section is left
+    // out.
     let shown: Vec<SettingGroup> = section
         .groups
         .iter()
@@ -500,6 +432,7 @@ fn section_checkboxes(
                     SettingGroup::UprightTransforms
                         | SettingGroup::AiDenoise
                         | SettingGroup::NegativeConversion
+                        | SettingGroup::InfraredDustRemoval
                 )
         })
         .collect();

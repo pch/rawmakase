@@ -13,9 +13,10 @@ fn a_failed_action_stays_on_screen_past_the_librarys_messages_and_progress() {
         None,
     );
     e.onboarding.visible = false;
-    e.messages
+    e.core
+        .messages
         .fail("No camera look fitted: The preview does not line up");
-    e.messages.note("Reading RAW…");
+    e.core.messages.note("Reading RAW…");
     for time in [0., 3600.] {
         let input = egui::RawInput {
             time: Some(time),
@@ -24,9 +25,10 @@ fn a_failed_action_stays_on_screen_past_the_librarys_messages_and_progress() {
         let mut output = ctx.run_ui(input, |ui| e.draw(ui));
         output.textures_delta.clear();
     }
-    assert_eq!(e.messages.line(), "Reading RAW…");
+    assert_eq!(e.core.messages.line(), "Reading RAW…");
     assert!(
-        e.messages
+        e.core
+            .messages
             .has_entry("No camera look fitted: The preview does not line up")
     );
 }

@@ -164,7 +164,7 @@ pub(super) struct Map {
     pub(super) kind: MapKind,
     /// Its size, from its header, which the decoded map must have. Windows'
     /// decoder reads no maps.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(any(windows, target_arch = "wasm32"), allow(dead_code))]
     pub(super) size: (u32, u32),
     /// Its item: the `tmap`'s second input, or Apple's auxiliary image. libheif
     /// decodes it by this.

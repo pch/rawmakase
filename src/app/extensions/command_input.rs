@@ -11,9 +11,9 @@
 //! - `points`: clicks and Alt-clicks add up, to [`MAX_CLICKS`]; Done or Enter
 //!   sends them;
 //! - `box`: the first drag of at least 1% of the photo on each side sends it;
-//! - `prompt`: clicks, Alt-clicks and a box, refined together as aiming
-//!   refines a mask; each change is sent, one at a time, and input made while
-//!   one runs is ignored.
+//! - `prompt`: clicks, Alt-clicks and a box, collected as one prompt (a new
+//!   box starts over without the clicks); each change is sent, one at a time,
+//!   and input made while one runs is ignored.
 //!
 //! Escape and Cancel end it without sending anything; so do a new photo, a
 //! tool taken up, leaving Develop, and the extension disabled, removed,
@@ -104,14 +104,16 @@ impl Editor {
         by: RunBy,
     ) -> crate::app::shell::commands::Result<()> {
         use crate::app::shell::commands::Error;
-        if self.module != Module::Develop || self.document.full().is_none() {
+        if self.core.module != Module::Develop || self.core.document.full().is_none() {
             return Err(Error::new("no_document", "Open a photo in Develop first"));
         }
         let lifecycle = self
+            .core
             .extensions
             .lifecycle(extension)
             .ok_or_else(|| Error::new("unknown_action", format!("No extension {extension}")))?;
         let title = self
+            .core
             .extensions
             .get(extension)
             .and_then(|e| e.manifest.commands.iter().find(|c| c.id == command))
@@ -126,18 +128,18 @@ impl Editor {
             title,
             kind,
             by,
-            load: self.document.load_id(),
+            load: self.core.document.load_id(),
             lifecycle,
             tools: self.view.tools_taken(),
             input: Collector::default(),
         };
-        self.messages.note(format!(
+        self.core.messages.note(format!(
             "{}: {}",
             collecting.title,
             collecting.instruction()
         ));
         self.command_input = Some(collecting);
-        self.context.request_repaint();
+        self.core.wake_now();
         Ok(())
     }
 
@@ -150,7 +152,7 @@ impl Editor {
     /// Stops collecting, sending nothing more.
     pub(in crate::app) fn end_command_input(&mut self) {
         if self.command_input.take().is_some() {
-            self.context.request_repaint();
+            self.core.wake_now();
         }
     }
 
@@ -163,13 +165,13 @@ impl Editor {
         let Some(c) = &self.command_input else {
             return;
         };
-        let stale = self.module != Module::Develop
+        let stale = self.core.module != Module::Develop
             || !self.view.is(Tool::None)
             || self.view.tools_taken() != c.tools
-            || self.document.load_id() != c.load
-            || self.document.full().is_none()
-            || self.extensions.lifecycle(&c.extension) != Some(c.lifecycle)
-            || self.extensions.ready(&c.extension).is_err();
+            || self.core.document.load_id() != c.load
+            || self.core.document.full().is_none()
+            || self.core.extensions.lifecycle(&c.extension) != Some(c.lifecycle)
+            || self.core.extensions.ready(&c.extension).is_err();
         if stale {
             self.end_command_input();
         }
@@ -181,7 +183,7 @@ impl Editor {
     /// does.
     fn command_input_busy(&self) -> bool {
         self.command_input.as_ref().is_some_and(|c| {
-            c.kind == Input::Prompt && self.extensions.command_running(&c.extension)
+            c.kind == Input::Prompt && self.core.extensions.command_running(&c.extension)
         })
     }
 
@@ -296,7 +298,7 @@ impl Editor {
             c.by,
         );
         if let Err(e) = self.send_extension_command(&extension, &command, Some(input), by) {
-            self.messages.fail(format!("{title}: {}", e.message));
+            self.core.messages.fail(format!("{title}: {}", e.message));
         }
     }
 
@@ -318,7 +320,7 @@ impl Editor {
         if self.command_input.is_none() {
             return false;
         }
-        let Some(im) = self.document.full().cloned() else {
+        let Some(im) = self.core.document.full().cloned() else {
             return true;
         };
         let recipe = self.effective_recipe();
@@ -343,7 +345,7 @@ impl Editor {
         let drags = matches!(c.kind, Input::Box | Input::Prompt);
         let gesture = c
             .input
-            .overlay(ui, response, rect, busy, drags, &to_screen, &to_image);
+            .overlay(ui, response, area, busy, drags, &to_screen, &to_image);
         match gesture {
             Some(Gesture::Click { at, positive }) => self.command_input_click(at, positive),
             Some(Gesture::Drag { from, to }) => self.command_input_drag(from, to),

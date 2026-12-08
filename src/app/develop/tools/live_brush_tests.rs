@@ -25,6 +25,7 @@ fn image() -> Arc<CameraImage> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 
@@ -36,7 +37,7 @@ fn editor(ctx: &egui::Context) -> Editor {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.document.set_image(image());
+    editor.core.document.set_image(image());
     editor.preview.texture = Some(
         ctx.load_texture(
             "photo",
@@ -60,12 +61,8 @@ fn frame(ctx: &egui::Context, editor: &mut Editor, events: Vec<egui::Event>) {
             ..Default::default()
         },
         |ui| {
-            let frame = editor.begin_edit_frame();
             editor.viewport_ui(ui);
-            editor.finish_edit_frame(
-                frame,
-                crate::app::develop::editing::frame_input_from_ctx(ctx),
-            );
+            editor.reconcile_view();
         },
     );
     output.textures_delta.clear();
@@ -117,7 +114,7 @@ fn committed(editor: &Editor, recipe: &crate::model::recipe::Recipe, size: [usiz
         height: size[1] as u32,
         pixels: vec![[0.2; 3]; size[0] * size[1]],
     };
-    let image = editor.document.full().unwrap();
+    let image = editor.core.document.full().unwrap();
     crate::develop::masks::overlay_weights(image, recipe, 0, &out, None).unwrap()
 }
 
@@ -165,7 +162,7 @@ fn a_stroke_drawn_as_painted_matches_its_render() {
         let mut editor = editor(&ctx);
         let b = &mut editor.view.masking.brushes[brush];
         (b.size, b.feather, b.flow, b.density) = (0.06, feather, flow, density);
-        editor.view.masking.brush = brush;
+        editor.view.masking.set_brush(brush);
         paint(
             &ctx,
             &mut editor,
@@ -177,7 +174,7 @@ fn a_stroke_drawn_as_painted_matches_its_render() {
         // The whole photo is in view: the buffer is its rect, a pixel a point.
         let size = live.size();
         assert!(size[0] > 200 && size[0] <= VIEW as usize, "{size:?}");
-        let want = committed(&editor, editor.document.edit.recipe(), size);
+        let want = committed(&editor, editor.core.document.edit.recipe(), size);
         assert_near(
             differences(&editor, |x, y| want[y * size[0] + x]),
             &format!("brush {brush}"),
@@ -200,12 +197,12 @@ fn an_erasing_stroke_drawn_as_painted_matches_its_render() {
         Pos2::new(200., 120.),
         true,
     );
-    let under = editor.document.edit.recipe().clone();
+    let under = editor.core.document.edit.recipe().clone();
     editor.view.masking.render_shown(&under);
     assert_eq!(drawn(&editor), 0);
     let e = &mut editor.view.masking.brushes[2];
     (e.size, e.feather, e.flow) = (0.05, 0.5, 0.8);
-    editor.view.masking.brush = 2;
+    editor.view.masking.set_brush(2);
     paint(
         &ctx,
         &mut editor,
@@ -220,7 +217,7 @@ fn an_erasing_stroke_drawn_as_painted_matches_its_render() {
         .expect("drawn while erasing")
         .size();
     let before = committed(&editor, &under, size);
-    let after = committed(&editor, editor.document.edit.recipe(), size);
+    let after = committed(&editor, editor.core.document.edit.recipe(), size);
     let differences = differences(&editor, |x, y| {
         let at = y * size[0] + x;
         // What was taken away, as a share of what was there, all of it here.
@@ -248,7 +245,7 @@ fn the_stroke_drawn_as_painted_goes_with_its_render() {
         false,
     );
     // A render of the stroke so far, while it is still painted, doesn't end it.
-    let partial = editor.document.edit.recipe().clone();
+    let partial = editor.core.document.edit.recipe().clone();
     frame(
         &ctx,
         &mut editor,
@@ -262,11 +259,11 @@ fn the_stroke_drawn_as_painted_goes_with_its_render() {
     );
     assert!(editor.view.masking.live().is_none());
     assert_eq!(drawn(&editor), 1, "ended, but not rendered");
-    let steps = editor.document.edit.history().steps().0.len();
-    let recipe = editor.document.edit.recipe().clone();
+    let steps = editor.core.document.edit.history().steps().0.len();
+    let recipe = editor.core.document.edit.recipe().clone();
     frame(&ctx, &mut editor, vec![]);
-    assert_eq!(editor.document.edit.recipe(), &recipe);
-    assert_eq!(editor.document.edit.history().steps().0.len(), steps);
+    assert_eq!(editor.core.document.edit.recipe(), &recipe);
+    assert_eq!(editor.core.document.edit.history().steps().0.len(), steps);
     editor.view.masking.render_shown(&partial);
     assert_eq!(drawn(&editor), 1, "an older render");
     editor.view.masking.render_shown(&recipe);
@@ -347,7 +344,7 @@ fn the_stroke_is_drawn_over_the_view_only_while_its_overlay_shows() {
         editor.view.masking.live().is_none(),
         "Auto Mask shows with its render"
     );
-    let strokes = match &editor.document.edit.recipe().masks[0].components[0].shape {
+    let strokes = match &editor.core.document.edit.recipe().masks[0].components[0].shape {
         MaskShape::Brush { strokes } => strokes.len(),
         _ => 0,
     };
@@ -375,12 +372,8 @@ fn each_step_uploads_only_what_it_reached() {
                 ..Default::default()
             },
             |ui| {
-                let frame = editor.begin_edit_frame();
                 editor.viewport_ui(ui);
-                editor.finish_edit_frame(
-                    frame,
-                    crate::app::develop::editing::frame_input_from_ctx(&ctx),
-                );
+                editor.reconcile_view();
             },
         );
         let full = editor.view.masking.live().map(|l| l.size());
@@ -479,7 +472,7 @@ fn shots_of_a_stroke_being_painted() {
             name,
             Vec2::new(480., 340.),
             |editor, ctx| {
-                editor.document.set_image(image());
+                editor.core.document.set_image(image());
                 let photo = egui::ColorImage::from_rgb(
                     [300, 200],
                     &(0..300 * 200)
@@ -520,12 +513,8 @@ fn shots_of_a_stroke_being_painted() {
                     .show(ctx, |ui| {
                         ui.set_min_size(Vec2::new(480., 340.));
                         ui.set_max_size(Vec2::new(480., 340.));
-                        let frame = editor.begin_edit_frame();
                         editor.viewport_ui(ui);
-                        editor.finish_edit_frame(
-                            frame,
-                            crate::app::develop::editing::frame_input_from_ctx(ctx),
-                        );
+                        editor.reconcile_view();
                     });
             },
         );
@@ -546,7 +535,7 @@ fn a_stroke_stays_drawn_while_the_next_is_painted() {
         Pos2::new(200., 80.),
         true,
     );
-    let first = editor.document.edit.recipe().clone();
+    let first = editor.core.document.edit.recipe().clone();
     paint(
         &ctx,
         &mut editor,
@@ -564,7 +553,7 @@ fn a_stroke_stays_drawn_while_the_next_is_painted() {
     editor.view.masking.end_drag();
     assert!(editor.view.masking.live().is_none());
     assert_eq!(editor.view.masking.painted(), 1);
-    let all = editor.document.edit.recipe().clone();
+    let all = editor.core.document.edit.recipe().clone();
     editor.view.masking.render_shown(&all);
     assert_eq!(drawn(&editor), 0);
 }
@@ -598,7 +587,7 @@ fn every_way_out_of_masking_lets_go_of_the_strokes() {
         leave(&mut editor);
         assert_ne!(editor.view.tool(), Tool::Mask, "{exit}");
         assert_eq!(drawn(&editor), 0, "{exit}");
-        let left = editor.document.edit.recipe().clone();
+        let left = editor.core.document.edit.recipe().clone();
         editor.view.set_tool(Tool::Mask);
         frame(
             &ctx,
@@ -610,7 +599,7 @@ fn every_way_out_of_masking_lets_go_of_the_strokes() {
             &mut editor,
             vec![button(Pos2::new(120., 200.), false, false)],
         );
-        assert_eq!(*editor.document.edit.recipe(), left, "{exit}");
+        assert_eq!(*editor.core.document.edit.recipe(), left, "{exit}");
         assert_eq!(drawn(&editor), 0, "{exit}");
     }
 }
@@ -634,8 +623,8 @@ fn a_stroke_that_takes_away_from_its_mask_shows_with_its_render() {
                 Some(MaskOp::Intersect),
             )
         },
-        |e: &mut Editor| e.document.edit.recipe_mut().masks[0].components[0].invert = true,
-        |e: &mut Editor| e.document.edit.recipe_mut().masks[0].invert = true,
+        |e: &mut Editor| e.change_edit(None, |r| r.masks[0].components[0].invert = true),
+        |e: &mut Editor| e.change_edit(None, |r| r.masks[0].invert = true),
     ] as [fn(&mut Editor); 4]
     {
         let ctx = egui::Context::default();

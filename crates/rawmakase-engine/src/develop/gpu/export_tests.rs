@@ -55,6 +55,7 @@ fn synthetic_photo(w: u32, h: u32) -> CameraImage {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
 }
 
@@ -2343,6 +2344,7 @@ fn synthetic_hdr_file(w: u32, h: u32) -> CameraImage {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
     .with_hdr(Arc::new(light))
     .expect("attach HDR light")
@@ -3059,6 +3061,7 @@ fn gpu_export_with_ai_denoise_matches_cpu_contrast_pivot() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     // Simulate AI Denoise output whose deep shadows are non-negative (like AiBlend::apply).
     let ai_pixels: Vec<[f32; 3]> = pixels.iter().map(|p| p.map(|v| v.max(0.0))).collect();

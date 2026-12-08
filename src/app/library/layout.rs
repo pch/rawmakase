@@ -3,7 +3,6 @@
 //! columns), sort, grid and whether folders show their subfolders' photos
 //! (see [`LibraryLayout`]). Each setting is saved under a stable key, so
 //! renaming one in the interface keeps what was saved.
-use super::Library;
 use super::cell::Style;
 use super::facets::Attribute;
 use super::filter::{Kind, Label, RatingOp};
@@ -99,45 +98,11 @@ fn label_from_key(key: &str) -> Label {
     }
 }
 
-impl Library {
-    /// How the Library shows its photos now, to keep.
-    pub(crate) fn layout(&self) -> LibraryLayout {
-        let filters = &self.filters;
-        LibraryLayout {
-            view: self.view().key().into(),
-            // The folders' order, not the collection shown's.
-            sort: self.folder_sort.map_or(filters.sort, |f| f.0).key().into(),
-            reverse: self.folder_sort.map_or(filters.reverse, |f| f.1),
-            cell_style: self.cell_style.key().into(),
-            thumb_size: Some(self.thumb_size),
-            query: filters.query.clone(),
-            flags: filters.flags.iter().copied().collect(),
-            rating: filters.rating,
-            rating_op: filters.rating_op.key().into(),
-            labels: filters.labels.iter().map(label_key).collect(),
-            kind: filters.kind.key().into(),
-            filters_off: !filters.enabled,
-            subfolders_hidden: !self.subfolders_shown,
-            metadata: filters
-                .metadata
-                .iter()
-                .filter(|(_, chosen)| !chosen.is_empty())
-                .map(|(attribute, chosen)| {
-                    (attribute.key().into(), chosen.iter().cloned().collect())
-                })
-                .collect(),
-            metadata_strip: self.metadata_bar.open,
-            metadata_columns: self
-                .metadata_bar
-                .columns()
-                .iter()
-                .map(|a| a.key().into())
-                .collect(),
-            keyword_paths: true,
-            keyword_set: self.keyword_sets.kept().0,
-            keyword_slots: self.keyword_sets.kept().1,
-        }
-    }
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     /// Returns to a layout kept from last time, after the source and
     /// selection are restored, so a Loupe, Compare or Survey has its photos.
     pub(crate) fn apply_layout(&mut self, layout: &LibraryLayout) {
@@ -171,16 +136,17 @@ impl Library {
                 Some((Attribute::from_key(key)?, chosen)).filter(|(_, c)| !c.is_empty())
             })
             .collect();
-        self.metadata_bar.open = layout.metadata_strip;
-        self.metadata_bar.set_columns(&layout.metadata_columns);
+        self.ui.metadata_bar.open = layout.metadata_strip;
+        self.ui.metadata_bar.set_columns(&layout.metadata_columns);
         if !layout.keyword_paths {
             self.translate_kept_keyword_names();
         }
-        self.keyword_sets
+        self.ui
+            .keyword_sets
             .restore(layout.keyword_set.clone(), &layout.keyword_slots);
-        self.cell_style = Style::from_key(&layout.cell_style);
+        self.ui.cell_style = Style::from_key(&layout.cell_style);
         if let Some(size) = layout.thumb_size.filter(|s| (110. ..=360.).contains(s)) {
-            self.thumb_size = size;
+            self.ui.thumb_size = size;
         }
         // The folders shown follow, and are filtered once with the rest.
         self.subfolders_shown = !layout.subfolders_hidden;
@@ -198,6 +164,50 @@ impl Library {
             })
         {
             self.set_view(view);
+        }
+    }
+}
+
+impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target = super::LibraryUi>>
+    super::LibraryHost<C, U>
+{
+    /// How the Library shows its photos now, to keep.
+    pub(crate) fn layout(&self) -> LibraryLayout {
+        let filters = &self.filters;
+        LibraryLayout {
+            view: self.view().key().into(),
+            // The folders' order, not the collection shown's.
+            sort: self.folder_sort.map_or(filters.sort, |f| f.0).key().into(),
+            reverse: self.folder_sort.map_or(filters.reverse, |f| f.1),
+            cell_style: self.ui.cell_style.key().into(),
+            thumb_size: Some(self.ui.thumb_size),
+            query: filters.query.clone(),
+            flags: filters.flags.iter().copied().collect(),
+            rating: filters.rating,
+            rating_op: filters.rating_op.key().into(),
+            labels: filters.labels.iter().map(label_key).collect(),
+            kind: filters.kind.key().into(),
+            filters_off: !filters.enabled,
+            subfolders_hidden: !self.subfolders_shown,
+            metadata: filters
+                .metadata
+                .iter()
+                .filter(|(_, chosen)| !chosen.is_empty())
+                .map(|(attribute, chosen)| {
+                    (attribute.key().into(), chosen.iter().cloned().collect())
+                })
+                .collect(),
+            metadata_strip: self.ui.metadata_bar.open,
+            metadata_columns: self
+                .ui
+                .metadata_bar
+                .columns()
+                .iter()
+                .map(|a| a.key().into())
+                .collect(),
+            keyword_paths: true,
+            keyword_set: self.ui.keyword_sets.kept().0,
+            keyword_slots: self.ui.keyword_sets.kept().1,
         }
     }
 }

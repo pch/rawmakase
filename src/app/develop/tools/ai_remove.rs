@@ -23,13 +23,14 @@
 //! its History or Before names them, as Select Subject's rasters are.
 //!
 //! [`retouch_generator`]: crate::app::extensions::retouch_generator
+pub(crate) use super::ai_remove_types::{Done, Failure, Generated};
 use crate::app::Editor;
 use crate::app::develop::tools::subject_mask::Worker;
 use crate::app::extensions::retouch_generator::{self, Offer};
 use crate::app::task::{Stopping, Task};
 use crate::camera_data::CameraImage;
 use crate::model::recipe::Recipe;
-use crate::model::retouch::{RetouchMode, RetouchOp, RetouchPatch};
+use crate::model::retouch::{RetouchMode, RetouchOp};
 use rawmakase_extensions::protocol::RemoteError;
 use rawmakase_extensions::protocol::method::{RetouchGenerate, RetouchGenerated};
 use rawmakase_extensions::shm::Returned;
@@ -48,54 +49,12 @@ fn setup_first(offer: &Offer) -> String {
 /// What a result made from pixels that have since changed says.
 pub(in crate::app) const STALE: &str = "The photo changed while removing; paint again";
 
-/// Why AI Remove made no spot; the drawer says so.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Failure {
-    Cancelled,
-    /// The extension has to be set up first (an API key); its message.
-    NeedsSetup(String),
-    /// The service can't be reached or won't work now; why.
-    Unavailable(String),
-    /// The service declined the region's content; why.
-    Refused(String),
-    /// The generator needs something from the user first (a prompt in its
-    /// panel); what, in its words.
-    NeedsInput(String),
-    Failed(String),
-}
-impl Failure {
-    /// What the tool says, about the generator called `name` (`AI Replace`).
-    pub(in crate::app) fn message(&self, name: &str) -> String {
-        match self {
-            Self::Cancelled => format!("{name} cancelled"),
-            Self::NeedsSetup(why) => format!("{name} needs setting up: {why}"),
-            Self::Unavailable(why) => format!("{name} is unavailable: {why}"),
-            Self::Refused(why) => format!("The service declined this area: {why}"),
-            Self::NeedsInput(what) => what.clone(),
-            Self::Failed(why) => format!("{name} failed: {why}"),
-        }
-    }
-}
-
-/// A patch a request produced, registered unsaved in the asset store.
-#[derive(Debug)]
-pub(crate) struct Generated {
-    pub(crate) patch: RetouchPatch,
-}
-
-/// A request's outcome, tagged with what it was started for.
-pub(crate) struct Done {
-    pub(crate) load: u64,
-    pub(crate) generation: u64,
-    pub(crate) result: Result<Generated, Failure>,
-}
-
 /// What must still hold when a result arrives for it to be applied, read from
 /// the editor when the request starts and again at completion.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) struct Guard {
-    /// The spots, red eye, camera exposure and the Spot Removal and Red Eye
-    /// panels' state ([`subject_mask::content`]).
+    /// The spots, red eye, Infrared Dust Removal, camera exposure and the Spot
+    /// Removal and Red Eye panels' state ([`subject_mask::content`]).
     ///
     /// [`subject_mask::content`]: crate::app::develop::tools::subject_mask::content
     content: u64,
@@ -288,7 +247,7 @@ impl Editor {
     /// Every retouch generator enabled extensions offer, each a mode of the
     /// Remove tool, with why it can't run now.
     pub(in crate::app) fn ai_remove_offers(&self) -> Vec<(Offer, Option<String>)> {
-        self.extensions.retouch_offers()
+        self.core.extensions.retouch_offers()
     }
     /// The retouch generator new AI spots go to: the one chosen
     /// ([`Editor::choose_ai_generator`]), or the first offered when none was
@@ -434,7 +393,8 @@ impl Editor {
             return;
         }
         if total + points.len() > crate::model::retouch::MAX_POINTS {
-            self.messages
+            self.core
+                .messages
                 .warn("This area has as many strokes as one request takes; send or clear it");
             return;
         }
@@ -488,7 +448,7 @@ impl Editor {
     /// Whether AI Retouch is open in Develop, where Undo and Redo reach the
     /// area painted first.
     fn ai_drafting(&self) -> bool {
-        self.module == crate::app::Module::Develop && self.ai_retouching()
+        self.core.module == crate::app::Module::Develop && self.ai_retouching()
     }
     /// Forgets the area waiting to be sent.
     pub(in crate::app) fn clear_ai_draft(&mut self) {
@@ -524,7 +484,7 @@ impl Editor {
     /// keeps the area.
     pub(in crate::app) fn send_ai_draft(&mut self) {
         if let Some(why) = self.ai_send_blocked() {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
         let t = &self.view.retouch.brush;
@@ -551,7 +511,8 @@ impl Editor {
         if let Some((offer, _)) = self.ai_remove_offer()
             && let Err(why) = self.commit_generator_panel(&offer)
         {
-            self.messages
+            self.core
+                .messages
                 .fail(format!("{} not sent: {why}", offer.name));
             return;
         }
@@ -582,12 +543,14 @@ impl Editor {
             return Ok(());
         };
         let unsent = self
+            .core
             .extensions
             .panel(&offer.extension, panel)
             .map(crate::app::extensions::panels::unsent)
             .unwrap_or_default();
         for (control, value) in unsent {
-            self.extensions
+            self.core
+                .extensions
                 .panel_changed(&offer.extension, panel, &control, value)?;
         }
         Ok(())
@@ -597,34 +560,35 @@ impl Editor {
     pub(in crate::app) fn ai_setup_needed(&self, offer: &Offer) -> bool {
         self.ai_remove.setup_needed.as_ref().is_some_and(|s| {
             s.extension == offer.extension
-                && self.extensions.settings_fingerprint(&s.extension) == Some(s.settings)
-                && self.extensions.mask_lifecycle(&s.extension) == s.lifecycle
+                && self.core.extensions.settings_fingerprint(&s.extension) == Some(s.settings)
+                && self.core.extensions.mask_lifecycle(&s.extension) == s.lifecycle
         })
     }
     /// Why AI Remove can't run on the open photo now, for the tool to say.
     pub(in crate::app) fn ai_remove_unavailable(&self) -> Option<String> {
-        if self.library.is_none() || self.document.catalog_photo.is_none() {
+        if self.core.library.is_none() || self.core.document.catalog_photo.is_none() {
             return Some("Add this photo to a catalog to use this tool".into());
         }
         // Not from an editable preview, reduced: its patches would be the
         // original's edit.
-        if self.document.opened_from_copy() {
+        if self.core.document.opened_from_copy() {
             return Some("Connect the original to use AI Remove".into());
         }
         // Not on the half-size draft shown while the full size decodes: its
         // answer would be dropped once the full image replaces it.
-        let Some(image) = self.document.full().filter(|im| !im.fast) else {
+        let Some(image) = self.core.document.full().filter(|im| !im.fast) else {
             return Some("Available once the photo has finished developing".into());
         };
-        if self.document.edit.save_state().is_protected() {
+        if self.core.document.edit.save_state().is_protected() {
             return Some("This edit is protected and cannot be changed here".into());
         }
-        let recipe = self.document.edit.recipe();
+        let recipe = self.core.document.edit.recipe();
         if let Some(why) = crate::develop::retouch::rendition::refusal(image, recipe) {
             return Some(why.into());
         }
         // As rendered: Detail switched off bypasses AI Denoise.
-        if recipe.resolved(&image.metadata).ai_denoise.renders() && !self.document.ai.is_complete()
+        if recipe.resolved(&image.metadata).ai_denoise.renders()
+            && !self.core.document.ai.is_complete()
         {
             return Some("Available once AI Denoise has finished".into());
         }
@@ -637,22 +601,24 @@ impl Editor {
             // As rendered: Detail switched off bypasses its noise reduction.
             denoise: denoise(&recipe.resolved(&image.metadata)),
             ai: self
+                .core
                 .document
                 .ai_source(image, &recipe.resolved(&image.metadata).ai_denoise),
             image: Arc::as_ptr(image) as usize,
-            load: self.document.load_id(),
-            file: self.document.file.clone(),
+            load: self.core.document.load_id(),
+            file: self.core.document.file.clone(),
             photo: self
+                .core
                 .library
                 .as_ref()
-                .zip(self.document.catalog_photo)
+                .zip(self.core.document.catalog_photo)
                 .map(|(l, id)| (format!("{:?}", l.session.catalog().location()), id)),
         }
     }
     /// The guard as it would be read now, if the photo is still decoded.
     fn ai_remove_guard_now(&self) -> Option<Guard> {
-        let image = self.document.full()?.clone();
-        Some(self.ai_remove_guard(&image, self.document.edit.recipe()))
+        let image = self.core.document.full()?.clone();
+        Some(self.ai_remove_guard(&image, self.core.document.edit.recipe()))
     }
 
     /// The painted shape `op` is to be regenerated: asks for consent first
@@ -661,6 +627,7 @@ impl Editor {
         match self.ai_remove_offer() {
             Some((offer, why)) => self.request_ai_remove_with(offer, why, op),
             None => self
+                .core
                 .messages
                 .warn("Install AI Retouch in Preferences > Extensions to use it"),
         }
@@ -674,42 +641,44 @@ impl Editor {
         why: Option<String>,
         mut op: RetouchOp,
     ) {
-        self.context.request_repaint();
+        self.core.wake_now();
         if self.ai_remove.pending.is_some() {
-            self.messages
+            self.core
+                .messages
                 .note(format!("{} is still working on the last area", offer.name));
             return;
         }
         // The question stays with what was painted first: a new area would
         // replace it out of sight.
         if self.ai_remove.consent.is_some() {
-            self.messages
+            self.core
+                .messages
                 .note("Send or cancel the area painted first, then paint again");
             return;
         }
         if let Some(why) = self.ai_remove_unavailable() {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
         if let Err(full) =
-            crate::model::retouch::room_for_another(&self.document.edit.recipe().retouch)
+            crate::model::retouch::room_for_another(&self.core.document.edit.recipe().retouch)
         {
-            self.messages.warn(full.message());
+            self.core.messages.warn(full.message());
             return;
         }
         if let Some(why) = why {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return;
         }
         if self.ai_setup_needed(&offer) {
-            self.messages.warn(setup_first(&offer));
+            self.core.messages.warn(setup_first(&offer));
             return;
         }
         op.mode = RetouchMode::Generate;
         op.offset = [0.; 2];
         op.patch = None;
         self.dismiss_ai_failure();
-        if offer.uploads && !self.extensions.uploads_allowed(&offer.extension) {
+        if offer.uploads && !self.core.extensions.uploads_allowed(&offer.extension) {
             self.ai_remove.consent = Some(Consent { offer, op });
             return;
         }
@@ -718,20 +687,20 @@ impl Editor {
 
     /// The user's answer to the upload question: go on, or drop the request.
     pub(in crate::app) fn answer_ai_remove_consent(&mut self, allow: bool) {
-        self.context.request_repaint();
+        self.core.wake_now();
         let Some(Consent { offer, op }) = self.ai_remove.consent.take() else {
             return;
         };
         if !allow {
             return self.restore_ai_draft();
         }
-        if let Err(why) = self.extensions.allow_uploads(&offer.extension) {
-            self.messages.fail(why);
+        if let Err(why) = self.core.extensions.allow_uploads(&offer.extension) {
+            self.core.messages.fail(why);
             return self.restore_ai_draft();
         }
         // Checked again: the photo or the extension may have changed while asked.
         if let Some(why) = self.ai_remove_unavailable() {
-            self.messages.warn(why);
+            self.core.messages.warn(why);
             return self.restore_ai_draft();
         }
         self.start_ai_remove(offer, op);
@@ -741,28 +710,29 @@ impl Editor {
     }
 
     fn start_ai_remove(&mut self, offer: Offer, op: RetouchOp) {
-        let Some(image) = self.document.full().cloned() else {
+        let Some(image) = self.core.document.full().cloned() else {
             return;
         };
-        if let Err(why) = self.extensions.retouch_ready(&offer) {
-            self.messages.warn(why);
+        if let Err(why) = self.core.extensions.retouch_ready(&offer) {
+            self.core.messages.warn(why);
             return;
         }
         let (Some(ledger), Some(lifecycle)) = (
-            self.extensions.mask_ledger(&offer.extension),
-            self.extensions.mask_lifecycle(&offer.extension),
+            self.core.extensions.mask_ledger(&offer.extension),
+            self.core.extensions.mask_lifecycle(&offer.extension),
         ) else {
-            self.messages
+            self.core
+                .messages
                 .warn(format!("{} isn't installed", offer.extension));
             return;
         };
-        let load = self.document.load_id();
-        let recipe = self.document.edit.recipe().clone();
+        let load = self.core.document.load_id();
+        let recipe = self.core.document.edit.recipe().clone();
         let guard = self.ai_remove_guard(&image, &recipe);
         let ai = guard.ai.clone();
         let ai_denoise = ai.is_some();
         let (generation, cancel) = self.ai_remove.task.start();
-        self.messages.note(format!("{}…", offer.name));
+        self.core.messages.note(format!("{}…", offer.name));
         let job = retouch_generator::Prepare {
             load,
             generation,
@@ -774,7 +744,7 @@ impl Editor {
             ledger,
             generator: offer.generator.clone(),
         };
-        let settings = self.extensions.settings_fingerprint(&offer.extension);
+        let settings = self.core.extensions.settings_fingerprint(&offer.extension);
         self.ai_remove.pending = Some(Pending {
             offer,
             settings,
@@ -787,12 +757,12 @@ impl Editor {
             ai_denoise,
             sent: None,
         });
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let (tx, wake) = (self.core.tx.clone(), self.core.wake.clone());
         self.ai_remove.worker.call(
             move || retouch_generator::prepare(job),
             move || retouch_generator::done(load, generation, Err(stopped())),
             tx,
-            ctx,
+            wake,
         );
     }
 
@@ -806,7 +776,7 @@ impl Editor {
                 && p.sent.is_none()
                 && self.ai_remove.task.id() == generation
         });
-        if !current || load != self.document.load_id() {
+        if !current || load != self.core.document.load_id() {
             return self.settle_ai_remove();
         }
         if self.void_ai_remove_if_moved() {
@@ -830,6 +800,7 @@ impl Editor {
             .expect("checked above");
         let asked = ready.params.clone();
         match self
+            .core
             .extensions
             .generate_retouch(&offer, ready.params, ready.buffers)
         {
@@ -912,12 +883,12 @@ impl Editor {
             provenance,
             ai_denoise,
         };
-        let (tx, ctx) = (self.tx.clone(), self.context.clone());
+        let (tx, wake) = (self.core.tx.clone(), self.core.wake.clone());
         self.ai_remove.worker.call(
             move || retouch_generator::finish(job),
             move || retouch_generator::done(load, generation, Err(stopped())),
             tx,
-            ctx,
+            wake,
         );
     }
 
@@ -939,6 +910,7 @@ impl Editor {
             ..
         }) = &self.ai_remove.pending
             && !self
+                .core
                 .extensions
                 .retouch_in_flight(&offer.extension, sent.ticket)
         {
@@ -954,12 +926,12 @@ impl Editor {
         }
         // A consent question for an extension that can't run any more is moot.
         if let Some(consent) = &self.ai_remove.consent
-            && let Err(why) = self.extensions.retouch_ready(&consent.offer)
+            && let Err(why) = self.core.extensions.retouch_ready(&consent.offer)
             && !why.contains("credential store")
         {
             self.ai_remove.consent = None;
             self.restore_ai_draft();
-            self.messages.note(why);
+            self.core.messages.note(why);
         }
         self.settle_ai_remove();
     }
@@ -971,7 +943,10 @@ impl Editor {
         let Some(pending) = &self.ai_remove.pending else {
             return false;
         };
-        let now = self.extensions.mask_lifecycle(&pending.offer.extension);
+        let now = self
+            .core
+            .extensions
+            .mask_lifecycle(&pending.offer.extension);
         if now == Some(pending.lifecycle) {
             return false;
         }
@@ -981,14 +956,15 @@ impl Editor {
         );
         self.ai_remove.cancel();
         self.restore_ai_draft();
-        self.messages
+        self.core
+            .messages
             .note(format!("{name} stopped: {extension} was stopped"));
         self.settle_ai_remove();
         true
     }
 
     pub(in crate::app) fn cancel_ai_remove(&mut self) {
-        self.context.request_repaint();
+        self.core.wake_now();
         let name = self
             .ai_remove
             .pending
@@ -997,7 +973,8 @@ impl Editor {
         self.ai_remove.cancel();
         self.restore_ai_draft();
         self.settle_ai_remove();
-        self.messages
+        self.core
+            .messages
             .note(Failure::Cancelled.message(name.as_deref().unwrap_or("The request")));
     }
 
@@ -1019,7 +996,7 @@ impl Editor {
             .pending
             .as_ref()
             .is_some_and(|p| p.load == done.load && p.generation == done.generation);
-        if done.load != self.document.load_id()
+        if done.load != self.core.document.load_id()
             || done.generation != self.ai_remove.task.id()
             || !current
         {
@@ -1035,42 +1012,50 @@ impl Editor {
             Ok(generated) => generated,
             // Its extension was disabled or stopped it.
             Err(Failure::Cancelled) => {
-                self.messages
+                self.core
+                    .messages
                     .note(format!("{} stopped", pending.offer.name));
                 return;
             }
             Err(failure) => {
                 let id = &pending.offer.extension;
-                let now = self.extensions.settings_fingerprint(id);
+                let now = self.core.extensions.settings_fingerprint(id);
                 if matches!(failure, Failure::NeedsSetup(_))
                     && let Some(settings) = now.filter(|now| Some(*now) == pending.settings)
                 {
                     self.ai_remove.setup_needed = Some(SetupNeeded {
                         extension: id.clone(),
                         settings,
-                        lifecycle: self.extensions.mask_lifecycle(id),
+                        lifecycle: self.core.extensions.mask_lifecycle(id),
                     });
                 }
-                self.messages.fail(failure.message(&pending.offer.name));
+                self.core
+                    .messages
+                    .fail(failure.message(&pending.offer.name));
                 self.ai_remove.failure = Some(failure);
                 self.ai_remove.failed = Some((pending.offer, pending.op));
                 return;
             }
         };
-        if self.extensions.mask_lifecycle(&pending.offer.extension) != Some(pending.lifecycle) {
+        if self
+            .core
+            .extensions
+            .mask_lifecycle(&pending.offer.extension)
+            != Some(pending.lifecycle)
+        {
             self.discard_generated_patch(Some(generated));
             return;
         }
         if self.ai_remove_guard_now().as_ref() != Some(&pending.guard)
-            || self.document.edit.save_state().is_protected()
+            || self.core.document.edit.save_state().is_protected()
         {
-            self.messages.warn(STALE);
+            self.core.messages.warn(STALE);
             self.ai_remove.failure = Some(Failure::Failed(STALE.into()));
             self.discard_generated_patch(Some(generated));
             return;
         }
         // The patch, with every raster and patch the edit and its History hold.
-        let edit = &self.document.edit;
+        let edit = &self.core.document.edit;
         let history = edit.history().saved(edit.recipe());
         let held = history.mask_asset_ids();
         let ids: Vec<&str> = edit
@@ -1081,16 +1066,16 @@ impl Editor {
             .collect();
         if crate::storage::mask_assets::decoded_bytes(ids) > crate::storage::mask_assets::EDIT_BYTES
         {
-            self.messages.warn(
+            self.core.messages.warn(
                 "This photo's masks and spots use too much memory for another generated spot",
             );
             self.discard_generated_patch(Some(generated));
             return;
         }
         if let Err(full) =
-            crate::model::retouch::room_for_another(&self.document.edit.recipe().retouch)
+            crate::model::retouch::room_for_another(&self.core.document.edit.recipe().retouch)
         {
-            self.messages.warn(full.message());
+            self.core.messages.warn(full.message());
             self.discard_generated_patch(Some(generated));
             return;
         }
@@ -1100,7 +1085,8 @@ impl Editor {
         // Checked as a save will check it, so the edit never holds what it can't save.
         if let Err(why) = op.validate() {
             let id = op.patch.as_ref().map(|p| p.id.clone()).unwrap_or_default();
-            self.messages
+            self.core
+                .messages
                 .fail(Failure::Failed(format!("{why:#}")).message(&pending.offer.name));
             self.ai_remove.failure = Some(Failure::Failed(format!("{why:#}")));
             self.discard_patch(&id);
@@ -1108,8 +1094,8 @@ impl Editor {
         }
         // A drag still under way is recorded first, so undoing it keeps the spot,
         // and undoing the spot keeps the drag.
-        if self.document.edit.history().in_gesture() {
-            self.document.edit.finish_gesture();
+        if self.core.document.edit.history().in_gesture() {
+            self.finish_gesture();
         }
         let added = self.change_edit(
             Some(crate::app::history::Step::new(name.clone(), "")),
@@ -1123,7 +1109,7 @@ impl Editor {
         self.view.retouch.end_spot_drag();
         self.view.retouch.selected = Some(added);
         self.ai_remove.sent_draft.clear();
-        self.messages.done(format!("{name} done"));
+        self.core.messages.done(format!("{name} done"));
     }
 
     /// Forgets the patch of a result the edit did not take.
@@ -1140,7 +1126,7 @@ impl Editor {
             self.ai_remove.deferred.push(id.to_string());
             return;
         }
-        let edit = &self.document.edit;
+        let edit = &self.core.document.edit;
         let named = edit.recipe().mask_asset_ids().any(|i| i == id)
             || edit
                 .history()
@@ -1148,6 +1134,7 @@ impl Editor {
                 .mask_asset_ids()
                 .contains(id)
             || self
+                .core
                 .document
                 .before
                 .as_ref()

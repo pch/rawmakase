@@ -13,37 +13,37 @@ fn history_snapshot_undo_and_redo() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    let original = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 2.;
+    let original = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = 2.;
     e.commit_edit(original.clone(), None);
-    assert!(e.document.edit.history().can_undo());
+    assert!(e.core.document.edit.history().can_undo());
     e.undo();
-    assert_eq!(*e.document.edit.recipe(), original);
-    assert!(e.document.edit.history().can_redo());
+    assert_eq!(*e.core.document.edit.recipe(), original);
+    assert!(e.core.document.edit.history().can_redo());
     e.redo();
-    assert_eq!(e.document.edit.recipe().exposure, 2.);
-    assert!(e.document.edit.history().can_undo());
+    assert_eq!(e.core.document.edit.recipe().exposure, 2.);
+    assert!(e.core.document.edit.history().can_undo());
 }
 
 #[test]
 fn undo_brings_back_a_range_rejected_under_the_unflagged_filter() -> anyhow::Result<()> {
     use crate::app::library::photo_metadata::Edit;
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF", "d.RAF", "e.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.show_unflagged();
     library.select(Some(ids[1]));
     library.select_range_to(ids[3]);
     library.edit_selection(Edit::Flag(-1), false)?;
     assert_eq!(library.shown().len(), 2);
     e.undo();
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert_eq!(library.shown().len(), 5);
     assert_eq!(library.selected(), Some(ids[3]));
     assert_eq!(library.selected_photos(), ids[1..4]);
     assert!(library.session.photos().iter().all(|p| p.flag == 0));
-    assert!(e.messages.line().starts_with("Undo 3 photos"));
+    assert!(e.core.messages.line().starts_with("Undo 3 photos"));
     e.redo();
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert_eq!(library.shown().len(), 2);
     assert_eq!(
         library
@@ -55,14 +55,14 @@ fn undo_brings_back_a_range_rejected_under_the_unflagged_filter() -> anyhow::Res
         3
     );
     // A write that fails is never logged.
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     assert!(
         library
             .edit_metadata(PhotoId(9999), Edit::Rating(5), false)
             .is_err()
     );
     e.sync_undo();
-    assert_eq!(e.undo_log.len(), (1, 0));
+    assert_eq!(e.core.undo_log.len(), (1, 0));
     Ok(())
 }
 
@@ -70,26 +70,33 @@ fn undo_brings_back_a_range_rejected_under_the_unflagged_filter() -> anyhow::Res
 fn undo_in_develop_reverses_the_flag_before_the_exposure() -> anyhow::Result<()> {
     use crate::app::library::photo_metadata::Edit;
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(d.path().join("photos/a.RAF"));
-    let original = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 1.;
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(d.path().join("photos/a.RAF"));
+    let original = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = 1.;
     e.commit_edit(original.clone(), None);
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .edit_metadata(ids[0], Edit::Flag(1), false)?;
     e.undo();
-    assert_eq!(e.library.as_ref().unwrap().photo(ids[0]).unwrap().flag, 0);
-    assert_eq!(e.document.edit.recipe().exposure, 1.);
-    assert!(e.module == Module::Develop);
+    assert_eq!(
+        e.core.library.as_ref().unwrap().photo(ids[0]).unwrap().flag,
+        0
+    );
+    assert_eq!(e.core.document.edit.recipe().exposure, 1.);
+    assert!(e.core.module == Module::Develop);
     e.undo();
-    assert_eq!(*e.document.edit.recipe(), original);
+    assert_eq!(*e.core.document.edit.recipe(), original);
     e.redo();
     e.redo();
-    assert_eq!(e.document.edit.recipe().exposure, 1.);
-    assert_eq!(e.library.as_ref().unwrap().photo(ids[0]).unwrap().flag, 1);
+    assert_eq!(e.core.document.edit.recipe().exposure, 1.);
+    assert_eq!(
+        e.core.library.as_ref().unwrap().photo(ids[0]).unwrap().flag,
+        1
+    );
     Ok(())
 }
 
@@ -100,24 +107,24 @@ fn undo_in_develop_reverses_the_flag_before_the_exposure() -> anyhow::Result<()>
 fn undo_on_a_closed_photo_follows_a_verified_move_of_its_file() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     let a = d.path().join("photos/a.RAF");
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(a.clone());
-    let original = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 1.;
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(a.clone());
+    let original = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = 1.;
     e.commit_edit(original, None);
     assert!(e.flush());
     e.sync_undo();
-    e.document.reset(Some(ids[1]));
-    e.document.opened_at(d.path().join("photos/b.RAF"));
+    e.core.document.reset(Some(ids[1]));
+    e.core.document.opened_at(d.path().join("photos/b.RAF"));
     std::fs::File::options()
         .write(true)
         .open(&a)?
         .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))?;
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert!(library.session.catalog().load_edit(ids[0], &a)?.is_some());
     e.undo();
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let saved = library.session.catalog().load_edit(ids[0], &a)?.unwrap();
     assert_eq!(saved.recipe.exposure, 0.);
     Ok(())
@@ -133,38 +140,43 @@ fn undoing_a_history_click_returns_to_the_exact_step() {
         None,
     );
     for exposure in [0.25, 0.5, 1.] {
-        let before = e.document.edit.recipe().clone();
-        e.document.edit.setup_mut().exposure = exposure;
+        let before = e.core.document.edit.recipe().clone();
+        e.core.document.edit.setup_mut().exposure = exposure;
         e.commit_edit(before, None);
     }
     // A click on the first state jumps three steps back as one command.
-    assert!(e.document.edit.jump(e.document.edit.history().start()));
-    assert_eq!(e.document.edit.recipe().exposure, 0.);
+    assert!(
+        e.core
+            .document
+            .edit
+            .jump(e.core.document.edit.history().start())
+    );
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.);
     e.undo();
-    assert_eq!(e.document.edit.recipe().exposure, 1.);
-    assert_eq!(e.document.edit.history().steps().1, 3);
+    assert_eq!(e.core.document.edit.recipe().exposure, 1.);
+    assert_eq!(e.core.document.edit.history().steps().1, 3);
     e.redo();
-    assert_eq!(e.document.edit.history().steps().1, 0);
+    assert_eq!(e.core.document.edit.history().steps().1, 0);
     // The History panel still lists every step.
-    assert_eq!(e.document.edit.history().steps().0.len(), 3);
+    assert_eq!(e.core.document.edit.history().steps().0.len(), 3);
 }
 
 #[test]
 fn a_library_change_is_undone_in_the_library() -> anyhow::Result<()> {
     use crate::app::library::photo_metadata::Edit;
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(ids[1]));
     library.edit_selection(Edit::Rating(4), false)?;
     e.sync_undo();
     // Off to Develop on the other photo.
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(d.path().join("photos/a.RAF"));
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(d.path().join("photos/a.RAF"));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     e.undo();
-    assert!(e.module == Module::Library);
-    let library = e.library.as_ref().unwrap();
+    assert!(e.core.module == Module::Library);
+    let library = e.core.library.as_ref().unwrap();
     assert_eq!(library.photo(ids[1]).unwrap().rating, 0);
     assert_eq!(library.selected(), Some(ids[1]));
     Ok(())
@@ -179,33 +191,47 @@ fn undoing_a_history_click_after_a_new_branch_restores_its_own_state() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    let before = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 0.5;
+    let before = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = 0.5;
     e.commit_edit(before, None);
     // Click the opened state, then edit: History branches.
-    assert!(e.document.edit.jump(e.document.edit.history().start()));
-    let before = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 1.;
+    assert!(
+        e.core
+            .document
+            .edit
+            .jump(e.core.document.edit.history().start())
+    );
+    let before = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = 1.;
     e.commit_edit(before, None);
     e.undo();
-    assert_eq!(e.document.edit.recipe().exposure, 0.);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.);
     // The same step count now leads to the other branch; the click's own
     // state comes back.
     e.undo();
-    assert_eq!(e.document.edit.recipe().exposure, 0.5);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.5);
 }
 
 #[test]
 fn a_key_that_changes_nothing_is_not_an_undo_step() -> anyhow::Result<()> {
     use crate::app::library::photo_metadata::Edit;
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.edit_metadata(ids[0], Edit::Rating(5), false)?;
     library.edit_metadata(ids[0], Edit::Rating(5), false)?;
     e.sync_undo();
-    assert_eq!(e.undo_log.len(), (1, 0));
+    assert_eq!(e.core.undo_log.len(), (1, 0));
     e.undo();
-    assert_eq!(e.library.as_ref().unwrap().photo(ids[0]).unwrap().rating, 0);
+    assert_eq!(
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .photo(ids[0])
+            .unwrap()
+            .rating,
+        0
+    );
     Ok(())
 }
 
@@ -229,13 +255,14 @@ fn a_cleared_history_is_saved_as_none() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(l));
-    editor.document.catalog_photo = Some(id);
-    editor.document.opened_at(photo.clone());
-    editor.document.edit.change(None, |r| r.exposure = 0.6);
+    editor.set_library(l);
+    editor.core.document.catalog_photo = Some(id);
+    editor.core.document.opened_at(photo.clone());
+    editor.core.document.edit.change(None, |r| r.exposure = 0.6);
     assert!(editor.flush());
     let stored = |e: &Editor| {
-        e.library
+        e.core
+            .library
             .as_ref()
             .unwrap()
             .session
@@ -246,10 +273,11 @@ fn a_cleared_history_is_saved_as_none() -> anyhow::Result<()> {
         stored(&editor),
         crate::catalog::StoredHistory::Saved(_)
     ));
-    assert!(editor.document.edit.clear_history());
+    assert!(editor.core.document.edit.clear_history());
     assert!(editor.flush());
     assert_eq!(stored(&editor), crate::catalog::StoredHistory::None);
     let saved = editor
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -279,19 +307,19 @@ fn leaving_a_photo_mid_drag_saves_the_drag_as_a_history_step() -> anyhow::Result
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(l));
-    editor.document.catalog_photo = Some(id);
-    editor.document.opened_at(photo);
+    editor.set_library(l);
+    editor.core.document.catalog_photo = Some(id);
+    editor.core.document.opened_at(photo);
     // A slider still held down when Left or Right leaves the photo.
-    let frame = editor.document.edit.begin();
-    editor.document.edit.setup_mut().exposure = 0.6;
-    editor
-        .document
-        .edit
-        .finish(frame, crate::edit_session::Gesture::Held);
+    editor.edit_gesture(
+        crate::app::develop::gestures::id::INSPECTOR,
+        crate::app::develop::gestures::HoldKind::Pointer,
+        None,
+        |r| r.exposure = 0.6,
+    );
     assert!(editor.flush());
-    assert!(!editor.document.edit.history().in_gesture());
-    let library = editor.library.as_ref().unwrap();
+    assert!(!editor.core.document.edit.history().in_gesture());
+    let library = editor.core.library.as_ref().unwrap();
     let history = library
         .session
         .catalog()
@@ -303,20 +331,20 @@ fn leaving_a_photo_mid_drag_saves_the_drag_as_a_history_step() -> anyhow::Result
     assert_eq!(history.steps.len(), 1);
     assert_eq!(history.steps[0].recipe.exposure, 0.6);
     // Undo on the next photo reaches it.
-    assert_eq!(editor.undo_log.len(), (1, 0));
+    assert_eq!(editor.core.undo_log.len(), (1, 0));
     // The drag is its step before the save, which may fail: the step stays,
     // still to be saved, and Undo reaches it.
-    editor.document.catalog_photo = Some(PhotoId(id.0 + 1000));
-    let frame = editor.document.edit.begin();
-    editor.document.edit.setup_mut().exposure = 0.9;
-    editor
-        .document
-        .edit
-        .finish(frame, crate::edit_session::Gesture::Held);
+    editor.core.document.catalog_photo = Some(PhotoId(id.0 + 1000));
+    editor.edit_gesture(
+        crate::app::develop::gestures::id::INSPECTOR,
+        crate::app::develop::gestures::HoldKind::Pointer,
+        None,
+        |r| r.exposure = 0.9,
+    );
     assert!(!editor.flush());
-    assert!(!editor.document.edit.history().in_gesture());
-    assert!(editor.document.edit.save_state().needs_save());
-    assert_eq!(editor.undo_log.len(), (2, 0));
+    assert!(!editor.core.document.edit.history().in_gesture());
+    assert!(editor.core.document.edit.save_state().needs_save());
+    assert_eq!(editor.core.undo_log.len(), (2, 0));
     Ok(())
 }
 
@@ -329,25 +357,27 @@ fn undo_during_a_drag_takes_back_the_drag_and_can_be_redone() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.module = Module::Develop;
+    editor.core.module = Module::Develop;
     let edit = |editor: &mut Editor, exposure: f32, held: bool| {
-        let frame = editor.document.edit.begin();
-        editor.document.edit.setup_mut().exposure = exposure;
-        let gesture = if held {
-            crate::edit_session::Gesture::Held
+        if held {
+            editor.edit_gesture(
+                crate::app::develop::gestures::id::INSPECTOR,
+                crate::app::develop::gestures::HoldKind::Pointer,
+                None,
+                |r| r.exposure = exposure,
+            );
         } else {
-            crate::edit_session::Gesture::Released
-        };
-        editor.document.edit.finish(frame, gesture);
+            editor.change_edit(None, |r| r.exposure = exposure);
+        }
         editor.sync_undo();
     };
     edit(&mut editor, 0.3, false);
     edit(&mut editor, 0.6, true);
     editor.undo();
-    assert_eq!(editor.document.edit.recipe().exposure, 0.3);
-    assert_eq!(editor.undo_log.len(), (1, 1));
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.3);
+    assert_eq!(editor.core.undo_log.len(), (1, 1));
     editor.redo();
-    assert_eq!(editor.document.edit.recipe().exposure, 0.6);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.6);
 }
 
 #[test]
@@ -355,7 +385,7 @@ fn moving_to_the_next_photo_mid_frame_edits_it_in_a_frame_of_its_own() -> anyhow
     // The editor frame's assertion stays on: the panels drawn after the
     // filmstrip or a shortcut opened the next photo edit that photo.
     let (_dir, ctx, mut editor, [a, b]) = two_photo_editor()?;
-    editor.module = Module::Develop;
+    editor.core.module = Module::Develop;
     editor.develop_catalog_photo(a);
     let key = |key| egui::Event::Key {
         key,
@@ -375,14 +405,14 @@ fn moving_to_the_next_photo_mid_frame_edits_it_in_a_frame_of_its_own() -> anyhow
         );
         output.textures_delta.clear();
     }
-    assert_eq!(editor.document.catalog_photo, Some(b));
+    assert_eq!(editor.core.document.catalog_photo, Some(b));
     Ok(())
 }
 
 #[test]
 fn a_copy_removed_when_the_catalog_cannot_be_read_again_still_leaves_undo() -> anyhow::Result<()> {
     let (_dir, _ctx, mut editor, [a, b]) = two_photo_editor()?;
-    let library = editor.library.as_mut().unwrap();
+    let library = editor.core.library.as_mut().unwrap();
     let copy = library.create_virtual_copy(a)?.value;
     library.edit_metadata(
         copy,
@@ -392,6 +422,7 @@ fn a_copy_removed_when_the_catalog_cannot_be_read_again_still_leaves_undo() -> a
     editor.sync_undo();
     // Removing reads no collections; reading the catalog again does, and fails.
     editor
+        .core
         .library
         .as_mut()
         .unwrap()
@@ -400,14 +431,18 @@ fn a_copy_removed_when_the_catalog_cannot_be_read_again_still_leaves_undo() -> a
         .db_for_tests()
         .execute_batch("ALTER TABLE collections RENAME TO collections_gone")?;
     editor.remove_virtual_copy(copy);
-    assert!(!editor.undo_log.can_undo(), "the copy's rating leaves Undo");
-    let catalog = editor.library.as_ref().unwrap().session.catalog();
+    assert!(
+        !editor.core.undo_log.can_undo(),
+        "the copy's rating leaves Undo"
+    );
+    let catalog = editor.core.library.as_ref().unwrap().session.catalog();
     assert!(
         catalog.photos()?.iter().all(|p| p.id != copy),
         "the copy is removed"
     );
-    let status = editor.messages.line().to_string();
+    let status = editor.core.messages.line().to_string();
     editor
+        .core
         .library
         .as_mut()
         .unwrap()
@@ -417,6 +452,7 @@ fn a_copy_removed_when_the_catalog_cannot_be_read_again_still_leaves_undo() -> a
         .execute_batch("ALTER TABLE collections_gone RENAME TO collections")?;
     // The next copy, of B rated 2, is given an id of its own.
     let again = editor
+        .core
         .library
         .as_mut()
         .unwrap()
@@ -433,7 +469,7 @@ fn a_copy_removed_when_the_catalog_cannot_be_read_again_still_leaves_undo() -> a
 #[test]
 fn undo_of_a_removed_copy_never_writes_the_next_copy() -> anyhow::Result<()> {
     let (_dir, _ctx, mut editor, [a, b]) = two_photo_editor()?;
-    let library = editor.library.as_mut().unwrap();
+    let library = editor.core.library.as_mut().unwrap();
     let copy = library.create_virtual_copy(a)?.value;
     library.edit_metadata(
         copy,
@@ -442,9 +478,13 @@ fn undo_of_a_removed_copy_never_writes_the_next_copy() -> anyhow::Result<()> {
     )?;
     editor.sync_undo();
     editor.remove_virtual_copy(copy);
-    assert!(!editor.undo_log.can_undo(), "the copy's rating leaves Undo");
+    assert!(
+        !editor.core.undo_log.can_undo(),
+        "the copy's rating leaves Undo"
+    );
     // The next copy, of B rated 2, never takes the removed copy's id.
     let again = editor
+        .core
         .library
         .as_mut()
         .unwrap()
@@ -460,7 +500,7 @@ fn undo_of_a_removed_copy_never_writes_the_next_copy() -> anyhow::Result<()> {
 #[test]
 fn a_removed_copys_undone_steps_leave_redo() -> anyhow::Result<()> {
     let (_dir, _ctx, mut editor, [a, _]) = two_photo_editor()?;
-    let library = editor.library.as_mut().unwrap();
+    let library = editor.core.library.as_mut().unwrap();
     let copy = library.create_virtual_copy(a)?.value;
     library.edit_metadata(
         copy,
@@ -469,9 +509,12 @@ fn a_removed_copys_undone_steps_leave_redo() -> anyhow::Result<()> {
     )?;
     editor.sync_undo();
     editor.undo();
-    assert!(editor.undo_log.can_redo());
+    assert!(editor.core.undo_log.can_redo());
     editor.remove_virtual_copy(copy);
-    assert!(!editor.undo_log.can_redo(), "the copy's rating leaves Redo");
+    assert!(
+        !editor.core.undo_log.can_redo(),
+        "the copy's rating leaves Redo"
+    );
     Ok(())
 }
 
@@ -479,7 +522,7 @@ fn a_removed_copys_undone_steps_leave_redo() -> anyhow::Result<()> {
 fn a_change_to_several_photos_keeps_undoing_those_left_after_one_is_removed() -> anyhow::Result<()>
 {
     let (_dir, _ctx, mut editor, [a, b]) = two_photo_editor()?;
-    let library = editor.library.as_mut().unwrap();
+    let library = editor.core.library.as_mut().unwrap();
     let copy = library.create_virtual_copy(a)?.value;
     library.edit_photos(
         &[a, copy],
@@ -492,6 +535,7 @@ fn a_change_to_several_photos_keeps_undoing_those_left_after_one_is_removed() ->
     assert_eq!(rating(&editor, a), 0);
     editor.remove_virtual_copy(copy);
     let again = editor
+        .core
         .library
         .as_mut()
         .unwrap()
@@ -510,15 +554,16 @@ fn a_rating_made_in_develop_on_a_removed_copy_still_undoes_the_photo_it_rated() 
 {
     let (_dir, _ctx, mut editor, [a, b]) = two_photo_editor()?;
     let copy = editor
+        .core
         .library
         .as_mut()
         .unwrap()
         .create_virtual_copy(a)?
         .value;
     // The copy is open in Develop; the filmstrip menu rates B.
-    editor.document.catalog_photo = Some(copy);
-    editor.module = Module::Develop;
-    editor.library.as_mut().unwrap().edit_metadata(
+    editor.core.document.catalog_photo = Some(copy);
+    editor.core.module = Module::Develop;
+    editor.core.library.as_mut().unwrap().edit_metadata(
         b,
         crate::app::library::photo_metadata::Edit::Rating(3),
         false,
@@ -547,8 +592,8 @@ fn a_change_still_waiting_for_the_undo_log_forgets_a_removed_folders_photos() ->
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library::Library::load(&path, ctx)?));
-    let library = editor.library.as_mut().unwrap();
+    editor.set_library(library::Library::load(&path, ctx)?);
+    let library = editor.core.library.as_mut().unwrap();
     let a = library.session.photos()[0].id;
     let folders = library.session.folders().iter().map(|f| f.id).collect();
     // A change made, its command not yet in the undo log, when the folder goes:
@@ -567,7 +612,7 @@ fn a_change_still_waiting_for_the_undo_log_forgets_a_removed_folders_photos() ->
     });
     editor.sync_undo();
     // Its id may be the next photo's: nothing may undo onto it.
-    assert!(!editor.undo_log.can_undo());
+    assert!(!editor.core.undo_log.can_undo());
     Ok(())
 }
 
@@ -577,26 +622,29 @@ fn a_change_still_waiting_for_the_undo_log_forgets_a_removed_folders_photos() ->
 fn the_undo_of_a_masks_slider_after_clear_history_keeps_it_selected() -> anyhow::Result<()> {
     use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
     let (d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(d.path().join("photos").join("a.ARW"));
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core
+        .document
+        .opened_at(d.path().join("photos").join("a.ARW"));
     let brush = |name: &str| MaskGroup {
         name: name.into(),
         components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
         ..Default::default()
     };
-    e.document.edit.setup_mut().masks = vec![brush("A"), brush("B")];
+    e.core.document.edit.setup_mut().masks = vec![brush("A"), brush("B")];
     e.select_mask(Some(1), Some(0));
-    e.document
+    e.core
+        .document
         .edit
         .change(None, |r| r.masks[1].adjust.exposure = 1.);
     e.sync_undo();
-    assert!(e.document.edit.clear_history());
+    assert!(e.core.document.edit.clear_history());
     e.undo();
-    assert_eq!(e.document.edit.recipe().masks[1], brush("B"), "undone");
+    assert_eq!(e.core.document.edit.recipe().masks[1], brush("B"), "undone");
     assert_eq!(e.selected_mask(), Some(1), "B stays selected");
     e.redo();
-    assert_eq!(e.document.edit.recipe().masks[1].adjust.exposure, 1.);
+    assert_eq!(e.core.document.edit.recipe().masks[1].adjust.exposure, 1.);
     assert_eq!(e.selected_mask(), Some(1), "B stays selected through Redo");
     Ok(())
 }

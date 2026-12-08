@@ -2,8 +2,8 @@
 //! place whenever the photo renders black & white, by its Treatment or by a
 //! black & white profile.
 use super::super::{
-    BANDS, PanelSwitch, band_color, control_row, highlight_targeted, hsl_gradient, subheading,
-    targeted_shortcut,
+    BANDS, PanelSwitch, band_color, control_row, highlight_targeted, hsl_gradient, stacked_control,
+    subheading, targeted_shortcut,
 };
 use super::Action;
 use crate::app::develop::state::{MixerTab, PhotoColorSource, Tool, ViewState};
@@ -11,7 +11,9 @@ use crate::app::develop::step_name::StepName;
 use crate::app::develop::tools::targeted_tool::{hsl_target, target_button};
 use crate::app::ui::design::{Tone, space};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::{segmented, slider_with, switched_section};
+use crate::app::ui::widgets::{
+    control_left, segmented, segments_fit, slider_with, switched_section,
+};
 use crate::develop::targeted::{Target, TargetWeights};
 use crate::model::panels::Panel;
 use crate::model::recipe::{Recipe, Treatment};
@@ -136,13 +138,19 @@ pub(in crate::app::develop::panels::inspector) fn show(
         });
         if view.mixer_color {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.;
+                let cell = (ui.available_width() / BANDS.len() as f32).min(27.);
+                let dot = if cell < 24. { 6.5 } else { 7. };
+                let ring = if cell < 24. { 9. } else { 10. };
                 for (i, band) in BANDS.iter().enumerate() {
-                    let (rect, response) = ui.allocate_exact_size(Vec2::splat(27.), Sense::click());
-                    ui.painter().circle_filled(rect.center(), 7., band_color(i));
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::new(cell, 27.), Sense::click());
+                    ui.painter()
+                        .circle_filled(rect.center(), dot, band_color(i));
                     if view.selected_band == i {
                         ui.painter().circle_stroke(
                             rect.center(),
-                            10.,
+                            ring,
                             Stroke::new(1.5, palette.tone(Tone::TEXT)),
                         );
                     }
@@ -175,7 +183,19 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     targeted_shortcut(["H", "S", "L"][c])
                 )
             };
-            control_row(ui, "Adjust", |ui| {
+            const ADJUST: [(usize, &str); 4] = [(0, "Hue"), (1, "Sat"), (2, "Lum"), (3, "All")];
+            // Beside its label while the tabs fit there with the targeted
+            // button, which "All" hides; reserving the button's room either
+            // way keeps the row from jumping between layouts as tabs change.
+            let inline = {
+                let room = ui.available_width() - control_left(ui) - 22. - space::S;
+                let probe = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
+                    ui.cursor().min,
+                    Vec2::new(room.max(0.), 22.),
+                )));
+                segments_fit(&probe, &ADJUST.map(|(_, label)| label))
+            };
+            let adjust = |ui: &mut egui::Ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
                 if !all {
                     let (button, _) = ui.allocate_exact_size(Vec2::new(22., 22.), Sense::hover());
@@ -190,13 +210,13 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     }
                 }
                 let w = ui.available_width();
-                segmented(
-                    ui,
-                    &mut view.mixer_adjust,
-                    &[(0, "Hue"), (1, "Sat"), (2, "Lum"), (3, "All")],
-                    w,
-                );
-            });
+                segmented(ui, &mut view.mixer_adjust, &ADJUST, w);
+            };
+            if inline {
+                control_row(ui, "Adjust", adjust);
+            } else {
+                stacked_control(ui, "Adjust", adjust);
+            }
             // Again after the tabs, which may have just changed.
             let all = view.mixer_adjust == 3;
             let channels = if all {

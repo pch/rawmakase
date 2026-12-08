@@ -16,6 +16,7 @@ test-support = ["rawmakase-model/test-support"]
 metal = ["wgpu/metal"]
 vulkan = ["wgpu/vulkan"]
 dx12 = ["wgpu/dx12"]
+webgpu = ["wgpu/webgpu"]
 
 [dependencies]
 rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }
