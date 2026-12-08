@@ -45,33 +45,39 @@ pub enum DevelopXmp {
     Suppressed,
 }
 
-/// Reads a simple scalar `crs:` attribute or text-only child element directly
-/// from `description`.
-fn crs_scalar<'a>(description: roxmltree::Node<'a, 'a>, name: &str) -> Option<&'a str> {
-    if let Some(attr) = description.attribute((CRS, name)) {
-        return Some(attr);
+/// Reads a simple scalar `crs:` attribute or text-only child element across all
+/// same-subject `descriptions` (child elements override attributes, matching
+/// [`parse_descriptions`]).
+fn crs_scalar_in<'a>(descriptions: &[roxmltree::Node<'a, 'a>], name: &str) -> Option<&'a str> {
+    let mut value = None;
+    for &d in descriptions {
+        if let Some(attr) = d.attribute((CRS, name)) {
+            value = Some(attr);
+        }
     }
-    description
-        .children()
-        .find(|n| {
+    for &d in descriptions {
+        for n in d.children().filter(|n| {
             n.is_element()
                 && n.tag_name().namespace() == Some(CRS)
                 && n.tag_name().name() == name
                 && !n.children().any(|c| c.is_element())
-        })
-        .and_then(|n| n.text())
-        .map(str::trim)
+        }) {
+            if let Some(text) = n.text() {
+                value = Some(text.trim());
+            }
+        }
+    }
+    value
 }
 
-fn parse_bool_flag(raw: Option<&str>) -> Option<bool> {
-    let s = raw?.trim();
-    if s.is_empty() {
-        return None;
-    }
+fn parse_crs_bool(key: &str, raw: Option<&str>) -> Result<Option<bool>> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
     match s.to_ascii_lowercase().as_str() {
-        "true" | "1" => Some(true),
-        "false" | "0" => Some(false),
-        _ => None,
+        "true" | "1" => Ok(Some(true)),
+        "false" | "0" => Ok(Some(false)),
+        _ => anyhow::bail!("Invalid boolean {key}"),
     }
 }
 
@@ -102,20 +108,26 @@ pub fn extract_develop_xmp(text: &str) -> Result<DevelopXmp> {
     );
     let (normalized, repaired) = repair_duplicate_group_close(text);
     let doc = roxmltree::Document::parse(&normalized)?;
-    let Some(description) = find_crs_description(&doc) else {
+    let descriptions = find_crs_descriptions(&doc);
+    if descriptions.is_empty() {
         return Ok(DevelopXmp::Absent);
-    };
-    if parse_bool_flag(crs_scalar(description, "AlreadyApplied")) == Some(true)
-        || parse_bool_flag(crs_scalar(description, "HasSettings")) == Some(false)
+    }
+    if parse_crs_bool(
+        "AlreadyApplied",
+        crs_scalar_in(&descriptions, "AlreadyApplied"),
+    )? == Some(true)
     {
         return Ok(DevelopXmp::Suppressed);
     }
-    let preset = parse_description(Path::new("sidecar.xmp"), description, repaired, true)?;
-    let has_settings = super::boolean(&preset.settings, "HasSettings")
-        .ok()
-        .flatten()
-        == Some(true)
-        || super::boolean(&preset.settings, "HasCrop").ok().flatten() == Some(true)
+    let has_settings_flag =
+        parse_crs_bool("HasSettings", crs_scalar_in(&descriptions, "HasSettings"))?;
+    if has_settings_flag == Some(false) {
+        return Ok(DevelopXmp::Suppressed);
+    }
+    let preset = parse_descriptions(Path::new("sidecar.xmp"), &descriptions, repaired, true)?;
+    let has_crop_flag = super::boolean(&preset.settings, "HasCrop")?;
+    let has_settings = has_settings_flag == Some(true)
+        || has_crop_flag == Some(true)
         || !preset.curves.is_empty()
         || !preset.look.is_empty()
         || !preset.local.is_empty()
@@ -199,13 +211,28 @@ fn repair_duplicate_group_close(text: &str) -> (String, bool) {
     (normalized, repaired)
 }
 
-fn find_crs_description<'a>(doc: &'a roxmltree::Document<'a>) -> Option<roxmltree::Node<'a, 'a>> {
-    doc.descendants().find(|n| {
+/// Collects every top-level `<rdf:Description>` sharing the RDF subject
+/// (`rdf:about`) of the first description carrying `crs:` properties, so
+/// packets split across multiple descriptions for the same photo (e.g.
+/// ExifTool output) are inspected as one subject without mixing distinct
+/// subjects.
+fn find_crs_descriptions<'a>(doc: &'a roxmltree::Document<'a>) -> Vec<roxmltree::Node<'a, 'a>> {
+    let Some(first) = doc.descendants().find(|n| {
         n.has_tag_name((RDF, "Description"))
             && (n.attributes().any(|a| a.namespace() == Some(CRS))
                 || n.children().any(|c| c.tag_name().namespace() == Some(CRS)))
             && n.parent().is_some_and(|p| p.has_tag_name((RDF, "RDF")))
-    })
+    }) else {
+        return Vec::new();
+    };
+    let about = first.attribute((RDF, "about")).unwrap_or("");
+    first
+        .parent()
+        .into_iter()
+        .flat_map(|rdf| rdf.children())
+        .filter(|n| n.has_tag_name((RDF, "Description")))
+        .filter(|n| n.attribute((RDF, "about")).unwrap_or("") == about)
+        .collect()
 }
 
 fn parse_inner(path: &Path, text: &str, force_sidecar: bool) -> Result<Preset> {
@@ -215,8 +242,9 @@ fn parse_inner(path: &Path, text: &str, force_sidecar: bool) -> Result<Preset> {
     );
     let (normalized, repaired) = repair_duplicate_group_close(text);
     let doc = roxmltree::Document::parse(&normalized)?;
-    let description = find_crs_description(&doc).context("No top-level XMP description")?;
-    let preset = parse_description(path, description, repaired, force_sidecar)?;
+    let descriptions = find_crs_descriptions(&doc);
+    ensure!(!descriptions.is_empty(), "No top-level XMP description");
+    let preset = parse_descriptions(path, &descriptions, repaired, force_sidecar)?;
     ensure!(
         !preset.settings.is_empty()
             || !preset.curves.is_empty()
@@ -229,32 +257,26 @@ fn parse_inner(path: &Path, text: &str, force_sidecar: bool) -> Result<Preset> {
     Ok(preset)
 }
 
-fn parse_description(
+fn parse_descriptions(
     path: &Path,
-    description: roxmltree::Node<'_, '_>,
+    descriptions: &[roxmltree::Node<'_, '_>],
     repaired: bool,
     force_sidecar: bool,
 ) -> Result<Preset> {
     let sidecar = force_sidecar
-        || description
-            .attribute((PHOTOSHOP, "SidecarForExtension"))
-            .is_some();
-    let mut settings: BTreeMap<_, _> = description
-        .attributes()
-        .filter(|a| a.namespace() == Some(CRS))
-        .map(|a| (a.name().to_string(), a.value().to_string()))
-        .collect();
-    // RAWmakase's own settings, under their prefix so no Camera Raw name meets them,
-    // as attributes or as elements holding their value, in this description or
-    // another of the same subject (ExifTool writes each namespace in its own).
-    let about = description.attribute((RDF, "about")).unwrap_or("");
-    for d in description
-        .parent()
-        .into_iter()
-        .flat_map(|rdf| rdf.children())
-        .filter(|n| n.has_tag_name((RDF, "Description")))
-        .filter(|n| n.attribute((RDF, "about")).unwrap_or("") == about)
-    {
+        || descriptions
+            .iter()
+            .any(|d| d.attribute((PHOTOSHOP, "SidecarForExtension")).is_some());
+    let mut settings = BTreeMap::new();
+    for &d in descriptions {
+        settings.extend(
+            d.attributes()
+                .filter(|a| a.namespace() == Some(CRS))
+                .map(|a| (a.name().to_string(), a.value().to_string())),
+        );
+        // RAWmakase's own settings, under their prefix so no Camera Raw name meets them,
+        // as attributes or as elements holding their value, in this description or
+        // another of the same subject (ExifTool writes each namespace in its own).
         settings.extend(
             d.attributes()
                 .filter(|a| a.namespace() == Some(RAWMAKASE))
@@ -281,8 +303,9 @@ fn parse_description(
     let mut blockers = Vec::new();
     let mut look = String::new();
     let mut local = BTreeMap::new();
-    for node in description
-        .children()
+    for node in descriptions
+        .iter()
+        .flat_map(|d| d.children())
         .filter(|n| n.is_element() && n.tag_name().namespace() == Some(CRS))
     {
         let name = node.tag_name().name();
@@ -401,8 +424,9 @@ fn parse_description(
             blockers.push(format!("Unsupported structured setting: {name}"));
         }
     }
-    let name = child_text(description, "Name")
-        .filter(|s| !s.is_empty())
+    let name = descriptions
+        .iter()
+        .find_map(|&d| child_text(d, "Name").filter(|s| !s.is_empty()))
         .or_else(|| settings.get("Name").cloned())
         .unwrap_or_else(|| {
             path.file_stem()
@@ -416,8 +440,9 @@ fn parse_description(
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
-    let group = child_text(description, "Group")
-        .filter(|s| !s.is_empty())
+    let group = descriptions
+        .iter()
+        .find_map(|&d| child_text(d, "Group").filter(|s| !s.is_empty()))
         .unwrap_or(fallback);
     let id = path.to_string_lossy().to_string();
     let mut notes = Vec::new();

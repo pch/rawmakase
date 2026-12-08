@@ -908,7 +908,22 @@ fn sidecar_suppressed_or_malformed_develop_does_not_fall_back_to_embedded_xmp() 
     assert_eq!(report.unreadable.len(), 1);
     assert_eq!(read.unwrap().develop, None);
 
-    // 4. Broken/unreadable sidecar XML reports unreadable and suppresses
+    // 4. Invalid boolean flag (`HasCrop="garbage"`) reports unreadable and
+    // suppresses fallback to stale embedded develop settings.
+    std::fs::write(
+        &sidecar,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    crs:HasCrop="garbage"/>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )?;
+    let (read, report) = read_file(&jpg, |_| None);
+    assert_eq!(report.unreadable.len(), 1);
+    assert_eq!(read.unwrap().develop, None);
+
+    // 5. Broken/unreadable sidecar XML reports unreadable and suppresses
     // embedded develop settings while preserving embedded descriptive metadata.
     std::fs::write(&sidecar, b"<x:xmpmeta><rdf:RDF>")?;
     let (read, report) = read_file(&jpg, |_| None);

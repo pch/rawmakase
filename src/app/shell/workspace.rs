@@ -711,7 +711,7 @@ impl Editor {
         self.tick_visible_after_frame();
         // Strictly view-driven: opens the folder-sync review modal once ready.
         self.open_folder_sync_review_if_ready();
-        if !self.core.activity.holds_catalog_writes()
+        if !self.core.activity.is_busy()
             && self.core.importing.is_none()
             && let Some(reread) = self
                 .core

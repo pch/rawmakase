@@ -44,6 +44,42 @@ fn is_xmp_packet(text: &str) -> bool {
         .starts_with('<')
 }
 
+fn xmp_is_cropped(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    const KEYS: [&str; 4] = ["CropLeft", "CropTop", "CropRight", "CropBottom"];
+    let all_corners = KEYS.iter().all(|k| settings.contains_key(*k));
+    if crate::xmp::boolean(settings, "HasCrop").ok().flatten() == Some(false) && !all_corners {
+        return false;
+    }
+    let mut corners = [0.0f32, 0.0, 1.0, 1.0];
+    for (key, out) in KEYS.into_iter().zip(&mut corners) {
+        if let Some(raw) = settings.get(key) {
+            let Ok(v) = raw.trim().parse::<f32>() else {
+                return false;
+            };
+            if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+                return false;
+            }
+            *out = v;
+        }
+    }
+    let mut angle = 0.0f32;
+    if let Some(raw) = settings.get("CropAngle") {
+        let Ok(v) = raw.trim().parse::<f32>() else {
+            return false;
+        };
+        if !v.is_finite() || !(-45.0..=45.0).contains(&v) {
+            return false;
+        }
+        angle = v;
+    }
+    if !all_corners && corners == [0.0, 0.0, 1.0, 1.0] {
+        angle = 0.0;
+    }
+    corners[0] < corners[2]
+        && corners[1] < corners[3]
+        && (corners != [0.0, 0.0, 1.0, 1.0] || angle != 0.0)
+}
+
 /// Whether a Lightroom develop record (serialized Lua table or XMP packet) is
 /// cropped and whether its Treatment is Black & White, for smart collection
 /// rules (`Cropped` and `Treatment`). Returns `None` when the text cannot be
@@ -52,10 +88,7 @@ pub fn edit_facts(text: &str) -> Option<(bool, bool)> {
     if is_xmp_packet(text) {
         let preset =
             crate::xmp::parse_photo_settings(std::path::Path::new("sidecar.xmp"), text).ok()?;
-        let cropped = crate::xmp::boolean(&preset.settings, "HasCrop")
-            .ok()
-            .flatten()
-            == Some(true);
+        let cropped = xmp_is_cropped(&preset.settings);
         let grayscale = match preset
             .settings
             .get(crate::xmp::look::GRAYSCALE)
@@ -311,6 +344,32 @@ pub fn convert_develop(
     if legacy {
         apply_legacy_tone(&mut preset, &old, pv2003);
     }
+    // The catalog leaves out corners at their defaults (Lightroom 5 writes no
+    // CropLeft or CropRight for a crop that keeps the full width, #1059). The
+    // angle turns the crop only with all four corners, as in Camera Raw's
+    // sidecars, so missing ones are written out for Lua catalog records only;
+    // XMP packets without corners follow Camera Raw's rule and stay unturned.
+    const CORNERS: [(&str, &str); 4] = [
+        ("CropLeft", "0"),
+        ("CropTop", "0"),
+        ("CropRight", "1"),
+        ("CropBottom", "1"),
+    ];
+    let has_crop_false = crate::xmp::boolean(&preset.settings, "HasCrop")
+        .ok()
+        .flatten()
+        == Some(false);
+    let any_corner = CORNERS
+        .iter()
+        .any(|(key, _)| preset.settings.contains_key(*key));
+    if !has_crop_false && (any_corner || preset.settings.contains_key("CropAngle")) {
+        for (key, default) in CORNERS {
+            preset
+                .settings
+                .entry(key.into())
+                .or_insert_with(|| default.into());
+        }
+    }
     convert_preset(preset, warnings, m, profiles, image)
 }
 
@@ -412,30 +471,6 @@ fn convert_preset(
     // Only RAWmakase's own settings name a Lensfun lens, and a Lightroom edit
     // has none of them: it is converted against no database.
     let none = crate::lens::lensfun::installed::Handle::none();
-    // The catalog leaves out corners at their defaults (Lightroom 5 writes no CropLeft or
-    // CropRight for a crop that keeps the full width, #1059). The angle turns the crop only
-    // with all four corners, as in Camera Raw's sidecars, so the missing ones are written out.
-    const CORNERS: [(&str, &str); 4] = [
-        ("CropLeft", "0"),
-        ("CropTop", "0"),
-        ("CropRight", "1"),
-        ("CropBottom", "1"),
-    ];
-    let has_crop_false = crate::xmp::boolean(&preset.settings, "HasCrop")
-        .ok()
-        .flatten()
-        == Some(false);
-    let any_corner = CORNERS
-        .iter()
-        .any(|(key, _)| preset.settings.contains_key(*key));
-    if !has_crop_false && (any_corner || preset.settings.contains_key("CropAngle")) {
-        for (key, default) in CORNERS {
-            preset
-                .settings
-                .entry(key.into())
-                .or_insert_with(|| default.into());
-        }
-    }
     // A look that isn't available is reported on its own, so the base profile's
     // fallback and every other setting still apply.
     if !preset.look_available(m, profiles) {

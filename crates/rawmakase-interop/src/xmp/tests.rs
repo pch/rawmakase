@@ -4466,7 +4466,8 @@ fn sidecar_develop_xmp_extraction_conversion_and_edit_facts() -> Result<()> {
         crate::lr_develop::convert_develop(&partial_xmp, &m, &profiles, None)?;
     assert_eq!(partial_uncropped.crop, [0., 0., 1., 1.]);
 
-    // HasCrop="False" with all four corners still applies Camera Raw's 4-corner crop.
+    // HasCrop="False" with all four corners still applies Camera Raw's 4-corner
+    // crop and is reported as cropped by `edit_facts`.
     let four_corners = xml(
         r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="True"
            c:HasCrop="False" c:CropLeft="0.1" c:CropTop="0.1" c:CropRight="0.9" c:CropBottom="0.9""#,
@@ -4475,8 +4476,76 @@ fn sidecar_develop_xmp_extraction_conversion_and_edit_facts() -> Result<()> {
     let DevelopXmp::Present(four_xmp) = extract_develop_xmp(&four_corners)? else {
         panic!("expected DevelopXmp::Present");
     };
+    assert_eq!(
+        crate::lr_develop::edit_facts(&four_xmp),
+        Some((true, false))
+    );
     let (four_cropped, _) = crate::lr_develop::convert_develop(&four_xmp, &m, &profiles, None)?;
     assert_eq!(four_cropped.crop, [0.1, 0.1, 0.9, 0.9]);
+
+    // XMP with CropAngle and no crop corners (even without HasCrop="False")
+    // stays uncropped and unturned per Camera Raw's rule, and `edit_facts`
+    // agrees.
+    let angle_only = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="True"
+           c:CropAngle="5" c:Exposure2012="+0.25""#,
+        "",
+    );
+    let DevelopXmp::Present(angle_only_xmp) = extract_develop_xmp(&angle_only)? else {
+        panic!("expected DevelopXmp::Present");
+    };
+    assert_eq!(
+        crate::lr_develop::edit_facts(&angle_only_xmp),
+        Some((false, false))
+    );
+    let (angle_only_recipe, _) =
+        crate::lr_develop::convert_develop(&angle_only_xmp, &m, &profiles, None)?;
+    assert_eq!(angle_only_recipe.crop, [0., 0., 1., 1.]);
+    assert_eq!(angle_only_recipe.straighten, 0.0);
+
+    // Invalid boolean flags propagate an error instead of returning `Absent`
+    // (which would allow fallback to stale embedded XMP).
+    for invalid in [
+        xml(r#"c:HasCrop="garbage""#, ""),
+        xml(r#"c:HasSettings="garbage""#, ""),
+        xml(r#"c:AlreadyApplied="garbage""#, ""),
+    ] {
+        assert!(extract_develop_xmp(&invalid).is_err(), "{invalid}");
+    }
+
+    // Multiple <rdf:Description> elements with the same rdf:about subject are
+    // combined for both suppression and develop settings, while distinct
+    // subjects stay separate.
+    let split_suppressed = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="{}"><rdf:Description rdf:about="" xmlns:crs="{}" crs:Version="15.4"/><rdf:Description rdf:about="" xmlns:crs="{}" crs:HasSettings="False"/></rdf:RDF></x:xmpmeta>"#,
+        crate::xml::ns::RDF,
+        crate::xml::ns::CRS,
+        crate::xml::ns::CRS
+    );
+    assert_eq!(
+        extract_develop_xmp(&split_suppressed)?,
+        DevelopXmp::Suppressed
+    );
+
+    let split_present = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="{}"><rdf:Description rdf:about="" xmlns:crs="{}" crs:Version="15.4"/><rdf:Description rdf:about="" xmlns:crs="{}" crs:Exposure2012="+0.50"/></rdf:RDF></x:xmpmeta>"#,
+        crate::xml::ns::RDF,
+        crate::xml::ns::CRS,
+        crate::xml::ns::CRS
+    );
+    let DevelopXmp::Present(split_xmp) = extract_develop_xmp(&split_present)? else {
+        panic!("expected DevelopXmp::Present for split same-subject descriptions");
+    };
+    let (split_recipe, _) = crate::lr_develop::convert_develop(&split_xmp, &m, &profiles, None)?;
+    assert_eq!(split_recipe.exposure, 0.5);
+
+    let distinct_subject = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="{}"><rdf:Description rdf:about="" xmlns:crs="{}" crs:Version="15.4"/><rdf:Description rdf:about="other" xmlns:crs="{}" crs:Exposure2012="+2.00"/></rdf:RDF></x:xmpmeta>"#,
+        crate::xml::ns::RDF,
+        crate::xml::ns::CRS,
+        crate::xml::ns::CRS
+    );
+    assert_eq!(extract_develop_xmp(&distinct_subject)?, DevelopXmp::Absent);
 
     // A UTF-8 BOM-prefixed embedded XMP packet is stripped on extraction and
     // still recognized as XMP by `edit_facts` and `convert_develop`.

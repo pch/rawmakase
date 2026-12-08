@@ -1062,6 +1062,43 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
         .as_mut()
         .unwrap()
         .read_metadata_from_files(&[photo.id])?;
+    // A modal file dialog (`ChoosingFile`) defers committing the ready reread
+    // until the dialog closes so `reopen_synced` -> `load_raw` succeeds.
+    assert!(editor.core.activity.begin_dialog());
+    let wait_ready = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.library.as_ref().unwrap().rereading()
+        && std::time::Instant::now() < wait_ready
+    {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            editor.draw(ui);
+        })
+        .textures_delta
+        .clear();
+        if editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .reread
+            .as_ref()
+            .is_some()
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Let the background worker finish, then verify the dialog still holds
+        // the commit for a couple of frames before closing the dialog.
+        if editor.core.library.as_ref().unwrap().rereading()
+            && std::time::Instant::now() > wait_ready - std::time::Duration::from_secs(9)
+        {
+            break;
+        }
+    }
+    assert!(
+        editor.core.library.as_ref().unwrap().rereading(),
+        "reread must wait while ChoosingFile dialog is open"
+    );
+    editor.core.activity.finish_dialog();
+
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while editor.core.library.as_ref().unwrap().rereading() {
         assert!(
