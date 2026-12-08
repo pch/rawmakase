@@ -41,6 +41,10 @@ pub enum AssetError {
     PatchMissing(String),
     /// An AI Remove patch's pixels are damaged or not what the spot describes.
     PatchCorrupt(String, String),
+    /// A film dust detection map is missing.
+    DustMissing(String),
+    /// A film dust detection map is damaged or does not match its photo.
+    DustCorrupt(String, String),
 }
 impl AssetError {
     /// The same failure, said of a patch.
@@ -48,6 +52,14 @@ impl AssetError {
         match self {
             Self::Missing(id) => Self::PatchMissing(id),
             Self::Corrupt(id, why) => Self::PatchCorrupt(id, why),
+            other => other,
+        }
+    }
+    /// The same failure, said of a film dust map.
+    fn of_dust(self) -> Self {
+        match self {
+            Self::Missing(id) => Self::DustMissing(id),
+            Self::Corrupt(id, why) => Self::DustCorrupt(id, why),
             other => other,
         }
     }
@@ -65,6 +77,12 @@ impl std::fmt::Display for AssetError {
                 "A generated spot's pixels ({}) are damaged: {why}",
                 short(id)
             ),
+            Self::DustMissing(id) => {
+                write!(f, "A film dust map ({}) is missing", short(id))
+            }
+            Self::DustCorrupt(id, why) => {
+                write!(f, "A film dust map ({}) is damaged: {why}", short(id))
+            }
         }
     }
 }
@@ -119,6 +137,9 @@ pub enum Kind {
     /// An AI Remove patch: three channels of little-endian f16, every sample
     /// finite, at most [`MAX_PATCH_SIDE`] along either side.
     Patch,
+    /// A sparse AI film dust map: four channels of u16 (8 bytes per cell, two cells
+    /// per 16-byte record), validated by [`super::dust_maps::decode`].
+    DustMap,
 }
 impl Kind {
     /// What `bitmap`'s samples say it is, whether or not it is valid.
@@ -126,6 +147,7 @@ impl Kind {
         match (bitmap.channels, bitmap.depth) {
             (1, 1) => Some(Self::Coverage),
             (3, 2) => Some(Self::Patch),
+            (4, 2) => Some(Self::DustMap),
             _ => None,
         }
     }
@@ -136,12 +158,14 @@ pub fn validate_kind(bitmap: &Bitmap, kind: Kind) -> Result<()> {
     let (channels, depth, side, name) = match kind {
         Kind::Coverage => (1, 1, MAX_SIDE, "A mask raster"),
         Kind::Patch => (3, 2, MAX_PATCH_SIDE, "A generated patch"),
+        Kind::DustMap => (4, 2, MAX_SIDE, "A film dust map"),
     };
     ensure!(
         bitmap.channels == channels && bitmap.depth == depth,
         match kind {
             Kind::Coverage => "A mask raster is 8-bit coverage",
             Kind::Patch => "A generated patch is three channels of half-precision camera RGB",
+            Kind::DustMap => "A film dust map is packed 16-byte sparse records",
         }
     );
     ensure!(
@@ -282,6 +306,29 @@ pub fn resolve_coverage(id: &str) -> Result<Arc<Bitmap>, AssetError> {
 /// [`MAX_PATCH_SIDE`] along either side.
 pub fn resolve_patch(id: &str) -> Result<Arc<Bitmap>, AssetError> {
     resolve_kind(id, Kind::Patch).map_err(AssetError::of_patch)
+}
+
+/// A sparse AI film dust map stored under `id`, decoded and validated.
+pub fn resolve_dust_map(id: &str) -> Result<super::dust_maps::DustMap, AssetError> {
+    let bitmap = resolve_kind(id, Kind::DustMap).map_err(AssetError::of_dust)?;
+    super::dust_maps::decode(&bitmap)
+        .map_err(|e| AssetError::DustCorrupt(id.to_string(), e.to_string()))
+}
+
+/// Makes sure a film dust map stored under `id` can be provided, decodes cleanly,
+/// and matches `width` × `height`.
+pub fn ensure_dust_map(id: &str, width: u32, height: u32) -> Result<(), AssetError> {
+    let map = resolve_dust_map(id)?;
+    if (map.width, map.height) != (width, height) {
+        return Err(AssetError::DustCorrupt(
+            id.to_string(),
+            format!(
+                "it is {}x{} but the edit describes {width}x{height}",
+                map.width, map.height
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Makes sure every raster of `refs` (`(id, width, height)` as a mask describes it)

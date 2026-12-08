@@ -608,6 +608,10 @@ impl EditSession {
                         .map(|p| (p.id.as_str(), p.width, p.height)),
                 )
             })
+            .and_then(|()| match &r.film_dust.asset {
+                Some(asset) => mask_assets::ensure_dust_map(&asset.id, asset.width, asset.height),
+                None => Ok(()),
+            })
             .err()
             .map(|e| e.to_string())
     }

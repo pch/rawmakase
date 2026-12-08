@@ -72,6 +72,14 @@ pub struct Recipe {
         skip_serializing_if = "crate::model::infrared_dust::InfraredDust::is_default"
     )]
     pub infrared_dust: crate::model::infrared_dust::InfraredDust,
+    /// AI Film Dust Removal: visible-light dust and hair detection for scanned
+    /// negatives, with a persisted sparse candidate map, Sensitivity and per-region
+    /// exclusions. RAWmakase's own, omitted at default and ignored by XMP.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::model::film_dust::FilmDust::is_default"
+    )]
+    pub film_dust: crate::model::film_dust::FilmDust,
     pub effects: crate::model::effects::Effects,
     pub preset_name: String,
     /// A saved Embedded profile loads with today's tone curve (`CameraProfile::loaded`),
@@ -247,6 +255,7 @@ impl Default for Recipe {
             lens_ca: false,
             negative: None,
             infrared_dust: Default::default(),
+            film_dust: Default::default(),
             effects: Default::default(),
             preset_name: String::new(),
             profile: None,
@@ -544,6 +553,7 @@ impl Recipe {
             negative.validate()?;
         }
         self.infrared_dust.validate()?;
+        self.film_dust.validate()?;
         ensure!(
             self.lens_profile_choice
                 .lensfun()
@@ -663,6 +673,12 @@ impl Recipe {
     pub fn mask_asset_ids(&self) -> impl Iterator<Item = &str> {
         crate::model::masks::bitmap_ids(&self.masks)
             .chain(crate::model::retouch::patch_ids(&self.retouch))
+            .chain(self.film_dust.asset_id())
+    }
+    /// Whether this recipe uses AI Film Dust Removal (persisted dust map or non-default
+    /// setting), requiring [`crate::model::saved_format::FILM_DUST_SCHEMA`].
+    pub fn uses_film_dust(&self) -> bool {
+        !self.film_dust.is_default()
     }
     /// The recipe as saved, without spots and masks, and those apart.
     pub fn split_local(&self) -> (Recipe, LocalEdits) {

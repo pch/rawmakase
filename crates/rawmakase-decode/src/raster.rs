@@ -26,6 +26,7 @@ mod jxl;
 mod linear_scan;
 #[cfg(test)]
 mod linear_scan_tests;
+pub mod scanner;
 #[cfg(windows)]
 mod wic;
 

@@ -17,6 +17,33 @@ const XMP_LIMIT: u64 = 1 << 20;
 /// The longest `Software` read, in bytes: SilverFast's is about 40.
 const SOFTWARE_LIMIT: u64 = 1024;
 
+/// What the first page of a SilverFast TIFF/DNG without an ICC profile declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScanFacts {
+    pub(crate) software: String,
+    pub(crate) linear: bool,
+    pub(crate) negative: Option<bool>,
+}
+
+/// Top-level SilverFast facts of `path` when its `Software` names SilverFast and
+/// it carries no ICC profile tag; `None` otherwise.
+pub(crate) fn scan_facts(path: &Path) -> Option<ScanFacts> {
+    let (software, xmp) = tags(path)?;
+    if !software.trim_start().starts_with("SilverFast") {
+        return None;
+    }
+    let negative = lsi_attribute(&xmp, "Negative").and_then(|v| match v.as_str() {
+        "Yes" => Some(true),
+        "No" => Some(false),
+        _ => None,
+    });
+    Some(ScanFacts {
+        software,
+        linear: declares_linear(&xmp),
+        negative,
+    })
+}
+
 /// Whether the TIFF at `path` is a scan SilverFast wrote and declares linear: its
 /// `Software` names SilverFast and its XMP's `LSI/` facts say an HDR scan at gamma 1
 /// (and its maker notes, when they give a gamma, 1 too). A file that isn't a TIFF,
@@ -24,10 +51,7 @@ const SOFTWARE_LIMIT: u64 = 1024;
 /// profile tag at all (even one whose bytes don't read: the file says the profile
 /// describes its samples) isn't one. Its depth and colour are the caller's to check.
 pub(super) fn declared(path: &Path) -> bool {
-    let Some((software, xmp)) = tags(path) else {
-        return false;
-    };
-    software.trim_start().starts_with("SilverFast") && declares_linear(&xmp)
+    scan_facts(path).is_some_and(|f| f.linear)
 }
 
 /// The first page's `Software` and XMP of the TIFF at `path`, each only when its
@@ -146,6 +170,21 @@ fn lists_tag(path: &Path, tag: u16) -> Option<bool> {
     Some(false)
 }
 
+/// The value of the image's top-level `LSI/` property `name`, trimmed; `None` when
+/// absent or contradicted.
+fn lsi_attribute(packet: &[u8], name: &str) -> Option<String> {
+    let mut fact = Fact::Absent;
+    for (n, v) in lsi_properties(packet)? {
+        if n == name {
+            fact.give(&v);
+        }
+    }
+    match fact {
+        Fact::Given(v) => Some(v),
+        _ => None,
+    }
+}
+
 /// Whether the XMP `packet` declares an HDR scan's linear samples: its image's
 /// `LSI/` properties `HDRScan` is `Yes` and `Gamma` is 1, and `GammaMakernotes`, if
 /// given, is 1 too. A property given twice must say the same each time; a packet
@@ -154,34 +193,40 @@ fn lists_tag(path: &Path, tag: u16) -> Option<bool> {
 /// of plain text. That `rdf:RDF` is the packet's root or the root `x:xmpmeta`
 /// wrapper's child; one nested anywhere else (inside a property) is not the image's.
 fn declares_linear(packet: &[u8]) -> bool {
-    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
-    let Ok(text) = std::str::from_utf8(packet) else {
-        return false;
-    };
-    let Ok(doc) = roxmltree::Document::parse(text.trim_end_matches('\0')) else {
-        return false;
-    };
-    const META: &str = "adobe:ns:meta/";
-    let root = doc.root_element();
-    let rdf = match root.has_tag_name((RDF, "RDF")) {
-        true => Some(root),
-        // Early XMP wrote `x:xapmeta`.
-        false if root.has_tag_name((META, "xmpmeta")) || root.has_tag_name((META, "xapmeta")) => {
-            root.children().find(|n| n.has_tag_name((RDF, "RDF")))
-        }
-        false => None,
-    };
-    let Some(rdf) = rdf else {
+    let Some(properties) = lsi_properties(packet) else {
         return false;
     };
     let mut facts = Facts::default();
+    for (name, value) in &properties {
+        facts.give(name, value);
+    }
+    facts.linear()
+}
+
+/// Top-level `LSI/` properties of `packet` under `rdf:RDF` (bare or child of
+/// `x:xmpmeta` / `x:xapmeta`), as attributes or plain-text elements.
+fn lsi_properties(packet: &[u8]) -> Option<Vec<(String, String)>> {
+    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    const META: &str = "adobe:ns:meta/";
+    let text = std::str::from_utf8(packet).ok()?;
+    let doc = roxmltree::Document::parse(text.trim_end_matches('\0')).ok()?;
+    let root = doc.root_element();
+    let rdf = match root.has_tag_name((RDF, "RDF")) {
+        true => root,
+        // Early XMP wrote `x:xapmeta`.
+        false if root.has_tag_name((META, "xmpmeta")) || root.has_tag_name((META, "xapmeta")) => {
+            root.children().find(|n| n.has_tag_name((RDF, "RDF")))?
+        }
+        false => return None,
+    };
+    let mut out = Vec::new();
     for description in rdf
         .children()
         .filter(|n| n.has_tag_name((RDF, "Description")))
     {
         for a in description.attributes() {
             if a.namespace() == Some(LSI) {
-                facts.give(a.name(), a.value());
+                out.push((a.name().to_owned(), a.value().to_owned()));
             }
         }
         for property in description.children().filter(|n| n.is_element()) {
@@ -200,10 +245,10 @@ fn declares_linear(packet: &[u8]) -> bool {
                     .collect(),
                 false => String::new(),
             };
-            facts.give(name.name(), &value);
+            out.push((name.name().to_owned(), value));
         }
     }
-    facts.linear()
+    Some(out)
 }
 
 /// The `LSI/` properties the declaration is made of, as given.

@@ -33,7 +33,7 @@ const MAX_ENCLOSED_DARK: f32 = 0.01;
 /// The most of the film a mask may cover: the one scan measured has 0.16% at the
 /// middle sensitivity. More is the picture's ghost or a film that blocks infrared,
 /// which healing would smear.
-pub(super) const MAX_MASK: f32 = 0.02;
+pub(in crate::develop::retouch) const MAX_MASK: f32 = 0.02;
 
 /// What the mask is found from whatever the sensitivity: worked out once a plane.
 pub(super) struct Analysis {
@@ -268,13 +268,17 @@ fn flood_into(
 }
 
 /// A 4-connected region of a mask: its samples and bounds `[x0, y0, x1, y1)`.
-pub(super) struct Component {
-    pub(super) pixels: Vec<usize>,
-    pub(super) bounds: [usize; 4],
+pub(in crate::develop::retouch) struct Component {
+    pub(in crate::develop::retouch) pixels: Vec<usize>,
+    pub(in crate::develop::retouch) bounds: [usize; 4],
 }
 
 /// The 4-connected regions of `set`, in the order their first sample comes row by row.
-pub(super) fn components(set: &[bool], width: usize, height: usize) -> Vec<Component> {
+pub(in crate::develop::retouch) fn components(
+    set: &[bool],
+    width: usize,
+    height: usize,
+) -> Vec<Component> {
     let mut seen = vec![false; set.len()];
     let mut out = Vec::new();
     let mut stack = Vec::new();
@@ -369,6 +373,14 @@ fn erode(set: &[bool], width: usize, height: usize) -> Vec<bool> {
 }
 
 /// `set` dilated by a 3 × 3 cross.
+pub(in crate::develop::retouch) fn dilate_once(
+    set: &[bool],
+    width: usize,
+    height: usize,
+) -> Vec<bool> {
+    dilate(set, width, height)
+}
+
 fn dilate(set: &[bool], width: usize, height: usize) -> Vec<bool> {
     (0..set.len())
         .into_par_iter()

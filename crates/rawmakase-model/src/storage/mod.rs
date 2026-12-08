@@ -2,6 +2,7 @@
 //! atomic writes.
 pub mod bitmaps;
 mod checksum;
+pub mod dust_maps;
 mod files;
 mod formats;
 mod identity;

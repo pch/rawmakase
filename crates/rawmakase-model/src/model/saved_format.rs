@@ -44,12 +44,19 @@ pub const AREA_SAMPLES_SCHEMA: u32 = 16;
 /// written as: releases before it read up to [`AREA_SAMPLES_SCHEMA`] and refuse
 /// it rather than fail to read the mask component.
 pub const MASK_INVERT_AFTER_SCHEMA: u32 = 17;
+/// The version a recipe using AI Film Dust Removal (a persisted dust map or
+/// non-default setting) is written as: releases before it read up to
+/// [`MASK_INVERT_AFTER_SCHEMA`] and refuse it rather than drop the dust map or
+/// render without healing.
+pub const FILM_DUST_SCHEMA: u32 = 18;
 /// The newest version this release reads.
-pub const NEWEST: u32 = MASK_INVERT_AFTER_SCHEMA;
+pub const NEWEST: u32 = FILM_DUST_SCHEMA;
 
 /// The version to save `recipe` as: the newest any of its settings needs.
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
-    if recipe.uses_mask_invert_after() {
+    if recipe.uses_film_dust() {
+        FILM_DUST_SCHEMA
+    } else if recipe.uses_mask_invert_after() {
         MASK_INVERT_AFTER_SCHEMA
     } else if recipe.uses_area_samples() {
         AREA_SAMPLES_SCHEMA
@@ -235,11 +242,11 @@ mod tests {
             assert!(v["recipe"].get("engine").is_none(), "{version}");
             assert_eq!(v["recipe"]["exposure"], 0.5);
         }
-        for version in [12, 13, 14, 15, 16, 17] {
+        for version in [12, 13, 14, 15, 16, 17, 18] {
             let mut v = serde_json::json!({"schema": version, "pipeline": version, "recipe": {}});
             assert!(super::migrate_recipe(&mut v).is_ok());
         }
-        let mut v = serde_json::json!({"schema": 18, "pipeline": 18, "recipe": {}});
+        let mut v = serde_json::json!({"schema": 19, "pipeline": 19, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
         let mut v = serde_json::json!({"schema": 5, "pipeline": 6, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());

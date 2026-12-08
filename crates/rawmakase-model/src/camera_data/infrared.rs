@@ -55,6 +55,7 @@ impl InfraredPlane {
 pub struct InfraredSlot {
     plane: Option<Arc<InfraredPlane>>,
     derived: Mutex<Option<Arc<dyn Any + Send + Sync>>>,
+    film_dust_derived: Mutex<Option<Arc<dyn Any + Send + Sync>>>,
 }
 
 impl Clone for InfraredSlot {
@@ -62,6 +63,7 @@ impl Clone for InfraredSlot {
         Self {
             plane: self.plane.clone(),
             derived: Mutex::default(),
+            film_dust_derived: Mutex::default(),
         }
     }
 }
@@ -71,6 +73,7 @@ impl InfraredSlot {
         Self {
             plane: Some(plane),
             derived: Mutex::default(),
+            film_dust_derived: Mutex::default(),
         }
     }
     pub fn plane(&self) -> Option<&Arc<InfraredPlane>> {
@@ -85,6 +88,18 @@ impl InfraredSlot {
     /// The derived state when no one is deriving it now; `None` while it is locked.
     pub fn try_derived(&self) -> Option<Arc<dyn Any + Send + Sync>> {
         self.derived.try_lock().ok()?.clone()
+    }
+    /// The engine's cached AI film dust healing state for this image, locked.
+    pub fn film_dust_derived(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<Arc<dyn Any + Send + Sync>>> {
+        self.film_dust_derived
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+    /// The cached AI film dust healing state when unlocked.
+    pub fn try_film_dust_derived(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.film_dust_derived.try_lock().ok()?.clone()
     }
 }
 

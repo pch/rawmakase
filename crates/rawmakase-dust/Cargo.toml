@@ -1,0 +1,29 @@
+[package]
+name = "rawmakase-dust"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "AI film dust and hair detection for RAWmakase: pinned model pack, scanner/camera intensity, tiling, ONNX session and SciPy-exact contrast filter"
+license.workspace = true
+publish = false
+
+[dependencies]
+rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }
+# The ONNX Runtime loader, the session helpers and InferenceError.
+rawmakase-inference = { path = "../rawmakase-inference", version = "0.1.0" }
+# Pinned release files and installation receipt.
+rawmakase-pack = { path = "../rawmakase-pack", version = "0.1.0" }
+# The same release as rawmakase-inference's, which opens the runtime library:
+# `load-dynamic` links none.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
+rayon.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+# The pack's model file is checked against the digest its manifest pins.
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

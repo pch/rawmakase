@@ -142,8 +142,9 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorKind> {
         // not hold for it.
         Some(ErrorKind::Invalid)
     } else if let Some(e) = cause.downcast_ref::<mask_assets::AssetError>() {
-        use mask_assets::AssetError::{Missing as Raster, PatchMissing};
-        matches!(e, Raster(_) | PatchMissing(_)).then_some(ErrorKind::Missing(Missing::Raster))
+        use mask_assets::AssetError::{DustMissing, Missing as Raster, PatchMissing};
+        matches!(e, Raster(_) | PatchMissing(_) | DustMissing(_))
+            .then_some(ErrorKind::Missing(Missing::Raster))
     } else if let Some(e) = cause.downcast_ref::<recipe_assets::AssetError>() {
         // A camera profile, a Lensfun calibration or a look's settings a
         // catalog's edit names by content.

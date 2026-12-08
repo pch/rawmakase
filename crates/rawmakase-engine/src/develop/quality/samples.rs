@@ -32,7 +32,9 @@ pub(crate) fn source_recovered(
     cancel: Cancel<'_>,
 ) -> Result<Arc<CameraImage>> {
     let recovered = recovered(im, cancel)?;
-    develop::retouch::infrared::cleaned(&recovered, &r.infrared_dust, cancel)
+    let after_ir = develop::retouch::infrared::cleaned(&recovered, &r.infrared_dust, cancel)?;
+    let ir_key = develop::retouch::infrared::applies(im, &r.infrared_dust);
+    develop::retouch::film_dust::cleaned(&recovered, &after_ir, &r.film_dust, ir_key, cancel)
 }
 /// Makes the image a render of `r` starts from and keeps it with `im`'s recovered
 /// image ([`source_recovered`]), healing a scan's dust as `r` asks, so that
@@ -53,11 +55,13 @@ pub fn healed_preview(
     max: u32,
     cancel: Cancel<'_>,
 ) -> Result<CameraImage> {
-    match develop::retouch::infrared::applies(im, &r.infrared_dust) {
+    let has_dust = develop::retouch::infrared::applies(im, &r.infrared_dust).is_some()
+        || develop::retouch::film_dust::applies(im, &r.film_dust).is_some();
+    match has_dust {
         // The healed image has no plane, so neither has a copy of it at the photo's
         // own size: it is never healed again.
-        Some(_) => Ok(develop::preview(&*source_recovered(im, r, cancel)?, max)),
-        None => Ok(develop::preview(im, max)),
+        true => Ok(develop::preview(&*source_recovered(im, r, cancel)?, max)),
+        false => Ok(develop::preview(im, max)),
     }
 }
 /// `image` with its highlight-recovered image made, which [`recovered`] then returns,

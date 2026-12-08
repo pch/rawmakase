@@ -134,6 +134,11 @@ fn everything_changed() -> Recipe {
         ..crate::model::negative::NegativeConversion::new(crate::model::negative::FilmType::Colour)
     });
     r.infrared_dust = crate::model::infrared_dust::InfraredDust::new(true, 70.);
+    r.film_dust = crate::model::film_dust::FilmDust {
+        enabled: true,
+        sensitivity: 60.,
+        ..Default::default()
+    };
     r.unknown
         .insert("from_a_newer_release".into(), Value::Bool(true));
     let e = &mut r.effects;

@@ -4229,6 +4229,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rawmakase-dust"
+version = "0.1.0"
+dependencies = [
+ "ort",
+ "rawmakase-cancel",
+ "rawmakase-inference",
+ "rawmakase-pack",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "rawmakase-editing"
 version = "0.1.0"
 dependencies = [

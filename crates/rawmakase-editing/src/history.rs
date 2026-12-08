@@ -534,6 +534,29 @@ fn describe(before: &Recipe, after: &Recipe) -> Step {
             format!("{:.0}", a.infrared_dust.sensitivity),
         );
     }
+    if a.film_dust != b.film_dust {
+        if a.film_dust.asset != b.film_dust.asset {
+            return Step::new("AI Film Dust Removal", "Detected");
+        }
+        if a.film_dust.enabled != b.film_dust.enabled {
+            let value = if a.film_dust.enabled { "On" } else { "Off" };
+            return Step::new("AI Film Dust Removal", value);
+        }
+        if a.film_dust.excluded != b.film_dust.excluded {
+            let value = if a.film_dust.excluded.is_empty() {
+                "Reset Exclusions"
+            } else if a.film_dust.excluded.len() > b.film_dust.excluded.len() {
+                "Exclude Region"
+            } else {
+                "Include Region"
+            };
+            return Step::new("AI Film Dust Removal", value);
+        }
+        return Step::new(
+            "AI Film Dust Sensitivity",
+            format!("{:.0}", a.film_dust.sensitivity),
+        );
+    }
     if a.effects.monochrome != b.effects.monochrome {
         let treatment = if a.effects.monochrome {
             "Black & White"

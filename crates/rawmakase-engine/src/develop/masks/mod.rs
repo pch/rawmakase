@@ -151,6 +151,7 @@ pub fn selection_input_recipe(user: &crate::model::recipe::Recipe) -> crate::mod
         retouch: user.retouch.clone(),
         red_eye: user.red_eye.clone(),
         infrared_dust: user.infrared_dust.clone(),
+        film_dust: user.film_dust.clone(),
         ..Default::default()
     };
     // A switched-off Spot Removal or Red Eye renders nothing, here as in the edit.
