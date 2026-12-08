@@ -16,7 +16,8 @@ changes what one waits on, updates its row here.
    waits for a reply from the UI thread. Everything else stays detached, keeps a
    stop signal it checks, and has a comment saying why it is not joined.
 3. **No blanket join in `Drop`.** Dropping a handle signals; joining is a decision
-   made in one exit hook, in the order above.
+   made in one exit hook, in the order above. The Wayland tablet reader borrows
+   the display and must also stop and join if unwinding bypasses that hook.
 4. **Never hold a bounded receiver while joining its sender.** A worker blocked in
    `send` on a full channel never sees its stop signal.
 5. **The exit hook runs on every exit path, but cannot refuse one.** On macOS,
@@ -29,14 +30,13 @@ changes what one waits on, updates its row here.
    jobs read photo files, and the catalog may be on a network share, so a stalled
    read or write can outlast any job. Saving the edit and joining the workers share
    one deadline: a save still running when it passes is abandoned, and a worker
-   still running is left detached to end with the process. Nothing is awaited
-   without a deadline.
+   still running is left detached to end with the process.
 
 ## Workers
 
 "Stop" is the signal the worker checks; "Join" is what the exit hook may do.
 
-Each worker the exit hook waits for keeps its `JoinHandle`, and hands it over as a
+Each worker the exit hook waits for under its shared deadline keeps its `JoinHandle`, and hands it over as a
 `task::Stopping` when asked to stop. AI Denoise's service, shared with the command
 line, hands back its `JoinHandle` itself, and the app wraps it.
 
@@ -98,7 +98,7 @@ pools as it ends, and nothing joins their threads.
 | Lensfun profiles | `app/develop/lensfun.rs` (the work is `rawmakase-install`'s `lensfun.rs`) | One job: `versions.json` and the archive over HTTPS (connect 20 s, 30 s per response, 60 s for the body, 2 min each request), unpacking and checking it in memory, writing one version folder and the manifest; or removing the folder; or waiting for another instance's install lock (at most 5 min) | Its cancel flag, between download chunks, archive entries and files written, before the version folder is renamed and before the manifest is written, and while waiting for the lock | Yes, under the deadline; a cancel before the manifest leaves the version in use, and a crash leaves a staging folder the next install removes |
 | Camera-profile download | `app/develop/profile_download.rs` | One HTTPS request (connect 10 s, response 15 s, body 20 s, total 30 s), bounded reads and atomic profile import | Cancel claims the task before publication; checked between reads and before import. An install already publishing finishes atomically | No: a one-shot task stays detached; network waits are bounded, staging files are temporary and the library importer never clobbers an existing file. Dropping its task signals cancellation; a panic reports failure through the normal task wrapper |
 | Manage Profiles change | `app/presets/profile_manager.rs` (the work is `camera_profiles::manage`) | One change to the profile library (renaming a look, moving looks to a group, moving files to the Trash), then listing the library | None: it is short and local, one at a time | No: a one-shot task stays detached. Each look file is written whole (`write_atomic`) and each Trash move is one system call, so quitting mid-change leaves every file as it was or as changed. It reports back on every path, a panic included (a listing that panics again reports an empty one), so its busy state, which holds imports and downloads, always clears |
-| Auto Sync batch | `app/develop/auto_sync.rs` (the work is `library::sync::synchronize`) | One batch of steps of the open photo for the other selected photos, one at a time: their catalog rows and file identities, a RAW's header (or a full decode for an Auto measured on each photo), then one SQLite write transaction | None of its own: the exit sequence drops the steps not written yet, so no new batch starts. The close guard waits for them, with Close anyway, which drops them and leaves the batch writing to finish alone | Yes, under the deadline; its transaction completes or the process ending rolls it back |
+| Auto Sync batch | `app/develop/auto_sync.rs` (the work is `library::sync::synchronize`) | One batch of steps of the open photo for the other selected photos: their catalog edit records loaded first, then targets prepared in parallel on up to 8 scoped threads joined before saving (serially for measuring Autos): file identities, skipping headers and profiles when a saved edit and the changed groups don't need them, else a RAW or rendered file's header (`photo::source_metadata`), with full-file opens, Upright decodes and uncached `Absent` Camera Look fits serialized one at a time under `decode_gate`, then one SQLite write transaction | None of its own (manual batches take `BatchProgress::cancel` between targets, upon acquiring `decode_gate`, inside decodes/fits and before saving): the exit sequence drops the steps not written yet, so no new batch starts. The close guard waits for them, with Close anyway, which drops them and leaves the batch writing to finish alone | Yes, under the deadline; all scoped worker threads join before saving, and its transaction completes or the process ending rolls it back |
 | Extension proposal | `app/extensions/targets.rs` (the work is `library::sync::apply_proposal`) | One proposal of up to 200 photos not open in Develop, possibly on a network share: their catalog fingerprints and file identities (the first 64 KB of each), a RAW's header or a rendered file's decode, a Camera Look fit or a full decode only for a photo that needs one, then one SQLite write transaction | Its batch cancel: the batch window's Cancel, and set by the extension host whenever the command it belongs to stops being admitted (answered, cancelled, past its deadline, the extension disabled, its program gone, quitting's step 2.1). Taken between photos, inside decodes and fits, and inside the write transaction: before the write, every photo is left unchanged; once the write has begun it completes or fails as a whole and stands, with its Undo | No: a one-shot job, detached, as batch edits are. A stalled read can't be interrupted, and once its cancel is set it writes nothing, so quitting has nothing to wait for. The close guard waits for it as for any batch edit, and its command's deadline (30 s) cancels it. It reports back on every path, a panic included, which ends the batch and answers the program |
 | Extension read | `app/extensions/targets.rs` (`Reading::finish`; the settings are `library::sync::starting_recipe`) | A read of up to 200 photos not open in Develop, for a program's `read.*` or a command's target, possibly on a network share: per photo its catalog fingerprint and file identity (the first 64 KB), its edit record and, unless it has a saved edit, a RAW's header or a rendered file's decode and a Camera Look fit | Its cancel flag, set when the program's session ends (disabled, uninstalled, crashed, quitting's step 2.1), when the program cancels its read, or when the command whose target it reads is stopped. Taken between photos and inside decodes and fits | No: a one-shot job, detached. It writes nothing, and a stalled read can't be interrupted. It reports back on every path, a panic included; a report whose asker is gone, or whose catalog was closed or read again, is dropped or refused |
 | Availability check | `app/library/availability.rs` | File metadata for every photo | None | No, for the same reason |
@@ -117,6 +117,7 @@ pools as it ends, and nothing joins their threads.
 | Merge to Panorama import | `app/merge_pano/mod.rs` (the work is `merge_hdr::import`) | As Merge to HDR's import | None: it is short | No, as Merge to HDR's import: it holds the folder-change activity until it reports back, on every path, a panic included |
 | Extension source report | `app/extensions/sources.rs` (`Editor::add_reported`; the work is `Catalog::import_files`) | Adding up to 200 files a photo source reported, possibly on a network share: opening the catalog, each file's metadata and sidecar, then one SQLite write transaction, as Add Folder's | Its write gate, closed when the report's scope ends, its program cancels it or its session ends (disabled, uninstalled, crashed, quitting's step 2.1). Looked at before the catalog is opened, and taken once the files are read, right before the transaction: a closed gate writes nothing; once the write has begun it completes or fails as a whole and stands | No: a one-shot job, detached, as Add Folder is. It holds the catalog's folder-change activity until it reports back, on every path, a panic included; the Library then reads the catalog again in place and the program is answered |
 | Extension program | `app/extensions/mod.rs` (the process is `crates/rawmakase-extensions/src/process.rs`) | A program of the user's: anything, for as long as it likes. The app never waits for it except through the stopper below; its requests have deadlines (30 s, 5 s for `hello`), checked on the UI thread each frame, after which they are cancelled and failed 2 s later | `quitting`, then its channel's sending side closed | Through its stopper |
+| Wayland tablet | `window_platform/tablet/reader.rs` | Polls the compositor socket and a control socket. Reads ready Wayland messages into libwayland's queues. Once the tablet queue has events, it waits on the control socket while the editor dispatches them | Shutting down the control socket interrupts either wait. The reader cancels a prepared socket read if stopping from poll | Yes, before winit tears down the borrowed `wl_display`. The reader needs no UI acknowledgement after stop. `Drop` also joins if unwinding bypasses `on_exit` |
 | Extension reader | `rawmakase-extensions` `session.rs` | A blocking read of the program's channel; **a send on the owner's queue, bounded at 64**, which it never blocks on: an operation that doesn't fit is refused `channel_full`, anything else dropped and counted | The program's end of the channel closing, when it exits or is ended | No: it ends on EOF once its process unit is gone. Nothing joins it in `Drop` |
 | Extension writer | `rawmakase-extensions` `session.rs` | Its queue (64 of the app's lines and 1024 of the reader's answers, sends refused rather than blocking when full); a write to the channel | Its queue's sender dropped (`Session::stop`, or the session dropped) | No: it ends with its queue or on the broken pipe |
 | Extension waiter | `rawmakase-extensions` `process.rs` | `waitid` (Unix, without reaping first, so the group id can't be reused) or `WaitForSingleObject` on the primary process; then ending the whole process group or job | None: it ends with the process | No |
@@ -142,7 +143,13 @@ proposals of photos not open in Develop.
 
 One-shot jobs stay detached: Auto, Upright, Auto straighten, Profile → Fit Camera
 Look, the Point Color and
-Targeted Adjustment samples, the onboarding scan, catalog open and import, file
+Targeted Adjustment samples, Infrared Dust Removal's background heal, for a range
+mask sample, the drawer's status or Show Detected Dust when no render will heal the
+scan (it may first wait for a render healing the same photo, which holds the photo's
+lock for its analysis and healing, about a second on 18 MP; a newer sensitivity's
+heal, another image in the document or the document being dropped sets its cancel
+flag, which it takes between rows and between pieces of at most 128 samples square
+and their margin), the onboarding scan, catalog open and import, file
 dialogs, bulk import, the preset scan, batch edits (Sync Settings, Auto Settings, Auto
 Negative Levels or a preset on the Library's selection; their Cancel is taken between photos and right
 before saving, discards the whole batch, and the batch ends only when its worker
@@ -167,7 +174,8 @@ macOS run their panel on the main thread, so they are never joined from it.
    autosave in flight, on the autosave thread. A save the catalog does not answer
    within the deadline keeps the window open, saying so, with Close without saving.
    A close refused only to let work finish is asked for again once it has.
-2. `on_exit`, on every path, with one deadline for all of it:
+2. `on_exit` stops and joins the Wayland tablet reader before winit closes
+   the borrowed display. The remaining exit work shares one deadline:
    1. Cancel: the load, render, reference and prefetch tasks, the running export
       batch, the merge to HDR, the panorama's window solve, picture and stitch, the command output jobs, the library's renders and every request
       in flight to an extension's program (each is sent `cancel` and settled
@@ -309,9 +317,20 @@ while the server is stopped.
 
 ## Where the code stands
 
-The exit hook (`app/shell/exit.rs`) runs the sequence above (#269, #270, #330). The
-workers it stops, and their order, are the stop steps of the work-policy table in
-`app/work.rs`, which also says what closing waits for. Two
+The `egui` exit hook (`src/app/shell/exit.rs`) runs the sequence above (#269,
+#270, #330), delegating core job cancellation (`AppCore::cancel_core_jobs`),
+core channel closure (`AppCore::close_core_channels`), core worker stopping
+(`AppCore::stop_core_kind` via `src/app/work.rs`'s `WORK` table), and bounded
+edit flushing (`AppCore::flush_dirty_edit_by` via `Editor::flush_by`) to
+`crates/rawmakase-app/src/app/work_core.rs` (which also provides the standalone
+headless `AppCore::exit_by`). Worker files listed in the table above that
+belong to the headless core live under `crates/rawmakase-app/src/` (such as
+`crates/rawmakase-app/src/app/worker/`, `app/develop/autosave.rs`,
+`app/library/sidecar_writer.rs`, `app/library/previews/`, `app/extensions/`,
+`catalog_session/`, `platform/`), while UI-specific modal/dialog workers stay
+under `src/app/`. The workers quitting stops, and their exact order, are the
+stop steps of `WORK` in `src/app/work.rs` (with core-owned rows backed by
+`work_core.rs`), which also says what closing waits for. Two
 writes still happen on the UI thread without a deadline: a Copy Name or metadata
 field being typed in the Library, which the close guard and the exit hook save
 through the catalog session before the edit, and the session file. Neither is

@@ -31,15 +31,12 @@ fn develop_frame(
             ..Default::default()
         },
         |ui| {
-            let frame = editor.begin_edit_frame();
+            editor.ensure_aspect_read();
             let area = editor.backdrop_stage(ui, ui.max_rect());
             ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
                 editor.viewport_ui(ui)
             });
-            editor.finish_edit_frame(
-                frame,
-                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-            );
+            editor.reconcile_view();
         },
     );
     output.textures_delta.clear();
@@ -86,8 +83,11 @@ fn photo_editor(ctx: &egui::Context, session: Session, file: Option<std::path::P
     ctx.enable_accesskit();
     ctx.all_styles_mut(|s| s.animation_time = 0.);
     let mut editor = Editor::with_context(ctx, None, session, file);
-    editor.module = Module::Develop;
-    editor.document.set_image(crate::app::testing::blue_image());
+    editor.core.module = Module::Develop;
+    editor
+        .core
+        .document
+        .set_image(crate::app::testing::blue_image());
     editor.preview.texture = Some(
         ctx.load_texture(
             "photo",
@@ -262,9 +262,9 @@ fn shots_of_the_backdrop() {
                     crate::app::install_fonts(ui.ctx(), &text);
                     crate::app::ui::icons::install(ui.ctx());
                     let mut e = Editor::with_context(ui.ctx(), None, Session::default(), None);
-                    e.module = Module::Develop;
-                    e.document.opened_at("/photos/Dunes.ARW".into());
-                    e.document.set_image(crate::app::testing::blue_image());
+                    e.core.module = Module::Develop;
+                    e.core.document.opened_at("/photos/Dunes.ARW".into());
+                    e.core.document.set_image(crate::app::testing::blue_image());
                     // A photo of soft bands, light at the top, as a high-key sky.
                     let (w, h) = (300, 200);
                     let pixels = (0..w * h)

@@ -97,7 +97,7 @@ impl Editor {
         let Some(catalog) = self.idle_catalog() else {
             return;
         };
-        if let Some(library) = &mut self.library {
+        if let Some(library) = &mut self.core.library {
             library.new_folder_in(root, &parent);
         }
         self.file_ops.state = State::Naming(Box::new(Naming {
@@ -115,18 +115,20 @@ impl Editor {
     /// The catalog shown, when no file operation or other work is under
     /// way; says so when there is.
     fn idle_catalog(&mut self) -> Option<CatalogLocation> {
-        if self.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
-            self.messages.warn("Finish what is running first");
+        if self.core.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
+            self.core.messages.warn("Finish what is running first");
             return None;
         }
-        self.library
+        self.core
+            .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
     }
 
     /// Move to Folder…'s window: the catalog's folders, filtered by name.
     pub(super) fn choose_folder_window(&mut self, ctx: &egui::Context) {
-        let (State::Choosing(c), Some(library)) = (&mut self.file_ops.state, &self.library) else {
+        let (State::Choosing(c), Some(library)) = (&mut self.file_ops.state, &self.core.library)
+        else {
             self.file_ops.state = State::Idle;
             return;
         };
@@ -216,7 +218,7 @@ impl Editor {
                 return;
             };
             let name = label.rsplit(" / ").next().unwrap_or(&label).to_string();
-            let place = self.library.as_ref().and_then(|l| l.folder_place(to));
+            let place = self.core.library.as_ref().and_then(|l| l.folder_place(to));
             if let Some((root, to)) = place {
                 self.request_photo_move(c.photos, root, to, name);
             }
@@ -343,7 +345,7 @@ impl Editor {
     /// operations) leaves it for later, silently.
     pub(in crate::app) fn poll_file_recovery(&mut self) {
         if self.file_ops.pending_recovery.is_none()
-            || self.activity.is_busy()
+            || self.core.activity.is_busy()
             || !matches!(self.file_ops.state, State::Idle)
         {
             return;
@@ -356,13 +358,14 @@ impl Editor {
         }
         // Most catalogs have nothing a crash left: then nothing is held.
         let unfinished = self
+            .core
             .library
             .as_ref()
             .map(|l| file_ops::unfinished_here(l.session.catalog()));
         match unfinished {
             Some(Ok(true)) => {}
             Some(Err(e)) => {
-                self.messages.fail(format!(
+                self.core.messages.fail(format!(
                     "Unfinished file operations could not be checked: {e:#}"
                 ));
                 return;
@@ -372,15 +375,15 @@ impl Editor {
         // Nothing is busy, so a save that fails won't go through next
         // frame either: given up once, not tried every frame.
         if !self.flush() {
-            self.messages.fail("Unfinished file operations weren't checked: the open photo couldn't be saved. Open the catalog again to check them.");
+            self.core.messages.fail("Unfinished file operations weren't checked: the open photo couldn't be saved. Open the catalog again to check them.");
             return;
         }
-        if !self.activity.begin_file_change() {
+        if !self.core.activity.begin_file_change() {
             self.file_ops.pending_recovery = Some(catalog);
             return;
         }
-        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
-        if let Some(library) = &mut self.library {
+        let pause_gate = self.core.library.as_ref().map(|l| l.sidecar_pause_gate());
+        if let Some(library) = &mut self.core.library {
             library.suspend_background_reads();
         }
         self.file_ops.state = State::Recovering {
@@ -389,8 +392,8 @@ impl Editor {
         let failed = catalog.clone();
         let trash = self.file_ops.trash.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
-            self.context.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let recovered = super::wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
@@ -444,7 +447,7 @@ impl Editor {
                     .filter(|i| !matches!(i.result, ItemResult::Unchanged(_)))
                     .count();
                 if finished > 0 {
-                    self.messages.done(format!(
+                    self.core.messages.done(format!(
                         "Finished {} a crash left",
                         widgets::plural(finished, "file operation", "file operations")
                     ));
@@ -463,7 +466,7 @@ impl Editor {
             }
             Ok(None) => self.release_files(),
             Err(e) => {
-                self.messages.fail(format!(
+                self.core.messages.fail(format!(
                     "Unfinished file operations could not be checked: {e}"
                 ));
                 self.release_files();
@@ -482,7 +485,7 @@ impl Editor {
             return;
         }
         let palette = crate::app::ui::theme::palette(ctx);
-        let library = self.library.as_deref();
+        let library = self.core.library.as_deref();
         let name_of = |item: &Unfinished| -> String {
             match item.photos.first() {
                 Some(id) => {
@@ -605,7 +608,8 @@ impl Editor {
             Some(Decided::Later) => self.file_ops.state = State::Idle,
             Some(Decided::Reveal(path)) => {
                 if let Err(e) = crate::platform::reveal::reveal(&path) {
-                    self.messages
+                    self.core
+                        .messages
                         .fail(format!("Could not show {}: {e}", path.display()));
                 }
             }
@@ -621,13 +625,14 @@ impl Editor {
         let State::Unfinished { catalog, items } = std::mem::take(&mut self.file_ops.state) else {
             return;
         };
-        if self.activity.is_busy() || !self.flush() || !self.activity.begin_file_change() {
-            self.messages.warn("Finish what is running first");
+        if self.core.activity.is_busy() || !self.flush() || !self.core.activity.begin_file_change()
+        {
+            self.core.messages.warn("Finish what is running first");
             self.file_ops.state = State::Unfinished { catalog, items };
             return;
         }
-        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
-        if let Some(library) = &mut self.library {
+        let pause_gate = self.core.library.as_ref().map(|l| l.sidecar_pause_gate());
+        if let Some(library) = &mut self.core.library {
             library.suspend_background_reads();
         }
         self.file_ops.state = State::Resolving {
@@ -638,8 +643,8 @@ impl Editor {
         let failed = catalog.clone();
         let trash = self.file_ops.trash.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
-            self.context.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let resolved = super::wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
@@ -698,17 +703,17 @@ impl Editor {
         match resolved {
             Ok(outcome) => {
                 match &outcome.result {
-                    ItemResult::Unchanged(_) => self.messages.done("Put back where it was"),
-                    ItemResult::Kept => self.messages.done("Kept as it is"),
+                    ItemResult::Unchanged(_) => self.core.messages.done("Put back where it was"),
+                    ItemResult::Kept => self.core.messages.done("Kept as it is"),
                     ItemResult::Created { .. } => {
-                        self.messages.done("Added the folder to the catalog")
+                        self.core.messages.done("Added the folder to the catalog")
                     }
-                    ItemResult::Removed => self.messages.done("Removed from the catalog"),
-                    ItemResult::Deleted => self.messages.done("Deleted permanently"),
+                    ItemResult::Removed => self.core.messages.done("Removed from the catalog"),
+                    ItemResult::Deleted => self.core.messages.done("Deleted permanently"),
                     ItemResult::NeedsRecovery(why) => {
-                        self.messages.fail(format!("Still unfinished: {why}"))
+                        self.core.messages.fail(format!("Still unfinished: {why}"))
                     }
-                    _ => self.messages.done("Decided"),
+                    _ => self.core.messages.done("Decided"),
                 }
                 match &outcome.result {
                     ItemResult::NeedsRecovery(why) => {
@@ -723,7 +728,7 @@ impl Editor {
                     stopped: None,
                 });
             }
-            Err(e) => self.messages.fail(format!("Not decided: {e}")),
+            Err(e) => self.core.messages.fail(format!("Not decided: {e}")),
         }
         self.release_files();
         if !items.is_empty() {

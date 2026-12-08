@@ -33,6 +33,54 @@ impl Opened {
     }
 }
 
+/// Opens `bytes` (with original `filename` for extension hints) as a RAW or rendered
+/// photo directly in memory without touching the filesystem. Explicitly refuses
+/// unsupported formats such as HEIC/HEIF with a clear message.
+pub fn open_bytes(
+    bytes: Vec<u8>,
+    filename: &str,
+    lenses: &LensProfiles,
+    cancel: Cancel<'_>,
+) -> Result<Opened> {
+    cancel.check("Opening cancelled")?;
+    let path = Path::new(filename);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(ext.as_str(), "heic" | "heif" | "hif") {
+        anyhow::bail!(
+            "HEIC/HEIF files are not supported in RAWmakase Web. Please use RAW (DNG, ARW, CR3, RAF, NEF, ORF, RW2) or JPEG, PNG, or WebP."
+        );
+    }
+    let looks_like_rendered = crate::raw::is_rendered_bytes(&bytes);
+    let try_raw = if rawmakase_model::storage::is_raw(path) {
+        !looks_like_rendered
+    } else if matches!(ext.as_str(), "tif" | "tiff" | "") {
+        crate::raw::may_be_raw_tiff_bytes(&bytes)
+            || rawmakase_model::dng::read_bytes(&bytes).is_some()
+    } else {
+        false
+    };
+    if try_raw {
+        let dng = crate::dng::read_bytes(&bytes);
+        if rawmakase_model::storage::is_raw(path) {
+            let mut raw = Raw::open_bytes(bytes)?;
+            apply_dng_and_lens(&mut raw, dng, lenses);
+            return Ok(Opened::Raw(raw));
+        }
+        if let Ok(mut raw) = Raw::open_bytes(bytes.clone()) {
+            apply_dng_and_lens(&mut raw, dng, lenses);
+            return Ok(Opened::Raw(raw));
+        }
+    }
+    let image = raster::open_bytes(&bytes, filename, cancel)?;
+    let mut image = rawmakase_engine::develop::rendered::to_scene(image);
+    image.pixels.share();
+    Ok(Opened::Rendered(image))
+}
+
 /// Opens `path` as [`source`] says: as a RAW, or as a rendered file
 /// ([`raster`]). A rendered file opens as the scene its default rendering is of
 /// (`develop::rendered`), which Develop renders as a raw scene. A TIFF under a
@@ -166,6 +214,20 @@ pub fn header_metadata(path: &Path, lenses: &LensProfiles) -> Result<crate::came
     Ok(metadata)
 }
 
+/// The metadata [`open_source`] gives the photo at `path`, from its header
+/// alone without decoding its pixels: [`header_metadata`] for a RAW, and
+/// [`raster::metadata`] for a rendered file. An unlisted TIFF (`.ori`, `.sti`)
+/// only succeeds when [`header_metadata`] reads it as a RAW; otherwise it
+/// returns an error so the caller falls back to [`open_source`] (which tries a
+/// full RAW open before treating it as rendered).
+pub fn source_metadata(path: &Path, lenses: &LensProfiles) -> Result<crate::camera_data::Metadata> {
+    match source(path) {
+        Source::Raw => header_metadata(path, lenses),
+        Source::Rendered if unlisted_tiff(path) => header_metadata(path, lenses),
+        Source::Rendered => raster::metadata(path),
+    }
+}
+
 /// Whether `metadata` has any of ISO, shutter speed and aperture.
 fn has_exposure(metadata: &crate::camera_data::Metadata) -> bool {
     metadata.iso > 0. || metadata.shutter > 0. || metadata.aperture > 0.
@@ -185,10 +247,16 @@ pub fn lens_profiles(
 /// facts: lens tables, a DNG's profile and hints, and the imported lens
 /// profiles.
 fn with_file_facts(path: &Path, mut raw: Raw, lenses: &LensProfiles) -> Result<Raw> {
+    let builtin = crate::raw::lens::read_builtin(path, &raw.metadata);
+    (raw.metadata.lens, raw.metadata.lens_stand_in) = (builtin.lens, builtin.stand_in);
+    let dng = crate::dng::read(path);
+    apply_dng_and_lens(&mut raw, dng, lenses);
+    Ok(raw)
+}
+
+fn apply_dng_and_lens(raw: &mut Raw, dng: Option<crate::dng::Dng>, lenses: &LensProfiles) {
     let metadata = &mut raw.metadata;
-    let builtin = crate::raw::lens::read_builtin(path, metadata);
-    (metadata.lens, metadata.lens_stand_in) = (builtin.lens, builtin.stand_in);
-    if let Some(dng) = crate::dng::read(path) {
+    if let Some(dng) = dng {
         // 0 is the DNG default; the camera table is for other raw formats.
         metadata.baseline_exposure = Some(dng.baseline_exposure.unwrap_or(0.));
         metadata.dng_neutral_calibration = dng.neutral_calibration;
@@ -258,7 +326,6 @@ fn with_file_facts(path: &Path, mut raw: Raw, lenses: &LensProfiles) -> Result<R
     {
         metadata.lens_model = rawmakase_model::lens::lcp::lens_info_name(info);
     }
-    Ok(raw)
 }
 
 /// What a DNG's embedded profile tags are to its photo: none, a profile that
@@ -569,6 +636,17 @@ mod tests {
         height: u32,
         samples: &[u16],
     ) -> (tempfile::TempDir, std::path::PathBuf) {
+        linear_rgb_dng_with(width, height, samples, Vec::new(), "linear.dng")
+    }
+
+    /// [`linear_rgb_dng`] with the tags `extra` too, named `name`.
+    fn linear_rgb_dng_with(
+        width: u32,
+        height: u32,
+        samples: &[u16],
+        extra: Vec<(u16, u16, u32, Vec<u8>)>,
+        name: &str,
+    ) -> (tempfile::TempDir, std::path::PathBuf) {
         let short = |v: u16| v.to_le_bytes().to_vec();
         let shorts = |v: &[u16]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
         let long = |v: u32| v.to_le_bytes().to_vec();
@@ -600,8 +678,77 @@ mod tests {
             ),
             (50778, 3, 1, short(21)),
         ];
+        let mut entries: Vec<_> = entries.into_iter().chain(extra).collect();
+        entries.sort_by_key(|e| e.0);
         let data: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
-        dng_file(entries, data, "linear.dng")
+        dng_file(entries, data, name)
+    }
+
+    /// A RAW never takes a rendered scan's rule (`raster::linear_scan`): a linear
+    /// DNG with SilverFast's software and its declaration of linear samples opens as
+    /// the RAW it is, named as a DNG or as a TIFF, with the pixels of the same DNG
+    /// without them.
+    #[test]
+    fn a_dng_with_silverfasts_declaration_opens_as_the_raw_it_is() {
+        use rawmakase_model::camera_data::Decode;
+        let rgb: Vec<u16> = (0..4 * 2 * 3)
+            .map(|i| (300 + i * 331 % 3500) as u16)
+            .collect();
+        let xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:Silverfast="LSI/" Silverfast:HDRScan="Yes" Silverfast:Gamma="1" Silverfast:GammaMakernotes="1"/></rdf:RDF></x:xmpmeta>"#.to_vec();
+        let software = b"SilverFast 9.2.9\0".to_vec();
+        let marks = || {
+            vec![
+                (305, 2, software.len() as u32, software.clone()),
+                (700, 1, xmp.len() as u32, xmp.clone()),
+            ]
+        };
+        let (_plain_dir, plain) = linear_rgb_dng(4, 2, &rgb);
+        let (_dng_dir, dng) = linear_rgb_dng_with(4, 2, &rgb, marks(), "marked.dng");
+        let (_tif_dir, tif) = linear_rgb_dng_with(4, 2, &rgb, marks(), "marked.tif");
+        let developed = |opened: super::Opened| match opened {
+            super::Opened::Raw(raw) => raw
+                .develop(Decode::Full(Default::default()), Cancel::NEVER)
+                .unwrap(),
+            super::Opened::Rendered(_) => panic!("opened as a rendered file"),
+        };
+        let lenses = crate::photo::LensProfiles::none();
+        let want = developed(super::open_source(&plain, &lenses, Cancel::NEVER).unwrap());
+        for opened in [
+            super::open_source(&dng, &lenses, Cancel::NEVER).unwrap(),
+            super::open_by_content(&tif, &lenses, Cancel::NEVER).unwrap(),
+        ] {
+            let got = developed(opened);
+            assert!(!got.metadata.linear_scan);
+            assert_eq!(got.pixels[..], want.pixels[..]);
+        }
+    }
+
+    /// A RAW has no infrared plane, even a DNG SilverFast wrote: its infrared isn't
+    /// known to be a page of its own, and a DNG's grey or masked pages are pictures
+    /// and transparency.
+    #[test]
+    fn a_dng_from_silverfast_has_no_infrared_plane() {
+        use rawmakase_model::camera_data::Decode;
+        let rgb: Vec<u16> = (0..4 * 2 * 3).map(|i| (300 + i * 97) as u16).collect();
+        let software = b"SilverFast 9.2.9\0".to_vec();
+        let (_dir, dng) = linear_rgb_dng_with(
+            4,
+            2,
+            &rgb,
+            vec![(305, 2, software.len() as u32, software)],
+            "scan.dng",
+        );
+        let lenses = crate::photo::LensProfiles::none();
+        let super::Opened::Raw(raw) = super::open_source(&dng, &lenses, Cancel::NEVER).unwrap()
+        else {
+            panic!("opened as a rendered file");
+        };
+        assert!(!raw.metadata.has_infrared);
+        let image = raw
+            .develop(Decode::Full(Default::default()), Cancel::NEVER)
+            .unwrap();
+        assert!(!image.metadata.has_infrared);
+        assert!(image.infrared.plane().is_none());
     }
 
     /// An image that is not a mosaic develops at full size in the reduced mode
@@ -1040,6 +1187,156 @@ mod tests {
                 );
             }
             super::Opened::Raw(_) => panic!("a PNG must open as rendered"),
+        }
+    }
+
+    #[test]
+    fn source_metadata_matches_open_source_for_rendered_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("photo.png");
+        image::RgbImage::from_pixel(5, 3, image::Rgb([100, 120, 140]))
+            .save(&png)
+            .unwrap();
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats");
+        let lenses = crate::photo::LensProfiles::none();
+        let mut paths = vec![
+            png,
+            fixtures.join("corners.png"),
+            fixtures.join("rotated.webp"),
+            fixtures.join("rotated.avif"),
+            fixtures.join("exif-rotated.jxl"),
+            fixtures.join("metadata.jxl"),
+        ];
+        if !cfg!(windows) && crate::raster::heif_decoder().is_ok() {
+            paths.push(fixtures.join("rotated.heic"));
+        }
+        for path in paths {
+            let opened = super::open_source(&path, &lenses, Cancel::NEVER).unwrap();
+            let meta = super::source_metadata(&path, &lenses).unwrap();
+            let expected = opened.metadata();
+            assert_eq!(meta.source, expected.source, "{}", path.display());
+            assert_eq!(
+                (meta.width, meta.height, meta.raw_width, meta.raw_height),
+                (
+                    expected.width,
+                    expected.height,
+                    expected.raw_width,
+                    expected.raw_height
+                ),
+                "{}",
+                path.display()
+            );
+            assert_eq!(
+                (
+                    &meta.make,
+                    &meta.model,
+                    meta.iso,
+                    meta.shutter,
+                    meta.aperture,
+                    meta.focal
+                ),
+                (
+                    &expected.make,
+                    &expected.model,
+                    expected.iso,
+                    expected.shutter,
+                    expected.aperture,
+                    expected.focal
+                ),
+                "{}",
+                path.display()
+            );
+            assert_eq!(meta.hdr_source, expected.hdr_source, "{}", path.display());
+            assert_eq!(meta.linear_scan, expected.linear_scan, "{}", path.display());
+        }
+        // Refused rendered formats stay refused by `source_metadata` too.
+        for refused in [
+            "animated.avif",
+            "animated.webp",
+            "animated.jxl",
+            "tiled.avif",
+        ] {
+            let path = fixtures.join(refused);
+            assert!(
+                super::source_metadata(&path, &lenses).is_err(),
+                "{refused} must be refused"
+            );
+        }
+        if crate::raster::heif_decoder().is_err() {
+            assert!(
+                super::source_metadata(&fixtures.join("rotated.heic"), &lenses).is_err(),
+                "HEIC must fail without a system decoder"
+            );
+        }
+    }
+
+    /// The header-only metadata Library Sync and Auto Sync read says whether a
+    /// scan has an infrared plane as opening it does: a synthetic SilverFast HDRi
+    /// TIFF (colour, reduced preview, infrared page) and the same scan without the
+    /// infrared page.
+    #[test]
+    fn source_metadata_says_whether_a_scan_has_infrared_as_open_source_does() {
+        use tiff::encoder::{TiffEncoder, colortype};
+        use tiff::tags::Tag;
+        let (w, h) = (6u32, 4u32);
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, infrared: bool| {
+            let path = dir.path().join(name);
+            let mut tiff = TiffEncoder::new(std::fs::File::create(&path).unwrap()).unwrap();
+            let mut colour = tiff.new_image::<colortype::RGB16>(w, h).unwrap();
+            colour
+                .encoder()
+                .write_tag(Tag::Software, "SilverFast 9.2.9")
+                .unwrap();
+            colour
+                .write_data(&vec![20000u16; (w * h * 3) as usize])
+                .unwrap();
+            let mut preview = tiff.new_image::<colortype::RGB16>(w / 2, h / 2).unwrap();
+            preview
+                .encoder()
+                .write_tag(Tag::NewSubfileType, 1u32)
+                .unwrap();
+            preview
+                .write_data(&vec![20000u16; (w * h * 3 / 4) as usize])
+                .unwrap();
+            if infrared {
+                let mut page = tiff.new_image::<colortype::Gray16>(w, h).unwrap();
+                page.encoder().write_tag(Tag::NewSubfileType, 4u32).unwrap();
+                page.write_data(&vec![60000u16; (w * h) as usize]).unwrap();
+            }
+            path
+        };
+        let lenses = crate::photo::LensProfiles::none();
+        for (path, infrared) in [
+            (write("hdri.tif", true), true),
+            (write("hdr.tif", false), false),
+        ] {
+            let opened = super::open_source(&path, &lenses, Cancel::NEVER).unwrap();
+            let meta = super::source_metadata(&path, &lenses).unwrap();
+            assert_eq!(
+                opened.metadata().has_infrared,
+                infrared,
+                "{}",
+                path.display()
+            );
+            assert_eq!(meta.has_infrared, infrared, "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn source_metadata_defers_hdr_files_to_open_source() {
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats");
+        let lenses = crate::photo::LensProfiles::none();
+        for name in ["pq.avif", "ultrahdr.jpg"] {
+            let path = fixtures.join(name);
+            assert!(
+                super::source_metadata(&path, &lenses).is_err(),
+                "{name} must fall back to open_source so hdr_source peak is measured"
+            );
+            let opened = super::open_source(&path, &lenses, Cancel::NEVER).unwrap();
+            assert!(opened.metadata().hdr_source.is_some(), "{name}");
         }
     }
 

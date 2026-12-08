@@ -1,7 +1,6 @@
 //! Photos shown large, side by side, as Compare and Survey show them: each
 //! fitted to its place with its edit at the size shown (see `screen`), the
 //! grid's preview standing in until it is ready, and a caption below.
-use super::Library;
 use super::previews::EditSource;
 use super::screen::Shown;
 use crate::app::library::photo_metadata::{flag_icon, label_color};
@@ -25,10 +24,16 @@ const STAMP_AGE: f64 = 0.5;
 #[derive(Debug, Default)]
 pub(super) struct Stamps(HashMap<PhotoId, (u64, f64)>);
 
-impl Library {
-    /// Draws `photo` fitted to `rect`, outlined when `active`, with its
-    /// caption below (led by `role`, e.g. "Select"). Returns where the
-    /// photo is drawn.
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
+    /// Draws `photo` fitted to `rect`, or enlarged to `zoomed` and cut to
+    /// its place, outlined when `active`, with its caption below (led by
+    /// `role`, e.g. "Select"), and with `show_note` a note on what is shown
+    /// (offline, loading). Returns where the photo is drawn.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn stage_photo(
         &mut self,
         ui: &egui::Ui,
@@ -36,25 +41,28 @@ impl Library {
         photo: &Photo,
         role: Option<&str>,
         active: bool,
+        preview_slot: super::PreviewSlot,
+        screen_slot: super::ScreenSlot,
+        zoomed: Option<Rect>,
+        show_note: bool,
     ) -> Option<Rect> {
         let palette = theme::palette(ui.ctx());
-        // A tile too small for a caption shows the photo alone.
-        let captioned = rect.height() > CAPTION * 3.;
-        let image_area = if captioned {
-            Rect::from_min_max(rect.min, rect.max - Vec2::new(0., CAPTION))
-        } else {
-            rect
-        };
-        let (texture, note) = self.stage_preview(ui.ctx(), photo, image_area);
+        let captioned = captioned(rect);
+        let image_area = image_area(rect);
+        let (texture, note) =
+            self.stage_preview(ui.ctx(), photo, image_area, preview_slot, screen_slot);
         let shown = texture.map(|texture| {
             let size = texture.size_vec2();
             let scale = (image_area.width() / size.x).min(image_area.height() / size.y);
-            let at = Rect::from_center_size(image_area.center(), size * scale);
+            let at =
+                zoomed.unwrap_or_else(|| Rect::from_center_size(image_area.center(), size * scale));
             let uv = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
-            ui.painter().image(texture.id(), at, uv, Color32::WHITE);
+            ui.painter()
+                .with_clip_rect(image_area)
+                .image(texture.id(), at, uv, Color32::WHITE);
             if active {
                 ui.painter().rect_stroke(
-                    at.expand(3.),
+                    at.intersect(image_area).expand(3.),
                     1.,
                     egui::Stroke::new(1.5, palette.tone(Tone::TEXT)),
                     egui::StrokeKind::Outside,
@@ -62,7 +70,7 @@ impl Library {
             }
             at
         });
-        if let Some(note) = note {
+        if let Some(note) = note.filter(|_| show_note) {
             ui.painter().text(
                 image_area.center_bottom() - Vec2::new(0., 8.),
                 egui::Align2::CENTER_BOTTOM,
@@ -85,8 +93,10 @@ impl Library {
         ctx: &egui::Context,
         photo: &Photo,
         area: Rect,
+        preview_slot: super::PreviewSlot,
+        screen_slot: super::ScreenSlot,
     ) -> (Option<egui::TextureHandle>, Option<String>) {
-        self.request_previews(photo);
+        self.request_previews_in(preview_slot, photo);
         self.sync_textures(ctx);
         let stand_in = self.texture(photo).cloned();
         if !self.is_available(&photo.path) {
@@ -104,14 +114,16 @@ impl Library {
             return (stand_in, None);
         }
         let stamp = self.edit_stamp(ctx, photo.id);
-        let (catalog, defaults) = (self.session.catalog(), &self.defaults);
+        let core = &mut *self.core;
+        let ui = &mut *self.ui;
+        let (catalog, defaults) = (core.session.catalog(), &core.defaults);
         let edit = || {
-            super::edit_source(catalog, photo.id)
+            super::core::edit_source(catalog, photo.id)
                 .or_else(|| Some(EditSource::Defaults(defaults.clone())))
         };
-        match self.screen.get(photo, edge, stamp, edit) {
+        match core.screen.get_in(screen_slot, photo, edge, stamp, edit) {
             Shown::Ready(key, buffer) => {
-                let texture = self
+                let texture = ui
                     .gpu
                     .screen_texture(ctx, &key, buffer)
                     .cloned()
@@ -126,13 +138,18 @@ impl Library {
     /// The photo's edit stamp (see `Catalog::edit_stamp`), read again at
     /// most every `STAMP_AGE` seconds, so an edit saved elsewhere shows soon
     /// without reading the edit every frame.
-    fn edit_stamp(&mut self, ctx: &egui::Context, id: PhotoId) -> u64 {
+    pub(super) fn edit_stamp(&mut self, ctx: &egui::Context, id: PhotoId) -> u64 {
         let now = ctx.input(|i| i.time);
-        let stamps = &mut self.stamps.0;
+        let stamps = &mut self.ui.stamps.0;
         match stamps.get(&id) {
             Some((stamp, read)) if now - read < STAMP_AGE => *stamp,
             _ => {
-                let stamp = self.session.catalog().edit_stamp(id).unwrap_or_default();
+                let stamp = self
+                    .core
+                    .session
+                    .catalog()
+                    .edit_stamp(id)
+                    .unwrap_or_default();
                 stamps.retain(|_, (_, read)| now - *read < STAMP_AGE);
                 stamps.insert(id, (stamp, now));
                 stamp
@@ -141,6 +158,19 @@ impl Library {
     }
 }
 
+/// Whether a tile `rect` big has room for a caption; one too small shows the
+/// photo alone.
+fn captioned(rect: Rect) -> bool {
+    rect.height() > CAPTION * 3.
+}
+/// Where the photo of a tile `rect` big goes: above its caption.
+pub(super) fn image_area(rect: Rect) -> Rect {
+    if captioned(rect) {
+        Rect::from_min_max(rect.min, rect.max - Vec2::new(0., CAPTION))
+    } else {
+        rect
+    }
+}
 /// "SELECT  DSCF0001.RAF  ★★★  ⚑  ■" under a photo.
 fn caption_strip(
     painter: &egui::Painter,

@@ -49,7 +49,7 @@ impl Editor {
     /// due, or without one, the whole photo's.
     pub(in crate::app) fn vectorscope_due(&self) -> Option<(Key, Arc<CameraImage>)> {
         use crate::model::panels::{Panel, PanelState};
-        let image = self.document.full()?;
+        let image = self.core.document.full()?;
         let frame = self.preview.scope.as_ref()?;
         if !std::ptr::eq(frame.image().as_ptr(), Arc::as_ptr(image)) {
             return None;
@@ -81,7 +81,7 @@ impl Editor {
         recipe: Option<&Recipe>,
         scope: Option<ScopeFrame>,
     ) {
-        self.preview.scope = match (self.document.full(), recipe, scope) {
+        self.preview.scope = match (self.core.document.full(), recipe, scope) {
             (Some(image), Some(recipe), Some(pixels)) => {
                 Some(Frame::new(image, recipe.clone(), pixels))
             }
@@ -97,7 +97,7 @@ impl Editor {
         out: &crate::rendered::Rendered,
         recipe: Recipe,
     ) {
-        let image = self.document.full().expect("a decoded photo").clone();
+        let image = self.core.document.full().expect("a decoded photo").clone();
         self.preview.histogram = out.histogram();
         let pixels = Arc::new(crate::develop::quality::reduced(
             out,
@@ -122,7 +122,7 @@ impl Editor {
         let selected = self.selected_mask()?;
         (self.view.vectorscope.mask_only
             && self.view.is(Tool::Mask)
-            && selected < self.document.edit.recipe().masks.len())
+            && selected < self.core.document.edit.recipe().masks.len())
         .then_some(selected)
     }
     /// The reference photo's scope due while Reference View shows, drawn
@@ -250,7 +250,7 @@ mod tests {
         assert!(e.vectorscope_due().is_none());
         // A frame kept for a photo since replaced is not due for the next.
         e.keep_scope_frame(Some(&recipe), Some(pixels));
-        e.document.set_image(photo(&ctx));
+        e.core.document.set_image(photo(&ctx));
         assert!(e.vectorscope_due().is_none());
     }
 
@@ -264,7 +264,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut e, _) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
-        e.document.edit.setup_mut().masks = left_half_masked().masks;
+        e.core.document.edit.setup_mut().masks = left_half_masked().masks;
         let rendered = crate::rendered::Rendered {
             width: 1,
             height: 1,
@@ -283,19 +283,24 @@ mod tests {
         e.select_mask(Some(3), None);
         assert_eq!(due_mask(&e), None, "no such mask");
         // One the edit has but the frame, rendered before it, doesn't yet.
-        e.document.edit.setup_mut().masks.push(Default::default());
+        e.core
+            .document
+            .edit
+            .setup_mut()
+            .masks
+            .push(Default::default());
         e.select_mask(Some(1), None);
         assert_eq!(due_mask(&e), None, "not in the frame's edit");
         e.select_mask(Some(0), None);
         assert_eq!(due_mask(&e), None, "the frame's masks aren't the edit's");
-        e.document.edit.setup_mut().masks.pop();
+        e.core.document.edit.setup_mut().masks.pop();
         e.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
         assert_eq!(due_mask(&e), None, "Before, alone, has masks of its own");
         e.view.compare = Default::default();
         assert_eq!(due_mask(&e), Some(0));
         e.view.set_tool(Tool::None);
         assert_eq!(due_mask(&e), None, "another tool");
-        let image = e.document.full().unwrap().clone();
+        let image = e.core.document.full().unwrap().clone();
         let r = Recipe::default();
         assert!(Key::new(&image, &r, None) != Key::new(&image, &r, None).of_mask(Some(0)));
     }
@@ -313,7 +318,7 @@ mod tests {
         let mut right = before.masks[0].clone();
         right.invert = true;
         before.masks.push(right);
-        e.document.edit.setup_mut().masks = before.masks.clone();
+        e.core.document.edit.setup_mut().masks = before.masks.clone();
         let rendered = crate::rendered::Rendered {
             width: 1,
             height: 1,
@@ -325,13 +330,13 @@ mod tests {
         assert_eq!(pinned.mask(), Some(1));
         e.core.vectorscope.shown(Some((pinned.clone(), image)));
         // The first mask goes, and the pin moves up with its own mask.
-        e.document.edit.setup_mut().masks.remove(0);
+        e.core.document.edit.setup_mut().masks.remove(0);
         e.set_scope_pin(Some(0));
         let (due, _) = e.vectorscope_due().unwrap();
         assert!(due == pinned, "not the deleted mask: {due:?}");
         // A frame of the new list: its own index.
         let after = Recipe {
-            masks: e.document.edit.recipe().masks.clone(),
+            masks: e.core.document.edit.recipe().masks.clone(),
             ..Default::default()
         };
         e.show_rendered(&rendered, after.clone());
@@ -340,7 +345,8 @@ mod tests {
         e.core.vectorscope.shown(Some((pinned.clone(), image)));
         // Duplicated, the pin moves past the end of the frame's masks: the
         // scope measured still stays, rather than the whole photo's.
-        e.document
+        e.core
+            .document
             .edit
             .setup_mut()
             .masks
@@ -351,7 +357,7 @@ mod tests {
         // With the Masks panel off, the frames have none, and the whole
         // photo's scope is due rather than one kept for good.
         e.show_rendered(&rendered, e.effective_recipe());
-        e.document.edit.setup_mut().panels.set(
+        e.core.document.edit.setup_mut().panels.set(
             crate::model::panels::Panel::Masks,
             crate::model::panels::PanelState::Off,
         );
@@ -370,7 +376,7 @@ mod tests {
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
         let mut masked = left_half_masked();
         masked.masks.push(masked.masks[0].clone());
-        e.document.edit.setup_mut().masks = masked.masks.clone();
+        e.core.document.edit.setup_mut().masks = masked.masks.clone();
         let rendered = crate::rendered::Rendered {
             width: 1,
             height: 1,

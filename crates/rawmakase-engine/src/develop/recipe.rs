@@ -130,6 +130,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         });
         let mut r = Recipe {
             noise_luma: 0.5,

@@ -30,15 +30,15 @@ pub(super) fn editor_with_folders(
     );
     let library = crate::app::library::Library::load(&path, ctx)?;
     let ids = library.session.photos().iter().map(|p| p.id).collect();
-    e.library = Some(Box::new(library));
-    e.module = Module::Library;
+    e.set_library(library);
+    e.core.module = Module::Library;
     Ok((d, e, ids))
 }
 
 /// The photo whose file is `name` (below `photos/`).
 pub(super) fn photo(e: &Editor, d: &tempfile::TempDir, name: &str) -> PhotoId {
     let path = d.path().join("photos").join(name);
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     library
         .session
         .photos()
@@ -50,7 +50,7 @@ pub(super) fn photo(e: &Editor, d: &tempfile::TempDir, name: &str) -> PhotoId {
 
 /// Where the catalog says photo `id`'s file is, below `photos/`.
 pub(super) fn at(e: &Editor, d: &tempfile::TempDir, id: PhotoId) -> String {
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     let path = &library.photo(id).unwrap().path;
     let base = d.path().join("photos");
     let base = path
@@ -62,7 +62,7 @@ pub(super) fn at(e: &Editor, d: &tempfile::TempDir, id: PhotoId) -> String {
 
 /// The catalog folder whose logical path is `relative`.
 pub(super) fn folder(e: &Editor, relative: &str) -> Option<FolderId> {
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     library
         .session
         .folders()
@@ -72,7 +72,7 @@ pub(super) fn folder(e: &Editor, relative: &str) -> Option<FolderId> {
 }
 
 pub(super) fn root(e: &Editor) -> crate::catalog::RootId {
-    e.library.as_ref().unwrap().session.roots()[0].0
+    e.core.library.as_ref().unwrap().session.roots()[0].0
 }
 
 #[test]
@@ -81,10 +81,10 @@ fn moving_asks_with_its_counts_and_the_files_rows_and_open_photo_follow() -> any
     let (a, b) = (photo(&e, &d, "a.RAF"), photo(&e, &d, "b.RAF"));
     // The open photo, decoded in full, with an edit saved before anything
     // moves.
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(a);
-    e.document.opened_at(d.path().join("photos/a.RAF"));
-    e.document.set_image(decoded(false));
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(a);
+    e.core.document.opened_at(d.path().join("photos/a.RAF"));
+    e.core.document.set_image(decoded(false));
     e.request_photo_move(vec![a, b], root(&e), "sub".into(), "sub".into());
     settle(&mut e);
     let summary = e.file_ops.summary().expect("the confirmation is open");
@@ -100,7 +100,7 @@ fn moving_asks_with_its_counts_and_the_files_rows_and_open_photo_follow() -> any
     // Return alone cancels: nothing moved.
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.file_ops.confirming() && !e.activity.is_busy());
+    assert!(!e.file_ops.confirming() && !e.core.activity.is_busy());
     assert!(d.path().join("photos/a.RAF").is_file());
     // Tab to Move, then Return.
     e.request_photo_move(vec![a, b], root(&e), "sub".into(), "sub".into());
@@ -108,16 +108,16 @@ fn moving_asks_with_its_counts_and_the_files_rows_and_open_photo_follow() -> any
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/sub/a.RAF").is_file());
     assert!(d.path().join("photos/sub/a.xmp").is_file());
     assert!(!d.path().join("photos/a.RAF").exists());
     assert_eq!(at(&e, &d, a), "sub/a.RAF");
     assert_eq!(at(&e, &d, b), "sub/b.RAF");
-    assert_eq!(e.messages.line(), "Moved 2 photos to sub");
+    assert_eq!(e.core.messages.line(), "Moved 2 photos to sub");
     // The open photo stays open, at its file's new place.
-    assert_eq!(e.document.catalog_photo, Some(a));
-    let open = e.document.path.clone().unwrap();
+    assert_eq!(e.core.document.catalog_photo, Some(a));
+    let open = e.core.document.path.clone().unwrap();
     assert!(open.ends_with("sub/a.RAF"), "{}", open.display());
     Ok(())
 }
@@ -127,7 +127,7 @@ fn a_drop_where_the_photos_are_already_does_nothing() -> anyhow::Result<()> {
     let (d, mut e, _) = editor_with_folders(&["a.RAF", "sub/x.RAF"])?;
     let x = photo(&e, &d, "sub/x.RAF");
     let r = root(&e);
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.request_move(vec![x], r, "sub".into(), "sub".into());
     assert!(library.next_request().is_none());
     Ok(())
@@ -148,7 +148,7 @@ fn move_to_folder_keeps_keys_from_the_photos_and_escape_closes_it() -> anyhow::R
     assert!(e.file_ops.dialog_open());
     tap(&mut e, Key::Escape, Modifiers::NONE);
     assert!(!e.file_ops.dialog_open());
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert_eq!(ids_left(&e).len(), 2);
     Ok(())
 }
@@ -165,6 +165,7 @@ pub(super) fn decoded(fast: bool) -> std::sync::Arc<crate::camera_data::CameraIm
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 
@@ -193,13 +194,13 @@ fn new_folder_inside_takes_a_typed_name_and_moves_the_selection_into_it() -> any
     tap(&mut e, Key::Tab, Modifiers::NONE);
     tap(&mut e, Key::Enter, Modifiers::NONE);
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/Selects/a.RAF").is_file());
     assert!(folder(&e, "Selects").is_some(), "the catalog has it");
     assert_eq!(at(&e, &d, a), "Selects/a.RAF");
     assert_eq!(at(&e, &d, b), "b.RAF");
     assert_eq!(
-        e.messages.line(),
+        e.core.messages.line(),
         "Made folder Selects and moved 1 photo into it"
     );
     Ok(())
@@ -219,9 +220,9 @@ fn a_new_folder_with_nothing_to_move_is_made_on_create() -> anyhow::Result<()> {
     assert!(!e.file_ops.confirming(), "Create was the confirmation");
     assert!(d.path().join("photos/2024/day2").is_dir());
     assert!(folder(&e, "2024/day2").is_some());
-    assert_eq!(e.messages.line(), "Made folder day2");
+    assert_eq!(e.core.messages.line(), "Made folder day2");
     // Its parent unfolds, so the folder shows in the tree.
-    let library = e.library.as_ref().unwrap();
+    let library = e.core.library.as_ref().unwrap();
     assert!(library.is_unfolded(&format!("root:{r}/2024")));
     Ok(())
 }
@@ -280,6 +281,7 @@ fn what_a_crash_left_unfinished_is_asked_about_when_the_catalog_opens() -> anyho
     let (d, mut e, _) = editor_with_folders(&["a.RAF"])?;
     let made = crashed_while_making(&d.path().join("test.rawmakase"), "Selects")?;
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -291,7 +293,7 @@ fn what_a_crash_left_unfinished_is_asked_about_when_the_catalog_opens() -> anyho
     frame(&mut e, Vec::new());
     settle(&mut e);
     frame(&mut e, Vec::new());
-    assert!(e.file_ops.dialog_open(), "{}", e.messages.line());
+    assert!(e.file_ops.dialog_open(), "{}", e.core.messages.line());
     let State::Unfinished { items, .. } = &e.file_ops.state else {
         panic!("not asking");
     };
@@ -315,8 +317,8 @@ fn what_a_crash_left_unfinished_is_asked_about_when_the_catalog_opens() -> anyho
     settle(&mut e);
     frame(&mut e, Vec::new());
     assert!(!e.file_ops.dialog_open());
-    assert!(!e.activity.is_busy());
-    assert_eq!(e.messages.line(), "Kept as it is");
+    assert!(!e.core.activity.is_busy());
+    assert_eq!(e.core.messages.line(), "Kept as it is");
     assert!(made.is_dir(), "the folder stays");
     assert!(folder(&e, "Selects").is_none());
     Ok(())
@@ -328,12 +330,13 @@ fn an_open_edit_that_cant_be_saved_puts_off_the_check_once() -> anyhow::Result<(
     crashed_while_making(&d.path().join("test.rawmakase"), "Selects")?;
     let a = photo(&e, &d, "a.RAF");
     let file = d.path().join("photos/a.RAF");
-    e.module = Module::Develop;
-    e.document.catalog_photo = Some(a);
-    e.document.opened_at(file.clone());
-    e.document.edit.change(None, |r| r.exposure = 0.8);
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(a);
+    e.core.document.opened_at(file.clone());
+    e.core.document.edit.change(None, |r| r.exposure = 0.8);
     std::fs::rename(&file, d.path().join("photos/gone.RAF"))?;
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -346,13 +349,14 @@ fn an_open_edit_that_cant_be_saved_puts_off_the_check_once() -> anyhow::Result<(
     // Not tried again every frame: given up, and said so.
     assert!(e.file_ops.pending_recovery.is_none());
     assert!(matches!(e.file_ops.state, State::Idle));
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .contains("Unfinished file operations weren't checked"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -362,6 +366,7 @@ fn unfinished_operations_are_not_asked_about_in_another_catalog() -> anyhow::Res
     let (d, mut e, _) = editor_with_folders(&["a.RAF"])?;
     crashed_while_making(&d.path().join("test.rawmakase"), "Selects")?;
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -376,7 +381,7 @@ fn unfinished_operations_are_not_asked_about_in_another_catalog() -> anyhow::Res
     assert!(matches!(e.file_ops.state, State::Unfinished { .. }));
     // Another catalog opens.
     let (_other_dir, mut other, _) = editor_with_folders(&["b.RAF"])?;
-    e.library = other.library.take();
+    e.core.library = other.core.library.take();
     frame(&mut e, Vec::new());
     assert!(!e.file_ops.dialog_open());
     assert!(matches!(e.file_ops.state, State::Idle));
@@ -387,6 +392,7 @@ fn unfinished_operations_are_not_asked_about_in_another_catalog() -> anyhow::Res
 fn a_catalog_with_nothing_unfinished_is_not_held_when_it_opens() -> anyhow::Result<()> {
     let (_d, mut e, _) = editor_with_folders(&["a.RAF"])?;
     let catalog = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -397,7 +403,7 @@ fn a_catalog_with_nothing_unfinished_is_not_held_when_it_opens() -> anyhow::Resu
     e.recover_files_later(catalog);
     frame(&mut e, Vec::new());
     // Nothing to recover: keys and saves aren't held up for it.
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(matches!(e.file_ops.state, State::Idle));
     assert!(e.file_ops.pending_recovery.is_none());
     Ok(())
@@ -410,8 +416,8 @@ fn a_load_under_way_when_its_photo_moves_never_brings_back_the_old_path() -> any
     let a = photo(&e, &d, "a.RAF");
     let old = d.path().join("photos/a.RAF");
     // a is being opened: its header hasn't come yet.
-    e.document.reset(Some(a));
-    let (opening, _) = e.document.start_load();
+    e.core.document.reset(Some(a));
+    let (opening, _) = e.core.document.start_load();
     e.request_photo_move(vec![a], root(&e), "sub".into(), "sub".into());
     settle(&mut e);
     tap(&mut e, Key::Tab, Modifiers::NONE);
@@ -419,22 +425,24 @@ fn a_load_under_way_when_its_photo_moves_never_brings_back_the_old_path() -> any
     settle(&mut e);
     assert_eq!(at(&e, &d, a), "sub/a.RAF");
     // The header read at the old path comes after the move.
-    e.tx.send(Event::Header(Box::new(LoadedHeader {
-        from: Default::default(),
-        id: opening,
-        file: crate::storage::Identity::read(&old.clone()).ok(),
-        path: old.clone(),
-        metadata: Default::default(),
-        recipe: Default::default(),
-        export: Default::default(),
-        status: "Original".into(),
-    })))
-    .unwrap();
+    e.core
+        .tx
+        .send(Event::Header(Box::new(LoadedHeader {
+            from: Default::default(),
+            id: opening,
+            file: crate::storage::Identity::read(&old.clone()).ok(),
+            path: old.clone(),
+            metadata: Default::default(),
+            recipe: Default::default(),
+            export: Default::default(),
+            status: "Original".into(),
+        })))
+        .unwrap();
     let ctx = e.context.clone();
     e.events(&ctx);
-    assert_ne!(e.document.path.as_deref(), Some(old.as_path()));
-    assert_eq!(e.document.catalog_photo, Some(a), "it is opened again");
-    assert_ne!(e.document.load_id(), opening, "from where it is now");
+    assert_ne!(e.core.document.path.as_deref(), Some(old.as_path()));
+    assert_eq!(e.core.document.catalog_photo, Some(a), "it is opened again");
+    assert_ne!(e.core.document.load_id(), opening, "from where it is now");
     Ok(())
 }
 
@@ -447,16 +455,18 @@ fn a_photo_shown_at_half_size_when_it_moves_is_opened_again_from_its_new_file() 
     let old = d.path().join("photos/a.RAF");
     // a opened, shown at half size; its full-size decode, of the old path,
     // still to come.
-    e.document.reset(Some(a));
-    e.document.opened_at(old.clone());
-    let (opening, _) = e.document.start_load();
-    e.tx.send(Event::Ready {
-        id: opening,
-        full: decoded(true),
-        file: None,
-        status: "Loading full resolution…".into(),
-    })
-    .unwrap();
+    e.core.document.reset(Some(a));
+    e.core.document.opened_at(old.clone());
+    let (opening, _) = e.core.document.start_load();
+    e.core
+        .tx
+        .send(Event::Ready {
+            id: opening,
+            full: decoded(true),
+            file: None,
+            status: "Loading full resolution…".into(),
+        })
+        .unwrap();
     let ctx = e.context.clone();
     e.events(&ctx);
     e.request_photo_move(vec![a], root(&e), "sub".into(), "sub".into());
@@ -466,21 +476,23 @@ fn a_photo_shown_at_half_size_when_it_moves_is_opened_again_from_its_new_file() 
     settle(&mut e);
     assert_eq!(at(&e, &d, a), "sub/a.RAF");
     // The full-size decode fails at the old path, after the move.
-    e.tx.send(Event::Failed {
-        id: opening,
-        task: TaskKind::Load,
-        error: "a.RAF: no such file".into(),
-    })
-    .unwrap();
+    e.core
+        .tx
+        .send(Event::Failed {
+            id: opening,
+            task: TaskKind::Load,
+            error: "a.RAF: no such file".into(),
+        })
+        .unwrap();
     e.events(&ctx);
-    assert_ne!(e.messages.line(), "a.RAF: no such file");
+    assert_ne!(e.core.messages.line(), "a.RAF: no such file");
     assert_ne!(
-        e.document.load_id(),
+        e.core.document.load_id(),
         opening,
         "opened again where it is now"
     );
-    assert_eq!(e.document.catalog_photo, Some(a));
-    assert_ne!(e.document.path.as_deref(), Some(old.as_path()));
+    assert_eq!(e.core.document.catalog_photo, Some(a));
+    assert_ne!(e.core.document.path.as_deref(), Some(old.as_path()));
     Ok(())
 }
 
@@ -490,18 +502,20 @@ fn a_photo_whose_load_failed_before_it_moved_is_opened_again_from_its_new_file()
     use crate::app::worker::{Event, TaskKind};
     let (d, mut e, _) = editor_with_folders(&["a.RAF", "sub/x.RAF"])?;
     let a = photo(&e, &d, "a.RAF");
-    e.document.reset(Some(a));
-    e.document.opened_at(d.path().join("photos/a.RAF"));
-    let (opening, _) = e.document.start_load();
-    e.tx.send(Event::Failed {
-        id: opening,
-        task: TaskKind::Load,
-        error: "a.RAF: could not be read".into(),
-    })
-    .unwrap();
+    e.core.document.reset(Some(a));
+    e.core.document.opened_at(d.path().join("photos/a.RAF"));
+    let (opening, _) = e.core.document.start_load();
+    e.core
+        .tx
+        .send(Event::Failed {
+            id: opening,
+            task: TaskKind::Load,
+            error: "a.RAF: could not be read".into(),
+        })
+        .unwrap();
     let ctx = e.context.clone();
     e.events(&ctx);
-    assert!(e.document.failed.is_some());
+    assert!(e.core.document.failed.is_some());
     e.request_photo_move(vec![a], root(&e), "sub".into(), "sub".into());
     settle(&mut e);
     tap(&mut e, Key::Tab, Modifiers::NONE);
@@ -511,7 +525,7 @@ fn a_photo_whose_load_failed_before_it_moved_is_opened_again_from_its_new_file()
     // Opened again (its fixture bytes then fail to decode, on their own
     // time).
     assert_ne!(
-        e.document.load_id(),
+        e.core.document.load_id(),
         opening,
         "opened again where it is now"
     );
@@ -533,7 +547,7 @@ fn photos_dropped_on_a_folder_with_no_catalog_folder_move_into_it() -> anyhow::R
     assert!(d.path().join("photos/2024/a.RAF").is_file());
     assert_eq!(at(&e, &d, a), "2024/a.RAF");
     assert!(folder(&e, "2024").is_some(), "now a catalog folder");
-    assert_eq!(e.messages.line(), "Moved 1 photo to 2024");
+    assert_eq!(e.core.messages.line(), "Moved 1 photo to 2024");
     Ok(())
 }
 
@@ -543,7 +557,8 @@ fn photos_moved_into_the_folder_shown_stay_shown_when_it_gains_a_catalog_folder(
     let (d, mut e, _) = editor_with_folders(&["2024/day1/x.RAF", "2024/day2/y.RAF"])?;
     let (x, r) = (photo(&e, &d, "2024/day1/x.RAF"), root(&e));
     // The root is shown; it has no photos, so no catalog folder, of its own.
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .restore_source(&format!("root:{}", r.0), None);
@@ -554,7 +569,7 @@ fn photos_moved_into_the_folder_shown_stay_shown_when_it_gains_a_catalog_folder(
     settle(&mut e);
     assert_eq!(at(&e, &d, x), "x.RAF");
     assert!(
-        e.library.as_ref().unwrap().shown().contains(&x),
+        e.core.library.as_ref().unwrap().shown().contains(&x),
         "the moved photo is still shown in the root it was dropped on"
     );
     Ok(())

@@ -74,7 +74,9 @@ pub fn persist_noclobber(staged: NamedTempFile, path: &Path) -> Result<fs::File,
 pub fn rename_noclobber(from: &Path, to: &Path) -> io::Result<()> {
     match fs::hard_link(from, to) {
         Ok(()) => {}
-        Err(e) if unsupported(&e) => drop(claim(from, to)?),
+        Err(e) if unsupported(&e) => {
+            let _ = claim(from, to)?;
+        }
         Err(e) => return Err(e),
     }
     // `to` is in place; a leftover `from` is only clutter.
@@ -132,6 +134,7 @@ fn remove_if_still(file: fs::File, path: &Path) {
             return;
         }
     }
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::drop_non_drop))]
     drop(file);
     let _ = fs::remove_file(path);
 }

@@ -560,9 +560,9 @@ dependencies = [
 
 [[package]]
 name = "brotli-decompressor"
-version = "6.4.0"
+version = "6.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "664148598c930650998ef56df301329ffe7b4cdb02d49b2a3fca3bcaf2185bcb"
+checksum = "50986a054f56ca3e15382f3c09abee2bf494c00311b238daae118a06bc1c15f1"
 dependencies = [
  "alloc-no-stdlib 3.0.0",
  "alloc-stdlib 0.3.0",
@@ -2334,9 +2334,9 @@ dependencies = [
 
 [[package]]
 name = "jixel"
-version = "0.5.13"
+version = "0.5.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ed6ca25927ff43a54f9560e39e8b2bdd1cca6aa8b06caf274f1d18d89d0474a"
+checksum = "a4ddb768b49088581cf9ed75c123754391b1df5d0edd1fac43f38e53459205d6"
 dependencies = [
  "msssim-lite",
 ]
@@ -3937,7 +3937,7 @@ dependencies = [
 
 [[package]]
 name = "rawmakase"
-version = "0.11.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -3967,6 +3967,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "rawmakase-ai-masks",
+ "rawmakase-app",
  "rawmakase-cancel",
  "rawmakase-catalog",
  "rawmakase-cli",
@@ -4018,7 +4019,7 @@ dependencies = [
 
 [[package]]
 name = "rawmakase-ai-masks"
-version = "0.11.0"
+version = "0.12.1"
 dependencies = [
  "rawmakase-cancel",
  "rawmakase-extension",
@@ -4030,6 +4031,66 @@ dependencies = [
  "rawmakase-selection",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "rawmakase-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "apple-native-keyring-store",
+ "directories",
+ "fastframe-update",
+ "flate2",
+ "getrandom 0.4.3",
+ "image",
+ "keyring-core",
+ "libc",
+ "log",
+ "notify",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "rawmakase-ai-masks",
+ "rawmakase-cancel",
+ "rawmakase-catalog",
+ "rawmakase-cli",
+ "rawmakase-decode",
+ "rawmakase-denoise",
+ "rawmakase-editing",
+ "rawmakase-engine",
+ "rawmakase-example",
+ "rawmakase-export",
+ "rawmakase-extension",
+ "rawmakase-extensions",
+ "rawmakase-fs",
+ "rawmakase-hdr-merge",
+ "rawmakase-inference",
+ "rawmakase-install",
+ "rawmakase-interop",
+ "rawmakase-midi",
+ "rawmakase-model",
+ "rawmakase-pack",
+ "rawmakase-pano",
+ "rawmakase-protocol",
+ "rayon",
+ "rusqlite",
+ "rustix 1.1.6",
+ "security-framework",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tiff",
+ "toml_edit",
+ "ureq",
+ "wgpu",
+ "windows",
+ "windows-core",
+ "windows-native-keyring-store",
+ "windows-sys 0.61.2",
+ "zbus-secret-service-keyring-store",
+ "zip",
 ]
 
 [[package]]
@@ -4333,7 +4394,7 @@ name = "rawmakase-interop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "brotli-decompressor 6.4.0",
+ "brotli-decompressor 6.4.1",
  "image",
  "rawmakase-model",
  "roxmltree 0.21.2",
@@ -4344,7 +4405,7 @@ dependencies = [
 
 [[package]]
 name = "rawmakase-mcp"
-version = "0.11.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4361,7 +4422,7 @@ dependencies = [
 
 [[package]]
 name = "rawmakase-midi"
-version = "0.11.0"
+version = "0.12.1"
 dependencies = [
  "midir",
  "rawmakase-extension",
@@ -4479,6 +4540,24 @@ dependencies = [
 [[package]]
 name = "rawmakase-tiff"
 version = "0.1.0"
+
+[[package]]
+name = "rawmakase-wasm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "js-sys",
+ "rawmakase-cancel",
+ "rawmakase-decode",
+ "rawmakase-engine",
+ "rawmakase-interop",
+ "rawmakase-model",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
 
 [[package]]
 name = "rawpointer"
@@ -5030,9 +5109,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -6980,9 +7059,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.8.2"
+version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d8dbe089cf6b0448b78f5fc50139ab5aaa40d08ac07cdc1baf2c13add35fcce"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
  "constant_time_eq",
  "crc32fast",

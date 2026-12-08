@@ -26,15 +26,16 @@ fn refreshing_preset_support_cancels_the_hover_render() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
-    editor.document.set_image(image);
-    editor.presets.preview = Some(Recipe {
+    editor.core.document.set_image(image);
+    editor.core.presets.preview = Some(Recipe {
         exposure: 1.,
         ..Default::default()
     });
     let (previous, cancelled) = editor.preview.task.start();
     editor.refresh_preset_support();
-    assert!(editor.presets.preview.is_none());
+    assert!(editor.core.presets.preview.is_none());
     assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
     assert!(editor.preview.task.id() > previous);
 }
@@ -62,7 +63,7 @@ fn the_preset_list_is_kept_until_what_it_shows_changes() {
         local: Default::default(),
         builtin: false,
     };
-    editor.presets.library = std::sync::Arc::new(crate::presets::Library {
+    editor.core.presets.library = std::sync::Arc::new(crate::presets::Library {
         presets: vec![
             preset("a", "Film", "Warm⁺"),
             preset("b", "Film", "Cool"),
@@ -93,21 +94,22 @@ fn the_preset_list_is_kept_until_what_it_shows_changes() {
     let first = editor.preset_list();
     assert!(std::sync::Arc::ptr_eq(&first, &editor.preset_list()));
     // Rebuilt for a search, and for a favorite.
-    editor.presets.filter = "WARM+".into();
+    editor.core.presets.filter = "WARM+".into();
     assert_eq!(names(&mut editor), [("Film".into(), vec!["Warm+".into()])]);
-    editor.presets.filter.clear();
-    editor.presets.favorites_only = true;
+    editor.core.presets.filter.clear();
+    editor.core.presets.favorites_only = true;
     assert!(names(&mut editor).is_empty());
-    editor.presets.favorites.insert("c".into());
-    editor.presets.revision += 1;
+    editor.core.presets.insert_favorite_for_test("c".into());
     assert_eq!(names(&mut editor), [("Mono".into(), vec!["Grain".into()])]);
     // Rebuilt when another photo's compatibility replaces this one's.
-    editor.presets.favorites_only = false;
-    editor.presets.compatible_only = true;
-    editor.presets.issues = vec![Some("no".into()), None, Some("no".into())];
-    editor.presets.revision += 1;
+    editor.core.presets.favorites_only = false;
+    editor.core.presets.compatible_only = true;
+    editor
+        .core
+        .presets
+        .set_issues_for_test(vec![Some("no".into()), None, Some("no".into())]);
     assert_eq!(names(&mut editor), [("Film".into(), vec!["Cool".into()])]);
-    editor.presets.clear_document();
+    editor.core.presets.clear_document();
     assert_eq!(names(&mut editor).len(), 2);
 }
 
@@ -126,13 +128,13 @@ fn editor_with_presets(ctx: &egui::Context, presets: Vec<crate::xmp::Preset>) ->
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.document.metadata = Some(Metadata {
+    editor.core.document.metadata = Some(Metadata {
         wb: [2., 1., 1.8],
         daylight_wb: [2., 1., 1.8],
         matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         ..Default::default()
     });
-    editor.presets.library = Arc::new(crate::presets::Library {
+    editor.core.presets.library = Arc::new(crate::presets::Library {
         presets,
         errors: Vec::new(),
     });
@@ -155,68 +157,45 @@ fn preset_amount_scales_the_preset_from_the_settings_before_it() {
             ),
         ],
     );
-    editor.document.edit.setup_mut().exposure = 0.2;
-    let frame = editor.begin_edit_frame();
+    editor.core.document.edit.setup_mut().exposure = 0.2;
     editor.apply_preset(0).unwrap();
-    editor.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
-    assert_eq!(editor.document.edit.recipe().exposure, 1.);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 1.);
     // Each drag is one History step, computed again from the settings before the
     // preset, so going back and forth never drifts.
     for amount in [1.7, 0.3, 0.5] {
-        let frame = editor.begin_edit_frame();
         editor.set_preset_amount(amount);
-        editor.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
     }
-    assert!((editor.document.edit.recipe().exposure - 0.6).abs() < 1e-6);
-    assert!((editor.document.edit.recipe().contrast - 0.2).abs() < 1e-6);
-    let (steps, applied) = editor.document.edit.history().steps();
+    assert!((editor.core.document.edit.recipe().exposure - 0.6).abs() < 1e-6);
+    assert!((editor.core.document.edit.recipe().contrast - 0.2).abs() < 1e-6);
+    let (steps, applied) = editor.core.document.edit.history().steps();
     assert_eq!(applied, 4);
     assert_eq!(steps[3].name, "Preset Amount");
     assert_eq!(steps[3].value, "50");
     // An Upright analysis landing meanwhile keeps the Amount, and the Amount keeps it.
     let analysed = vec![[1., 0., 0., 0., 1., 0., 0., 0., 1.]; 2];
-    editor.document.edit.setup_mut().upright.corrections = analysed.clone();
-    let frame = editor.begin_edit_frame();
-    editor.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
-    assert!(editor.presets.amount.is_some());
-    let frame = editor.begin_edit_frame();
+    editor.core.document.edit.setup_mut().upright.corrections = analysed.clone();
+    editor.reconcile_view();
+    assert!(editor.core.presets.amount.is_some());
     editor.set_preset_amount(0.5);
-    editor.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    assert_eq!(
+        editor.core.document.edit.recipe().upright.corrections,
+        analysed
     );
-    assert_eq!(editor.document.edit.recipe().upright.corrections, analysed);
     // A new Upright mode is an edit of its own.
-    let frame = editor.begin_edit_frame();
-    editor.document.edit.setup_mut().upright.mode = crate::model::transform::UprightMode::Level;
-    editor.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
-    assert!(editor.presets.amount.is_none());
+    editor.change_edit(None, |r| {
+        r.upright.mode = crate::model::transform::UprightMode::Level;
+    });
+    assert!(editor.core.presets.amount.is_none());
     editor.apply_preset(0).unwrap();
     // Any other edit ends it, as Lightroom hides the slider, even with the Presets
     // panel closed.
-    let frame = editor.begin_edit_frame();
-    editor.document.edit.setup_mut().vibrance = 0.1;
-    editor.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
-    assert!(editor.presets.amount.is_none());
+    editor.change_edit(None, |r| r.vibrance = 0.1);
+    assert!(editor.core.presets.amount.is_none());
     // A preset without an Amount shows it dimmed, so the list stays put.
     editor.apply_preset(1).unwrap();
     assert!(
         editor
+            .core
             .presets
             .amount
             .as_ref()
@@ -227,65 +206,39 @@ fn preset_amount_scales_the_preset_from_the_settings_before_it() {
         crate::app::presets::AmountChange::Same
     );
     editor.apply_preset(0).unwrap();
-    assert!(editor.presets.amount.is_some());
+    assert!(editor.core.presets.amount.is_some());
     // A preset with only choices that aren't numbers looks the same at every Amount
     // above 0: moving it is no step, and leaves no name for the next one.
-    editor.presets.library = Arc::new(crate::presets::Library {
+    editor.core.presets.library = Arc::new(crate::presets::Library {
         presets: vec![preset_from(
             "Mono",
             r#"crs:SupportsAmount="True" crs:ConvertToGrayscale="True""#,
         )],
         errors: Vec::new(),
     });
-    let frame = editor.begin_edit_frame();
     editor.apply_preset(0).unwrap();
-    editor.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
-    let frame = editor.begin_edit_frame();
-    // As the slider does while it moves.
-    editor
-        .step_name
-        .name("Preset Amount".to_string(), "50".to_string());
-    editor.set_preset_amount(0.5);
-    editor.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
-    let frame = editor.begin_edit_frame();
-    editor.document.edit.setup_mut().exposure = 0.9;
-    editor.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
-    assert!(editor.presets.amount.is_none());
-    editor.apply_preset(0).unwrap();
-    let (steps, applied) = editor.document.edit.history().steps();
-    assert_ne!(steps[applied - 1].name, "Preset Amount");
-    // Undo ends it too.
-    let frame = editor.begin_edit_frame();
-    let mut recipe = editor.document.edit.recipe().clone();
-    editor.document.edit.history_mut().undo(&mut recipe);
-    editor.document.edit.replace(recipe);
-    editor.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
-    assert!(editor.presets.amount.is_none());
-    // An edit earlier in the frame the slider moves in (a mask's name kept as the
-    // slider was clicked) ends it there, rather than being taken back by it.
-    editor.apply_preset(0).unwrap();
-    let frame = editor.begin_edit_frame();
-    editor.document.edit.recipe_mut().vibrance = 0.3;
     assert_eq!(
         editor.set_preset_amount(0.5),
         crate::app::presets::AmountChange::Same
     );
-    editor.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
+    editor.change_edit(None, |r| r.exposure = 0.9);
+    assert!(editor.core.presets.amount.is_none());
+    editor.apply_preset(0).unwrap();
+    let (steps, applied) = editor.core.document.edit.history().steps();
+    assert_ne!(steps[applied - 1].name, "Preset Amount");
+    // Undo ends it too.
+    let mut recipe = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.history_mut().undo(&mut recipe);
+    editor.core.document.edit.replace(recipe);
+    editor.reconcile_view();
+    assert!(editor.core.presets.amount.is_none());
+    // An edit before the slider moves ends it there, rather than being taken back by it.
+    editor.apply_preset(0).unwrap();
+    editor.core.document.edit.setup_mut().vibrance = 0.3;
+    assert_eq!(
+        editor.set_preset_amount(0.5),
+        crate::app::presets::AmountChange::Same
     );
-    assert_eq!(editor.document.edit.recipe().vibrance, 0.3);
-    assert!(editor.presets.amount.is_none());
+    assert_eq!(editor.core.document.edit.recipe().vibrance, 0.3);
+    assert!(editor.core.presets.amount.is_none());
 }

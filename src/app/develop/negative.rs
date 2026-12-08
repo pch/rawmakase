@@ -31,29 +31,42 @@ impl Editor {
     /// (`develop::film_base_pick`), as one History step, and the picker put away. The
     /// base becomes the black point and nothing else changes: the levels move onto it
     /// ([`crate::model::negative::NegativeConversion::with_base`]), so the midtones stay
-    /// where they were, before Auto or after it. A patch that holds no base changes
-    /// nothing and leaves the picker out, and the panel and the status line say why.
+    /// where they were, before Auto or after it. A conversion an earlier release saved
+    /// in another decode of the scan is carried into this one's first
+    /// ([`crate::model::negative::NegativeConversion::for_photo`]), as the base is read
+    /// in it. A patch that holds no base changes nothing and leaves the picker out, and
+    /// the panel and the status line say why.
     pub(in crate::app) fn pick_film_base(&mut self, u: f32, v: f32) {
-        let Some(im) = self.document.full().cloned() else {
+        let Some(im) = self.core.document.full().cloned() else {
             return;
         };
-        if self.document.edit.recipe().negative.is_none() {
+        if self.core.document.edit.recipe().negative.is_none() {
             self.view.set_tool(Tool::None);
             return;
         }
-        match crate::develop::film_base_pick(&im, self.document.edit.recipe(), u, v) {
+        match crate::develop::film_base_pick(&im, self.core.document.edit.recipe(), u, v) {
             Ok(base) => {
-                let recipe = self.document.edit.recipe_mut();
-                if let Some(n) = recipe.negative.as_mut()
-                    && n.base != base
-                {
-                    *n = n.with_base(base, grey_before(recipe.camera_exposure));
-                    self.step_name.name(STEP.into(), "Film Base".into());
+                let mut draft = self.core.document.edit.recipe().clone();
+                let mut changed = false;
+                let grey = grey_before(draft.camera_exposure);
+                if let Some(n) = draft.negative.as_mut() {
+                    let current = n.for_photo(&im.metadata);
+                    if current.base != base {
+                        *n = current.with_base(base, grey);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.change_edit(
+                        Some(crate::app::history::Step::new(STEP, "Film Base")),
+                        |r| *r = draft,
+                    );
                 }
                 self.view.set_tool(Tool::None);
             }
             Err(refusal) => {
-                self.messages
+                self.core
+                    .messages
                     .warn(format!("Film base not picked. {}", refusal_text(refusal)));
                 self.view.film_base_refusal = Some(refusal);
             }

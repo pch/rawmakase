@@ -1,0 +1,35 @@
+[package]
+name = "rawmakase-wasm"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "WebAssembly + WebGPU browser bindings for RAWmakase's RAW decoder, Develop engine, Fuji-ish looks, and Lightroom XMP preset pipeline"
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["webgpu"]
+# Opt-in browser WebGPU compute backend with automatic fallback to CPU.
+webgpu = ["rawmakase-engine/webgpu"]
+
+[dependencies]
+rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }
+rawmakase-decode = { path = "../rawmakase-decode", version = "0.1.0" }
+rawmakase-engine = { path = "../rawmakase-engine", version = "0.1.0" }
+rawmakase-interop = { path = "../rawmakase-interop", version = "0.1.0" }
+rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
+anyhow.workspace = true
+image.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3.106"
+wasm-bindgen = "0.2.129"
+wasm-bindgen-futures = "0.4.79"
+
+[lints]
+workspace = true

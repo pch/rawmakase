@@ -204,7 +204,7 @@ fn a_key_cap_takes_the_next_key_pressed_with_its_modifiers() {
 #[test]
 fn a_captured_key_runs_no_command() {
     let mut page = Page::new(None);
-    page.e.module = Module::Develop;
+    page.e.core.module = Module::Develop;
     page.frame(Vec::new());
     let clipping = format!("{:?}", page.e.view.clipping);
     page.query("straighten");

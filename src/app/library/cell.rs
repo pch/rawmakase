@@ -519,13 +519,7 @@ pub(in crate::app) fn stack_badge(
     badge
 }
 /// " / Copy 1" for a virtual copy, as Lightroom names it after the file.
-pub(in crate::app) fn copy_suffix(photo: &Photo) -> String {
-    match photo.master {
-        Some(_) if photo.copy_name.is_empty() => " / Copy".into(),
-        Some(_) => format!(" / {}", photo.copy_name),
-        None => String::new(),
-    }
-}
+pub(in crate::app) use crate::app::formatting::copy_suffix;
 /// What a thumbnail's context menu asked for.
 pub(in crate::app) enum PhotoAction {
     Develop,
@@ -744,7 +738,7 @@ pub(in crate::app) struct MenuCollections<'a> {
     pub photo: &'a [(crate::catalog::CollectionId, String)],
     /// The label of Remove from Collection, offered only when the source
     /// shown is a collection photos can be taken out of: see
-    /// [`super::Library::collection_removal`].
+    /// [`super::LibraryCore::collection_removal`].
     pub remove_from: Option<&'static str>,
     /// The external editors' names, for Edit In.
     pub editors: &'a [String],

@@ -108,6 +108,12 @@ pub struct MaskComponent {
     /// 0–1.
     pub opacity: f32,
     pub shape: MaskShape,
+    /// Invert the mask's combined weight right after this component is applied
+    /// (`m = 1 - m`), before later components combine with it. Used when an
+    /// inverted mask with a Subtract or partial-opacity part gains another part,
+    /// so later parts act on the visible inverted mask.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invert_after: bool,
 }
 impl MaskComponent {
     pub fn new(shape: MaskShape) -> Self {
@@ -116,7 +122,16 @@ impl MaskComponent {
             invert: false,
             opacity: 1.,
             shape,
+            invert_after: false,
         }
+    }
+    /// Whether inverting this component alone gives the same weights as
+    /// inverting the mask's weight right after it. It does at full opacity,
+    /// except for a raster: outside its frame (where lens corrections can
+    /// sample beyond the crop) a raster adds nothing, inverted or not, while
+    /// an inverted mask is fully on there.
+    fn inverts_in_place(&self) -> bool {
+        (self.opacity - 1.).abs() < 1e-6 && !matches!(self.shape, MaskShape::Bitmap(_))
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -234,7 +249,9 @@ pub struct BitmapMask {
 /// Which feature generated a raster, and from which inputs.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct BitmapSource {
-    /// `subject` or `sky`.
+    /// What made it: [`FEATURE_SUBJECT`] or [`FEATURE_SKY`], which masks saved
+    /// before extensions record, or `<extension>/<generator>`, such as
+    /// [`FEATURE_OBJECT`].
     pub feature: String,
     /// The model's id and the digest of its file.
     pub model: String,
@@ -244,6 +261,10 @@ pub struct BitmapSource {
 }
 pub const FEATURE_SUBJECT: &str = "subject";
 pub const FEATURE_SKY: &str = "sky";
+/// What the bundled AI masks extension's Object generator records: anything
+/// picked on the photo with clicks and boxes. Named here so a saved Object
+/// mask reads as one without the extension.
+pub const FEATURE_OBJECT: &str = "rawmakase.ai-masks/object";
 impl MaskShape {
     pub fn kind(&self) -> &'static str {
         match self {
@@ -255,6 +276,7 @@ impl MaskShape {
             MaskShape::Bitmap(b) => match b.source.as_ref().map(|s| s.feature.as_str()) {
                 Some(FEATURE_SUBJECT) => "Subject",
                 Some(FEATURE_SKY) => "Sky",
+                Some(FEATURE_OBJECT) => "Object",
                 _ => "Bitmap",
             },
         }
@@ -530,11 +552,106 @@ impl MaskGroup {
     }
     /// Puts `component` after the mask's components and returns its index,
     /// or refuses, changing nothing, when the mask has no room for another
-    /// ([`MaskGroup::room_for_another`]).
+    /// ([`MaskGroup::room_for_another`]). When the mask is inverted, the
+    /// inversion is folded into the existing components first so `component`
+    /// acts on the visible inverted mask rather than before the inversion.
     pub fn add_component(&mut self, component: MaskComponent) -> Result<usize, ComponentsFull> {
         self.room_for_another()?;
+        self.absorb_invert();
         self.components.push(component);
         Ok(self.components.len() - 1)
+    }
+    /// Removes the component at `index`, keeping any inversion boundary that
+    /// followed it on the remaining components before it (or on the mask itself
+    /// when it becomes the end).
+    pub fn remove_component(&mut self, index: usize) -> Option<MaskComponent> {
+        if index >= self.components.len() {
+            return None;
+        }
+        let removed = self.components.remove(index);
+        if removed.invert_after && index > 0 {
+            self.components[index - 1].invert_after ^= true;
+        }
+        // An Intersect left first would take its coverage from nothing and
+        // select nothing. Folding an inversion turns later Adds into
+        // Intersects (De Morgan), so removing the first part must leave the
+        // next one adding what it shows.
+        if index == 0
+            && let Some(first) = self.components.first_mut()
+            && first.op == MaskOp::Intersect
+        {
+            first.op = MaskOp::Add;
+        }
+        self.normalize_inverts();
+        Some(removed)
+    }
+    /// Folds a mask-level `invert` into the existing components so a component
+    /// appended after them acts on the visible inverted mask.
+    fn absorb_invert(&mut self) {
+        if !self.invert || self.components.is_empty() {
+            return;
+        }
+        self.invert = false;
+        // A single full-opacity Add component inverts directly onto itself,
+        // matching Background and avoiding an extra inversion boundary.
+        if self.components.len() == 1
+            && self.components[0].op == MaskOp::Add
+            && self.components[0].inverts_in_place()
+            && !self.components[0].invert_after
+        {
+            self.components[0].invert ^= true;
+            return;
+        }
+        // Full-opacity Add/Intersect chains invert exactly by De Morgan's law
+        // (1 - max(a, b) = min(1 - a, 1 - b) and vice versa), keeping every
+        // component row self-explanatory without needing `invert_after`.
+        let can_demorgan = self.components[0].op == MaskOp::Add
+            && self.components.iter().all(|c| {
+                !c.invert_after
+                    && c.inverts_in_place()
+                    && matches!(c.op, MaskOp::Add | MaskOp::Intersect)
+            });
+        if can_demorgan {
+            for (i, c) in self.components.iter_mut().enumerate() {
+                c.invert ^= true;
+                if i > 0 {
+                    c.op = match c.op {
+                        MaskOp::Add => MaskOp::Intersect,
+                        MaskOp::Intersect => MaskOp::Add,
+                        MaskOp::Subtract => unreachable!(),
+                    };
+                }
+            }
+            return;
+        }
+        // Otherwise (Subtract or partial opacity), invert the accumulated
+        // weight right after the last existing component.
+        if let Some(last) = self.components.last_mut() {
+            last.invert_after ^= true;
+        }
+    }
+    /// Simplifies `invert_after` when it sits on the first full-opacity Add
+    /// component or on the last component (where it is equivalent to
+    /// `self.invert`).
+    fn normalize_inverts(&mut self) {
+        if self.components.is_empty() {
+            self.invert = false;
+            return;
+        }
+        if let Some(first) = self.components.first_mut()
+            && first.invert_after
+            && first.op == MaskOp::Add
+            && first.inverts_in_place()
+        {
+            first.invert ^= true;
+            first.invert_after = false;
+        }
+        if let Some(last) = self.components.last_mut()
+            && last.invert_after
+        {
+            last.invert_after = false;
+            self.invert ^= true;
+        }
     }
 }
 /// Puts a copy of mask `index` right after it and returns the copy's index,
@@ -621,6 +738,31 @@ pub fn validate(groups: &[MaskGroup]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A raster is named by what made it, whether or not that is installed:
+    /// Subject, Sky and Object by their provenance, any other as a raster.
+    #[test]
+    fn a_rasters_kind_is_named_by_its_provenance() {
+        let raster = |feature: Option<&str>| {
+            MaskShape::Bitmap(BitmapMask {
+                id: "r".into(),
+                width: 1,
+                height: 1,
+                sampling: BITMAP_SAMPLING,
+                source: feature.map(|feature| BitmapSource {
+                    feature: feature.into(),
+                    model: String::new(),
+                    input: String::new(),
+                }),
+            })
+            .kind()
+        };
+        assert_eq!(raster(Some(FEATURE_SUBJECT)), "Subject");
+        assert_eq!(raster(Some(FEATURE_SKY)), "Sky");
+        assert_eq!(raster(Some(FEATURE_OBJECT)), "Object");
+        assert_eq!(raster(Some("dev.example/blob")), "Bitmap");
+        assert_eq!(raster(None), "Bitmap");
+    }
 
     fn named(name: &str) -> MaskGroup {
         MaskGroup {
@@ -895,5 +1037,138 @@ mod tests {
         assert!(brush(2000, 4096).validate().is_ok());
         assert!(brush(2001, 1).validate().is_err());
         assert!(brush(1, 4097).validate().is_err());
+    }
+
+    #[test]
+    fn add_and_remove_component_preserve_mask_invert() {
+        let line = || {
+            MaskComponent::new(MaskShape::Linear {
+                from: [0.; 2],
+                to: [1.; 2],
+            })
+        };
+        // Single component: mask invert folds into the component itself.
+        let mut g = MaskGroup {
+            components: vec![line()],
+            invert: true,
+            ..Default::default()
+        };
+        g.add_component(line()).unwrap();
+        assert!(!g.invert);
+        assert!(g.components[0].invert && !g.components[0].invert_after);
+        assert!(!g.components[1].invert && !g.components[1].invert_after);
+
+        // Multi-component Add/Intersect: De Morgan's law flips ops and inverts.
+        let mut g = MaskGroup {
+            components: vec![line(), line()],
+            invert: true,
+            ..Default::default()
+        };
+        g.add_component(line()).unwrap();
+        assert!(!g.invert);
+        assert_eq!(g.components[0].op, MaskOp::Add);
+        assert!(g.components[0].invert);
+        assert_eq!(g.components[1].op, MaskOp::Intersect);
+        assert!(g.components[1].invert && !g.components[1].invert_after);
+
+        // Multi-component with Subtract: sets `invert_after` on the Subtract part,
+        // and removing the appended part normalizes it back into `g.invert`.
+        let mut g = MaskGroup {
+            components: vec![
+                line(),
+                MaskComponent {
+                    op: MaskOp::Subtract,
+                    ..line()
+                },
+            ],
+            invert: true,
+            ..Default::default()
+        };
+        g.add_component(line()).unwrap();
+        assert!(!g.invert);
+        assert!(g.components[1].invert_after);
+        // Serializes `invert_after` only when true.
+        let json = serde_json::to_value(&g).unwrap();
+        assert!(json["components"][0].get("invert_after").is_none());
+        assert_eq!(json["components"][1]["invert_after"], true);
+        let back: MaskGroup = serde_json::from_value(json).unwrap();
+        assert_eq!(back, g);
+
+        // Removing the appended component restores `g.invert = true`.
+        g.remove_component(2);
+        assert!(g.invert);
+        assert!(!g.components[1].invert_after);
+
+        // Removing the Subtract component carries the boundary onto the first
+        // component and simplifies it to `components[0].invert = true`.
+        g.add_component(line()).unwrap();
+        g.remove_component(1);
+        assert!(!g.invert);
+        assert!(g.components[0].invert && !g.components[0].invert_after);
+    }
+
+    /// A raster adds nothing outside its frame, inverted or not, so an
+    /// inverted mask of rasters keeps its inversion as a boundary rather
+    /// than inverting the rasters themselves.
+    #[test]
+    fn an_inverted_raster_mask_keeps_its_inversion_as_a_boundary() {
+        let raster = || {
+            MaskComponent::new(MaskShape::Bitmap(BitmapMask {
+                id: "r".into(),
+                width: 1,
+                height: 1,
+                sampling: Default::default(),
+                source: None,
+            }))
+        };
+        let line = || {
+            MaskComponent::new(MaskShape::Linear {
+                from: [0.; 2],
+                to: [1.; 2],
+            })
+        };
+        for components in [
+            vec![raster()],
+            vec![raster(), raster()],
+            vec![line(), raster()],
+        ] {
+            let mut g = MaskGroup {
+                components,
+                invert: true,
+                ..Default::default()
+            };
+            let n = g.components.len();
+            g.add_component(line()).unwrap();
+            assert!(!g.invert);
+            assert!(g.components[..n].iter().all(|c| !c.invert));
+            assert!(g.components[n - 1].invert_after);
+            // Taking the new part away again leaves the mask as it was.
+            g.remove_component(n);
+            assert!(g.invert);
+            assert!(g.components.iter().all(|c| !c.invert && !c.invert_after));
+        }
+    }
+
+    /// Folding an inversion by De Morgan turns later Adds into Intersects;
+    /// removing the first part must not leave an Intersect first, which
+    /// would select nothing.
+    #[test]
+    fn removing_the_first_part_leaves_no_intersect_first() {
+        let line = || {
+            MaskComponent::new(MaskShape::Linear {
+                from: [0.; 2],
+                to: [1.; 2],
+            })
+        };
+        let mut g = MaskGroup {
+            components: vec![line(), line()],
+            invert: true,
+            ..Default::default()
+        };
+        g.add_component(line()).unwrap();
+        assert_eq!(g.components[1].op, MaskOp::Intersect);
+        g.remove_component(0);
+        assert_eq!(g.components[0].op, MaskOp::Add);
+        assert!(g.components[0].invert);
     }
 }

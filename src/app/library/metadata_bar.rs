@@ -6,7 +6,6 @@
 //! clicking a row adds the value or takes it out. The buttons are the
 //! Library bars' 22-point buttons ([`bar_button`]), so they line up with the
 //! bar's other controls.
-use super::Library;
 use super::facets::{Attribute, Counts};
 use super::filter::toggle;
 use crate::app::ui::design::{Tone, radius, size, space, text};
@@ -79,11 +78,15 @@ impl MetadataBar {
     }
 }
 
-impl Library {
+impl<
+    C: std::ops::DerefMut<Target = super::LibraryCore>,
+    U: std::ops::DerefMut<Target = super::LibraryUi>,
+> super::LibraryHost<C, U>
+{
     /// The bar's part: Metadata, which opens and closes the strip, then a
     /// button per quick attribute and per other attribute with a choice.
     pub(super) fn metadata_buttons(&mut self, ui: &mut egui::Ui, compact: bool) -> bool {
-        let open = self.metadata_bar.open;
+        let open = self.ui.metadata_bar.open;
         // Filled while the strip is open, as the bar's other toggles are.
         if bar_button(ui, "Metadata ▾", open)
             .on_hover_text(if open {
@@ -93,7 +96,7 @@ impl Library {
             })
             .clicked()
         {
-            self.metadata_bar.open = !open;
+            self.ui.metadata_bar.open = !open;
         }
         let mut changed = false;
         for attribute in Attribute::ALL {
@@ -110,7 +113,7 @@ impl Library {
     /// header a menu choosing its attribute, divided by hairlines. A window
     /// too narrow for them scrolls the strip sideways.
     pub(super) fn metadata_strip(&mut self, ui: &mut egui::Ui) -> bool {
-        if !self.metadata_bar.open {
+        if !self.ui.metadata_bar.open {
             return false;
         }
         self.update_metadata_counts();
@@ -118,7 +121,7 @@ impl Library {
         let mut changed = false;
         // The lists are as tall as the longest needs, up to STRIP_LIST, and
         // the hairlines between them as tall as that.
-        let lengths = self.metadata_bar.columns.map(|attribute| {
+        let lengths = self.ui.metadata_bar.columns.map(|attribute| {
             self.facets
                 .counts(attribute)
                 .map_or(0, |counts| counts.values.len())
@@ -164,7 +167,7 @@ impl Library {
                                     ui.set_width(width);
                                     ui.spacing_mut().item_spacing.y = 0.;
                                     self.column_header(ui, column, width);
-                                    let attribute = self.metadata_bar.columns[column];
+                                    let attribute = self.ui.metadata_bar.columns[column];
                                     changed |= self.value_list(ui, attribute, width, list_height);
                                 });
                             }
@@ -185,7 +188,7 @@ impl Library {
     /// opening a menu of the attributes.
     fn column_header(&mut self, ui: &mut egui::Ui, column: usize, width: f32) {
         let palette = theme::palette(ui.ctx());
-        let shown = self.metadata_bar.columns[column];
+        let shown = self.ui.metadata_bar.columns[column];
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(width, size::CONTROL), egui::Sense::click());
         let hovered = response.hovered();
@@ -224,7 +227,7 @@ impl Library {
             ui.spacing_mut().item_spacing.y = 0.;
             for attribute in Attribute::ALL {
                 if menu_item(ui, attribute.name(), "", true, attribute == shown) {
-                    self.metadata_bar.columns[column] = attribute;
+                    self.ui.metadata_bar.columns[column] = attribute;
                     ui.close();
                 }
             }
@@ -247,7 +250,7 @@ impl Library {
                 format!("Filter by {}", attribute.name().to_lowercase())
             });
         if response.clicked() {
-            self.metadata_bar.focus_find = Some(attribute);
+            self.ui.metadata_bar.focus_find = Some(attribute);
         }
         let mut changed = false;
         egui::Popup::menu(&response)
@@ -273,12 +276,14 @@ impl Library {
         height: f32,
     ) -> bool {
         let empty = Counts::default();
-        let counts = self.facets.counts(attribute).unwrap_or(&empty);
-        let chosen = &mut self.filters.metadata;
+        let core = &mut *self.core;
+        let ui_state = &mut *self.ui;
+        let counts = core.facets.counts(attribute).unwrap_or(&empty);
+        let chosen = &mut core.filters.metadata;
         let mut changed = false;
-        let focus = self.metadata_bar.focus_find.take() == Some(attribute);
+        let focus = ui_state.metadata_bar.focus_find.take() == Some(attribute);
         if counts.values.len() > FIND_FROM {
-            let find = self.metadata_bar.find.entry(attribute).or_default();
+            let find = ui_state.metadata_bar.find.entry(attribute).or_default();
             let hint = format!("Find {}", attribute.name().to_lowercase());
             let field = ui.add(
                 egui::TextEdit::singleline(find)
@@ -296,7 +301,7 @@ impl Library {
             }
             ui.add_space(space::XS);
         }
-        let find = self
+        let find = ui_state
             .metadata_bar
             .find
             .get(&attribute)

@@ -114,7 +114,7 @@ impl Editor {
                                 ui,
                                 "Paste Settings",
                                 &paste,
-                                self.clipboard.is_some(),
+                                self.core.clipboard.is_some(),
                                 false,
                             ) {
                                 self.paste_settings();
@@ -132,7 +132,7 @@ impl Editor {
                                 ui,
                                 "Paste Settings from Previous",
                                 &previous,
-                                self.previous_settings.is_some(),
+                                self.core.previous_settings.is_some(),
                                 false,
                             ) {
                                 self.paste_previous();
@@ -144,7 +144,7 @@ impl Editor {
                                 ui,
                                 "Sync Settings…",
                                 &sync,
-                                targets > 0 && !self.activity.is_busy(),
+                                targets > 0 && !self.core.activity.is_busy(),
                                 false,
                             ) {
                                 self.open_copy_dialog(
@@ -160,16 +160,22 @@ impl Editor {
                                     "Alt+"
                                 }
                             );
-                            if menu_item(ui, "Auto Sync", &auto_sync, true, self.session.auto_sync)
-                            {
+                            if menu_item(
+                                ui,
+                                "Auto Sync",
+                                &auto_sync,
+                                true,
+                                self.core.session.auto_sync,
+                            ) {
                                 self.toggle_auto_sync();
                                 ui.close();
                             }
                             // Lightroom's Match Total Exposures, for the photos selected
                             // with this one, from their aperture, shutter speed and ISO.
                             let matchable = targets > 0
-                                && !self.activity.is_busy()
+                                && !self.core.activity.is_busy()
                                 && self
+                                    .core
                                     .document
                                     .metadata
                                     .as_ref()
@@ -230,8 +236,12 @@ impl Editor {
                             menu_separator(ui);
                             // The photo open here, its file gone from where
                             // the catalog has it.
-                            let offline = self.document.catalog_photo.filter(|_| {
-                                self.document.path.as_ref().is_some_and(|p| !p.exists())
+                            let offline = self.core.document.catalog_photo.filter(|_| {
+                                self.core
+                                    .document
+                                    .path
+                                    .as_ref()
+                                    .is_some_and(|p| !p.exists())
                             });
                             if menu_item(ui, "Find on Disk…", "", offline.is_some(), false)
                                 && let Some(photo) = offline
@@ -241,7 +251,7 @@ impl Editor {
                             }
                             menu_separator(ui);
                             let (export, previous) = crate::app::library::EXPORT_SHORTCUTS;
-                            let photo = self.document.full().is_some();
+                            let photo = self.core.document.full().is_some();
                             use crate::app::library::PhotoAction;
                             let names = self.edit_in.names();
                             match crate::app::library::edit_in_submenu(ui, photo, &names) {
@@ -279,7 +289,7 @@ impl Editor {
                         });
                         toolbar_divider(ui);
                         self.zoom_controls(ui, 32.);
-                        if self.document.loading() || self.preview.task.is_running() {
+                        if self.core.document.loading() || self.preview.task.is_running() {
                             ui.add_space(space::L);
                             crate::app::ui::widgets::spinner(ui, 14.);
                         }
@@ -365,17 +375,13 @@ impl Editor {
     pub(in crate::app) fn reset_settings(&mut self) {
         let step = crate::app::history::Step::new("Reset Settings", "");
         let Some(defaults) = self.photo_defaults() else {
-            self.document
-                .edit
-                .replace_as_step(Recipe::default(), Some(step));
+            self.replace_edit(Recipe::default(), Some(step));
             return;
         };
         if let Some(note) = defaults.note {
-            self.messages.note(note);
+            self.core.messages.note(note);
         }
-        self.document
-            .edit
-            .replace_as_step(defaults.recipe, Some(step));
+        self.replace_edit(defaults.recipe, Some(step));
     }
 }
 
@@ -526,6 +532,7 @@ mod view_tests {
         /// A frame given `events`, a tenth of a second after the last.
         fn frame(&mut self, events: Vec<egui::Event>) -> accesskit::TreeUpdate {
             self.time += 0.1;
+            self.editor.egui_views.before_peek = false;
             let mut output = self.ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(
@@ -539,7 +546,9 @@ mod view_tests {
                 |ui| self.editor.toolbar(ui),
             );
             // As the window does after the toolbar.
-            self.editor.end_before_peek_not_drawn();
+            if !self.editor.egui_views.before_peek {
+                self.editor.end_before_peek();
+            }
             output.textures_delta.clear();
             output
                 .platform_output
@@ -743,7 +752,7 @@ mod view_tests {
             |_| {},
         );
         t.time += 0.1;
-        t.editor.end_before_peek_not_drawn();
+        t.editor.end_before_peek();
         assert_eq!(t.editor.view.compare, Compare::Off, "the peek ended");
         t.editor.set_compare(Compare::BeforeOnly);
         t.frame(vec![]);
@@ -776,10 +785,11 @@ mod view_tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         });
-        t.editor.document.set_image(photo);
+        t.editor.core.document.set_image(photo);
         t.editor.view.viewport = egui::vec2(640., 480.);
-        t.editor.document.edit.setup_mut().exposure = 1.;
+        t.editor.core.document.edit.setup_mut().exposure = 1.;
         let at = centre(&t.button("Before").expect("Before"));
         let [down, _] = press_and_release(at);
         t.frame(down);
@@ -793,8 +803,7 @@ mod view_tests {
             Some(0.),
             "the Before render was scheduled"
         );
-        // A frame without the toolbar (Tab / Library) ends the peek after
-        // finish_edit_frame would have run.
+        // A frame without the toolbar (Tab / Library) ends the peek.
         t.time += 0.1;
         let mut output = t.ctx.run_ui(
             egui::RawInput {
@@ -804,7 +813,7 @@ mod view_tests {
             |_| {},
         );
         output.textures_delta.clear();
-        t.editor.end_before_peek_not_drawn();
+        t.editor.end_before_peek();
         assert_eq!(t.editor.view.compare, Compare::Off);
         assert!(
             t.editor.preview.task.id() > before_render,

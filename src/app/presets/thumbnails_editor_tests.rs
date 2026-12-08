@@ -35,7 +35,7 @@ fn editor() -> (egui::Context, Editor) {
     let _ = editor.core.preset_thumbnails.stop();
     let mut presets: Vec<_> = (0..4).map(|i| preset(&format!("a{i}"), "A")).collect();
     presets.extend((0..40).map(|i| preset(&format!("b{i:02}"), "B")));
-    editor.presets.library = Arc::new(crate::presets::Library {
+    editor.core.presets.library = Arc::new(crate::presets::Library {
         presets,
         errors: Vec::new(),
     });
@@ -66,7 +66,6 @@ fn frame(
         },
     );
     output.textures_delta.clear();
-    editor.core.preset_thumbnails.sweep();
     output
         .platform_output
         .accesskit_update
@@ -89,7 +88,10 @@ fn click(ctx: &egui::Context, editor: &mut Editor, time: f64, label: &str) {
 #[test]
 fn only_the_tiles_on_screen_are_asked_for() {
     let (ctx, mut editor) = editor();
-    assert_eq!(editor.presets.view, crate::app::presets::PresetView::Grid);
+    assert_eq!(
+        editor.core.presets.view,
+        crate::app::presets::PresetView::Grid
+    );
     frame(&ctx, &mut editor, 0., vec![]);
     assert!(
         editor.core.preset_thumbnails.wanted_ids().is_empty(),
@@ -139,12 +141,11 @@ fn a_favorite_toggle_renders_nothing_again() {
     let (ctx, mut editor) = editor();
     frame(&ctx, &mut editor, 0., vec![]);
     let generation = editor.core.preset_thumbnails.generation();
-    editor.presets.favorites.insert("b01".into());
-    editor.presets.revision += 1;
+    editor.core.presets.insert_favorite_for_test("b01".into());
     frame(&ctx, &mut editor, 0.1, vec![]);
     assert_eq!(editor.core.preset_thumbnails.generation(), generation);
     // An edit does.
-    editor.document.edit.replace(Recipe {
+    editor.core.document.edit.replace(Recipe {
         exposure: 1.,
         ..Default::default()
     });
@@ -158,13 +159,16 @@ fn list_view_asks_for_no_tiles_and_is_remembered() {
     let (ctx, mut editor) = editor();
     let dir = tempfile::tempdir().unwrap();
     let session = dir.path().join("session.json");
-    editor.session.set_file(Some(session.clone()));
+    editor.core.session.set_file(Some(session.clone()));
     frame(&ctx, &mut editor, 0., vec![]);
     click(&ctx, &mut editor, 0.1, "B");
     frame(&ctx, &mut editor, 0.2, vec![]);
     assert!(!editor.core.preset_thumbnails.wanted_ids().is_empty());
     click(&ctx, &mut editor, 0.3, "List");
-    assert_eq!(editor.presets.view, crate::app::presets::PresetView::List);
+    assert_eq!(
+        editor.core.presets.view,
+        crate::app::presets::PresetView::List
+    );
     frame(&ctx, &mut editor, 0.4, vec![]);
     assert!(editor.core.preset_thumbnails.wanted_ids().is_empty());
     let saved: crate::app::preferences::session::Session =
@@ -172,7 +176,7 @@ fn list_view_asks_for_no_tiles_and_is_remembered() {
     assert!(saved.preset_list);
     let relaunched = Editor::with_context(&ctx, None, saved, None);
     assert_eq!(
-        relaunched.presets.view,
+        relaunched.core.presets.view,
         crate::app::presets::PresetView::List
     );
     // Grid again, and the session says so by leaving the field out.
@@ -244,16 +248,16 @@ fn rendered(
     let inset = crate::app::ui::design::inset::ADJUSTMENT_CONTENT;
     let side = ((width - 2. * (8. + inset) - 4.) / 2.).floor();
     let edge = (side * 2.) as u32;
-    let Some(image) = e.document.full().cloned() else {
+    let Some(image) = e.core.document.full().cloned() else {
         return;
     };
-    let library = e.presets.library.clone();
+    let library = e.core.presets.library.clone();
     let mut renderer = Renderer::default();
     let job = JobView {
         image: &image,
-        recipe: e.document.edit.recipe(),
-        metadata: e.document.metadata.as_ref().unwrap(),
-        profiles: &e.document.profiles,
+        recipe: e.core.document.edit.recipe(),
+        metadata: e.core.document.metadata.as_ref().unwrap(),
+        profiles: &e.core.document.profiles,
         lensfun: &NO_LENSFUN,
         monitor: None,
         edge,
@@ -277,7 +281,7 @@ fn rendered(
         .collect();
     let monitor = e.view.display_profile();
     let none = crate::lens::lensfun::installed::Handle::none();
-    let inputs = crate::app::presets::thumbnail_inputs(&e.document, &library, &none, monitor);
+    let inputs = crate::app::presets::thumbnail_inputs(&e.core.document, &library, &none, monitor);
     e.core
         .preset_thumbnails
         .show_for_test(&inputs.unwrap(), edge, tiles);
@@ -291,18 +295,18 @@ fn builtin() -> crate::presets::Library {
 
 fn with_scene(e: &mut Editor) {
     let image = scene();
-    e.module = Module::Develop;
-    e.document.metadata = Some(image.metadata.clone());
-    e.document.set_image(image);
-    e.document.path = Some("scene.dng".into());
-    e.presets.library = Arc::new(builtin());
+    e.core.module = Module::Develop;
+    e.core.document.metadata = Some(image.metadata.clone());
+    e.core.document.set_image(image);
+    e.core.document.path = Some("scene.dng".into());
+    e.core.presets.library = Arc::new(builtin());
     e.refresh_preset_support();
 }
 
 /// Long names, presets that don't fit this camera, a failed tile and tiles still
 /// to come, in an imported group.
 fn imported_looks(e: &mut Editor) {
-    let mut presets = (*e.presets.library).clone();
+    let mut presets = (*e.core.presets.library).clone();
     for (id, name) in [
         (
             "long1",
@@ -318,16 +322,20 @@ fn imported_looks(e: &mut Editor) {
         p.name = name.into();
         presets.presets.push(p);
     }
-    e.presets.library = Arc::new(presets);
+    e.core.presets.library = Arc::new(presets);
     e.refresh_preset_support();
     let odd = e
+        .core
         .presets
         .library
         .presets
         .iter()
         .position(|p| p.id == "odd")
         .unwrap();
-    e.presets.issues[odd] = Some("The profile Fujifilm Velvia is for another camera".into());
+    e.core.presets.set_issue_for_test(
+        odd,
+        Some("The profile Fujifilm Velvia is for another camera".into()),
+    );
 }
 
 #[test]
@@ -341,6 +349,7 @@ fn shots_of_preset_thumbnails() {
         |e, ctx| {
             with_scene(e);
             let first = e
+                .core
                 .presets
                 .library
                 .presets
@@ -348,9 +357,8 @@ fn shots_of_preset_thumbnails() {
                 .position(|p| p.group == basic.1)
                 .unwrap();
             let _ = e.apply_preset(first);
-            e.presets
-                .favorites
-                .insert(e.presets.library.presets[first + 1].id.clone());
+            let fav = e.core.presets.library.presets[first + 1].id.clone();
+            e.core.presets.insert_favorite_for_test(fav);
             let groups = [basic, (false, "B&W")];
             rendered(e, ctx, 245., &groups, &[], &[]);
         },
@@ -387,13 +395,13 @@ fn shots_of_preset_thumbnails() {
         size,
         |e, ctx| {
             with_scene(e);
-            let ids: Vec<String> = (e.presets.library.presets.iter())
+            let ids: Vec<String> = (e.core.presets.library.presets.iter())
                 .filter(|p| p.group == basic.1)
                 .take(3)
                 .map(|p| p.id.clone())
                 .collect();
-            e.presets.favorites.extend(ids);
-            e.presets.favorites_only = true;
+            e.core.presets.extend_favorites_for_test(ids);
+            e.core.presets.favorites_only = true;
             rendered(e, ctx, 245., &[basic], &[], &[]);
         },
         |e, ctx| panel(e, ctx, 245.),
@@ -402,8 +410,8 @@ fn shots_of_preset_thumbnails() {
         "presets-grid-no-photo",
         size,
         |e, ctx| {
-            e.module = Module::Develop;
-            e.presets.library = Arc::new(builtin());
+            e.core.module = Module::Develop;
+            e.core.presets.library = Arc::new(builtin());
             e.refresh_preset_support();
             ctx.data_mut(|d| {
                 d.insert_temp(crate::app::presets::group_open_id(basic.0, basic.1), true)
@@ -416,7 +424,7 @@ fn shots_of_preset_thumbnails() {
         size,
         |e, ctx| {
             with_scene(e);
-            e.presets.view = crate::app::presets::PresetView::List;
+            e.core.presets.view = crate::app::presets::PresetView::List;
             rendered(e, ctx, 245., &[basic], &[], &[]);
         },
         |e, ctx| panel(e, ctx, 245.),

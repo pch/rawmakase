@@ -52,8 +52,8 @@ pub fn preset(r: &Recipe, shown: &Metadata, info: &PresetInfo, groups: &GroupSel
     groups.set(SettingGroup::UprightTransforms, GroupInclusion::Excluded);
     let groups = &groups;
     // Lightroom's Amount slider, offered when every setting written scales with it.
-    // Spots, masks and a film negative conversion (which Lightroom has no setting for)
-    // are never written.
+    // Spots, masks, a film negative conversion and Infrared Dust Removal (which
+    // Lightroom has no setting for) are never written.
     let supports_amount = groups
         .groups()
         .filter(|g| {
@@ -62,6 +62,7 @@ pub fn preset(r: &Recipe, shown: &Metadata, info: &PresetInfo, groups: &GroupSel
                 SettingGroup::SpotRemoval
                     | SettingGroup::Masking
                     | SettingGroup::NegativeConversion
+                    | SettingGroup::InfraredDustRemoval
             )
         })
         .all(SettingGroup::scales_with_amount);

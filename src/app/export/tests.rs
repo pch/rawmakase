@@ -33,8 +33,8 @@ fn editor() -> anyhow::Result<(tempfile::TempDir, Editor, Vec<PhotoId>, egui::Co
     ));
     let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
     let ids = library.session.photos().iter().map(|p| p.id).collect();
-    e.library = Some(Box::new(library));
-    e.module = Module::Library;
+    e.set_library(library);
+    e.core.module = Module::Library;
     Ok((dir, e, ids, ctx))
 }
 /// Small TIFFs in `folder`.
@@ -88,7 +88,7 @@ fn listing(dir: &std::path::Path) -> Vec<String> {
 #[test]
 fn export_acts_on_the_selection_and_reports_what_it_left_out() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(ids[0]));
     library.select_range_to(ids[2]);
     // The second RAW goes offline; the JPEG is exported like the first.
@@ -109,10 +109,10 @@ fn export_acts_on_the_selection_and_reports_what_it_left_out() -> anyhow::Result
     export(&mut e, scope.clone(), settings(&out))?;
     wait(&mut e, &ctx);
     assert_eq!(listing(&out), ["a.tif", "c.tif"]);
-    assert_eq!(e.messages.line(), "Exported 2 of 3 · 1 not exported");
+    assert_eq!(e.core.messages.line(), "Exported 2 of 3 · 1 not exported");
     // Kept in the top bar until dismissed: the offline RAW, and why.
     let failed = "Exported 2 of 3 · 1 not exported";
-    let detail = e.messages.entry_detail(failed).expect("the failure");
+    let detail = e.core.messages.entry_detail(failed).expect("the failure");
     assert!(detail.contains("b.dng: "), "{detail}");
     assert!(detail.contains("can't be exported"), "{detail}");
 
@@ -124,7 +124,7 @@ fn export_acts_on_the_selection_and_reports_what_it_left_out() -> anyhow::Result
     wait(&mut e, &ctx);
     assert_eq!(listing(&out), ["a-2.tif", "a.tif", "c-2.tif", "c.tif"]);
     // A later export never hides an earlier failure: it stays until dismissed.
-    assert!(e.messages.has_entry(failed));
+    assert!(e.core.messages.has_entry(failed));
     Ok(())
 }
 
@@ -132,6 +132,7 @@ fn export_acts_on_the_selection_and_reports_what_it_left_out() -> anyhow::Result
 fn an_open_photo_whose_edit_isnt_final_holds_back_only_its_own_export() -> anyhow::Result<()> {
     let (_dir, mut e, ids, _ctx) = editor()?;
     let path = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -140,10 +141,11 @@ fn an_open_photo_whose_edit_isnt_final_holds_back_only_its_own_export() -> anyho
         .path
         .clone();
     // Open in Develop, its Lightroom edit still to be applied.
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(path);
-    e.document.metadata = Some(Default::default());
-    e.document
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(path);
+    e.core.document.metadata = Some(Default::default());
+    e.core
+        .document
         .set_image(Arc::new(crate::camera_data::CameraImage {
             recovered: Default::default(),
             width: 1,
@@ -154,41 +156,43 @@ fn an_open_photo_whose_edit_isnt_final_holds_back_only_its_own_export() -> anyho
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }));
-    e.document.pending_lightroom = Some("s = {}".into());
-    e.module = Module::Develop;
-    let library = e.library.as_mut().unwrap();
+    e.core.document.pending_lightroom = Some("s = {}".into());
+    e.core.module = Module::Develop;
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(ids[0]));
     assert!(e.export_scope().is_none());
     assert!(
-        e.messages
+        e.core
+            .messages
             .line()
             .starts_with("Export waits for the open photo"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     // A Library selection without it goes ahead.
-    e.module = Module::Library;
-    e.library.as_mut().unwrap().select(Some(ids[1]));
+    e.core.module = Module::Library;
+    e.core.library.as_mut().unwrap().select(Some(ids[1]));
     let scope = e.export_scope().expect("the other photo");
     assert_eq!(scope.photos.len(), 1);
     assert!(!scope.photos[0].open);
     // Once final, the open photo is exported as shown.
-    e.document.pending_lightroom = None;
-    e.module = Module::Develop;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.document.pending_lightroom = None;
+    e.core.module = Module::Develop;
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let scope = e.export_scope().expect("the open photo");
     assert!(scope.photos[0].open);
     let batch = e.batch_photos(&scope, true)?;
     assert!(matches!(&batch[0].edit, Edit::Shown { unsaved: true, .. }));
     // Its file gone offline since it was opened: said before the dialog, as it is
     // decoded again from the file.
-    std::fs::remove_file(e.document.path.clone().unwrap())?;
+    std::fs::remove_file(e.core.document.path.clone().unwrap())?;
     assert!(e.export_scope().is_none());
     assert!(
-        e.messages.line().contains("can't be exported"),
+        e.core.messages.line().contains("can't be exported"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -210,9 +214,10 @@ fn a_photo_opened_without_a_catalog_is_exported_only_while_its_file_is_there() -
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.document.opened_at(path.clone());
-    e.document.metadata = Some(Default::default());
-    e.document
+    e.core.document.opened_at(path.clone());
+    e.core.document.metadata = Some(Default::default());
+    e.core
+        .document
         .set_image(Arc::new(crate::camera_data::CameraImage {
             recovered: Default::default(),
             width: 1,
@@ -223,15 +228,16 @@ fn a_photo_opened_without_a_catalog_is_exported_only_while_its_file_is_there() -
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }));
     let scope = e.export_scope().expect("the open photo");
     assert!(scope.photos[0].open && scope.photos[0].id.is_none());
     std::fs::remove_file(&path)?;
     assert!(e.export_scope().is_none());
     assert!(
-        e.messages.line().contains("Offline"),
+        e.core.messages.line().contains("Offline"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     Ok(())
 }
@@ -260,7 +266,7 @@ fn show_in_finder_opens_one_window_for_each_folder_exported_to() {
 fn a_cmyk_jpeg_is_exported_and_fails_with_why() -> anyhow::Result<()> {
     use image::ImageEncoder;
     let (dir, mut e, ids, ctx) = editor()?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let jpeg = library.photo(ids[2]).unwrap().path.clone();
     let mut encoder = image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(&jpeg)?);
     encoder.set_icc_profile(crate::app::worker::cmyk_profile())?;
@@ -274,6 +280,7 @@ fn a_cmyk_jpeg_is_exported_and_fails_with_why() -> anyhow::Result<()> {
     wait(&mut e, &ctx);
     assert!(listing(&out).is_empty());
     let detail = e
+        .core
         .messages
         .entry_detail("Exported 0 of 1 · 1 not exported")
         .expect("the failure");
@@ -289,7 +296,7 @@ fn a_cmyk_jpeg_is_exported_and_fails_with_why() -> anyhow::Result<()> {
 #[test]
 fn return_exports_from_the_dialog() -> anyhow::Result<()> {
     let (_dir, mut e, ids, ctx) = editor()?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let return_key = |e: &mut Editor| {
         let key = |pressed| egui::Event::Key {
             key: egui::Key::Enter,
@@ -318,7 +325,7 @@ fn return_exports_from_the_dialog() -> anyhow::Result<()> {
             ..Default::default()
         };
         e.exports.dialog = true;
-        e.messages.clear_line();
+        e.core.messages.clear_line();
     };
     open(&mut e);
     e.exports.watermark_editor = Some(super::watermark_editor::WatermarkEditor::new(
@@ -327,12 +334,12 @@ fn return_exports_from_the_dialog() -> anyhow::Result<()> {
         &ctx,
     ));
     return_key(&mut e);
-    assert_eq!(e.messages.line(), "");
+    assert_eq!(e.core.messages.line(), "");
     assert!(e.exports.dialog);
     e.exports.watermark_editor = None;
     open(&mut e);
     return_key(&mut e);
-    assert_eq!(e.messages.line(), "Choose a folder to export to");
+    assert_eq!(e.core.messages.line(), "Choose a folder to export to");
     assert!(e.exports.dialog);
     // ProPhoto RGB in a JPEG: said, and the dialog stays open with nothing queued.
     open(&mut e);
@@ -342,9 +349,9 @@ fn return_exports_from_the_dialog() -> anyhow::Result<()> {
         .choose_color_space(crate::color::OutputSpace::ProPhoto);
     return_key(&mut e);
     assert!(
-        e.messages.line().contains("ProPhoto RGB"),
+        e.core.messages.line().contains("ProPhoto RGB"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert!(e.exports.dialog && e.exports.queued.is_empty());
     Ok(())
@@ -357,7 +364,7 @@ fn export_with_previous_keeps_its_colour_space_or_refuses_it() -> anyhow::Result
     use crate::color::OutputSpace;
     let (dir, mut e, ids, ctx) = editor()?;
     e.exports.unsaved_settings = true;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let out = dir.path().join("out");
     let mut jpeg = settings(&out);
     jpeg.choose_format(Format::Jpeg);
@@ -365,21 +372,21 @@ fn export_with_previous_keeps_its_colour_space_or_refuses_it() -> anyhow::Result
     e.export_previous(Some(jpeg));
     assert!(e.exports.queued.is_empty());
     assert!(
-        e.messages.line().contains("ProPhoto RGB"),
+        e.core.messages.line().contains("ProPhoto RGB"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     let file = dir.path().join("export.json");
     std::fs::write(&file, r#"{"color_space":"DisplayP3","format":"Tiff"}"#)?;
     let mut later = ExportSettings::load_from(&file).unwrap();
     (later.destination, later.folder) = (Destination::Folder, Some(out.clone()));
-    e.messages.clear_line();
+    e.core.messages.clear_line();
     e.export_previous(Some(later));
     assert!(e.exports.queued.is_empty());
     assert!(
-        e.messages.line().contains("later version"),
+        e.core.messages.line().contains("later version"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert!(listing(&out).is_empty());
     let mut adobe = settings(&out);
@@ -474,16 +481,21 @@ const MODEL: &str = "{{com.adobe.model}}-{{image_name}}";
 #[test]
 fn names_come_from_the_catalog_as_it_was_when_export_was_chosen() -> anyhow::Result<()> {
     let (dir, mut e, ids, _ctx) = editor()?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.session.catalog_mut_for_tests().set_text(
         &ids[..1],
         crate::metadata::TextField::Title,
         "Harbour",
     )?;
-    let copy = library.create_virtual_copy(ids[0])?.value;
-    library.select(Some(copy));
-    // Typed, not saved yet.
-    library.set_copy_name_draft(copy, "Night");
+    let copy = {
+        let mut library = e.library_host().unwrap();
+        let copy = library.create_virtual_copy(ids[0])?.value;
+        library.select(Some(copy));
+        // Typed, not saved yet.
+        library.set_copy_name_draft(copy, "Night");
+        copy
+    };
+    let _ = copy;
     let scope = e.export_scope().expect("the copy");
     let fields = &scope.photos[0].fields;
     assert_eq!(
@@ -492,7 +504,13 @@ fn names_come_from_the_catalog_as_it_was_when_export_was_chosen() -> anyhow::Res
     );
     assert_eq!(fields.captured, None);
     // The catalog changes after the dialog opened.
-    let catalog = e.library.as_mut().unwrap().session.catalog_mut_for_tests();
+    let catalog = e
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .catalog_mut_for_tests();
     catalog.set_text(&[copy], crate::metadata::TextField::Title, "Later")?;
     catalog.fill_capture_times(&[(copy, "2026-04-24T18:43:24.000".into())])?;
     let mut s = settings(&dir.path().join("out"));
@@ -526,7 +544,7 @@ fn the_dialog_reads_the_camera_names_once_a_template_needs_them() -> anyhow::Res
     let (dir, mut e, ids, ctx) = editor()?;
     let (reader, open, read) = gated_reader();
     e.exports.read.set_reader(reader);
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let out = dir.path().join("out");
     open_dialog(&mut e, settings(&out));
     // Filename needs nothing from the file.
@@ -566,7 +584,7 @@ fn cancelling_the_dialog_drops_its_read() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
     let (reader, open, _read) = gated_reader();
     e.exports.read.set_reader(reader);
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let mut s = settings(&dir.path().join("out"));
     s.choose_tokens(MODEL);
     open_dialog(&mut e, s.clone());
@@ -606,7 +624,7 @@ fn a_failed_read_is_said_and_exports_without_it() -> anyhow::Result<()> {
     e.exports.read.set_reader(Arc::new(
         |_: &name_read::ToRead| -> Result<FileFields, String> { panic!("disk gone") },
     ));
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let out = dir.path().join("out");
     let mut s = settings(&out);
     s.choose_tokens(MODEL);
@@ -621,15 +639,16 @@ fn a_failed_read_is_said_and_exports_without_it() -> anyhow::Result<()> {
         other => panic!("{other:?}"),
     }
     assert!(
-        e.messages.line().contains("could not be read"),
+        e.core.messages.line().contains("could not be read"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     press_return(&mut e, &ctx);
     wait(&mut e, &ctx);
     // As Lightroom: the text around a value it lacks stays.
     assert_eq!(listing(&out), ["-a.tif"]);
     let detail = e
+        .core
         .messages
         .entry_detail("Exported 1 of 1 · 1 with notes")
         .expect("the notes");
@@ -649,7 +668,7 @@ fn export_with_previous_waits_for_what_its_names_need() -> anyhow::Result<()> {
     let (reader, open, _read) = gated_reader();
     e.exports.read.set_reader(reader);
     e.exports.unsaved_settings = true;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let out = dir.path().join("out");
     let mut s = settings(&out);
     s.choose_tokens(MODEL);
@@ -666,7 +685,7 @@ fn export_with_previous_waits_for_what_its_names_need() -> anyhow::Result<()> {
     };
     frame(&mut e, &ctx, vec![escape(true), escape(false)]);
     assert!(e.exports.waiting.is_none() && !e.export_modal());
-    assert_eq!(e.messages.line(), "Export cancelled");
+    assert_eq!(e.core.messages.line(), "Export cancelled");
     open.send(())?;
     // Again, to the end.
     e.export_previous(Some(s));
@@ -695,7 +714,7 @@ fn a_photo_without_a_catalog_reads_its_date_from_its_file() -> anyhow::Result<()
         naming: Some(crate::export_settings::Naming::DateFilename),
         ..Default::default()
     };
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     e.exports.scope = e.export_scope().unwrap();
     assert!(!e.names_wait(&date.name_template()));
     let mut model = ExportSettings::default();
@@ -737,6 +756,7 @@ fn a_photo_without_a_catalog_reads_its_date_from_its_file() -> anyhow::Result<()
 fn the_reader_takes_the_files_own_names() -> anyhow::Result<()> {
     let (dir, e, ids, _ctx) = editor()?;
     let dng = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -928,6 +948,7 @@ fn a_files_software_and_place_names_name_its_photo() -> anyhow::Result<()> {
 fn a_title_only_the_file_has_names_the_export() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
     let source = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -941,7 +962,7 @@ fn a_title_only_the_file_has_names_the_export() -> anyhow::Result<()> {
         <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" dc:title="Harbour"/>
         </rdf:RDF></x:xmpmeta>"#,
     )?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let mut s = settings(&dir.path().join("out"));
     s.choose_tokens("{{com.adobe.title}}");
     open_dialog(&mut e, s);
@@ -967,7 +988,7 @@ fn a_title_only_the_file_has_names_the_export() -> anyhow::Result<()> {
 #[test]
 fn return_in_the_template_editor_is_done_and_does_not_export() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     open_dialog(&mut e, settings(&dir.path().join("out")));
     let mut wrong = name_editor::NameEditor::new(MODEL, Preset::Custom);
     wrong.text.push('{');
@@ -998,7 +1019,7 @@ fn return_in_the_template_editor_is_done_and_does_not_export() -> anyhow::Result
 #[test]
 fn line_breaks_never_get_into_the_template() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     open_dialog(&mut e, settings(&dir.path().join("out")));
     let mut typing = name_editor::NameEditor::new("abcd", Preset::Custom);
     typing.text = "abcd".into();
@@ -1054,7 +1075,7 @@ fn line_breaks_never_get_into_the_template() -> anyhow::Result<()> {
 #[test]
 fn escape_closes_the_template_editor_then_the_dialog() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     open_dialog(&mut e, settings(&dir.path().join("out")));
     frame(&mut e, &ctx, vec![]);
     e.exports.name_editor = Some(name_editor::NameEditor::new(MODEL, Preset::Custom));
@@ -1100,7 +1121,7 @@ fn a_file_that_cant_be_read_fails_the_read_and_keeps_the_others() -> anyhow::Res
                 ..Default::default()
             })
         }));
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.select(Some(ids[0]));
     library.select_range_to(ids[1]);
     let mut s = settings(&dir.path().join("out"));
@@ -1148,7 +1169,7 @@ fn templates_are_saved_updated_and_deleted_from_the_editor() -> anyhow::Result<(
     use crate::export_settings::SavedTemplates;
     let (dir, mut e, ids, ctx) = editor()?;
     let file = dir.path().join("filename_templates.json");
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     open_dialog(&mut e, settings(&dir.path().join("out")));
     e.exports.saved = Library(SavedTemplates::load_from(&file));
     e.exports.name_editor = Some(name_editor::NameEditor::new(MODEL, Preset::Custom));
@@ -1220,7 +1241,7 @@ fn escape_closes_the_presets_question_then_the_editor() -> anyhow::Result<()> {
     use crate::export_settings::SavedTemplates;
     let (dir, mut e, ids, ctx) = editor()?;
     let file = dir.path().join("filename_templates.json");
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     open_dialog(&mut e, settings(&dir.path().join("out")));
     e.exports.saved = Library(SavedTemplates::load_from(&file));
     e.exports.name_editor = Some(name_editor::NameEditor::new(MODEL, Preset::Custom));
@@ -1529,7 +1550,7 @@ fn load_destinations(e: &mut Editor, dir: &std::path::Path) {
         env: vec![(DESTINATIONS.into(), "1".into())],
         log: std::path::PathBuf::new(),
     };
-    e.extensions = crate::app::extensions::Host::start_for_tests(
+    e.core.extensions = crate::app::extensions::Host::start_for_tests(
         &data,
         program,
         std::time::Duration::from_secs(30),
@@ -1544,13 +1565,13 @@ fn said(e: &mut Editor, ctx: &egui::Context, start: &str) -> String {
         e.events(ctx);
         let (outcomes, _) = e.extensions_poll(std::time::Instant::now());
         e.extension_outcomes(outcomes);
-        if e.messages.line().starts_with(start) {
-            return e.messages.line().to_string();
+        if e.core.messages.line().starts_with(start) {
+            return e.core.messages.line().to_string();
         }
         assert!(
             std::time::Instant::now() < deadline,
             "waiting for {start:?}; the line says {:?}",
-            e.messages.line()
+            e.core.messages.line()
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -1561,6 +1582,7 @@ fn send_to_sends_each_file_as_it_is_written_and_says_how_each_went() -> anyhow::
     let (dir, mut e, ids, ctx) = editor()?;
     load_destinations(&mut e, dir.path());
     let offered: Vec<_> = e
+        .core
         .extensions
         .export_destinations()
         .into_iter()
@@ -1584,7 +1606,7 @@ fn send_to_sends_each_file_as_it_is_written_and_says_how_each_went() -> anyhow::
         ]
     );
     // A virtual copy of the first photo, with a UUID of its own.
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     let copy = library.create_virtual_copy(ids[0])?.value;
     let uuids = library
         .session
@@ -1610,7 +1632,7 @@ fn send_to_sends_each_file_as_it_is_written_and_says_how_each_went() -> anyhow::
     // The destination's message, where its result is, and what it gave
     // each file, when opened.
     let index = out.join(rawmakase_example::destinations::INDEX);
-    let detail = e.messages.entry_detail(&line).expect("the result");
+    let detail = e.core.messages.entry_detail(&line).expect("the result");
     let lines: Vec<&str> = detail.lines().collect();
     assert_eq!(
         lines[..2],
@@ -1633,7 +1655,8 @@ fn send_to_sends_each_file_as_it_is_written_and_says_how_each_went() -> anyhow::
     assert!(rows[1].contains(&format!(" {w} x {h} ")), "{text}");
 
     // A file the destination fails is named with why; the others went.
-    e.library
+    e.core
+        .library
         .as_mut()
         .unwrap()
         .session
@@ -1645,7 +1668,7 @@ fn send_to_sends_each_file_as_it_is_written_and_says_how_each_went() -> anyhow::
     wait(&mut e, &ctx);
     let line = said(&mut e, &ctx, "Exported 2 of 2 · Sent 1 of");
     assert_eq!(line, "Exported 2 of 2 · Sent 1 of 2 files to Index File");
-    let detail = e.messages.entry_detail(&line).expect("why");
+    let detail = e.core.messages.entry_detail(&line).expect("why");
     assert!(detail.contains(": red photos aren't indexed"), "{detail}");
 
     // A destination that refuses leaves the export as it was, and says so.
@@ -1655,11 +1678,11 @@ fn send_to_sends_each_file_as_it_is_written_and_says_how_each_went() -> anyhow::
     said(&mut e, &ctx, "Exported 2 of 2");
     let refused = "Not sent to Closed Lab: the lab is closed today";
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !e.messages.has_entry_with(refused) {
+    while !e.core.messages.has_entry_with(refused) {
         assert!(
             std::time::Instant::now() < deadline,
             "{}",
-            e.messages.line()
+            e.core.messages.line()
         );
         let (outcomes, _) = e.extensions_poll(std::time::Instant::now());
         e.extension_outcomes(outcomes);
@@ -1680,10 +1703,11 @@ fn send_to_a_destination_that_is_not_installed_still_exports() -> anyhow::Result
     wait(&mut e, &ctx);
     assert_eq!(listing(&out), ["c.tif"]);
     assert!(
-        e.messages
+        e.core
+            .messages
             .has_entry("Not sent: dev.jane.gallery isn't installed")
     );
-    assert_eq!(e.messages.line(), "Exported c.tif");
+    assert_eq!(e.core.messages.line(), "Exported c.tif");
     Ok(())
 }
 
@@ -1855,9 +1879,9 @@ fn a_file_goes_to_the_destination_before_the_export_ends_and_is_held_until_then(
     let scope = e.export_scope_of(vec![ids[0]]).expect("a photo");
     export(&mut e, scope, over).unwrap();
     assert!(
-        e.messages.line().contains("are kept"),
+        e.core.messages.line().contains("are kept"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     wait(&mut e, &ctx);
     assert_eq!(std::fs::read(&targets[0]).unwrap(), b"a");
@@ -1894,15 +1918,16 @@ fn a_delivery_between_its_requests_ends_when_its_extension_is_disabled() {
     // Waiting for its export, nothing in flight: disabling ends it all the
     // same, and its file is no longer held.
     drop(
-        e.extensions
+        e.core
+            .extensions
             .set_enabled("dev.rawmakase.destinations", false),
     );
     e.extensions_frame(&ctx);
     assert!(e.delivery_holds(&target).is_none());
     assert!(
-        e.messages.line().contains("Index File"),
+        e.core.messages.line().contains("Index File"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
 }
 
@@ -1980,7 +2005,7 @@ fn closing_waits_for_the_files_being_sent() {
     e.stop_all_deliveries();
     assert_eq!(e.closing_waits_for(), None);
     assert!(!e.exports.deliveries.contains_key(&second));
-    assert!(!e.extensions.working("dev.rawmakase.destinations"));
+    assert!(!e.core.extensions.working("dev.rawmakase.destinations"));
 }
 
 /// A request answered, then another failed, in one poll: the host has
@@ -2012,7 +2037,7 @@ fn a_delivery_the_host_ended_says_why_not_that_it_stopped() {
     e.delivery_photo(&id, 0, &written);
     e.delivery_exported(&id, "Exported 1 of 1".into(), false);
     // The host closes it, as it does when a request of it fails.
-    drop(e.extensions.stop_work("dev.rawmakase.destinations"));
+    drop(e.core.extensions.stop_work("dev.rawmakase.destinations"));
     e.extension_outcomes(vec![
         Told::Delivery {
             delivery: id.clone(),
@@ -2029,9 +2054,9 @@ fn a_delivery_the_host_ended_says_why_not_that_it_stopped() {
         },
     ]);
     assert!(
-        e.messages.line().contains("the service is down"),
+        e.core.messages.line().contains("the service is down"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert!(e.delivery_holds(&target).is_none());
 }
@@ -2051,29 +2076,36 @@ fn stop_on_the_extensions_page_ends_a_delivery_between_its_requests() {
         options: serde_json::Map::new(),
     };
     let (to, begin) = e
+        .core
         .extensions
         .prepare_delivery("dev.rawmakase.destinations/index", begin, None)
         .unwrap();
     assert_eq!(to.name, "Index File");
-    e.extensions.begin_delivery(&to, begin.clone()).unwrap();
+    e.core
+        .extensions
+        .begin_delivery(&to, begin.clone())
+        .unwrap();
     answered(&mut e, "1", Step::Begin).unwrap();
     // Begun and waiting for its export: nothing in flight, still under way.
     let id = "dev.rawmakase.destinations";
-    assert!(e.extensions.working(id));
-    assert!(e.extensions.status().is_empty(), "the top bar shows it");
-    assert!(e.extensions.stop_work(id).is_empty());
-    assert!(!e.extensions.working(id));
+    assert!(e.core.extensions.working(id));
+    assert!(
+        e.core.extensions.status().is_empty(),
+        "the top bar shows it"
+    );
+    assert!(e.core.extensions.stop_work(id).is_empty());
+    assert!(!e.core.extensions.working(id));
     // Nothing more goes once it is stopped.
     let file = dir.path().join("a.jpg");
     std::fs::write(&file, b"").unwrap();
     let sent = FileFacts::default().file("1", 0, &file, (1, 1));
     assert_eq!(
-        e.extensions.send_file(&to, sent).unwrap_err().code,
+        e.core.extensions.send_file(&to, sent).unwrap_err().code,
         ErrorCode::Cancelled
     );
     // The program was told and forgot it: the same delivery begins again,
     // which it refuses for one it still holds.
-    e.extensions.begin_delivery(&to, begin).unwrap();
+    e.core.extensions.begin_delivery(&to, begin).unwrap();
     answered(&mut e, "1", Step::Begin).unwrap();
 }
 
@@ -2154,11 +2186,11 @@ fn a_destinations_options_are_their_defaults_until_chosen_and_while_they_fit() {
 #[test]
 fn the_export_queue_renders_through_the_editors_backend() -> anyhow::Result<()> {
     let (_dir, mut e, _, _) = editor()?;
-    let before = Arc::strong_count(&e.core.export_backend);
+    let before = Arc::strong_count(e.core.export_backend());
     e.export_queue();
     // The queue and its worker each hold a clone; a backend of their own would not
     // count here.
-    assert!(Arc::strong_count(&e.core.export_backend) > before);
+    assert!(Arc::strong_count(e.core.export_backend()) > before);
     Ok(())
 }
 
@@ -2220,7 +2252,7 @@ fn export_presets_save_list_and_remove_the_settings_shown() -> anyhow::Result<()
 fn ticked_presets_export_the_photos_once_with_each() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
     e.exports.unsaved_settings = true;
-    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let out = dir.path().join("out");
     let (full, web) = (out.join("Full"), out.join("Exported/Web"));
     e.exports.presets.open(dir.path().join("Export Presets"));
@@ -2282,7 +2314,7 @@ fn ticked_presets_export_the_photos_once_with_each() -> anyhow::Result<()> {
 #[test]
 fn no_export_writes_the_note() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library.edit_descriptive(
         &ids[..1],
         crate::catalog_session::DescriptiveEdit::Fields {

@@ -216,9 +216,9 @@ fn photos_are_copied_into_date_folders_named_by_the_template() -> anyhow::Result
     let plan = e.file_ops.import_plan().expect("planned")?;
     assert!(plan.can_run(), "{plan:?}");
     e.press_import();
-    assert!(e.activity.is_busy(), "the run holds the catalog");
+    assert!(e.core.activity.is_busy(), "the run holds the catalog");
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     let dated = library.join("2026/2026-04-24");
     let mut copied: Vec<String> = std::fs::read_dir(&dated)?
         .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
@@ -229,12 +229,12 @@ fn photos_are_copied_into_date_folders_named_by_the_template() -> anyhow::Result
     assert!(library.join("2026/2026-05-01/Trip-9.RAF").is_file());
     // The originals stay.
     assert!(source.join("100FUJI/IMG_1.RAF").is_file());
-    let shown = e.library.as_ref().unwrap();
+    let shown = e.core.library.as_ref().unwrap();
     assert_eq!(shown.session.previous_import().len(), 3);
     assert!(
-        e.messages.line().contains("Imported 3 photos"),
+        e.core.messages.line().contains("Imported 3 photos"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     // The choices are kept for the next import.
     assert_eq!(e.file_ops.import_settings.naming.start_number, 7);
@@ -252,6 +252,7 @@ fn a_failed_save_stops_the_import_and_copies_nothing() -> anyhow::Result<()> {
         return Ok(());
     }
     let ids: Vec<_> = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -260,12 +261,13 @@ fn a_failed_save_stops_the_import_and_copies_nothing() -> anyhow::Result<()> {
         .iter()
         .map(|p| p.id)
         .collect();
-    e.document.catalog_photo = Some(ids[0]);
-    e.document.opened_at(d.path().join("photos/a.RAF"));
-    let before = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 1.;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(d.path().join("photos/a.RAF"));
+    let before = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = 1.;
     e.commit_edit(before, None);
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session
@@ -278,14 +280,14 @@ fn a_failed_save_stops_the_import_and_copies_nothing() -> anyhow::Result<()> {
     assert!(e.file_ops.import_plan().expect("planned")?.can_run());
     e.press_import();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(e.file_ops.import_open(), "the dialog stays");
     assert!(
-        e.messages.line().contains("nothing was imported"),
+        e.core.messages.line().contains("nothing was imported"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
-    assert!(e.document.edit.save_state().needs_save());
+    assert!(e.core.document.edit.save_state().needs_save());
     assert_eq!(std::fs::read_dir(&library)?.count(), 0, "nothing copied");
     Ok(())
 }
@@ -300,12 +302,12 @@ fn the_catalog_is_let_go_when_the_run_fails_panics_or_is_stopped() -> anyhow::Re
     e.file_ops.stop_first = true;
     e.press_import();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(!e.file_ops.import_open());
     assert!(
-        e.messages.line().contains("2 photos not imported"),
+        e.core.messages.line().contains("2 photos not imported"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert_eq!(std::fs::read_dir(&library)?.count(), 0);
 
@@ -314,11 +316,11 @@ fn the_catalog_is_let_go_when_the_run_fails_panics_or_is_stopped() -> anyhow::Re
     e.file_ops.import_panics = true;
     e.press_import();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(
-        e.messages.line().contains("Stopped unexpectedly"),
+        e.core.messages.line().contains("Stopped unexpectedly"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
 
     // It fails: another window holds the catalog's file operations.
@@ -327,11 +329,11 @@ fn the_catalog_is_let_go_when_the_run_fails_panics_or_is_stopped() -> anyhow::Re
     lock.lock()?;
     e.press_import();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(
-        e.messages.line().contains("stopped"),
+        e.core.messages.line().contains("stopped"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     assert_eq!(std::fs::read_dir(&library)?.count(), 0);
     Ok(())
@@ -351,7 +353,7 @@ fn a_plan_changed_under_the_lock_is_shown_again_and_copies_nothing() -> anyhow::
     std::fs::write(library.join("IMG_1.RAF"), b"someone else's")?;
     e.press_import();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(e.file_ops.import_open() && e.file_ops.import_changed());
     let plan = e.file_ops.import_plan().unwrap()?;
     assert_eq!(
@@ -493,7 +495,7 @@ fn the_reporters_fujifilm_raf_is_imported_by_date_with_a_template() -> anyhow::R
     assert_eq!(to.parent().unwrap(), library.join(year).join(date));
     e.press_import();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
+    assert!(!e.core.activity.is_busy());
     assert!(to.is_file(), "{} not copied", to.display());
     assert_eq!(
         std::fs::metadata(&to)?.len(),
@@ -501,7 +503,7 @@ fn the_reporters_fujifilm_raf_is_imported_by_date_with_a_template() -> anyhow::R
     );
     let name = to.file_name().unwrap().to_string_lossy().into_owned();
     assert!(name.ends_with("DSCF0001.RAF"), "{name}");
-    let shown = e.library.as_ref().unwrap();
+    let shown = e.core.library.as_ref().unwrap();
     assert_eq!(shown.session.previous_import().len(), 1);
     Ok(())
 }
@@ -513,7 +515,8 @@ fn a_run_failing_after_photos_were_added_says_what_it_added() -> anyhow::Result<
         return Ok(());
     }
     // The run's end can't be journalled, every photo added before it.
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session
@@ -528,14 +531,20 @@ fn a_run_failing_after_photos_were_added_says_what_it_added() -> anyhow::Result<
     assert!(plan.can_run(), "{plan:?}");
     e.press_import();
     settle(&mut e);
-    assert!(!e.activity.is_busy());
-    let line = e.messages.line();
+    assert!(!e.core.activity.is_busy());
+    let line = e.core.messages.line();
     assert!(
         line.contains("Imported 2 photos") && line.contains("stopped"),
         "{line}"
     );
     assert_eq!(
-        e.library.as_ref().unwrap().session.previous_import().len(),
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .previous_import()
+            .len(),
         2
     );
     Ok(())
@@ -553,7 +562,8 @@ fn a_photo_found_in_the_catalog_since_the_scan_is_shown_as_a_duplicate() -> anyh
     );
     // Another import added it meanwhile: the catalog knows its name and size.
     let size = "card IMG_1.RAF".len() as i64;
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session
@@ -584,7 +594,8 @@ fn a_photo_found_in_the_catalog_as_import_runs_is_shown_as_a_duplicate() -> anyh
     assert!(plan.can_run());
     // Another import adds it after the preview, before Import.
     let size = "card IMG_1.RAF".len() as i64;
-    e.library
+    e.core
+        .library
         .as_ref()
         .unwrap()
         .session

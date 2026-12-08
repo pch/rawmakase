@@ -466,7 +466,7 @@ pub struct MaskGenerator {
     #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]*$"))]
     pub id: String,
     /// The viewer input it takes, each kind once: `none` (automatic) and
-    /// `prompt` (aiming and refining with clicks and a box). Other kinds are
+    /// `prompt` (picking in parts with clicks and a box). Other kinds are
     /// refused until a version that collects them for mask generators.
     pub input: Vec<Input>,
     /// What saved masks record as their source, so a mask finds its generator

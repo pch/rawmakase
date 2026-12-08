@@ -8,7 +8,7 @@ use crate::metadata::{LangAlt, TextField, Value};
 use serde_json::json;
 
 fn title(e: &Editor, id: PhotoId) -> Option<Value<LangAlt>> {
-    let catalog = e.library.as_ref().unwrap().session.catalog();
+    let catalog = e.core.library.as_ref().unwrap().session.catalog();
     catalog
         .descriptive(id)
         .unwrap()
@@ -16,7 +16,7 @@ fn title(e: &Editor, id: PhotoId) -> Option<Value<LangAlt>> {
         .cloned()
 }
 fn note(e: &Editor, id: PhotoId) -> String {
-    let catalog = e.library.as_ref().unwrap().session.catalog();
+    let catalog = e.core.library.as_ref().unwrap().session.catalog();
     catalog.note(id).unwrap()
 }
 
@@ -24,6 +24,7 @@ fn note(e: &Editor, id: PhotoId) -> String {
 fn title_caption_and_note_are_set_on_the_photo_named_as_one_step() {
     let (_dir, data, mut e, ids) = editor();
     let files: Vec<_> = e
+        .core
         .library
         .as_ref()
         .unwrap()
@@ -33,7 +34,7 @@ fn title_caption_and_note_are_set_on_the_photo_named_as_one_step() {
         .map(|p| (p.path.clone(), std::fs::read(&p.path).unwrap()))
         .collect();
     // The selection is another photo: the command never acts on it.
-    e.library.as_mut().unwrap().make_active(ids[1]);
+    e.core.library.as_mut().unwrap().make_active(ids[1]);
 
     let reply = ask(
         &mut e,
@@ -63,7 +64,8 @@ fn title_caption_and_note_are_set_on_the_photo_named_as_one_step() {
         "{reply}"
     );
     assert_eq!(
-        e.library
+        e.core
+            .library
             .as_ref()
             .unwrap()
             .session
@@ -117,7 +119,7 @@ fn set_photo_metadata_refuses_a_missing_photo_or_no_field() {
 fn set_photo_metadata_commits_a_focused_panel_draft_before_applying() {
     let (_dir, data, mut e, ids) = editor();
     let ctx = e.context.clone();
-    let library = e.library.as_mut().unwrap();
+    let mut library = e.library_host().unwrap();
     library.select(Some(ids[0]));
     library.type_note_for_tests("User draft");
 
@@ -131,8 +133,7 @@ fn set_photo_metadata_commits_a_focused_panel_draft_before_applying() {
 
     // The next frame reloads the panel and must not overwrite the command with
     // the draft that was focused before it ran.
-    e.library
-        .as_mut()
+    e.library_host()
         .unwrap()
         .draw_metadata_fields_for_tests(&ctx);
     assert_eq!(note(&e, ids[0]), "From MCP");
@@ -149,6 +150,7 @@ fn set_photo_metadata_commits_a_focused_panel_draft_before_applying() {
 fn set_photo_metadata_refuses_when_an_unsaved_panel_draft_cannot_be_saved() {
     let (_dir, data, mut e, ids) = editor();
     let copy = e
+        .core
         .library
         .as_mut()
         .unwrap()
@@ -156,13 +158,15 @@ fn set_photo_metadata_refuses_when_an_unsaved_panel_draft_cannot_be_saved() {
         .create_virtual_copy(ids[0], None)
         .unwrap()
         .value;
-    let library = e.library.as_mut().unwrap();
+    let library = e.core.library.as_mut().unwrap();
     library
         .session
         .catalog_mut_for_tests()
         .remove_virtual_copy(copy)
         .unwrap();
-    library.set_copy_name_draft(copy, "Unsaved name");
+    e.library_host()
+        .unwrap()
+        .set_copy_name_draft(copy, "Unsaved name");
 
     let reply = ask(
         &mut e,

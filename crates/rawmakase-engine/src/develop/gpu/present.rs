@@ -150,6 +150,7 @@ impl std::fmt::Debug for WeakTextureId {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<TextureLease>();
@@ -409,14 +410,22 @@ pub(super) struct Presenter {
     histogram: wgpu::Buffer,
     histogram_staging: wgpu::Buffer,
     scratch: Option<wgpu::Buffer>,
-    /// The photo's ProPhoto render, which its histogram and clipping overlay judge.
+    /// The photo's ProPhoto render, which its histogram and clipping overlay judge;
+    /// retained across unjudged frames so alternating with regions or overlays does
+    /// not reallocate it.
     judged: Option<wgpu::Buffer>,
     lut: Option<(Arc<MonitorLut>, wgpu::Buffer)>,
     no_lut: wgpu::Buffer,
     pool: TargetPool<wgpu::Texture>,
-    /// `present_hdr.wgsl`'s bindings and encode, blur_horizontal, sharpen and present,
-    /// made when an HDR master is first presented.
-    hdr: Option<(wgpu::BindGroupLayout, [wgpu::ComputePipeline; 4])>,
+    /// `present_hdr.wgsl`'s bindings, encode/blur_horizontal/sharpen/present pipelines,
+    /// and 1×1 stand-in storage texture views (`[Rgba16Float, Rgba8Unorm]`) bound when a
+    /// pass does not write to one or both outputs, made when an HDR master is first
+    /// presented.
+    hdr: Option<(
+        wgpu::BindGroupLayout,
+        [wgpu::ComputePipeline; 4],
+        [wgpu::TextureView; 2],
+    )>,
 }
 impl Presenter {
     fn new(device: &wgpu::Device) -> Self {
@@ -536,11 +545,16 @@ impl Presenter {
             hdr: None,
         }
     }
-    /// `present_hdr.wgsl`'s layout and pipelines, made on first use.
+    /// `present_hdr.wgsl`'s layout, pipelines and 1×1 stand-in views
+    /// (`[Rgba16Float, Rgba8Unorm]`), made on first use.
     fn hdr_pipelines(
         &mut self,
         device: &wgpu::Device,
-    ) -> (wgpu::BindGroupLayout, [wgpu::ComputePipeline; 4]) {
+    ) -> (
+        wgpu::BindGroupLayout,
+        [wgpu::ComputePipeline; 4],
+        [wgpu::TextureView; 2],
+    ) {
         self.hdr
             .get_or_insert_with(|| {
                 let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
@@ -612,7 +626,29 @@ impl Presenter {
                         cache: None,
                     })
                 });
-                (layout, pipelines)
+                let stand_in = |format| {
+                    device
+                        .create_texture(&wgpu::TextureDescriptor {
+                            label: Some("HDR present stand-in"),
+                            size: wgpu::Extent3d {
+                                width: 1,
+                                height: 1,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format,
+                            usage: wgpu::TextureUsages::STORAGE_BINDING,
+                            view_formats: &[],
+                        })
+                        .create_view(&Default::default())
+                };
+                let stand_ins = [
+                    stand_in(wgpu::TextureFormat::Rgba16Float),
+                    stand_in(wgpu::TextureFormat::Rgba8Unorm),
+                ];
+                (layout, pipelines, stand_ins)
             })
             .clone()
     }
@@ -671,6 +707,11 @@ impl Processor {
             && w.div_ceil(16).max(h.div_ceil(16)) <= limits.max_compute_workgroups_per_dimension
             && width.div_ceil(16).max(height.div_ceil(16))
                 <= limits.max_compute_workgroups_per_dimension
+    }
+    /// The cached `Judged render` storage buffer, if one has been allocated.
+    #[cfg(test)]
+    pub(super) fn judged_buffer(&self) -> Option<&wgpu::Buffer> {
+        self.presenter.as_ref().and_then(|p| p.judged.as_ref())
     }
     /// Develops `samples` and finishes them into a texture for `display`, reading back
     /// what `display` asks for and, for the whole photo when `histogram` is wanted,
@@ -842,7 +883,8 @@ impl Processor {
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
-        let (layout, [encode, blur, sharpening, present]) = presenter.hdr_pipelines(&device);
+        let (layout, [encode, blur, sharpening, present], [stand_in_hdr, stand_in_view]) =
+            presenter.hdr_pipelines(&device);
         let (width, height) = input.size();
         let n = width as u64 * height as u64;
         if presenter.scratch.as_ref().is_none_or(|b| b.size() < n * 4) {
@@ -896,7 +938,7 @@ impl Processor {
                 _ => 0,
             },
             beyond_at: crate::rendered::HIGHLIGHT_CLIP * recipe.hdr.peak(),
-            low: crate::color::srgb_decode(crate::rendered::SHADOW_CLIP),
+            crushed_at: crushed_at(),
             visualize: match to {
                 HdrTo::View { judge, .. } => judge.visualize,
                 HdrTo::Window { marks, .. } => marks.is_some_and(|m| m.visualize),
@@ -913,7 +955,6 @@ impl Processor {
                 }
                 _ => 0,
             },
-            crushed_at: crushed_at(),
             shadow: super::uniforms::pack_color(crate::rendered::ClipOverlay::SHADOW_COLOR),
             within: super::uniforms::pack_color(crate::rendered::HdrLight::WITHIN_COLOR),
             beyond: super::uniforms::pack_color(crate::rendered::HdrLight::BEYOND_COLOR),
@@ -939,23 +980,7 @@ impl Processor {
         });
         // `shown` takes the window's half-float texture and `view_out` the viewport's
         // 8-bit one. A pass writes one of them, or neither for the master, which is
-        // written back into `pixels`; 1×1 textures stand in for the others.
-        let stand_in = |format| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("HDR present stand-in"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::STORAGE_BINDING,
-                view_formats: &[],
-            })
-        };
+        // written back into `pixels`; cached 1×1 views stand in for the others.
         let target = match to {
             HdrTo::Window { display, .. } => {
                 Some(presenter.target(&device, Kind::Hdr(display.slot), cw, ch))
@@ -965,21 +990,17 @@ impl Processor {
             }
             HdrTo::Master => None,
         };
-        let (texture, view_texture) = match (to, &target) {
+        let (view, view_out) = match (to, &target) {
             (HdrTo::Window { .. }, Some(hdr)) => (
-                hdr.texture().clone(),
-                stand_in(wgpu::TextureFormat::Rgba8Unorm),
+                hdr.texture().create_view(&Default::default()),
+                stand_in_view,
             ),
             (HdrTo::View { .. }, Some(photo)) => (
-                stand_in(wgpu::TextureFormat::Rgba16Float),
-                photo.texture().clone(),
+                stand_in_hdr,
+                photo.texture().create_view(&Default::default()),
             ),
-            _ => (
-                stand_in(wgpu::TextureFormat::Rgba16Float),
-                stand_in(wgpu::TextureFormat::Rgba8Unorm),
-            ),
+            _ => (stand_in_hdr, stand_in_view),
         };
-        let view = texture.create_view(&Default::default());
         let scratch = presenter.scratch.clone().unwrap();
         let buffers = [&pixels, &scratch, &weights, &uniform];
         let mut entries: Vec<_> = buffers
@@ -990,7 +1011,6 @@ impl Processor {
                 resource: buffer.as_entire_binding(),
             })
             .collect();
-        let view_out = view_texture.create_view(&Default::default());
         entries.push(wgpu::BindGroupEntry {
             binding: 5,
             resource: positions.as_entire_binding(),
@@ -1033,11 +1053,11 @@ impl Processor {
             encoder.copy_buffer_to_buffer(&pixels, 0, &staging, 0, n * 12);
             staging
         });
-        let shown_pixels = match to {
-            HdrTo::View { display, .. } if display.pixels => Some(readback(
+        let shown_pixels = match (to, &target) {
+            (HdrTo::View { display, .. }, Some(photo)) if display.pixels => Some(readback(
                 &device,
                 &mut encoder,
-                &view_texture,
+                photo.texture(),
                 "Frame readback",
             )),
             _ => None,
@@ -1178,7 +1198,9 @@ impl Processor {
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
-        presenter.judged = judged.clone();
+        if let Some(buffer) = &judged {
+            presenter.judged = Some(buffer.clone());
+        }
         if presenter.scratch.as_ref().is_none_or(|b| b.size() < n * 4) {
             presenter.scratch = None;
             presenter.scratch = Some(device.create_buffer(&wgpu::BufferDescriptor {

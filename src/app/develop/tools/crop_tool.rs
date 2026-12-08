@@ -54,11 +54,11 @@ pub(in crate::app) const MIN_RULER: f32 = 10.;
 impl crate::app::Editor {
     /// The straightened photo's width and height, which the crop's 0–1 coordinates span.
     pub(in crate::app) fn crop_frame(&self) -> Option<Vec2> {
-        let im = self.document.full()?;
+        let im = self.core.document.full()?;
         let r = Recipe {
             crop: [0., 0., 1., 1.],
             constrain_crop: false,
-            ..self.document.edit.recipe().clone()
+            ..self.core.document.edit.recipe().clone()
         };
         let g = crate::develop::Geometry::new(im, &r, 0);
         Some(Vec2::new(g.oriented_width, g.oriented_height))
@@ -85,10 +85,16 @@ impl crate::app::Editor {
         let Some(photo) = self.crop_frame() else {
             return;
         };
-        let r = self.document.edit.recipe_mut();
-        r.crop = crop::swap_orientation(r.crop, photo.into());
         self.view.aspect = crop::swapped_aspect(self.view.aspect, photo.into());
-        self.fit_aspect();
+        let ratio = self.crop_constraint();
+        self.change_edit(None, |r| {
+            r.crop = crop::swap_orientation(r.crop, photo.into());
+            if let Some(ratio) = ratio
+                && let Some(fitted) = crop::fit(r.crop, ratio)
+            {
+                r.crop = fitted;
+            }
+        });
     }
     /// The Crop tool's keys: X swaps the crop's orientation, A locks or unlocks its
     /// aspect, O cycles the guide overlay
@@ -147,7 +153,7 @@ impl crate::app::Editor {
         let Some(photo) = self.crop_frame() else {
             return;
         };
-        let shown = crop::aspect_shown(self.document.edit.recipe().crop, photo.into());
+        let shown = crop::aspect_shown(self.core.document.edit.recipe().crop, photo.into());
         self.view.aspect = shown;
         self.view.chosen_aspect = crop::chosen_aspect(shown);
         self.fit_aspect();
@@ -168,16 +174,16 @@ impl crate::app::Editor {
     ///
     /// [`Event::Straighten`]: crate::app::worker::Event::Straighten
     pub(in crate::app) fn start_auto_straighten(&mut self) {
-        let Some(im) = self.document.full().cloned() else {
+        let Some(im) = self.core.document.full().cloned() else {
             return;
         };
-        let (generation, _) = self.document.straighten.start();
-        let id = self.document.load_id();
-        let base = self.document.edit.recipe().clone();
+        let (generation, _) = self.core.document.straighten.start();
+        let id = self.core.document.load_id();
+        let base = self.core.document.edit.recipe().clone();
         let analysed = base.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
-            self.context.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = Ok(crate::develop::upright::straighten_angle(&im, &base));
                 let _ = tx.send(crate::app::worker::Event::Straighten {
@@ -201,8 +207,8 @@ impl crate::app::Editor {
     /// Measures the photo when its Straighten waits for Auto, as after pasting or
     /// undoing to the Crop of a photo whose angle was Auto.
     pub(in crate::app) fn ensure_straighten(&mut self) {
-        if self.document.edit.recipe().straighten_pending()
-            && !self.document.straighten.is_running()
+        if self.core.document.edit.recipe().straighten_pending()
+            && !self.core.document.straighten.is_running()
         {
             self.start_auto_straighten();
         }
@@ -216,16 +222,16 @@ impl crate::app::Editor {
         analysed: &Recipe,
         result: Result<Option<f32>, String>,
     ) {
-        if generation != self.document.straighten.id() {
+        if generation != self.core.document.straighten.id() {
             return;
         }
-        self.document.straighten.finish(generation);
+        self.core.document.straighten.finish(generation);
         if analysed.straighten_pending() {
             self.pending_straighten_measured(analysed, result);
             return;
         }
         if crate::app::develop::upright::inputs(analysed)
-            != crate::app::develop::upright::inputs(self.document.edit.recipe())
+            != crate::app::develop::upright::inputs(self.core.document.edit.recipe())
         {
             self.start_auto_straighten();
             return;
@@ -233,18 +239,19 @@ impl crate::app::Editor {
         let angle = match result {
             Ok(Some(angle)) => angle,
             Ok(None) => {
-                self.messages
+                self.core
+                    .messages
                     .warn("Auto straighten found no horizon or verticals to level");
                 return;
             }
             Err(e) => {
-                self.messages.fail(e);
+                self.core.messages.fail(e);
                 return;
             }
         };
         // A drag still under way is recorded first, so undoing it keeps the angle.
-        if self.document.edit.history().in_gesture() {
-            self.document.edit.finish_gesture();
+        if self.core.document.edit.history().in_gesture() {
+            self.finish_gesture();
         }
         self.change_edit(
             Some(crate::app::history::Step::new("Straighten", "Auto")),
@@ -280,14 +287,14 @@ impl crate::app::Editor {
             shown |= is_shown;
             true
         };
-        self.document.edit.store_analysis(&mut store);
+        self.core.document.edit.store_analysis(&mut store);
         // A Before copied from the edit before the measurement arrived.
-        if let Some(before) = &mut self.document.before {
+        if let Some(before) = &mut self.core.document.before {
             store(before, false);
         }
         // Only the photo as shown speaks in the top bar.
         if shown && measured.is_none() {
-            self.messages.warn(failure.unwrap_or_else(|| {
+            self.core.messages.warn(failure.unwrap_or_else(|| {
                 "Auto straighten found no horizon or verticals to level".into()
             }));
         }

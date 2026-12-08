@@ -120,7 +120,7 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
         |_| None,
     ));
     editor.core.set_raw_defaults(defaults.clone());
-    editor.library = Some(Box::new(library));
+    editor.set_library(library);
     let settings = |folder: &str| ExportSettings {
         destination: Destination::Folder,
         folder: Some(dir.path().join(folder)),
@@ -138,9 +138,9 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
             editor.events(&ctx);
-            let open = editor.document.full().is_some_and(|im| !im.fast)
-                && !editor.document.upright.is_running()
-                && !editor.document.edit.recipe().upright.needs_analysis();
+            let open = editor.core.document.full().is_some_and(|im| !im.fast)
+                && !editor.core.document.upright.is_running()
+                && !editor.core.document.edit.recipe().upright.needs_analysis();
             if open {
                 break;
             }
@@ -150,7 +150,7 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
         let last = i == ids.len() - 1;
         if last {
             // Adjusted on screen, not saved.
-            editor.document.edit.setup_mut().exposure = -0.4;
+            editor.core.document.edit.setup_mut().exposure = -0.4;
         }
         let develop = dir.path().join(format!("develop/{i}.tif"));
         std::fs::create_dir_all(develop.parent().unwrap())?;
@@ -168,7 +168,7 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
             BatchPhoto::from_record(record, None, path.clone(), name, Default::default());
         if last {
             photo.edit = Edit::Shown {
-                recipe: Box::new(editor.document.edit.recipe().clone()),
+                recipe: Box::new(editor.core.document.edit.recipe().clone()),
                 unsaved: true,
                 file: Some(crate::storage::Identity::read(path)?),
             };

@@ -49,7 +49,7 @@ fn the_grid_stays_lit_while_the_panels_dim_and_go_black() -> anyhow::Result<()> 
     shade_frame(&mut e, vec![]);
     assert!(shade_frame(&mut e, vec![]).is_empty(), "the lights are on");
     for lights in [Lights::Dim, Lights::Off] {
-        e.lights = lights;
+        e.core.lights = lights;
         let shade = shade_frame(&mut e, vec![]);
         let view = e.drop_area.expect("the Library's view");
         assert!(!shaded_at(&shade, view.center()), "{lights:?}: the grid");
@@ -79,7 +79,7 @@ fn a_click_under_the_shade_still_reaches_the_panel_buttons() {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.module = Module::Develop;
+    e.core.module = Module::Develop;
     e.onboarding.visible = false;
     let click = |e: &mut Editor, panel: WorkspacePanel| {
         let at = ctx
@@ -98,7 +98,7 @@ fn a_click_under_the_shade_still_reaches_the_panel_buttons() {
         shade_frame(e, vec![button(false)])
     };
     shade_frame(&mut e, vec![]);
-    e.lights = Lights::Dim;
+    e.core.lights = Lights::Dim;
     let shade = click(&mut e, WorkspacePanel::Left);
     assert!(
         !e.panel_shown(WorkspacePanel::Left),
@@ -106,7 +106,7 @@ fn a_click_under_the_shade_still_reaches_the_panel_buttons() {
     );
     let button = ctx.read_response(toggle_id(WorkspacePanel::Left)).unwrap();
     assert!(shaded_at(&shade, button.rect.center()), "under the shade");
-    e.lights = Lights::Off;
+    e.core.lights = Lights::Off;
     click(&mut e, WorkspacePanel::Left);
     assert!(e.panel_shown(WorkspacePanel::Left));
     // With no photo to light, Develop keeps its photo's area lit.
@@ -114,7 +114,7 @@ fn a_click_under_the_shade_still_reaches_the_panel_buttons() {
     let view = e.drop_area.expect("Develop's view");
     assert!(!shaded_at(&shade, view.center()));
     assert_eq!(
-        e.lights,
+        e.core.lights,
         Lights::Off,
         "a click leaves the lights as they are"
     );
@@ -143,11 +143,11 @@ fn shots_of_lights_out() -> anyhow::Result<()> {
             |e, ctx| {
                 let library =
                     crate::app::library::Library::load(&catalog, ctx.clone()).expect("the catalog");
-                e.library = Some(Box::new(library));
-                e.module = Module::Library;
+                e.set_library(library);
+                e.core.module = Module::Library;
                 e.onboarding.visible = false;
-                e.messages.done("Messages stay over the shade");
-                e.lights = lights;
+                e.core.messages.done("Messages stay over the shade");
+                e.core.lights = lights;
             },
             window,
         );
@@ -155,11 +155,11 @@ fn shots_of_lights_out() -> anyhow::Result<()> {
             &format!("lights-out-develop-{name}"),
             egui::vec2(1100., 700.),
             |e, _| {
-                e.module = Module::Develop;
+                e.core.module = Module::Develop;
                 e.onboarding.visible = false;
-                e.document.metadata = Some(blue_image().metadata.clone());
-                e.document.set_image(blue_image());
-                e.lights = lights;
+                e.core.document.metadata = Some(blue_image().metadata.clone());
+                e.core.document.set_image(blue_image());
+                e.core.lights = lights;
             },
             window,
         );
@@ -179,20 +179,23 @@ fn while_a_photo_loads_the_panels_stay_shaded() -> anyhow::Result<()> {
     for develop in [false, true] {
         let ctx = egui::Context::default();
         let mut e = Editor::with_context(&ctx, None, Default::default(), None);
-        e.library = Some(Box::new(crate::app::library::Library::load(&path, ctx)?));
-        e.module = Module::Library;
+        e.set_library(crate::app::library::Library::load(&path, ctx)?);
+        e.core.module = Module::Library;
         e.onboarding.visible = false;
-        e.lights = Lights::Dim;
-        let id = e.library.as_ref().unwrap().session.photos()[0].id;
+        e.core.lights = Lights::Dim;
+        let id = e.core.library.as_ref().unwrap().session.photos()[0].id;
         if develop {
             e.develop_catalog_photo(id);
         } else {
-            let library = e.library.as_mut().unwrap();
+            let mut library = e.library_host().unwrap();
             library.reveal(id);
             library.open_loupe();
         }
         let shade = shade_frame(&mut e, vec![]);
-        assert!(e.document.loading(), "develop {develop}: still loading");
+        assert!(
+            e.core.document.loading(),
+            "develop {develop}: still loading"
+        );
         let view = e.drop_area.expect("the view");
         assert!(
             !shaded_at(&shade, view.center()),
@@ -214,7 +217,7 @@ fn while_a_photo_loads_the_panels_stay_shaded() -> anyhow::Result<()> {
         ));
         e.toggle_chrome();
         let shade = shade_frame(&mut e, vec![]);
-        if develop || e.document.loading() {
+        if develop || e.core.document.loading() {
             let view = e.drop_area.expect("the view");
             assert!(!shaded_at(&shade, view.center()), "develop {develop}");
             let beside = Pos2::new(view.left() + view.width() * 0.1, view.center().y);

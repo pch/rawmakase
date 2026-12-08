@@ -19,20 +19,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// The Profile menu's view of the library that is kept in the session, not in the
-/// files: the groups it hides and the profiles it lists first, by
-/// [`manage::key`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct MenuChoices {
-    pub hidden_groups: BTreeSet<String>,
-    pub favorites: BTreeSet<String>,
-}
-impl MenuChoices {
-    /// Whether the profile named `name`, with the look UUID `uuid`, is a favourite.
-    pub(crate) fn favorite(&self, name: &str, uuid: Option<&str>) -> bool {
-        !self.favorites.is_empty() && self.favorites.contains(&manage::key(name, uuid))
-    }
-}
+pub(crate) use super::data::Managed;
+pub(crate) use super::menu_choices::MenuChoices;
 
 /// A change asked of the library.
 #[derive(Clone, Debug)]
@@ -51,18 +39,6 @@ enum Op {
         renaming: Option<String>,
     },
     Trash(Vec<PathBuf>),
-}
-
-/// What a job did, for [`Editor::profiles_managed`].
-pub(crate) struct Managed {
-    generation: u64,
-    entries: Vec<Entry>,
-    /// What to say, or why it failed.
-    said: Result<String, String>,
-    /// Whether any file changed.
-    changed: bool,
-    /// A whole group renamed: its old name and its new.
-    renamed_group: Option<(String, String)>,
 }
 
 /// What the window asks before a change.
@@ -85,15 +61,6 @@ enum Prompt {
         /// The looks the removal leaves without their base profile.
         dependents: Vec<String>,
     },
-}
-
-/// The change running on the library, if any. Kept by the editor rather than the
-/// window, so closing the window while a change runs keeps imports and downloads
-/// waiting for it, and a window opened again doesn't start a second one.
-#[derive(Debug, Default)]
-pub(crate) struct Jobs {
-    generation: u64,
-    running: Option<u64>,
 }
 
 /// The window's state.
@@ -187,7 +154,8 @@ impl Editor {
         // The profiles are imported to the first data folder, which the
         // environment always names.
         let Some(library) = self.core.libraries.profiles.manager() else {
-            self.messages
+            self.core
+                .messages
                 .note("Camera profiles can't be managed without a data folder.");
             return;
         };
@@ -210,16 +178,16 @@ impl Editor {
     }
     /// Whether a change to the library is running.
     pub(in crate::app) fn managing_profiles(&self) -> bool {
-        self.profile_jobs.running.is_some()
+        self.core.profile_jobs.running.is_some()
     }
     /// Starts `op` in the background, unless another change, an import or a
     /// download is writing to the library; the window says why not. A listing asked
     /// while a change runs is left to that change's, which lists the library too.
-    fn manage_profiles(&mut self, op: Op, ctx: &egui::Context) {
-        let blocked = if self.importing.is_some() {
+    fn manage_profiles(&mut self, op: Op, _ctx: &egui::Context) {
+        let blocked = if self.core.importing.is_some() {
             Some("An import is writing to the profile library. Try again when it finishes.".into())
         } else {
-            self.profile_download.downloading().map(|name| {
+            self.core.profile_download.downloading().map(|name| {
                 format!(
                     "{name} is downloading into the profile library. Try again when it finishes."
                 )
@@ -228,16 +196,16 @@ impl Editor {
         let Some(manager) = self.profile_manager.as_mut() else {
             return;
         };
-        if self.profile_jobs.running.is_some() {
+        if self.core.profile_jobs.running.is_some() {
             return;
         }
         if let Some(why) = blocked.filter(|_| !matches!(op, Op::List)) {
             manager.error = Some(why);
             return;
         }
-        self.profile_jobs.generation += 1;
-        let generation = self.profile_jobs.generation;
-        self.profile_jobs.running = Some(generation);
+        self.core.profile_jobs.generation += 1;
+        let generation = self.core.profile_jobs.generation;
+        self.core.profile_jobs.running = Some(generation);
         manager.error = None;
         let (library, trash) = (manager.library.clone(), manager.trash.clone());
         let renaming = match &op {
@@ -248,8 +216,8 @@ impl Editor {
         };
         let fallback = library.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
-            ctx.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let (said, changed) = run(&library, &*trash, op);
                 let renamed_group = renaming.filter(|_| said.is_ok() && changed);
@@ -281,10 +249,10 @@ impl Editor {
     /// A job's result: the listing, what to say, and the open photo's profiles
     /// listed again after a change.
     pub(in crate::app) fn profiles_managed(&mut self, done: Managed) {
-        if self.profile_jobs.running != Some(done.generation) {
+        if self.core.profile_jobs.running != Some(done.generation) {
             return;
         }
-        self.profile_jobs.running = None;
+        self.core.profile_jobs.running = None;
         // A window opened again since the change began shows its result too.
         if let Some(manager) = self.profile_manager.as_mut() {
             manager
@@ -297,29 +265,29 @@ impl Editor {
             }
         }
         if let Some((old, new)) = done.renamed_group
-            && self.profile_menu.hidden_groups.remove(&old)
+            && self.core.profile_menu.hidden_groups.remove(&old)
         {
-            self.profile_menu.hidden_groups.insert(new);
+            self.core.profile_menu.hidden_groups.insert(new);
             let _ = self.save_session();
         }
         if done.changed {
             self.list_profiles_after_import();
         }
         match done.said {
-            Ok(said) if !said.is_empty() => self.messages.done(said),
+            Ok(said) if !said.is_empty() => self.core.messages.done(said),
             Ok(_) => {}
-            Err(why) => self.messages.fail(why),
+            Err(why) => self.core.messages.fail(why),
         }
     }
     fn toggle_hidden(&mut self, group: &str) {
-        let hidden = &mut self.profile_menu.hidden_groups;
+        let hidden = &mut self.core.profile_menu.hidden_groups;
         if !hidden.remove(group) {
             hidden.insert(group.to_string());
         }
         let _ = self.save_session();
     }
     pub(in crate::app) fn toggle_favorite(&mut self, key: String) {
-        let favorites = &mut self.profile_menu.favorites;
+        let favorites = &mut self.core.profile_menu.favorites;
         if !favorites.remove(&key) {
             favorites.insert(key);
         }
@@ -332,7 +300,7 @@ impl Editor {
             return;
         };
         let palette = theme::palette(ctx);
-        let choices = self.profile_menu.clone();
+        let choices = self.core.profile_menu.clone();
         let mut asked: Vec<Asked> = Vec::new();
         let response = egui::Modal::new(egui::Id::new("manage-profiles"))
             .backdrop_color(Color32::from_black_alpha(140))
@@ -351,7 +319,7 @@ impl Editor {
                 Asked::Hide(group) => self.toggle_hidden(&group),
                 Asked::Favorite(key) => self.toggle_favorite(key),
                 Asked::ShowAll => {
-                    self.profile_menu.hidden_groups.clear();
+                    self.core.profile_menu.hidden_groups.clear();
                     let _ = self.save_session();
                 }
             }

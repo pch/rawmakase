@@ -9,12 +9,12 @@ use std::sync::Arc;
 /// Delivers worker events until no catalog work is under way.
 pub(in crate::app) fn settle_catalog(editor: &mut Editor, ctx: &egui::Context) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while editor.activity.is_busy() && std::time::Instant::now() < deadline {
+    while editor.core.activity.is_busy() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
         editor.events(ctx);
     }
     assert!(
-        !editor.activity.is_busy(),
+        !editor.core.activity.is_busy(),
         "the catalog work never finished"
     );
 }
@@ -40,8 +40,8 @@ pub(in crate::app) fn editor_with_catalog(
     );
     let library = crate::app::library::Library::load(&path, ctx)?;
     let ids = library.session.photos().iter().map(|p| p.id).collect();
-    e.library = Some(Box::new(library));
-    e.module = Module::Library;
+    e.set_library(library);
+    e.core.module = Module::Library;
     Ok((d, e, ids))
 }
 
@@ -76,11 +76,11 @@ pub(in crate::app) fn editor_with_blue_photo(
     decoded: bool,
 ) -> (Editor, Arc<CameraImage>) {
     let mut editor = Editor::with_context(ctx, None, session, None);
-    editor.module = Module::Develop;
+    editor.core.module = Module::Develop;
     let image = blue_image();
-    editor.document.metadata = Some(image.metadata.clone());
+    editor.core.document.metadata = Some(image.metadata.clone());
     if decoded {
-        editor.document.set_image(image.clone());
+        editor.core.document.set_image(image.clone());
     }
     (editor, image)
 }
@@ -112,21 +112,20 @@ pub(in crate::app) fn blue_image() -> Arc<CameraImage> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 
-/// Runs `action` in an edit frame, as the panels and shortcuts do.
+/// Runs `action` with the same pre/post Develop view hooks as a frame (aspect
+/// read, hover clears, view reconciliation), without an outer edit frame.
 pub(in crate::app) fn in_edit_frame(
-    ctx: &egui::Context,
+    _ctx: &egui::Context,
     editor: &mut Editor,
     action: impl FnOnce(&mut Editor),
 ) {
-    let frame = editor.begin_edit_frame();
+    editor.ensure_aspect_read();
     action(editor);
-    editor.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(ctx),
-    );
+    editor.reconcile_view();
 }
 
 /// A catalog of two photos, A and B, the latter rated 2, in an editor.
@@ -162,13 +161,20 @@ pub(in crate::app) fn two_photo_editor()
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(l));
-    editor.module = Module::Library;
+    editor.set_library(l);
+    editor.core.module = Module::Library;
     Ok((dir, ctx, editor, [a, b]))
 }
 
 pub(in crate::app) fn rating(editor: &Editor, id: PhotoId) -> i32 {
-    editor.library.as_ref().unwrap().photo(id).unwrap().rating
+    editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(id)
+        .unwrap()
+        .rating
 }
 
 /// A frame of the whole window, with a button holding the keyboard focus when
@@ -221,12 +227,9 @@ pub(in crate::app) fn controls_frame(
             ..Default::default()
         },
         |ui| {
-            let frame = editor.begin_edit_frame();
+            editor.ensure_aspect_read();
             egui::CentralPanel::default().show(ui, |ui| editor.controls(ui));
-            editor.finish_edit_frame(
-                frame,
-                crate::app::develop::editing::frame_input_from_ctx(ui.ctx()),
-            );
+            editor.reconcile_view();
         },
     );
     output.textures_delta.clear();
@@ -261,7 +264,7 @@ pub(in crate::app) fn community_editor(ctx: &egui::Context, model: &str, rendere
     ctx.enable_accesskit();
     ctx.all_styles_mut(|s| s.animation_time = 0.);
     let mut editor = Editor::with_context(ctx, None, Default::default(), None);
-    editor.document.metadata = Some(Metadata {
+    editor.core.document.metadata = Some(Metadata {
         make: "Fujifilm".into(),
         model: model.into(),
         source: if rendered {
@@ -273,7 +276,7 @@ pub(in crate::app) fn community_editor(ctx: &egui::Context, model: &str, rendere
     });
     editor
         .core
-        .adobe_profiles
+        .adobe_profiles_mut()
         .insert(("Fujifilm".into(), model.into()), Vec::new());
     // Nor on the profile library's files.
     editor.assume_catalogue_profiles_available();
@@ -318,50 +321,97 @@ pub(in crate::app) fn built_program(name: &str) -> Option<std::path::PathBuf> {
 /// A scan of a black & white negative as a 16-bit PNG: the negative of a ramp from
 /// `thin` to `dense` density above a clear film base, or one value throughout (a
 /// flat frame, which the Negative panel's Auto can't level) when the two are equal.
-pub(in crate::app) fn negative_scan_png(
+pub(in crate::app) use crate::app::library::sync::{
+    negative_scan_png, save_conversion, synced_conversion,
+};
+
+/// [`negative_scan_png`]'s negative as a scan SilverFast declares linear: a 16-bit RGB
+/// TIFF without a profile holding the film's transmitted light as linear samples, with
+/// SilverFast's `Software` and XMP declaration (`raster::linear_scan`).
+pub(in crate::app) fn linear_scan_tif(
     path: &std::path::Path,
     thin: f32,
     dense: f32,
 ) -> anyhow::Result<()> {
-    image::ImageBuffer::<image::Rgb<u16>, _>::from_fn(96, 64, |x, y| {
-        let t = 0.8 * x as f32 / 95. + 0.2 * y as f32 / 63.;
-        let v = 0.85 * 10f32.powf(-(thin + (dense - thin) * t));
-        image::Rgb([(65535. * v.powf(1. / 2.2)) as u16; 3])
-    })
-    .save(path)?;
+    use tiff::encoder::{TiffEncoder, colortype};
+    use tiff::tags::Tag;
+    let (width, height) = (96u32, 64u32);
+    let samples: Vec<u16> = (0..width * height)
+        .flat_map(|i| {
+            let (x, y) = (i % width, i / width);
+            let t = 0.8 * x as f32 / 95. + 0.2 * y as f32 / 63.;
+            let v = 0.85 * 10f32.powf(-(thin + (dense - thin) * t));
+            [1., 0.7, 0.45].map(|tint: f32| (65535. * v * tint) as u16)
+        })
+        .collect();
+    let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:Silverfast="LSI/" Silverfast:HDRScan="Yes" Silverfast:Gamma="1" Silverfast:GammaMakernotes="1" Silverfast:Negative="Yes"/></rdf:RDF></x:xmpmeta>"#;
+    let mut tiff = TiffEncoder::new(std::fs::File::create(path)?)?;
+    let mut image = tiff.new_image::<colortype::RGB16>(width, height)?;
+    image
+        .encoder()
+        .write_tag(Tag::Software, "SilverFast 9.2.9")?;
+    image
+        .encoder()
+        .write_tag(Tag::Unknown(700), xmp.as_bytes())?;
+    image.write_data(&samples)?;
     Ok(())
 }
 
-/// The conversion a roll's frames share once it is synced from one of them: black &
-/// white film, levelled on that frame and its base picked.
-pub(in crate::app) fn synced_conversion() -> crate::model::negative::NegativeConversion {
-    use crate::model::negative::{FilmType, MID_GREY, NegativeConversion};
-    NegativeConversion::from_levels(FilmType::BlackWhite, [0.3; 3], [1.1; 3])
-        .with_base([0.8; 3], MID_GREY)
-}
-
-/// Saves `negative` as the edit of catalog photo `id`, a rendered file at `path`,
-/// over the settings it opens with.
-pub(in crate::app) fn save_conversion(
-    catalog: &mut crate::catalog::Catalog,
-    id: PhotoId,
-    path: &std::path::Path,
-    negative: crate::model::negative::NegativeConversion,
-) -> anyhow::Result<()> {
-    let opened = crate::photo::open_source(
-        path,
-        &crate::photo::LensProfiles::none(),
-        rawmakase_cancel::Cancel::NEVER,
-    )?;
-    let mut recipe = crate::model::recipe::Recipe::with_profiles(opened.metadata(), &[]);
-    recipe.negative = Some(negative);
-    catalog.save_edit(
-        id,
-        path,
-        &crate::storage::Identity::read(path)?,
-        &recipe,
-        &Default::default(),
-        crate::catalog::HistoryUpdate::Keep,
-    )?;
-    Ok(())
+/// What in `tree`, drawn in a column `width` wide from x = 0, reaches past the
+/// column's right edge or overlaps another control or caption: one line each,
+/// naming them. Only what someone reads or presses counts, not the containers
+/// around it.
+pub(in crate::app) fn crowded_controls(
+    tree: &egui::accesskit::TreeUpdate,
+    width: f32,
+) -> Vec<String> {
+    use egui::accesskit::Role;
+    let nodes: Vec<_> = tree
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .filter(|n| {
+            matches!(
+                n.role(),
+                Role::Button
+                    | Role::DefaultButton
+                    | Role::CheckBox
+                    | Role::Switch
+                    | Role::ComboBox
+                    | Role::Label
+                    | Role::SpinButton
+                    | Role::Slider
+                    | Role::TextInput
+                    | Role::RadioButton
+            )
+        })
+        .filter_map(|n| {
+            let b = n.bounds()?;
+            let text = n.label().or(n.value()).unwrap_or_default().to_owned();
+            (b.width() > 0. && b.height() > 0.).then_some((text, n.role(), b))
+        })
+        .collect();
+    let mut crowded = Vec::new();
+    for (i, (text, role, b)) in nodes.iter().enumerate() {
+        if b.x1 > f64::from(width) + 0.5 {
+            crowded.push(format!(
+                "{role:?} {text:?} reaches {:.1} pt in a {width} pt column",
+                b.x1
+            ));
+        }
+        for (other, other_role, o) in &nodes[i + 1..] {
+            // A label that wraps in a run of text spans the run's lines, so
+            // it overlaps its neighbours' bounds though not their words.
+            if *role == Role::Label && *other_role == Role::Label {
+                continue;
+            }
+            let overlap = b.intersect(*o);
+            if overlap.width() > 0.5 && overlap.height() > 0.5 {
+                crowded.push(format!(
+                    "{role:?} {text:?} overlaps {other_role:?} {other:?}"
+                ));
+            }
+        }
+    }
+    crowded
 }

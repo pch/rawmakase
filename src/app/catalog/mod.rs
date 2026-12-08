@@ -1,7 +1,9 @@
 use crate::app::Editor;
 use crate::app::Module;
 use crate::app::catalog::folder_locations::{FolderQuestion, folder_added, reopened};
+use crate::app::catalog::types::ReadyCatalog;
 use crate::app::shell::dialogs::{CatalogDialog, FolderAction};
+use crate::app::shell::host::Wake;
 use crate::app::ui::widgets::confirm_modal;
 use crate::app::worker::Event;
 use crate::catalog::{CatalogLocation, PhotoId};
@@ -145,7 +147,8 @@ impl Editor {
     /// the one a first launch opens, and the setup view and an empty Library
     /// offer.
     pub(in crate::app) fn default_catalog(&self) -> PathBuf {
-        self.session
+        self.core
+            .session
             .file()
             .and_then(std::path::Path::parent)
             .map_or_else(crate::environment::data_dir, std::path::Path::to_path_buf)
@@ -154,7 +157,7 @@ impl Editor {
     /// Whether no work in progress stops a catalog change and the open edit
     /// is saved; it is saved only when nothing is in progress.
     pub(in crate::app) fn ready_for_catalog(&mut self) -> bool {
-        !self.activity.is_busy() && self.flush()
+        !self.core.activity.is_busy() && self.flush()
     }
     pub(in crate::app) fn load_catalog(&mut self, path: PathBuf, ctx: &egui::Context) {
         self.open_catalog_file(path, false, ctx);
@@ -171,7 +174,7 @@ impl Editor {
         source: Option<PathBuf>,
         ctx: &egui::Context,
     ) {
-        if !self.ready_for_catalog() || !self.activity.begin_dialog() {
+        if !self.ready_for_catalog() || !self.core.activity.begin_dialog() {
             return;
         }
         match source {
@@ -195,16 +198,14 @@ impl Editor {
     pub(in crate::app) fn run_import_lightroom_here(
         &mut self,
         source: PathBuf,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
     ) {
         let place = self.default_catalog();
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        let libraries = self.core.libraries.clone();
-        let keyword_sets = self.core.keyword_sets.clone();
+        let tx = self.core.tx.clone();
+        let wake = self.core.wake.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<CatalogLocation> {
                     let stem = source.file_stem().unwrap_or_default().to_string_lossy();
@@ -220,7 +221,7 @@ impl Editor {
                         "Importing {}…",
                         source.file_name().unwrap_or_default().to_string_lossy()
                     )));
-                    ctx.request_repaint();
+                    wake();
                     Ok(CatalogLocation::File(
                         crate::catalog::lightroom::import_lightroom(
                             crate::catalog_environment::catalogs(),
@@ -230,15 +231,9 @@ impl Editor {
                     ))
                 })();
                 let event = match result {
-                    Ok(location) => imported(reopened(
-                        &location,
-                        &libraries,
-                        &keyword_sets,
-                        true,
-                        Default::default(),
-                        tx,
-                        &ctx,
-                    )),
+                    Ok(location) => {
+                        imported(reopened(&location, true, Default::default(), tx, &wake))
+                    }
                     Err(e) => Event::CatalogReady(Err(format!("{e:#}"))),
                 };
                 let _ = tx.send(event);
@@ -248,21 +243,19 @@ impl Editor {
             },
         );
     }
-    fn open_catalog_file(&mut self, path: PathBuf, create: bool, ctx: &egui::Context) {
+    fn open_catalog_file(&mut self, path: PathBuf, create: bool, _ctx: &egui::Context) {
         if !self.ready_for_catalog() {
             return;
         }
-        if !self.activity.begin_dialog() {
+        if !self.core.activity.begin_dialog() {
             return;
         }
-        self.messages.note("Opening catalog…");
-        let tx = self.tx.clone();
-        let (libraries, keyword_sets) =
-            (self.core.libraries.clone(), self.core.keyword_sets.clone());
-        let ctx = ctx.clone();
+        self.core.messages.note("Opening catalog…");
+        let tx = self.core.tx.clone();
+        let wake = self.core.wake.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<_> {
                     if create && !path.exists() {
@@ -272,17 +265,10 @@ impl Editor {
                     }
                     open_for_user(
                         &CatalogLocation::File(path),
-                        &mut upgrade_progress(tx, &ctx),
+                        &mut upgrade_progress(tx, &wake),
                     )
                 })()
-                .map(|opened| {
-                    Box::new(crate::app::library::Library::new(
-                        opened,
-                        ctx.clone(),
-                        &libraries,
-                        &keyword_sets,
-                    ))
-                })
+                .map(|opened| Box::new(ReadyCatalog::new(opened)))
                 .map_err(|e| format!("{e:#}"));
                 let _ = tx.send(Event::CatalogReady(result));
             },
@@ -296,8 +282,8 @@ impl Editor {
             return false;
         }
         match kind {
-            CatalogDialog::Folder(_) => self.activity.begin_folder_change(),
-            _ => self.activity.begin_dialog(),
+            CatalogDialog::Folder(_) => self.core.activity.begin_folder_change(),
+            _ => self.core.activity.begin_dialog(),
         }
     }
     pub(in crate::app) fn catalog_dialog(&mut self, kind: CatalogDialog, _ctx: &egui::Context) {
@@ -341,9 +327,9 @@ impl Editor {
                 );
             }
             CatalogDialog::ImportCatalog => {
-                if self.library.is_none() {
-                    self.activity.finish_dialog();
-                    self.messages.fail("Open a catalog first");
+                if self.core.library.is_none() {
+                    self.core.activity.finish_dialog();
+                    self.core.messages.fail("Open a catalog first");
                     return;
                 }
                 self.request_file_dialog(
@@ -357,9 +343,9 @@ impl Editor {
                 );
             }
             CatalogDialog::Folder(action) => {
-                let Some(library) = &self.library else {
-                    self.activity.finish_dialog();
-                    self.messages.fail("Open a catalog first");
+                let Some(library) = &self.core.library else {
+                    self.core.activity.finish_dialog();
+                    self.core.messages.fail("Open a catalog first");
                     return;
                 };
                 let current = library.session.catalog().location().clone();
@@ -378,8 +364,8 @@ impl Editor {
                     let action_ok = action.clone();
                     let current_ok = current.clone();
                     crate::app::task::spawn(
-                        self.tx.clone(),
-                        self.context.clone(),
+                        self.core.tx.clone(),
+                        self.core.wake.clone(),
                         move |tx| {
                             crate::platform::network::prepare_filesystem_bridge();
                             let directory = crate::catalog_environment::catalogs()
@@ -405,14 +391,12 @@ impl Editor {
         }
     }
 
-    pub(in crate::app) fn run_catalog_create(&mut self, path: PathBuf, ctx: &egui::Context) {
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        let libraries = self.core.libraries.clone();
-        let keyword_sets = self.core.keyword_sets.clone();
+    pub(in crate::app) fn run_catalog_create(&mut self, path: PathBuf, _ctx: &egui::Context) {
+        let tx = self.core.tx.clone();
+        let wake = self.core.wake.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<CatalogLocation> {
                     crate::catalog_environment::catalogs()
@@ -426,16 +410,8 @@ impl Editor {
                             "Opening {}…",
                             location.name()
                         )));
-                        ctx.request_repaint();
-                        reopened(
-                            &location,
-                            &libraries,
-                            &keyword_sets,
-                            true,
-                            Default::default(),
-                            tx,
-                            &ctx,
-                        )
+                        wake();
+                        reopened(&location, true, Default::default(), tx, &wake)
                     }
                     Err(e) => Event::CatalogReady(Err(format!("{e:#}"))),
                 };
@@ -447,30 +423,20 @@ impl Editor {
         );
     }
 
-    pub(in crate::app) fn run_catalog_open(&mut self, path: PathBuf, ctx: &egui::Context) {
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        let libraries = self.core.libraries.clone();
-        let keyword_sets = self.core.keyword_sets.clone();
+    pub(in crate::app) fn run_catalog_open(&mut self, path: PathBuf, _ctx: &egui::Context) {
+        let tx = self.core.tx.clone();
+        let wake = self.core.wake.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let location = CatalogLocation::File(path);
                 let _ = tx.send(Event::CatalogWorking(format!(
                     "Opening {}…",
                     location.name()
                 )));
-                ctx.request_repaint();
-                let event = reopened(
-                    &location,
-                    &libraries,
-                    &keyword_sets,
-                    true,
-                    Default::default(),
-                    tx,
-                    &ctx,
-                );
+                wake();
+                let event = reopened(&location, true, Default::default(), tx, &wake);
                 let _ = tx.send(event);
             },
             |tx, error| {
@@ -483,21 +449,19 @@ impl Editor {
         &mut self,
         source: PathBuf,
         destination: PathBuf,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
     ) {
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        let libraries = self.core.libraries.clone();
-        let keyword_sets = self.core.keyword_sets.clone();
+        let tx = self.core.tx.clone();
+        let wake = self.core.wake.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let _ = tx.send(Event::CatalogWorking(format!(
                     "Importing {}…",
                     source.file_name().unwrap_or_default().to_string_lossy()
                 )));
-                ctx.request_repaint();
+                wake();
                 let result = crate::catalog::lightroom::import_lightroom(
                     crate::catalog_environment::catalogs(),
                     &source,
@@ -510,16 +474,8 @@ impl Editor {
                             "Opening {}…",
                             location.name()
                         )));
-                        ctx.request_repaint();
-                        imported(reopened(
-                            &location,
-                            &libraries,
-                            &keyword_sets,
-                            true,
-                            Default::default(),
-                            tx,
-                            &ctx,
-                        ))
+                        wake();
+                        imported(reopened(&location, true, Default::default(), tx, &wake))
                     }
                     Err(e) => Event::CatalogReady(Err(format!("{e:#}"))),
                 };
@@ -536,19 +492,17 @@ impl Editor {
         action: FolderAction,
         current: CatalogLocation,
         path: PathBuf,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
     ) {
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        let libraries = self.core.libraries.clone();
-        let keyword_sets = self.core.keyword_sets.clone();
+        let tx = self.core.tx.clone();
+        let wake = self.core.wake.clone();
         let relinks = matches!(
             action,
             FolderAction::RelinkRoot(_) | FolderAction::RelinkFolder(..)
         );
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let mut report = crate::catalog::SidecarReport::default();
                 let mut conflicts = Vec::new();
@@ -617,7 +571,7 @@ impl Editor {
                         "Opening {}…",
                         location.name()
                     )));
-                    ctx.request_repaint();
+                    wake();
                 }
                 let event = match result {
                     Ok(Some(location)) => {
@@ -626,15 +580,7 @@ impl Editor {
                             report,
                             conflicts,
                         };
-                        reopened(
-                            &location,
-                            &libraries,
-                            &keyword_sets,
-                            false,
-                            change,
-                            tx,
-                            &ctx,
-                        )
+                        reopened(&location, false, change, tx, &wake)
                     }
                     Ok(None) => Event::DialogClosed,
                     Err(e) => Event::CatalogReady(Err(format!("{e:#}"))),
@@ -648,16 +594,17 @@ impl Editor {
     }
     /// Imports another RAWmakase catalog into the open one under the
     /// folder-change activity, so closing waits for it to finish.
-    pub(in crate::app) fn start_catalog_import(&mut self, source: PathBuf, ctx: &egui::Context) {
+    pub(in crate::app) fn start_catalog_import(&mut self, source: PathBuf, _ctx: &egui::Context) {
         let Some(current) = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
         else {
-            self.messages.warn("Open a catalog first");
+            self.core.messages.warn("Open a catalog first");
             return;
         };
-        if !self.ready_for_catalog() || !self.activity.begin_folder_change() {
+        if !self.ready_for_catalog() || !self.core.activity.begin_folder_change() {
             return;
         }
         let name = source
@@ -665,14 +612,13 @@ impl Editor {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        self.core.catalog_work = Some(format!("Importing {name}…"));
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        let libraries = self.core.libraries.clone();
-        let keyword_sets = self.core.keyword_sets.clone();
+        self.core
+            .set_catalog_work(Some(format!("Importing {name}…")));
+        let tx = self.core.tx.clone();
+        let wake = self.core.wake.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<_> {
                     crate::platform::network::prepare_filesystem_bridge();
@@ -686,16 +632,8 @@ impl Editor {
                             "Opening {}…",
                             current.name()
                         )));
-                        ctx.request_repaint();
-                        let event = reopened(
-                            &current,
-                            &libraries,
-                            &keyword_sets,
-                            false,
-                            Default::default(),
-                            tx,
-                            &ctx,
-                        );
+                        wake();
+                        let event = reopened(&current, false, Default::default(), tx, &wake);
                         catalog_imported(event, &name, &added)
                     }
                     Ok(None) => Event::DialogClosed,
@@ -738,28 +676,32 @@ impl Editor {
                 folders.push(folder);
             }
         }
-        self.module = Module::Library;
+        self.core.module = Module::Library;
         let Some(current) = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
         else {
-            self.messages.warn("Open or create a catalog to add photos");
+            self.core
+                .messages
+                .warn("Open or create a catalog to add photos");
             return;
         };
         // A folder change: closing the window waits for it.
-        if folders.is_empty() || !self.ready_for_catalog() || !self.activity.begin_folder_change() {
+        if folders.is_empty()
+            || !self.ready_for_catalog()
+            || !self.core.activity.begin_folder_change()
+        {
             return;
         }
-        self.messages
+        self.core
+            .messages
             .note(format!("Adding {} folders to the Library…", folders.len()));
-        let tx = self.tx.clone();
-        let (libraries, keyword_sets) =
-            (self.core.libraries.clone(), self.core.keyword_sets.clone());
-        let ctx = self.context.clone();
+        let tx = self.core.tx.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let mut imported = Vec::new();
                 let result = (|| -> anyhow::Result<_> {
@@ -790,13 +732,9 @@ impl Editor {
                         }
                     }
                     drop(catalog);
-                    let mut library = crate::app::library::Library::new(
-                        crate::catalog_session::CatalogSession::open(&current)?,
-                        ctx.clone(),
-                        &libraries,
-                        &keyword_sets,
-                    );
-                    folder_added(&mut library, &report, &conflicts);
+                    let mut ready =
+                        ReadyCatalog::new(crate::catalog_session::CatalogSession::open(&current)?);
+                    folder_added(&mut ready.messages, &report, &conflicts);
                     let mut not_added = Vec::new();
                     if !failed.is_empty() {
                         not_added.push(format!("Not added: {}", failed.join(", ")));
@@ -809,15 +747,20 @@ impl Editor {
                         ));
                     }
                     if !not_added.is_empty() {
-                        library.messages.warn(not_added.join(". "));
+                        ready.messages.warn(not_added.join(". "));
                     }
-                    Ok(library)
+                    Ok(ready)
                 })()
                 .map(Box::new)
                 .map_err(|e| format!("{e:#}"));
                 let source = result
                     .as_ref()
-                    .map(|library| library.added_folder_keys(&imported))
+                    .map(|ready| {
+                        crate::app::library::sidebar::added_folder_keys_of(
+                            &ready.opened.session,
+                            &imported,
+                        )
+                    })
                     .unwrap_or_default();
                 let _ = tx.send(Event::FoldersAdded { result, source });
             },
@@ -836,22 +779,24 @@ impl Editor {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        self.module = Module::Library;
+        self.core.module = Module::Library;
         let is_folder = path.is_dir();
         if !is_folder && let Some(id) = self.catalog_photo_at(&path) {
             self.develop_catalog_photo(id);
             return;
         }
         let Some(current) = self
+            .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
         else {
-            if self.activity.is_dialog() {
+            if self.core.activity.is_dialog() {
                 // The catalog is still opening; add the photo once it is ready.
                 self.waiting.open_once_ready(path);
             } else {
-                self.messages
+                self.core
+                    .messages
                     .warn(format!("Open or create a catalog to edit {name}"));
             }
             return;
@@ -864,23 +809,23 @@ impl Editor {
             };
             parent.to_path_buf()
         };
-        if !self.ready_for_catalog() || !self.activity.begin_folder_change() {
+        if !self.ready_for_catalog() || !self.core.activity.begin_folder_change() {
             return;
         }
         if is_folder {
-            self.messages.note(format!("Adding {name} to the Library…"));
+            self.core
+                .messages
+                .note(format!("Adding {name} to the Library…"));
         } else {
             self.waiting.open_once_added(path);
-            self.messages
+            self.core
+                .messages
                 .note(format!("Adding {name}'s folder to the Library…"));
         }
-        let tx = self.tx.clone();
-        let (libraries, keyword_sets) =
-            (self.core.libraries.clone(), self.core.keyword_sets.clone());
-        let ctx = self.context.clone();
+        let tx = self.core.tx.clone();
         crate::app::task::spawn(
             tx,
-            ctx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<_> {
                     let added = crate::catalog_environment::catalogs()
@@ -895,22 +840,23 @@ impl Editor {
                         "{} matches more than one folder of the catalog; add it with Add Folder…",
                         folder.display()
                     );
-                    let mut library = crate::app::library::Library::new(
-                        crate::catalog_session::CatalogSession::open(&current)?,
-                        ctx.clone(),
-                        &libraries,
-                        &keyword_sets,
-                    );
+                    let mut ready =
+                        ReadyCatalog::new(crate::catalog_session::CatalogSession::open(&current)?);
                     // Says why the photo wasn't added when its folder is linked elsewhere.
-                    folder_added(&mut library, &added.report, &added.conflicts);
-                    Ok(library)
+                    folder_added(&mut ready.messages, &added.report, &added.conflicts);
+                    Ok(ready)
                 })()
                 .map(Box::new)
                 .map_err(|e| format!("{e:#}"));
                 let event = if is_folder {
                     let source = result
                         .as_ref()
-                        .map(|library| library.added_folder_keys(&[folder]))
+                        .map(|ready| {
+                            crate::app::library::sidebar::added_folder_keys_of(
+                                &ready.opened.session,
+                                &[folder],
+                            )
+                        })
                         .unwrap_or_default();
                     Event::FoldersAdded { result, source }
                 } else {
@@ -926,7 +872,8 @@ impl Editor {
     /// The catalog photo stored at `path`, if any: its master rather than
     /// a virtual copy.
     pub(in crate::app) fn catalog_photo_at(&self, path: &std::path::Path) -> Option<PhotoId> {
-        self.library
+        self.core
+            .library
             .as_ref()?
             .session
             .photos()
@@ -955,29 +902,39 @@ impl Editor {
             NextPhoto::CouldNotAdd(path) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 // Adding its folder may have said why (linked elsewhere).
-                let text: String = match self.library.as_ref().map(|l| l.messages.line()) {
+                let text: String = match self.core.library.as_ref().map(|l| l.messages.line()) {
                     Some(why) if !why.is_empty() => {
                         format!("{name} could not be added to the Library · {why}")
                     }
                     _ => format!("{name} could not be added to the Library"),
                 };
-                self.messages.fail(text);
+                self.core.messages.fail(text);
             }
         }
     }
     pub(in crate::app) fn develop_catalog_photo(&mut self, id: PhotoId) {
-        let Some(p) = self.library.as_ref().and_then(|l| l.photo(id)).cloned() else {
+        let Some(p) = self
+            .core
+            .library
+            .as_ref()
+            .and_then(|l| l.photo(id))
+            .cloned()
+        else {
             return;
         };
         let exists = p.path.is_file();
-        if exists && let Some(l) = &mut self.library {
+        if exists && let Some(l) = &mut self.core.library {
             l.found(&p.path);
         }
-        let from = self.library.as_ref().map(|l| l.develop_from(&p, exists));
+        let from = self
+            .core
+            .library
+            .as_ref()
+            .map(|l| l.develop_from(&p, exists));
         if let Some(Err(refusal)) = from {
             // In the top bar, so the click is seen to have been answered, and the
             // right-click it may ask for can be made at once.
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{} can't be opened: {}",
                 p.filename,
                 refusal.detail()
@@ -985,10 +942,10 @@ impl Editor {
             return;
         }
         // Already open, e.g. in the Loupe: Develop shows it as it is.
-        if self.document.catalog_photo == Some(id)
-            && (self.document.full().is_some() || self.document.loading())
+        if self.core.document.catalog_photo == Some(id)
+            && (self.core.document.full().is_some() || self.core.document.loading())
         {
-            if let Some(l) = &mut self.library {
+            if let Some(l) = &mut self.core.library {
                 l.make_active(id)
             }
             // Zoomed in past Fit meanwhile (the zoom is shared): Crop cannot stay open.
@@ -1002,13 +959,13 @@ impl Editor {
             {
                 self.view.set_tool(crate::app::develop::state::Tool::None);
             }
-            self.module = Module::Develop;
+            self.core.module = Module::Develop;
             return;
         }
         if !self.ready_for_catalog() {
             return;
         }
-        if let Some(l) = &mut self.library {
+        if let Some(l) = &mut self.core.library {
             l.make_active(id)
         }
         self.open_raw(p.path, Some(id));
@@ -1017,20 +974,20 @@ impl Editor {
     /// photo's Lightroom edit is (`crate::edits`): the starting point, not an
     /// unsaved change.
     pub(in crate::app) fn apply_lightroom_edits(&mut self, text: &str) {
-        let Some(m) = &self.document.metadata else {
+        let Some(m) = &self.core.document.metadata else {
             return;
         };
-        let result =
-            crate::edits::Start::Lightroom(text.to_owned()).resolve(m, &self.document.profiles);
+        let result = crate::edits::Start::Lightroom(text.to_owned())
+            .resolve(m, &self.core.document.profiles);
         match result {
             Ok(crate::edits::Resolved {
                 recipe: r,
                 warnings,
                 ..
             }) => {
-                self.document.edit.settle_start(r);
+                self.core.document.edit.settle_start(r);
                 // Short for the status bar; the full list shows on hover.
-                self.document.lightroom_notice = if warnings.is_empty() {
+                self.core.document.lightroom_notice = if warnings.is_empty() {
                     "Lightroom edit applied".into()
                 } else {
                     format!(
@@ -1042,13 +999,15 @@ impl Editor {
             }
             Err(e) => {
                 // Lightroom's edit starts from Adobe Default, not the raw defaults.
-                self.document
+                self.core
+                    .document
                     .edit
                     .settle_start(crate::model::recipe::Recipe::with_profiles(
                         m,
-                        &self.document.profiles,
+                        &self.core.document.profiles,
                     ));
-                self.document.lightroom_notice = format!("Lightroom settings not applied: {e:#}")
+                self.core.document.lightroom_notice =
+                    format!("Lightroom settings not applied: {e:#}")
             }
         }
     }
@@ -1063,40 +1022,46 @@ impl Editor {
                 self.modal = Some(crate::app::Modal::RemoveCopy(id));
                 return;
             }
-            _ if self.activity.is_busy() => {
-                self.messages
+            _ if self.core.activity.is_busy() => {
+                self.core
+                    .messages
                     .warn("Virtual copy not made: wait for the work in progress to finish.");
                 return;
             }
             // Flushing says why the edit was not saved.
             _ if !self.flush() => {
-                self.messages
+                self.core
+                    .messages
                     .fail("Virtual copy not made: unsaved changes could not be saved first.");
                 return;
             }
-            CopyAction::Create(id) => self.library.as_mut().map(|l| {
+            CopyAction::Create(id) => self.core.library.as_mut().map(|l| {
                 l.create_virtual_copy(id)
                     .map(|made| made.listed.is_ok().then_some(made.value))
             }),
             CopyAction::SetMaster(id) => self
+                .core
                 .library
                 .as_mut()
                 .map(|l| l.set_copy_as_master(id).map(|_| None)),
         };
-        let (Some(result), Some(library)) = (result, &mut self.library) else {
+        let (Some(result), Some(library)) = (result, &mut self.core.library) else {
             return;
         };
         match result {
             Ok(open) => {
-                self.messages.absorb(&mut library.messages);
+                self.core.messages.absorb(&mut library.messages);
                 // A copy the Library could not list yet is not opened.
                 if let Some(id) = open
-                    && self.module == Module::Develop
+                    && self.core.module == Module::Develop
                 {
                     self.develop_catalog_photo(id);
                 }
             }
-            Err(e) => self.messages.fail(format!("Virtual copy failed: {e:#}")),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Virtual copy failed: {e:#}")),
         }
     }
     /// Create Collection with Make new virtual copies: the open edit is
@@ -1106,18 +1071,20 @@ impl Editor {
         &mut self,
         asked: crate::app::library::NewCollection,
     ) {
-        if self.activity.is_busy() {
-            self.messages
+        if self.core.activity.is_busy() {
+            self.core
+                .messages
                 .warn("Collection not made: wait for the work in progress to finish.");
             return;
         }
         // Flushing says why the edit was not saved.
         if !self.flush() {
-            self.messages
+            self.core
+                .messages
                 .fail("Collection not made: unsaved changes could not be saved first.");
             return;
         }
-        let Some(library) = &mut self.library else {
+        let Some(library) = &mut self.core.library else {
             return;
         };
         match library.create_collection(false, &asked.name, asked.parent, &asked.photos, true) {
@@ -1131,7 +1098,7 @@ impl Editor {
                 .messages
                 .fail(format!("Collections not changed: {e:#}")),
         }
-        self.messages.absorb(&mut library.messages);
+        self.core.messages.absorb(&mut library.messages);
     }
     /// Asks before removing a virtual copy, as Lightroom does; a copy shown
     /// in Develop gives way to its master.
@@ -1139,7 +1106,13 @@ impl Editor {
         let Some(crate::app::Modal::RemoveCopy(id)) = self.modal else {
             return;
         };
-        let Some(photo) = self.library.as_ref().and_then(|l| l.photo(id)).cloned() else {
+        let Some(photo) = self
+            .core
+            .library
+            .as_ref()
+            .and_then(|l| l.photo(id))
+            .cloned()
+        else {
             self.modal = None;
             return;
         };
@@ -1210,12 +1183,12 @@ impl Editor {
         if !self.ready_for_catalog() {
             return;
         }
-        let Some(library) = &mut self.library else {
+        let Some(library) = &mut self.core.library else {
             return;
         };
         // Confirmed after another catalog opened: its ids are not these.
         if library.session.catalog().location() != &removal.catalog {
-            self.messages.warn(format!(
+            self.core.messages.warn(format!(
                 "{} was not removed: another catalog is open now",
                 removal.name
             ));
@@ -1223,8 +1196,8 @@ impl Editor {
         }
         if let Some(root) = removal.empty_root {
             match library.remove_empty_root(root, &removal.name) {
-                Ok(()) => self.messages.absorb(&mut library.messages),
-                Err(e) => self.messages.fail(format!("Root not removed: {e:#}")),
+                Ok(()) => self.core.messages.absorb(&mut library.messages),
+                Err(e) => self.core.messages.fail(format!("Root not removed: {e:#}")),
             }
             return;
         }
@@ -1232,10 +1205,10 @@ impl Editor {
             // Removed, even if the catalog could not be read again: their ids
             // may be given to new photos, so nothing may keep them.
             Ok(removed) => {
-                self.messages.absorb(&mut library.messages);
+                self.core.messages.absorb(&mut library.messages);
                 for &id in &removed.value {
                     self.forget_preview_intent(id);
-                    self.undo_log.forget_photo(id);
+                    self.core.undo_log.forget_photo(id);
                 }
                 // The reference goes with them, even open as the document
                 // too, where reloading it would keep it.
@@ -1247,6 +1220,7 @@ impl Editor {
                     self.clear_reference();
                 }
                 if self
+                    .core
                     .document
                     .catalog_photo
                     .is_some_and(|id| removed.value.contains(&id))
@@ -1254,27 +1228,27 @@ impl Editor {
                     self.close_removed_document();
                 }
             }
-            Err(e) => self.messages.fail(format!("Folder not removed: {e:#}")),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Folder not removed: {e:#}")),
         }
     }
     /// Closes the open photo, removed from the catalog or its unsaved change
     /// discarded, and shows the Library.
     pub(in crate::app) fn close_removed_document(&mut self) {
         self.close_document();
-        self.module = Module::Library;
+        self.core.module = Module::Library;
     }
     /// Closes the open photo, leaving no photo open: nothing may save into it, nor
     /// a load still under way bring it back, and its picture, preset previews,
     /// tools and selection go with it. Opening another photo instead goes through
     /// `load_raw`, whose new load supersedes this one's.
     pub(in crate::app) fn close_document(&mut self) {
-        self.messages.document_closed();
         self.selection.clear_document();
         self.ai_remove.clear_document();
-        self.document.close();
+        self.core.close_document_core();
         self.preview.clear_document();
-        self.presets.clear_document();
-        self.looks.clear_document();
         self.view.clear_document();
     }
     /// Asks before Read Metadata from Files, as Lightroom does: it replaces
@@ -1307,18 +1281,18 @@ impl Editor {
         if !read || !self.ready_for_catalog() {
             return;
         }
-        let Some(library) = &mut self.library else {
+        let Some(library) = &mut self.core.library else {
             return;
         };
         library.read_metadata_from_files(&ids).ok();
-        self.messages.absorb(&mut library.messages);
+        self.core.messages.absorb(&mut library.messages);
     }
     /// Removes virtual copy `id` once confirmed.
     pub(in crate::app) fn remove_virtual_copy(&mut self, id: PhotoId) {
         if !self.ready_for_catalog() {
             return;
         }
-        let Some(library) = &mut self.library else {
+        let Some(library) = &mut self.core.library else {
             return;
         };
         match library.remove_virtual_copy(id) {
@@ -1326,25 +1300,26 @@ impl Editor {
             // be given to the next new photo, so nothing may keep it.
             Ok(removed) => {
                 let master = removed.value;
-                self.messages.absorb(&mut library.messages);
+                self.core.messages.absorb(&mut library.messages);
                 self.forget_preview_intent(id);
-                self.undo_log.forget_photo(id);
+                self.core.undo_log.forget_photo(id);
                 // The reference, when it was this copy, goes with it.
                 self.load_reference();
-                if self.document.catalog_photo == Some(id) {
+                if self.core.document.catalog_photo == Some(id) {
                     // Removed from Develop: show its master there instead.
                     if let Some(master) = master
-                        && self.module == Module::Develop
+                        && self.core.module == Module::Develop
                     {
                         self.develop_catalog_photo(master);
                     }
                     // Nothing may save into the removed copy, nor its load refill it.
-                    if self.document.catalog_photo == Some(id) {
+                    if self.core.document.catalog_photo == Some(id) {
                         self.close_removed_document();
                     }
                 }
             }
             Err(e) => self
+                .core
                 .messages
                 .fail(format!("Virtual copy not removed: {e:#}")),
         }
@@ -1390,6 +1365,7 @@ pub(in crate::app) mod folder_sync;
 #[cfg(test)]
 mod import_catalog_tests;
 pub(in crate::app) mod onboarding;
+pub(crate) use rawmakase_app::app::catalog::types;
 
 /// Opens the catalog the user chose (Open, New, the one opened last), then
 /// deletes the backups earlier upgrades left beside it
@@ -1409,18 +1385,18 @@ pub(in crate::app) fn open_for_user(
 /// has got: it can take a while on a large catalog.
 pub(in crate::app) fn upgrade_progress<'a>(
     tx: &'a std::sync::mpsc::Sender<Event>,
-    ctx: &'a egui::Context,
+    wake: &'a Wake,
 ) -> impl FnMut(crate::catalog::OpeningProgress) + 'a {
     move |progress| {
         let _ = tx.send(Event::CatalogWorking(progress.to_string()));
-        ctx.request_repaint();
+        wake();
     }
 }
 
 /// Says on the Library's status line what Import from Another Catalog added from
 /// catalog `name`, and what it left out and why.
 fn catalog_imported(mut event: Event, name: &str, added: &crate::catalog::CatalogImport) -> Event {
-    let Event::CatalogReady(Ok(library)) = &mut event else {
+    let Event::CatalogReady(Ok(ready)) = &mut event else {
         return event;
     };
     let photos = |n: usize| {
@@ -1448,7 +1424,7 @@ fn catalog_imported(mut event: Event, name: &str, added: &crate::catalog::Catalo
     .map(|(files, why)| format!("{} {why}", photos(files.len())))
     .collect();
     if left.is_empty() {
-        library.messages.done(said);
+        ready.messages.done(said);
     } else {
         let detail = added
             .missing
@@ -1457,7 +1433,7 @@ fn catalog_imported(mut event: Event, name: &str, added: &crate::catalog::Catalo
             .map(|f| f.display().to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        library
+        ready
             .messages
             .warn_with_detail(format!("{said} Not imported: {}.", left.join(", ")), detail);
     }
@@ -1466,8 +1442,8 @@ fn catalog_imported(mut event: Event, name: &str, added: &crate::catalog::Catalo
 /// A Lightroom catalog just imported and opened: says how many of its smart
 /// collections have rules RAWmakase can't evaluate.
 fn imported(mut event: Event) -> Event {
-    if let Event::CatalogReady(Ok(library)) = &mut event {
-        library.note_unsupported_smart();
+    if let Event::CatalogReady(Ok(ready)) = &mut event {
+        ready.note_unsupported_smart = true;
     }
     event
 }

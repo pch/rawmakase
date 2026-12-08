@@ -153,15 +153,17 @@ pub(in crate::app::develop::panels::inspector) fn show(
             // Browse looks sits at the drop-down's right, as wide as it is tall.
             let side = crate::app::ui::widgets::DROPDOWN_HEIGHT;
             let browse = side + ui.spacing().item_spacing.x;
-            crate::app::ui::widgets::named_menu(crate::app::ui::widgets::dropdown(ui, "camera-profile")
-                .width(ui.available_width() - browse)
-                // Leave room for the import actions as well as the profiles.
-                .height(size::MENU * 12.)
-                .selected_text(r.profile.as_ref().map_or_else(
-                    || matrix.to_owned(),
-                    |p| profile_groups.entry(p).title,
-                ))
-                .show_ui(ui, |ui| {
+            let menu_width = (ui.available_width() - browse).max(0.);
+            ui.allocate_ui(Vec2::new(menu_width, side), |ui| {
+                crate::app::ui::widgets::named_menu(crate::app::ui::widgets::dropdown(ui, "camera-profile")
+                    .width(menu_width)
+                    // Leave room for the import actions as well as the profiles.
+                    .height(size::MENU * 12.)
+                    .selected_text(r.profile.as_ref().map_or_else(
+                        || matrix.to_owned(),
+                        |p| profile_groups.entry(p).title,
+                    ))
+                    .show_ui(ui, |ui| {
                     if !rendered && ui.selectable_value(&mut r.profile, None, matrix).hovered() {
                         actions.push(Action::ProfileHovered(None));
                     }
@@ -242,7 +244,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
                         actions.push(Action::FitCameraLook);
                         ui.close();
                     }
-                }), "Profile");
+                    }), "Profile");
+            });
             if browse_looks_button(ui, side)
                 .on_hover_text("Browse looks: every profile and look as a thumbnail of this photo")
                 .clicked()
@@ -272,16 +275,45 @@ pub(in crate::app::develop::panels::inspector) fn show(
             });
         }
         if !profile_errors.is_empty() {
+            // Under the controls where both the note and (when shown) the
+            // import button fit there, and from the panel's edge in a narrow
+            // panel; the note keeps to its button and wraps if even that is
+            // too narrow.
+            const IMPORT: &str = "Import Adobe base profile";
+            let note = format!("{} profiles unavailable", profile_errors.len());
+            let note_width = ui
+                .painter()
+                .layout_no_wrap(
+                    note.clone(),
+                    egui::TextStyle::Small.resolve(ui.style()),
+                    egui::Color32::PLACEHOLDER,
+                )
+                .size()
+                .x;
+            let needed = if adobe.is_empty() {
+                note_width
+            } else {
+                note_width.max(crate::app::ui::widgets::button_width(ui, IMPORT))
+            };
+            let indent = if control_left(ui) + needed <= ui.available_width() {
+                control_left(ui)
+            } else {
+                0.
+            };
             ui.horizontal(|ui| {
-                ui.add_space(control_left(ui));
-                ui.small(format!("{} profiles unavailable", profile_errors.len()))
+                if indent > 0. {
+                    ui.add_space(indent);
+                }
+                ui.add(egui::Label::new(egui::RichText::new(note).small()).wrap())
                     .on_hover_text(profile_errors.join("\n"));
             });
             // On a line of its own, so it never widens the panel.
             if !adobe.is_empty() {
                 ui.horizontal(|ui| {
-                    ui.add_space(control_left(ui));
-                    if ui.small_button("Import Adobe base profile").clicked() {
+                    if indent > 0. {
+                        ui.add_space(indent);
+                    }
+                    if ui.add(egui::Button::new(IMPORT).small().wrap()).clicked() {
                         actions.push(Action::ImportAdobe);
                     }
                 });
@@ -488,8 +520,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
             if let Some(slider) = auto {
                 actions.push(Action::Auto(AutoKind::Slider(slider)));
             }
-            // Lightroom's threshold view while the slider is held with Alt; each
-            // frame that draws Develop clears it (`Editor::begin_develop_frame`).
+            // Lightroom's threshold view while the slider is held with Alt; when
+            // Develop's detail pass stops drawing it, `Editor::draw` clears
+            // `view.alt_view` (`src/app/shell/workspace.rs`).
             if event == SliderEvent::AltHeld
                 && let Some(side) = clipping::threshold_side(id)
             {

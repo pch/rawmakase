@@ -323,7 +323,7 @@ impl Presentation {
     }
 
     /// Frees uploaded CPU-HDR textures for any [`Slot`] that `hdr_preview` no
-    /// longer holds (typically called right after [`HdrPreview::sweep`]).
+    /// longer holds (typically called right after [`HdrPreview::sync_slots`]).
     pub(in crate::app) fn sweep_hdr(&mut self, hdr_preview: &HdrPreview) {
         let Some(state) = self.render_state.as_ref() else {
             for slot in &mut self.cache.hdr_slots {

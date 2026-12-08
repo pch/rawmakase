@@ -321,8 +321,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("session.json");
         let mut editor = Editor::with_context(&ctx, None, Default::default(), Some(file.clone()));
-        editor.module = crate::app::Module::Develop;
-        editor.document.set_image(crate::app::testing::blue_image());
+        editor.core.module = crate::app::Module::Develop;
+        editor
+            .core
+            .document
+            .set_image(crate::app::testing::blue_image());
         // Large enough a view that the photo fits above 12.5%.
         editor.view.viewport = Vec2::new(1000., 800.);
         let frame = |editor: &mut Editor, events: Vec<egui::Event>| {
@@ -454,7 +457,7 @@ mod tests {
                             crate::app::ui::icons::install(ui.ctx());
                             let mut e =
                                 Editor::with_context(ui.ctx(), None, Default::default(), None);
-                            e.module = crate::app::Module::Develop;
+                            e.core.module = crate::app::Module::Develop;
                             e.view.last_fit = Some(0.2);
                             e.view.zoom.set(level);
                             e

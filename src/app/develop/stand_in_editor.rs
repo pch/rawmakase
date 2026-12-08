@@ -8,7 +8,7 @@ use eframe::egui;
 impl Editor {
     /// What a catalog photo's stored preview would be named by now.
     fn stand_in_for(&self, photo: PhotoId) -> Option<Wanted> {
-        let library = self.library.as_ref()?;
+        let library = self.core.library.as_ref()?;
         let path = library.photo(photo)?.path.clone();
         let record = library.session.catalog().edit_record(photo).ok()?;
         // A JPEG, TIFF or PNG without an edit is shown as its file is, and never
@@ -24,7 +24,7 @@ impl Editor {
                 &record,
                 self.core.raw_defaults(),
                 self.core.profile_library(),
-                self.session.demosaic,
+                self.core.session.demosaic,
             ),
             monitor: self.view.display_profile(),
         })
@@ -68,8 +68,8 @@ impl Editor {
     pub(in crate::app) fn stand_in_ready(&mut self, ctx: &egui::Context, stand_in: StandIn) {
         match stand_in.load {
             Some(load) => {
-                if load == self.document.load_id()
-                    && self.document.catalog_photo == Some(stand_in.wanted.photo)
+                if load == self.core.document.load_id()
+                    && self.core.document.catalog_photo == Some(stand_in.wanted.photo)
                     && !self.preview.live()
                 {
                     self.show_stand_in(ctx, stand_in.image);
@@ -109,7 +109,7 @@ impl Editor {
     /// An offline RAW in the Loupe shows its stored Standard preview: its
     /// identity, worked out once each time the Loupe comes to it.
     pub(in crate::app) fn loupe_stored_preview(&mut self) {
-        let Some(library) = &self.library else {
+        let Some(library) = &self.core.library else {
             return;
         };
         let offline = library.loupe_offline_developed();
@@ -119,7 +119,7 @@ impl Editor {
         let stored = offline
             .and_then(|id| self.stand_in_for(id))
             .map(|w| (w.photo, w.identity));
-        if let Some(library) = &mut self.library {
+        if let Some(library) = &mut self.core.library {
             // A photo without one is asked about once, as `None` under its id.
             library.set_loupe_stored(stored.or(offline.map(|id| (id, String::new()))));
         }

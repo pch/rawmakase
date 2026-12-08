@@ -44,7 +44,7 @@ use crate::app::Editor;
 use crate::app::develop::state::Tool;
 use crate::app::ui::design::space;
 use crate::catalog::PhotoId;
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{self, Pos2, Rect, Vec2};
 
 /// The side of the square of the scope frame's pixels a point reads the mean of.
 pub(in crate::app) const SIDE: u32 = 3;
@@ -400,7 +400,7 @@ impl Editor {
     pub(in crate::app) fn places_sample_points(&self) -> bool {
         self.view.sample_points.on
             && self.view.vectorscope.shown
-            && self.module == crate::app::Module::Develop
+            && self.core.module == crate::app::Module::Develop
             && self.view.is(Tool::None)
             && !self.view.compare.shows_before()
             && !self.view.compare.before_only()
@@ -572,17 +572,9 @@ fn ring(ui: &egui::Ui, shown: Shown, at: [f32; 2], strength: f32) {
     // Clipped to the photo's own pane: the reference's sits in its panel,
     // outside the viewport's clip.
     let painter = egui::Painter::new(ui.ctx().clone(), ui.layer_id(), shown.clip);
-    let dark = Color32::from_black_alpha(140).gamma_multiply(strength);
-    let light = Color32::from_white_alpha(235).gamma_multiply(strength);
-    let tick = radius * 0.6 + 2.;
-    let ticks = [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y]
-        .map(|axis| [at + axis * (radius + 1.), at + axis * (radius + 1. + tick)]);
-    for (width, ink) in [(2.5, dark), (1., light)] {
-        painter.circle_stroke(at, radius, Stroke::new(width, ink));
-        for segment in ticks {
-            painter.line_segment(segment, Stroke::new(width, ink));
-        }
-    }
+    let mut scene = crate::app::develop::tools::overlay_scene::OverlayScene::new();
+    scene.push_sample_point_ring([at.x, at.y], radius, strength);
+    crate::app::develop::tools::overlay::paint_scene(&painter, &scene);
 }
 
 #[cfg(test)]
@@ -795,7 +787,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut e, _) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
-        e.module = crate::app::Module::Develop;
+        e.core.module = crate::app::Module::Develop;
         assert!(!e.view.vectorscope.shown);
         e.view.set_tool(Tool::Remove);
         e.sample_points_command();

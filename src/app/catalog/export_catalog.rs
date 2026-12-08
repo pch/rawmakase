@@ -9,20 +9,12 @@
 //! that waits for one starts meanwhile, and its end (success, failure or
 //! panic) always ends it. Quitting meanwhile leaves no catalog at the name
 //! chosen: at most a hidden folder beside it with the unfinished copy.
+pub(crate) use super::types::Exported;
 use crate::app::Editor;
 use crate::app::library::{CatalogExportRequest, FolderRemoval};
 use crate::app::ui::widgets::confirm_modal;
 use crate::app::worker::Event;
 use crate::catalog::CatalogExport;
-
-/// What Export as Catalog wrote.
-#[derive(Debug)]
-pub(crate) struct Exported {
-    pub(crate) export: CatalogExport,
-    /// For a folder, removing it from the catalog it was exported from, only
-    /// while it is still what was exported.
-    pub(crate) removal: Option<FolderRemoval>,
-}
 
 /// What the dialog after an export was closed with.
 #[derive(Clone, Copy, PartialEq)]
@@ -35,13 +27,14 @@ enum Next {
 impl Editor {
     /// Saves the open edit, asks where to write the catalog and writes it.
     pub(in crate::app) fn export_as_catalog(&mut self, request: CatalogExportRequest) {
-        if !self.ready_for_catalog() || !self.activity.begin_dialog() {
-            self.messages
+        if !self.ready_for_catalog() || !self.core.activity.begin_dialog() {
+            self.core
+                .messages
                 .warn("Export as Catalog waits for the work in progress");
             return;
         }
-        let Some(library) = &self.library else {
-            self.activity.finish_dialog();
+        let Some(library) = &self.core.library else {
+            self.core.activity.finish_dialog();
             return;
         };
         let catalog = library.session.catalog().location().clone();
@@ -68,8 +61,8 @@ impl Editor {
     ) {
         let ctx = self.context.clone();
         crate::app::task::spawn(
-            self.tx.clone(),
-            ctx.clone(),
+            self.core.tx.clone(),
+            self.core.wake.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<Option<Exported>> {
                     let _ = tx.send(Event::CatalogWorking(format!(
@@ -96,11 +89,11 @@ impl Editor {
 
     /// Shows what an export wrote, or why it failed.
     pub(in crate::app) fn catalog_exported(&mut self, result: Result<Option<Exported>, String>) {
-        self.core.catalog_work = None;
-        self.activity.finish_dialog();
+        self.core.set_catalog_work(None);
+        self.core.activity.finish_dialog();
         match result {
             Ok(Some(exported)) => {
-                self.messages.note(format!(
+                self.core.messages.note(format!(
                     "Exported {} to {}",
                     photos(exported.export.photos),
                     exported.export.path.display()
@@ -108,7 +101,10 @@ impl Editor {
                 self.modal = Some(crate::app::Modal::CatalogExported(Box::new(exported)));
             }
             Ok(None) => {}
-            Err(e) => self.messages.fail(format!("Export as Catalog failed: {e}")),
+            Err(e) => self
+                .core
+                .messages
+                .fail(format!("Export as Catalog failed: {e}")),
         }
     }
 

@@ -99,6 +99,7 @@ impl Editor {
             Source::Hdr(m) => (Some(m.histogram.clone()), None),
             Source::Sdr(why) => (None, why),
         };
+        let master_judges = self.hdr_master_judges();
         let headroom = self.view.hdr_display.shown_headroom();
         let x_at = |f: f32| rect.left() + f * rect.width();
         let line = |x: f32| [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())];
@@ -157,22 +158,61 @@ impl Editor {
             segment(v[0].0, v[1].0, pair(v[1].1, v[2].1));
             segment(v[1].0, v[2].0, colors[v[2].1]);
         }
-        // The warning shown this frame: a frame clears the hovered triangle's, which
-        // the triangle sets again only once drawn, below, so its hover counts here,
-        // read as egui will answer it then (not the pointer's position: a drag
-        // carried over a triangle, or a disabled one, isn't hovered).
-        let mut warning = self.view.clipping.overlay();
-        for side in ClipSide::BOTH {
-            let id = triangle_id(ui, side);
-            // Its last widget's enabled state, not this one's: a histogram disabled
-            // this frame (Before alone) hovers nothing.
-            if ui.is_enabled() && ui.ctx().read_response(id).is_some_and(|r| r.hovered()) {
-                match side {
-                    ClipSide::Shadows => warning.shadows = true,
-                    ClipSide::Highlights => warning.highlights = true,
-                }
+        // Register interactions before painting the overlays, region and triangles:
+        // tone drag first so the triangles sit above it in hit-testing and keep
+        // their clicks and hovers, then the triangles so this frame's click and
+        // hover update `self.view.clipping` before the HDR tint and Visualize HDR
+        // stops read it.
+        let triangles = ClipSide::BOTH.map(|side| ClipTriangle::new(rect, side));
+        let mut tone_draft = self.begin_draft();
+        let mut tone_step = crate::app::develop::step_name::StepName::default();
+        let (region, drag) = tone_drag_ui(
+            ui,
+            &mut tone_step,
+            rect,
+            &triangles.map(|t| t.hit),
+            &mut self.view.tone_drag,
+            &mut tone_draft,
+        );
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+        self.commit_pointer_draft(
+            crate::app::develop::gestures::id::TONE_DRAG,
+            primary_down,
+            drag_cancelled,
+            tone_step.take(),
+            tone_draft,
+        );
+        // The histogram's menu shows or hides the scopes. It hangs on the drag's
+        // own response: a widget under the drag never sees a right-click.
+        crate::app::ui::widgets::context_menu(&drag, |ui| {
+            crate::app::ui::widgets::menu_width(ui, 200.);
+            self.scope_menu_items(ui);
+        });
+        let mut hovered_clip = None;
+        let mut triangle_hovered = [false; 2];
+        for (i, (side, ClipTriangle { hit, .. })) in
+            ClipSide::BOTH.into_iter().zip(triangles).enumerate()
+        {
+            let left = side == ClipSide::Shadows;
+            let response = ui
+                .interact(hit, ui.id().with(("clip", left)), Sense::click())
+                .on_hover_text(if left {
+                    "Show shadow clipping · J shows both"
+                } else {
+                    "Show highlight clipping · J shows both"
+                });
+            if response.clicked() {
+                self.view.toggle_clipping(side);
+            }
+            if response.hovered() {
+                hovered_clip = Some(side);
+                triangle_hovered[i] = true;
             }
         }
+        self.view.clipping.set_hover(hovered_clip);
+        self.egui_views.histogram = true;
+        let warning = self.view.clipping.overlay();
         // Visualize HDR's stops give way to the warning, as on the photo.
         if hdr.is_some() && self.view.visualize_hdr && !warning.any() {
             // Visualize HDR marks each stop's section in the color it gives the
@@ -192,7 +232,7 @@ impl Editor {
                 stop += 1.;
             }
         }
-        if hdr.is_some() {
+        if let Some(h) = &hdr {
             // A dashed line at each whole stop above white, over the bars.
             let mut stop = 1.;
             while stop < HDR_SPAN {
@@ -210,15 +250,13 @@ impl Editor {
                 line(x_at(hdr_x(0.))),
                 Stroke::new(1., palette.tone(Tone::LABEL)),
             );
-            let warned = warning.highlights && self.hdr_threshold().is_some();
-            if let Some(h) = &hdr {
-                for (from, to, fill) in hdr_sections(h, headroom, warned) {
-                    let (x0, x1) = (x_at(hdr_x(from)), x_at(hdr_x(to)));
-                    painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, rect.y_range()), 0., fill);
-                }
+            let warned = warning.highlights && master_judges;
+            for (from, to, fill) in hdr_sections(h, headroom, warned) {
+                let (x0, x1) = (x_at(hdr_x(from)), x_at(hdr_x(to)));
+                painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, rect.y_range()), 0., fill);
             }
             let shown = headroom.log2();
-            if let Some(from) = hdr.as_ref().and_then(|h| beyond_marked_from(h, headroom)) {
+            if let Some(from) = beyond_marked_from(h, headroom) {
                 let x = x_at(hdr_x(from));
                 painter.rect_filled(
                     Rect::from_x_y_ranges(x..=rect.right(), rect.top()..=rect.top() + 3.),
@@ -244,23 +282,6 @@ impl Editor {
                 palette.tone(Tone::LABEL),
             );
         }
-        // After the bars, so the region shows over them; before the triangles,
-        // so their clicks stay theirs.
-        let triangles = ClipSide::BOTH.map(|side| ClipTriangle::new(rect, side));
-        let (region, drag) = tone_drag_ui(
-            ui,
-            &mut self.step_name,
-            rect,
-            &triangles.map(|t| t.hit),
-            &mut self.view.tone_drag,
-            self.document.edit.recipe_mut(),
-        );
-        // The histogram's menu shows or hides the scopes. It hangs on the drag's
-        // own response: a widget under the drag never sees a right-click.
-        crate::app::ui::widgets::context_menu(&drag, |ui| {
-            crate::app::ui::widgets::menu_width(ui, 200.);
-            self.scope_menu_items(ui);
-        });
         if let Some(region) = region {
             let [from, to] = region.span();
             painter.rect_filled(
@@ -275,26 +296,13 @@ impl Editor {
         // Clipping triangles, as Lightroom's: each lit in the colors of the
         // channels clipping at its end; a click toggles its warning, hovering
         // shows it while the pointer stays, and J toggles both.
-        let master_judges = self.hdr_threshold().is_some();
-        for (side, ClipTriangle { corner, dir, hit }) in ClipSide::BOTH.into_iter().zip(triangles) {
-            let left = side == ClipSide::Shadows;
-            let response = ui
-                .interact(hit, triangle_id(ui, side), Sense::click())
-                .on_hover_text(if left {
-                    "Show shadow clipping · J shows both"
-                } else {
-                    "Show highlight clipping · J shows both"
-                });
-            if response.clicked() {
-                self.view.toggle_clipping(side);
-            }
-            if response.hovered() {
-                self.view.clipping.set_hover(Some(side));
-            }
+        for (i, (side, ClipTriangle { corner, dir, .. })) in
+            ClipSide::BOTH.into_iter().zip(triangles).enumerate()
+        {
             let on = self.view.clipping.is_on(side);
             let color = triangle_light(&histogram, hdr.as_ref(), side, master_judges)
                 .unwrap_or_else(|| {
-                    palette.tone(if on || response.hovered() {
+                    palette.tone(if on || triangle_hovered[i] {
                         Tone::SECONDARY
                     } else {
                         Tone::OUTLINE_STRONG
@@ -319,15 +327,15 @@ impl Editor {
             format!(
                 "{}   {}",
                 region.label(),
-                region.display(region.value(self.document.edit.recipe()))
+                region.display(region.value(self.core.document.edit.recipe()))
             )
         });
         // So does the RGB readout while the pointer is over the photo.
         let label = palette.tone(Tone::LABEL);
         let readout = self.view.readout.segments().map(|parts| {
+            let [within, beyond] = readout_shades(!ui.visuals().dark_mode);
             let mut job = egui::text::LayoutJob::default();
             for (part, shade) in parts {
-                let [within, beyond] = readout_shades(!ui.visuals().dark_mode);
                 let color = match shade {
                     Shade::Plain => label,
                     Shade::Within => within,
@@ -367,7 +375,8 @@ impl Editor {
             return axis;
         }
         let exif = region_text.unwrap_or_else(|| {
-            self.document
+            self.core
+                .document
                 .metadata
                 .as_ref()
                 .map_or_else(String::new, |m| {
@@ -409,7 +418,7 @@ impl Editor {
         let Some(name) = self.drawer_caption() else {
             return;
         };
-        crate::app::ui::widgets::panel_caption(ui, &name);
+        let header = crate::app::ui::widgets::panel_caption(ui, &name);
         let drawer = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
             drawer_frame().show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
@@ -418,24 +427,23 @@ impl Editor {
         };
         match self.view.tool() {
             Tool::Remove => {
-                return drawer(ui, &mut |ui| {
-                    experimental(ui, UNMEASURED);
-                    self.retouch_panel(ui)
-                });
+                experimental_tag(ui, header, &name, UNMEASURED);
+                return drawer(ui, &mut |ui| self.retouch_panel(ui));
             }
             // An extension's tool: what it says of itself is its panel's.
             Tool::AiRetouch => return drawer(ui, &mut |ui| self.retouch_panel(ui)),
             Tool::RedEye => {
-                return drawer(ui, &mut |ui| {
-                    experimental(ui, RED_EYE_NOTE);
-                    self.red_eye_panel(ui)
-                });
+                experimental_tag(ui, header, &name, RED_EYE_NOTE);
+                return drawer(ui, &mut |ui| self.red_eye_panel(ui));
             }
             Tool::Mask => {
-                return drawer(ui, &mut |ui| {
-                    experimental(ui, UNMEASURED);
-                    self.mask_panel(ui)
-                });
+                if self.selection.running().is_some() {
+                    self.selection_header_progress(ui, header);
+                } else if !self.egui_views.floating_masks && self.mask_list_can_float() {
+                    self.mask_list_location_button(ui, header, true);
+                }
+                ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
+                return self.mask_panel(ui);
             }
             Tool::Crop => {}
             _ => return,
@@ -452,7 +460,7 @@ impl Editor {
             self.crop_frame()
                 .map_or(crate::edit_session::crop::FREE, |photo| {
                     crate::edit_session::crop::aspect_shown(
-                        self.document.edit.recipe().crop,
+                        self.core.document.edit.recipe().crop,
                         photo.into(),
                     )
                 })
@@ -460,9 +468,12 @@ impl Editor {
         let mut action = None;
         let mut chosen = None;
         let mut guides = self.view.crop_guides;
-        let analysing = self.document.straighten.is_running();
-        let r = self.document.edit.recipe_mut();
-        let step = &mut self.step_name;
+        let analysing = self.core.document.straighten.is_running();
+        let mut draft = self.begin_draft();
+        let mut step = crate::app::develop::step_name::StepName::default();
+        crate::app::ui::widgets::take_peeked(ui);
+        let r = &mut draft;
+        let step = &mut step;
         drawer_frame().show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
             // Every control one height, centred on its label, at the Develop
@@ -473,32 +484,34 @@ impl Editor {
                 egui::TextStyle::Button,
                 egui::FontId::proportional(text::LABEL),
             );
-            control_row(ui, "Aspect", |ui| {
-                let w = ui.available_width() - 2. * (CROP_CONTROL + 4.);
+            let aspect_controls = |ui: &mut egui::Ui| {
+                let w = (ui.available_width() - 2. * (CROP_CONTROL + 4.)).max(0.);
                 if aspect_lock(ui, locked).clicked() {
                     action = Some(CropAction::ToggleLock);
                 }
-                crate::app::ui::widgets::keep_style(ui, |ui| {
-                    crate::app::ui::widgets::named_menu(
-                        crate::app::ui::widgets::dropdown_of_height(
-                            ui,
-                            "crop-aspect",
-                            CROP_CONTROL,
-                        )
-                        .width(w)
-                        .selected_text(crate::edit_session::crop::aspect_name(shown))
-                        .show_ui(ui, |ui| {
-                            for (aspect, name, _) in crate::edit_session::crop::ASPECTS {
-                                if ui
-                                    .selectable_label(self.view.aspect == aspect, name)
-                                    .clicked()
-                                {
-                                    chosen = Some(aspect);
+                ui.allocate_ui(Vec2::new(w, CROP_CONTROL), |ui| {
+                    crate::app::ui::widgets::keep_style(ui, |ui| {
+                        crate::app::ui::widgets::named_menu(
+                            crate::app::ui::widgets::dropdown_of_height(
+                                ui,
+                                "crop-aspect",
+                                CROP_CONTROL,
+                            )
+                            .width(w)
+                            .selected_text(crate::edit_session::crop::aspect_name(shown))
+                            .show_ui(ui, |ui| {
+                                for (aspect, name, _) in crate::edit_session::crop::ASPECTS {
+                                    if ui
+                                        .selectable_label(self.view.aspect == aspect, name)
+                                        .clicked()
+                                    {
+                                        chosen = Some(aspect);
+                                    }
                                 }
-                            }
-                        }),
-                        "Aspect",
-                    );
+                            }),
+                            "Aspect",
+                        );
+                    });
                 });
                 if crop_icon_button(
                     ui,
@@ -510,7 +523,12 @@ impl Editor {
                 {
                     action = Some(CropAction::Swap);
                 }
-            });
+            };
+            if ui.available_width() - control_left(ui) - 2. * (CROP_CONTROL + 4.) >= 90. {
+                control_row(ui, "Aspect", aspect_controls);
+            } else {
+                stacked_control(ui, "Aspect", aspect_controls);
+            }
             crate::model::edit::change_setting(r, ParameterId::Straighten, None, |r| {
                 setting_slider(ui, step, ParameterId::Straighten, &mut r.straighten, 0.)
             });
@@ -564,51 +582,99 @@ impl Editor {
                     }
                 }
             });
+            let mut show_inline = false;
             control_row(ui, "Overlay", |ui| {
-                let show = 72.;
-                crate::app::ui::widgets::named_menu(
-                    crate::app::ui::widgets::dropdown_of_height(ui, "crop-guide", CROP_CONTROL)
-                        .width(ui.available_width() - show - 4.)
-                        .selected_text(guides.guide().name())
+                let show = 88.;
+                show_inline = ui.available_width() >= 180.;
+                let guide_width = if show_inline {
+                    ui.available_width() - show - 4.
+                } else {
+                    ui.available_width()
+                };
+                // A drop-down widens to its text up to the room it's given, so
+                // a long overlay name would push Show past the panel's edge:
+                // give it only its share of the row, as the aspect's has.
+                ui.allocate_ui(Vec2::new(guide_width.max(0.), CROP_CONTROL), |ui| {
+                    crate::app::ui::widgets::keep_style(ui, |ui| {
+                        crate::app::ui::widgets::named_menu(
+                            crate::app::ui::widgets::dropdown_of_height(
+                                ui,
+                                "crop-guide",
+                                CROP_CONTROL,
+                            )
+                            .width(guide_width)
+                            .selected_text(guides.guide().name())
+                            .show_ui(ui, |ui| {
+                                for guide in Guide::ALL {
+                                    if ui
+                                        .selectable_label(guides.guide() == guide, guide.name())
+                                        .clicked()
+                                    {
+                                        guides.pick(guide);
+                                    }
+                                }
+                            }),
+                            "Overlay",
+                        )
+                        .response
+                        .on_hover_text("O cycles the overlays, Shift+O turns them");
+                    });
+                });
+                if show_inline {
+                    crate::app::ui::widgets::named_menu(
+                        crate::app::ui::widgets::dropdown_of_height(
+                            ui,
+                            "crop-guide-show",
+                            CROP_CONTROL,
+                        )
+                        .width(show)
+                        .selected_text(guides.show().name())
                         .show_ui(ui, |ui| {
-                            for guide in Guide::ALL {
+                            for when in GuideShow::ALL {
                                 if ui
-                                    .selectable_label(guides.guide() == guide, guide.name())
+                                    .selectable_label(guides.show() == when, when.name())
                                     .clicked()
                                 {
-                                    guides.pick(guide);
+                                    guides.set_show(when);
                                 }
                             }
                         }),
-                    "Overlay",
-                )
-                .response
-                .on_hover_text("O cycles the overlays, Shift+O turns them");
-                crate::app::ui::widgets::named_menu(
-                    crate::app::ui::widgets::dropdown_of_height(
-                        ui,
-                        "crop-guide-show",
-                        CROP_CONTROL,
+                        "Show overlay",
                     )
-                    .width(show)
-                    .selected_text(guides.show().name())
-                    .show_ui(ui, |ui| {
-                        for when in GuideShow::ALL {
-                            if ui
-                                .selectable_label(guides.show() == when, when.name())
-                                .clicked()
-                            {
-                                guides.set_show(when);
-                            }
-                        }
-                    }),
-                    "Show overlay",
-                )
-                .response
-                .on_hover_text(
-                    "When the overlay shows: always, with the pointer over the photo, or never",
-                );
+                    .response
+                    .on_hover_text(
+                        "When the overlay shows: always, with the pointer over the photo, or never",
+                    );
+                }
             });
+            if !show_inline {
+                control_row(ui, "Show", |ui| {
+                    crate::app::ui::widgets::named_menu(
+                        crate::app::ui::widgets::dropdown_of_height(
+                            ui,
+                            "crop-guide-show",
+                            CROP_CONTROL,
+                        )
+                        .width(ui.available_width())
+                        .selected_text(guides.show().name())
+                        .show_ui(ui, |ui| {
+                            for when in GuideShow::ALL {
+                                if ui
+                                    .selectable_label(guides.show() == when, when.name())
+                                    .clicked()
+                                {
+                                    guides.set_show(when);
+                                }
+                            }
+                        }),
+                        "Show overlay",
+                    )
+                    .response
+                    .on_hover_text(
+                        "When the overlay shows: always, with the pointer over the photo, or never",
+                    );
+                });
+            }
             ui.add_space(space::S);
             ui.horizontal(|ui| {
                 ui.add_space(control_left(ui));
@@ -646,6 +712,22 @@ impl Editor {
                 );
             });
         });
+        let peeked = crate::app::ui::widgets::take_peeked(ui);
+        if peeked {
+            self.report_peek(
+                (*draft != *self.core.document.edit.recipe()).then(|| draft.into_recipe()),
+            );
+        } else {
+            let primary_down = ui.input(|i| i.pointer.primary_down());
+            let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+            self.commit_pointer_draft(
+                crate::app::develop::gestures::id::INSPECTOR,
+                primary_down,
+                drag_cancelled,
+                step.take(),
+                draft,
+            );
+        }
         self.set_crop_guides(guides);
         if let Some(aspect) = chosen {
             self.choose_aspect(aspect);
@@ -665,38 +747,37 @@ impl Editor {
         ui.add_space(space::S);
         // Lensfun's database as the Lens Corrections panel shows it this frame.
         let lensfun_view = lensfun::View {
-            db: self.lensfun.database(),
-            running: self.lensfun.running(),
-            progress: self.lensfun.progress(),
+            db: self.core.lensfun.database(),
+            running: self.core.lensfun.running(),
+            progress: self.core.lensfun.progress(),
             failure: self
+                .core
                 .lensfun
                 .failure(crate::app::develop::lensfun::Job::Install)
                 .map(str::to_string),
-            suggest: self.lensfun.suggest,
+            suggest: self.core.lensfun.suggest,
         };
         let ai_view = ai_denoise::View {
-            installed: self.ai_denoise_model.installed(),
-            progress: self.ai_denoise_model.progress(),
-            install_failure: self.ai_denoise_model.failure().map(str::to_string),
+            installed: self.core.ai_denoise_model.installed(),
+            progress: self.core.ai_denoise_model.progress(),
+            install_failure: self.core.ai_denoise_model.failure().map(str::to_string),
             megabytes: crate::ai_denoise::pack::megabytes(),
-            status: self.document.ai.status().cloned(),
+            status: self.core.document.ai.status().cloned(),
             unavailable: self
+                .core
                 .document
                 .opened_from_copy()
                 .then_some(crate::app::develop::ai_denoise::CONNECT_FOR_AI_DENOISE),
         };
         // Cached per camera: this scans Adobe's profile folders.
+        let metadata = self.core.document.metadata.clone();
         let profiles = self.core.libraries.profiles.clone();
-        let adobe_key = self
-            .document
-            .metadata
-            .as_ref()
-            .map(|m| (m.make.clone(), m.model.clone()));
-        let adobe: Vec<std::path::PathBuf> = match (&adobe_key, &self.document.metadata) {
+        let adobe_key = metadata.as_ref().map(|m| (m.make.clone(), m.model.clone()));
+        let adobe: Vec<std::path::PathBuf> = match (&adobe_key, &metadata) {
             // A JPEG, TIFF or PNG has its Embedded profile only.
             (Some(key), Some(m)) if !m.is_rendered() => self
                 .core
-                .adobe_profiles
+                .adobe_profiles_mut()
                 .entry(key.clone())
                 .or_insert_with(|| profiles.adobe_installed(m))
                 .clone(),
@@ -705,33 +786,34 @@ impl Editor {
         // Community profiles from the catalogue: matched here, measured once per camera.
         let community_profiles = self.has_catalogue_profiles();
         let community_offer = self.profile_offer();
-        let metadata = self.document.metadata.clone();
-        let profiles = self.document.profiles.clone();
-        let profile_errors = self.document.profile_errors.clone();
-        let profile_groups = self.document.profile_groups.clone();
-        let menu_choices = self.profile_menu.clone();
+        let profiles = self.core.document.profiles.clone();
+        let profile_errors = self.core.document.profile_errors.clone();
+        let profile_groups = self.core.document.profile_groups.clone();
+        let menu_choices = self.core.profile_menu.clone();
         // The Tone Curve's histogram is of what the curves take in, rendered only
         // while its section is open; until it is, Develop's own.
         let output_histogram = self.preview.histogram.bins;
         let curve_histogram_due = self.curve_histogram_due();
         // Auto needs the decoded photo, and runs one estimate at a time.
-        let auto_ready = self.document.full().is_some() && !self.document.auto.is_running();
+        let auto_ready =
+            self.core.document.full().is_some() && !self.core.document.auto.is_running();
         let auto_in_effect = self.auto_in_effect();
         // Upright analyses the photo's full-size image once (`start_upright`: not the
         // half-size draft it opens with) and keeps a correction for every mode.
         let upright_ready =
-            self.document.largest().is_some() && !self.document.upright.is_running();
+            self.core.document.largest().is_some() && !self.core.document.upright.is_running();
         let can_fit_camera_look = self.can_fit_camera_look();
         let fit_camera_look_unavailable = self.camera_look_unavailable();
         let hdr = self.hdr_presentation();
         let hdr_second = self.hdr_side_presentations();
         // A conversion to black & white waiting for the photo to decode.
         let pending_treatment = self
+            .core
             .document
             .pending_treatment
             .as_ref()
             .map(|p| p.treatment);
-        let grading_document = self.document.edit.history().id();
+        let grading_document = self.core.document.edit.history().id();
         let saved_curves = self.saved_curves();
         // The Targeted Adjustment Tool: the sliders a drag is moving, and a target
         // button's click.
@@ -754,83 +836,138 @@ impl Editor {
             hdr_second: &hdr_second,
         };
         let negative_view = panels::negative::View {
-            decoded: self.document.full().is_some(),
-            auto_running: self.document.auto.is_running(),
-            holder_in_crop: self
-                .view
-                .negative_holder
-                .as_ref()
-                .is_some_and(|h| h.holds(self.document.load_id(), self.document.edit.recipe())),
+            decoded: self.core.document.full().is_some(),
+            auto_running: self.core.document.auto.is_running(),
+            holder_in_crop: self.view.negative_holder.as_ref().is_some_and(|h| {
+                h.holds(
+                    self.core.document.load_id(),
+                    self.core.document.edit.recipe(),
+                )
+            }),
         };
         let mut requests = panels::Requests::default();
-        let view = &mut self.view;
-        let step = &mut self.step_name;
-        let curve_histograms = &mut self.curve_histogram;
-        let (r, photo) = self.document.recipe_and_colors();
-        let metadata = metadata.as_ref();
-        requests.add(panels::basic::show(
-            ui,
-            step,
-            r,
-            view,
-            &basic_view,
-            &palette,
-        ));
-        requests.add(panels::tone_curve::show(
-            ui,
-            step,
-            r,
-            view,
-            || {
-                curve_histogram_due
-                    .and_then(|(key, image)| curve_histograms.shown(key, image).map(|h| h.bins))
-                    .unwrap_or(output_histogram)
-            },
-            targeted,
-            &saved_curves,
-        ));
-        requests.add(panels::mixer::show(
-            ui, step, r, view, &photo, targeted, &palette,
-        ));
-        panels::color_grading::show(ui, step, r, view, grading_document);
-        requests.add(panels::detail::show(ui, step, r, view, &ai_view));
-        requests.add(panels::lens_corrections::show(
-            ui,
-            step,
-            r,
-            view,
-            metadata,
-            &lensfun_view,
-            &palette,
-        ));
-        requests.add(panels::transform::show(
-            ui,
-            step,
-            r,
-            view,
-            metadata,
-            upright_ready,
-            &palette,
-        ));
-        panels::effects::show(ui, step, r, metadata);
-        panels::calibration::show(ui, step, r, metadata);
-        // Kept at the bottom (collapsed by default) so Basic stays first for regular photos.
-        requests.add(panels::negative::show(
-            ui,
-            step,
-            r,
-            view,
-            &negative_view,
-            &palette,
-        ));
+        let mut draft = self.begin_draft();
+        let mut step = crate::app::develop::step_name::StepName::default();
+        let mut curve_histogram_drawn = false;
+        crate::app::ui::widgets::take_peeked(ui);
+        {
+            let view = &mut self.view;
+            view.alt_view = None;
+            let curve_histograms = &mut self.core.curve_histogram;
+            let photo = self.core.document.colors();
+            let r = &mut draft;
+            let step = &mut step;
+            let metadata = metadata.as_ref();
+            requests.add(panels::basic::show(
+                ui,
+                step,
+                r,
+                view,
+                &basic_view,
+                &palette,
+            ));
+            requests.add(panels::tone_curve::show(
+                ui,
+                step,
+                r,
+                view,
+                || {
+                    curve_histogram_due
+                        .and_then(|(key, image)| {
+                            curve_histogram_drawn = true;
+                            curve_histograms.shown(key, image).map(|h| h.bins)
+                        })
+                        .unwrap_or(output_histogram)
+                },
+                targeted,
+                &saved_curves,
+            ));
+            requests.add(panels::mixer::show(
+                ui, step, r, view, &photo, targeted, &palette,
+            ));
+            panels::color_grading::show(ui, step, r, view, grading_document);
+            requests.add(panels::detail::show(ui, step, r, view, &ai_view));
+            requests.add(panels::lens_corrections::show(
+                ui,
+                step,
+                r,
+                view,
+                metadata,
+                &lensfun_view,
+                &palette,
+            ));
+            requests.add(panels::transform::show(
+                ui,
+                step,
+                r,
+                view,
+                metadata,
+                upright_ready,
+                &palette,
+            ));
+            panels::effects::show(ui, step, r, metadata);
+            panels::calibration::show(ui, step, r, metadata);
+            // Kept at the bottom (collapsed by default) so Basic stays first for regular photos.
+            requests.add(panels::negative::show(
+                ui,
+                step,
+                r,
+                view,
+                metadata,
+                &negative_view,
+                &palette,
+            ));
+        }
+        self.egui_views.detail = true;
+        self.egui_views.curve_histogram |= curve_histogram_drawn;
         ui.add_space(space::XXL);
-        self.carry_out(requests, ui, &adobe, adobe_key);
+        let peeked = crate::app::ui::widgets::take_peeked(ui);
+        let mut profile_changed = false;
+        if peeked {
+            self.report_peek(
+                (*draft != *self.core.document.edit.recipe()).then(|| draft.into_recipe()),
+            );
+        } else {
+            if let Some(old) = requests.profile_changed_from.take() {
+                profile_changed = true;
+                if self.core.looks.menu_hover.take().is_some() {
+                    self.core.presets.preview = None;
+                }
+                self.apply_profile_treatment(&mut draft, old.as_deref());
+            }
+            let primary_down = ui.input(|i| i.pointer.primary_down());
+            let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
+            self.commit_pointer_draft(
+                crate::app::develop::gestures::id::INSPECTOR,
+                primary_down,
+                drag_cancelled,
+                step.take(),
+                draft,
+            );
+        }
+        self.carry_out(requests, profile_changed, ui, &adobe, adobe_key);
     }
-    /// Carries out what the Develop panels asked for this frame, still during the
-    /// edit frame they were drawn in.
+    /// The Tone Curve histogram due for the edit shown: its key and the decoded
+    /// photo, or `None` while the photo opens.
+    pub(in crate::app) fn curve_histogram_due(
+        &self,
+    ) -> Option<(
+        crate::app::develop::curve_histogram::Key,
+        std::sync::Arc<crate::camera_data::CameraImage>,
+    )> {
+        let image = self.core.document.full()?;
+        let recipe = self.effective_recipe();
+        let ai = self.shown_ai_source(image, &recipe.ai_denoise);
+        Some((
+            crate::app::develop::curve_histogram::Key::new(image, &recipe, ai.as_ref()),
+            image.clone(),
+        ))
+    }
+    /// Carries out what the Develop panels asked for this frame.
     fn carry_out(
         &mut self,
         requests: panels::Requests,
+        profile_changed: bool,
         ui: &egui::Ui,
         adobe: &[std::path::PathBuf],
         adobe_key: Option<(String, String)>,
@@ -861,10 +998,7 @@ impl Editor {
         if let Some(kind) = auto_request {
             self.start_auto(kind);
         }
-        let profile_changed = profile_changed_from.is_some();
-        if let Some(old) = profile_changed_from {
-            self.follow_profile_treatment(old.as_deref());
-        }
+        let _ = profile_changed_from;
         if let Some(treatment) = treatment_request {
             self.set_treatment(treatment);
         }
@@ -901,8 +1035,8 @@ impl Editor {
         if import_profiles {
             self.dialog(FileDialog::CameraProfile, &ui.ctx().clone());
         }
-        if show_community_profiles && let Some(m) = self.document.metadata.clone() {
-            self.profile_download.request(&m);
+        if show_community_profiles && let Some(m) = self.core.document.metadata.clone() {
+            self.core.profile_download.request(&m);
         }
         if let Some(action) = offer_action {
             self.profile_offer_action(action, &ui.ctx().clone());
@@ -916,19 +1050,19 @@ impl Editor {
             }
             Some(ai_denoise::Action::Remove) => self.remove_ai_denoise_model(),
             Some(ai_denoise::Action::Cancel) => {
-                self.ai_denoise_model.cancel();
+                self.core.ai_denoise_model.cancel();
             }
             None => {}
         }
         match lensfun_action {
             Some(lensfun::Action::Download) => {
-                self.lensfun.start(
+                self.core.lensfun.start(
                     crate::app::develop::lensfun::Job::Install,
-                    self.tx.clone(),
-                    ui.ctx().clone(),
+                    self.core.tx.clone(),
+                    self.core.wake.clone(),
                 );
             }
-            Some(lensfun::Action::Cancel) => self.lensfun.cancel(),
+            Some(lensfun::Action::Cancel) => self.core.lensfun.cancel(),
             None => {}
         }
         if let Some(kind) = import_folder {
@@ -943,12 +1077,12 @@ impl Editor {
         if browse_looks {
             self.toggle_browse_looks();
         }
-        self.looks.menu_drawn = true;
+        self.egui_views.look_menu = true;
         if profile_changed {
-            // A choice ends the preview without rendering: the edit frame
-            // renders the changed edit once it ends.
-            if self.looks.menu_hover.take().is_some() {
-                self.presets.preview = None;
+            // A choice ends the preview without rendering: the commit above
+            // renders the changed edit.
+            if self.core.looks.menu_hover.take().is_some() {
+                self.core.presets.preview = None;
             }
         } else {
             match profile_hovered {
@@ -958,10 +1092,10 @@ impl Editor {
         }
         // Manage Profiles may be changing the library the profiles are copied into.
         if import_adobe && self.managing_profiles() {
-            self.messages.warn(
+            self.core.messages.warn(
                 "Not imported: Manage Profiles is changing the profile library. Import again when it finishes.",
             );
-        } else if import_adobe && let Some(m) = self.document.metadata.clone() {
+        } else if import_adobe && let Some(m) = self.core.document.metadata.clone() {
             let result = match self.core.libraries.profiles.destination() {
                 Some(library) => crate::camera_profiles::import_readable(adobe, library),
                 None => Err(anyhow::anyhow!(
@@ -971,9 +1105,9 @@ impl Editor {
             if let Some(key) = adobe_key {
                 // Imported or unreadable, none of them is worth offering again.
                 if result.is_ok() {
-                    self.core.adobe_profiles.insert(key, Vec::new());
+                    self.core.adobe_profiles_mut().insert(key, Vec::new());
                 } else {
-                    self.core.adobe_profiles.remove(&key);
+                    self.core.adobe_profiles_mut().remove(&key);
                 }
             }
             match result {
@@ -988,21 +1122,24 @@ impl Editor {
                     reasons.dedup();
                     let reasons = reasons.join("; ");
                     match (done.imported.len(), done.skipped.len()) {
-                        (0, k) => self.messages.warn(format!(
+                        (0, k) => self.core.messages.warn(format!(
                             "No new Adobe profiles for {} {}; skipped {k} ({reasons}).",
                             m.make, m.model
                         )),
-                        (n, 0) => self.messages.done(format!(
+                        (n, 0) => self.core.messages.done(format!(
                             "Imported {n} Adobe profiles for {} {}. Choose one from the Profile menu.",
                             m.make, m.model
                         )),
-                        (n, k) => self.messages.warn(format!(
+                        (n, k) => self.core.messages.warn(format!(
                             "Imported {n} Adobe profiles for {} {}, skipped {k} ({reasons}). Choose one from the Profile menu.",
                             m.make, m.model
                         )),
                     }
                 }
-                Err(e) => self.messages.fail(format!("Profiles not imported: {e:#}")),
+                Err(e) => self
+                    .core
+                    .messages
+                    .fail(format!("Profiles not imported: {e:#}")),
             }
         }
     }
@@ -1019,12 +1156,12 @@ impl Editor {
             groups,
         } = self.core.libraries.profiles.listed(m);
         let profiles = crate::app::develop::camera_look::keep_fitted_default(
-            &self.document.profiles,
+            &self.core.document.profiles,
             m,
             profiles,
         );
-        let _ = self.tx.send(crate::app::worker::Event::Profiles {
-            id: self.document.load_id(),
+        let _ = self.core.tx.send(crate::app::worker::Event::Profiles {
+            id: self.core.document.load_id(),
             profiles,
             errors,
             groups,
@@ -1041,9 +1178,7 @@ enum CropAction {
     AutoStraighten,
 }
 
-pub(in crate::app) const BANDS: [&str; 8] = [
-    "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta",
-];
+pub(in crate::app) use crate::app::develop::ops::BANDS;
 fn band_color(i: usize) -> Color32 {
     [
         Color32::from_rgb(208, 69, 61),
@@ -1170,21 +1305,38 @@ const SWITCH: Vec2 = Vec2::new(26., 20.);
 /// The space between the slot's ends and the 20 pt track drawn in it.
 const SWITCH_TRACK_INSET: f32 = 3.;
 
-/// An on/off option as a caption with a switch at the row's end.
+/// An on/off option as a caption with a switch at the row's end. In a narrow
+/// panel a long caption ends in an ellipsis short of the switch, the whole of
+/// it in the row's hover text.
 fn switch_row(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str) {
     let (row, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.), Sense::click());
-    ui.painter().text(
-        row.left_center(),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(crate::app::ui::design::text::SMALL),
-        theme::palette(ui.ctx()).tone(Tone::SOFT),
-    );
     let slot = Rect::from_center_size(
         row.right_center() - Vec2::new(SWITCH.x / 2. - SWITCH_TRACK_INSET, 0.),
         SWITCH,
     );
+    let color = theme::palette(ui.ctx()).tone(Tone::SOFT);
+    let mut job = egui::text::LayoutJob::single_section(
+        label.to_owned(),
+        egui::TextFormat::simple(
+            egui::FontId::proportional(crate::app::ui::design::text::SMALL),
+            color,
+        ),
+    );
+    job.wrap =
+        egui::text::TextWrapping::truncate_at_width((slot.left() - space::S - row.left()).max(0.));
+    let caption = ui.painter().layout_job(job);
+    let elided = caption.elided;
+    ui.painter().galley(
+        Pos2::new(row.left(), row.center().y - caption.size().y / 2.),
+        caption,
+        color,
+    );
+    let tip = if elided {
+        format!("{label}\n\n{tip}")
+    } else {
+        tip.to_owned()
+    };
     let switch =
         crate::app::ui::widgets::switch_in(ui, slot, response.id.with("switch"), *on, label);
     if response.on_hover_text(tip).clicked() || switch.clicked() {
@@ -1298,22 +1450,54 @@ fn eyedropper_icon(painter: &egui::Painter, c: Pos2, strong: bool) {
     let color = theme::palette(painter.ctx()).tone(if strong { Tone::STRONG } else { Tone::LABEL });
     icons::paint_at(painter, Icon::Eyedropper, c, 14., color);
 }
-/// What the experimental label's tooltip says in the Remove and Masking drawers:
-/// both tools are new.
-const UNMEASURED: &str = "Not yet measured against Lightroom. Spots and masks are saved apart \
+/// What the experimental label's tooltip says in the Remove drawer.
+const UNMEASURED: &str = "Not yet measured against Lightroom. Spots are saved apart \
      from the rest of the edit, so older RAWmakase releases open the photo without them.";
 const RED_EYE_NOTE: &str = "Fitted to Camera Raw on synthetic eyes. Corrections are saved apart \
      from the rest of the edit, so older RAWmakase releases open the photo without them.";
-fn experimental(ui: &mut egui::Ui, note: &str) {
-    ui.horizontal(|ui| {
-        ui.add_space(label_column(ui));
-        ui.label(
-            egui::RichText::new("Experimental · early version")
-                .size(text::MICRO)
-                .color(theme::palette(ui.ctx()).warning()),
+/// Draws a quiet `Experimental · early version` tag on the right side of a
+/// drawer's caption band, keeping the tooltip without spending a separate row
+/// above the content. Where that would run into the drawer's caption `name`,
+/// in a narrow panel, it says only `Experimental`.
+fn experimental_tag(ui: &mut egui::Ui, header: Rect, name: &str, note: &str) {
+    let palette = theme::palette(ui.ctx());
+    // Where [`crate::app::ui::widgets::panel_caption`] ends its caption.
+    let caption_end = header.left()
+        + 8.
+        + ui.painter()
+            .layout_no_wrap(
+                name.to_uppercase(),
+                egui::FontId::proportional(text::SMALL),
+                palette.tone(Tone::MUTED),
+            )
+            .size()
+            .x;
+    let tag = |words: &str| {
+        ui.painter().layout_no_wrap(
+            words.into(),
+            egui::FontId::proportional(text::MICRO),
+            palette.warning(),
         )
-        .on_hover_text(note);
+    };
+    let mut galley = tag("Experimental · early version");
+    if header.right() - space::M - galley.size().x < caption_end + space::S {
+        galley = tag("Experimental");
+    }
+    let pos = Pos2::new(
+        header.right() - space::M - galley.size().x,
+        header.center().y - galley.size().y / 2.,
+    );
+    let rect = Rect::from_min_size(pos, galley.size()).expand(space::XS);
+    ui.painter().galley(pos, galley, palette.warning());
+    let response = ui.interact(rect, ui.id().with("experimental-tag"), Sense::hover());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Label,
+            true,
+            "Experimental · early version",
+        )
     });
+    response.on_hover_text(note);
 }
 /// The app's tools whose drawers open in place of Develop's adjustments, as
 /// the rail lists them, with their tooltips and the drawer's caption. Red
@@ -1380,6 +1564,11 @@ fn drawer_frame() -> egui::Frame {
 pub(in crate::app) fn has_drawer(tool: Tool) -> bool {
     tool == Tool::AiRetouch || DRAWER_TOOLS.iter().any(|(t, ..)| *t == tool)
 }
+/// Whether `tool`'s drawer manages its own vertical scrolling, so part of it
+/// (Masking's mask list) can stay pinned while the controls below scroll.
+pub(in crate::app) fn drawer_scrolls_itself(tool: Tool) -> bool {
+    tool == Tool::Mask
+}
 /// A drawer tool's icon on the rail, a Lucide outline as its tabs' are.
 pub(in crate::app) fn tool_icon(tool: Tool) -> Icon {
     match tool {
@@ -1390,11 +1579,22 @@ pub(in crate::app) fn tool_icon(tool: Tool) -> Icon {
     }
 }
 
-/// A row starting at the slider rails, returning what `add` does.
-fn rail_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+/// A small button on a line of its own, starting at the slider rails where
+/// it fits there and at the panel's edge where it doesn't, its label wrapping
+/// if even that is too narrow, so it never widens the panel.
+fn rail_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let rails = control_left(ui);
+    let indent = if rails + crate::app::ui::widgets::button_width(ui, label) <= ui.available_width()
+    {
+        rails
+    } else {
+        0.
+    };
     ui.horizontal(|ui| {
-        ui.add_space(control_left(ui) - ui.spacing().item_spacing.x);
-        add(ui)
+        if indent > 0. {
+            ui.add_space(indent);
+        }
+        ui.add(egui::Button::new(label).small().wrap())
     })
     .inner
 }
@@ -1468,11 +1668,6 @@ fn triangle_light(
         _ => clipping::clipped_channels(histogram, side),
     };
     clipping::indicator_color(channels).map(rgb)
-}
-
-/// The id of `side`'s clipping triangle in the histogram drawn in `ui`.
-fn triangle_id(ui: &egui::Ui, side: ClipSide) -> egui::Id {
-    ui.id().with(("clip", side == ClipSide::Shadows))
 }
 
 /// The HDR readout's colors for light above white the display shows and beyond it:

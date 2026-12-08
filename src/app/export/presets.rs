@@ -245,7 +245,7 @@ impl Editor {
                 ) || enter
                 {
                     match valid_name(&typed) {
-                        Err(why) => self.messages.warn(why),
+                        Err(why) => self.core.messages.warn(why),
                         Ok(name)
                             if self
                                 .exports
@@ -254,7 +254,7 @@ impl Editor {
                                 .iter()
                                 .any(|n| n.to_lowercase() == name.to_lowercase()) =>
                         {
-                            self.messages.warn(format!(
+                            self.core.messages.warn(format!(
                                 "A preset is named “{name}”: right-click it to update it"
                             ))
                         }
@@ -268,7 +268,7 @@ impl Editor {
                                 .join(format!("{name}.json"))
                                 .exists() =>
                         {
-                            self.messages.warn(format!(
+                            self.core.messages.warn(format!(
                                 "A preset is named “{name}”: right-click it to update it"
                             ))
                         }
@@ -278,6 +278,7 @@ impl Editor {
                             match self.exports.presets.save(&name, &self.exports.draft) {
                                 Ok(()) => keep = false,
                                 Err(e) => self
+                                    .core
                                     .messages
                                     .fail(format!("Export preset not saved: {e:#}")),
                             }
@@ -333,7 +334,8 @@ impl Editor {
 
     fn remove_preset(&mut self, name: &str) {
         if let Err(e) = self.exports.presets.remove(name) {
-            self.messages
+            self.core
+                .messages
                 .fail(format!("Export preset not removed: {e:#}"));
         }
     }
@@ -399,9 +401,11 @@ impl Editor {
                 self.commit_send_to_drafts();
                 match self.exports.presets.save(name, &self.exports.draft) {
                     Ok(()) => self
+                        .core
                         .messages
                         .note(format!("Export preset “{name}” updated")),
                     Err(e) => self
+                        .core
                         .messages
                         .fail(format!("Export preset not saved: {e:#}")),
                 }
@@ -421,6 +425,7 @@ impl Editor {
                     self.exports.presets.chosen = Some(name.to_string());
                 }
                 None => self
+                    .core
                     .messages
                     .fail(format!("Export preset “{name}” can't be read")),
             }

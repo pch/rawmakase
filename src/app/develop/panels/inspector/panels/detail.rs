@@ -24,6 +24,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
     let mut actions = Vec::new();
     let mut switch = PanelSwitch::new(r, Panel::Detail);
     let sharpening = SharpeningSliders::defaults();
+    let mut sharpening_preview = None;
     if switched_section(ui, step, "Detail", &mut switch.state, |ui, step| {
         // Lightroom's Color noise reduction default for raw files.
         let color_default = 0.25;
@@ -54,7 +55,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ),
         ] {
             if control(ui, id, default) == SliderEvent::AltHeld {
-                view.alt_view = Some(crate::app::develop::state::AltView::Sharpening(preview));
+                sharpening_preview = Some(preview);
             }
         }
         subheading(ui, "Noise Reduction");
@@ -81,6 +82,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
         r.effects.luma_contrast = d.luma_contrast;
         r.set_color_noise_defaults();
         r.set_sharpening_defaults();
+    }
+    if let Some(preview) = sharpening_preview {
+        view.alt_view = Some(crate::app::develop::state::AltView::Sharpening(preview));
     }
     switch.finish(r);
     actions

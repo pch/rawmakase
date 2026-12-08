@@ -13,15 +13,16 @@ fn session_preferences_use_the_injected_store() -> anyhow::Result<()> {
         ..Default::default()
     };
     let mut editor = Editor::with_context(&ctx, None, session, Some(path.clone()));
-    editor.document.opened_at(dir.path().join("photo.ARW"));
+    editor.core.document.opened_at(dir.path().join("photo.ARW"));
     editor
+        .core
         .tx
         .send(Event::Monitor(dir.path().join("display.icc")))
         .unwrap();
     editor.events(&ctx);
     let saved: crate::app::preferences::session::Session =
         serde_json::from_slice(&std::fs::read(path)?)?;
-    assert_eq!(saved.last_path, editor.document.path);
+    assert_eq!(saved.last_path, editor.core.document.path);
     assert_eq!(saved.monitor, Some(dir.path().join("display.icc")));
     assert_eq!(
         editor.view.monitor,
@@ -68,6 +69,7 @@ fn window_frame(
         .commands
         .contains(&egui::ViewportCommand::Maximized(true));
     let saved: crate::app::preferences::session::Session = e
+        .core
         .session
         .file()
         .and_then(|file| std::fs::read(file).ok())
@@ -155,22 +157,22 @@ fn the_session_saves_the_catalog_then_the_photo_then_the_path_it_opened_with() -
 {
     let (d, mut e, _) = crate::app::testing::editor_with_catalog(&["a.RAF"])?;
     let session = d.path().join("session.json");
-    e.session.set_file(Some(session.clone()));
+    e.core.session.set_file(Some(session.clone()));
     let fallback = d.path().join("before.rawmakase");
-    e.session.set_fallback_path(Some(fallback.clone()));
-    e.document.opened_at(d.path().join("photos/a.RAF"));
+    e.core.session.set_fallback_path(Some(fallback.clone()));
+    e.core.document.opened_at(d.path().join("photos/a.RAF"));
     e.save_session()?;
     assert_eq!(
         saved(&session).last_path,
         Some(d.path().join("test.rawmakase"))
     );
-    e.library = None;
+    e.core.library = None;
     e.save_session()?;
     assert_eq!(
         saved(&session).last_path,
         Some(d.path().join("photos/a.RAF"))
     );
-    e.document = Default::default();
+    e.core.document = Default::default();
     e.save_session()?;
     assert_eq!(saved(&session).last_path, Some(fallback));
     Ok(())
@@ -187,14 +189,14 @@ fn every_write_holds_the_other_owners_settings_and_the_unknown_fields() -> anyho
         serde_json::from_slice(&std::fs::read(&path)?)?;
     let ctx = egui::Context::default();
     let mut e = Editor::with_context(&ctx, None, loaded, Some(path.clone()));
-    e.updates.automatic = false;
+    e.core.updates.automatic = false;
     e.save_session()?;
-    e.session.auto_advance = !e.session.auto_advance;
+    e.core.session.auto_advance = !e.core.session.auto_advance;
     e.save_session()?;
     let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
     assert_eq!(json["a_newer_field"]["kept"], true);
     assert_eq!(json["no_update_checks"], true);
-    assert_eq!(saved(&path).auto_advance, e.session.auto_advance);
+    assert_eq!(saved(&path).auto_advance, e.core.session.auto_advance);
     Ok(())
 }
 
@@ -211,9 +213,9 @@ fn a_failed_write_is_an_error_and_keeps_the_setting() {
         crate::app::preferences::session::Session::default(),
         Some(dir.path().join("blocked/session.json")),
     );
-    e.session.collapsed.insert("Tone Curve".into());
+    e.core.session.collapsed.insert("Tone Curve".into());
     assert!(e.save_session().is_err());
-    assert!(e.session.collapsed.contains("Tone Curve"));
+    assert!(e.core.session.collapsed.contains("Tone Curve"));
 }
 
 /// Confirming Copy Settings saves its groups even when they are the ones already kept.
@@ -239,12 +241,12 @@ fn confirming_copy_settings_saves_its_groups_even_unchanged() -> anyhow::Result<
 /// Drains editor events until the catalog finishes opening.
 fn settle_catalog(editor: &mut Editor, ctx: &egui::Context) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while editor.activity.is_busy() && std::time::Instant::now() < deadline {
+    while editor.core.activity.is_busy() && std::time::Instant::now() < deadline {
         editor.events(ctx);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     editor.events(ctx);
-    assert!(!editor.activity.is_busy(), "catalog did not settle");
+    assert!(!editor.core.activity.is_busy(), "catalog did not settle");
 }
 
 /// A catalog on disk with two photos inside `photos/trip`, returning the catalog
@@ -298,15 +300,15 @@ fn a_clean_shutdown_restores_loupe_and_develop_normally() -> anyhow::Result<()> 
         let mut second = Editor::with_context(&ctx, None, relaunched_session, Some(session_file));
         settle_catalog(&mut second, &ctx);
         assert!(
-            !second.messages.has_entry_with("did not close cleanly"),
+            !second.core.messages.has_entry_with("did not close cleanly"),
             "clean exit must not trigger crash notice"
         );
         if develop {
-            assert_eq!(second.module, Module::Develop);
-            assert_eq!(second.document.catalog_photo, Some(b));
+            assert_eq!(second.core.module, Module::Develop);
+            assert_eq!(second.core.document.catalog_photo, Some(b));
         } else {
-            assert_eq!(second.module, Module::Library);
-            let library = second.library.as_ref().unwrap();
+            assert_eq!(second.core.module, Module::Library);
+            let library = second.core.library.as_ref().unwrap();
             assert!(library.loupe_open());
             assert_eq!(library.selected(), Some(b));
         }
@@ -357,19 +359,19 @@ fn an_unclean_exit_opens_in_grid_without_selection_and_recovers_after_clean_exit
         let mut second =
             Editor::with_context(&ctx, None, saved(&session_file), Some(session_file.clone()));
         settle_catalog(&mut second, &ctx);
-        assert_eq!(second.module, Module::Library);
-        assert!(second.document.catalog_photo.is_none());
-        let library = second.library.as_ref().unwrap();
+        assert_eq!(second.core.module, Module::Library);
+        assert!(second.core.document.catalog_photo.is_none());
+        let library = second.library_host_ref().unwrap();
         assert!(!library.loupe_open());
         assert_eq!(library.layout().view, "grid");
         assert_eq!(library.selected(), None);
         assert_eq!(library.source_key(), folder_key);
         assert_eq!(library.layout().sort, "file_name");
         assert!(library.layout().reverse);
-        assert!(second.session.auto_advance);
+        assert!(second.core.session.auto_advance);
         assert_eq!(second.core.libraries.decoded.limit(), 16 << 30);
         assert!(
-            second.messages.has_entry_with("did not close cleanly"),
+            second.core.messages.has_entry_with("did not close cleanly"),
             "expected recovery warning for develop={develop}, view={view}"
         );
         let persisted = saved(&session_file);
@@ -382,7 +384,7 @@ fn an_unclean_exit_opens_in_grid_without_selection_and_recovers_after_clean_exit
         assert_eq!(persisted.decoded_cache_size_gib, Some(16));
 
         // User picks a photo in Loupe and exits cleanly: Launch 3 restores normally.
-        let library = second.library.as_mut().unwrap();
+        let mut library = second.library_host().unwrap();
         library.select(Some(a));
         library.open_loupe();
         second.remember_place(LayoutEdit::Settled);
@@ -392,8 +394,8 @@ fn an_unclean_exit_opens_in_grid_without_selection_and_recovers_after_clean_exit
         let mut third =
             Editor::with_context(&ctx, None, saved(&session_file), Some(session_file.clone()));
         settle_catalog(&mut third, &ctx);
-        assert!(!third.messages.has_entry_with("did not close cleanly"));
-        let library = third.library.as_ref().unwrap();
+        assert!(!third.core.messages.has_entry_with("did not close cleanly"));
+        let library = third.core.library.as_ref().unwrap();
         assert!(library.loupe_open());
         assert_eq!(library.selected(), Some(a));
         third.exit_within(std::time::Duration::from_secs(5));
@@ -430,7 +432,7 @@ fn a_second_crash_during_recovery_still_guards_the_next_launch() -> anyhow::Resu
     let mut second =
         Editor::with_context(&ctx, None, saved(&session_file), Some(session_file.clone()));
     settle_catalog(&mut second, &ctx);
-    let library = second.library.as_mut().unwrap();
+    let mut library = second.library_host().unwrap();
     library.select(Some(b));
     library.open_loupe();
     second.remember_place(LayoutEdit::Settled);
@@ -439,8 +441,8 @@ fn a_second_crash_during_recovery_still_guards_the_next_launch() -> anyhow::Resu
     let mut third =
         Editor::with_context(&ctx, None, saved(&session_file), Some(session_file.clone()));
     settle_catalog(&mut third, &ctx);
-    assert!(third.messages.has_entry_with("did not close cleanly"));
-    let library = third.library.as_ref().unwrap();
+    assert!(third.core.messages.has_entry_with("did not close cleanly"));
+    let library = third.core.library.as_ref().unwrap();
     assert!(!library.loupe_open());
     assert_eq!(library.selected(), None);
     third.exit_within(std::time::Duration::from_secs(5));
@@ -472,9 +474,9 @@ fn a_concurrent_instance_does_not_trigger_or_clear_crash_recovery() -> anyhow::R
 
     let mut second = Editor::with_context(&ctx, None, loupe_session(), Some(session_file.clone()));
     settle_catalog(&mut second, &ctx);
-    assert!(!second.messages.has_entry_with("did not close cleanly"));
-    assert!(second.library.as_ref().unwrap().loupe_open());
-    assert_eq!(second.library.as_ref().unwrap().selected(), Some(b));
+    assert!(!second.core.messages.has_entry_with("did not close cleanly"));
+    assert!(second.core.library.as_ref().unwrap().loupe_open());
+    assert_eq!(second.core.library.as_ref().unwrap().selected(), Some(b));
     second.exit_within(std::time::Duration::from_secs(5));
     drop(second);
 
@@ -482,9 +484,9 @@ fn a_concurrent_instance_does_not_trigger_or_clear_crash_recovery() -> anyhow::R
     drop(first);
     let mut third = Editor::with_context(&ctx, None, loupe_session(), Some(session_file));
     settle_catalog(&mut third, &ctx);
-    assert!(third.messages.has_entry_with("did not close cleanly"));
-    assert!(!third.library.as_ref().unwrap().loupe_open());
-    assert_eq!(third.library.as_ref().unwrap().selected(), None);
+    assert!(third.core.messages.has_entry_with("did not close cleanly"));
+    assert!(!third.core.library.as_ref().unwrap().loupe_open());
+    assert_eq!(third.core.library.as_ref().unwrap().selected(), None);
     third.exit_within(std::time::Duration::from_secs(5));
     Ok(())
 }
@@ -515,9 +517,9 @@ fn an_unclean_exit_without_saved_photo_or_view_clears_selection_silently() -> an
 
     let mut second = Editor::with_context(&ctx, None, grid_session(), Some(session_file));
     settle_catalog(&mut second, &ctx);
-    assert_eq!(second.module, Module::Library);
-    assert_eq!(second.library.as_ref().unwrap().selected(), None);
-    assert!(!second.messages.has_entry_with("did not close cleanly"));
+    assert_eq!(second.core.module, Module::Library);
+    assert_eq!(second.core.library.as_ref().unwrap().selected(), None);
+    assert!(!second.core.messages.has_entry_with("did not close cleanly"));
     second.exit_within(std::time::Duration::from_secs(5));
     Ok(())
 }
@@ -548,9 +550,9 @@ fn an_explicit_cli_photo_still_opens_after_an_unclean_exit() -> anyhow::Result<(
 
     let mut second = Editor::with_context(&ctx, Some(b_path), crashed(), Some(session_file));
     settle_catalog(&mut second, &ctx);
-    assert_eq!(second.module, Module::Develop);
-    assert_eq!(second.document.catalog_photo, Some(b));
-    assert!(!second.messages.has_entry_with("did not close cleanly"));
+    assert_eq!(second.core.module, Module::Develop);
+    assert_eq!(second.core.document.catalog_photo, Some(b));
+    assert!(!second.core.messages.has_entry_with("did not close cleanly"));
     second.exit_within(std::time::Duration::from_secs(5));
     Ok(())
 }
@@ -580,9 +582,10 @@ fn an_unclean_exit_with_a_standalone_last_photo_clears_it_and_adjusts_notice() -
 
     let mut second =
         Editor::with_context(&ctx, None, saved(&session_file), Some(session_file.clone()));
-    assert!(second.library.is_none());
+    assert!(second.core.library.is_none());
     assert!(
         second
+            .core
             .messages
             .has_entry("RAWmakase did not close cleanly: skipped restoring the last photo")
     );
@@ -615,4 +618,346 @@ fn a_hidden_histogram_stays_hidden_between_launches() -> anyhow::Result<()> {
     let reopened = Editor::with_context(&ctx, None, saved(&path), Some(path.clone()));
     assert!(!reopened.view.histogram_shown);
     Ok(())
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use crate::app::Editor;
+    use crate::app::preferences::session::Session;
+    use crate::model::settings_groups::{GroupInclusion, SettingGroup};
+    use serde::Deserialize;
+    use serde_json::json;
+
+    /// `Session` as v0.4.10, the last release before AI Denoise, read it: strictly,
+    /// so a value it cannot read drops the whole session and resets every
+    /// preference. The panels and raw defaults it read leniently are left out.
+    #[derive(Deserialize)]
+    #[allow(dead_code)]
+    struct SessionV0_4_10 {
+        last_path: Option<std::path::PathBuf>,
+        monitor: Option<std::path::PathBuf>,
+        #[serde(default)]
+        monitor_srgb: bool,
+        #[serde(default)]
+        maximized: bool,
+        #[serde(default)]
+        collapsed: std::collections::BTreeSet<String>,
+        #[serde(default)]
+        solo: std::collections::BTreeSet<String>,
+        #[serde(default)]
+        onboarding_done: bool,
+        #[serde(default)]
+        library_source: String,
+        #[serde(default)]
+        selected_photo: Option<i64>,
+        #[serde(default)]
+        develop: bool,
+        #[serde(default)]
+        demosaic: DemosaicV0_4_10,
+        #[serde(default)]
+        no_update_checks: bool,
+        #[serde(default)]
+        skipped_version: Option<String>,
+        #[serde(default)]
+        theme: Option<String>,
+        #[serde(default)]
+        theme_chosen: bool,
+        #[serde(default)]
+        auto_advance: bool,
+        #[serde(default)]
+        no_auto_black_white_mix: bool,
+        #[serde(default)]
+        no_lensfun_suggestions: bool,
+        #[serde(default)]
+        pause_checksums: bool,
+        #[serde(default)]
+        library_layout: LibraryLayoutV0_4_10,
+        #[serde(default)]
+        copy_groups: Option<Vec<GroupV0_4_10>>,
+        #[serde(default)]
+        crop_guides: CropGuideLayoutV0_4_10,
+        #[serde(default)]
+        crop_aspect: String,
+        #[serde(default)]
+        standard_preview_size: Option<u32>,
+        #[serde(default)]
+        decoded_cache_size_gib: Option<u32>,
+        #[serde(default)]
+        decoded_cache_folder: Option<std::path::PathBuf>,
+        #[serde(default)]
+        one_to_one_discard_days: Option<u32>,
+    }
+    #[derive(Default, Deserialize)]
+    enum DemosaicV0_4_10 {
+        #[default]
+        #[serde(alias = "Libraw")]
+        Rawmakase,
+    }
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    #[allow(dead_code)]
+    struct LibraryLayoutV0_4_10 {
+        view: String,
+        sort: String,
+        reverse: bool,
+        cell_style: String,
+        thumb_size: Option<f32>,
+        query: String,
+        flags: Vec<i32>,
+        rating: Option<i32>,
+        rating_op: String,
+        labels: Vec<String>,
+        kind: String,
+        filters_off: bool,
+        subfolders_hidden: bool,
+    }
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    #[allow(dead_code)]
+    struct CropGuideLayoutV0_4_10 {
+        guide: String,
+        orientation: u32,
+        show: String,
+    }
+    /// The one field v0.3.0 to v0.4.7 read that later releases retired, as they
+    /// read it.
+    #[derive(Deserialize)]
+    #[allow(dead_code)]
+    struct PinnedV0_4_7 {
+        #[serde(default)]
+        pinned: std::collections::BTreeSet<String>,
+    }
+    /// v0.4.10's setting groups; any other name fails its whole session.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum GroupV0_4_10 {
+        WhiteBalance,
+        Exposure,
+        Contrast,
+        Highlights,
+        Shadows,
+        Whites,
+        Blacks,
+        Texture,
+        Clarity,
+        Dehaze,
+        Vibrance,
+        Saturation,
+        TreatmentAndProfile,
+        ToneCurve,
+        ColorAdjustments,
+        BlackWhiteMix,
+        ColorGrading,
+        Sharpening,
+        LuminanceNoiseReduction,
+        ColorNoiseReduction,
+        LensProfileCorrections,
+        ChromaticAberration,
+        LensVignetting,
+        UprightMode,
+        UprightTransforms,
+        TransformAdjustments,
+        PostCropVignetting,
+        Grain,
+        ProcessVersion,
+        Calibration,
+        SpotRemoval,
+        Crop,
+        Masking,
+    }
+
+    /// A session as a later release might write it: fields this release does not
+    /// know, beside ones it does.
+    fn later_release_session() -> serde_json::Value {
+        json!({
+            "last_path": null,
+            "monitor": null,
+            "onboarding_done": true,
+            "auto_advance": true,
+            "theme": "nord.toml",
+            "copy_groups": ["exposure", "some_later_group"],
+            "copy_ai_denoise": true,
+            "decoded_cache_size_gib": 16,
+            "a_later_preference": {"nested": [1, 2, 3], "on": true},
+            "another_later_flag": "kept as written",
+        })
+    }
+
+    /// Loads `session` into an editor, saves it again, and returns what was saved.
+    fn saved_through_the_editor(session: serde_json::Value) -> serde_json::Value {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        std::fs::write(&path, serde_json::to_vec(&session).unwrap()).unwrap();
+        let session: Session = crate::storage::read_json_or_default(&path);
+        let mut e = Editor::with_context(&eframe::egui::Context::default(), None, session, None);
+        e.core.session.set_file(Some(path.clone()));
+        e.save_session().unwrap();
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+    }
+
+    /// Fields a later release wrote survive this one loading and saving the session,
+    /// so going back to that release keeps its preferences.
+    #[test]
+    fn fields_this_release_does_not_know_survive_a_save() {
+        let saved = saved_through_the_editor(later_release_session());
+        assert_eq!(
+            saved["a_later_preference"],
+            json!({"nested": [1, 2, 3], "on": true})
+        );
+        assert_eq!(saved["another_later_flag"], "kept as written");
+        // Known fields are still this release's.
+        assert_eq!(saved["onboarding_done"], true);
+        assert_eq!(saved["theme"], "nord.toml");
+        assert_eq!(saved["decoded_cache_size_gib"], 16);
+    }
+
+    /// A field that does not read as this release expects resets alone: the rest of
+    /// the session, and the fields it does not know, are kept.
+    #[test]
+    fn a_malformed_field_resets_only_itself() {
+        let mut session = later_release_session();
+        let fields = session.as_object_mut().unwrap();
+        fields.insert("maximized".into(), json!("yes"));
+        fields.insert("collapsed".into(), json!(7));
+        fields.insert("library_layout".into(), json!([1, 2]));
+        fields.insert("library_source".into(), json!({"folder": 1}));
+        fields.insert("selected_photo".into(), json!("photo"));
+        fields.insert("demosaic".into(), json!("Amaze"));
+        fields.insert("copy_groups".into(), json!(3));
+        fields.insert("copy_ai_denoise".into(), json!("no"));
+        fields.insert("crop_guides".into(), json!(false));
+        fields.insert("standard_preview_size".into(), json!(-1));
+        fields.insert("decoded_cache_folder".into(), json!(42));
+        fields.insert("last_path".into(), json!(["not", "a", "path"]));
+        let read: Session = serde_json::from_value(session.clone()).unwrap();
+        assert!(read.onboarding_done && read.auto_advance);
+        assert_eq!(read.theme.as_deref(), Some("nord.toml"));
+        assert_eq!(read.decoded_cache_size_gib(), 16);
+        assert!(!read.maximized && read.collapsed.is_empty());
+        assert_eq!(read.library_layout, Default::default());
+        assert_eq!(read.copy_groups(), None);
+        assert_eq!(read.last_path, None);
+        assert_eq!(read.decoded_cache_folder, None);
+
+        let saved = saved_through_the_editor(session);
+        assert_eq!(saved["onboarding_done"], true);
+        assert_eq!(saved["another_later_flag"], "kept as written");
+        serde_json::from_value::<SessionV0_4_10>(saved).unwrap();
+    }
+
+    /// What this release saves stays readable by v0.4.10, which drops a whole session
+    /// it cannot read: AI Denoise's group stays out of `copy_groups`, and fields from
+    /// a later release are ones it skips.
+    #[test]
+    fn a_saved_session_stays_readable_by_the_release_before_ai_denoise() {
+        for ai_denoise in [GroupInclusion::Included, GroupInclusion::Excluded] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("session.json");
+            std::fs::write(&path, serde_json::to_vec(&later_release_session()).unwrap()).unwrap();
+            let session: Session = crate::storage::read_json_or_default(&path);
+            let mut e =
+                Editor::with_context(&eframe::egui::Context::default(), None, session, None);
+            e.core.session.set_file(Some(path.clone()));
+            e.core
+                .session
+                .copy_groups
+                .set(SettingGroup::AiDenoise, ai_denoise);
+            e.core
+                .session
+                .copy_groups
+                .set(SettingGroup::ColorNoiseReduction, GroupInclusion::Included);
+            e.core.session.maximized = true;
+            e.core.session.auto_advance = true;
+            e.save_session().unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let old: SessionV0_4_10 = serde_json::from_slice(&bytes).unwrap();
+            assert!(old.maximized && old.auto_advance && old.onboarding_done);
+            assert!(old.copy_groups.is_some_and(|g| !g.is_empty()));
+            // And this release reads it back as it was.
+            let back: Session = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(back.copy_groups(), Some(e.core.session.copy_groups.clone()));
+        }
+    }
+
+    /// The Negative Conversion group, which no release before this one knows, never
+    /// enters `copy_groups`: v0.4.10 reads the session strictly and would reset every
+    /// preference over it, and the lenient releases after it would skip it anyway. It
+    /// is saved apart, in `copy_negative`, a field older releases skip (and since
+    /// v0.5.0 keep), so they lose at most that one checkbox. Synchronize's groups are
+    /// written whole: every release that reads `sync_groups` skips names it doesn't
+    /// know.
+    #[test]
+    fn a_saved_session_with_negative_conversion_stays_readable_by_older_releases() {
+        for negative in [GroupInclusion::Included, GroupInclusion::Excluded] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("session.json");
+            std::fs::write(&path, serde_json::to_vec(&later_release_session()).unwrap()).unwrap();
+            let session: Session = crate::storage::read_json_or_default(&path);
+            let mut e =
+                Editor::with_context(&eframe::egui::Context::default(), None, session, None);
+            e.core.session.set_file(Some(path.clone()));
+            e.core
+                .session
+                .copy_groups
+                .set(SettingGroup::NegativeConversion, negative);
+            e.core
+                .session
+                .copy_groups
+                .set(SettingGroup::Exposure, GroupInclusion::Included);
+            let mut sync = crate::model::settings_groups::GroupSelection::none();
+            sync.set(SettingGroup::NegativeConversion, GroupInclusion::Included);
+            sync.set(SettingGroup::Exposure, GroupInclusion::Included);
+            e.core.session.sync_groups = Some(sync.clone());
+            if negative == GroupInclusion::Included {
+                e.core.session.expanded.insert("Negative".into());
+            }
+            e.core.session.maximized = true;
+            e.save_session().unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(
+                !json["copy_groups"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|g| g == "negative_conversion"),
+                "{json}"
+            );
+            assert_eq!(json["copy_negative"], negative == GroupInclusion::Included);
+            assert_eq!(
+                json.get("expanded").is_some(),
+                negative == GroupInclusion::Included
+            );
+            let old: SessionV0_4_10 = serde_json::from_slice(&bytes).unwrap();
+            assert!(old.maximized && old.onboarding_done);
+            assert!(
+                old.copy_groups
+                    .is_some_and(|g| g.iter().any(|g| matches!(g, GroupV0_4_10::Exposure)))
+            );
+            // This release reads it back as it was, Synchronize's groups and expanded too.
+            let back: Session = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(back.copy_groups(), Some(e.core.session.copy_groups.clone()));
+            assert_eq!(back.sync_groups, Some(sync));
+            assert_eq!(back.expanded, e.core.session.expanded);
+        }
+    }
+
+    /// Pinned panels, retired in v0.4.8, are still read strictly by v0.3.0 to v0.4.7:
+    /// kept when they read as those releases expect, dropped when they do not.
+    #[test]
+    fn a_retired_field_is_kept_only_as_older_releases_read_it() {
+        let mut session = later_release_session();
+        session["pinned"] = json!(["Histogram", "Navigator"]);
+        let saved = saved_through_the_editor(session.clone());
+        assert_eq!(saved["pinned"], json!(["Histogram", "Navigator"]));
+        serde_json::from_value::<PinnedV0_4_7>(saved).unwrap();
+        for malformed in [json!(7), json!([1, 2]), json!(null), json!({"a": "b"})] {
+            session["pinned"] = malformed;
+            let saved = saved_through_the_editor(session.clone());
+            assert!(saved.get("pinned").is_none(), "{saved}");
+            assert_eq!(saved["another_later_flag"], "kept as written");
+            serde_json::from_value::<PinnedV0_4_7>(saved).unwrap();
+        }
+    }
 }

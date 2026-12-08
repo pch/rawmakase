@@ -95,10 +95,10 @@ fn fixture(level: f32) -> Fixture {
         crate::app::preferences::session::Session::default(),
         None,
     );
-    editor.library = Some(Box::new(library));
-    editor.document.catalog_photo = Some(id);
-    editor.document.opened_at(photo);
-    editor.document.set_image(image(level));
+    editor.set_library(library);
+    editor.core.document.catalog_photo = Some(id);
+    editor.core.document.opened_at(photo);
+    editor.core.document.set_image(image(level));
     let folder = dir.path().join("remove");
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(
@@ -114,13 +114,14 @@ fn fixture(level: f32) -> Fixture {
     .unwrap();
     let data = dir.path().join("data");
     Store::new(&data).add_developer(&folder).unwrap();
-    editor.extensions = Host::start_for_tests(&data, program(), Duration::from_secs(30));
+    editor.core.extensions = Host::start_for_tests(&data, program(), Duration::from_secs(30));
     assert!(
-        editor.extensions.get(ID).is_some(),
+        editor.core.extensions.get(ID).is_some(),
         "the extension is loaded"
     );
     let secrets = Arc::new(MemoryStore::default());
     editor
+        .core
         .extensions
         .use_secret_store_for_tests(secrets.clone());
     Fixture {
@@ -151,12 +152,14 @@ fn image(level: f32) -> Arc<CameraImage> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 
 /// The extension's generator `id`, as the Remove tool offers it.
 fn offer(e: &Editor, id: &str) -> Offer {
     let (offer, why) = e
+        .core
         .extensions
         .retouch_offers()
         .into_iter()
@@ -199,7 +202,7 @@ fn pump(e: &mut Editor, what: &str, done: impl Fn(&Editor) -> bool) {
         assert!(
             Instant::now() < until,
             "timed out waiting for {what}: {}",
-            redacted(e.messages.line())
+            redacted(e.core.messages.line())
         );
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -212,10 +215,11 @@ fn busy_row(e: &Editor) -> bool {
     e.running_work().iter().any(|w| w.key == "ai-remove")
 }
 fn leased(e: &Editor) -> u64 {
-    e.extensions.mask_ledger(ID).unwrap().in_use()
+    e.core.extensions.mask_ledger(ID).unwrap().in_use()
 }
 fn generated(e: &Editor) -> Vec<RetouchOp> {
-    e.document
+    e.core
+        .document
         .edit
         .recipe()
         .retouch
@@ -238,7 +242,7 @@ fn hold(folder: &Path) {
     let _ = std::fs::remove_file(folder.join("release"));
 }
 fn last_step(e: &Editor) -> String {
-    let (steps, applied) = e.document.edit.history().steps();
+    let (steps, applied) = e.core.document.edit.history().steps();
     steps[applied - 1].name.to_string()
 }
 
@@ -251,18 +255,18 @@ fn ai_remove_asks_once_before_uploading_then_adds_a_generated_spot() {
     assert!(e.ai_remove.consent.is_some() && settled(e));
     e.answer_ai_remove_consent(false);
     assert!(e.ai_remove.consent.is_none() && settled(e));
-    assert!(e.extensions.retouches_sent().is_empty());
+    assert!(e.core.extensions.retouches_sent().is_empty());
 
     remove_with(e, "fill");
     e.answer_ai_remove_consent(true);
-    assert!(e.extensions.uploads_allowed(ID));
+    assert!(e.core.extensions.uploads_allowed(ID));
     let state = std::fs::read_to_string(f.data.join("extensions.json")).unwrap();
     assert!(state.contains("\"uploads_allowed\": true"), "{state}");
     assert!(e.ai_remove.running().is_some() && busy_row(e));
     pump(e, "the removal", settled);
     assert!(!busy_row(e));
     let ops = generated(e);
-    assert_eq!(ops.len(), 1, "{}", e.messages.line());
+    assert_eq!(ops.len(), 1, "{}", e.core.messages.line());
     let patch = ops[0].patch.clone().unwrap();
     assert_eq!(patch.generator, "dev.rawmakase.remove/fill");
     assert_eq!(patch.model, "example-fill@1");
@@ -272,7 +276,7 @@ fn ai_remove_asks_once_before_uploading_then_adds_a_generated_spot() {
     assert_eq!(last_step(e), "Fill");
     // What was asked: the region of the painted area, its coverage and a
     // result buffer, all of the region's size.
-    let asked = &e.extensions.retouches_sent()[0];
+    let asked = &e.core.extensions.retouches_sent()[0];
     assert_eq!(asked.generator, "fill");
     assert_eq!(
         (patch.width, patch.height),
@@ -316,9 +320,10 @@ fn a_generator_s_panel_feeds_its_requests() {
     let ask = offer(e, "ask");
     assert_eq!(ask.panel.as_deref(), Some("ask"));
     e.choose_ai_generator(&ask);
-    e.extensions.open_panel(ID, "ask").unwrap();
+    e.core.extensions.open_panel(ID, "ask").unwrap();
     pump(e, "the panel", |e| {
-        e.extensions
+        e.core
+            .extensions
             .panel(ID, "ask")
             .is_some_and(|v| !v.controls.is_empty())
     });
@@ -332,7 +337,8 @@ fn a_generator_s_panel_feeds_its_requests() {
     assert!(message.contains("Say what to put there first"), "{message}");
     assert_eq!(e.ai_remove.draft.len(), 1, "painted again");
     // Typed and not committed (the field still has the keyboard): sent first.
-    e.extensions
+    e.core
+        .extensions
         .panel_mut(ID, "ask")
         .unwrap()
         .drafts
@@ -340,7 +346,7 @@ fn a_generator_s_panel_feeds_its_requests() {
     e.send_ai_draft();
     pump(e, "the replacement", settled);
     let ops = generated(e);
-    assert_eq!(ops.len(), 1, "{}", e.messages.line());
+    assert_eq!(ops.len(), 1, "{}", e.core.messages.line());
     let patch = ops[0].patch.as_ref().unwrap();
     assert_eq!(patch.summary.as_deref(), Some("a wooden bench"));
     assert_eq!(patch.generator, "dev.rawmakase.remove/ask");
@@ -458,7 +464,7 @@ fn a_rail_taller_than_the_window_scrolls() {
     let manifest =
         include_str!("../../../../../extensions/example/remove/rawmakase-extension.toml");
     let header = &manifest[..manifest.find("[[retouch-generator]]").unwrap()];
-    let store = f.editor.extensions.store().cloned().unwrap();
+    let store = f.editor.core.extensions.store().cloned().unwrap();
     for i in 0..20 {
         let folder = f.folder.with_file_name(format!("more-{i}"));
         std::fs::create_dir_all(folder.join("icons")).unwrap();
@@ -479,9 +485,9 @@ fn a_rail_taller_than_the_window_scrolls() {
         store.add_developer(&folder).unwrap();
     }
     let e = &mut f.editor;
-    e.extensions.reload();
+    e.core.extensions.reload();
     assert_eq!(e.rail_generators().len(), 21);
-    e.module = crate::app::Module::Develop;
+    e.core.module = crate::app::Module::Develop;
     e.onboarding.visible = false;
     let ctx = e.context.clone();
     for _ in 0..3 {
@@ -549,16 +555,14 @@ fn ai_retouch_is_its_own_tool_with_its_own_spots() {
     let local = offer(e, "local");
     e.request_ai_remove_with(local, None, painted());
     pump(e, "the fill", settled);
-    assert_eq!(generated(e).len(), 1, "{}", e.messages.line());
+    assert_eq!(generated(e).len(), 1, "{}", e.core.messages.line());
     assert_eq!(e.view.retouch.selected, Some(1));
     assert!(e.spot_in_tool(1) && !e.spot_in_tool(0));
 
     // Opened in the same frame as its keys, before anything drew: Delete,
     // [ ] and the wheel still never reach the AI spot it doesn't show.
-    let before = e.document.edit.recipe().retouch[1].clone();
+    let before = e.core.document.edit.recipe().retouch[1].clone();
     e.view.set_tool(Tool::Remove);
-    let ctx = e.context.clone();
-    let frame = e.begin_edit_frame();
     e.step_retouch_size(true, true);
     e.next_source();
     e.delete_spot();
@@ -572,12 +576,9 @@ fn ai_retouch_is_its_own_tool_with_its_own_spots() {
             });
         }
     }
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
-    assert_eq!(e.document.edit.recipe().retouch.len(), 2);
-    assert_eq!(e.document.edit.recipe().retouch[1], before);
+    e.reconcile_view();
+    assert_eq!(e.core.document.edit.recipe().retouch.len(), 2);
+    assert_eq!(e.core.document.edit.recipe().retouch[1], before);
     e.view.set_tool(Tool::AiRetouch);
     e.view.retouch.selected = Some(1);
 
@@ -595,14 +596,8 @@ fn ai_retouch_is_its_own_tool_with_its_own_spots() {
     assert_eq!(e.view.retouch.selected, None);
     assert!(e.spot_in_tool(0) && !e.spot_in_tool(1));
     // Its Reset removes its own spots only.
-    let ctx = e.context.clone();
-    let frame = e.begin_edit_frame();
     e.reset_tool_spots();
-    e.finish_edit_frame(
-        frame,
-        crate::app::develop::editing::frame_input_from_ctx(&ctx),
-    );
-    let ops = &e.document.edit.recipe().retouch;
+    let ops = &e.core.document.edit.recipe().retouch;
     assert_eq!(ops.len(), 1);
     assert!(ops[0].is_generated());
 
@@ -629,13 +624,13 @@ fn painting_gathers_an_area_that_goes_only_when_sent() {
     e.add_ai_stroke(vec![[0.3, 0.4], [0.35, 0.4]]);
     e.add_ai_stroke(vec![[0.7, 0.6]]);
     assert_eq!(e.ai_remove.draft.len(), 2);
-    assert!(e.extensions.retouches_sent().is_empty() && settled(e));
+    assert!(e.core.extensions.retouches_sent().is_empty() && settled(e));
     assert_eq!(e.ai_send_blocked(), None);
     e.send_ai_draft();
     assert!(e.ai_remove.draft.is_empty());
     pump(e, "the fill", settled);
     let ops = generated(e);
-    assert_eq!(ops.len(), 1, "{}", e.messages.line());
+    assert_eq!(ops.len(), 1, "{}", e.core.messages.line());
     let RetouchShape::Strokes { strokes, radius } = &ops[0].shape else {
         panic!("one spot of two strokes: {:?}", ops[0].shape);
     };
@@ -667,8 +662,12 @@ fn painting_while_asked_keeps_the_area_asked_about() {
     let offer = offer(e, "fill");
     e.request_ai_remove_with(offer, None, other);
     assert_eq!(e.ai_remove.consent.as_ref().unwrap().op, asked);
-    assert!(e.messages.line().contains("first"), "{}", e.messages.line());
-    assert!(e.extensions.retouches_sent().is_empty() && settled(e));
+    assert!(
+        e.core.messages.line().contains("first"),
+        "{}",
+        e.core.messages.line()
+    );
+    assert!(e.core.extensions.retouches_sent().is_empty() && settled(e));
 }
 
 /// A dark photo is sent exposed up, and its answer is inverted through that
@@ -681,7 +680,7 @@ fn a_dark_photo_is_inverted_through_the_exposure_it_was_sent_with() {
     e.answer_ai_remove_consent(true);
     pump(e, "the removal", settled);
     let ops = generated(e);
-    assert_eq!(ops.len(), 1, "{}", e.messages.line());
+    assert_eq!(ops.len(), 1, "{}", e.core.messages.line());
     let patch = ops[0].patch.clone().unwrap();
     let bitmap = crate::storage::mask_assets::resolve_patch(&patch.id).unwrap();
     let pixels = crate::storage::patches::decode(&bitmap).unwrap();
@@ -702,8 +701,8 @@ fn a_result_for_pixels_that_changed_is_dropped_and_other_edits_survive() {
     });
     release(&folder);
     pump(e, "the removal", settled);
-    assert_eq!(generated(e).len(), 1, "{}", e.messages.line());
-    assert_eq!(e.document.edit.recipe().exposure, 0.5);
+    assert_eq!(generated(e).len(), 1, "{}", e.core.messages.line());
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.5);
     // Named after the generator.
     assert_eq!(last_step(e), "Gate");
 
@@ -712,7 +711,7 @@ fn a_result_for_pixels_that_changed_is_dropped_and_other_edits_survive() {
     hold(&folder);
     remove_with(e, "gate");
     started(e, &folder);
-    let sent = e.extensions.retouches_sent().len();
+    let sent = e.core.extensions.retouches_sent().len();
     e.change_edit(Some(crate::app::history::Step::new("Spot", "")), |r| {
         r.add_retouch(RetouchOp {
             mode: RetouchMode::Heal,
@@ -725,12 +724,12 @@ fn a_result_for_pixels_that_changed_is_dropped_and_other_edits_survive() {
     assert_eq!(generated(e).len(), 1);
     assert_eq!(e.ai_remove.failure, Some(Failure::Failed(STALE.into())));
     assert!(
-        e.messages.line().contains("paint again"),
+        e.core.messages.line().contains("paint again"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     pump(e, "nothing more", |_| true);
-    assert_eq!(e.extensions.retouches_sent().len(), sent);
+    assert_eq!(e.core.extensions.retouches_sent().len(), sent);
 
     // So does noise reduction changing.
     hold(&folder);
@@ -742,6 +741,22 @@ fn a_result_for_pixels_that_changed_is_dropped_and_other_edits_survive() {
     release(&folder);
     pump(e, "the removal", settled);
     assert_eq!(generated(e).len(), 1);
+
+    // And Infrared Dust Removal turned on, or its sensitivity moved, which heal a
+    // scan's pixels before they are sent.
+    for change in [
+        |r: &mut Recipe| r.infrared_dust.enabled = true,
+        |r: &mut Recipe| r.infrared_dust.sensitivity = 80.,
+    ] {
+        hold(&folder);
+        remove_with(e, "gate");
+        started(e, &folder);
+        e.change_edit(Some(crate::app::history::Step::new("Dust", "")), change);
+        release(&folder);
+        pump(e, "the removal", settled);
+        assert_eq!(generated(e).len(), 1);
+        assert_eq!(e.ai_remove.failure, Some(Failure::Failed(STALE.into())));
+    }
     pump(e, "the leases to end", |e| leased(e) == 0);
 }
 
@@ -789,15 +804,15 @@ fn the_extension_crashing_or_being_disabled_ends_the_request() {
     e.set_extension_enabled(ID, false);
     pump(e, "the request to be void", settled);
     assert!(
-        e.messages.line().contains("stopped"),
+        e.core.messages.line().contains("stopped"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     release(&folder);
     pump(e, "nothing more", |_| true);
     assert!(generated(e).is_empty());
     // Disabled, it isn't offered.
-    assert!(e.extensions.retouch_offers().is_empty());
+    assert!(e.core.extensions.retouch_offers().is_empty());
 }
 
 #[test]
@@ -805,7 +820,7 @@ fn a_worker_that_stops_ends_the_request() {
     let mut f = fixture(0.29);
     let e = &mut f.editor;
     remove_with(e, "local");
-    let (load, generation) = (e.document.load_id(), e.ai_remove.task.id());
+    let (load, generation) = (e.core.document.load_id(), e.ai_remove.task.id());
     // What the worker sends in a job's place when it panics or is gone.
     e.ai_remove_done(Done {
         load,
@@ -850,7 +865,7 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
     assert!(message.starts_with("Setup needs setting up: "), "{message}");
     // Until its settings change, painting for that extension again sends
     // nothing: it says to set it up.
-    let sent = e.extensions.retouches_sent().len();
+    let sent = e.core.extensions.retouches_sent().len();
     e.view.set_tool(crate::app::develop::state::Tool::AiRetouch);
     e.choose_ai_generator(&offer(e, "fill"));
     e.add_ai_stroke(vec![[0.5, 0.5]]);
@@ -859,11 +874,11 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
     e.clear_ai_draft();
     remove_with(e, "setup");
     assert!(settled(e));
-    assert_eq!(e.extensions.retouches_sent().len(), sent);
+    assert_eq!(e.core.extensions.retouches_sent().len(), sent);
     assert!(
-        e.messages.line().contains("Set up"),
+        e.core.messages.line().contains("Set up"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
     // Set up elsewhere (a permission on the service), the user says so by
     // dismissing it; and the extension starting again lets go of it too.
@@ -881,16 +896,18 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
     // written off the UI thread, and the refusal may arrive before or after
     // that write, so both are waited for.
     remove_with(e, "setup");
-    e.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some("sk-SENTINEL-other-key".into()))
         .unwrap();
     pump(e, "the request to end and the key to be saved", |e| {
-        settled(e) && e.extensions.get(ID).unwrap().secret_writes.is_empty()
+        settled(e) && e.core.extensions.get(ID).unwrap().secret_writes.is_empty()
     });
     assert!(!e.ai_setup_needed(&offer(e, "setup")));
-    e.extensions.set_secret(ID, "key", None).unwrap();
+    e.core.extensions.set_secret(ID, "key", None).unwrap();
     pump(e, "the key to be removed", |e| {
-        e.extensions.get(ID).unwrap().secret("key") != Some(&secrets_state("sk-SENTINEL-other-key"))
+        e.core.extensions.get(ID).unwrap().secret("key")
+            != Some(&secrets_state("sk-SENTINEL-other-key"))
     });
     assert!(matches!(
         retouch_generator::failure(RemoteError::new(
@@ -902,11 +919,12 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
 
     // The key, typed on the extension's page: kept in the store, recorded as
     // set, and sent to the program, which sets it up.
-    e.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     pump(e, "the key to be saved", |e| {
-        e.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
+        e.core.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
     });
     // Compared, never printed: a failure must not show the key.
     let stored = f
@@ -923,7 +941,7 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
     assert!(!state.contains("SENTINEL"), "extensions.json holds the key");
     // What the page and every comparison read is empty.
     assert!(
-        e.extensions.get(ID).unwrap().settings()["key"] == serde_json::json!(""),
+        e.core.extensions.get(ID).unwrap().settings()["key"] == serde_json::json!(""),
         "the settings show the key"
     );
     // The request sent while the key changed may have been set up already.
@@ -931,14 +949,14 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
     remove_with(e, "setup");
     pump(e, "the removal", settled);
     assert!(
-        !e.messages.line().contains("SENTINEL"),
+        !e.core.messages.line().contains("SENTINEL"),
         "a message names the key"
     );
     assert_eq!(
         generated(e).len(),
         before + 1,
         "{}",
-        redacted(e.messages.line())
+        redacted(e.core.messages.line())
     );
 }
 
@@ -953,6 +971,7 @@ fn secret_settings_never_reach_extensions_json_or_an_error() {
     use crate::app::extensions::secrets::{State, Writing};
     // Never through the settings path, whose errors would format the value.
     let error = e
+        .core
         .extensions
         .set_setting(ID, "key", serde_json::json!(SENTINEL))
         .unwrap_err();
@@ -964,16 +983,17 @@ fn secret_settings_never_reach_extensions_json_or_an_error() {
         SecretError::Locked("the keyring is locked".into()),
     ] {
         f.secrets.unavailable(failure.clone());
-        e.extensions
+        e.core
+            .extensions
             .set_secret(ID, "key", Some(SENTINEL.into()))
             .unwrap();
         pump(e, "the write to fail", |e| {
             matches!(
-                e.extensions.get(ID).unwrap().secret_writes.get("key"),
+                e.core.extensions.get(ID).unwrap().secret_writes.get("key"),
                 Some(Writing::Failed(_))
             )
         });
-        let x = e.extensions.get(ID).unwrap();
+        let x = e.core.extensions.get(ID).unwrap();
         assert_eq!(x.secret("key"), Some(&State::Unset));
         let Some(Writing::Failed(why)) = x.secret_writes.get("key") else {
             unreachable!()
@@ -986,7 +1006,7 @@ fn secret_settings_never_reach_extensions_json_or_an_error() {
                 assert!(why.contains("environment"), "not said to be unavailable")
             }
         }
-        assert!(!e.messages.line().contains("SENTINEL"));
+        assert!(!e.core.messages.line().contains("SENTINEL"));
     }
     f.secrets.heal();
     let state = || std::fs::read_to_string(f.data.join("extensions.json")).unwrap_or_default();
@@ -996,12 +1016,13 @@ fn secret_settings_never_reach_extensions_json_or_an_error() {
         (Some("sk-SENTINEL-second"), "replaced"),
         (None, "removed"),
     ] {
-        e.extensions
+        e.core
+            .extensions
             .set_secret(ID, "key", value.map(Into::into))
             .unwrap();
         pump(e, said, |e| {
-            e.extensions.get(ID).unwrap().secret_writes.is_empty()
-                && e.messages.line().contains(said)
+            e.core.extensions.get(ID).unwrap().secret_writes.is_empty()
+                && e.core.messages.line().contains(said)
         });
         assert!(
             !state().contains("SENTINEL"),
@@ -1009,7 +1030,7 @@ fn secret_settings_never_reach_extensions_json_or_an_error() {
         );
     }
     assert_eq!(
-        e.extensions.get(ID).unwrap().secret("key"),
+        e.core.extensions.get(ID).unwrap().secret("key"),
         Some(&State::Unset)
     );
     assert!(
@@ -1041,9 +1062,9 @@ fn ai_remove_runs_only_on_a_catalog_photo_it_can_change() {
         Some(crate::develop::retouch::rendition::HDR_REFUSAL)
     );
     remove_with(e, "local");
-    assert!(settled(e) && e.extensions.retouches_sent().is_empty());
+    assert!(settled(e) && e.core.extensions.retouches_sent().is_empty());
     e.change_edit(None, |r| r.hdr.enabled = false);
-    e.document.catalog_photo = None;
+    e.core.document.catalog_photo = None;
     assert_eq!(
         e.ai_remove_unavailable().as_deref(),
         Some("Add this photo to a catalog to use this tool")
@@ -1059,34 +1080,24 @@ fn a_generated_spot_stays_where_its_patch_was_made() {
     let e = &mut f.editor;
     remove_with(e, "local");
     pump(e, "the removal", settled);
-    let i = e.document.edit.recipe().retouch.len() - 1;
-    let before = e.document.edit.recipe().retouch[i].clone();
+    let i = e.core.document.edit.recipe().retouch.len() - 1;
+    let before = e.core.document.edit.recipe().retouch[i].clone();
     assert!(before.is_generated());
     e.view.set_tool(crate::app::develop::state::Tool::AiRetouch);
     e.view.retouch.selected = Some(i);
-    // As the tool runs them, inside an edit frame.
-    let ctx = e.context.clone();
-    let in_frame = |e: &mut Editor, f: &dyn Fn(&mut Editor)| {
-        let frame = e.begin_edit_frame();
-        f(e);
-        e.finish_edit_frame(
-            frame,
-            crate::app::develop::editing::frame_input_from_ctx(&ctx),
-        );
-    };
-    in_frame(e, &|e| e.step_retouch_size(true, false));
-    in_frame(e, &|e| e.next_source());
-    in_frame(e, &|e| e.choose_retouch_mode(RetouchMode::Heal));
-    in_frame(e, &|e| e.choose_retouch_mode(RetouchMode::Clone));
-    let after = &e.document.edit.recipe().retouch[i];
+    e.step_retouch_size(true, false);
+    e.next_source();
+    e.choose_retouch_mode(RetouchMode::Heal);
+    e.choose_retouch_mode(RetouchMode::Clone);
+    let after = &e.core.document.edit.recipe().retouch[i];
     assert_eq!(
         (after.radius(), after.offset, after.mode),
         (before.radius(), before.offset, RetouchMode::Generate)
     );
     assert_eq!(after.shape, before.shape);
     // Feather still changes.
-    in_frame(e, &|e| e.step_retouch_size(true, true));
-    assert!(e.document.edit.recipe().retouch[i].feather > before.feather);
+    e.step_retouch_size(true, true);
+    assert!(e.core.document.edit.recipe().retouch[i].feather > before.feather);
     // A Heal spot selected stays Heal, and Spot Removal's mode never becomes
     // Generate: that is AI Retouch's.
     e.change_edit(None, |r| {
@@ -1097,18 +1108,18 @@ fn a_generated_spot_stays_where_its_patch_was_made() {
             ..painted()
         })
     });
-    let heal = e.document.edit.recipe().retouch.len() - 1;
+    let heal = e.core.document.edit.recipe().retouch.len() - 1;
     e.view.set_tool(crate::app::develop::state::Tool::Remove);
     e.view.retouch.selected = Some(heal);
-    in_frame(e, &|e| e.choose_retouch_mode(RetouchMode::Generate));
+    e.choose_retouch_mode(RetouchMode::Generate);
     assert_eq!(
-        e.document.edit.recipe().retouch[heal].mode,
+        e.core.document.edit.recipe().retouch[heal].mode,
         RetouchMode::Heal
     );
     assert_eq!(e.view.retouch.brush.mode, RetouchMode::Clone);
-    in_frame(e, &|e| e.choose_retouch_mode(RetouchMode::Clone));
+    e.choose_retouch_mode(RetouchMode::Clone);
     assert_eq!(
-        e.document.edit.recipe().retouch[heal].mode,
+        e.core.document.edit.recipe().retouch[heal].mode,
         RetouchMode::Clone
     );
 }
@@ -1122,8 +1133,8 @@ fn a_saved_spot_keeps_its_patch_and_a_missing_one_protects_the_edit() {
     remove_with(e, "local");
     pump(e, "the removal", settled);
     let patch = generated(e)[0].patch.clone().unwrap();
-    assert!(e.flush(), "{}", e.messages.line());
-    let photo = e.document.catalog_photo.unwrap();
+    assert!(e.flush(), "{}", e.core.messages.line());
+    let photo = e.core.document.catalog_photo.unwrap();
     let catalog = crate::catalog::Catalog::open(&f.catalog).unwrap();
     assert!(
         catalog
@@ -1141,28 +1152,30 @@ fn a_saved_spot_keeps_its_patch_and_a_missing_one_protects_the_edit() {
         )
         .unwrap();
     drop(catalog);
-    let (generation, _) = e.document.start_load();
-    let path = e.document.path.clone().unwrap();
-    e.tx.send(crate::app::worker::Event::Header(Box::new(
-        crate::app::worker::LoadedHeader {
-            from: Default::default(),
-            id: generation,
-            file: crate::storage::Identity::read(&path).ok(),
-            path,
-            metadata: Metadata::default(),
-            recipe: Recipe::default(),
-            export: Default::default(),
-            status: "Original".into(),
-        },
-    )))
-    .unwrap();
+    let (generation, _) = e.core.document.start_load();
+    let path = e.core.document.path.clone().unwrap();
+    e.core
+        .tx
+        .send(crate::app::worker::Event::Header(Box::new(
+            crate::app::worker::LoadedHeader {
+                from: Default::default(),
+                id: generation,
+                file: crate::storage::Identity::read(&path).ok(),
+                path,
+                metadata: Metadata::default(),
+                recipe: Recipe::default(),
+                export: Default::default(),
+                status: "Original".into(),
+            },
+        )))
+        .unwrap();
     let ctx = e.context.clone();
     e.events(&ctx);
-    assert!(e.document.edit.save_state().is_protected());
+    assert!(e.core.document.edit.save_state().is_protected());
     assert!(
-        e.document.lightroom_notice.contains("generated spot"),
+        e.core.document.lightroom_notice.contains("generated spot"),
         "{}",
-        e.document.lightroom_notice
+        e.core.document.lightroom_notice
     );
 }
 
@@ -1192,30 +1205,32 @@ fn a_removal_finishing_mid_drag_is_its_own_history_step() {
     hold(&folder);
     remove_with(e, "gate");
     started(e, &folder);
-    let start = e.document.edit.recipe().clone();
-    e.document.edit.setup_mut().exposure = 0.5;
-    let mid = e.document.edit.recipe().clone();
-    e.document
-        .edit
-        .history_mut()
-        .observe(start.clone(), &mid, true);
+    let start = e.core.document.edit.recipe().clone();
+    e.edit_gesture(
+        crate::app::develop::gestures::id::INSPECTOR,
+        crate::app::develop::gestures::HoldKind::Pointer,
+        None,
+        |r| r.exposure = 0.5,
+    );
+    let mid = e.core.document.edit.recipe().clone();
     release(&folder);
     pump(e, "the removal", settled);
-    let with_spot = e.document.edit.recipe().clone();
-    assert_eq!(generated(e).len(), 1, "{}", e.messages.line());
+    let with_spot = e.core.document.edit.recipe().clone();
+    assert_eq!(generated(e).len(), 1, "{}", e.core.messages.line());
     assert_eq!(with_spot.exposure, 0.5);
-    e.document.edit.setup_mut().exposure = 0.8;
-    let end = e.document.edit.recipe().clone();
-    e.document
-        .edit
-        .history_mut()
-        .observe(with_spot.clone(), &end, false);
+    e.edit_gesture(
+        crate::app::develop::gestures::id::INSPECTOR,
+        crate::app::develop::gestures::HoldKind::Pointer,
+        None,
+        |r| r.exposure = 0.8,
+    );
+    e.release_gesture(crate::app::develop::gestures::id::INSPECTOR);
     e.undo();
-    assert_eq!(*e.document.edit.recipe(), with_spot);
+    assert_eq!(*e.core.document.edit.recipe(), with_spot);
     e.undo();
-    assert_eq!(*e.document.edit.recipe(), mid);
+    assert_eq!(*e.core.document.edit.recipe(), mid);
     e.undo();
-    assert_eq!(*e.document.edit.recipe(), start);
+    assert_eq!(*e.core.document.edit.recipe(), start);
 }
 
 /// Not on the half-size draft shown while the full size decodes; and a
@@ -1226,11 +1241,11 @@ fn drafts_and_a_switched_off_panel_count() {
     let (e, folder) = (&mut f.editor, f.folder.clone());
     let mut draft = (*image(0.43)).clone();
     draft.fast = true;
-    e.document.set_image(Arc::new(draft));
+    e.core.document.set_image(Arc::new(draft));
     assert!(e.ai_remove_unavailable().is_some());
     remove_with(e, "local");
-    assert!(settled(e) && e.extensions.retouches_sent().is_empty());
-    e.document.set_image(image(0.43));
+    assert!(settled(e) && e.core.extensions.retouches_sent().is_empty());
+    e.core.document.set_image(image(0.43));
     // AI Denoise on waits for its result, unless Detail switched off bypasses it.
     e.change_edit(None, |r| r.ai_denoise.enabled = true);
     assert!(e.ai_remove_unavailable().is_some());
@@ -1298,7 +1313,8 @@ fn a_secret_is_read_again_and_recorded_before_its_first_write() {
     let state = || std::fs::read_to_string(f.data.join("extensions.json")).unwrap_or_default();
     f.secrets
         .unavailable(SecretError::Unavailable("none here".into()));
-    e.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     assert!(
@@ -1306,7 +1322,8 @@ fn a_secret_is_read_again_and_recorded_before_its_first_write() {
         "extensions.json doesn't list the key"
     );
     pump(e, "the write to fail", |e| {
-        e.extensions
+        e.core
+            .extensions
             .get(ID)
             .unwrap()
             .secret_writes
@@ -1318,11 +1335,12 @@ fn a_secret_is_read_again_and_recorded_before_its_first_write() {
         "extensions.json still lists the key"
     );
     f.secrets.heal();
-    e.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     pump(e, "the key to be saved", |e| {
-        e.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
+        e.core.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
     });
     let account = rawmakase_extensions::secrets::account(ID, "key");
     f.secrets
@@ -1331,14 +1349,15 @@ fn a_secret_is_read_again_and_recorded_before_its_first_write() {
             &rawmakase_extensions::secrets::Secret::new("sk-SENTINEL-other"),
         )
         .unwrap();
-    e.extensions.reload();
+    e.core.extensions.reload();
     pump(e, "the key to be read again", |e| {
-        e.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state("sk-SENTINEL-other"))
+        e.core.extensions.get(ID).unwrap().secret("key")
+            == Some(&secrets_state("sk-SENTINEL-other"))
     });
     f.secrets.delete(&account).unwrap();
-    e.extensions.reload();
+    e.core.extensions.reload();
     pump(e, "the key to be gone", |e| {
-        e.extensions.get(ID).unwrap().secret("key") == Some(&State::Unset)
+        e.core.extensions.get(ID).unwrap().secret("key") == Some(&State::Unset)
     });
 }
 
@@ -1401,24 +1420,25 @@ fn stale_reads_never_bring_a_key_back_and_a_failed_write_settles() {
     let mut f = fixture(0.49);
     let e = &mut f.editor;
     let gated = Arc::new(Gated::default());
-    e.extensions.use_secret_store_for_tests(gated.clone());
-    e.extensions
+    e.core.extensions.use_secret_store_for_tests(gated.clone());
+    e.core
+        .extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     pump(e, "the key to be saved", |e| {
-        e.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
+        e.core.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
     });
     // A read again, held; then the key is unrecorded elsewhere.
     gated.close();
-    e.extensions.reload();
+    e.core.extensions.reload();
     rawmakase_extensions::state::State::update(&f.data, |s| {
         s.entry(ID).secrets.remove("key");
         Ok(())
     })
     .unwrap();
-    e.extensions.reload();
+    e.core.extensions.reload();
     assert_eq!(
-        e.extensions.get(ID).unwrap().secret("key"),
+        e.core.extensions.get(ID).unwrap().secret("key"),
         Some(&State::Unset)
     );
     gated.open();
@@ -1426,7 +1446,7 @@ fn stale_reads_never_bring_a_key_back_and_a_failed_write_settles() {
     std::thread::sleep(Duration::from_millis(50));
     pump(e, "nothing more", |_| true);
     assert_eq!(
-        e.extensions.get(ID).unwrap().secret("key"),
+        e.core.extensions.get(ID).unwrap().secret("key"),
         Some(&State::Unset)
     );
 
@@ -1438,18 +1458,19 @@ fn stale_reads_never_bring_a_key_back_and_a_failed_write_settles() {
     })
     .unwrap();
     gated.close();
-    e.extensions.reload();
+    e.core.extensions.reload();
     assert_eq!(
-        e.extensions.get(ID).unwrap().secret("key"),
+        e.core.extensions.get(ID).unwrap().secret("key"),
         Some(&State::Loading)
     );
     gated.fail.store(true, std::sync::atomic::Ordering::SeqCst);
-    e.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some("sk-SENTINEL-new".into()))
         .unwrap();
     gated.open();
     pump(e, "the key to settle", |e| {
-        e.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
+        e.core.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
     });
 }
 
@@ -1460,15 +1481,16 @@ fn stale_reads_never_bring_a_key_back_and_a_failed_write_settles() {
 fn uninstalling_takes_the_keys_with_it() {
     let mut f = fixture(0.41);
     let e = &mut f.editor;
-    e.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
     pump(e, "the key to be saved", |e| {
-        e.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
+        e.core.extensions.get(ID).unwrap().secret("key") == Some(&secrets_state(SENTINEL))
     });
     let account = rawmakase_extensions::secrets::account(ID, "key");
     assert!(f.secrets.get(&account).unwrap().is_some());
-    e.extensions.uninstall(ID).unwrap();
+    e.core.extensions.uninstall(ID).unwrap();
     pump(e, "the key to be deleted", |_| {
         f.secrets.get(&account).unwrap().is_none()
     });
@@ -1495,7 +1517,9 @@ fn uninstalling_takes_the_keys_with_it() {
     })
     .unwrap();
     let e = &mut f.editor;
-    e.extensions.use_secret_store_for_tests(f.secrets.clone());
+    e.core
+        .extensions
+        .use_secret_store_for_tests(f.secrets.clone());
     pump(e, "the left key to be deleted", |_| {
         f.secrets.get(&left).unwrap().is_none()
             && Store::new(&f.data).forgotten_keys().unwrap().is_empty()
@@ -1510,16 +1534,17 @@ fn a_save_finishing_never_stands_for_the_delete_after_it() {
     let mut f = fixture(0.42);
     let e = &mut f.editor;
     let store = Arc::new(Gated::default());
-    e.extensions.use_secret_store_for_tests(store.clone());
+    e.core.extensions.use_secret_store_for_tests(store.clone());
     store
         .fail_deletes
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    e.extensions
+    e.core
+        .extensions
         .set_secret(ID, "key", Some(SENTINEL.into()))
         .unwrap();
-    e.extensions.uninstall(ID).unwrap();
+    e.core.extensions.uninstall(ID).unwrap();
     pump(e, "the delete to fail", |e| {
-        e.messages.line().contains("couldn't be removed")
+        e.core.messages.line().contains("couldn't be removed")
     });
     let left = Store::new(&f.data).forgotten_keys().unwrap();
     assert_eq!(left, [(ID.to_string(), "key".to_string())]);
@@ -1536,25 +1561,27 @@ fn a_panel_value_that_can_t_be_delivered_stops_the_send() {
     e.view.set_tool(Tool::AiRetouch);
     let ask = offer(e, "ask");
     e.choose_ai_generator(&ask);
-    e.extensions.open_panel(ID, "ask").unwrap();
+    e.core.extensions.open_panel(ID, "ask").unwrap();
     pump(e, "the panel", |e| {
-        e.extensions
+        e.core
+            .extensions
             .panel(ID, "ask")
             .is_some_and(|v| !v.controls.is_empty())
     });
-    e.extensions
+    e.core
+        .extensions
         .panel_mut(ID, "ask")
         .unwrap()
         .drafts
         .insert("text".into(), serde_json::json!("x".repeat(2 << 20)));
     e.add_ai_stroke(vec![[0.4, 0.5]]);
     e.send_ai_draft();
-    assert!(e.extensions.retouches_sent().is_empty() && settled(e));
+    assert!(e.core.extensions.retouches_sent().is_empty() && settled(e));
     assert_eq!(e.ai_remove.draft.len(), 1);
     assert!(
-        e.messages.line().contains("not sent"),
+        e.core.messages.line().contains("not sent"),
         "{}",
-        e.messages.line()
+        e.core.messages.line()
     );
 }
 
@@ -1584,7 +1611,7 @@ fn undo_and_redo_take_back_and_repaint_the_area_s_strokes() {
     use crate::app::develop::state::Tool;
     let mut f = fixture(0.45);
     let e = &mut f.editor;
-    e.module = crate::app::Module::Develop;
+    e.core.module = crate::app::Module::Develop;
     e.view.set_tool(Tool::AiRetouch);
     // A step in History, which Undo reaches once the area is empty.
     e.change_edit(Some(crate::app::history::Step::new("Exposure", "")), |r| {
@@ -1595,13 +1622,17 @@ fn undo_and_redo_take_back_and_repaint_the_area_s_strokes() {
     e.add_ai_stroke(b.clone());
     e.undo();
     assert_eq!(e.ai_remove.draft, std::slice::from_ref(&a));
-    assert_eq!(e.document.edit.recipe().exposure, 0.5, "History untouched");
+    assert_eq!(
+        e.core.document.edit.recipe().exposure,
+        0.5,
+        "History untouched"
+    );
     e.redo();
     assert_eq!(e.ai_remove.draft, [a.clone(), b.clone()]);
     e.undo();
     e.undo();
     assert!(e.ai_remove.draft.is_empty());
-    assert_eq!(e.document.edit.recipe().exposure, 0.5);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.5);
     // Redo brings strokes back only until something new is painted.
     e.redo();
     assert_eq!(e.ai_remove.draft, std::slice::from_ref(&a));
@@ -1612,9 +1643,9 @@ fn undo_and_redo_take_back_and_repaint_the_area_s_strokes() {
     e.undo();
     // Empty: Undo is History's again, and Redo with it, as Undo went.
     e.undo();
-    assert_eq!(e.document.edit.recipe().exposure, 0.);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.);
     e.redo();
-    assert_eq!(e.document.edit.recipe().exposure, 0.5);
+    assert_eq!(e.core.document.edit.recipe().exposure, 0.5);
     assert!(e.ai_remove.draft.is_empty(), "History's Redo, not a stroke");
     e.add_ai_stroke(a);
     e.add_ai_stroke(b);
@@ -1633,7 +1664,7 @@ fn stroke_undo_is_offered_and_never_loses_an_area() {
     use crate::app::develop::state::Tool;
     let mut f = fixture(0.46);
     let e = &mut f.editor;
-    e.module = crate::app::Module::Develop;
+    e.core.module = crate::app::Module::Develop;
     e.view.set_tool(Tool::AiRetouch);
     assert!(!e.can_undo() && !e.can_redo());
     let (a, b) = (vec![[0.3, 0.3]], vec![[0.6, 0.6]]);
@@ -1667,7 +1698,7 @@ fn an_area_coming_back_takes_no_stroke_from_another() {
     use crate::app::develop::state::Tool;
     let mut f = fixture(0.47);
     let e = &mut f.editor;
-    e.module = crate::app::Module::Develop;
+    e.core.module = crate::app::Module::Develop;
     e.view.set_tool(Tool::AiRetouch);
     let fill = offer(e, "fill");
     e.choose_ai_generator(&fill);
@@ -1697,4 +1728,108 @@ fn an_exited_retouch_extension_points_to_its_log() {
         "{message}"
     );
     assert!(message.contains("Details → Log"), "{message}");
+}
+
+/// What AI Retouch says and offers after a failed request fits Develop's
+/// narrowest right panel: its actions wrap rather than widen the drawer.
+#[test]
+fn a_failure_and_its_actions_fit_the_narrowest_panel() {
+    use crate::app::develop::state::Tool;
+    use crate::app::ui::widgets::{LabelColumn, SectionGroup, SectionSide};
+    use egui::{Pos2, Rect, Vec2};
+    let mut f = fixture(0.28);
+    let e = &mut f.editor;
+    e.view.set_tool(Tool::AiRetouch);
+    let fill = offer(e, "fill");
+    e.choose_ai_generator(&fill);
+    // The panel at its minimum, less its frame's margins on both sides.
+    let width = crate::app::shell::workspace::ADJUSTMENTS_MIN - 2. * 8.;
+    let ctx = e.context.clone();
+    for failure in [
+        Failure::Failed("the service took too long".into()),
+        Failure::NeedsSetup("no API key".into()),
+        Failure::Refused("not allowed".into()),
+    ] {
+        let mut failed = fill.clone();
+        failed.extension_name = "A Generator With A Long Extension Name".into();
+        e.ai_remove.failure = Some(failure.clone());
+        e.ai_remove.failed = Some((failed, painted()));
+        let mut used = Rect::NOTHING;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                    let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                    used = ui
+                        .scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                            let _l = LabelColumn::enter(
+                                ui,
+                                crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                            );
+                            e.tool_drawer(ui);
+                        })
+                        .response
+                        .rect;
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert!(
+            used.right() <= width + 0.5,
+            "{failure:?} reaches {:.1} pt in a {width:.1} pt column",
+            used.right()
+        );
+    }
+}
+
+/// AI Retouch's drawer after a failed request, at Develop's narrowest right
+/// panel, for `RAWMAKASE_UI_SHOTS`.
+#[test]
+fn shots_of_an_ai_failure_in_the_narrowest_panel() {
+    use crate::app::develop::state::Tool;
+    use crate::app::shell::workspace::ADJUSTMENTS_MIN;
+    use crate::app::ui::widgets::{LabelColumn, SectionGroup, SectionSide};
+    if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+        return;
+    }
+    for (name, failure) in [
+        (
+            "narrow-ai-failed",
+            Failure::Failed("the service took too long".into()),
+        ),
+        (
+            "narrow-ai-needs-setup",
+            Failure::NeedsSetup("no API key".into()),
+        ),
+    ] {
+        let mut f = fixture(0.28);
+        crate::app::ui::shots::shot(
+            name,
+            egui::Vec2::new(ADJUSTMENTS_MIN, 1000.),
+            |e, _| {
+                std::mem::swap(e, &mut f.editor);
+                e.view.set_tool(Tool::AiRetouch);
+                let fill = offer(e, "fill");
+                e.choose_ai_generator(&fill);
+                let mut failed = fill.clone();
+                failed.extension_name = "A Generator With A Long Extension Name".into();
+                e.ai_remove.failure = Some(failure.clone());
+                e.ai_remove.failed = Some((failed, painted()));
+            },
+            |e, ctx| {
+                crate::app::ui::shots::panel(ctx, ADJUSTMENTS_MIN - 2. * 8., |ui| {
+                    let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                    let _l = LabelColumn::enter(
+                        ui,
+                        crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                    );
+                    e.tool_drawer(ui);
+                });
+            },
+        );
+    }
 }
