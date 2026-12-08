@@ -85,6 +85,12 @@ impl AppCore {
             library.session.pause_checksums(busy);
             library.set_preview_pace(pace);
             library.poll_previews();
+            if library.reread_ready(self.document.catalog_photo).is_some()
+                && !self.autosave.busy()
+                && !self.document.edit.save_state().needs_save()
+            {
+                library.finish_ready_reread(None);
+            }
             if stack_bursts {
                 library.make_import_stacks();
             }

@@ -4351,25 +4351,42 @@ fn sidecar_develop_xmp_extraction_conversion_and_edit_facts() -> Result<()> {
             <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/>
         </rdf:RDF>
     </x:xmpmeta>"#;
-    assert_eq!(extract_develop_xmp(descriptive_only)?, None);
+    assert_eq!(extract_develop_xmp(descriptive_only)?, DevelopXmp::Absent);
 
     let has_settings_false = xml(
         r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="False" c:WhiteBalance="As Shot""#,
         "",
     );
-    assert_eq!(extract_develop_xmp(&has_settings_false)?, None);
-
-    let already_applied = xml(
-        r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="True" c:AlreadyApplied="True" c:Exposure2012="+1.25""#,
-        "",
+    assert_eq!(
+        extract_develop_xmp(&has_settings_false)?,
+        DevelopXmp::Suppressed
     );
-    assert_eq!(extract_develop_xmp(&already_applied)?, None);
+
+    // Malformed curves/looks inside AlreadyApplied="True" or HasSettings="False"
+    // must be suppressed without raising a parse error.
+    let already_applied_malformed = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="True" c:AlreadyApplied="True" c:Exposure2012="+1.25""#,
+        r#"<c:ToneCurvePV2012><r:Seq><r:li>not,a,point</r:li></r:Seq></c:ToneCurvePV2012>"#,
+    );
+    assert_eq!(
+        extract_develop_xmp(&already_applied_malformed)?,
+        DevelopXmp::Suppressed
+    );
+
+    let has_settings_false_malformed = xml(
+        r#"c:Version="15.4" c:HasSettings="False""#,
+        r#"<c:ToneCurvePV2012><r:Seq><r:li>not,a,point</r:li></r:Seq></c:ToneCurvePV2012>"#,
+    );
+    assert_eq!(
+        extract_develop_xmp(&has_settings_false_malformed)?,
+        DevelopXmp::Suppressed
+    );
 
     let metadata_only = xml(
         r#"c:Version="15.4" c:ProcessVersion="15.4" c:RawFileName="DSC_0001.NEF""#,
         "",
     );
-    assert_eq!(extract_develop_xmp(&metadata_only)?, None);
+    assert_eq!(extract_develop_xmp(&metadata_only)?, DevelopXmp::Absent);
 
     let lrt = xml(
         r#"c:Version="15.4" c:ProcessVersion="15.4"
@@ -4387,7 +4404,9 @@ fn sidecar_develop_xmp_extraction_conversion_and_edit_facts() -> Result<()> {
             </r:Description></r:li>
         </r:Seq></c:MaskGroupBasedCorrections>"#,
     );
-    let extracted = extract_develop_xmp(&lrt)?.expect("develop XMP extracted");
+    let DevelopXmp::Present(extracted) = extract_develop_xmp(&lrt)? else {
+        panic!("expected DevelopXmp::Present");
+    };
     assert_eq!(
         crate::lr_develop::edit_facts(&extracted),
         Some((true, true))
@@ -4419,11 +4438,27 @@ fn sidecar_develop_xmp_extraction_conversion_and_edit_facts() -> Result<()> {
     // Missing Camera Standard DCP warns on its own; zero legacy keys do not.
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("Camera Standard"), "{warnings:?}");
+
+    // HasCrop="False" with a non-zero CropAngle and no crop corners must stay
+    // uncropped and unturned instead of synthesizing crop corners.
+    let no_crop_angle = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="True"
+           c:HasCrop="False" c:CropAngle="3.5" c:Exposure2012="+0.25""#,
+        "",
+    );
+    let DevelopXmp::Present(no_crop_xmp) = extract_develop_xmp(&no_crop_angle)? else {
+        panic!("expected DevelopXmp::Present");
+    };
+    let (uncropped, _) = crate::lr_develop::convert_develop(&no_crop_xmp, &m, &profiles, None)?;
+    assert_eq!(uncropped.exposure, 0.25);
+    assert_eq!(uncropped.crop, [0., 0., 1., 1.]);
+    assert_eq!(uncropped.straighten, 0.0);
     Ok(())
 }
 
 /// `is_sidecar_for_photo` recognises `<photo>.xmp` for any format and
-/// `<stem>.xmp` beside a RAW, rejecting presets or stem sidecars beside JPEGs.
+/// `<stem>.xmp` beside a RAW, rejecting presets or stem sidecars beside JPEGs,
+/// and handles multi-byte UTF-8 filenames without panicking.
 #[test]
 fn is_sidecar_for_photo_matches_raw_stem_and_full_extension_only() {
     let dir = tempfile::tempdir().unwrap();
@@ -4447,5 +4482,24 @@ fn is_sidecar_for_photo_matches_raw_stem_and_full_extension_only() {
     assert!(!is_sidecar_for_photo(
         Path::new("/other/DSC_0001.xmp"),
         &nef
+    ));
+    // Multi-byte UTF-8 filenames whose lengths land inside a UTF-8 codepoint
+    // of a shorter/longer stem must never panic on char boundaries.
+    let utf8_nef = dir.path().join("あいう.NEF");
+    assert!(is_sidecar_for_photo(
+        &dir.path().join("あいう.xmp"),
+        &utf8_nef
+    ));
+    assert!(is_sidecar_for_photo(
+        &dir.path().join("あいう.NEF.xmp"),
+        &utf8_nef
+    ));
+    assert!(!is_sidecar_for_photo(
+        &dir.path().join("a😀.xmp"),
+        &dir.path().join("ab.NEF")
+    ));
+    assert!(!is_sidecar_for_photo(
+        &dir.path().join("あいう"),
+        &dir.path().join("ab.NEF")
     ));
 }

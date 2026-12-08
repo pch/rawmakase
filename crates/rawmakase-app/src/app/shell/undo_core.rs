@@ -331,6 +331,17 @@ impl AppCore {
             }
             return UndoStepOutcome::Nothing;
         }
+        if matches!(
+            &command,
+            Command::Descriptive(c) if !c.edits_before.is_empty() || !c.edits_after.is_empty()
+        ) {
+            if redo {
+                self.undo_log.push_redo(command);
+            } else {
+                self.undo_log.push_undo(command);
+            }
+            return UndoStepOutcome::NeedsFrontend;
+        }
         let core_outcome = self.apply_core_command(&mut command, redo);
         let (applied, outcome) = match core_outcome {
             CoreUndoOutcome::Applied

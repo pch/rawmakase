@@ -7256,8 +7256,7 @@ fn read_metadata_from_files_imports_sidecar_develop_and_undoes() -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(5));
         library.poll_reread();
     }
-    assert!(library.take_reread_finished());
-    assert_eq!(library.take_reread_edits(), (vec![id], vec![id]));
+    assert_eq!(library.take_reread_finished(), Some(vec![id]));
     assert!(library.photo(id).unwrap().has_lightroom_edits);
     assert!(library.session.catalog().has_edit(id)?);
 
@@ -7272,8 +7271,16 @@ fn read_metadata_from_files_imports_sidecar_develop_and_undoes() -> Result<()> {
     // Cancelling an in-flight reread clears pending edit signals and leaves the catalog intact.
     library.read_metadata_from_files(&[id])?;
     library.cancel_reread();
-    assert!(library.take_reread_finished());
-    assert_eq!(library.take_reread_edits(), (Vec::new(), Vec::new()));
+    assert_eq!(library.take_reread_finished(), Some(Vec::new()));
     assert!(library.photo(id).unwrap().has_lightroom_edits);
+
+    // A generation mismatch while rereading never re-emits stale edited IDs.
+    library.read_metadata_from_files(&[id])?;
+    library.refresh()?;
+    while library.reread.is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_reread();
+    }
+    assert_eq!(library.take_reread_finished(), Some(Vec::new()));
     Ok(())
 }

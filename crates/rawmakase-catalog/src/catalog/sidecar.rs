@@ -422,8 +422,13 @@ impl From<Read> for FileMetadata {
 
 /// Parses both descriptive metadata and optional unapplied `crs:*` develop
 /// settings from one XMP packet. A malformed `crs:*` section is reported in
-/// `report.unreadable` without discarding readable descriptive fields.
-fn read_packet(text: &str, path: &Path, report: &mut SidecarReport) -> Result<FileMetadata> {
+/// `report.unreadable` and suppresses fallback to embedded develop settings
+/// without discarding readable descriptive fields.
+fn read_packet(
+    text: &str,
+    path: &Path,
+    report: &mut SidecarReport,
+) -> Result<(Read, crate::xmp::DevelopXmp)> {
     let descriptive = descriptive::read(text)?;
     let develop = match crate::xmp::extract_develop_xmp(text) {
         Ok(develop) => develop,
@@ -431,13 +436,10 @@ fn read_packet(text: &str, path: &Path, report: &mut SidecarReport) -> Result<Fi
             report
                 .unreadable
                 .push((path.to_path_buf(), format!("{e:#}")));
-            None
+            crate::xmp::DevelopXmp::Suppressed
         }
     };
-    Ok(FileMetadata {
-        descriptive,
-        develop,
-    })
+    Ok((descriptive, develop))
 }
 
 /// The metadata and optional develop settings of `file`'s sidecar and its own
@@ -454,6 +456,7 @@ pub(in crate::catalog) fn read_file_listed(
     raw_xmp: RawXmpReader,
     listing: Option<&Listing>,
 ) -> (Option<FileMetadata>, SidecarReport) {
+    use crate::xmp::DevelopXmp;
     let mut report = SidecarReport::default();
     let mut found = sidecars_listed(file, listing).into_iter();
     let first = found.next();
@@ -487,8 +490,28 @@ pub(in crate::catalog) fn read_file_listed(
         }
     };
     let read = match (sidecar, inside) {
-        (Some(s), Some(i)) => Some(s.or(i)),
-        (s, i) => s.or(i),
+        (Some((s_desc, s_dev)), Some((i_desc, i_dev))) => {
+            let develop = match s_dev {
+                DevelopXmp::Present(xmp) => Some(xmp),
+                DevelopXmp::Suppressed => None,
+                DevelopXmp::Absent => match i_dev {
+                    DevelopXmp::Present(xmp) => Some(xmp),
+                    DevelopXmp::Absent | DevelopXmp::Suppressed => None,
+                },
+            };
+            Some(FileMetadata {
+                descriptive: s_desc.or(i_desc),
+                develop,
+            })
+        }
+        (Some((descriptive, dev)), None) | (None, Some((descriptive, dev))) => Some(FileMetadata {
+            descriptive,
+            develop: match dev {
+                DevelopXmp::Present(xmp) => Some(xmp),
+                DevelopXmp::Absent | DevelopXmp::Suppressed => None,
+            },
+        }),
+        (None, None) => None,
     };
     (read, report)
 }

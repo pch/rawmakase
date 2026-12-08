@@ -711,24 +711,31 @@ impl Editor {
         self.tick_visible_after_frame();
         // Strictly view-driven: opens the folder-sync review modal once ready.
         self.open_folder_sync_review_if_ready();
-        if let Some(library) = &mut self.core.library
-            && library.take_reread_finished()
+        if !self.core.activity.holds_catalog_writes()
+            && let Some(open_has_develop) = self
+                .core
+                .library
+                .as_ref()
+                .and_then(|library| library.reread_ready(self.core.document.catalog_photo))
         {
-            let (edited, with_develop) = library.take_reread_edits();
+            // Flush any dirty Develop edit or wait for any in-flight autosave
+            // before committing Read Metadata from Files so Undo snapshots the
+            // latest edit and autosave cannot race the catalog write.
+            let flushed = self.flush();
+            let can_commit = flushed || (!open_has_develop && !self.core.autosave.busy());
+            let abort_reason = (!can_commit)
+                .then_some("Metadata not read: unsaved changes could not be saved first.");
+            if let Some(library) = &mut self.core.library {
+                library.finish_ready_reread(abort_reason);
+            }
+        }
+        if let Some(library) = &mut self.core.library
+            && let Some(edited) = library.take_reread_finished()
+        {
             self.core.messages.absorb(&mut library.messages);
             if !edited.is_empty() {
                 self.refresh_previews(&edited);
-            }
-            let mut reopen = edited;
-            if self.core.document.edit.save_state().needs_save()
-                && let Some(open) = self.core.document.catalog_photo
-                && with_develop.contains(&open)
-                && !reopen.contains(&open)
-            {
-                reopen.push(open);
-            }
-            if !reopen.is_empty() {
-                self.reopen_synced(&reopen);
+                self.reopen_synced(&edited);
             }
             // Reading metadata can bring in the reference photo's Lightroom edit.
             self.load_reference();

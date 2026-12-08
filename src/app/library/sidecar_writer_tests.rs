@@ -331,7 +331,7 @@ fn read_metadata_from_files_waits_for_in_flight_write_and_produces_no_echo_write
             let lib = e.core.library.as_mut().unwrap();
             lib.poll_reread_for_tests();
             lib.poll_sidecar_writer();
-            lib.take_reread_finished()
+            lib.take_reread_finished().is_some()
         },
         "read metadata did not finish",
     );

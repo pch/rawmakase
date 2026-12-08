@@ -172,15 +172,10 @@ pub struct LibraryCore {
     pub editable_previews: HashMap<PhotoId, crate::catalog::EditablePreview>,
     /// Read Metadata from Files while it reads.
     pub reread: Option<descriptive::Reread>,
-    /// Read Metadata from Files finished since the editor last asked.
-    pub reread_finished: bool,
-    /// Photos whose stored develop edits changed during the last finished Read
-    /// Metadata from Files, for preview refresh and reopening Develop.
-    pub(crate) reread_edited: Vec<PhotoId>,
-    /// Photos whose sidecar or embedded XMP carried develop settings in the
-    /// last finished Read Metadata from Files, so an unsaved Develop edit on
-    /// one of them is replaced even if the catalog row was unchanged.
-    pub(crate) reread_develop: Vec<PhotoId>,
+    /// Read Metadata from Files finished since the editor last asked, with the
+    /// photos whose stored develop edits changed (for preview refresh and
+    /// reopening Develop).
+    pub(crate) reread_finished: Option<Vec<PhotoId>>,
     /// Background XMP sidecar writer for automatic sync and manual Save Metadata to Files.
     pub sidecar_writer: sidecar_writer::SidecarWriter,
     /// What photos without an edit are previewed with (see `set_defaults`).
@@ -260,9 +255,7 @@ impl LibraryCore {
             refusal_shown: None,
             editable_previews: HashMap::new(),
             reread: None,
-            reread_finished: false,
-            reread_edited: Vec::new(),
-            reread_develop: Vec::new(),
+            reread_finished: None,
             sidecar_writer,
             ui_signals: Default::default(),
         };
@@ -877,19 +870,11 @@ impl LibraryCore {
     pub fn rereading(&self) -> bool {
         self.reread.is_some()
     }
-    /// Whether Read Metadata from Files finished since the last call, for
-    /// the top bar to show its outcome.
-    pub fn take_reread_finished(&mut self) -> bool {
-        std::mem::take(&mut self.reread_finished)
-    }
-    /// Photos whose catalog develop edits changed, and photos whose files
-    /// carried develop settings, during the last finished Read Metadata from
-    /// Files.
-    pub fn take_reread_edits(&mut self) -> (Vec<PhotoId>, Vec<PhotoId>) {
-        (
-            std::mem::take(&mut self.reread_edited),
-            std::mem::take(&mut self.reread_develop),
-        )
+    /// Returns the photos whose stored develop edits changed if Read Metadata
+    /// from Files finished since the last call, for the top bar, preview
+    /// refresh, and reopening Develop.
+    pub fn take_reread_finished(&mut self) -> Option<Vec<PhotoId>> {
+        self.reread_finished.take()
     }
     /// Asks the editor for `request`, as of the catalog shown now.
     pub fn ask(&mut self, request: outbox::Request) {
@@ -1645,7 +1630,7 @@ impl LibraryCore {
         self.poll_photo_info();
         self.poll_import_stacks();
         self.poll_checksums();
-        self.poll_reread();
+        self.poll_reread_batch();
         self.poll_sidecar_writer();
         self.cache.poll();
         self.ui_signals.gpu_prune_previews = true;

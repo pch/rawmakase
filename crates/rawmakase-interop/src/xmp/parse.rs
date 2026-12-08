@@ -29,6 +29,52 @@ fn child_text(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
             .to_string(),
     )
 }
+/// Outcome of inspecting an XMP packet for unapplied Camera Raw / Lightroom
+/// develop settings (`crs:*`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DevelopXmp {
+    /// The packet contains no `crs:*` develop settings (for example a
+    /// descriptive-only sidecar, or metadata/label-only `crs:` tags). A
+    /// sidecar with `Absent` allows falling back to embedded XMP.
+    Absent,
+    /// The packet carries unapplied `crs:*` develop settings.
+    Present(String),
+    /// The packet explicitly suppresses develop settings (`crs:HasSettings="False"`
+    /// or `crs:AlreadyApplied="True"`). A sidecar with `Suppressed` must not
+    /// fall back to embedded XMP develop settings.
+    Suppressed,
+}
+
+/// Reads a simple scalar `crs:` attribute or text-only child element directly
+/// from `description`.
+fn crs_scalar<'a>(description: roxmltree::Node<'a, 'a>, name: &str) -> Option<&'a str> {
+    if let Some(attr) = description.attribute((CRS, name)) {
+        return Some(attr);
+    }
+    description
+        .children()
+        .find(|n| {
+            n.is_element()
+                && n.tag_name().namespace() == Some(CRS)
+                && n.tag_name().name() == name
+                && !n.children().any(|c| c.is_element())
+        })
+        .and_then(|n| n.text())
+        .map(str::trim)
+}
+
+fn parse_bool_flag(raw: Option<&str>) -> Option<bool> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    match s.to_ascii_lowercase().as_str() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
 pub fn parse(path: &Path, text: &str) -> Result<Preset> {
     parse_inner(path, text, false)
 }
@@ -40,42 +86,31 @@ pub fn parse_photo_settings(path: &Path, text: &str) -> Result<Preset> {
     parse_inner(path, text, true)
 }
 
-/// Returns the raw XMP packet when `text` carries unapplied Camera Raw /
-/// Lightroom develop settings (`crs:*`), or `None` when it has none, explicitly
-/// marks `crs:HasSettings="False"`, or marks `crs:AlreadyApplied="True"` (such
-/// as a Lightroom-exported JPEG or TIFF whose edits are already baked into its
-/// pixels). Returns an error when `crs:*` data is present but malformed.
-pub fn extract_develop_xmp(text: &str) -> Result<Option<String>> {
+/// Inspects `text` for unapplied Camera Raw / Lightroom develop settings
+/// (`crs:*`) in a single XML parse.
+///
+/// Packets explicitly marked `crs:AlreadyApplied="True"` (such as
+/// Lightroom-exported JPEGs/TIFFs whose edits are baked into the pixels) or
+/// `crs:HasSettings="False"` return [`DevelopXmp::Suppressed`] before parsing
+/// curves, looks, or local edits. Packets with no `crs:*` description or only
+/// metadata/empty/skipped `crs:*` elements return [`DevelopXmp::Absent`].
+/// Malformed `crs:*` data on an active packet returns an error.
+pub fn extract_develop_xmp(text: &str) -> Result<DevelopXmp> {
     ensure!(
         text.len() <= super::sidecar::MAX_SIDECAR_BYTES,
         "XMP file too large"
     );
-    let normalized = repair_duplicate_group_close(text).0;
+    let (normalized, repaired) = repair_duplicate_group_close(text);
     let doc = roxmltree::Document::parse(&normalized)?;
-    let has_crs = doc.descendants().any(|n| {
-        n.has_tag_name((RDF, "Description"))
-            && (n.attributes().any(|a| a.namespace() == Some(CRS))
-                || n.children().any(|c| c.tag_name().namespace() == Some(CRS)))
-            && n.parent().is_some_and(|p| p.has_tag_name((RDF, "RDF")))
-    });
-    if !has_crs {
-        return Ok(None);
-    }
-    let preset = parse_inner(Path::new("sidecar.xmp"), text, true)?;
-    if super::boolean(&preset.settings, "AlreadyApplied")
-        .ok()
-        .flatten()
-        == Some(true)
+    let Some(description) = find_crs_description(&doc) else {
+        return Ok(DevelopXmp::Absent);
+    };
+    if parse_bool_flag(crs_scalar(description, "AlreadyApplied")) == Some(true)
+        || parse_bool_flag(crs_scalar(description, "HasSettings")) == Some(false)
     {
-        return Ok(None);
+        return Ok(DevelopXmp::Suppressed);
     }
-    if super::boolean(&preset.settings, "HasSettings")
-        .ok()
-        .flatten()
-        == Some(false)
-    {
-        return Ok(None);
-    }
+    let preset = parse_description(Path::new("sidecar.xmp"), description, repaired, true)?;
     let has_settings = super::boolean(&preset.settings, "HasSettings")
         .ok()
         .flatten()
@@ -86,7 +121,11 @@ pub fn extract_develop_xmp(text: &str) -> Result<Option<String>> {
         || !preset.local.is_empty()
         || !preset.blockers.is_empty()
         || preset.settings.keys().any(|k| !super::is_metadata_key(k));
-    Ok(has_settings.then(|| text.trim().to_string()))
+    if has_settings {
+        Ok(DevelopXmp::Present(text.trim().to_string()))
+    } else {
+        Ok(DevelopXmp::Absent)
+    }
 }
 
 /// Whether `xmp` is named as a sidecar beside `photo`: `<photo>.xmp` for any
@@ -105,7 +144,9 @@ pub fn is_sidecar_for_photo(xmp: &Path, photo: &Path) -> bool {
             xmp_name
                 .len()
                 .checked_sub(4)
-                .filter(|&i| xmp_name[i..].eq_ignore_ascii_case(".xmp"))
+                .filter(|&i| {
+                    xmp_name.is_char_boundary(i) && xmp_name[i..].eq_ignore_ascii_case(".xmp")
+                })
                 .map(|i| &xmp_name[..i])
         })
     else {
@@ -156,6 +197,15 @@ fn repair_duplicate_group_close(text: &str) -> (String, bool) {
     (normalized, repaired)
 }
 
+fn find_crs_description<'a>(doc: &'a roxmltree::Document<'a>) -> Option<roxmltree::Node<'a, 'a>> {
+    doc.descendants().find(|n| {
+        n.has_tag_name((RDF, "Description"))
+            && (n.attributes().any(|a| a.namespace() == Some(CRS))
+                || n.children().any(|c| c.tag_name().namespace() == Some(CRS)))
+            && n.parent().is_some_and(|p| p.has_tag_name((RDF, "RDF")))
+    })
+}
+
 fn parse_inner(path: &Path, text: &str, force_sidecar: bool) -> Result<Preset> {
     ensure!(
         text.len() <= super::sidecar::MAX_SIDECAR_BYTES,
@@ -163,15 +213,26 @@ fn parse_inner(path: &Path, text: &str, force_sidecar: bool) -> Result<Preset> {
     );
     let (normalized, repaired) = repair_duplicate_group_close(text);
     let doc = roxmltree::Document::parse(&normalized)?;
-    let description = doc
-        .descendants()
-        .find(|n| {
-            n.has_tag_name((RDF, "Description"))
-                && (n.attributes().any(|a| a.namespace() == Some(CRS))
-                    || n.children().any(|c| c.tag_name().namespace() == Some(CRS)))
-                && n.parent().is_some_and(|p| p.has_tag_name((RDF, "RDF")))
-        })
-        .context("No top-level XMP description")?;
+    let description = find_crs_description(&doc).context("No top-level XMP description")?;
+    let preset = parse_description(path, description, repaired, force_sidecar)?;
+    ensure!(
+        !preset.settings.is_empty()
+            || !preset.curves.is_empty()
+            || (force_sidecar
+                && (!preset.local.is_empty()
+                    || !preset.look.is_empty()
+                    || !preset.blockers.is_empty())),
+        "No camera settings"
+    );
+    Ok(preset)
+}
+
+fn parse_description(
+    path: &Path,
+    description: roxmltree::Node<'_, '_>,
+    repaired: bool,
+    force_sidecar: bool,
+) -> Result<Preset> {
     let sidecar = force_sidecar
         || description
             .attribute((PHOTOSHOP, "SidecarForExtension"))
@@ -361,7 +422,7 @@ fn parse_inner(path: &Path, text: &str, force_sidecar: bool) -> Result<Preset> {
     if repaired {
         notes.push("Recovered duplicated XML Group closing tag; original file unchanged".into());
     }
-    let preset = Preset {
+    Ok(Preset {
         photo_settings: sidecar,
         id,
         name,
@@ -374,15 +435,5 @@ fn parse_inner(path: &Path, text: &str, force_sidecar: bool) -> Result<Preset> {
         notes,
         local,
         builtin: false,
-    };
-    ensure!(
-        !preset.settings.is_empty()
-            || !preset.curves.is_empty()
-            || (force_sidecar
-                && (!preset.local.is_empty()
-                    || !preset.look.is_empty()
-                    || !preset.blockers.is_empty())),
-        "No camera settings"
-    );
-    Ok(preset)
+    })
 }

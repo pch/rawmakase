@@ -11,7 +11,9 @@ pub mod preset_write;
 pub mod sidecar;
 pub mod write;
 use crate::color::curve::ToneCurve;
-pub use parse::{extract_develop_xmp, is_sidecar_for_photo, parse, parse_photo_settings};
+pub use parse::{
+    DevelopXmp, extract_develop_xmp, is_sidecar_for_photo, parse, parse_photo_settings,
+};
 /// RAWmakase's own settings (`xml::ns::RAWMAKASE`) are read and written under this
 /// prefix among the Camera Raw settings.
 pub(crate) const RAWMAKASE_PREFIX: &str = "rawmakase:";

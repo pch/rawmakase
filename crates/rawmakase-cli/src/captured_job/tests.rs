@@ -362,3 +362,32 @@ fn profile_size_limit_matches_model_limit() {
     req["profile"] = serde_json::json!({ "path": "huge.dcp" });
     assert!(s.capture(req).is_err());
 }
+
+#[test]
+fn sidecar_xmp_beside_relative_source_changes_digest_from_preset_xmp() {
+    let s = Setup::new();
+    let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="15.4"
+    crs:ProcessVersion="15.4"
+    crs:Exposure2012="+0.50"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    std::fs::write(s.dir.path().join("in/chart.xmp"), xmp).unwrap();
+    std::fs::write(s.dir.path().join("in/preset.xmp"), xmp).unwrap();
+
+    let mut sidecar_req = request("sidecar.png", None);
+    sidecar_req["xmp"] = serde_json::json!({ "path": "chart.xmp" });
+    let sidecar_job = s.capture(sidecar_req).unwrap();
+
+    let mut preset_req = request("sidecar.png", None);
+    preset_req["xmp"] = serde_json::json!({ "path": "preset.xmp" });
+    let preset_job = s.capture(preset_req).unwrap();
+
+    assert!(sidecar_job.edit.xmp.as_ref().unwrap().preset.photo_settings);
+    assert!(!preset_job.edit.xmp.as_ref().unwrap().preset.photo_settings);
+    assert_ne!(sidecar_job.render_digest, preset_job.render_digest);
+    assert_ne!(sidecar_job.job_digest, preset_job.job_digest);
+}

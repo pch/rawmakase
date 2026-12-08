@@ -415,12 +415,14 @@ fn convert_preset(
         ("CropRight", "1"),
         ("CropBottom", "1"),
     ];
-    if CORNERS
+    let has_crop_false = crate::xmp::boolean(&preset.settings, "HasCrop")
+        .ok()
+        .flatten()
+        == Some(false);
+    let any_corner = CORNERS
         .iter()
-        .map(|(key, _)| *key)
-        .chain(["CropAngle"])
-        .any(|key| preset.settings.contains_key(key))
-    {
+        .any(|(key, _)| preset.settings.contains_key(*key));
+    if any_corner || (!has_crop_false && preset.settings.contains_key("CropAngle")) {
         for (key, default) in CORNERS {
             preset
                 .settings

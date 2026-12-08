@@ -383,10 +383,11 @@ pub(super) fn write_sidecar_develop(
         &[&id],
     )?;
     if !overwrite {
-        if current
-            .lightroom_develop
-            .as_deref()
-            .is_some_and(|t| !t.is_empty())
+        if current.recipe.is_some()
+            || current
+                .lightroom_develop
+                .as_deref()
+                .is_some_and(|t| !t.is_empty())
         {
             return Ok(false);
         }

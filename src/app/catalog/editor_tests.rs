@@ -1008,9 +1008,7 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
 
     // Drive frames until Read Metadata from Files completes and reopens Develop.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while editor.core.library.as_ref().unwrap().rereading()
-        || editor.core.library.as_ref().unwrap().reread_finished
-    {
+    while editor.core.library.as_ref().unwrap().rereading() {
         assert!(
             std::time::Instant::now() < deadline,
             "reread did not finish"
@@ -1028,7 +1026,13 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
     assert_eq!(editor.core.document.edit.recipe().tint, 20.0);
 
     // Undo restores the pre-reread state in Develop; Redo puts the sidecar edit back.
+    // Headless `step_undo_core` must defer descriptive commands that also touch
+    // develop edits to the frontend (`NeedsFrontend`), leaving the command on the log.
     editor.sync_undo();
+    assert_eq!(
+        editor.core.step_undo_core(false),
+        rawmakase_app::app::shell::undo_core::UndoStepOutcome::NeedsFrontend
+    );
     assert!(editor.command_history(false));
     wait_open(&mut editor, &ctx);
     assert_eq!(editor.core.document.edit.recipe().exposure, 0.0);
@@ -1036,5 +1040,47 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
     assert!(editor.command_history(true));
     wait_open(&mut editor, &ctx);
     assert_eq!(editor.core.document.edit.recipe().exposure, 0.75);
+
+    // An unsaved Develop edit made before Read Metadata from Files commits is
+    // flushed first so Undo restores that edit instead of losing it.
+    editor.core.document.edit.setup_mut().exposure = -0.5;
+    editor.core.document.edit.save_state_mut().mark_changed();
+    std::fs::write(
+        photos.join("DSC_0001.xmp"),
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description
+                    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    crs:Exposure2012="+1.25"
+                    crs:HasSettings="True"/>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )?;
+    editor
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .read_metadata_from_files(&[photo.id])?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while editor.core.library.as_ref().unwrap().rereading() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "second reread did not finish"
+        );
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            editor.draw(ui);
+        })
+        .textures_delta
+        .clear();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    wait_open(&mut editor, &ctx);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 1.25);
+
+    editor.sync_undo();
+    assert!(editor.command_history(false));
+    wait_open(&mut editor, &ctx);
+    assert_eq!(editor.core.document.edit.recipe().exposure, -0.5);
     Ok(())
 }
