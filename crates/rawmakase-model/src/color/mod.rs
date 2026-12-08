@@ -56,6 +56,11 @@ pub fn srgb_encode(v: f32) -> f32 {
     }
     1.055 * v.max(0.).powf(1. / 2.4) - 0.055
 }
+/// A ROMM-encoded ProPhoto color (0–1) in Melissa RGB: the same primaries with the
+/// sRGB tone curve, the space Lightroom judges its histogram and clipping in.
+pub fn melissa(romm: [f32; 3]) -> [f32; 3] {
+    romm.map(|v| srgb_encode(OutputSpace::ProPhoto.decode(v)))
+}
 
 #[inline]
 pub(crate) fn pow_inv22(v: f32) -> f32 {

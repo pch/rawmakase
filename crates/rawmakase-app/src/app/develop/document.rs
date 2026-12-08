@@ -221,8 +221,11 @@ pub struct Pending {
     /// The AI Denoise result the render was given.
     pub ai: RenderedAi,
     /// A slider's Alt view ([`AltView`]): not the photo, so it must not overwrite
-    /// the edit's histogram, vectorscope or samples.
+    /// the edit's vectorscope or samples.
     pub alt_view: bool,
+    /// Whether the render's histogram is the edit's: all but a Sharpening view's. A
+    /// threshold view's is the photo it replaces, judged from the render it shows.
+    pub measures: bool,
 }
 
 /// What a slider held with Alt (Option) shows in place of the photo, as in
@@ -246,6 +249,7 @@ impl Default for Pending {
             crop: [0., 0., 1., 1.],
             ai: RenderedAi::None,
             alt_view: false,
+            measures: true,
         }
     }
 }

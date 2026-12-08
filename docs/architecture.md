@@ -728,9 +728,11 @@ Some features span several owners; each module's docs describe its part:
   rendering. Only `develop::render_export` makes an `ExportImage` in a space other
   than sRGB, on the CPU. The preview's stages render in their own space
   (`Stages::space`): sRGB, or ProPhoto for a threshold view
-  (`PreviewRenderer::set_threshold`), whose ProPhoto pixels the renderer turns
-  into the view before they leave it. `render_base` and `render_preview` refuse
-  a space other than their stages'.
+  (`PreviewRenderer::set_threshold`), which the GPU presents as the view, or
+  whose ProPhoto pixels the renderer turns into the view before they leave it, and
+  for the photo's render the histogram and clipping warnings judge in Melissa RGB
+  (`Stages::judging`), whose ProPhoto pixels never leave the renderer either.
+  `render_base` and `render_preview` refuse a space other than their stages'.
 
 ## Boundaries to preserve
 

@@ -11,12 +11,13 @@
 //! - `develop.wgsl` runs the per-pixel color & tone pipeline with S1 camera-color
 //!   caching (`Keep::Write` → `Keep::Read`).
 //! - `present.wgsl` runs sharpening, grain, post-crop vignette, sRGB RGBA8 packing,
-//!   and 256-bin R/G/B histogram accumulation on the GPU, cutting GPU→CPU readback
-//!   by 3× (4 bytes/px RGBA8 instead of 12 bytes/px float32) and eliminating CPU
-//!   sharpening, grain/vignette, and float→u8 conversion.
+//!   and 256-bin Melissa RGB R/G/B histogram accumulation (from a paired ProPhoto
+//!   develop pass, with corners outside the photo left out) on the GPU, cutting
+//!   GPU→CPU readback by 3× (4 bytes/px RGBA8 instead of 12 bytes/px float32) and
+//!   eliminating CPU sharpening, grain/vignette, and float→u8 conversion.
 //! - Staging buffer maps and error scopes are awaited concurrently in a single
 //!   browser GPU-process round-trip.
-use super::develop::{Developer, Kept, Variant, prepare_kept, submitted};
+use super::develop::{Developer, Kept, Variant, prepare_kept, prepare_kept_paired, submitted};
 use super::required_limits;
 use super::uniforms::PresentParams;
 use crate::camera_data::CameraImage;
@@ -36,6 +37,7 @@ use crate::develop::{
     stage_cache::{ImageKey, SampleKey, StageCache},
 };
 use crate::model::recipe::Recipe;
+use crate::rendered::ClipSide;
 use anyhow::{Context, Result, ensure};
 use rawmakase_cancel::Cancel;
 use std::future::Future;
@@ -48,7 +50,9 @@ const GROUP: u32 = 256;
 const HISTOGRAM_WORDS: u64 = 774;
 const TARGET_SLOTS: usize = 2;
 
-/// Finished sRGB RGBA8 frame and 256-bin histograms produced on WebGPU.
+/// Finished sRGB RGBA8 frame and 256-bin histograms produced on WebGPU: Melissa RGB
+/// for R/G/B (matching desktop Develop and `rawmakase-wasm`'s CPU fallback) and
+/// Rec. 709 luma of the displayed sRGB RGBA8 pixels for `histogram_luma`.
 pub struct WebGpuFrame {
     pub width: u32,
     pub height: u32,
@@ -74,6 +78,8 @@ struct WebGpuPresenter {
     sharpen: wgpu::ComputePipeline,
     present: wgpu::ComputePipeline,
     scratch: Option<wgpu::Buffer>,
+    /// The photo's ProPhoto render, which the histogram counts in Melissa RGB.
+    judged: Option<wgpu::Buffer>,
     no_lut: wgpu::Buffer,
     histogram: wgpu::Buffer,
     histogram_staging: wgpu::Buffer,
@@ -120,6 +126,8 @@ impl WebGpuPresenter {
                     },
                     count: None,
                 },
+                storage(7, true),
+                storage(8, true),
             ],
         });
         let source = PostCropVignette::wgsl_tone() + include_str!("present.wgsl");
@@ -168,6 +176,7 @@ impl WebGpuPresenter {
             sharpen: make_pipeline("sharpen"),
             present: make_pipeline("present"),
             scratch: None,
+            judged: None,
             no_lut,
             histogram,
             histogram_staging,
@@ -187,6 +196,20 @@ impl WebGpuPresenter {
             }));
         }
         self.scratch.clone().expect("created above")
+    }
+
+    fn ensure_judged(&mut self, device: &wgpu::Device, pixels: u64) -> wgpu::Buffer {
+        let needed = (pixels * 12).max(16);
+        if self.judged.as_ref().is_none_or(|b| b.size() < needed) {
+            self.judged = None;
+            self.judged = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("WebGPU judged render"),
+                size: needed,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }));
+        }
+        self.judged.clone().expect("created above")
     }
 
     /// Acquires (or creates) a pooled RGBA8 output texture + aligned staging buffer
@@ -241,6 +264,7 @@ impl WebGpuPresenter {
     fn clear_targets(&mut self) {
         self.targets.clear();
         self.scratch = None;
+        self.judged = None;
     }
 }
 
@@ -476,7 +500,16 @@ impl WebGpuProcessor {
         let (keep_mode, kept_color) =
             prepare_kept(&self.device, &mut self.kept, &pixels, &positions, params, n);
         let color = kept_color.unwrap_or_else(|| self.developer.input_buffer(&self.device, 4));
-        let pipeline = self.developer.pipeline(&self.device, Variant::of(params));
+        let (paired_mode, paired_color) =
+            prepare_kept_paired(&self.kept, &pixels, &positions, params, n);
+        let paired_color =
+            paired_color.unwrap_or_else(|| self.developer.input_buffer(&self.device, 4));
+        let pipeline = self
+            .developer
+            .pipeline(&self.device, Variant::of_in(params, params.space));
+        let prophoto_pipeline = self
+            .developer
+            .pipeline(&self.device, Variant::of_in(params, OutputSpace::ProPhoto));
         let params_buffer = self.developer.input(
             &self.device,
             &self.queue,
@@ -499,38 +532,50 @@ impl WebGpuProcessor {
         let groups = (n as u32).div_ceil(GROUP);
         let max_wg = self.device.limits().max_compute_workgroups_per_dimension;
         let (gx, gy) = (groups.min(max_wg), groups.div_ceil(groups.min(max_wg)));
-        let size_buf = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("WebGPU develop size"),
-                contents: bytemuck::cast_slice(&[n as u32, gx, keep_mode, 0u32]),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-        let develop_entries: Vec<_> = [
-            &pixels,
-            &positions,
-            &output,
-            &params_buffer,
-            &tables,
-            &size_buf,
-            &weights,
-            &grid,
-            &color,
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(binding, buffer)| wgpu::BindGroupEntry {
-            binding: binding as u32,
-            resource: buffer.as_entire_binding(),
-        })
-        .collect();
-        let develop_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("WebGPU develop bindings"),
-            layout: &self.developer.layout,
-            entries: &develop_entries,
-        });
+        let make_develop_group =
+            |label: &str, out: &wgpu::Buffer, mode: u32, kept_buf: &wgpu::Buffer| {
+                let size_buf = self
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("WebGPU develop size"),
+                        contents: bytemuck::cast_slice(&[n as u32, gx, mode, 0u32]),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                let entries: Vec<_> = [
+                    &pixels,
+                    &positions,
+                    out,
+                    &params_buffer,
+                    &tables,
+                    &size_buf,
+                    &weights,
+                    &grid,
+                    kept_buf,
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                    binding: binding as u32,
+                    resource: buffer.as_entire_binding(),
+                })
+                .collect();
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &self.developer.layout,
+                    entries: &entries,
+                })
+            };
+        let develop_group =
+            make_develop_group("WebGPU develop bindings", &output, keep_mode, &color);
+        let judged = self.presenter.ensure_judged(&self.device, n);
+        let prophoto_develop_group = make_develop_group(
+            "WebGPU judged develop bindings",
+            &judged,
+            paired_mode,
+            &paired_color,
+        );
 
-        // Present pass setup (sharpening + grain + vignette + RGBA8 + RGB histogram)
+        // Present pass setup (sharpening + grain + vignette + RGBA8 + Melissa RGB histogram)
         let sharpen = recipe.sharpening != 0.;
         let sharpener = Sharpener::new(recipe);
         let sigma = sharpener.sigma * scale;
@@ -551,50 +596,57 @@ impl WebGpuProcessor {
         let has_effects = e.grain != 0. || e.vignette != 0.;
         let vignette = PostCropVignette::new(e, [width, height]);
         let grain = GrainField::new(e, width.max(height) as f32 / scale.max(1e-4));
-        let present_uniform_values = PresentParams {
-            width,
-            height,
-            crop_x: 0,
-            crop_y: 0,
-            crop_w: width,
-            crop_h: height,
-            radius: radius as u32,
-            sharpen: sharpen as u32,
-            amount: recipe.sharpening * sharpener.gain,
-            threshold: sharpener.threshold,
-            clipping: 0,
-            lut_size: 0,
-            origin_x: 0,
-            origin_y: 0,
-            full_w: width,
-            full_h: height,
-            scale,
-            grain: grain.amount,
-            grain_cell: grain.cell,
-            grain_coarse: grain.coarse,
-            grain_seed: grain.seed,
-            vignette: vignette.map_or(0., |v| v.amount),
-            vignette_style: vignette.map_or(0, |v| v.style.code() as u32),
-            vignette_highlights: vignette.map_or(0., |v| v.highlights),
-            vignette_scale_x: vignette.map_or(1., |v| v.scale[0]),
-            vignette_scale_y: vignette.map_or(1., |v| v.scale[1]),
-            vignette_power: vignette.map_or(2., |v| v.power),
-            vignette_midpoint: vignette.map_or(0., |v| v.midpoint),
-            vignette_feather: vignette.map_or(1., |v| v.feather),
-            effects: has_effects as u32,
-            count: 1,
-            halo: sharpener.halo,
-            dark: sharpener.dark,
-            grain_fine: grain.fine,
-            ..Default::default()
+        let make_present_uniform = |output_space: OutputSpace, count: bool, judge: bool| {
+            let values = PresentParams {
+                width,
+                height,
+                crop_x: 0,
+                crop_y: 0,
+                crop_w: width,
+                crop_h: height,
+                radius: radius as u32,
+                sharpen: sharpen as u32,
+                amount: recipe.sharpening * sharpener.gain,
+                threshold: sharpener.threshold,
+                clipping: 0,
+                lut_size: 0,
+                origin_x: 0,
+                origin_y: 0,
+                full_w: width,
+                full_h: height,
+                scale,
+                grain: grain.amount,
+                grain_cell: grain.cell,
+                grain_coarse: grain.coarse,
+                grain_seed: grain.seed,
+                vignette: vignette.map_or(0., |v| v.amount),
+                vignette_style: vignette.map_or(0, |v| v.style.code() as u32),
+                vignette_highlights: vignette.map_or(0., |v| v.highlights),
+                vignette_scale_x: vignette.map_or(1., |v| v.scale[0]),
+                vignette_scale_y: vignette.map_or(1., |v| v.scale[1]),
+                vignette_power: vignette.map_or(2., |v| v.power),
+                vignette_midpoint: vignette.map_or(0., |v| v.midpoint),
+                vignette_feather: vignette.map_or(1., |v| v.feather),
+                effects: has_effects as u32,
+                count: count as u32,
+                halo: sharpener.halo,
+                dark: sharpener.dark,
+                grain_fine: grain.fine,
+                output_space: Variant::output_space_code(output_space),
+                view: 0,
+                view_cutoff: 0.,
+                judge: judge as u32,
+                high_cutoff: ClipSide::Highlights.romm_cutoff(),
+                low_cutoff: ClipSide::Shadows.romm_cutoff(),
+                ..Default::default()
+            };
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("WebGPU present parameters"),
+                    contents: bytemuck::bytes_of(&values),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                })
         };
-        let present_uniform = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("WebGPU present parameters"),
-                contents: bytemuck::bytes_of(&present_uniform_values),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
 
         let (row_bytes, target_texture, target_view, rgba_staging) = {
             let target = self.presenter.target(&self.device, width, height);
@@ -605,39 +657,69 @@ impl WebGpuProcessor {
                 target.staging.clone(),
             )
         };
-        let present_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("WebGPU present bindings"),
-            layout: &self.presenter.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: output.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: scratch.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: sharpen_weights_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: present_uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: self.presenter.no_lut.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: self.presenter.histogram.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&target_view),
-                },
-            ],
+        let make_present_group = |label: &str,
+                                  source: &wgpu::Buffer,
+                                  uniform: &wgpu::Buffer,
+                                  judged_buf: &wgpu::Buffer| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &self.presenter.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: source.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: scratch.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: sharpen_weights_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: self.presenter.no_lut.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: self.presenter.histogram.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&target_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: positions.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: judged_buf.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let present_uniform = make_present_uniform(params.space, true, true);
+        let present_group = make_present_group(
+            "WebGPU present bindings",
+            &output,
+            &present_uniform,
+            &judged,
+        );
+        let judged_sharpen_group = sharpen.then(|| {
+            let uniform = make_present_uniform(OutputSpace::ProPhoto, false, false);
+            // Bind `positions` at binding 8 so `judged` is not aliased across rw/ro bindings.
+            make_present_group(
+                "WebGPU judged sharpen bindings",
+                &judged,
+                &uniform,
+                &positions,
+            )
         });
 
         // Encode develop + sharpen + present + RGBA8/histogram readbacks in ONE submission.
@@ -651,16 +733,30 @@ impl WebGpuProcessor {
             pass.set_bind_group(0, &develop_group, &[]);
             pass.dispatch_workgroups(gx, gy, 1);
         }
-        if sharpen {
+        {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("WebGPU sharpen pass"),
+                label: Some("WebGPU judged develop pass"),
                 timestamp_writes: None,
             });
-            pass.set_bind_group(0, &present_group, &[]);
-            pass.set_pipeline(&self.presenter.blur_horizontal);
-            pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
-            pass.set_pipeline(&self.presenter.sharpen);
-            pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
+            pass.set_pipeline(&prophoto_pipeline);
+            pass.set_bind_group(0, &prophoto_develop_group, &[]);
+            pass.dispatch_workgroups(gx, gy, 1);
+        }
+        if let Some(judged_sharpen_group) = &judged_sharpen_group {
+            for (label, group) in [
+                ("WebGPU sharpen pass", &present_group),
+                ("WebGPU judged sharpen pass", judged_sharpen_group),
+            ] {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some(label),
+                    timestamp_writes: None,
+                });
+                pass.set_bind_group(0, group, &[]);
+                pass.set_pipeline(&self.presenter.blur_horizontal);
+                pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
+                pass.set_pipeline(&self.presenter.sharpen);
+                pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
+            }
         }
         encoder.clear_buffer(&self.presenter.histogram, 0, None);
         {
@@ -976,6 +1072,31 @@ mod tests {
         assert_eq!(f1.rgba.len(), (w * h * 4) as usize);
         assert_eq!(f1.histogram_r.iter().sum::<u32>(), w * h);
         assert_eq!(f1.histogram_luma.iter().sum::<u32>(), w * h);
+
+        // Verify the WebGPU histogram is counted in Melissa RGB (not zeroed or sRGB).
+        let crate::develop::quality::Output::Pixels(_, judged) =
+            crate::develop::PreviewRenderer::default()
+                .render_to(&image, &recipe, 1600, None, Cancel::NEVER, None)
+                .unwrap()
+        else {
+            panic!("CPU render should return pixels");
+        };
+        for (c, (actual, expected)) in [&f1.histogram_r, &f1.histogram_g, &f1.histogram_b]
+            .into_iter()
+            .zip(&judged.histogram.bins)
+            .enumerate()
+        {
+            let mut cdf_diff = 0i64;
+            let mut max_cdf_diff = 0u64;
+            for (&a, &e) in actual.iter().zip(expected) {
+                cdf_diff += i64::from(a) - i64::from(e);
+                max_cdf_diff = max_cdf_diff.max(cdf_diff.unsigned_abs());
+            }
+            assert!(
+                max_cdf_diff <= u64::from(w * h) / 200 + 4,
+                "channel {c}: Melissa histogram CDF diverged by {max_cdf_diff}"
+            );
+        }
 
         recipe.exposure = 0.6;
         let f_drag =

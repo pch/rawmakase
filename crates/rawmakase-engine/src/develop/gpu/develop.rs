@@ -85,10 +85,6 @@ impl Variant {
             Self::output_space_code(self.output_space),
         )
     }
-    /// What a pass with `params` needs in their space.
-    pub(super) fn of(params: &PixelParams) -> Self {
-        Self::of_in(params, params.space)
-    }
     /// What a pass with `params` needs in `output_space`.
     pub(super) fn of_in(params: &PixelParams, output_space: OutputSpace) -> Self {
         let set = |at: Range<usize>| params.get(at)[0] != 0.;
@@ -164,6 +160,16 @@ impl Keep {
             _ => Self::Run,
         }
     }
+    /// As [`Self::step`] for a second pass over the same samples in the same encoder:
+    /// it reads the color once a submitted pass wrote it for this recipe, or the first
+    /// pass, recorded just before it, writes it; otherwise it computes it without
+    /// keeping it, so a white balance drag doesn't pay to write it twice.
+    pub(super) fn paired(entry: Option<(bool, bool, bool)>) -> Self {
+        match entry {
+            Some((true, written, pending)) if written || pending => Self::Read,
+            _ => Self::Run,
+        }
+    }
 }
 /// Sample sets whose camera color is kept: the Fit and its draft, and a 100% region.
 const KEPT: usize = 3;
@@ -175,7 +181,8 @@ impl Kept {
     }
 }
 /// Marks the kept color written once the pass that writes it is submitted: the last
-/// recorded, as each develop pass is submitted before the next is recorded.
+/// recorded, as each develop pass is submitted before the next is recorded. A second
+/// pass over the same samples in the same encoder only reads it ([`Keep::paired`]).
 pub(super) fn submitted(kept: &mut [Kept]) {
     for k in kept.iter_mut().filter(|k| k.pending) {
         k.pending = false;
@@ -228,6 +235,28 @@ pub(super) fn prepare_kept(
             );
             kept.truncate(KEPT);
             (step as u32, Some(color))
+        }
+        _ => (0, None),
+    }
+}
+
+/// As [`prepare_kept`] for a second pass over the same samples in the same encoder:
+/// reads what the first pass kept or found written without mutating `kept`.
+#[cfg(feature = "webgpu")]
+pub(super) fn prepare_kept_paired(
+    kept: &[Kept],
+    pixels: &wgpu::Buffer,
+    positions: &wgpu::Buffer,
+    params: &PixelParams,
+    n: u64,
+) -> (u32, Option<wgpu::Buffer>) {
+    match &params.color {
+        Some(recipe) if params.weights.is_empty() => {
+            let entry = kept.iter().find(|k| {
+                k.pixels == *pixels && k.positions == *positions && k.color.size() >= n * 12
+            });
+            let step = Keep::paired(entry.map(|k| (k.recipe == *recipe, k.written, k.pending)));
+            (step as u32, entry.map(|k| k.color.clone()))
         }
         _ => (0, None),
     }
@@ -468,13 +497,27 @@ impl Developer {
 }
 impl Processor {
     /// Uploads CPU samples unless they are on the device already, and records the
-    /// develop pass; returns the buffer that holds its result.
+    /// develop pass; returns the buffers that hold its result and the samples'
+    /// positions (`OUTSIDE` where there is no photo).
     pub(super) fn record_develop(
         &mut self,
         input: Input,
         params: &PixelParams,
         encoder: &mut wgpu::CommandEncoder,
-    ) -> wgpu::Buffer {
+    ) -> (wgpu::Buffer, wgpu::Buffer) {
+        self.record_develop_in(input, params, params.space, None, encoder)
+    }
+    /// As [`Self::record_develop`], encoded in `space`, and into `into` when given
+    /// rather than the samples' own output: a second render of the same samples, such
+    /// as the photo's ProPhoto render its histogram judges, beside its sRGB one.
+    pub(super) fn record_develop_in(
+        &mut self,
+        input: Input,
+        params: &PixelParams,
+        space: crate::color::OutputSpace,
+        into: Option<&wgpu::Buffer>,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> (wgpu::Buffer, wgpu::Buffer) {
         let device = &self.device;
         let developer = self.developer.get_or_insert_with(|| Developer::new(device));
         let (w, h) = input.size();
@@ -487,13 +530,25 @@ impl Processor {
                 (u.pixels.clone(), u.positions.clone(), u.output.clone())
             }
         };
+        // A second pass over the same samples, recorded right after the first: it reads
+        // what the first keeps, and leaves the entry as the first left it.
+        let paired = into.is_some();
         // A pass recorded before this one and still pending was never submitted (a
         // cancelled render): it wrote nothing, so submitting this one does not mark it.
-        for k in &mut self.kept {
-            k.pending = false;
+        if !paired {
+            for k in &mut self.kept {
+                k.pending = false;
+            }
         }
         // 1 reads the kept camera color, 2 computes and keeps it, 0 computes it.
         let (mode, color) = match &params.color {
+            Some(recipe) if paired && params.weights.is_empty() => {
+                let entry = self.kept.iter().find(|k| {
+                    k.pixels == pixels && k.positions == positions && k.color.size() >= n * 12
+                });
+                let step = Keep::paired(entry.map(|k| (k.recipe == *recipe, k.written, k.pending)));
+                (step as u32, entry.map(|k| k.color.clone()))
+            }
             Some(recipe) if params.weights.is_empty() => {
                 let bytes = n * 12;
                 // The entry for these samples, most recently used first.
@@ -530,7 +585,8 @@ impl Processor {
             _ => (0, None),
         };
         let color = color.unwrap_or_else(|| developer.input_buffer(device, 4));
-        let pipeline = developer.pipeline(device, Variant::of(params));
+        let output = into.cloned().unwrap_or(output);
+        let pipeline = developer.pipeline(device, Variant::of_in(params, space));
         let queue = &self.queue;
         let params_buffer = developer.input(device, queue, 0, bytemuck::cast_slice(&params.params));
         let tables = developer.input(device, queue, 1, bytemuck::cast_slice(&params.tables));
@@ -576,7 +632,7 @@ impl Processor {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(gx, gy, 1);
         }
-        output
+        (output, positions)
     }
     /// The per-pixel stage over `samples`. Does not change CPU state on failure.
     pub(crate) fn develop(
@@ -773,6 +829,19 @@ mod tests {
         assert_eq!(Keep::step(Some((true, true))), Keep::Read);
     }
 
+    /// A second pass over the same samples in the same encoder (the ProPhoto render a
+    /// frame's histogram judges) reads the color the first wrote or found written, and
+    /// otherwise computes it without keeping it: it never writes it again.
+    #[test]
+    fn a_paired_pass_reads_what_its_first_pass_kept_and_writes_nothing() {
+        // (same recipe as the entry, written, written by the first pass).
+        assert_eq!(Keep::paired(None), Keep::Run);
+        assert_eq!(Keep::paired(Some((false, true, false))), Keep::Run);
+        assert_eq!(Keep::paired(Some((true, false, false))), Keep::Run);
+        assert_eq!(Keep::paired(Some((true, false, true))), Keep::Read);
+        assert_eq!(Keep::paired(Some((true, true, false))), Keep::Read);
+    }
+
     /// Each color stage on its own compiles the color code into the pass, a pass
     /// without any leaves it out, and masks bring Dehaze with them.
     #[test]
@@ -791,7 +860,7 @@ mod tests {
             if masks {
                 p.weights = vec![1];
             }
-            Variant::of(&p)
+            Variant::of_in(&p, p.space)
         };
         let none = variant(&[], false);
         assert!(!none.color && !none.local && !none.dehaze && !none.masks);

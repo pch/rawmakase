@@ -81,7 +81,9 @@ returned as `Uint8Array` / `JsValue` frame objects.
   `rawmakase-engine` and `rawmakase-wasm`. Uses `wgpu`'s browser WebGPU backend
   when `navigator.gpu` exposes a usable adapter.
 - **CPU fallback:** Automatically used if WebGPU is absent, blocked, or fails
-  to initialize. Both paths run the same color pipeline and histogram readout.
+  to initialize. Both paths run the same color pipeline and histogram readout
+  (Melissa RGB for the R/G/B channels and Rec. 709 luma of the displayed sRGB
+  frame).
 
 ## Formats, limits and exclusions
 
