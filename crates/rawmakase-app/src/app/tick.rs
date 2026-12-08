@@ -91,9 +91,7 @@ impl AppCore {
             }
             self.messages.absorb(&mut library.messages);
         }
-        if !self.activity.holds_catalog_writes()
-            && self.library.as_ref().is_some_and(|l| l.reread_is_ready())
-        {
+        if !self.activity.is_busy() && self.library.as_ref().is_some_and(|l| l.reread_is_ready()) {
             // Flush any dirty Develop edit or wait for any in-flight autosave
             // before committing Read Metadata from Files so Undo snapshots the
             // latest edit and autosave cannot race the catalog write.
@@ -536,7 +534,18 @@ mod tests {
             let _ = core.tick(HostState::visible_at(Instant::now()));
             std::thread::sleep(Duration::from_millis(5));
         }
-        // Still held while catalog writes are locked.
+        // Still held while catalog writes are locked or while a dialog is open.
+        let _ = core.tick(HostState::visible_at(Instant::now()));
+        assert!(core.library.as_ref().unwrap().rereading());
+        assert!(
+            core.library
+                .as_mut()
+                .unwrap()
+                .take_reread_finished()
+                .is_none()
+        );
+        core.activity.finish_file_change();
+        assert!(core.activity.begin_dialog());
         let _ = core.tick(HostState::visible_at(Instant::now()));
         assert!(core.library.as_ref().unwrap().rereading());
         assert!(
@@ -547,9 +556,9 @@ mod tests {
                 .is_none()
         );
 
-        // Release catalog writes: headless tick flushes the dirty -0.5 edit and
+        // Release activity: headless tick flushes the dirty -0.5 edit and
         // commits the sidecar's +1.00 develop edit without deadlocking.
-        core.activity.finish_file_change();
+        core.activity.finish_dialog();
         let deadline = Instant::now() + Duration::from_secs(10);
         while core.library.as_ref().unwrap().rereading() {
             assert!(Instant::now() < deadline, "headless reread deadlocked");

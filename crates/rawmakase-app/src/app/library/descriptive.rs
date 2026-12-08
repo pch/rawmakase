@@ -275,6 +275,11 @@ impl LibraryCore {
     pub fn poll_reread_for_tests(&mut self) {
         self.poll_reread();
     }
+    /// [`Self::reread_is_ready`], for the app's tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reread_is_ready_for_tests(&self) -> bool {
+        self.reread_is_ready()
+    }
     /// Drains any completed file reads from the background worker without
     /// committing to the catalog yet. Returns whether all files have been read
     /// and are ready to commit.

@@ -1066,33 +1066,30 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
     // until the dialog closes so `reopen_synced` -> `load_raw` succeeds.
     assert!(editor.core.activity.begin_dialog());
     let wait_ready = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while editor.core.library.as_ref().unwrap().rereading()
-        && std::time::Instant::now() < wait_ready
+    while !editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .reread_is_ready_for_tests()
     {
+        assert!(
+            std::time::Instant::now() < wait_ready,
+            "reread worker did not finish"
+        );
         ctx.run_ui(egui::RawInput::default(), |ui| {
             editor.draw(ui);
         })
         .textures_delta
         .clear();
-        if editor
-            .core
-            .library
-            .as_ref()
-            .unwrap()
-            .reread
-            .as_ref()
-            .is_some()
-        {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        // Let the background worker finish, then verify the dialog still holds
-        // the commit for a couple of frames before closing the dialog.
-        if editor.core.library.as_ref().unwrap().rereading()
-            && std::time::Instant::now() > wait_ready - std::time::Duration::from_secs(9)
-        {
-            break;
-        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    // Draw another frame while the ready reread is blocked by `ChoosingFile`.
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        editor.draw(ui);
+    })
+    .textures_delta
+    .clear();
     assert!(
         editor.core.library.as_ref().unwrap().rereading(),
         "reread must wait while ChoosingFile dialog is open"
