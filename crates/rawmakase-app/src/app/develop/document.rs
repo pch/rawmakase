@@ -125,6 +125,15 @@ pub struct Document {
     /// sample that found it not yet healed at its sensitivity, and that threshold.
     pub infrared_heal: Task,
     pub infrared_heal_for: Option<u32>,
+    /// AI Film Dust Removal running detection off the UI thread, with its tile
+    /// progress and last error message.
+    pub film_dust_detect: Task,
+    pub film_dust_progress: Option<Arc<crate::app::develop::film_dust::DetectProgress>>,
+    pub film_dust_error: Option<String>,
+    /// AI Film Dust Removal healing the photo off the UI thread when no render has
+    /// produced the current sensitivity's regions yet.
+    pub film_dust_heal: Task,
+    pub film_dust_heal_for: Option<crate::develop::retouch::film_dust::ApplyKey>,
     /// What the running estimate measures: the recipe without the settings Auto sets.
     pub auto_input: Option<Recipe>,
     /// The recipe as Auto last left it; while it is unchanged, Auto has nothing to do.
@@ -508,6 +517,11 @@ impl Document {
         // As does a heal for a range sample: the new image is healed on its own.
         self.infrared_heal.invalidate();
         self.infrared_heal_for = None;
+        self.film_dust_detect.invalidate();
+        self.film_dust_progress = None;
+        self.film_dust_error = None;
+        self.film_dust_heal.invalidate();
+        self.film_dust_heal_for = None;
     }
     /// The AI Denoise source a render of `image` with `setting` uses: the latest result,
     /// partial or final, when the setting renders AI Denoise and `image` is this

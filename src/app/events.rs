@@ -182,6 +182,19 @@ impl Editor {
                     self.core.document.infrared_heal_for = None;
                     self.context.request_repaint();
                 }
+                Event::FilmDustDetected {
+                    id,
+                    generation,
+                    result,
+                } => self.film_dust_detected(id, generation, result),
+                Event::FilmDustHealed { id, generation }
+                    if id == self.core.document.load_id()
+                        && self.core.document.film_dust_heal.id() == generation =>
+                {
+                    self.core.document.film_dust_heal.finish(generation);
+                    self.core.document.film_dust_heal_for = None;
+                    self.context.request_repaint();
+                }
                 Event::Upright {
                     id,
                     generation,
@@ -242,6 +255,40 @@ impl Editor {
                     match result {
                         Ok(()) => self.core.messages.done("AI Denoise model removed"),
                         Err(e) => self.core.messages.fail(format!("Model not removed: {e}")),
+                    }
+                }
+                Event::FilmDustModelInstalled(result) => {
+                    self.core.film_dust_model.finished(&result);
+                    match result {
+                        Ok(()) => {
+                            self.core.messages.done("AI Film Dust model installed");
+                            if self.core.document.edit.recipe().film_dust.enabled
+                                && self.core.document.edit.recipe().film_dust.asset.is_none()
+                                && !self.core.document.film_dust_detect.is_running()
+                            {
+                                self.start_film_dust_detection();
+                            }
+                        }
+                        Err(crate::model_install::InstallError::Cancelled) => {
+                            self.core
+                                .messages
+                                .note("AI Film Dust model download cancelled");
+                        }
+                        Err(e) => {
+                            self.core
+                                .messages
+                                .fail(format!("AI Film Dust model download failed: {e}"));
+                        }
+                    }
+                }
+                Event::FilmDustModelRemoved(result) => {
+                    self.core.film_dust_model.removed();
+                    match result {
+                        Ok(()) => self.core.messages.done("AI Film Dust model removed"),
+                        Err(e) => self
+                            .core
+                            .messages
+                            .fail(format!("AI Film Dust model not removed: {e}")),
                     }
                 }
                 Event::XmpLibrary { scan, library } => self.presets_scanned(scan, library),

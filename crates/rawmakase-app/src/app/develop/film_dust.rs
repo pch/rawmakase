@@ -1,0 +1,295 @@
+//! Headless desktop orchestration for AI Film Dust Removal:
+//! - [`Installer`]: downloads, verifies and removes the pinned `gradusnikov/film-dust`
+//!   `v0.1.0` model pack (`r4-mixed`) on its own thread via `rawmakase-install`.
+//! - [`detect_on_image`]: prepares linear transmission intensity (exact SilverFast
+//!   16-bit scanner samples when within contract, else camera-gain RAW or linear RGB),
+//!   runs `rawmakase-dust` tile by tile through `rawmakase-inference`'s shared runtime,
+//!   computes SciPy-exact contrast on candidates, and registers the sparse [`DustMap`]
+//!   in `mask_assets` so saved edits render without the model installed.
+use crate::app::shell::host::Wake;
+use crate::app::task::lifecycle::Stopping;
+use crate::app::worker::Event;
+use crate::camera_data::CameraImage;
+use crate::model::film_dust::FilmDustAsset;
+use crate::model_install::{InstallError, Progress};
+use crate::storage::dust_maps::{self, DustCandidate, DustMap};
+use crate::storage::mask_assets;
+use rawmakase_cancel::Cancel;
+use rawmakase_dust::{DustModel, Pack, intensity, operating, pack, tiler};
+use rawmakase_inference::runtime::{LoadOptions, Provider};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc::Sender};
+use std::time::Duration;
+
+/// Output of a completed off-thread AI film dust detection run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Detected {
+    pub asset: FilmDustAsset,
+    pub candidates: usize,
+}
+
+/// Lock-free tile progress `(done, total)` updated while detection runs.
+#[derive(Default)]
+pub struct DetectProgress {
+    done: AtomicUsize,
+    total: AtomicUsize,
+}
+
+impl DetectProgress {
+    pub fn set(&self, done: usize, total: usize) {
+        self.total.store(total, Ordering::Relaxed);
+        self.done.store(done, Ordering::Relaxed);
+    }
+    pub fn get(&self) -> (usize, usize) {
+        (
+            self.done.load(Ordering::Relaxed),
+            self.total.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// The AI Film Dust model pack on disk and any install/removal in progress.
+pub struct Installer {
+    dir: PathBuf,
+    seen: std::cell::Cell<Option<(std::time::Instant, bool)>>,
+    progress: Option<Arc<Progress>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    removing: bool,
+    failed: Option<String>,
+}
+
+impl Installer {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            seen: Default::default(),
+            progress: None,
+            thread: None,
+            removing: false,
+            failed: None,
+        }
+    }
+    /// Default pack directory under this computer's local data folder.
+    pub fn default_dir() -> PathBuf {
+        pack::dir(&crate::environment::local_data_dir())
+    }
+    pub fn installed(&self) -> bool {
+        if self.removing {
+            return false;
+        }
+        match self.seen.get() {
+            Some((at, installed)) if at.elapsed() < Duration::from_secs(1) => installed,
+            _ => {
+                let installed = pack::is_installed_in(&self.dir);
+                self.seen.set(Some((std::time::Instant::now(), installed)));
+                installed
+            }
+        }
+    }
+    fn forget(&self) {
+        self.seen.set(None);
+    }
+    pub fn path(&self) -> Option<PathBuf> {
+        self.installed().then(|| self.dir.clone())
+    }
+    pub fn busy(&self) -> bool {
+        self.progress.is_some() || self.removing
+    }
+    pub fn progress(&self) -> Option<(u64, u64)> {
+        self.progress.as_ref().map(|p| (p.fetched(), pack::bytes()))
+    }
+    pub fn cancel(&mut self) {
+        if let Some(p) = &self.progress {
+            p.cancel();
+        }
+    }
+    pub fn failure(&self) -> Option<&str> {
+        self.failed.as_deref()
+    }
+    pub fn finished(&mut self, result: &Result<(), InstallError>) {
+        self.progress = None;
+        self.thread = None;
+        self.failed = match result {
+            Ok(()) | Err(InstallError::Cancelled) => None,
+            Err(e) => Some(e.to_string()),
+        };
+        self.forget();
+    }
+    /// Starts downloading (or importing from `import`) the pinned v1 pack.
+    pub fn install(&mut self, import: Option<PathBuf>, tx: Sender<Event>, wake: Wake) {
+        if self.busy() || self.installed() {
+            return;
+        }
+        let progress = Arc::new(Progress::default());
+        self.progress = Some(progress.clone());
+        self.failed = None;
+        let dir = self.dir.clone();
+        let spawned = std::thread::Builder::new()
+            .name("film-dust-model-install".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::model_install::install(
+                        &dir,
+                        &pack::files(),
+                        import.as_deref(),
+                        &progress,
+                    )
+                }))
+                .unwrap_or_else(|_| {
+                    Err(InstallError::Failed(
+                        "the install stopped unexpectedly".into(),
+                    ))
+                });
+                let _ = tx.send(Event::FilmDustModelInstalled(result));
+                wake();
+            });
+        match spawned {
+            Ok(handle) => self.thread = Some(handle),
+            Err(e) => {
+                self.progress = None;
+                eprintln!("Could not start the film dust model install: {e}");
+            }
+        }
+    }
+    pub fn stop(&mut self) -> Vec<Stopping> {
+        self.cancel();
+        vec![Stopping::new(self.thread.take())]
+    }
+    pub fn remove(&mut self, tx: Sender<Event>, wake: Wake) {
+        if self.busy() || !self.installed() {
+            return;
+        }
+        self.removing = true;
+        let dir = self.dir.clone();
+        crate::app::task::spawn(
+            tx,
+            wake,
+            move |tx| {
+                let result = std::fs::remove_dir_all(&dir)
+                    .or_else(|e| {
+                        if e.kind() == std::io::ErrorKind::NotFound {
+                            Ok(())
+                        } else {
+                            Err(e)
+                        }
+                    })
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(Event::FilmDustModelRemoved(result));
+            },
+            |tx, message| {
+                let _ = tx.send(Event::FilmDustModelRemoved(Err(message)));
+            },
+        );
+    }
+    pub fn removed(&mut self) {
+        self.removing = false;
+        self.forget();
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_test_progress(&mut self, fetched: u64) {
+        let p = Arc::new(Progress::default());
+        p.report(fetched);
+        self.progress = Some(p);
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_test_failure(&mut self, why: impl Into<String>) {
+        self.failed = Some(why.into());
+    }
+}
+
+/// Runs AI dust detection on `image` (and original `path` when available for exact
+/// SilverFast scanner samples), computes SciPy-exact local grain contrast on all
+/// candidate pixels ≥ `CANDIDATE_FLOOR`, and registers the resulting sparse
+/// [`DustMap`] in `mask_assets`.
+pub fn detect_on_image(
+    path: Option<&Path>,
+    image: &CameraImage,
+    pack_dir: &Path,
+    runtime_candidates: &[PathBuf],
+    cancel: Cancel<'_>,
+    progress: &Arc<DetectProgress>,
+) -> Result<Detected, String> {
+    let pack = Pack::open(pack_dir).map_err(|e| e.to_string())?;
+    let manifest_sha256 = pack.digest.clone();
+    let tiling = pack.contract.tiling;
+    let (w, h) = (image.width as usize, image.height as usize);
+    if w == 0 || h == 0 || image.pixels.len() != w * h {
+        return Err("the photo has no full-resolution pixels yet".into());
+    }
+    let (values, within_contract) = prepare_intensity(path, image, cancel)?;
+    cancel
+        .check("Detection cancelled")
+        .map_err(|e| e.to_string())?;
+
+    let options = LoadOptions {
+        runtime: runtime_candidates.to_vec(),
+        provider: Some(Provider::Cpu),
+        threads: None,
+    };
+    let mut model = DustModel::load(pack, &options).map_err(|e| e.to_string())?;
+    let mut on_progress = |done: usize, total: usize| {
+        progress.set(done, total);
+    };
+    let confidence = tiler::run_frame(&mut model, &values, w, h, tiling, cancel, &mut on_progress)
+        .map_err(|e| e.to_string())?;
+    cancel
+        .check("Detection cancelled")
+        .map_err(|e| e.to_string())?;
+
+    let raw_cands =
+        operating::extract_candidates(&confidence, &values, w, h, operating::CANDIDATE_FLOOR)
+            .map_err(|e| e.to_string())?;
+    let candidates: Vec<DustCandidate> = raw_cands
+        .into_iter()
+        .map(|c| DustCandidate {
+            index: c.index,
+            confidence: c.confidence,
+            contrast: c.contrast,
+        })
+        .collect();
+    let count = candidates.len();
+    let map = DustMap {
+        width: image.width,
+        height: image.height,
+        candidates,
+    };
+    let bitmap = dust_maps::encode(&map).map_err(|e| format!("{e:#}"))?;
+    let id = mask_assets::register(bitmap).map_err(|e| format!("{e:#}"))?;
+    Ok(Detected {
+        asset: FilmDustAsset {
+            id,
+            width: image.width,
+            height: image.height,
+            manifest_sha256,
+            within_contract,
+        },
+        candidates: count,
+    })
+}
+
+fn prepare_intensity(
+    path: Option<&Path>,
+    image: &CameraImage,
+    cancel: Cancel<'_>,
+) -> Result<(Vec<f32>, bool), String> {
+    if let Some(p) = path
+        && let Ok(Some(scan)) = crate::raster::scanner::read_contract(p, cancel)
+        && (scan.width, scan.height) == (image.width, image.height)
+        && let Some(values) = intensity::from_samples(&scan.samples, scan.channels)
+    {
+        return Ok((values, true));
+    }
+    if !image.metadata.is_rendered() {
+        let (values, _) = intensity::from_camera_rgb(&image.pixels, image.metadata.wb);
+        return Ok((values, false));
+    }
+    // Rendered non-SilverFast scans carry pseudo-scene values in `CameraImage::pixels`;
+    // invert back to linear file values before computing transmission intensity.
+    let linear: Vec<[f32; 3]> = image
+        .pixels
+        .iter()
+        .map(|p| crate::develop::rendered::rendered_from_scene(*p))
+        .collect();
+    Ok((intensity::from_linear_rgb(&linear), false))
+}

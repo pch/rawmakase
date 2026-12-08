@@ -75,6 +75,9 @@ pub enum Event {
     /// AI Denoise's model finished installing, or why not.
     ModelInstalled(Result<(), crate::model_install::InstallError>),
     ModelRemoved(Result<(), String>),
+    /// AI Film Dust Removal's model pack finished installing or removing.
+    FilmDustModelInstalled(Result<(), crate::model_install::InstallError>),
+    FilmDustModelRemoved(Result<(), String>),
     /// A Lensfun database job finished (`app::develop::lensfun`).
     Lensfun {
         generation: u64,
@@ -209,6 +212,17 @@ pub enum Event {
     InfraredHealed {
         id: u64,
         /// The healing task's generation; a later threshold's supersedes it.
+        generation: u64,
+    },
+    /// AI Film Dust Removal finished detecting dust on the photo loaded as `id`.
+    FilmDustDetected {
+        id: u64,
+        generation: u64,
+        result: Result<crate::app::develop::film_dust::Detected, String>,
+    },
+    /// AI Film Dust Removal finished healing the photo loaded as `id` off the UI thread.
+    FilmDustHealed {
+        id: u64,
         generation: u64,
     },
     /// An Auto estimate for the photo loaded as `id`; for the Negative panel's, whether

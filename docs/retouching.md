@@ -365,6 +365,28 @@ plane, the healed copy and the mask's working planes).
 - The GPU paths start from the healed image as the CPU's do, but no test with a
   hardware GPU has run yet.
 
+## AI Film Dust Removal
+
+Status: experimental, v1. RAWmakase's own: trained and validated for monochrome silver-gelatin film negatives where physical infrared dust channels fail because silver absorbs infrared.
+
+Whenever **Negative Conversion** is turned on (Color or B&W), the Remove drawer shows **AI Film Dust Removal** (below Infrared Dust Removal if the scan also has an infrared plane):
+
+- **Remove dust (AI)**, the switch, off to start.
+- **Model download** (when not yet installed): downloads the pinned `film-dust-unet 0.4.0` (`r4-mixed`) ONNX pack (~8 MB, SHA-256 verified) from [`gradusnikov/film-dust`](https://github.com/gradusnikov/film-dust/releases/tag/v0.1.0) on demand, into the local models folder. Weights are not bundled in the repository or binary (see upstream `THIRD_PARTY_LICENSES.md` for FILM-AA attribution); **Remove model** deletes the local weights while keeping saved edits working.
+- **Detect dust** / **Re-detect** / **Cancel**: runs local tiled ONNX inference on the scan off the UI thread, computes the local grain contrast filter (`rawmakase-dust`), and saves a compact sparse dust map (`Kind::DustMap`) into the catalog alongside the edit.
+- **Sensitivity**, 0 to 100, default 50: re-thresholds the saved sparse dust map in milliseconds without re-running ONNX. Sensitivity 50 matches the published v1 operating point (`confidence >= 0.50`, `local contrast >= 4.0`); Sensitivity 0 is stricter (`0.70`, `7.0`) and 100 is more aggressive (`0.30`, `1.5`).
+- **Show detected dust**: outlines detected regions on the photo (active healed regions in magenta, manually excluded regions in muted grey with a diagonal slash). Clicking any ring excludes or re-includes that region as a single Undoable History step (without placing a manual Heal spot); **Reset exclusions** restores all regions.
+
+**What is saved.** The switch, sensitivity, sparse dust map asset reference (`id`, model name/version, frame dimensions, contract flag), and excluded region centres are stored in the recipe as `film_dust` (schema 18, omitted at its default). The sparse dust map itself is stored in the catalog's existing `bitmaps` table (`Kind::DustMap`, 16-byte sparse candidate records) and participates automatically in catalog save, Export as Catalog, Import from Catalog, garbage collection, and missing-asset protection. Because the sparse dust map travels with the edit, Sensitivity, toggling, exclusions, previews, and exports all render without the ONNX model installed. Copy, Paste, Sync, and XMP presets leave `film_dust` alone (a photo's dust is its own).
+
+**How it renders** (`rawmakase-dust`, `develop/retouch/film_dust.rs`). Detection reads exact 16-bit scanner samples for SilverFast linear negative TIFFs and uncompressed `LinearRaw` DNGs (`raster::scanner::read_contract`), falling back to camera-gain RGB or linear rendered samples for other negatives. At render time, active candidate pixels above the Sensitivity thresholds are grouped into 8-connected components, filtered by exclusion points, dilated by two steps, checked against a 2% frame coverage refusal cap, and healed on the linear highlight-recovered image via the same donor-and-membrane healing stage as Infrared Dust Removal (`quality::source_recovered`, after infrared healing if both are enabled).
+
+**Limits (v1).**
+- Trained and validated primarily on monochrome 16-bit SilverFast linear negative scans (such as Ilford HP5 Plus 400 and Kodak Tri-X 400); colour negatives and camera-scanned negatives are allowed as best-effort and display an advisory reminder to review detections before exporting.
+- Only local specks and hairs are targeted; large scratches, border holders, and severe water marks are outside v1's scope.
+- Requires the local ONNX Runtime shared library (the same runtime used by AI Denoise / subject masks) to run new detections; rendering existing saved dust maps requires no ONNX Runtime.
+- See the upstream [`MODEL_CARD.md`](https://github.com/gradusnikov/film-dust/blob/v0.1.0/MODEL_CARD.md) for benchmark methodology, metrics, and licence details.
+
 ## Not verified against Lightroom
 
 - Heal's correction was compared with Camera Raw 18.7 on flat and gradient

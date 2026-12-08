@@ -381,7 +381,7 @@ pub(in crate::app) fn terms(ui: &mut egui::Ui) {
 /// less a margin, wrapping; when it adds anything, puts `label` in the label
 /// column at its first line and a faint accent band with an outline behind both.
 /// Adds nothing to the panel when `add` shows nothing. Every offer card uses it.
-pub(super) fn band(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(in crate::app) fn band(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     const PAD: f32 = space::M;
     let background = ui.painter().add(egui::Shape::Noop);
     let full = ui.available_rect_before_wrap();
@@ -424,7 +424,7 @@ pub(super) fn band(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::U
     ui.add_space(space::XS);
 }
 /// The offer's first line: a lens, or what the offer is about.
-pub(super) fn title(ui: &mut egui::Ui, text: &str) {
+pub(in crate::app) fn title(ui: &mut egui::Ui, text: &str) {
     ui.add(
         egui::Label::new(
             egui::RichText::new(text)
@@ -435,7 +435,7 @@ pub(super) fn title(ui: &mut egui::Ui, text: &str) {
     );
 }
 /// The offer's one action, in the accent color.
-pub(super) fn accent_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+pub(in crate::app) fn accent_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let palette = theme::palette(ui.ctx());
     let fill = if ui.is_enabled() {
         palette.accent()
@@ -455,7 +455,7 @@ pub(super) fn accent_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     )
 }
 /// The download's bar and Cancel. Returns whether Cancel was clicked.
-pub(super) fn progress(ui: &mut egui::Ui, done: u64, total: u64) -> bool {
+pub(in crate::app) fn progress(ui: &mut egui::Ui, done: u64, total: u64) -> bool {
     let fraction = if total > 0 {
         done as f32 / total as f32
     } else {
@@ -473,7 +473,7 @@ pub(super) fn progress(ui: &mut egui::Ui, done: u64, total: u64) -> bool {
     });
     cancel
 }
-pub(super) fn warning(ui: &mut egui::Ui, text: &str) {
+pub(in crate::app) fn warning(ui: &mut egui::Ui, text: &str) {
     ui.add(
         egui::Label::new(
             egui::RichText::new(text)
@@ -483,7 +483,7 @@ pub(super) fn warning(ui: &mut egui::Ui, text: &str) {
         .wrap(),
     );
 }
-pub(super) fn note(ui: &mut egui::Ui, text: &str) {
+pub(in crate::app) fn note(ui: &mut egui::Ui, text: &str) {
     ui.add(
         egui::Label::new(
             egui::RichText::new(text)

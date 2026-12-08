@@ -23,6 +23,7 @@ rawmakase-catalog = { path = "../rawmakase-catalog", version = "0.1.0" }
 rawmakase-cli = { path = "../rawmakase-cli", version = "0.1.0" }
 rawmakase-decode = { path = "../rawmakase-decode", version = "0.1.0" }
 rawmakase-denoise = { path = "../rawmakase-denoise", version = "0.1.0" }
+rawmakase-dust = { path = "../rawmakase-dust", version = "0.1.0" }
 rawmakase-editing = { path = "../rawmakase-editing", version = "0.1.0" }
 rawmakase-engine = { path = "../rawmakase-engine", version = "0.1.0", features = ["metal", "vulkan", "dx12"] }
 rawmakase-export = { path = "../rawmakase-export", version = "0.1.0" }

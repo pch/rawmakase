@@ -1,0 +1,636 @@
+//! Editor tests of AI Film Dust Removal's section of the Remove drawer, its
+//! click-to-exclude overlay on the photo, stale event cleanup, and visual
+//! `RAWMAKASE_UI_SHOTS` snapshots.
+use crate::app::testing::{centre, press_and_release};
+use crate::app::*;
+use crate::camera_data::{CameraImage, Metadata, Source};
+use crate::model::film_dust::{FilmDust, FilmDustAsset};
+use crate::model::negative::{FilmType, NegativeConversion};
+use crate::storage::dust_maps::{DustCandidate, DustMap, encode};
+use crate::storage::mask_assets;
+use egui::accesskit::{Node, Role, TreeUpdate};
+use std::sync::Arc;
+
+const SWITCH: &str = "Remove dust (AI)";
+const W: u32 = 320;
+const H: u32 = 240;
+
+fn negative_for(film: FilmType) -> NegativeConversion {
+    NegativeConversion {
+        film,
+        base: crate::model::negative::UNPICKED_BASE,
+        dmin: [0.1; 3],
+        dmax: [1.3; 3],
+        decode: crate::model::negative::ScanDecode::Current,
+    }
+}
+
+fn negative_scan() -> Arc<CameraImage> {
+    let image = CameraImage {
+        recovered: Default::default(),
+        width: W,
+        height: H,
+        pixels: vec![[0.35; 3]; (W * H) as usize].into(),
+        metadata: Metadata {
+            width: W,
+            height: H,
+            source: Source::Rendered,
+            wb: [1.; 3],
+            daylight_wb: [1.; 3],
+            ..Default::default()
+        },
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    Arc::new(
+        crate::develop::quality::with_recovered(image, rawmakase_cancel::Cancel::NEVER).unwrap(),
+    )
+}
+
+/// Registers a sparse [`DustMap`] whose blobs sit at `blobs` (`([cx, cy], radius, conf, contrast)`).
+fn register_dust_asset(
+    blobs: &[([u32; 2], u32, f32, f32)],
+    within_contract: bool,
+) -> FilmDustAsset {
+    let mut candidates = Vec::new();
+    for y in 0..H {
+        for x in 0..W {
+            if let Some((_, _, conf, contrast)) = blobs.iter().find(|([cx, cy], r, _, _)| {
+                (x as f32 - *cx as f32).hypot(y as f32 - *cy as f32) <= *r as f32
+            }) {
+                candidates.push(DustCandidate {
+                    index: y * W + x,
+                    confidence: *conf,
+                    contrast: *contrast,
+                });
+            }
+        }
+    }
+    let bitmap = encode(&DustMap {
+        width: W,
+        height: H,
+        candidates,
+    })
+    .unwrap();
+    let id = mask_assets::register(bitmap).unwrap();
+    FilmDustAsset {
+        id,
+        manifest_sha256: rawmakase_dust::pack::MANIFEST_FILE.sha256.to_string(),
+        width: W,
+        height: H,
+        within_contract,
+    }
+}
+
+/// Writes sparse pinned-size files and a matching receipt into `editor`'s
+/// isolated temp model directory so [`Installer::installed`] reports true
+/// without downloading from GitHub.
+fn install_stub_pack(editor: &mut Editor) {
+    let dir = editor
+        .test_models
+        .as_ref()
+        .expect("test_models tempdir")
+        .path()
+        .join("film-dust");
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = rawmakase_dust::pack::files();
+    for f in &files {
+        let file = std::fs::File::create(dir.join(f.name)).unwrap();
+        file.set_len(f.size_bytes).unwrap();
+    }
+    std::fs::write(
+        dir.join(rawmakase_pack::RECEIPT),
+        rawmakase_pack::receipt(&files),
+    )
+    .unwrap();
+    editor.core.film_dust_model = crate::app::develop::film_dust::Installer::new(dir);
+    assert!(editor.core.film_dust_model.installed());
+}
+
+fn editor_with(ctx: &egui::Context, image: Arc<CameraImage>, film: Option<FilmType>) -> Editor {
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let mut editor = Editor::with_context(ctx, None, Default::default(), None);
+    editor.core.module = Module::Develop;
+    editor.core.document.metadata = Some(image.metadata.clone());
+    editor.core.document.set_image(image);
+    editor.core.document.edit.setup_mut().negative = film.map(negative_for);
+    editor
+        .view
+        .set_tool(crate::app::develop::state::Tool::Remove);
+    editor
+}
+
+fn in_drawer(editor: &mut Editor, ui: &mut egui::Ui) {
+    let _side = crate::app::ui::widgets::SectionSide::enter(
+        ui,
+        crate::app::ui::widgets::SectionGroup::DevelopRight,
+    );
+    let _labels = crate::app::ui::widgets::LabelColumn::enter(
+        ui,
+        crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+    );
+    editor.ensure_aspect_read();
+    editor.tool_drawer(ui);
+    editor.reconcile_view();
+}
+
+fn controls_frame(
+    ctx: &egui::Context,
+    editor: &mut Editor,
+    events: Vec<egui::Event>,
+) -> TreeUpdate {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(340., 960.),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| in_drawer(editor, ui));
+        },
+    );
+    output.textures_delta.clear();
+    output
+        .platform_output
+        .accesskit_update
+        .expect("accessibility is on")
+}
+
+fn node(update: &TreeUpdate, role: Role, label: &str) -> Option<Node> {
+    update.nodes.iter().find_map(|(_, n)| {
+        (n.role() == role
+            && (n.label() == Some(label) || n.value() == Some(label))
+            && n.bounds().is_some())
+        .then(|| n.clone())
+    })
+}
+
+fn has_label_containing(update: &TreeUpdate, needle: &str) -> bool {
+    update.nodes.iter().any(|(_, n)| {
+        n.label().is_some_and(|l| l.contains(needle))
+            || n.value().is_some_and(|v| v.contains(needle))
+    })
+}
+
+#[test]
+fn hidden_when_negative_conversion_is_off() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with(&ctx, negative_scan(), None);
+    let shown = controls_frame(&ctx, &mut editor, vec![]);
+    assert!(
+        node(&shown, Role::CheckBox, SWITCH).is_none(),
+        "AI Film Dust Removal must stay hidden when Negative Conversion is off"
+    );
+}
+
+#[test]
+fn visible_for_monochrome_and_colour_negative() {
+    for film in [FilmType::BlackWhite, FilmType::Colour] {
+        let ctx = egui::Context::default();
+        let mut editor = editor_with(&ctx, negative_scan(), Some(film));
+        let shown = controls_frame(&ctx, &mut editor, vec![]);
+        assert!(
+            node(&shown, Role::CheckBox, SWITCH).is_some(),
+            "switch should appear for {film:?}"
+        );
+        assert!(
+            has_label_containing(&shown, "Accept and download"),
+            "download card should appear before model install for {film:?}"
+        );
+    }
+}
+
+#[test]
+fn saved_dust_map_works_without_model_installed() {
+    let ctx = egui::Context::default();
+    let image = negative_scan();
+    let asset = register_dust_asset(&[([100, 80], 4, 0.9, 6.0)], true);
+    let mut editor = editor_with(&ctx, image.clone(), Some(FilmType::BlackWhite));
+    assert!(!editor.core.film_dust_model.installed());
+    editor.core.document.edit.setup_mut().film_dust = FilmDust {
+        enabled: true,
+        sensitivity: 50.,
+        asset: Some(asset),
+        excluded: Vec::new(),
+        unknown: Default::default(),
+    };
+    let recipe = editor.core.document.edit.recipe().clone();
+    crate::develop::render_fitted(&image, &recipe, 64, rawmakase_cancel::Cancel::NEVER).unwrap();
+
+    let shown = controls_frame(&ctx, &mut editor, vec![]);
+    assert!(has_label_containing(&shown, "1 region healed"));
+    // Toggle off without the model installed.
+    let switch = node(&shown, Role::CheckBox, SWITCH).expect("switch");
+    for ev in press_and_release(centre(&switch)) {
+        controls_frame(&ctx, &mut editor, ev);
+    }
+    assert!(!editor.core.document.edit.recipe().film_dust.enabled);
+    // Toggle back on without the model installed.
+    let shown = controls_frame(&ctx, &mut editor, vec![]);
+    let switch = node(&shown, Role::CheckBox, SWITCH).expect("switch");
+    for ev in press_and_release(centre(&switch)) {
+        controls_frame(&ctx, &mut editor, ev);
+    }
+    assert!(editor.core.document.edit.recipe().film_dust.enabled);
+}
+
+#[test]
+fn click_on_ring_toggles_exclusion_with_undo_and_does_not_add_spot() {
+    let ctx = egui::Context::default();
+    let image = negative_scan();
+    let asset = register_dust_asset(
+        &[([100, 80], 4, 0.92, 6.0), ([220, 160], 4, 0.92, 6.0)],
+        true,
+    );
+    let mut editor = editor_with(&ctx, image.clone(), Some(FilmType::BlackWhite));
+    editor.core.document.edit.setup_mut().film_dust = FilmDust {
+        enabled: true,
+        sensitivity: 50.,
+        asset: Some(asset),
+        excluded: Vec::new(),
+        unknown: Default::default(),
+    };
+    editor.view.retouch.show_film_dust = true;
+
+    let render_now = |ed: &Editor| {
+        let r = ed.core.document.edit.recipe().clone();
+        crate::develop::render_fitted(&image, &r, 64, rawmakase_cancel::Cancel::NEVER).unwrap();
+    };
+    render_now(&editor);
+
+    let photo_rect = egui::Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(320., 240.));
+    let click_photo = |ed: &mut Editor, pos: egui::Pos2| {
+        let mut run = |events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(photo_rect),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ui, |ui| {
+                            let response =
+                                ui.allocate_rect(photo_rect, egui::Sense::click_and_drag());
+                            ed.retouch_overlay(ui, &response, photo_rect);
+                        });
+                },
+            );
+            out.textures_delta.clear();
+        };
+        // Warm up layout so egui's allocated widget has a valid rect before click events.
+        run(vec![]);
+        for ev in press_and_release(pos) {
+            run(ev);
+        }
+    };
+
+    // Click directly on the first dust ring at (100, 80).
+    click_photo(&mut editor, egui::pos2(100., 80.));
+    assert!(
+        editor.core.document.edit.recipe().retouch.is_empty(),
+        "clicking a dust ring must exclude it, not create a manual Heal spot"
+    );
+    assert_eq!(
+        editor.core.document.edit.recipe().film_dust.excluded.len(),
+        1
+    );
+    render_now(&editor);
+    let found = crate::develop::retouch::film_dust::found(
+        &image,
+        &editor.core.document.edit.recipe().film_dust,
+    )
+    .expect("healed cache");
+    assert_eq!(found.healed_regions, 1);
+    assert_eq!(found.excluded_regions, 1);
+
+    // Clicking the excluded ring again includes it back.
+    click_photo(&mut editor, egui::pos2(100., 80.));
+    assert!(
+        editor
+            .core
+            .document
+            .edit
+            .recipe()
+            .film_dust
+            .excluded
+            .is_empty()
+    );
+    assert!(editor.core.document.edit.recipe().retouch.is_empty());
+
+    // Undo restores the exclusion.
+    editor.core.document.edit.undo();
+    assert_eq!(
+        editor.core.document.edit.recipe().film_dust.excluded.len(),
+        1
+    );
+
+    // Reset exclusions button clears it.
+    let shown = controls_frame(&ctx, &mut editor, vec![]);
+    let reset = node(&shown, Role::Button, "Reset exclusions").expect("Reset exclusions button");
+    for ev in press_and_release(centre(&reset)) {
+        controls_frame(&ctx, &mut editor, ev);
+    }
+    assert!(
+        editor
+            .core
+            .document
+            .edit
+            .recipe()
+            .film_dust
+            .excluded
+            .is_empty()
+    );
+}
+
+#[test]
+fn stale_detection_event_is_dropped_and_discards_unsaved_bitmap() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with(&ctx, negative_scan(), Some(FilmType::BlackWhite));
+    let asset = register_dust_asset(&[([100, 80], 3, 0.9, 6.0)], true);
+    let id = asset.id.clone();
+
+    // Send a detection result for a stale document load_id.
+    editor.film_dust_detected(
+        editor.core.document.load_id() + 99,
+        1,
+        Ok(crate::app::develop::film_dust::Detected {
+            asset,
+            candidates: 1,
+        }),
+    );
+    assert!(editor.core.document.edit.recipe().film_dust.asset.is_none());
+    assert!(
+        mask_assets::resolve_dust_map(&id).is_err(),
+        "stale detection must discard its unsaved dust bitmap"
+    );
+}
+
+/// Visual snapshots of every AI Film Dust Removal drawer state and the canvas
+/// click-to-exclude overlay (`RAWMAKASE_UI_SHOTS`).
+#[test]
+fn shots_film_dust() {
+    let three_specks = [
+        ([90, 75], 5, 0.94, 6.5),
+        ([180, 125], 6, 0.91, 5.8),
+        ([255, 165], 4, 0.89, 5.2),
+    ];
+    let too_many: Vec<([u32; 2], u32, f32, f32)> = (0..18)
+        .flat_map(|i| (0..12).map(move |j| ([20 + 16 * i, 20 + 16 * j], 3, 0.95, 7.0)))
+        .collect();
+
+    // 1. Not installed: download card shown.
+    crate::app::ui::shots::shot(
+        "film-dust-not-installed",
+        egui::Vec2::new(340., 600.),
+        |e, _| {
+            let image = negative_scan();
+            e.core.module = Module::Develop;
+            e.core.document.metadata = Some(image.metadata.clone());
+            e.core.document.set_image(image);
+            e.core.document.edit.setup_mut().negative = Some(negative_for(FilmType::BlackWhite));
+            e.view.set_tool(crate::app::develop::state::Tool::Remove);
+        },
+        draw_drawer,
+    );
+
+    // 2. Installed & ready to detect.
+    crate::app::ui::shots::shot(
+        "film-dust-installed-ready",
+        egui::Vec2::new(340., 600.),
+        |e, _| {
+            let image = negative_scan();
+            install_stub_pack(e);
+            e.core.module = Module::Develop;
+            e.core.document.metadata = Some(image.metadata.clone());
+            e.core.document.set_image(image);
+            e.core.document.edit.setup_mut().negative = Some(negative_for(FilmType::BlackWhite));
+            e.view.set_tool(crate::app::develop::state::Tool::Remove);
+        },
+        draw_drawer,
+    );
+
+    // 3. Detecting in progress (12/42 tiles).
+    crate::app::ui::shots::shot(
+        "film-dust-detecting",
+        egui::Vec2::new(340., 600.),
+        |e, _| {
+            let image = negative_scan();
+            install_stub_pack(e);
+            e.core.module = Module::Develop;
+            e.core.document.metadata = Some(image.metadata.clone());
+            e.core.document.set_image(image);
+            e.core.document.edit.setup_mut().negative = Some(negative_for(FilmType::BlackWhite));
+            let _ = e.core.document.film_dust_detect.start();
+            let progress = Arc::new(crate::app::develop::film_dust::DetectProgress::default());
+            progress.set(12, 42);
+            e.core.document.film_dust_progress = Some(progress);
+            e.view.set_tool(crate::app::develop::state::Tool::Remove);
+        },
+        draw_drawer,
+    );
+
+    // 4. Healed with 2 active + 1 excluded region on Colour negative (shows advisory + Reset exclusions).
+    let healed_specks = three_specks;
+    crate::app::ui::shots::shot(
+        "film-dust-healed",
+        egui::Vec2::new(340., 620.),
+        move |e, _| {
+            let image = negative_scan();
+            install_stub_pack(e);
+            let asset = register_dust_asset(&healed_specks, true);
+            e.core.module = Module::Develop;
+            e.core.document.metadata = Some(image.metadata.clone());
+            e.core.document.set_image(image.clone());
+            e.core.document.edit.setup_mut().negative = Some(negative_for(FilmType::Colour));
+            e.core.document.edit.setup_mut().film_dust = FilmDust {
+                enabled: true,
+                sensitivity: 50.,
+                asset: Some(asset),
+                excluded: vec![[90. / W as f32, 75. / H as f32]],
+                unknown: Default::default(),
+            };
+            e.view.retouch.show_film_dust = true;
+            e.view.set_tool(crate::app::develop::state::Tool::Remove);
+            let recipe = e.core.document.edit.recipe().clone();
+            crate::develop::render_fitted(&image, &recipe, 64, rawmakase_cancel::Cancel::NEVER)
+                .unwrap();
+        },
+        draw_drawer,
+    );
+
+    // 5. Refused (>2% covered).
+    crate::app::ui::shots::shot(
+        "film-dust-refused-too-much",
+        egui::Vec2::new(340., 600.),
+        move |e, _| {
+            let image = negative_scan();
+            install_stub_pack(e);
+            let asset = register_dust_asset(&too_many, true);
+            e.core.module = Module::Develop;
+            e.core.document.metadata = Some(image.metadata.clone());
+            e.core.document.set_image(image.clone());
+            e.core.document.edit.setup_mut().negative = Some(negative_for(FilmType::BlackWhite));
+            e.core.document.edit.setup_mut().film_dust = FilmDust {
+                enabled: true,
+                sensitivity: 50.,
+                asset: Some(asset),
+                excluded: Vec::new(),
+                unknown: Default::default(),
+            };
+            e.view.set_tool(crate::app::develop::state::Tool::Remove);
+            let recipe = e.core.document.edit.recipe().clone();
+            crate::develop::render_fitted(&image, &recipe, 64, rawmakase_cancel::Cancel::NEVER)
+                .unwrap();
+        },
+        draw_drawer,
+    );
+
+    // 6. Canvas overlay showing active (magenta) and excluded (slashed grey) rings.
+    let overlay_specks = three_specks;
+    crate::app::ui::shots::shot(
+        "film-dust-overlay",
+        egui::Vec2::new(360., 280.),
+        move |e, _| {
+            let image = negative_scan();
+            let asset = register_dust_asset(&overlay_specks, true);
+            e.core.module = Module::Develop;
+            e.core.document.metadata = Some(image.metadata.clone());
+            e.core.document.set_image(image.clone());
+            e.core.document.edit.setup_mut().negative = Some(negative_for(FilmType::BlackWhite));
+            e.core.document.edit.setup_mut().film_dust = FilmDust {
+                enabled: true,
+                sensitivity: 50.,
+                asset: Some(asset),
+                excluded: vec![[90. / W as f32, 75. / H as f32]],
+                unknown: Default::default(),
+            };
+            e.view.retouch.show_film_dust = true;
+            e.view.set_tool(crate::app::develop::state::Tool::Remove);
+            let recipe = e.core.document.edit.recipe().clone();
+            crate::develop::render_fitted(&image, &recipe, 64, rawmakase_cancel::Cancel::NEVER)
+                .unwrap();
+        },
+        |e, ctx| {
+            let photo_rect =
+                egui::Rect::from_min_size(egui::pos2(20., 20.), egui::vec2(320., 240.));
+            egui::Area::new(egui::Id::new("shot-overlay"))
+                .fixed_pos(egui::Pos2::ZERO)
+                .show(ctx, |ui| {
+                    ui.set_min_size(egui::vec2(360., 280.));
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360., 280.)),
+                        0.,
+                        egui::Color32::from_rgb(28, 28, 30),
+                    );
+                    ui.painter()
+                        .rect_filled(photo_rect, 0., egui::Color32::from_rgb(58, 58, 62));
+                    let response = ui.allocate_rect(photo_rect, egui::Sense::click_and_drag());
+                    e.retouch_overlay(ui, &response, photo_rect);
+                });
+        },
+    );
+}
+
+fn draw_drawer(e: &mut Editor, ctx: &egui::Context) {
+    let fill = crate::app::ui::theme::palette(ctx).tone(crate::app::ui::design::Tone::WINDOW);
+    egui::Area::new(egui::Id::new("shot-panel"))
+        .fixed_pos(egui::Pos2::ZERO)
+        .show(ctx, |ui| {
+            egui::Frame::side_top_panel(&ctx.global_style())
+                .fill(fill)
+                .show(ui, |ui| {
+                    let size = egui::Vec2::new(320., 600.);
+                    ui.set_min_size(size);
+                    ui.set_max_size(size);
+                    in_drawer(e, ui);
+                });
+        });
+}
+
+/// Optional live end-to-end smoke test against a real scan and local ONNX pack.
+/// Set `RAWMAKASE_FILM_DUST_PACK`, `RAWMAKASE_FILM_DUST_SCAN`, and `RAWMAKASE_ORT_LIB`,
+/// then run with `-- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn live_detect_and_heal_real_scan() {
+    let pack = std::path::PathBuf::from(
+        std::env::var_os("RAWMAKASE_FILM_DUST_PACK").expect("set RAWMAKASE_FILM_DUST_PACK"),
+    );
+    let scan = std::path::PathBuf::from(
+        std::env::var_os("RAWMAKASE_FILM_DUST_SCAN").expect("set RAWMAKASE_FILM_DUST_SCAN"),
+    );
+    let opened =
+        crate::photo::open_source(&scan, &Default::default(), rawmakase_cancel::Cancel::NEVER)
+            .expect("open scan");
+    let decoded = match opened {
+        crate::photo::Opened::Raw(raw) => raw
+            .develop(
+                crate::camera_data::Decode::Full(Default::default()),
+                rawmakase_cancel::Cancel::NEVER,
+            )
+            .expect("develop scan"),
+        crate::photo::Opened::Rendered(im) => im,
+    };
+    let image = Arc::new(
+        crate::develop::quality::with_recovered(decoded, rawmakase_cancel::Cancel::NEVER)
+            .expect("recover scan"),
+    );
+    let progress = Arc::new(crate::app::develop::film_dust::DetectProgress::default());
+    let runtimes = crate::environment::onnx_runtime();
+    let t0 = std::time::Instant::now();
+    let detected = crate::app::develop::film_dust::detect_on_image(
+        Some(&scan),
+        &image,
+        &pack,
+        &runtimes,
+        rawmakase_cancel::Cancel::NEVER,
+        &progress,
+    )
+    .expect("detect_on_image");
+    let detect_s = t0.elapsed().as_secs_f64();
+
+    let dust = FilmDust {
+        enabled: true,
+        sensitivity: 50.,
+        asset: Some(detected.asset.clone()),
+        excluded: Vec::new(),
+        unknown: Default::default(),
+    };
+    let recipe = crate::model::recipe::Recipe {
+        film_dust: dust.clone(),
+        ..Default::default()
+    };
+    let t1 = std::time::Instant::now();
+    crate::develop::quality::prepare_source(&image, &recipe, rawmakase_cancel::Cancel::NEVER)
+        .expect("heal scan");
+    let heal_s = t1.elapsed().as_secs_f64();
+    let healed = match crate::develop::retouch::film_dust::source_now(&image, &dust) {
+        crate::develop::retouch::film_dust::Source::Ready(im) => im,
+        _ => panic!("expected healed image in cache"),
+    };
+    let found = crate::develop::retouch::film_dust::found(&image, &dust).expect("found cached");
+    eprintln!(
+        "LIVE SCAN {}x{}: within_contract={}, candidates={}, healed_regions={}, pixels={}, detect={:.2}s, heal={:.2}s, changed={}",
+        image.width,
+        image.height,
+        detected.asset.within_contract,
+        detected.candidates,
+        found.healed_regions,
+        found.pixels,
+        detect_s,
+        heal_s,
+        !Arc::ptr_eq(&image, &healed),
+    );
+    assert!(detected.asset.within_contract);
+    assert!(found.healed_regions > 0);
+    assert!(!Arc::ptr_eq(&image, &healed));
+}

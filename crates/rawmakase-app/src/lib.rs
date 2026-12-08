@@ -19,6 +19,7 @@ pub use rawmakase_decode::dev::{decode_dump, fingerprint, half_check};
 pub use rawmakase_decode::{camera_look, color_management, decode_cache, libraries, photo, raw};
 pub(crate) use rawmakase_decode::{decode, editable_preview, file_info, raster};
 pub use rawmakase_denoise as ai_denoise;
+pub use rawmakase_dust as film_dust;
 pub use rawmakase_editing as edit_session;
 pub use rawmakase_engine::develop;
 pub use rawmakase_export::{export, watermark};

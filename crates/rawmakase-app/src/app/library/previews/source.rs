@@ -111,6 +111,9 @@ impl EditSource {
                 if saved.recipe.infrared_dust.enabled {
                     crate::develop::retouch::infrared::rendered().hash(&mut h);
                 }
+                if saved.recipe.film_dust.enabled && saved.recipe.film_dust.asset.is_some() {
+                    crate::develop::retouch::film_dust::rendered().hash(&mut h);
+                }
             }
             Self::Unreadable(why) => ("unreadable", why).hash(&mut h),
             Self::Lightroom(text) => ("lightroom", text).hash(&mut h),

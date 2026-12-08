@@ -38,6 +38,7 @@ pub use rawmakase_decode::libraries
 pub use rawmakase_decode::photo
 pub use rawmakase_decode::raw
 pub use rawmakase_denoise as ai_denoise
+pub use rawmakase_dust as film_dust
 pub use rawmakase_editing as edit_session
 pub use rawmakase_engine::develop
 pub use rawmakase_export::export

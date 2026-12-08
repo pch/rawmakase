@@ -81,9 +81,13 @@ pub fn identity(
     if record.recipe.as_deref().is_some_and(converts_a_negative) {
         crate::develop::negatives_rendered().hash(&mut h);
     }
-    // Likewise an edit with Infrared Dust Removal on follows how it renders.
+    // Likewise an edit with Infrared Dust Removal or AI Film Dust Removal on follows
+    // how each renders.
     if record.recipe.as_deref().is_some_and(removes_infrared_dust) {
         crate::develop::retouch::infrared::rendered().hash(&mut h);
+    }
+    if record.recipe.as_deref().is_some_and(removes_film_dust) {
+        crate::develop::retouch::film_dust::rendered().hash(&mut h);
     }
     format!("{:016x}", h.finish())
 }
@@ -109,6 +113,17 @@ fn removes_infrared_dust(text: &str) -> bool {
         infrared_dust: Option<crate::model::infrared_dust::InfraredDust>,
     }
     serde_json::from_str::<Fields>(text).is_ok_and(|f| f.infrared_dust.is_some_and(|d| d.enabled))
+}
+
+/// Whether the stored recipe `text` has AI Film Dust Removal on with a saved asset.
+pub fn removes_film_dust(text: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Fields {
+        #[serde(default)]
+        film_dust: Option<crate::model::film_dust::FilmDust>,
+    }
+    serde_json::from_str::<Fields>(text)
+        .is_ok_and(|f| f.film_dust.is_some_and(|d| d.enabled && d.asset.is_some()))
 }
 
 /// Whether a photo has an edit of its own, saved or from Lightroom; the grid

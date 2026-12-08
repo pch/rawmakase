@@ -4,6 +4,7 @@ pub(in crate::app) use rawmakase_app::app::develop::tools::ai_remove_types;
 pub(in crate::app) mod brush_scroll;
 pub(in crate::app) mod crop_drag;
 pub(in crate::app) mod crop_tool;
+pub(in crate::app) mod film_dust;
 pub(in crate::app) mod guided_tool;
 pub(in crate::app) mod infrared_dust;
 pub(in crate::app) use rawmakase_app::app::develop::tools::live_brush;

@@ -108,6 +108,8 @@ rawmakase-cli = { path = "crates/rawmakase-cli", version = "0.1.0" }
 rawmakase-decode = { path = "crates/rawmakase-decode", version = "0.1.0" }
 # AI Denoise's service and model pack, shared by the app and the command line.
 rawmakase-denoise = { path = "crates/rawmakase-denoise", version = "0.1.0" }
+# AI Film Dust Removal's pinned model pack, inference session and contrast filter.
+rawmakase-dust = { path = "crates/rawmakase-dust", version = "0.1.0" }
 # The library, which `render` and `render-batch` are written over (each GPU
 # backend compiled on its own systems, as the engine's are).
 rawmakase-core = { path = "crates/rawmakase-core", version = "0.1.0", features = ["ai-denoise", "gpu-metal", "gpu-vulkan", "gpu-dx12"] }
