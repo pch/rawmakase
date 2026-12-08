@@ -1297,3 +1297,114 @@ fn shots_of_the_filmstrip_bar_buttons() {
         );
     }
 }
+
+/// Auto Sync steps queued while Read Metadata from Files is reading settle
+/// before the reread commits — so neither does a reread of the open photo
+/// spuriously abort nor does a stale Auto Sync batch overwrite another photo's
+/// freshly-read sidecar develop settings.
+#[test]
+fn auto_sync_waiting_during_reread_settles_before_sidecar_develop_commits() -> anyhow::Result<()> {
+    let (_d, mut e, photos) = auto_syncing()?;
+    let (a, b) = (&photos[0], &photos[1]);
+
+    // Case 1: Read Metadata from Files targets B (`open_has_develop == false`)
+    // while A is edited in Develop with Auto Sync on.
+    let sidecar_b = b.1.with_file_name("001.png.xmp");
+    std::fs::write(
+        &sidecar_b,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    crs:HasSettings="True" crs:Exposure2012="+1.50"/>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )?;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .read_metadata_from_files(&[b.0])?;
+    // Edit A while reread is active without drawing yet: Auto Sync queues a
+    // Waiting batch targeting B that `auto_sync_held()` holds until reread
+    // hands off to `flush()`.
+    e.change_edit(None, |r| r.exposure = -0.5);
+    e.sync_undo();
+    assert!(!e.auto_sync.waiting.is_empty());
+    assert!(e.core.library.as_ref().unwrap().rereading());
+
+    let ctx = e.context.clone();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while e.core.library.as_ref().unwrap().rereading() || e.auto_sync_busy() {
+        assert!(Instant::now() < deadline, "reread/auto-sync did not finish");
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            e.draw(ui);
+        })
+        .textures_delta
+        .clear();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // B must hold the freshly-read sidecar develop settings (+1.50), NOT be
+    // overwritten by the earlier Auto Sync batch (-0.5).
+    {
+        let cat = e.core.library.as_ref().unwrap().session.catalog();
+        let rec = cat.edit_record(b.0)?;
+        assert!(
+            rec.lightroom()
+                .is_some_and(|x| x.contains(r#"crs:Exposure2012="+1.50""#)),
+            "expected sidecar develop on B, got {:?}",
+            rec.lightroom()
+        );
+        assert!(rec.saved(&b.1)?.is_none());
+    }
+    // Undoing Read Metadata from Files restores B to the settled Auto Sync edit (-0.5).
+    e.sync_undo();
+    assert!(e.command_history(false));
+    {
+        let cat = e.core.library.as_ref().unwrap().session.catalog();
+        assert_eq!(cat.load_edit(b.0, &b.1)?.unwrap().recipe.exposure, -0.5);
+    }
+
+    // Case 2: Read Metadata from Files targets the open photo A
+    // (`open_has_develop == true`) while Auto Sync has a waiting batch.
+    e.core.module = Module::Develop;
+    select(&mut e, a, &photos[2]);
+    let sidecar_a = a.1.with_file_name("000.png.xmp");
+    std::fs::write(
+        &sidecar_a,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    crs:HasSettings="True" crs:Exposure2012="+1.25"/>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )?;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .read_metadata_from_files(&[a.0])?;
+    e.change_edit(None, |r| r.exposure = -0.25);
+    e.sync_undo();
+    assert!(!e.auto_sync.waiting.is_empty());
+    assert!(e.core.library.as_ref().unwrap().rereading());
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while e.core.library.as_ref().unwrap().rereading() || e.auto_sync_busy() {
+        assert!(Instant::now() < deadline, "second reread did not finish");
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            e.draw(ui);
+        })
+        .textures_delta
+        .clear();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    wait(&mut e, "A to reopen with sidecar edit", |e| {
+        e.core.document.full().is_some() && e.core.document.pending_lightroom.is_none()
+    });
+    assert_eq!(e.core.document.edit.recipe().exposure, 1.25);
+    {
+        let cat = e.core.library.as_ref().unwrap().session.catalog();
+        assert_eq!(cat.load_edit(b.0, &b.1)?.unwrap().recipe.exposure, -0.25);
+    }
+    Ok(())
+}

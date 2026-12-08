@@ -302,26 +302,26 @@ impl LibraryCore {
         }
         reread.done
     }
-    /// When all files for Read Metadata from Files have been read and are ready
-    /// to commit, returns `Some(open_has_develop)` indicating whether `open`
-    /// has develop settings in the pending read; otherwise `None`.
-    pub fn reread_ready(&self, open: Option<PhotoId>) -> Option<bool> {
-        let reread = self.reread.as_ref().filter(|r| r.done)?;
-        let open_has_develop = open.is_some_and(|open_id| {
-            reread
-                .read
-                .iter()
-                .any(|(id, _, meta)| *id == open_id && meta.develop.is_some())
-        });
-        Some(open_has_develop)
+    /// Whether all files for Read Metadata from Files have been read and are
+    /// ready to commit.
+    pub(crate) fn reread_is_ready(&self) -> bool {
+        self.reread.as_ref().is_some_and(|r| r.done)
+    }
+    /// Takes a completed Read Metadata from Files batch out of the library so
+    /// the caller can flush dirty Develop edits and settle waiting Auto Sync
+    /// batches (while [`Self::rereading`] is `false`) before passing it to
+    /// [`Self::finish_ready_reread`].
+    pub fn take_ready_reread(&mut self) -> Option<Reread> {
+        if self.reread_is_ready() {
+            self.reread.take()
+        } else {
+            None
+        }
     }
     /// Commits a ready Read Metadata from Files batch to the catalog (after
-    /// any dirty Develop edit / in-flight autosave has been flushed), or
-    /// aborts it with `abort_reason`.
-    pub fn finish_ready_reread(&mut self, abort_reason: Option<&str>) {
-        let Some(reread) = self.reread.take() else {
-            return;
-        };
+    /// any dirty Develop edit, in-flight autosave, and waiting Auto Sync have
+    /// been flushed), or aborts it with `abort_reason`.
+    pub fn finish_ready_reread(&mut self, reread: Reread, abort_reason: Option<&str>) {
         let edited = if let Some(reason) = abort_reason {
             self.messages.fail(reason);
             Vec::new()
@@ -345,8 +345,10 @@ impl LibraryCore {
     /// Takes in what the files read so far had, and once all are read,
     /// writes it as one command.
     pub fn poll_reread(&mut self) {
-        if self.poll_reread_batch() {
-            self.finish_ready_reread(None);
+        if self.poll_reread_batch()
+            && let Some(reread) = self.take_ready_reread()
+        {
+            self.finish_ready_reread(reread, None);
         }
     }
     fn finish_reread(&mut self, reread: Reread) -> Result<Vec<PhotoId>> {

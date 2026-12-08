@@ -712,21 +712,22 @@ impl Editor {
         // Strictly view-driven: opens the folder-sync review modal once ready.
         self.open_folder_sync_review_if_ready();
         if !self.core.activity.holds_catalog_writes()
-            && let Some(open_has_develop) = self
+            && self.core.importing.is_none()
+            && let Some(reread) = self
                 .core
                 .library
-                .as_ref()
-                .and_then(|library| library.reread_ready(self.core.document.catalog_photo))
+                .as_mut()
+                .and_then(|library| library.take_ready_reread())
         {
-            // Flush any dirty Develop edit or wait for any in-flight autosave
-            // before committing Read Metadata from Files so Undo snapshots the
-            // latest edit and autosave cannot race the catalog write.
-            let flushed = self.flush();
-            let can_commit = flushed || (!open_has_develop && !self.core.autosave.busy());
-            let abort_reason = (!can_commit)
+            // Flush any dirty Develop edit, wait for any in-flight autosave,
+            // and settle waiting Auto Sync batches (now unheld because
+            // `take_ready_reread` cleared `library.reread`) before committing
+            // Read Metadata from Files so Undo snapshots the latest edits and
+            // neither autosave nor Auto Sync can race or overwrite the result.
+            let abort_reason = (!self.flush())
                 .then_some("Metadata not read: unsaved changes could not be saved first.");
             if let Some(library) = &mut self.core.library {
-                library.finish_ready_reread(abort_reason);
+                library.finish_ready_reread(reread, abort_reason);
             }
         }
         if let Some(library) = &mut self.core.library

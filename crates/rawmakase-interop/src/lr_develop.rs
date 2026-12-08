@@ -38,12 +38,18 @@ pub fn grayscale(fields: &std::collections::BTreeMap<String, String>) -> bool {
     }
 }
 
+fn is_xmp_packet(text: &str) -> bool {
+    text.trim_start_matches('\u{feff}')
+        .trim_start()
+        .starts_with('<')
+}
+
 /// Whether a Lightroom develop record (serialized Lua table or XMP packet) is
 /// cropped and whether its Treatment is Black & White, for smart collection
 /// rules (`Cropped` and `Treatment`). Returns `None` when the text cannot be
 /// parsed.
 pub fn edit_facts(text: &str) -> Option<(bool, bool)> {
-    if text.trim_start().starts_with('<') {
+    if is_xmp_packet(text) {
         let preset =
             crate::xmp::parse_photo_settings(std::path::Path::new("sidecar.xmp"), text).ok()?;
         let cropped = crate::xmp::boolean(&preset.settings, "HasCrop")
@@ -146,7 +152,7 @@ pub fn convert_develop(
     profiles: &[std::sync::Arc<crate::camera_profiles::CameraProfile>],
     image: Option<&dyn crate::xmp::PhotoMeasures>,
 ) -> Result<(Recipe, Vec<String>)> {
-    if text.trim_start().starts_with('<') {
+    if is_xmp_packet(text) {
         return convert_xmp_develop(text, m, profiles, image);
     }
     let fields = develop_fields(text)?;
@@ -422,7 +428,7 @@ fn convert_preset(
     let any_corner = CORNERS
         .iter()
         .any(|(key, _)| preset.settings.contains_key(*key));
-    if any_corner || (!has_crop_false && preset.settings.contains_key("CropAngle")) {
+    if !has_crop_false && (any_corner || preset.settings.contains_key("CropAngle")) {
         for (key, default) in CORNERS {
             preset
                 .settings

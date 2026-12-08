@@ -122,7 +122,9 @@ pub fn extract_develop_xmp(text: &str) -> Result<DevelopXmp> {
         || !preset.blockers.is_empty()
         || preset.settings.keys().any(|k| !super::is_metadata_key(k));
     if has_settings {
-        Ok(DevelopXmp::Present(text.trim().to_string()))
+        Ok(DevelopXmp::Present(
+            text.trim_start_matches('\u{feff}').trim().to_string(),
+        ))
     } else {
         Ok(DevelopXmp::Absent)
     }

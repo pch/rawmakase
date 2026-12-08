@@ -908,7 +908,16 @@ fn sidecar_suppressed_or_malformed_develop_does_not_fall_back_to_embedded_xmp() 
     assert_eq!(report.unreadable.len(), 1);
     assert_eq!(read.unwrap().develop, None);
 
-    // 4. Descriptive-only sidecar (no crs:*) still inherits embedded develop.
+    // 4. Broken/unreadable sidecar XML reports unreadable and suppresses
+    // embedded develop settings while preserving embedded descriptive metadata.
+    std::fs::write(&sidecar, b"<x:xmpmeta><rdf:RDF>")?;
+    let (read, report) = read_file(&jpg, |_| None);
+    assert_eq!(report.unreadable.len(), 1);
+    let read = read.unwrap();
+    assert_eq!(read.descriptive.rating, Some(2));
+    assert_eq!(read.develop, None);
+
+    // 5. Descriptive-only sidecar (no crs:*) still inherits embedded develop.
     std::fs::write(&sidecar, xmp(r#"dc:title="From sidecar""#, ""))?;
     let (read, report) = read_file(&jpg, |_| None);
     assert_eq!(report, SidecarReport::default());

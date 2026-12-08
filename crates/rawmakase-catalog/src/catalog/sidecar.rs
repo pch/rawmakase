@@ -461,6 +461,7 @@ pub(in crate::catalog) fn read_file_listed(
     let mut found = sidecars_listed(file, listing).into_iter();
     let first = found.next();
     report.ignored.extend(found);
+    let sidecar_present = first.is_some();
     let sidecar = first.and_then(|path| {
         // Larger than any sidecar: not read into memory.
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -478,6 +479,7 @@ pub(in crate::catalog) fn read_file_listed(
             }
         }
     });
+    let sidecar_failed = sidecar_present && sidecar.is_none();
     let inside = match embedded(file, raw_xmp)
         .and_then(|x| x.map(|t| read_packet(&t, file, &mut report)).transpose())
     {
@@ -504,11 +506,22 @@ pub(in crate::catalog) fn read_file_listed(
                 develop,
             })
         }
-        (Some((descriptive, dev)), None) | (None, Some((descriptive, dev))) => Some(FileMetadata {
+        (Some((descriptive, dev)), None) => Some(FileMetadata {
             descriptive,
             develop: match dev {
                 DevelopXmp::Present(xmp) => Some(xmp),
                 DevelopXmp::Absent | DevelopXmp::Suppressed => None,
+            },
+        }),
+        (None, Some((descriptive, dev))) => Some(FileMetadata {
+            descriptive,
+            develop: if sidecar_failed {
+                None
+            } else {
+                match dev {
+                    DevelopXmp::Present(xmp) => Some(xmp),
+                    DevelopXmp::Absent | DevelopXmp::Suppressed => None,
+                }
             },
         }),
         (None, None) => None,

@@ -4439,8 +4439,8 @@ fn sidecar_develop_xmp_extraction_conversion_and_edit_facts() -> Result<()> {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("Camera Standard"), "{warnings:?}");
 
-    // HasCrop="False" with a non-zero CropAngle and no crop corners must stay
-    // uncropped and unturned instead of synthesizing crop corners.
+    // HasCrop="False" with a non-zero CropAngle or partial crop corners must
+    // stay uncropped and unturned instead of synthesizing crop corners.
     let no_crop_angle = xml(
         r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="True"
            c:HasCrop="False" c:CropAngle="3.5" c:Exposure2012="+0.25""#,
@@ -4453,6 +4453,41 @@ fn sidecar_develop_xmp_extraction_conversion_and_edit_facts() -> Result<()> {
     assert_eq!(uncropped.exposure, 0.25);
     assert_eq!(uncropped.crop, [0., 0., 1., 1.]);
     assert_eq!(uncropped.straighten, 0.0);
+
+    let no_crop_partial = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="True"
+           c:HasCrop="False" c:CropLeft="0.3" c:CropRight="0.7" c:Exposure2012="+0.25""#,
+        "",
+    );
+    let DevelopXmp::Present(partial_xmp) = extract_develop_xmp(&no_crop_partial)? else {
+        panic!("expected DevelopXmp::Present");
+    };
+    let (partial_uncropped, _) =
+        crate::lr_develop::convert_develop(&partial_xmp, &m, &profiles, None)?;
+    assert_eq!(partial_uncropped.crop, [0., 0., 1., 1.]);
+
+    // HasCrop="False" with all four corners still applies Camera Raw's 4-corner crop.
+    let four_corners = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="True"
+           c:HasCrop="False" c:CropLeft="0.1" c:CropTop="0.1" c:CropRight="0.9" c:CropBottom="0.9""#,
+        "",
+    );
+    let DevelopXmp::Present(four_xmp) = extract_develop_xmp(&four_corners)? else {
+        panic!("expected DevelopXmp::Present");
+    };
+    let (four_cropped, _) = crate::lr_develop::convert_develop(&four_xmp, &m, &profiles, None)?;
+    assert_eq!(four_cropped.crop, [0.1, 0.1, 0.9, 0.9]);
+
+    // A UTF-8 BOM-prefixed embedded XMP packet is stripped on extraction and
+    // still recognized as XMP by `edit_facts` and `convert_develop`.
+    let bom_lrt = format!("\u{feff}{lrt}");
+    let DevelopXmp::Present(bom_extracted) = extract_develop_xmp(&bom_lrt)? else {
+        panic!("expected DevelopXmp::Present for BOM-prefixed XMP");
+    };
+    assert!(bom_extracted.starts_with('<'));
+    assert_eq!(crate::lr_develop::edit_facts(&bom_lrt), Some((true, true)));
+    let (bom_recipe, _) = crate::lr_develop::convert_develop(&bom_lrt, &m, &profiles, None)?;
+    assert_eq!(bom_recipe.exposure, 0.75);
     Ok(())
 }
 
