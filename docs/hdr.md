@@ -149,14 +149,18 @@ Reference View, where each side shows its own settings' master or SDR rendition.
 
 Where the GPU renders the master ([GPU preview](#gpu-preview)), the render worker
 presents it with each SDR frame of the same view, drafts during slider drags
-included: a render job asks for it at the headroom due (`RenderJob::hdr`), and the
-viewport draws it over the SDR picture it came with while the master is still due at
-that headroom. The status line then says `GPU HDR`. A headroom that moves by a tenth
-of a stop, or a master that becomes due or stops being due, renders the view again
+included: a render job asks for it at the headroom and marks due (`RenderJob::hdr`),
+and the viewport draws it over the SDR picture it came with while the master is
+still due at that headroom and marks (or unmarked while marks render). The status
+line then says `GPU HDR`. A headroom that moves by a tenth of a stop, a change in
+marks, or a master that becomes due or stops being due, renders the view again
 (`Editor::follow_hdr_display`; Before's job compares its own).
 
-Elsewhere, and until the GPU's frame is there, the CPU master shows
-(`app::develop::hdr_preview`). A
+Elsewhere, and until a first GPU frame lands for a view, the CPU master shows
+(`app::develop::hdr_preview`). Where the GPU presented the last view and its next
+render is pending (after a headroom move, a pan, or a marks toggle), the viewport
+waits for that GPU frame rather than starting a CPU master, showing the SDR
+rendition meanwhile when the previous GPU master no longer matches (`Editor::cpu_master_needed`). A
 whole photo is rendered on the CPU from a reduced copy of it at the size shown
 (`develop::render_hdr_preview`); a
 100% region (the part of the photo the SDR rendition renders at 100%, with its
@@ -196,7 +200,8 @@ are kept; the SDR rendition renders them within their measured ranges
 Beside the edit, the Basic panel's note also says what the other side shows, named
 (Before or Reference), so a comparison of brightness says when one side is SDR.
 Everything else shows the SDR rendition, and the Basic panel's note says why: the
-camera's thumbnail, visualizations drawn into the render (the clipping warning, a
+camera's thumbnail, visualizations drawn into the render (the clipping warning where
+the master doesn't judge it ([Clipping warning](#clipping-warning)), a
 slider's Alt view, which judges the master itself ([Threshold view](#threshold-view)), Remove's spots), a monitor profile chosen in RAWmakase (it converts the SDR rendition
 into device RGB, which has no extended range), the Library, other platforms, an SDR
 display, and an 8-bit surface (when wgpu offers no float format). A failed render is
@@ -259,10 +264,12 @@ region, and a Fit's mean to 2% of the CPU preview's
 ### Histogram and readout
 
 With HDR on, Develop's histogram is the HDR master's (`app::develop::hdr_histogram`),
-laid out as Lightroom's: the left 40% is SDR, from black to graphics white by the
-sRGB-encoded value as the SDR histogram bins its rendition; a solid line marks
-graphics white, and the rest is stops above it up to the edit's HDR limit, with a
-dashed line at each whole stop (`rendered::HdrHistogram`, 32 bins a stop). Channels
+laid out as Lightroom Classic 15.6's: the left half is SDR, from black to graphics
+white by the sRGB-encoded value as the SDR histogram bins its rendition; a solid line
+marks graphics white, and the rest is four stops above it whatever the HDR limit,
+with a dashed line at each whole stop and light past the fourth counted at the right
+end (`rendered::HdrHistogram`, 32 bins a stop; measured on DSCF2959 at limits 2.3,
+5.3 and 8). Channels
 are the master's in linear sRGB primaries, as the preview shows them; bars of any
 width are drawn as densities, so the two sections compare.
 
@@ -280,10 +287,24 @@ falls back on it where no HDR preview shows.
 The display's current headroom is applied only where the histogram is drawn, so a
 change shows at once and renders nothing: what lies beyond it (all light above
 white on a display without HDR, or while the window shows the SDR rendition) is
-dimmed under a red bar, as Lightroom marks what the display can't show. The
-highlight triangle is yellow when light above white is all within the headroom and
-red when some is beyond it or flattened at the HDR limit; the shadow triangle works
-as in SDR.
+dimmed under a red bar, as Lightroom marks what the display can't show; on a
+display with four stops of headroom or more, the last bar is marked so while the
+light piled in it lies beyond the headroom, the whole bar wherever the headroom
+falls in it. The last bar, which holds its bin and that light, isn't smoothed with
+the bar before it and sets no scale, so light flattened at a four-stop limit, which
+the conversion to sRGB primaries splits across the end, stays there. Wherever
+the master judges the clipping warning, the highlight triangle lights only for light
+past the histogram's four stops, by its channels in its linear sRGB primaries
+(white when all three reach there; a neutral channel at the end, which the
+conversion rounds a hair either way, doesn't count; a saturated ProPhoto color
+flattened at a lower limit can still reach past them in one sRGB channel), as Lightroom Classic 15.6's lit white at Exposure +3.45 with an HDR limit
+of 5.3 or 8 on DSCF2959, whatever the display's headroom: the triangle and the
+headroom's mark are judged apart. Light short of four stops leaves it unlit, within
+the display's headroom or beyond it, as light flattened at a limit of 2.3 did on
+DSCF2959, and so does the SDR histogram standing in for the HDR one, as
+Lightroom's did, though Adobe's
+documentation says it lights yellow or red. A click or hover still shows its warning
+([Clipping warning](#clipping-warning)). The shadow triangle works as in SDR.
 
 The RGB readout under the histogram reads the master too: from the HDR preview shown
 there (its 100% region, or the whole photo, kept as half floats), otherwise from the
@@ -298,21 +319,79 @@ where the display shows it and red beyond its headroom or at the HDR limit.
 photo Develop shows (the edit, or Before alone; not the side beside it) by the stop
 above SDR white its master reaches, as Lightroom's does: cyan up to one stop, blue up
 to two, purple up to three, magenta beyond. Light at or below white is left clear,
-so the photo shows through. A pixel's stop is that of its brightest channel in linear
-sRGB primaries, the channels the histogram and readout read, so a saturated color
-counts by its channel above white. The histogram marks each stop's section with the
+so the photo shows through. A pixel's stop is that of its brightest channel in
+ProPhoto primaries, as Lightroom judges it and as the threshold view colors it
+(`rendered::hdr_highlight`), so a saturated color counts by its channel above white
+and takes the same stop in both. The histogram marks each stop's section with the
 same color along its foot. Like Preview for SDR display it is a view choice
 (`ViewState::visualize_hdr`), never saved with the edit.
 
 The overlay describes the edit, not the display, so it shows wherever the master
 renders: on an SDR display, under Preview for SDR display, and over the GPU's master
-or the SDR rendition alike. It is the master rendered on the CPU by the HDR preview's
+or the SDR rendition alike. Where the GPU presents the master, it draws the overlay
+into it, as it draws the clipping warning ([Clipping warning](#clipping-warning)).
+Elsewhere it is the master rendered on the CPU by the HDR preview's
 worker into slots of its own (`hdr_preview::Slot::OverlayWhole` and `OverlayRegion`),
 as the preview renders it (the whole photo at the view's size, a 100% region at full
 size), keyed as the master is but without the display's headroom, so a headroom
 change renders nothing. While a 100% region's overlay renders, the whole photo's
 shows in its place. Where the master is refused nothing is drawn, and the Basic panel's note says
 why.
+
+### Clipping warning
+
+The clipping warning (J, or a histogram triangle clicked or hovered) of an edit with
+HDR on whose master renders, while Preview for SDR display is off, judges the master
+as a slider's threshold view does, as Lightroom Classic 15.6's does: each pixel whose
+brightest channel of the master, in ProPhoto primaries, is above graphics white is
+orange where the display's headroom now shows it and red beyond it or flattened at
+the HDR limit (`rendered::hdr_highlight`), and each pixel crushed in all three
+channels, judged in Melissa RGB as in SDR, is blue. The warning and Visualize HDR
+never show together, as in Lightroom Classic 15.6 (measured on DSCF2959 both ways):
+turning either on turns the other off (J, the toolbar's button or a triangle's click
+turns Visualize HDR off; Visualize HDR turns the warning off), and a triangle hovered
+with Visualize HDR on shows its warning alone (`ViewState::toggle_clipping`,
+`ViewState::set_visualize_hdr`). Under Preview for SDR display the warning is drawn
+into the SDR rendition's frame, and Visualize HDR's overlay waits for a frame
+without it. The rest is left clear, and the master
+shows through: J no longer turns an HDR edit into its SDR rendition, whose render
+then draws no warning of its own (`Editor::sdr_clipping`).
+
+Like Visualize HDR's overlay, which it shares slots and a key with
+(`develop::HdrMarks`), the warning describes the master, so it shows wherever the
+master renders, on an SDR display too (all light above white red, as at headroom 1),
+over the photo Develop renders (the edit, or Before alone); a side beside the edit
+shows its SDR rendition's warning (`Editor::hdr_side_refused`). Its key carries the
+display's headroom to a tenth of a stop, as the threshold view's does, while its
+highlights are judged by it. Pixels outside the photo (a Transform or a panorama
+without a crop) are left clear, in Visualize HDR's overlay too, as the threshold view
+leaves them unclipped: the overlay's master marks them where it is made
+(`develop::threshold_master`), so grain or sharpening lifting their white above
+graphics white marks nothing. Where the GPU presents the master, it draws the marks
+into it in the same pass (`PreviewRenderer::set_hdr_marks`, `present_hdr.wgsl`), as
+`rendered::hdr_clipping_mark` marks each pixel, so they follow a slider with the
+photo: the edit's render asks for them (`Editor::hdr_job`) and renders again when
+they change, Visualize HDR included. The CPU's overlay isn't drawn where the master
+drawn carries them over all of the part due, nor while the render bringing them is
+asked for or runs where the GPU presented the view last shown (nor the CPU's master,
+while a pending GPU render replaces a previous GPU-presented view),
+nor over a photo drawn with marks of its own (a kept whole frame under a 100%
+region not drawn yet, unless the CPU's master of the region covers it), whose marks
+stand with the photo they mark until the region lands
+(`Editor::cpu_overlay_needed`); likewise over a region the GPU marked that a failed
+render left where it was. A master carrying other marks, stale ones after J is let
+go, isn't drawn as the master at all (so turning J off briefly shows the clean SDR
+rendition until the unmarked GPU frame lands). The GPU replaces marked pixels before
+the viewport resamples them, as the SDR warning is drawn into its render, where the
+CPU's overlay is blended after: at a zoom between Fit and 100%, a mark's edge pixels
+may blend a little differently. Elsewhere (on an SDR display, with a device-RGB
+monitor profile or 8-bit surface, or over the CPU's master) the CPU draws them over
+the photo (`hdr_preview::marks`), about 0.7 s per frame at Fit on a 40 MP photo
+where the GPU's add nothing to the master's 3 ms (Apple M1 Ultra, release build);
+because each drag frame cancels the previous CPU overlay job, marks on the CPU
+overlay path wait until a slider drag settles. Where Preview for SDR
+display is on, HDR is off or the master is refused (`check_hdr_master`), the warning
+is the SDR rendition's, as before.
 
 ### Threshold view
 
@@ -343,17 +422,18 @@ while it shows.
 
 The view describes the master, so it shows wherever the master renders, on an SDR
 display too (all light above white red, as at headroom 1). It renders the master as
-the HDR preview does (`PreviewRenderer::set_threshold_hdr`): on the GPU the present
-pass writes the limited master back instead of the window's texture, and the view is
-judged on the CPU (`threshold::view_hdr`); where the port doesn't render the master,
-the CPU's (`render_hdr`, `render_hdr_preview`, `render_hdr_region`) is judged. While
-it shows on an HDR-capable display, the window keeps asking for EDR, so macOS keeps
-reporting the headroom it marks by; for the highlights view, a headroom that moves by
-a tenth of a stop renders it again. The Basic panel's note says what the landed view
-shows and what its colors mean. Where the master is refused (Whites above +50, say),
-the view judges the SDR rendition, and the Basic panel's note falls back to its
-ordinary SDR presentation note. Visualize HDR's overlay judges linear sRGB
-primaries, so a color beyond sRGB may take another stop there than in the view.
+the HDR preview does (`PreviewRenderer::set_threshold_hdr`). On the GPU the present
+pass (`present_hdr.wgsl`) judges the limited master itself and writes the view into
+the texture the viewport draws, in place of the photo, with nothing read back, as the
+SDR view is presented. `threshold::view_hdr` is the reference: a render without a
+display reads the limited master back and judges it on the CPU, and where the port
+doesn't render the master, the CPU's (`render_hdr`, `render_hdr_preview`,
+`render_hdr_region`) is judged. While it shows on an HDR-capable display, the window
+keeps asking for EDR, so macOS keeps reporting the headroom it marks by; for the
+highlights view, a headroom that moves by a tenth of a stop renders it again. The
+Basic panel's note says what the landed view shows and what its colors mean. Where the
+master is refused (Whites above +50, say), the view judges the SDR rendition, and the
+Basic panel's note falls back to its ordinary SDR presentation note.
 
 ## What the master renders
 

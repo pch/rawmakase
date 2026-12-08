@@ -496,7 +496,8 @@ pub use reference::{ReferenceImage, ReferenceJob, Resolution, reference_loader};
 #[cfg(any(test, feature = "test-support"))]
 pub use renderer::holding;
 pub use renderer::{
-    GpuHdrLease, Overlay, Pane, PreviewSurface, RenderJob, RenderStage, Renderer, ScopeFrame,
+    GpuHdrLease, HdrJob, Overlay, Pane, PreviewSurface, RenderJob, RenderStage, Renderer,
+    ScopeFrame,
 };
 pub use renderer::{RenderBackend, SharedGpuDevice};
 

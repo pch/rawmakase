@@ -2,20 +2,35 @@
 // pixels still on the device (linear ProPhoto, 1 = graphics white): sharpening on
 // their sRGB-curve-encoded values, unclipped, with ProPhoto luminance; the HDR limit;
 // then extended sRGB for the window, each channel held to the display's headroom,
-// into a half-float texture. Ports of `quality::hdr::master` after `render_base`
-// and of `color::hdr_output::extended_srgb`; the CPU versions are the reference.
+// into a half-float texture, with the clipping warning and Visualize HDR drawn into
+// it where asked; or a threshold view of the master after the limit, into
+// the 8-bit texture the viewport draws in place of the photo. Ports of
+// `quality::hdr::master` after `render_base`, of `color::hdr_output::extended_srgb` and
+// of `threshold::view_hdr`; the CPU versions are the reference.
 struct Params {
     // Developed buffer size, and the rectangle of it that is shown.
     width: u32, height: u32, crop_x: u32, crop_y: u32,
     crop_w: u32, crop_h: u32, radius: u32, sharpen: u32,
     amount: f32, threshold: f32, halo: f32, dark: f32,
     // The HDR limit's peak and the display's headroom, both over graphics white;
-    // `master` writes the limited master back into `pixels` instead of the window's.
-    peak: f32, headroom: f32, master: u32, pad1: u32,
-    // Linear ProPhoto to linear sRGB primaries, row by row.
+    // `master` writes the limited master back into `pixels` instead of the window's;
+    // `view` 1 or 2 writes the highlights' or the shadows' threshold view into
+    // `view_out` instead, judged against `judge`.
+    peak: f32, headroom: f32, master: u32, view: u32,
+    // Linear ProPhoto to linear sRGB primaries, row by row, then the view and marks'
+    // thresholds and headroom: light at `beyond_at` (`HIGHLIGHT_CLIP` × peak) or above
+    // shows as beyond the headroom, a channel at or below `crushed_at` as crushed in
+    // Melissa RGB, and `judge` is the headroom light is judged by.
     m00: f32, m01: f32, m02: f32, m10: f32,
     m11: f32, m12: f32, m20: f32, m21: f32,
-    m22: f32, pad2: u32, pad3: u32, pad4: u32,
+    m22: f32, beyond_at: f32, crushed_at: f32, judge: f32,
+    // `visualize` 1 colors light by its stop; `marks` draws the clipping warning into
+    // the window's master (1 its light, 2 its shadows). Colors are packed as
+    // `unpack4x8unorm` reads them: `rendered::HdrLight`'s, `HDR_STOP_COLORS` 0–3, and
+    // `ClipOverlay::SHADOW_COLOR`.
+    visualize: u32, marks: u32, within: u32, beyond: u32,
+    stop0: u32, stop1: u32, stop2: u32, stop3: u32,
+    shadow: u32, pad1: u32, pad2: u32, pad3: u32,
 };
 @group(0) @binding(0) var<storage, read_write> pixels: array<f32>;
 @group(0) @binding(1) var<storage, read_write> scratch: array<f32>;
@@ -25,6 +40,7 @@ struct Params {
 // The developed samples' positions, as `develop.wgsl` reads them: below `OUTSIDE`
 // where there is no photo.
 @group(0) @binding(5) var<storage, read> positions: array<f32>;
+@group(0) @binding(6) var view_out: texture_storage_2d<rgba8unorm, write>;
 const OUTSIDE: f32 = -1e38;
 
 fn rgb(i: u32) -> vec3<f32> {
@@ -57,6 +73,25 @@ fn roll_off(v: f32, peak: f32) -> f32 {
     }
     let room = peak - knee;
     return peak - room * exp(-(v - knee) / room);
+}
+// The highlights' threshold view of a pixel of the master after the limit, as
+// `threshold::view_hdr` judges its brightest channel (`rendered::HdrLight`, or Visualize
+// HDR's stop): encoded sRGB, with `a` 1 where light above white is marked, else 0.
+fn hdr_mark(master: vec3<f32>) -> vec4<f32> {
+    let top = max(max(master.r, master.g), master.b);
+    if !(top > 1.0) {
+        return vec4(0.0);
+    }
+    var color = p.within;
+    if p.visualize != 0u {
+        // `hdr_stop_color(top.log2()).unwrap_or(0)`, compared at the powers of two,
+        // where the GPU's `log2` isn't exact.
+        let stop = u32(top > 2.0) + u32(top > 4.0) + u32(top > 8.0);
+        color = select(select(select(p.stop0, p.stop1, stop == 1u), p.stop2, stop == 2u), p.stop3, stop == 3u);
+    } else if top > p.judge || top >= p.beyond_at {
+        color = p.beyond;
+    }
+    return vec4(unpack4x8unorm(color).rgb, 1.0);
 }
 // Sharpening works on the sRGB-curve-encoded values; the present pass decodes them.
 @compute @workgroup_size(16, 16)
@@ -115,19 +150,47 @@ fn present(@builtin(global_invocation_id) id: vec3<u32>) {
         c = vec3(srgb_decode(max(c.r, 0.0)), srgb_decode(max(c.g, 0.0)), srgb_decode(max(c.b, 0.0)));
     }
     c = vec3(roll_off(c.r, p.peak), roll_off(c.g, p.peak), roll_off(c.b, p.peak));
+    let k = (p.crop_y + id.y) * p.width + p.crop_x + id.x;
+    let outside = positions[2u * k] <= OUTSIDE;
     if p.master != 0u {
         // Each invocation reads and writes its own pixel only. Where the photo leaves
         // none (a transform's corners), `OUTSIDE` marks it on the grid the develop
         // pass sampled, which the read-back takes for `threshold::mark_outside`'s NaN
         // (WGSL has no NaN constant).
-        let k = (p.crop_y + id.y) * p.width + p.crop_x + id.x;
-        if positions[2u * k] <= OUTSIDE {
+        if outside {
             c = vec3(OUTSIDE);
         }
         pixels[3u * k] = c.r;
         pixels[3u * k + 1u] = c.g;
         pixels[3u * k + 2u] = c.b;
         return;
+    }
+    if p.view != 0u {
+        var judged = hdr_mark(c).rgb;
+        if p.view == 2u {
+            judged = select(vec3(0.0), vec3(1.0), c > vec3(p.crushed_at));
+        }
+        // No photo: unclipped, as `view_hdr` shows a pixel the master marks NaN.
+        if outside {
+            judged = vec3(f32(p.view == 2u));
+        }
+        textureStore(view_out, vec2(id.x, id.y), vec4(judged, 1.0));
+        return;
+    }
+    // The clipping warning and Visualize HDR, as `rendered::hdr_clipping_mark` marks
+    // a pixel: opaque, in place of the photo, as the CPU's overlay is drawn over it.
+    if (p.marks != 0u || p.visualize != 0u) && !outside {
+        var mark = vec4(0.0);
+        if (p.marks & 1u) != 0u || p.visualize != 0u {
+            mark = hdr_mark(c);
+        }
+        if mark.a == 0.0 && (p.marks & 2u) != 0u && all(c <= vec3(p.crushed_at)) {
+            mark = vec4(unpack4x8unorm(p.shadow).rgb, 1.0);
+        }
+        if mark.a != 0.0 {
+            textureStore(shown, vec2(id.x, id.y), vec4(mark.rgb, 1.0));
+            return;
+        }
     }
     let s = vec3(
         p.m00 * c.r + p.m01 * c.g + p.m02 * c.b,

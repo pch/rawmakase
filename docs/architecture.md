@@ -732,9 +732,11 @@ Some features span several owners; each module's docs describe its part:
   whose ProPhoto pixels the renderer turns into the view before they leave it, and
   for the photo's render the histogram and clipping warnings judge in Melissa RGB
   (`Stages::judging`), whose ProPhoto pixels never leave the renderer either. An
-  HDR edit's threshold view (`PreviewRenderer::set_threshold_hdr`) instead renders
-  and reads back the limited HDR master in linear ProPhoto (on the GPU or CPU) and
-  turns it into the view before leaving the renderer.
+  HDR edit's threshold view (`PreviewRenderer::set_threshold_hdr`) instead judges
+  the limited HDR master in linear ProPhoto: the GPU presents it directly into the
+  viewport's 8-bit texture (`Processor::present_hdr_view`) with no readback, or
+  reads back the master (`Processor::master_hdr`, or the CPU master as fallback)
+  and turns it into the view before leaving the renderer.
   `render_base` and `render_preview` refuse a space other than their stages'.
 
 ## Boundaries to preserve

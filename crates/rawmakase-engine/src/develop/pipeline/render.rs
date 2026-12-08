@@ -206,15 +206,31 @@ pub(crate) fn render_display(
         Some(&mut *stages.backend),
         cancel,
     )?;
+    use crate::develop::preview_renderer::MasterView;
     Ok(match stages.hdr {
-        Some(_) if stages.backend.master => stages
-            .backend
-            .master_hdr(&samples, &params, finished, finish, cancel)
-            .map(Rendering::Master),
+        Some(_) if let Some(view) = stages.backend.master => match view {
+            MasterView::ReadBack => stages
+                .backend
+                .master_hdr(&samples, &params, finished, finish, cancel)
+                .map(Rendering::Master),
+            MasterView::Presented(side, judge) => stages
+                .backend
+                .present_hdr_view(
+                    &samples, &params, finished, finish, display, side, judge, cancel,
+                )
+                .map(|f| Rendering::Frame(Box::new(f))),
+        },
         Some(headroom) => stages
             .backend
             .present_hdr(
-                &samples, &params, finished, finish, display, headroom, cancel,
+                &samples,
+                &params,
+                finished,
+                finish,
+                display,
+                headroom,
+                stages.hdr_marks,
+                cancel,
             )
             .map(|f| Rendering::Hdr(Box::new(f))),
         None => stages

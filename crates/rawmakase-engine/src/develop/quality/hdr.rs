@@ -90,11 +90,13 @@ fn preview_master(
     )
 }
 
-/// The master a threshold view judges on the CPU: [`render_hdr_region`] of a 100%
-/// `Ok(region)`, or the whole photo within `Err(edge)` ([`render_hdr`] at full size
-/// for 0, [`render_hdr_preview`] otherwise), with the pixels outside the photo marked
-/// on the grid it rendered ([`crate::develop::threshold::mark_outside`]).
-pub(crate) fn threshold_master(
+/// The master a threshold view judges on the CPU, and Develop's overlays judged on
+/// the master (Visualize HDR, an HDR edit's clipping warning): [`render_hdr_region`]
+/// of a 100% `Ok(region)`, or the whole photo within `Err(edge)` ([`render_hdr`] at
+/// full size for 0, [`render_hdr_preview`] otherwise), with the pixels outside the
+/// photo marked NaN on the grid it rendered
+/// ([`crate::develop::threshold::mark_outside`]).
+pub fn threshold_master(
     im: &CameraImage,
     r: &ValidRecipe,
     ai: Option<&crate::develop::AiSource>,

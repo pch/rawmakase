@@ -3094,6 +3094,120 @@ fn read_hdr_texture(gpu: &Processor, texture: &wgpu::Texture) -> Result<Vec<[f32
         .collect())
 }
 
+/// The clipping warning (J) and Visualize HDR's overlay of an edit with HDR on,
+/// drawn by the GPU into its HDR master's preview for the window
+/// (`PreviewRenderer::set_hdr_marks`): each pixel [`hdr_clipping_mark`] marks on the
+/// same master read back takes that color, opaque, as the CPU overlay draws it over
+/// the photo; every other pixel, those outside a turned photo included, is the
+/// preview presented without marks. At full size, Fit and a 100% region, for the
+/// warning's light and shadows, Visualize HDR, and the warning judged at a headroom
+/// of 1, 2 and past the limit.
+///
+/// [`hdr_clipping_mark`]: crate::rendered::hdr_clipping_mark
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn hdr_clipping_marks_presented_on_the_gpu_follow_the_cpus_rule() -> Result<()> {
+    use crate::develop::{HdrMarks, PreviewRenderer};
+    use crate::rendered::hdr_clipping_mark;
+    let (image, _) = hdr_fixture();
+    let mut renderer = PreviewRenderer::with_gpu(&Default::default());
+    assert!(renderer.gpu().is_some(), "{:?}", renderer.fallback_reason());
+    let display = |slot| super::Display {
+        slot,
+        clipping: Default::default(),
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: false,
+    };
+    let mut recipes = hdr_recipes(&image);
+    recipes[1].sharpening = 0.6;
+    let mut turned = recipes[1].clone();
+    turned.transform.rotate = 10.;
+    turned.transform.scale = 0.8;
+    recipes.push(turned);
+    // The display's headroom the preview is held to.
+    let held = 4.;
+    for (i, recipe) in recipes.iter().enumerate() {
+        let peak = recipe.hdr.peak();
+        let marks = |highlights, shadows, visualize, headroom| HdrMarks {
+            highlights,
+            shadows,
+            visualize,
+            headroom,
+        };
+        for (what, max_edge, region) in [
+            ("whole", 0, None),
+            ("fit", 64, None),
+            ("region", 0, Some([37, 3, 150, 9])),
+        ] {
+            let slot = match region {
+                Some(_) => super::Slot::Region,
+                None => super::Slot::Whole,
+            };
+            let present = |renderer: &mut PreviewRenderer, marks| -> Result<Vec<[f32; 3]>> {
+                renderer.set_hdr_marks(marks);
+                let frame = renderer
+                    .render_hdr_to(
+                        &image,
+                        recipe,
+                        max_edge,
+                        region,
+                        held,
+                        Cancel::NEVER,
+                        &display(slot),
+                    )?
+                    .unwrap_or_else(|| panic!("recipe {i}: {:?}", renderer.fallback_reason()));
+                read_hdr_texture(renderer.gpu().unwrap(), frame.texture.texture())
+            };
+            let plain = present(&mut renderer, None)?;
+            let master = renderer.read_master(&image, recipe, max_edge, region, Cancel::NEVER)?;
+            assert_eq!(master.pixels.len(), plain.len(), "recipe {i} {what}");
+            for marks in [
+                marks(true, false, false, 2.),
+                marks(false, true, false, 1.),
+                marks(true, true, false, 1.),
+                marks(true, true, false, 2. * peak),
+                marks(false, false, true, 1.),
+                marks(false, true, true, 1.),
+            ] {
+                let case = format!("recipe {i} {what} {marks:?}");
+                let shown = present(&mut renderer, Some(marks))?;
+                let mut marked = 0;
+                for (k, ((s, p), m)) in shown.iter().zip(&plain).zip(&master.pixels).enumerate() {
+                    let rule = hdr_clipping_mark(
+                        *m,
+                        marks.highlights,
+                        marks.shadows,
+                        marks.visualize,
+                        marks.headroom,
+                        peak,
+                    );
+                    match rule {
+                        Some(c) => {
+                            marked += 1;
+                            let want = c.map(|v| f32::from(v) / 255.);
+                            let off = (0..3).map(|c| (s[c] - want[c]).abs()).fold(0., f32::max);
+                            assert!(off <= 1e-3, "{case}: pixel {k} {s:?}, marked {want:?}");
+                        }
+                        None => assert_eq!(s, p, "{case}: pixel {k} unmarked"),
+                    }
+                }
+                if i == 1 && region.is_none() {
+                    assert!(
+                        marked > 0 && marked < shown.len(),
+                        "{case}: {marked} marked"
+                    );
+                }
+            }
+        }
+    }
+    renderer.set_hdr_marks(None);
+    Ok(())
+}
+
 /// An HDR master's preview presented on the GPU is the CPU master, sharpened and
 /// limited, as extended sRGB held to the display's headroom: at full size and in a
 /// 100% region, against `render_hdr` and `render_hdr_region`. A Fit from the pyramid
@@ -6336,9 +6450,9 @@ fn an_hdr_threshold_view_judges_the_cpu_master() -> Result<()> {
     Ok(())
 }
 
-/// On the GPU, the threshold view of an HDR master reads the master back after
-/// sharpening and the limit, and judges it as the CPU's master is judged: at full
-/// size and in a 100% region, in place of the photo, with nothing presented.
+/// On the GPU, the threshold view of an HDR master rendered without a display reads
+/// the master back after sharpening and the limit, and judges it as the CPU's master
+/// is judged: at full size, in a 100% region and at Fit, with nothing presented.
 #[test]
 #[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
 fn an_hdr_threshold_view_on_the_gpu_judges_the_cpu_master() -> Result<()> {
@@ -6347,16 +6461,6 @@ fn an_hdr_threshold_view_on_the_gpu_judges_the_cpu_master() -> Result<()> {
     use crate::rendered::ClipSide;
     let (image, _) = hdr_fixture();
     let mut renderer = PreviewRenderer::with_gpu(&Default::default());
-    let display = super::Display {
-        slot: super::Slot::Whole,
-        clipping: Default::default(),
-        monitor: None,
-        navigator: None,
-        thumbnail: None,
-        scope: None,
-        samples: false,
-        pixels: false,
-    };
     let mut recipes = hdr_recipes(&image);
     recipes[1].sharpening = 0.6;
     for visualize in [false, true] {
@@ -6380,17 +6484,7 @@ fn an_hdr_threshold_view_on_the_gpu_judges_the_cpu_master() -> Result<()> {
                         pixels: master.pixels,
                     };
                     let expected = view_hdr(master, side, judge, recipe.hdr.peak());
-                    let view = match renderer.render_to(
-                        &image,
-                        recipe,
-                        0,
-                        region,
-                        Cancel::NEVER,
-                        Some(&display),
-                    )? {
-                        crate::develop::quality::Output::Pixels(view, _) => view,
-                        _ => panic!("recipe {i}: a threshold view is pixels"),
-                    };
+                    let view = renderer.render(&image, recipe, 0, region, Cancel::NEVER)?;
                     assert!(
                         renderer.used_gpu(),
                         "recipe {i}: {:?}",
@@ -6411,18 +6505,134 @@ fn an_hdr_threshold_view_on_the_gpu_judges_the_cpu_master() -> Result<()> {
                     );
                 }
                 // Fit, from the pyramid, on the GPU too.
-                let fit =
-                    renderer.render_to(&image, recipe, 64, None, Cancel::NEVER, Some(&display))?;
-                let crate::develop::quality::Output::Pixels(fit, _) = fit else {
-                    panic!("recipe {i}: a threshold view is pixels");
-                };
+                let fit = renderer.render(&image, recipe, 64, None, Cancel::NEVER)?;
                 assert_eq!((fit.width, fit.height), (64, 4));
                 assert!(renderer.used_gpu(), "recipe {i}: Fit");
-                // Without a display, as the app asks for any view drawn into pixels,
-                // the master still renders on the GPU: nothing is presented.
-                let read = renderer.render(&image, recipe, 64, None, Cancel::NEVER)?;
-                assert_eq!(read.pixels, fit.pixels, "recipe {i}: without a display");
-                assert!(renderer.used_gpu(), "recipe {i}: without a display");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Presented on the GPU into the texture the viewport draws, with nothing read back,
+/// the threshold view of an HDR master shows what [`view_hdr`] shows of the same GPU
+/// master read back, byte for byte, on every preview path (the whole photo, its Fit,
+/// a 100% region and that region's drag preview), at a headroom of 1, of 2 and past
+/// the limit, with Visualize HDR off and on, and with the corners of a turned photo
+/// unclipped. Its frame counts no histogram: the master's is measured apart.
+///
+/// [`view_hdr`]: crate::develop::threshold::view_hdr
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn an_hdr_threshold_view_presented_on_the_gpu_matches_its_master_judged() -> Result<()> {
+    use crate::develop::{HdrThreshold, PreviewRenderer, quality::Output};
+    use crate::rendered::{ClipSide, HDR_STOP_COLORS, HdrLight, Histogram, unit_to_u8};
+    let (image, _) = hdr_fixture();
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
+    assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
+    let display = |slot| super::Display {
+        slot,
+        clipping: crate::rendered::ClipOverlay::NONE,
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: true,
+    };
+    let mut recipes = hdr_recipes(&image);
+    recipes[1].sharpening = 0.6;
+    // Turned and shrunk by the Transform panel: corners outside the photo, which both
+    // sides leave unclipped.
+    let mut turned = recipes[1].clone();
+    turned.transform.rotate = 10.;
+    turned.transform.scale = 0.8;
+    recipes.push(turned);
+    let region = [37, 3, 150, 9];
+    let opaque = |c: [u8; 3]| [c[0], c[1], c[2], 255];
+    for (i, recipe) in recipes.iter().enumerate() {
+        let peak = recipe.hdr.peak();
+        for headroom in [1., 2., 2. * peak] {
+            for visualize in [false, true] {
+                let judge = HdrThreshold {
+                    headroom,
+                    visualize,
+                };
+                gpu.set_threshold_hdr(Some(judge));
+                for side in ClipSide::BOTH {
+                    gpu.set_threshold(Some(side));
+                    for (what, max_edge, at, draft) in [
+                        ("whole", 0, None, false),
+                        ("fit", 64, None, false),
+                        ("region", 0, Some(region), false),
+                        ("draft", 0, Some(region), true),
+                    ] {
+                        let case = format!(
+                            "recipe {i}, {side:?} {what}, headroom {headroom}, visualize {visualize}"
+                        );
+                        let slot = match at {
+                            Some(_) => super::Slot::Region,
+                            None => super::Slot::Whole,
+                        };
+                        let shown = display(slot);
+                        let (presented, read) = match (draft, at) {
+                            (true, Some(at)) => (
+                                gpu.render_region_preview_to(
+                                    &image,
+                                    recipe,
+                                    at,
+                                    Cancel::NEVER,
+                                    Some(&shown),
+                                )?,
+                                gpu.render_region_preview(&image, recipe, at, Cancel::NEVER)?,
+                            ),
+                            _ => (
+                                gpu.render_to(
+                                    &image,
+                                    recipe,
+                                    max_edge,
+                                    at,
+                                    Cancel::NEVER,
+                                    Some(&shown),
+                                )?,
+                                gpu.render(&image, recipe, max_edge, at, Cancel::NEVER)?,
+                            ),
+                        };
+                        assert!(gpu.used_gpu(), "{case}: {:?}", gpu.fallback_reason());
+                        let Output::Frame(frame) = presented else {
+                            panic!("{case}: not presented");
+                        };
+                        assert_eq!(*frame.histogram, Histogram::EMPTY, "{case}");
+                        let (w, h, rgba) = frame.pixels.expect("the frame's pixels");
+                        assert_eq!((w, h), (read.width, read.height), "{case}");
+                        let expected: Vec<u8> = (read.pixels.iter())
+                            .flat_map(|p| [p[0], p[1], p[2], 1.].map(unit_to_u8))
+                            .collect();
+                        assert_eq!(rgba, expected, "{case}");
+                        if side == ClipSide::Highlights && i == 1 && what == "whole" {
+                            let mut wants = vec![[0, 0, 0, 255]];
+                            wants.extend(match (visualize, headroom) {
+                                (true, _) => vec![opaque(HDR_STOP_COLORS[0])],
+                                (false, 1.) => vec![opaque(HdrLight::BEYOND_COLOR)],
+                                (false, _) => vec![
+                                    opaque(HdrLight::WITHIN_COLOR),
+                                    opaque(HdrLight::BEYOND_COLOR),
+                                ],
+                            });
+                            for want in wants {
+                                assert!(
+                                    rgba.as_chunks::<4>().0.contains(&want),
+                                    "{case}: {want:?}"
+                                );
+                            }
+                        }
+                        if side == ClipSide::Shadows && i == 1 && what == "whole" {
+                            let pixels = rgba.as_chunks::<4>().0;
+                            assert!(pixels.contains(&[255; 4]), "{case}: not everything");
+                            assert!(pixels.iter().any(|p| *p != [255; 4]), "{case}: something");
+                        }
+                    }
+                }
             }
         }
     }

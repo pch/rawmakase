@@ -1,6 +1,6 @@
 //! Develop's HDR histogram (docs/hdr.md#histogram-and-readout): the histogram of an
 //! HDR edit's master, in Lightroom's layout of an SDR section up to graphics white
-//! and stops above it up to the HDR limit.
+//! and four stops above it whatever the HDR limit, light past them at its right end.
 //!
 //! It describes the edit, not the display, so it is measured wherever the edit's
 //! master renders, on an SDR display too: from a master of the whole photo
@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, Weak};
 /// The long edge of the master the histogram is measured on. The SDR histogram
 /// measures the Fit preview; this one has no view to share, so it is fixed and
 /// window size never renders it again.
-pub const EDGE: u32 = 512;
+pub(crate) const EDGE: u32 = 512;
 
 /// What a histogram was measured for: the decoded photo, by its allocation (held
 /// weakly, as [`super::hdr_preview::Key`] holds it), and the edit.
@@ -203,6 +203,14 @@ impl HdrHistograms {
             _ => Shown::Rendering,
         }
     }
+    /// Waits at most ten seconds for the latest request's result, for a shot to draw.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn wait_for_result(&self) {
+        let start = std::time::Instant::now();
+        while self.done.lock().unwrap().is_none() && start.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
     /// The master measured for exactly `key`, without taking a finished render.
     pub fn current(&self, key: &Key) -> Option<&Measured> {
         self.measured.as_deref().filter(|m| &m.key == key)
@@ -232,31 +240,6 @@ pub enum Source<'a> {
     Sdr(Option<String>),
     /// The HDR master's.
     Hdr(&'a Measured),
-}
-
-/// How the highlight triangle reads an HDR histogram on a display with `headroom`
-/// (linear, 1 = none), as Lightroom's: light above white that the display shows,
-/// or light it can't (beyond its headroom, or flattened at the HDR limit).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HdrHighlights {
-    /// Nothing above graphics white.
-    None,
-    /// Light above white, all of it within the display's headroom.
-    Within,
-    /// Light beyond the display's headroom or at the HDR limit.
-    Beyond,
-}
-impl HdrHighlights {
-    pub fn of(h: &HdrHistogram, headroom: f32) -> Self {
-        let any = |counts: [u32; 3]| counts.iter().any(|n| *n > 0);
-        if any(h.at_limit) || any(h.above(headroom.max(1.).log2())) {
-            Self::Beyond
-        } else if any(h.above(0.)) {
-            Self::Within
-        } else {
-            Self::None
-        }
-    }
 }
 
 #[cfg(test)]
@@ -451,27 +434,5 @@ mod tests {
             cancel,
         };
         assert!(render(&job).is_err());
-    }
-
-    /// The highlight triangle follows the display's headroom without a new render.
-    #[test]
-    fn the_highlight_reading_follows_the_headroom() {
-        let master = |pixels: Vec<[f32; 3]>| {
-            HdrImage {
-                width: pixels.len() as u32,
-                height: 1,
-                pixels,
-                peak: 16.,
-            }
-            .histogram()
-        };
-        let bright = master(vec![[0.5; 3], [3.; 3]]);
-        assert_eq!(HdrHighlights::of(&bright, 1.), HdrHighlights::Beyond);
-        assert_eq!(HdrHighlights::of(&bright, 2.), HdrHighlights::Beyond);
-        assert_eq!(HdrHighlights::of(&bright, 4.), HdrHighlights::Within);
-        let sdr = master(vec![[0.5; 3], [1.; 3]]);
-        assert_eq!(HdrHighlights::of(&sdr, 1.), HdrHighlights::None);
-        let limited = master(vec![[16.; 3]]);
-        assert_eq!(HdrHighlights::of(&limited, 64.), HdrHighlights::Beyond);
     }
 }

@@ -51,10 +51,13 @@
 //!
 //! An edit with HDR on has its master's preview rendered too, by the develop pass's
 //! HDR variant and `present_hdr.wgsl`, into a half-float texture of the view's own
-//! (`Processor::present_hdr`; docs/hdr.md#gpu-preview), reading back nothing because
-//! the histogram, overlays and reduced copies are the SDR rendition's. For an HDR
-//! threshold view, `Processor::master_hdr` runs the same pass with `master = 1` and
-//! reads back the sharpened, limited linear ProPhoto master for CPU judging.
+//! (`Processor::present_hdr`; docs/hdr.md#gpu-preview), with the clipping warning and
+//! Visualize HDR drawn into it where asked, reading back nothing because the
+//! histogram and reduced copies are the SDR rendition's. For an HDR threshold view,
+//! `Processor::present_hdr_view` judges the sharpened, limited linear ProPhoto master
+//! on the GPU (`view = 1 | 2`) and presents it into the viewport's 8-bit texture with
+//! no readback, while `Processor::master_hdr` (`master = 1`) reads the master back
+//! when rendered without a display.
 //!
 //! When the GPU renders a preview, the developed pixels stay on the device and
 //! `present.wgsl` finishes them into a texture that egui draws directly (registered

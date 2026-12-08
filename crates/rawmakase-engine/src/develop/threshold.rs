@@ -7,7 +7,7 @@
 use crate::camera_data::CameraImage;
 use crate::develop::geometry::Geometry;
 use crate::model::recipe::Recipe;
-use crate::rendered::{ClipSide, HDR_STOP_COLORS, HdrLight, Rendered, hdr_stop_color};
+use crate::rendered::{ClipSide, Rendered, hdr_highlight};
 
 /// How the threshold view of an edit with HDR on judges its HDR master's highlights,
 /// as Lightroom Classic 15.6 does while its SDR preview is off.
@@ -18,6 +18,21 @@ pub struct HdrThreshold {
     pub headroom: f32,
     /// Color light above white by its stop, as Visualize HDR does, instead.
     pub visualize: bool,
+}
+
+/// What the clipping warning (J) and Visualize HDR mark over an edit's HDR master
+/// presented for the window, drawn into it on the GPU as
+/// [`crate::rendered::hdr_clipping_mark`] marks each pixel
+/// ([`super::PreviewRenderer::set_hdr_marks`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HdrMarks {
+    /// The warning's light above white, and its crushed shadows.
+    pub highlights: bool,
+    pub shadows: bool,
+    /// Light above white by its stop, as Visualize HDR colors it.
+    pub visualize: bool,
+    /// The display headroom the warning's light is judged by (linear, 1 = none).
+    pub headroom: f32,
 }
 
 /// The view of `side` for `prophoto`, a render encoded in ProPhoto (ROMM RGB), as
@@ -45,10 +60,10 @@ pub(crate) fn view(prophoto: Rendered, side: ClipSide) -> Rendered {
 
 /// The view of `side` for `master`, an HDR master's pixels (linear ProPhoto, 1 =
 /// graphics white, after the limit's `peak`), as encoded sRGB. The highlights' is
-/// black, with each pixel whose brightest channel is above white in
-/// [`HdrLight::color`] for the display's `judge.headroom`, or with Visualize HDR's
-/// color of its stop: Lightroom marks light above white this way, not each channel
-/// at SDR white, and judges the channels in ProPhoto primaries. The shadows' is
+/// black, with each pixel whose brightest channel is above white in its
+/// [`hdr_highlight`] color for the display's `judge.headroom`, or with Visualize
+/// HDR's color of its stop: Lightroom marks light above white this way, not each
+/// channel at SDR white, and judges the channels in ProPhoto primaries. The shadows' is
 /// [`view`]'s, on the master's channels in Melissa RGB ([`ClipSide::clips`]). A
 /// pixel [`mark_outside`] marked has no photo and shows unclipped in both.
 pub(crate) fn view_hdr(
@@ -64,19 +79,7 @@ pub(crate) fn view_hdr(
         *p = match side {
             // NaN is no channel: an outside pixel's brightest is 0.
             ClipSide::Highlights => {
-                let top = p
-                    .iter()
-                    .copied()
-                    .filter(|v| v.is_finite())
-                    .fold(0f32, f32::max);
-                let shown = match judge.visualize {
-                    // The master's channels need no primaries' tolerance at white.
-                    true => {
-                        (top > 1.).then(|| HDR_STOP_COLORS[hdr_stop_color(top.log2()).unwrap_or(0)])
-                    }
-                    false => HdrLight::of(top, judge.headroom, peak).map(HdrLight::color),
-                };
-                shown.map_or([0.; 3], color)
+                hdr_highlight(*p, judge.headroom, peak, judge.visualize).map_or([0.; 3], color)
             }
             ClipSide::Shadows if outside => [1.; 3],
             ClipSide::Shadows => p.map(|v| {
@@ -122,6 +125,7 @@ pub(crate) fn mark_outside(
 mod tests {
     use super::*;
     use crate::color::{OutputSpace, srgb_decode};
+    use crate::rendered::{HDR_STOP_COLORS, HdrLight};
     use crate::rendered::{HIGHLIGHT_CLIP, SHADOW_CLIP};
 
     fn rendered(pixels: &[[f32; 3]]) -> Rendered {

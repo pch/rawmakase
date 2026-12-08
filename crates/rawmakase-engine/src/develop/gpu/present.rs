@@ -231,7 +231,7 @@ pub struct HdrFrame {
     pub texture: TextureLease,
 }
 /// The display a render that presents nothing is given: an HDR master read back for a
-/// threshold view ([`Processor::master_hdr`]). The GPU paths take a display to present
+/// threshold view rendered without a display ([`Processor::master_hdr`]). The GPU paths take a display to present
 /// to; this one's slot is never written, as nothing is presented.
 pub(crate) static READ_BACK: Display = Display {
     slot: Slot::Whole,
@@ -247,13 +247,26 @@ pub(crate) static READ_BACK: Display = Display {
 #[derive(Clone, Copy)]
 enum HdrTo<'a> {
     /// Presented for the window, held to the display's headroom.
-    Window { display: &'a Display, headroom: f32 },
+    Window {
+        display: &'a Display,
+        headroom: f32,
+        /// The clipping warning and Visualize HDR, drawn into the master.
+        marks: Option<crate::develop::HdrMarks>,
+    },
     /// Read back, after the limit, for a threshold view.
     Master,
+    /// `side`'s threshold view of the master after the limit, judged as `judge`
+    /// says, presented into the 8-bit texture of `display.slot`.
+    View {
+        display: &'a Display,
+        side: ClipSide,
+        judge: crate::develop::HdrThreshold,
+    },
 }
 enum HdrDone {
     Frame(HdrFrame),
     Master(Rendered),
+    View(Box<Frame>),
 }
 /// The sRGB-to-monitor transform sampled on a lattice of 8-bit values, so the shader
 /// applies it itself. Built once per profile, from the transform the caller supplies
@@ -405,12 +418,13 @@ pub(super) struct Presenter {
     no_lut: wgpu::Buffer,
     pool: TargetPool<wgpu::Texture>,
     /// `present_hdr.wgsl`'s bindings, encode/blur_horizontal/sharpen/present pipelines,
-    /// and a 1×1 stand-in storage texture view bound when reading back the master,
-    /// made when an HDR master is first presented.
+    /// and 1×1 stand-in storage texture views (`[Rgba16Float, Rgba8Unorm]`) bound when a
+    /// pass does not write to one or both outputs, made when an HDR master is first
+    /// presented.
     hdr: Option<(
         wgpu::BindGroupLayout,
         [wgpu::ComputePipeline; 4],
-        wgpu::TextureView,
+        [wgpu::TextureView; 2],
     )>,
 }
 impl Presenter {
@@ -531,14 +545,15 @@ impl Presenter {
             hdr: None,
         }
     }
-    /// `present_hdr.wgsl`'s layout, pipelines and 1×1 stand-in view, made on first use.
+    /// `present_hdr.wgsl`'s layout, pipelines and 1×1 stand-in views
+    /// (`[Rgba16Float, Rgba8Unorm]`), made on first use.
     fn hdr_pipelines(
         &mut self,
         device: &wgpu::Device,
     ) -> (
         wgpu::BindGroupLayout,
         [wgpu::ComputePipeline; 4],
-        wgpu::TextureView,
+        [wgpu::TextureView; 2],
     ) {
         self.hdr
             .get_or_insert_with(|| {
@@ -579,6 +594,16 @@ impl Presenter {
                             count: None,
                         },
                         storage(5, true),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 6,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::StorageTexture {
+                                access: wgpu::StorageTextureAccess::WriteOnly,
+                                format: wgpu::TextureFormat::Rgba8Unorm,
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                            },
+                            count: None,
+                        },
                     ],
                 });
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -601,23 +626,29 @@ impl Presenter {
                         cache: None,
                     })
                 });
-                let stand_in = device
-                    .create_texture(&wgpu::TextureDescriptor {
-                        label: Some("HDR master stand-in"),
-                        size: wgpu::Extent3d {
-                            width: 1,
-                            height: 1,
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        usage: wgpu::TextureUsages::STORAGE_BINDING,
-                        view_formats: &[],
-                    })
-                    .create_view(&Default::default());
-                (layout, pipelines, stand_in)
+                let stand_in = |format| {
+                    device
+                        .create_texture(&wgpu::TextureDescriptor {
+                            label: Some("HDR present stand-in"),
+                            size: wgpu::Extent3d {
+                                width: 1,
+                                height: 1,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format,
+                            usage: wgpu::TextureUsages::STORAGE_BINDING,
+                            view_formats: &[],
+                        })
+                        .create_view(&Default::default())
+                };
+                let stand_ins = [
+                    stand_in(wgpu::TextureFormat::Rgba16Float),
+                    stand_in(wgpu::TextureFormat::Rgba8Unorm),
+                ];
+                (layout, pipelines, stand_ins)
             })
             .clone()
     }
@@ -726,8 +757,10 @@ impl Processor {
     /// Develops `samples` with an HDR master's parameters (`pixel_params_hdr`) and
     /// finishes them into a half-float texture of `display.slot`'s HDR view: extended
     /// sRGB for the window, held to `headroom`, after the limit of `recipe`. Nothing is
-    /// read back; overlays, the monitor profile and reduced copies are the SDR
-    /// rendition's. Fails without side effects on the CPU.
+    /// read back; the monitor profile and reduced copies are the SDR rendition's.
+    /// `marks`, the clipping warning's and Visualize HDR's, are drawn into it as
+    /// [`crate::rendered::hdr_clipping_mark`] marks each pixel of the master after the
+    /// limit, but outside the photo. Fails without side effects on the CPU.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn present_hdr(
         &mut self,
@@ -737,24 +770,56 @@ impl Processor {
         finish: &Finish,
         display: &Display,
         headroom: f32,
+        marks: Option<crate::develop::HdrMarks>,
         cancel: Cancel<'_>,
     ) -> Result<HdrFrame> {
+        let judged = marks.map_or(1., |m| m.headroom);
         ensure!(
-            headroom.is_finite() && headroom >= 1.,
+            [headroom, judged].iter().all(|h| h.is_finite() && *h >= 1.),
             "Invalid display headroom"
         );
-        self.run_hdr(
-            input,
-            params,
-            recipe,
-            finish,
-            HdrTo::Window { display, headroom },
-            cancel,
-        )
-        .map(|done| match done {
-            HdrDone::Frame(frame) => frame,
-            HdrDone::Master(_) => unreachable!("a window's frame was asked for"),
-        })
+        let to = HdrTo::Window {
+            display,
+            headroom,
+            marks,
+        };
+        self.hdr_to(input, params, recipe, finish, to, cancel)
+            .map(|done| match done {
+                HdrDone::Frame(frame) => frame,
+                _ => unreachable!("a window's frame was asked for"),
+            })
+    }
+    /// As [`Self::present_hdr`], `side`'s threshold view of the master after the
+    /// limit, judged as [`crate::develop::threshold::view_hdr`] judges the master
+    /// [`Self::master_hdr`] reads back, presented into the 8-bit texture of
+    /// `display.slot` in place of the photo. Nothing is read back but the frame's
+    /// pixels when `display.pixels`; the frame counts no histogram.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn present_hdr_view(
+        &mut self,
+        input: Input,
+        params: &PixelParams,
+        recipe: &Recipe,
+        finish: &Finish,
+        display: &Display,
+        side: ClipSide,
+        judge: crate::develop::HdrThreshold,
+        cancel: Cancel<'_>,
+    ) -> Result<Frame> {
+        ensure!(
+            judge.headroom.is_finite() && judge.headroom >= 1.,
+            "Invalid display headroom"
+        );
+        let to = HdrTo::View {
+            display,
+            side,
+            judge,
+        };
+        self.hdr_to(input, params, recipe, finish, to, cancel)
+            .map(|done| match done {
+                HdrDone::View(frame) => *frame,
+                _ => unreachable!("a threshold view was asked for"),
+            })
     }
     /// As [`Self::present_hdr`], read back instead of presented: the master's pixels
     /// in `finish.crop` after sharpening and the limit of `recipe` (linear ProPhoto,
@@ -768,13 +833,15 @@ impl Processor {
         finish: &Finish,
         cancel: Cancel<'_>,
     ) -> Result<Rendered> {
-        self.run_hdr(input, params, recipe, finish, HdrTo::Master, cancel)
+        self.hdr_to(input, params, recipe, finish, HdrTo::Master, cancel)
             .map(|done| match done {
                 HdrDone::Master(master) => master,
-                HdrDone::Frame(_) => unreachable!("the master was asked for"),
+                _ => unreachable!("the master was asked for"),
             })
     }
-    fn run_hdr(
+    /// [`Self::present_hdr_inner`] for an HDR master's parameters and a crop the
+    /// device can finish; refused otherwise, without side effects on the CPU.
+    fn hdr_to(
         &mut self,
         input: Input,
         params: &PixelParams,
@@ -816,7 +883,7 @@ impl Processor {
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
-        let (layout, [encode, blur, sharpening, present], stand_in) =
+        let (layout, [encode, blur, sharpening, present], [stand_in_hdr, stand_in_view]) =
             presenter.hdr_pipelines(&device);
         let (width, height) = input.size();
         let n = width as u64 * height as u64;
@@ -860,8 +927,41 @@ impl Processor {
             headroom: match to {
                 HdrTo::Window { headroom, .. } => headroom,
                 HdrTo::Master => 1.,
+                HdrTo::View { judge, .. } => judge.headroom,
             },
             master: matches!(to, HdrTo::Master) as u32,
+            view: match to {
+                HdrTo::View { side, .. } => match side {
+                    ClipSide::Highlights => 1,
+                    ClipSide::Shadows => 2,
+                },
+                _ => 0,
+            },
+            beyond_at: crate::rendered::HIGHLIGHT_CLIP * recipe.hdr.peak(),
+            crushed_at: crushed_at(),
+            visualize: match to {
+                HdrTo::View { judge, .. } => judge.visualize,
+                HdrTo::Window { marks, .. } => marks.is_some_and(|m| m.visualize),
+                HdrTo::Master => false,
+            } as u32,
+            judge: match to {
+                HdrTo::View { judge, .. } => judge.headroom,
+                HdrTo::Window { marks, .. } => marks.map_or(1., |m| m.headroom),
+                HdrTo::Master => 1.,
+            },
+            marks: match to {
+                HdrTo::Window { marks: Some(m), .. } => {
+                    m.highlights as u32 | (m.shadows as u32) << 1
+                }
+                _ => 0,
+            },
+            shadow: super::uniforms::pack_color(crate::rendered::ClipOverlay::SHADOW_COLOR),
+            within: super::uniforms::pack_color(crate::rendered::HdrLight::WITHIN_COLOR),
+            beyond: super::uniforms::pack_color(crate::rendered::HdrLight::BEYOND_COLOR),
+            stop0: super::uniforms::pack_color(crate::rendered::HDR_STOP_COLORS[0]),
+            stop1: super::uniforms::pack_color(crate::rendered::HDR_STOP_COLORS[1]),
+            stop2: super::uniforms::pack_color(crate::rendered::HDR_STOP_COLORS[2]),
+            stop3: super::uniforms::pack_color(crate::rendered::HDR_STOP_COLORS[3]),
             m00: m[0][0],
             m01: m[0][1],
             m02: m[0][2],
@@ -878,16 +978,28 @@ impl Processor {
             contents: bytemuck::bytes_of(&values),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        // The master is written back into `pixels`; the cached 1×1 texture is a stand-in.
-        let photo = match to {
+        // `shown` takes the window's half-float texture and `view_out` the viewport's
+        // 8-bit one. A pass writes one of them, or neither for the master, which is
+        // written back into `pixels`; cached 1×1 views stand in for the others.
+        let target = match to {
             HdrTo::Window { display, .. } => {
                 Some(presenter.target(&device, Kind::Hdr(display.slot), cw, ch))
             }
+            HdrTo::View { display, .. } => {
+                Some(presenter.target(&device, Kind::Photo(display.slot), cw, ch))
+            }
             HdrTo::Master => None,
         };
-        let view = match &photo {
-            Some(photo) => photo.texture().create_view(&Default::default()),
-            None => stand_in,
+        let (view, view_out) = match (to, &target) {
+            (HdrTo::Window { .. }, Some(hdr)) => (
+                hdr.texture().create_view(&Default::default()),
+                stand_in_view,
+            ),
+            (HdrTo::View { .. }, Some(photo)) => (
+                stand_in_hdr,
+                photo.texture().create_view(&Default::default()),
+            ),
+            _ => (stand_in_hdr, stand_in_view),
         };
         let scratch = presenter.scratch.clone().unwrap();
         let buffers = [&pixels, &scratch, &weights, &uniform];
@@ -906,6 +1018,10 @@ impl Processor {
         entries.push(wgpu::BindGroupEntry {
             binding: 4,
             resource: wgpu::BindingResource::TextureView(&view),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 6,
+            resource: wgpu::BindingResource::TextureView(&view_out),
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("HDR present bindings"),
@@ -937,45 +1053,78 @@ impl Processor {
             encoder.copy_buffer_to_buffer(&pixels, 0, &staging, 0, n * 12);
             staging
         });
+        let shown_pixels = match (to, &target) {
+            (HdrTo::View { display, .. }, Some(photo)) if display.pixels => Some(readback(
+                &device,
+                &mut encoder,
+                photo.texture(),
+                "Frame readback",
+            )),
+            _ => None,
+        };
         cancel.check("Render superseded")?;
         let submission = super::submit_on(&self.queue, encoder, self.shared_with_surface);
         super::develop::submitted(&mut self.kept);
-        let Some(staging) = staging else {
-            super::wait_on(&device, submission, self.shared_with_surface)?;
-            cancel.check("Render superseded")?;
-            let texture = photo.expect("a window's frame has its target");
-            return Ok(HdrDone::Frame(HdrFrame { texture }));
-        };
+        let read = (staging.as_ref()).or(shown_pixels.as_ref().map(|(.., buffer)| buffer));
         let (tx, rx) = mpsc::channel();
-        staging
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = tx.send(result);
-            });
+        if let Some(buffer) = read {
+            buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = tx.send(result);
+                });
+        }
         super::wait_on(&device, submission, self.shared_with_surface)?;
-        rx.recv_timeout(Duration::from_secs(1))
-            .context("GPU readback timed out")??;
-        let pixels = {
-            let bytes = staging.slice(..).get_mapped_range()?;
-            let all = bytemuck::cast_slice::<u8, [f32; 3]>(&bytes);
-            // `present_hdr.wgsl` marks a pixel outside the photo with its finite
-            // `OUTSIDE`: the view's NaN ([`crate::develop::threshold`]).
-            let outside = |p: [f32; 3]| p[0] <= -1e37;
-            (cy..cy + ch)
-                .flat_map(|row| {
-                    let start = (row * width + cx) as usize;
-                    all[start..start + cw as usize].iter().copied()
-                })
-                .map(|p| if outside(p) { [f32::NAN; 3] } else { p })
-                .collect()
-        };
-        staging.unmap();
+        if read.is_some() {
+            rx.recv_timeout(Duration::from_secs(1))
+                .context("GPU readback timed out")??;
+        }
+        if let Some(staging) = staging {
+            let pixels = {
+                let bytes = staging.slice(..).get_mapped_range()?;
+                let all = bytemuck::cast_slice::<u8, [f32; 3]>(&bytes);
+                // `present_hdr.wgsl` marks a pixel outside the photo with its finite
+                // `OUTSIDE`: the view's NaN ([`crate::develop::threshold`]).
+                let outside = |p: [f32; 3]| p[0] <= -1e37;
+                (cy..cy + ch)
+                    .flat_map(|row| {
+                        let start = (row * width + cx) as usize;
+                        all[start..start + cw as usize].iter().copied()
+                    })
+                    .map(|p| if outside(p) { [f32::NAN; 3] } else { p })
+                    .collect()
+            };
+            staging.unmap();
+            cancel.check("Render superseded")?;
+            return Ok(HdrDone::Master(Rendered {
+                width: cw,
+                height: ch,
+                pixels,
+            }));
+        }
+        let frame_pixels = shown_pixels.as_ref().map(frame_rgba).transpose();
+        if let Some((.., buffer)) = &shown_pixels {
+            buffer.unmap();
+        }
+        let frame_pixels = frame_pixels?;
         cancel.check("Render superseded")?;
-        Ok(HdrDone::Master(Rendered {
+        let target = target.expect("a presented frame has its target");
+        if let HdrTo::Window { .. } = to {
+            return Ok(HdrDone::Frame(HdrFrame { texture: target }));
+        }
+        Ok(HdrDone::View(Box::new(Frame {
+            #[cfg(test)]
             width: cw,
+            #[cfg(test)]
             height: ch,
-            pixels,
-        }))
+            texture: target,
+            navigator: None,
+            histogram: Box::new(Histogram::EMPTY),
+            thumbnail: None,
+            scope: None,
+            samples: None,
+            pixels: frame_pixels,
+        })))
     }
     /// The generation of `texture` if it is still a preview target, to tell whether a
     /// frame's pixels are still in it.
@@ -1411,20 +1560,10 @@ impl Processor {
                 .collect();
             Ok((*tw, *th, rgb))
         };
-        let rgba = |(tw, th, row, buffer): &(u32, u32, u32, wgpu::Buffer)| -> Result<_> {
-            let bytes = buffer.slice(..).get_mapped_range()?;
-            let width = *tw as usize * 4;
-            // Rows are padded to wgpu's copy alignment; whole rows copy at once.
-            let mut rgba = Vec::with_capacity(width * *th as usize);
-            for r in bytes.chunks_exact(*row as usize) {
-                rgba.extend_from_slice(&r[..width]);
-            }
-            Ok((*tw, *th, rgba))
-        };
         let small = thumbnail.as_ref().map(rgb).transpose();
         let scoped = scope.as_ref().map(rgb).transpose();
         let shown = samples.as_ref().map(rgb).transpose();
-        let frame_pixels = shown_pixels.as_ref().map(rgba).transpose();
+        let frame_pixels = shown_pixels.as_ref().map(frame_rgba).transpose();
         unmap(presenter);
         let (small, scoped, shown, frame_pixels) = (small?, scoped?, shown?, frame_pixels?);
         cancel.check("Render superseded")?;
@@ -1442,6 +1581,39 @@ impl Processor {
             pixels: frame_pixels,
         })
     }
+}
+/// The largest channel value the clipping warning counts as crushed, as
+/// [`crate::rendered::hdr_clipping_mark`] judges it in Melissa RGB: found on the
+/// bits, so a channel at or below it is crushed there exactly when it is here.
+fn crushed_at() -> f32 {
+    use crate::rendered::ClipSide;
+    let crushed =
+        |bits: u32| ClipSide::Shadows.clips(crate::color::srgb_encode(f32::from_bits(bits)));
+    // Non-negative floats order as their bits; 0 is crushed, 1 is not.
+    let (mut lo, mut hi) = (0u32, 1f32.to_bits());
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if crushed(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    f32::from_bits(lo)
+}
+/// The RGBA rows of a [`readback`] of an 8-bit texture, mapped: width, height and
+/// bytes.
+fn frame_rgba(
+    (tw, th, row, buffer): &(u32, u32, u32, wgpu::Buffer),
+) -> Result<(u32, u32, Vec<u8>)> {
+    let bytes = buffer.slice(..).get_mapped_range()?;
+    let width = *tw as usize * 4;
+    // Rows are padded to wgpu's copy alignment; whole rows copy at once.
+    let mut rgba = Vec::with_capacity(width * *th as usize);
+    for r in bytes.chunks_exact(*row as usize) {
+        rgba.extend_from_slice(&r[..width]);
+    }
+    Ok((*tw, *th, rgba))
 }
 /// Records a copy of `texture` into a mappable buffer: width, height, padded row
 /// bytes and the buffer.

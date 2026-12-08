@@ -516,12 +516,13 @@ impl Editor {
                     alt_view: overlay.replaces_photo(),
                     measures: overlay.measures(),
                     threshold_hdr: overlay.hdr_threshold(),
+                    clipping: self.sdr_clipping(),
                 },
             );
             self.request_ai_denoise(&image, &geometry, region);
             // After the view's edge and region above: what the HDR preview is due
             // for reads them.
-            let hdr = self.hdr_preview_due().ok().map(|due| due.key.headroom());
+            let hdr = self.hdr_job();
             self.preview.last_hdr = hdr;
             let measure_crop = self.measure_crop(&recipe);
             let replaced = self.core.renderer.submit(RenderJob {
@@ -533,7 +534,7 @@ impl Editor {
                 recipe,
                 region,
                 monitor: self.view.display_profile(),
-                clipping: self.view.clipping.overlay(),
+                clipping: self.sdr_clipping(),
                 navigator: !self.view.zoom.on || self.preview.navigator.is_none(),
                 thumbnail,
                 samples: self.wants_samples(),
@@ -569,6 +570,7 @@ impl Editor {
         if region {
             Picture::upload(&mut self.preview.region, ctx, "photo region", image);
             self.preview.region_alt_view = false;
+            self.preview.region_clipping = crate::rendered::ClipOverlay::NONE;
             oriented(&mut self.preview.region, orientation);
             // Zoomed in before the photo was decoded: the region is the live render.
             self.preview.stand_in = None;
@@ -587,6 +589,7 @@ impl Editor {
         Picture::upload(&mut self.preview.texture, ctx, "photo", image);
         oriented(&mut self.preview.texture, orientation);
         self.preview.texture_alt_view = false;
+        self.preview.texture_clipping = crate::rendered::ClipOverlay::NONE;
         self.preview.shown_threshold_hdr = None;
         // A live render replaces the stored preview; the embedded JPEG sets this
         // again once shown.
@@ -606,6 +609,7 @@ impl Editor {
         if region {
             Picture::upload(&mut self.preview.region, ctx, "photo region", image);
             self.preview.region_alt_view = false;
+            self.preview.region_clipping = crate::rendered::ClipOverlay::NONE;
             oriented(&mut self.preview.region, orientation);
             self.preview.stand_in = None;
             return;
@@ -613,6 +617,7 @@ impl Editor {
         Picture::upload(&mut self.preview.texture, ctx, "photo", image);
         oriented(&mut self.preview.texture, orientation);
         self.preview.texture_alt_view = false;
+        self.preview.texture_clipping = crate::rendered::ClipOverlay::NONE;
         self.preview.shown_threshold_hdr = None;
         self.preview.embedded = false;
         self.preview.stand_in = None;
@@ -634,7 +639,11 @@ impl Editor {
         let hdr = hdr.and_then(|h| {
             let (id, size) = self.presentation.present_lease(&h.texture)?;
             Some(crate::app::develop::state::PresentedHdr::from_lease(
-                id, size, h.headroom, h.texture,
+                id,
+                size,
+                h.job.headroom,
+                h.job.marks,
+                h.texture,
             ))
         });
         let mut picture = Some(Picture::presented_lease(id, size, sdr, hdr));
@@ -642,6 +651,7 @@ impl Editor {
         if region {
             self.preview.region = picture;
             self.preview.region_alt_view = false;
+            self.preview.region_clipping = crate::rendered::ClipOverlay::NONE;
             self.preview.stand_in = None;
             return;
         }
@@ -653,6 +663,7 @@ impl Editor {
         }
         self.preview.texture = picture;
         self.preview.texture_alt_view = false;
+        self.preview.texture_clipping = crate::rendered::ClipOverlay::NONE;
         self.preview.shown_threshold_hdr = None;
         self.preview.embedded = false;
         self.preview.stand_in = None;

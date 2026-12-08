@@ -131,15 +131,17 @@ pub(in crate::app::develop::panels::inspector) fn show(
             actions.push(Action::Treatment(treatment));
         }
         if offers_hdr {
+            let mut visualize = view.visualize_hdr;
             hdr_options(
                 ui,
                 r,
                 &mut view.sdr_preview,
-                &mut view.visualize_hdr,
+                &mut visualize,
                 hdr_photo.unwrap_or(&raw),
                 hdr,
                 hdr_second,
             );
+            view.set_visualize_hdr(visualize);
         } else {
             // Beside a reference photo in HDR, still say what it shows.
             second_side_note(ui, false, hdr_second);
@@ -609,7 +611,8 @@ fn hdr_options(
             "Visualize HDR",
             "Color what lies above SDR white by its stops: cyan up to 1, blue up \
              to 2, purple up to 3, magenta beyond. The histogram marks its stops \
-             the same way. Not saved with the edit.",
+             the same way. Turns the clipping warning off, as J turns this off. \
+             Not saved with the edit.",
         );
         let text = match crate::model::hdr::check_for(r, metadata) {
             Err(e) => format!("Showing the SDR rendition. HDR export unavailable: {e}"),

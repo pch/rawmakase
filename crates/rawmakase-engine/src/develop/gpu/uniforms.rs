@@ -128,7 +128,9 @@ uniform! {
         /// 1 writes the master, after the limit, back into the developed pixels
         /// instead of the window's texture ([`super::Processor::master_hdr`]).
         master: u32,
-        pad1: u32,
+        /// 1 or 2 presents the highlights' or the shadows' threshold view of the
+        /// master instead ([`super::Processor::present_hdr_view`]), judged by `judge`.
+        view: u32,
         /// Linear ProPhoto to linear sRGB primaries, row by row.
         m00: f32,
         m01: f32,
@@ -139,10 +141,39 @@ uniform! {
         m20: f32,
         m21: f32,
         m22: f32,
+        /// [`crate::rendered::HIGHLIGHT_CLIP`] times the peak, at or above which light
+        /// shows as beyond the headroom ([`crate::develop::threshold::view_hdr`]).
+        beyond_at: f32,
+        /// The largest linear channel value counted as crushed in Melissa RGB, for
+        /// both the shadows' threshold view and the clipping warning.
+        crushed_at: f32,
+        /// The display headroom the view and the marks judge light by
+        /// ([`crate::develop::HdrThreshold`], [`crate::develop::HdrMarks`]).
+        judge: f32,
+        /// 1 colors light by its stop, as Visualize HDR does.
+        visualize: u32,
+        /// The clipping warning drawn into the window's master: 1 its light, 2 its
+        /// shadows ([`crate::rendered::hdr_clipping_mark`]).
+        marks: u32,
+        /// The view's colors as `unpack4x8unorm` reads them ([`pack_color`]):
+        /// [`crate::rendered::HdrLight`]'s, then [`crate::rendered::HDR_STOP_COLORS`].
+        within: u32,
+        beyond: u32,
+        stop0: u32,
+        stop1: u32,
+        stop2: u32,
+        stop3: u32,
+        /// [`crate::rendered::ClipOverlay::SHADOW_COLOR`], packed.
+        shadow: u32,
+        pad1: u32,
         pad2: u32,
         pad3: u32,
-        pad4: u32,
     }
+}
+
+/// An encoded sRGB color, opaque, packed as WGSL's `unpack4x8unorm` reads it.
+pub(crate) fn pack_color([r, g, b]: [u8; 3]) -> u32 {
+    u32::from_le_bytes([r, g, b, 255])
 }
 
 uniform! {

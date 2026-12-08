@@ -231,6 +231,8 @@ pub struct Pending {
     /// A slider's threshold view of the HDR master, and how it judged it, which
     /// follows the display's headroom as the master does.
     pub threshold_hdr: Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)>,
+    /// The clipping warnings the render draws into its SDR frame (`Editor::sdr_clipping`).
+    pub clipping: crate::rendered::ClipOverlay,
 }
 
 /// What a slider held with Alt (Option) shows in place of the photo, as in
@@ -256,6 +258,7 @@ impl Default for Pending {
             alt_view: false,
             measures: true,
             threshold_hdr: None,
+            clipping: crate::rendered::ClipOverlay::NONE,
         }
     }
 }

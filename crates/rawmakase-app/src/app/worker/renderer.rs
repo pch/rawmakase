@@ -111,12 +111,20 @@ pub type ScopeFrame = Arc<crate::rendered::Rendered>;
 pub const SCOPE_EDGE: u32 = 512;
 
 /// An HDR master's preview presented on the GPU (`PreviewRenderer::render_hdr_to`):
-/// extended sRGB half floats held to `headroom`, the display headroom it was
-/// rendered for, pinned by an owned [`gpu::TextureLease`].
+/// extended sRGB half floats for `job` (its display headroom and drawn marks),
+/// pinned by an owned [`gpu::TextureLease`].
 #[derive(Clone, Debug)]
 pub struct GpuHdrLease {
     pub texture: gpu::TextureLease,
+    pub job: HdrJob,
+}
+/// The HDR master's preview a render presents beside its SDR frame
+/// ([`RenderJob::hdr`]): held to the display's `headroom`, with `marks` drawn into it
+/// (`PreviewRenderer::set_hdr_marks`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HdrJob {
     pub headroom: f32,
+    pub marks: Option<develop::HdrMarks>,
 }
 
 /// A rendered preview handed from the render worker to the frontend.
@@ -176,9 +184,9 @@ pub struct RenderJob {
     pub overlay: Overlay,
     /// The photo's AI Denoise source when the recipe renders it, as the job started.
     pub ai: Option<crate::develop::AiSource>,
-    /// Also present the HDR master's preview, held to this display headroom: where
-    /// the viewport is due to show the master (`Editor::hdr_preview_due`).
-    pub hdr: Option<f32>,
+    /// Also present the HDR master's preview: where the viewport is due to show the
+    /// master (`Editor::hdr_preview_due`).
+    pub hdr: Option<HdrJob>,
     /// Crop override for negative measurements while the Crop tool renders uncropped.
     pub measure_crop: Option<crate::develop::MeasureCrop>,
 }
@@ -323,7 +331,7 @@ impl CachedLease {
 
 struct CachedHdrLease {
     lease: CachedLease,
-    headroom: f32,
+    job: HdrJob,
 }
 
 /// A finished render and the view it shows.
@@ -431,8 +439,9 @@ impl Shown {
                     || self.clipping != job.clipping
                     || self.monitor != job.monitor
                     || self.navigator != job.navigator
-                    // The HDR master's preview at the headroom asked for, or none.
-                    || hdr.as_ref().map(|h| h.headroom) != job.hdr
+                    // The HDR master's preview at the headroom and marks asked for,
+                    // or none.
+                    || hdr.as_ref().map(|h| h.job) != job.hdr
                 {
                     return None;
                 }
@@ -445,7 +454,7 @@ impl Shown {
                 let hdr = match hdr {
                     Some(h) => Some(GpuHdrLease {
                         texture: h.lease.upgrade(gpu)?,
-                        headroom: h.headroom,
+                        job: h.job,
                     }),
                     None => None,
                 };
@@ -849,6 +858,7 @@ fn render(
         };
         processor.set_threshold(side);
         processor.set_threshold_hdr(hdr);
+        processor.set_hdr_marks(job.hdr.and_then(|h| h.marks));
         processor.set_judged(judged(&job));
         let result = (|| -> anyhow::Result<()> {
             if job.cancel.load(Ordering::Relaxed) {
@@ -872,10 +882,9 @@ fn render(
                 }
                 Output::Frame(frame) => {
                     let hdr_lease = hdr.and_then(|h| {
-                        let headroom = job.hdr?;
                         Some(GpuHdrLease {
                             texture: h.texture,
-                            headroom,
+                            job: job.hdr?,
                         })
                     });
                     let scope = frame.scope.map(scope_bytes);
@@ -884,7 +893,7 @@ fn render(
                         navigator: frame.navigator.as_ref().map(CachedLease::of),
                         hdr: hdr_lease.as_ref().map(|h| CachedHdrLease {
                             lease: CachedLease::of(&h.texture),
-                            headroom: h.headroom,
+                            job: h.job,
                         }),
                         histogram: frame.histogram.clone(),
                         scope: scope.clone(),
@@ -930,7 +939,7 @@ fn render(
                              sdr: &Output,
                              display: Option<&gpu::Display>,
                              render: HdrRender<'_>| {
-                let headroom = job.hdr?;
+                let headroom = job.hdr?.headroom;
                 let display = display?;
                 if !matches!(sdr, Output::Frame(_)) || job.cancel.load(Ordering::Relaxed) {
                     return None;
