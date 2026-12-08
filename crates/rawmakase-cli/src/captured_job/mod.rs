@@ -664,8 +664,16 @@ pub fn capture_job(
     // 2. Validate destination, format, color space, HDR, and no-clobber capability.
     let output = capture_output(request, ctx)?;
 
-    // 3. Parse and validate explicit recipe / XMP / profile inputs by content.
-    let edit = capture_edit(request, ctx, cancel)?;
+    // 3. Capture source identity first (local safe open + canonical path under
+    //    allow-roots, or S3 HEAD + ETag) so edit capture never touches unvalidated paths.
+    let source = capture_source(&request.source, ctx, cancel)?;
+    let local_source_path = match &source {
+        CapturedSource::Local { opened, .. } => Some(opened.path.as_path()),
+        CapturedSource::S3 { .. } => None,
+    };
+
+    // 4. Parse and validate explicit recipe / XMP / profile inputs by content.
+    let edit = capture_edit(request, local_source_path, ctx, cancel)?;
 
     // If we already have a base recipe, check HDR compatibility and AI Denoise before queueing.
     if let Some(recipe) = &edit.base_recipe
@@ -694,9 +702,6 @@ pub fn capture_job(
     } else {
         None
     };
-
-    // 4. Capture source identity (local safe open + header dimensions, or S3 HEAD + ETag).
-    let source = capture_source(&request.source, ctx, cancel)?;
 
     // 5. Estimate peak memory and verify it can fit within the hard memory limit.
     let estimated_memory_bytes = match &source {
@@ -984,6 +989,7 @@ fn parse_recipe_text(text: &str) -> Result<Recipe, CaptureError> {
 
 fn capture_edit(
     request: &RenderRequest,
+    local_source: Option<&Path>,
     ctx: &CaptureContext<'_>,
     cancel: Cancel<'_>,
 ) -> Result<CapturedEdit, CaptureError> {
@@ -1001,8 +1007,17 @@ fn capture_edit(
     let xmp = match &request.xmp {
         Some(input) => {
             let (text, path) = read_text_input(input, ctx.input_roots, cancel)?;
-            let preset = xmp::parse(&path, &text)
-                .map_err(|e| CaptureError::InvalidRequest(format!("invalid XMP preset: {e:#}")))?;
+            let is_sidecar = matches!(
+                (local_source, input),
+                (Some(photo), TextInput::Path { .. })
+                    if xmp::is_sidecar_for_photo(&path, photo)
+            );
+            let preset = if is_sidecar {
+                xmp::parse_photo_settings(&path, &text)
+            } else {
+                xmp::parse(&path, &text)
+            }
+            .map_err(|e| CaptureError::InvalidRequest(format!("invalid XMP preset: {e:#}")))?;
             let sha256 = hex_digest(Sha256::digest(text.as_bytes()));
             Some(CapturedXmp { preset, sha256 })
         }
@@ -1211,6 +1226,9 @@ fn compute_digests(
     }
     hash_opt_str(&mut h, edit.base_recipe_sha256.as_deref());
     hash_opt_str(&mut h, edit.xmp.as_ref().map(|x| x.sha256.as_str()));
+    h.update([u8::from(
+        edit.xmp.as_ref().is_some_and(|x| x.preset.photo_settings),
+    )]);
     hash_opt_str(
         &mut h,
         edit.explicit_profile.as_ref().map(|p| p.sha256.as_str()),

@@ -572,4 +572,14 @@ impl crate::Context {
         let text = std::fs::read_to_string(path).map_err(|e| Error::of(e.into()))?;
         xmp::parse(path, &text).map(Preset).map_err(Error::of)
     }
+
+    /// Reads an XMP photo sidecar at `path` under photo-settings rules even
+    /// when the writer omitted `photoshop:SidecarForExtension`.
+    pub fn load_photo_settings(&self, path: impl AsRef<std::path::Path>) -> Result<Preset> {
+        let path = path.as_ref();
+        let text = std::fs::read_to_string(path).map_err(|e| Error::of(e.into()))?;
+        xmp::parse_photo_settings(path, &text)
+            .map(Preset)
+            .map_err(Error::of)
+    }
 }

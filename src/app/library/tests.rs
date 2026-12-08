@@ -7229,3 +7229,58 @@ fn compare_shows_a_zoomed_region_on_the_frame_it_comes_in() -> Result<()> {
     assert!(library.ui.compare.panes.iter().all(|p| !p.zoom.on));
     Ok(())
 }
+
+/// Read Metadata from Files imports Lightroom develop settings from an XMP
+/// sidecar, marks the photo's edits changed for preview/Develop refresh, and
+/// records an undoable step even when only develop settings changed.
+#[test]
+fn read_metadata_from_files_imports_sidecar_develop_and_undoes() -> Result<()> {
+    let (dir, mut library) = library_of(&["DSC_0001.NEF"])?;
+    let nef = dir.path().join("photos/DSC_0001.NEF");
+    let xmp_path = dir.path().join("photos/DSC_0001.xmp");
+    let id = library.session.photos()[0].id;
+    assert!(!library.photo(id).unwrap().has_lightroom_edits);
+
+    std::fs::write(
+        &xmp_path,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    crs:WhiteBalance="Custom" crs:Temperature="4034" crs:Tint="+20"
+                    crs:Exposure2012="+0.75" crs:HasSettings="True"/>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )?;
+    library.read_metadata_from_files(&[id])?;
+    while library.reread.is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_reread();
+    }
+    assert_eq!(library.take_reread_finished(), Some(vec![id]));
+    assert!(library.photo(id).unwrap().has_lightroom_edits);
+    assert!(library.session.catalog().has_edit(id)?);
+
+    // Only develop settings changed (no descriptive/rating change): Undo step
+    // is still recorded for the shared undo log.
+    let done = library.take_descriptive_done();
+    assert_eq!(done.len(), 1);
+    let record = library.session.catalog().edit_record(id)?;
+    assert!(record.lightroom().is_some());
+    assert!(record.saved(&nef)?.is_none());
+
+    // Cancelling an in-flight reread clears pending edit signals and leaves the catalog intact.
+    library.read_metadata_from_files(&[id])?;
+    library.cancel_reread();
+    assert_eq!(library.take_reread_finished(), Some(Vec::new()));
+    assert!(library.photo(id).unwrap().has_lightroom_edits);
+
+    // A generation mismatch while rereading never re-emits stale edited IDs.
+    library.read_metadata_from_files(&[id])?;
+    library.refresh()?;
+    while library.reread.is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_reread();
+    }
+    assert_eq!(library.take_reread_finished(), Some(Vec::new()));
+    Ok(())
+}

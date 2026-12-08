@@ -154,7 +154,7 @@ fn utf16_sidecars_are_read() -> Result<()> {
     std::fs::write(dir.path().join("A.NEF.xmp"), bytes)?;
     let (read, report) = read_file(&file, |_| None);
     assert_eq!(report, SidecarReport::default());
-    assert_eq!(read.unwrap().title, set("Zażółć"));
+    assert_eq!(read.unwrap().descriptive.title, set("Zażółć"));
     Ok(())
 }
 
@@ -184,8 +184,8 @@ fn a_photo_whose_values_cant_be_written_is_reported_and_the_rest_imported() -> R
     };
     let report = cat.apply_file_metadata(
         &[
-            (a, folder.join("A.NEF.xmp"), bad),
-            (b, folder.join("B.NEF.xmp"), good),
+            (a, folder.join("A.NEF.xmp"), bad.into()),
+            (b, folder.join("B.NEF.xmp"), good.into()),
         ],
         &[],
         crate::catalog::Merge::FillEmpty,
@@ -211,7 +211,7 @@ fn read_metadata_from_files_keeps_the_note() -> Result<()> {
         ..Default::default()
     };
     cat.apply_file_metadata(
-        &[(a, folder.join("A.NEF.xmp"), read)],
+        &[(a, folder.join("A.NEF.xmp"), read.into())],
         &[],
         crate::catalog::Merge::Overwrite,
     )?;
@@ -229,7 +229,7 @@ fn jpeg_fill_bytes_before_a_marker_are_skipped() -> Result<()> {
     let file = dir.path().join("A.JPG");
     std::fs::write(&file, jpeg)?;
     let (read, _) = read_file(&file, |_| None);
-    assert_eq!(read.unwrap().title, set("Filled"));
+    assert_eq!(read.unwrap().descriptive.title, set("Filled"));
     Ok(())
 }
 
@@ -330,7 +330,7 @@ fn a_files_own_xmp_is_read_by_its_extension() -> Result<()> {
         std::fs::write(&file, bytes)?;
         let (read, report) = read_file(&file, |_| None);
         assert!(report.unreadable.is_empty(), "{name}: {report:?}");
-        Ok(read.and_then(|r| r.title))
+        Ok(read.and_then(|r| r.descriptive.title))
     };
     for name in ["A.jpg", "B.JPG", "C.jpeg", "D.JPEG"] {
         assert_eq!(title_of(name, &jpeg)?, set("Inside"), "{name}");
@@ -380,7 +380,11 @@ fn webp_avif_heif_and_jxl_files_own_xmp_is_read() -> Result<()> {
         let file = formats_fixture(name, dir.path())?;
         let (read, report) = read_file(&file, |_| None);
         assert!(report.unreadable.is_empty(), "{name}: {report:?}");
-        assert_eq!(read.and_then(|r| r.title), set("Fixture title"), "{name}");
+        assert_eq!(
+            read.and_then(|r| r.descriptive.title),
+            set("Fixture title"),
+            "{name}"
+        );
     }
     Ok(())
 }
@@ -417,7 +421,7 @@ fn an_avifs_xmp_item_over_16_mib_is_not_read() -> Result<()> {
     // Skipped unread, as a WebP chunk or JPEG XL box that size is.
     let (read, report) = read_file(&file, |_| None);
     assert!(report.unreadable.is_empty(), "{report:?}");
-    assert_eq!(read.and_then(|r| r.title), None);
+    assert_eq!(read.and_then(|r| r.descriptive.title), None);
     Ok(())
 }
 
@@ -433,7 +437,7 @@ fn webp_avif_heif_and_jxl_files_without_xmp_read_nothing_and_are_not_unreadable(
         let file = formats_fixture(name, dir.path())?;
         let (read, report) = read_file(&file, |_| None);
         assert!(report.unreadable.is_empty(), "{name}: {report:?}");
-        assert_eq!(read.and_then(|r| r.title), None, "{name}");
+        assert_eq!(read.and_then(|r| r.descriptive.title), None, "{name}");
     }
     Ok(())
 }
@@ -557,7 +561,7 @@ fn a_cr3s_own_xmp_the_apps_reader_finds_is_read_below_its_sidecar() -> Result<()
     // Read Metadata from Files, as the app reads a file.
     let (read, report) = read_file(&folder.join("A.CR3"), reader);
     assert_eq!(report, SidecarReport::default());
-    assert_eq!(read.map(|r| r.rating), Some(Some(4)));
+    assert_eq!(read.map(|r| r.descriptive.rating), Some(Some(4)));
     // Without the app's reader, the catalog finds no XMP in a CR3.
     assert_eq!(read_file(&folder.join("A.CR3"), |_| None).0, None);
     Ok(())
@@ -608,4 +612,386 @@ fn a_listing_finds_the_sidecars_the_file_system_finds() {
     #[cfg(unix)]
     assert_eq!(settles("f.NEF.xmp"), None);
     assert!(Listing::read(&d.join("missing")).is_none());
+}
+
+fn lrt_sidecar(rating: u32, exposure: &str, temp: &str, tint: &str) -> String {
+    format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    xmp:Rating="{rating}"
+    crs:Version="15.4"
+    crs:ProcessVersion="15.4"
+    crs:WhiteBalance="Custom"
+    crs:Temperature="{temp}"
+    crs:Tint="{tint}"
+    crs:Exposure2012="{exposure}"
+    crs:CameraProfile="Adobe Standard"
+    crs:HasCrop="True"
+    crs:CropLeft="0.1" crs:CropTop="0.1" crs:CropRight="0.9" crs:CropBottom="0.9"
+    crs:ChromaticAberrationB="0"
+    crs:ChromaticAberrationR="0"
+    crs:Defringe="0"
+    crs:LensProfileChromaticAberrationScale="0"
+    crs:ToneMapStrength="0">
+   <crs:MaskGroupBasedCorrections>
+    <rdf:Seq>
+     <rdf:li>
+      <rdf:Description crs:What="Correction" crs:CorrectionName="Deflicker" crs:CorrectionAmount="1" crs:LocalExposure2012="-0.25">
+       <crs:CorrectionMasks>
+        <rdf:Seq>
+         <rdf:li crs:What="Mask/Gradient" crs:MaskBlendMode="0" crs:ZeroX="0.5" crs:ZeroY="0.5" crs:FullX="0.5" crs:FullY="0.1"/>
+        </rdf:Seq>
+       </crs:CorrectionMasks>
+      </rdf:Description>
+     </rdf:li>
+    </rdf:Seq>
+   </crs:MaskGroupBasedCorrections>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#
+    )
+}
+
+/// Adding a folder and running Read Metadata from Files import Lightroom/Camera
+/// Raw develop settings from XMP sidecars (even without `SidecarForExtension`),
+/// replace existing RAWmakase edits when the sidecar has develop settings,
+/// skip virtual copies, and restore cleanly via `restore_metadata_with_edits`.
+#[test]
+fn add_folder_and_read_metadata_from_files_import_sidecar_develop_settings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("sequence");
+    std::fs::create_dir(&folder)?;
+    let nef = folder.join("DSC_0001.NEF");
+    let xmp_path = folder.join("DSC_0001.xmp");
+    std::fs::write(&nef, b"synthetic nef")?;
+    std::fs::write(&xmp_path, lrt_sidecar(4, "+0.75", "4034", "+20"))?;
+
+    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
+    let (added, report) = cat.add_folder_with(&folder, &Default::default())?;
+    assert_eq!(added, 1);
+    assert_eq!(report, SidecarReport::default());
+    let photo = cat.photos()?.into_iter().next().unwrap();
+    assert_eq!(photo.rating, 4);
+    assert!(photo.has_lightroom_edits);
+    assert!(cat.has_edit(photo.id)?);
+    let facts = cat.edit_facts()?;
+    assert!(facts[&photo.id].adjusted);
+    assert!(facts[&photo.id].cropped);
+
+    let m = crate::camera_data::Metadata {
+        make: "NIKON CORPORATION".into(),
+        model: "NIKON D750".into(),
+        width: 6000,
+        height: 4000,
+        wb: [2., 1., 1.5],
+        cam_xyz: [
+            [0.7866, -0.2108, -0.0555],
+            [-0.4869, 1.2483, 0.2681],
+            [-0.1176, 0.2069, 0.7501],
+        ],
+        ..Default::default()
+    };
+    let profiles: Vec<_> = crate::camera_profiles::open::standard(&m)
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
+    let defaults = crate::raw_defaults::DevelopDefaults::default();
+    let resolved =
+        crate::edits::resolve(&cat.edit_record(photo.id)?, &nef, &m, &profiles, &defaults)?;
+    assert_eq!(resolved.origin, crate::edits::Origin::Lightroom);
+    assert_eq!(resolved.recipe.temperature, 4034.);
+    assert_eq!(resolved.recipe.tint, 20.);
+    assert_eq!(resolved.recipe.exposure, 0.75);
+    assert_eq!(resolved.recipe.masks.len(), 1);
+
+    // Save a RAWmakase edit and create a virtual copy, then update the sidecar
+    // and run Read Metadata from Files: master gets the new sidecar edit, copy
+    // keeps its own, and restore_metadata_with_edits puts the RAWmakase edit back.
+    let mut own = crate::model::recipe::Recipe::with_profiles(&m, &profiles);
+    own.exposure = -0.5;
+    let ident = crate::storage::Identity::read(&nef)?;
+    cat.save_edit(
+        photo.id,
+        &nef,
+        &ident,
+        &own,
+        &Default::default(),
+        super::super::HistoryUpdate::Keep,
+    )?;
+    let copy = cat.create_virtual_copy(photo.id)?;
+    let meta_before = cat.metadata_snapshot(&[photo.id])?;
+    let edits_before = cat.edit_row_snapshots(&[photo.id])?;
+
+    std::fs::write(&xmp_path, lrt_sidecar(5, "+1.25", "5100", "-10"))?;
+    let report = cat.read_metadata_from_files(&[photo.id, copy])?;
+    assert_eq!(report, SidecarReport::default());
+    assert!(cat.load_edit(photo.id, &nef)?.is_none());
+    let resolved_after =
+        crate::edits::resolve(&cat.edit_record(photo.id)?, &nef, &m, &profiles, &defaults)?;
+    assert_eq!(resolved_after.origin, crate::edits::Origin::Lightroom);
+    assert_eq!(resolved_after.recipe.exposure, 1.25);
+    assert_eq!(resolved_after.recipe.temperature, 5100.);
+    assert_eq!(resolved_after.recipe.tint, -10.);
+    // Virtual copy kept its own saved edit.
+    assert_eq!(cat.load_edit(copy, &nef)?.unwrap().recipe.exposure, -0.5);
+
+    // Undo via restore_metadata_with_edits restores the saved RAWmakase edit.
+    let meta_after = cat.metadata_snapshot(&[photo.id])?;
+    cat.restore_metadata_with_edits(&meta_before, &meta_after, &edits_before)?;
+    assert_eq!(
+        cat.load_edit(photo.id, &nef)?.unwrap().recipe.exposure,
+        -0.5
+    );
+    Ok(())
+}
+
+/// Descriptive-only sidecars, `crs:HasSettings="False"`, and Lightroom-exported
+/// JPEGs with `crs:AlreadyApplied="True"` never overwrite or synthesize develop edits.
+#[test]
+fn sidecars_without_unapplied_develop_keep_existing_edits_and_skip_exported_jpegs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    let nef = folder.join("A.NEF");
+    std::fs::write(&nef, b"synthetic nef")?;
+    let exported_jpg = folder.join("Exported.JPG");
+    let baked = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                xmp:Rating="3" crs:HasSettings="True" crs:AlreadyApplied="True"
+                crs:Exposure2012="+2.0"/>
+        </rdf:RDF>
+    </x:xmpmeta>"#;
+    std::fs::write(&exported_jpg, jpeg_with(baked)?)?;
+
+    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
+    cat.add_folder(&folder)?;
+    let nef_id = id_of(&cat, "A.NEF")?;
+    let jpg_id = id_of(&cat, "Exported.JPG")?;
+    // Exported JPEG's rating was read, but its AlreadyApplied="True" crs:* was not.
+    let jpg_photo = cat.photos()?.into_iter().find(|p| p.id == jpg_id).unwrap();
+    assert_eq!(jpg_photo.rating, 3);
+    assert!(!jpg_photo.has_lightroom_edits);
+    assert!(!cat.has_edit(jpg_id)?);
+
+    // Save an edit on A.NEF, then Read Metadata from Files with a descriptive-only
+    // sidecar and with HasSettings="False": the saved RAWmakase edit survives both.
+    let own = crate::model::recipe::Recipe {
+        exposure: 0.6,
+        ..Default::default()
+    };
+    let ident = crate::storage::Identity::read(&nef)?;
+    cat.save_edit(
+        nef_id,
+        &nef,
+        &ident,
+        &own,
+        &Default::default(),
+        super::super::HistoryUpdate::Keep,
+    )?;
+    std::fs::write(
+        folder.join("A.NEF.xmp"),
+        xmp(r#"dc:title="Descriptive""#, ""),
+    )?;
+    cat.read_metadata_from_files(&[nef_id])?;
+    assert_eq!(title(&cat, nef_id)?, set("Descriptive"));
+    assert_eq!(cat.load_edit(nef_id, &nef)?.unwrap().recipe.exposure, 0.6);
+
+    std::fs::write(
+        folder.join("A.NEF.xmp"),
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"
+                    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    dc:title="Reset" crs:HasSettings="False"/>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )?;
+    cat.read_metadata_from_files(&[nef_id])?;
+    assert_eq!(title(&cat, nef_id)?, set("Reset"));
+    assert_eq!(cat.load_edit(nef_id, &nef)?.unwrap().recipe.exposure, 0.6);
+    Ok(())
+}
+
+/// A malformed `crs:*` block is reported as unreadable while readable
+/// descriptive metadata from the same sidecar is still imported.
+#[test]
+fn malformed_sidecar_develop_reports_unreadable_while_keeping_descriptive() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let nef = dir.path().join("Broken.NEF");
+    std::fs::write(&nef, b"synthetic nef")?;
+    std::fs::write(
+        dir.path().join("Broken.xmp"),
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    xmp:Rating="4" crs:HasSettings="True">
+                    <crs:ToneCurvePV2012><rdf:Seq><rdf:li>not,a,point</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
+                </rdf:Description>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )?;
+    let (read, report) = read_file(&nef, |_| None);
+    assert_eq!(report.unreadable.len(), 1);
+    let read = read.expect("descriptive metadata still read");
+    assert_eq!(read.descriptive.rating, Some(4));
+    assert_eq!(read.develop, None);
+    Ok(())
+}
+
+/// A sidecar that explicitly suppresses develop (`HasSettings="False"` or
+/// `AlreadyApplied="True"`) or has a malformed `crs:*` block must not fall back
+/// to stale embedded `crs:*` settings inside the photo file; a descriptive-only
+/// sidecar still inherits embedded `crs:*`.
+#[test]
+fn sidecar_suppressed_or_malformed_develop_does_not_fall_back_to_embedded_xmp() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let jpg = dir.path().join("Photo.JPG");
+    let embedded = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                xmp:Rating="2" crs:HasSettings="True" crs:Exposure2012="+1.5"/>
+        </rdf:RDF>
+    </x:xmpmeta>"#;
+    std::fs::write(&jpg, jpeg_with(embedded)?)?;
+    let sidecar = dir.path().join("Photo.JPG.xmp");
+
+    // 1. HasSettings="False" suppresses embedded develop settings.
+    std::fs::write(
+        &sidecar,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    crs:HasSettings="False"/>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )?;
+    let (read, report) = read_file(&jpg, |_| None);
+    assert_eq!(report, SidecarReport::default());
+    let read = read.unwrap();
+    assert_eq!(read.descriptive.rating, Some(2));
+    assert_eq!(read.develop, None);
+
+    // 2. AlreadyApplied="True" suppresses embedded develop settings.
+    std::fs::write(
+        &sidecar,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    crs:AlreadyApplied="True" crs:Exposure2012="+2.0"/>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )?;
+    let (read, report) = read_file(&jpg, |_| None);
+    assert_eq!(report, SidecarReport::default());
+    assert_eq!(read.unwrap().develop, None);
+
+    // 3. Malformed crs:* reports unreadable and suppresses embedded develop.
+    std::fs::write(
+        &sidecar,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    crs:HasSettings="True">
+                    <crs:ToneCurvePV2012><rdf:Seq><rdf:li>bad</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
+                </rdf:Description>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )?;
+    let (read, report) = read_file(&jpg, |_| None);
+    assert_eq!(report.unreadable.len(), 1);
+    assert_eq!(read.unwrap().develop, None);
+
+    // 4. Invalid boolean flag (`HasCrop="garbage"`) reports unreadable and
+    // suppresses fallback to stale embedded develop settings.
+    std::fs::write(
+        &sidecar,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    crs:HasCrop="garbage"/>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )?;
+    let (read, report) = read_file(&jpg, |_| None);
+    assert_eq!(report.unreadable.len(), 1);
+    assert_eq!(read.unwrap().develop, None);
+
+    // 5. Broken/unreadable sidecar XML reports unreadable and suppresses
+    // embedded develop settings while preserving embedded descriptive metadata.
+    std::fs::write(&sidecar, b"<x:xmpmeta><rdf:RDF>")?;
+    let (read, report) = read_file(&jpg, |_| None);
+    assert_eq!(report.unreadable.len(), 1);
+    let read = read.unwrap();
+    assert_eq!(read.descriptive.rating, Some(2));
+    assert_eq!(read.develop, None);
+
+    // 5. Descriptive-only sidecar (no crs:*) still inherits embedded develop.
+    std::fs::write(&sidecar, xmp(r#"dc:title="From sidecar""#, ""))?;
+    let (read, report) = read_file(&jpg, |_| None);
+    assert_eq!(report, SidecarReport::default());
+    let read = read.unwrap();
+    assert_eq!(read.descriptive.title, set("From sidecar"));
+    assert!(
+        read.develop
+            .as_deref()
+            .is_some_and(|x| x.contains(r#"crs:Exposure2012="+1.5""#))
+    );
+    Ok(())
+}
+
+/// `Merge::FillEmpty` must not store `lightroom_develop` underneath an
+/// existing saved RAWmakase `recipe` (for example on HDR/Panorama DNGs that
+/// already have a starting recipe).
+#[test]
+fn fill_empty_does_not_write_sidecar_develop_underneath_existing_recipe() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    let nef = folder.join("Merged.DNG");
+    std::fs::write(&nef, b"synthetic dng")?;
+
+    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
+    cat.add_folder(&folder)?;
+    let id = id_of(&cat, "Merged.DNG")?;
+    let own = crate::model::recipe::Recipe {
+        exposure: 0.4,
+        ..Default::default()
+    };
+    let ident = crate::storage::Identity::read(&nef)?;
+    cat.save_edit(
+        id,
+        &nef,
+        &ident,
+        &own,
+        &Default::default(),
+        super::super::HistoryUpdate::Keep,
+    )?;
+
+    let meta = FileMetadata {
+        descriptive: crate::xmp::descriptive::Read {
+            title: set("Merged HDR"),
+            ..Default::default()
+        },
+        develop: Some(lrt_sidecar(4, "+1.50", "5000", "0")),
+    };
+    let report = cat.apply_file_metadata(
+        &[(id, folder.join("Merged.DNG"), meta)],
+        &[],
+        crate::catalog::Merge::FillEmpty,
+    )?;
+    assert_eq!(report, SidecarReport::default());
+    assert_eq!(title(&cat, id)?, set("Merged HDR"));
+    let photo = cat.photos()?.into_iter().find(|p| p.id == id).unwrap();
+    assert!(!photo.has_lightroom_edits);
+    let record = cat.edit_record(id)?;
+    assert!(record.lightroom().is_none());
+    assert_eq!(record.saved(&nef)?.unwrap().recipe.exposure, 0.4);
+    Ok(())
 }

@@ -4292,3 +4292,318 @@ fn lightroom_masks_past_the_limit_are_skipped() -> Result<()> {
     );
     Ok(())
 }
+
+/// Legacy zero-valued settings LRTimelapse writes are accepted as no-ops; any
+/// non-zero value remains an explicit blocker.
+#[test]
+fn lrtimelapse_zero_legacy_keys_are_accepted_and_nonzero_refused() -> Result<()> {
+    let zeros = xml(
+        r#"c:Exposure2012="+0.50"
+           c:ChromaticAberrationB="0"
+           c:ChromaticAberrationR="0"
+           c:Defringe="0"
+           c:LensProfileChromaticAberrationScale="0"
+           c:ToneMapStrength="0""#,
+        "",
+    );
+    let preset = parse(Path::new("lrt.xmp"), &zeros)?;
+    let recipe = preset.apply(
+        &Recipe::default(),
+        &Metadata::default(),
+        &[],
+        None,
+        &crate::lens::lensfun::installed::Handle::none(),
+    )?;
+    assert_eq!(recipe.exposure, 0.5);
+
+    for key in [
+        "ChromaticAberrationB",
+        "ChromaticAberrationR",
+        "Defringe",
+        "LensProfileChromaticAberrationScale",
+        "ToneMapStrength",
+    ] {
+        let active = xml(&format!(r#"c:Exposure2012="+0.50" c:{key}="5""#), "");
+        let preset = parse(Path::new("active.xmp"), &active)?;
+        let err = preset
+            .apply(
+                &Recipe::default(),
+                &Metadata::default(),
+                &[],
+                None,
+                &crate::lens::lensfun::installed::Handle::none(),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(key), "{key}: {err}");
+    }
+    Ok(())
+}
+
+/// `extract_develop_xmp` picks up unapplied Camera Raw develop settings (even
+/// without `photoshop:SidecarForExtension`), ignores descriptive-only packets,
+/// `HasSettings="False"`, metadata-only `crs:` blocks and `AlreadyApplied="True"`
+/// exports, and `lr_develop::convert_develop` + `edit_facts` interpret the XMP.
+#[test]
+fn sidecar_develop_xmp_extraction_conversion_and_edit_facts() -> Result<()> {
+    let descriptive_only = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/>
+        </rdf:RDF>
+    </x:xmpmeta>"#;
+    assert_eq!(extract_develop_xmp(descriptive_only)?, DevelopXmp::Absent);
+
+    let has_settings_false = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="False" c:WhiteBalance="As Shot""#,
+        "",
+    );
+    assert_eq!(
+        extract_develop_xmp(&has_settings_false)?,
+        DevelopXmp::Suppressed
+    );
+
+    // Malformed curves/looks inside AlreadyApplied="True" or HasSettings="False"
+    // must be suppressed without raising a parse error.
+    let already_applied_malformed = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="True" c:AlreadyApplied="True" c:Exposure2012="+1.25""#,
+        r#"<c:ToneCurvePV2012><r:Seq><r:li>not,a,point</r:li></r:Seq></c:ToneCurvePV2012>"#,
+    );
+    assert_eq!(
+        extract_develop_xmp(&already_applied_malformed)?,
+        DevelopXmp::Suppressed
+    );
+
+    let has_settings_false_malformed = xml(
+        r#"c:Version="15.4" c:HasSettings="False""#,
+        r#"<c:ToneCurvePV2012><r:Seq><r:li>not,a,point</r:li></r:Seq></c:ToneCurvePV2012>"#,
+    );
+    assert_eq!(
+        extract_develop_xmp(&has_settings_false_malformed)?,
+        DevelopXmp::Suppressed
+    );
+
+    let metadata_only = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:RawFileName="DSC_0001.NEF""#,
+        "",
+    );
+    assert_eq!(extract_develop_xmp(&metadata_only)?, DevelopXmp::Absent);
+
+    let lrt = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4"
+           c:WhiteBalance="Custom" c:Temperature="4034" c:Tint="+20"
+           c:CameraProfile="Camera Standard" c:Exposure2012="+0.75"
+           c:HasCrop="True" c:CropLeft="0.1" c:CropTop="0.1" c:CropRight="0.9" c:CropBottom="0.9"
+           c:ConvertToGrayscale="True"
+           c:ChromaticAberrationB="0" c:ChromaticAberrationR="0"
+           c:Defringe="0" c:LensProfileChromaticAberrationScale="0" c:ToneMapStrength="0""#,
+        r#"<c:MaskGroupBasedCorrections><r:Seq>
+            <r:li><r:Description c:What="Correction" c:CorrectionName="LRT 1" c:CorrectionAmount="1" c:LocalExposure2012="-0.25">
+                <c:CorrectionMasks><r:Seq>
+                    <r:li c:What="Mask/Gradient" c:MaskBlendMode="0" c:ZeroX="0.5" c:ZeroY="0.5" c:FullX="0.5" c:FullY="0.1"/>
+                </r:Seq></c:CorrectionMasks>
+            </r:Description></r:li>
+        </r:Seq></c:MaskGroupBasedCorrections>"#,
+    );
+    let DevelopXmp::Present(extracted) = extract_develop_xmp(&lrt)? else {
+        panic!("expected DevelopXmp::Present");
+    };
+    assert_eq!(
+        crate::lr_develop::edit_facts(&extracted),
+        Some((true, true))
+    );
+
+    let m = Metadata {
+        make: "NIKON CORPORATION".into(),
+        model: "NIKON D750".into(),
+        width: 6000,
+        height: 4000,
+        wb: [2., 1., 1.5],
+        cam_xyz: [
+            [0.7866, -0.2108, -0.0555],
+            [-0.4869, 1.2483, 0.2681],
+            [-0.1176, 0.2069, 0.7501],
+        ],
+        ..Default::default()
+    };
+    let profiles: Vec<_> = crate::camera_profiles::open::standard(&m)
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
+    let (recipe, warnings) = crate::lr_develop::convert_develop(&extracted, &m, &profiles, None)?;
+    assert_eq!(recipe.temperature, 4034.);
+    assert_eq!(recipe.tint, 20.);
+    assert_eq!(recipe.exposure, 0.75);
+    assert_eq!(recipe.masks.len(), 1);
+    assert_eq!(recipe.masks[0].adjust.exposure, -1.0);
+    // Missing Camera Standard DCP warns on its own; zero legacy keys do not.
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("Camera Standard"), "{warnings:?}");
+
+    // HasCrop="False" with a non-zero CropAngle or partial crop corners must
+    // stay uncropped and unturned instead of synthesizing crop corners.
+    let no_crop_angle = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="True"
+           c:HasCrop="False" c:CropAngle="3.5" c:Exposure2012="+0.25""#,
+        "",
+    );
+    let DevelopXmp::Present(no_crop_xmp) = extract_develop_xmp(&no_crop_angle)? else {
+        panic!("expected DevelopXmp::Present");
+    };
+    let (uncropped, _) = crate::lr_develop::convert_develop(&no_crop_xmp, &m, &profiles, None)?;
+    assert_eq!(uncropped.exposure, 0.25);
+    assert_eq!(uncropped.crop, [0., 0., 1., 1.]);
+    assert_eq!(uncropped.straighten, 0.0);
+
+    let no_crop_partial = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="True"
+           c:HasCrop="False" c:CropLeft="0.3" c:CropRight="0.7" c:Exposure2012="+0.25""#,
+        "",
+    );
+    let DevelopXmp::Present(partial_xmp) = extract_develop_xmp(&no_crop_partial)? else {
+        panic!("expected DevelopXmp::Present");
+    };
+    let (partial_uncropped, _) =
+        crate::lr_develop::convert_develop(&partial_xmp, &m, &profiles, None)?;
+    assert_eq!(partial_uncropped.crop, [0., 0., 1., 1.]);
+
+    // HasCrop="False" with all four corners still applies Camera Raw's 4-corner
+    // crop and is reported as cropped by `edit_facts`.
+    let four_corners = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="True"
+           c:HasCrop="False" c:CropLeft="0.1" c:CropTop="0.1" c:CropRight="0.9" c:CropBottom="0.9""#,
+        "",
+    );
+    let DevelopXmp::Present(four_xmp) = extract_develop_xmp(&four_corners)? else {
+        panic!("expected DevelopXmp::Present");
+    };
+    assert_eq!(
+        crate::lr_develop::edit_facts(&four_xmp),
+        Some((true, false))
+    );
+    let (four_cropped, _) = crate::lr_develop::convert_develop(&four_xmp, &m, &profiles, None)?;
+    assert_eq!(four_cropped.crop, [0.1, 0.1, 0.9, 0.9]);
+
+    // XMP with CropAngle and no crop corners (even without HasCrop="False")
+    // stays uncropped and unturned per Camera Raw's rule, and `edit_facts`
+    // agrees.
+    let angle_only = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="True"
+           c:CropAngle="5" c:Exposure2012="+0.25""#,
+        "",
+    );
+    let DevelopXmp::Present(angle_only_xmp) = extract_develop_xmp(&angle_only)? else {
+        panic!("expected DevelopXmp::Present");
+    };
+    assert_eq!(
+        crate::lr_develop::edit_facts(&angle_only_xmp),
+        Some((false, false))
+    );
+    let (angle_only_recipe, _) =
+        crate::lr_develop::convert_develop(&angle_only_xmp, &m, &profiles, None)?;
+    assert_eq!(angle_only_recipe.crop, [0., 0., 1., 1.]);
+    assert_eq!(angle_only_recipe.straighten, 0.0);
+
+    // Invalid boolean flags propagate an error instead of returning `Absent`
+    // (which would allow fallback to stale embedded XMP).
+    for invalid in [
+        xml(r#"c:HasCrop="garbage""#, ""),
+        xml(r#"c:HasSettings="garbage""#, ""),
+        xml(r#"c:AlreadyApplied="garbage""#, ""),
+    ] {
+        assert!(extract_develop_xmp(&invalid).is_err(), "{invalid}");
+    }
+
+    // Multiple <rdf:Description> elements with the same rdf:about subject are
+    // combined for both suppression and develop settings, while distinct
+    // subjects stay separate.
+    let split_suppressed = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="{}"><rdf:Description rdf:about="" xmlns:crs="{}" crs:Version="15.4"/><rdf:Description rdf:about="" xmlns:crs="{}" crs:HasSettings="False"/></rdf:RDF></x:xmpmeta>"#,
+        crate::xml::ns::RDF,
+        crate::xml::ns::CRS,
+        crate::xml::ns::CRS
+    );
+    assert_eq!(
+        extract_develop_xmp(&split_suppressed)?,
+        DevelopXmp::Suppressed
+    );
+
+    let split_present = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="{}"><rdf:Description rdf:about="" xmlns:crs="{}" crs:Version="15.4"/><rdf:Description rdf:about="" xmlns:crs="{}" crs:Exposure2012="+0.50"/></rdf:RDF></x:xmpmeta>"#,
+        crate::xml::ns::RDF,
+        crate::xml::ns::CRS,
+        crate::xml::ns::CRS
+    );
+    let DevelopXmp::Present(split_xmp) = extract_develop_xmp(&split_present)? else {
+        panic!("expected DevelopXmp::Present for split same-subject descriptions");
+    };
+    let (split_recipe, _) = crate::lr_develop::convert_develop(&split_xmp, &m, &profiles, None)?;
+    assert_eq!(split_recipe.exposure, 0.5);
+
+    let distinct_subject = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="{}"><rdf:Description rdf:about="" xmlns:crs="{}" crs:Version="15.4"/><rdf:Description rdf:about="other" xmlns:crs="{}" crs:Exposure2012="+2.00"/></rdf:RDF></x:xmpmeta>"#,
+        crate::xml::ns::RDF,
+        crate::xml::ns::CRS,
+        crate::xml::ns::CRS
+    );
+    assert_eq!(extract_develop_xmp(&distinct_subject)?, DevelopXmp::Absent);
+
+    // A UTF-8 BOM-prefixed embedded XMP packet is stripped on extraction and
+    // still recognized as XMP by `edit_facts` and `convert_develop`.
+    let bom_lrt = format!("\u{feff}{lrt}");
+    let DevelopXmp::Present(bom_extracted) = extract_develop_xmp(&bom_lrt)? else {
+        panic!("expected DevelopXmp::Present for BOM-prefixed XMP");
+    };
+    assert!(bom_extracted.starts_with('<'));
+    assert_eq!(crate::lr_develop::edit_facts(&bom_lrt), Some((true, true)));
+    let (bom_recipe, _) = crate::lr_develop::convert_develop(&bom_lrt, &m, &profiles, None)?;
+    assert_eq!(bom_recipe.exposure, 0.75);
+    Ok(())
+}
+
+/// `is_sidecar_for_photo` recognises `<photo>.xmp` for any format and
+/// `<stem>.xmp` beside a RAW, rejecting presets or stem sidecars beside JPEGs,
+/// and handles multi-byte UTF-8 filenames without panicking.
+#[test]
+fn is_sidecar_for_photo_matches_raw_stem_and_full_extension_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let nef = dir.path().join("DSC_0001.NEF");
+    let jpg = dir.path().join("DSC_0001.JPG");
+    assert!(is_sidecar_for_photo(&dir.path().join("DSC_0001.xmp"), &nef));
+    assert!(is_sidecar_for_photo(&dir.path().join("DSC_0001.XMP"), &nef));
+    assert!(is_sidecar_for_photo(
+        &dir.path().join("DSC_0001.NEF.xmp"),
+        &nef
+    ));
+    assert!(is_sidecar_for_photo(
+        &dir.path().join("DSC_0001.JPG.xmp"),
+        &jpg
+    ));
+    assert!(!is_sidecar_for_photo(
+        &dir.path().join("DSC_0001.xmp"),
+        &jpg
+    ));
+    assert!(!is_sidecar_for_photo(&dir.path().join("Warm.xmp"), &nef));
+    assert!(!is_sidecar_for_photo(
+        Path::new("/other/DSC_0001.xmp"),
+        &nef
+    ));
+    // Multi-byte UTF-8 filenames whose lengths land inside a UTF-8 codepoint
+    // of a shorter/longer stem must never panic on char boundaries.
+    let utf8_nef = dir.path().join("あいう.NEF");
+    assert!(is_sidecar_for_photo(
+        &dir.path().join("あいう.xmp"),
+        &utf8_nef
+    ));
+    assert!(is_sidecar_for_photo(
+        &dir.path().join("あいう.NEF.xmp"),
+        &utf8_nef
+    ));
+    assert!(!is_sidecar_for_photo(
+        &dir.path().join("a😀.xmp"),
+        &dir.path().join("ab.NEF")
+    ));
+    assert!(!is_sidecar_for_photo(
+        &dir.path().join("あいう"),
+        &dir.path().join("ab.NEF")
+    ));
+}

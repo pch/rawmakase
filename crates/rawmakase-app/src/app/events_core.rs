@@ -160,6 +160,7 @@ impl AppCore {
         if self.document.edit.autosave_due_at(now)
             && !self.autosave.busy()
             && !self.activity.holds_catalog_writes()
+            && !self.library.as_ref().is_some_and(|l| l.rereading())
             && let Some(Ok(job)) = self.start_save_core()
         {
             let ticket = job.edit.ticket;

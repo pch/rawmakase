@@ -3,9 +3,10 @@
 //! with zero GUI crate dependencies.
 use crate::app::core::AppCore;
 use crate::app::shell::host::{HostState, TickSchedule};
+use crate::app::work_core::Flushed;
 use crate::app::worker::Event;
 use crate::session::Module;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Result of one [`AppCore::tick`] call: the next host wake schedule plus any
 /// worker [`Event`]s drained from `self.rx` that were not consumed by
@@ -89,6 +90,42 @@ impl AppCore {
                 library.make_import_stacks();
             }
             self.messages.absorb(&mut library.messages);
+        }
+        if !self.activity.is_busy() && self.library.as_ref().is_some_and(|l| l.reread_is_ready()) {
+            // Flush any dirty Develop edit or wait for any in-flight autosave
+            // before committing Read Metadata from Files so Undo snapshots the
+            // latest edit and autosave cannot race the catalog write.
+            let until = Instant::now() + Duration::from_millis(50);
+            let flushed = self.flush_dirty_edit_by(until);
+            if self.autosave.busy()
+                && let Some(completion) = self.autosave.wait_until(until)
+            {
+                self.background_saved_core(completion);
+            }
+            match flushed {
+                Flushed::Saved if !self.autosave.busy() => {
+                    if let Some(library) = self.library.as_mut()
+                        && let Some(reread) = library.take_ready_reread()
+                    {
+                        library.finish_ready_reread(reread, None);
+                        self.messages.absorb(&mut library.messages);
+                    }
+                }
+                Flushed::Failed => {
+                    if let Some(library) = self.library.as_mut()
+                        && let Some(reread) = library.take_ready_reread()
+                    {
+                        library.finish_ready_reread(
+                            reread,
+                            Some("Metadata not read: unsaved changes could not be saved first."),
+                        );
+                        self.messages.absorb(&mut library.messages);
+                    }
+                }
+                Flushed::Saved | Flushed::Late => {
+                    self.schedule_after(Duration::from_millis(50));
+                }
+            }
         }
     }
 }
@@ -441,6 +478,154 @@ mod tests {
                 .contains("Edits not saved: the autosave thread could not start"),
             "expected save-failure message, got {:?}",
             core.messages.line()
+        );
+
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(())
+    }
+
+    /// Headless `AppCore::tick` flushes a dirty Develop edit before committing
+    /// Read Metadata from Files (never deadlocking against deferred autosave),
+    /// respects `holds_catalog_writes()`, and aborts cleanly if flushing fails.
+    #[test]
+    fn headless_tick_flushes_dirty_edit_before_committing_reread_and_respects_write_lock()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let raw_path = photos.join("a.ARW");
+        std::fs::write(&raw_path, b"synthetic raw a")?;
+        std::fs::write(
+            photos.join("a.xmp"),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                        crs:HasSettings="True" crs:Exposure2012="+1.00"/>
+                </rdf:RDF>
+            </x:xmpmeta>"#,
+        )?;
+        let catalog_path = dir.path().join("reread-headless.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+
+        let start = Instant::now();
+        let (mut core, _) = headless_core(start);
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
+        core.replace_library_core(lib);
+        let first = core.library.as_ref().unwrap().session.photos()[0].id;
+
+        // Open `first` with an unsaved Develop edit.
+        core.document.path = Some(raw_path.clone());
+        core.document.catalog_photo = Some(first);
+        core.document.file = Some(crate::storage::Identity::read(&raw_path)?);
+        core.document.edit.setup_mut().exposure = -0.5;
+        core.document.edit.save_state_mut().mark_changed_at(start);
+
+        // Hold catalog writes while reread finishes reading on the worker:
+        // `tick_visible_core` must wait instead of committing under the lock.
+        assert!(core.activity.begin_file_change());
+        core.library
+            .as_mut()
+            .unwrap()
+            .read_metadata_from_files(&[first])?;
+        let wait_ready = Instant::now() + Duration::from_secs(10);
+        while !core.library.as_ref().unwrap().reread_is_ready() {
+            assert!(Instant::now() < wait_ready, "reread worker did not finish");
+            let _ = core.tick(HostState::visible_at(Instant::now()));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Still held while catalog writes are locked or while a dialog is open.
+        let _ = core.tick(HostState::visible_at(Instant::now()));
+        assert!(core.library.as_ref().unwrap().rereading());
+        assert!(
+            core.library
+                .as_mut()
+                .unwrap()
+                .take_reread_finished()
+                .is_none()
+        );
+        core.activity.finish_file_change();
+        assert!(core.activity.begin_dialog());
+        let _ = core.tick(HostState::visible_at(Instant::now()));
+        assert!(core.library.as_ref().unwrap().rereading());
+        assert!(
+            core.library
+                .as_mut()
+                .unwrap()
+                .take_reread_finished()
+                .is_none()
+        );
+
+        // Release activity: headless tick flushes the dirty -0.5 edit and
+        // commits the sidecar's +1.00 develop edit without deadlocking.
+        core.activity.finish_dialog();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while core.library.as_ref().unwrap().rereading() {
+            assert!(Instant::now() < deadline, "headless reread deadlocked");
+            let _ = core.tick(HostState::visible_at(Instant::now()));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            core.library.as_mut().unwrap().take_reread_finished(),
+            Some(vec![first])
+        );
+        assert!(
+            core.library
+                .as_ref()
+                .unwrap()
+                .session
+                .catalog()
+                .edit_record(first)?
+                .lightroom()
+                .is_some_and(|x| x.contains(r#"crs:Exposure2012="+1.00""#))
+        );
+        // The flushed -0.5 edit was captured in `edits_before` of the undo command.
+        let done = core.library.as_mut().unwrap().take_descriptive_done();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].edits_before.len(), 1);
+        assert!(
+            done[0].edits_before[0]
+                .recipe
+                .as_deref()
+                .is_some_and(|r| r.contains("-0.5"))
+        );
+
+        // If flushing a dirty Develop edit fails, headless tick aborts reread
+        // cleanly instead of stalling forever.
+        core.document.file = None;
+        core.document.edit.setup_mut().exposure = 0.25;
+        core.document
+            .edit
+            .save_state_mut()
+            .mark_changed_at(Instant::now());
+        core.library
+            .as_mut()
+            .unwrap()
+            .read_metadata_from_files(&[first])?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while core.library.as_ref().unwrap().rereading() {
+            assert!(Instant::now() < deadline, "failed-flush reread deadlocked");
+            let _ = core.tick(HostState::visible_at(Instant::now()));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            core.library.as_mut().unwrap().take_reread_finished(),
+            Some(Vec::new())
+        );
+        assert!(
+            core.messages
+                .line()
+                .contains("Metadata not read: unsaved changes could not be saved first."),
+            "got {:?}",
+            core.messages.line()
+        );
+        assert!(
+            !core
+                .library
+                .as_ref()
+                .unwrap()
+                .sidecar_pause_gate()
+                .is_paused()
         );
 
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);

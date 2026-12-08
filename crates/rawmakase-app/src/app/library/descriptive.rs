@@ -7,7 +7,7 @@ use super::core::LibraryCore;
 use super::place::Place;
 use super::undo_commands::Metadata;
 use crate::app::formatting::plural;
-use crate::catalog::{MetadataSnapshot, PhotoId};
+use crate::catalog::{EditRowSnapshot, MetadataSnapshot, PhotoId};
 use crate::metadata::TextField;
 use anyhow::{Result, ensure};
 
@@ -33,6 +33,8 @@ pub struct Reread {
     /// is dropped once the catalog was read again meanwhile, as a photo's
     /// id may name another by then.
     generation: u64,
+    /// All background file reads have arrived and are waiting to commit.
+    done: bool,
 }
 
 pub use super::undo_commands::DescriptiveCommand;
@@ -154,6 +156,17 @@ impl LibraryCore {
         other: &[MetadataSnapshot],
         ratings: &[Metadata],
     ) -> Result<()> {
+        self.restore_descriptive_with_edits(values, other, ratings, &[])
+    }
+    /// [`Self::restore_descriptive`], also restoring raw edit rows when Read
+    /// Metadata from Files replaced photos' develop settings.
+    pub(crate) fn restore_descriptive_with_edits(
+        &mut self,
+        values: &[MetadataSnapshot],
+        other: &[MetadataSnapshot],
+        ratings: &[Metadata],
+        edits: &[EditRowSnapshot],
+    ) -> Result<()> {
         // A photo removed since (a virtual copy) is left out.
         let values: Vec<MetadataSnapshot> = values
             .iter()
@@ -166,7 +179,16 @@ impl LibraryCore {
             .filter(|(id, ..)| self.photo(*id).is_some())
             .cloned()
             .collect();
-        self.session.restore_descriptive(&values, other, &ratings)?;
+        let edits: Vec<EditRowSnapshot> = edits
+            .iter()
+            .filter(|e| self.photo(e.photo).is_some())
+            .cloned()
+            .collect();
+        self.session
+            .restore_descriptive_with_edits(&values, other, &ratings, &edits)?;
+        if !edits.is_empty() {
+            self.edits_changed(edits.iter().map(|e| e.photo));
+        }
         self.resort_by_capture_time();
         self.filter();
         self.ui_signals.fields_reload = true;
@@ -229,6 +251,7 @@ impl LibraryCore {
             report: Default::default(),
             place: self.place(),
             generation: self.session.generation(),
+            done: false,
         });
         Ok(())
     }
@@ -244,7 +267,7 @@ impl LibraryCore {
             }
             self.messages
                 .note("Read Metadata from Files stopped; nothing was read");
-            self.reread_finished = true;
+            self.reread_finished = Some(Vec::new());
         }
     }
     /// [`Self::poll_reread`], for the app's tests.
@@ -252,45 +275,92 @@ impl LibraryCore {
     pub fn poll_reread_for_tests(&mut self) {
         self.poll_reread();
     }
-    /// Takes in what the files read so far had, and once all are read,
-    /// writes it as one command.
-    pub fn poll_reread(&mut self) {
+    /// [`Self::reread_is_ready`], for the app's tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reread_is_ready_for_tests(&self) -> bool {
+        self.reread_is_ready()
+    }
+    /// Drains any completed file reads from the background worker without
+    /// committing to the catalog yet. Returns whether all files have been read
+    /// and are ready to commit.
+    pub(crate) fn poll_reread_batch(&mut self) -> bool {
         let Some(reread) = &mut self.reread else {
-            return;
+            return false;
         };
-        let (batch, done) = reread.reader.poll();
-        for (id, ((read, report), location)) in batch {
-            if let Some(location) = location {
-                reread.locations.push((id, location));
+        if !reread.done {
+            let (batch, done) = reread.reader.poll();
+            for (id, ((read, report), location)) in batch {
+                if let Some(location) = location {
+                    reread.locations.push((id, location));
+                }
+                reread.report.unreadable.extend(report.unreadable);
+                reread.report.ignored.extend(report.ignored);
+                if let Some(read) = read
+                    && let Some(path) = reread.paths.get(&id)
+                {
+                    reread.read.push((id, path.clone(), read));
+                }
             }
-            reread.report.unreadable.extend(report.unreadable);
-            reread.report.ignored.extend(report.ignored);
-            if let Some(read) = read
-                && let Some(path) = reread.paths.get(&id)
-            {
-                reread.read.push((id, path.clone(), read));
+            if done {
+                reread.done = true;
             }
         }
-        if !done {
-            return;
+        reread.done
+    }
+    /// Whether all files for Read Metadata from Files have been read and are
+    /// ready to commit.
+    pub(crate) fn reread_is_ready(&self) -> bool {
+        self.reread.as_ref().is_some_and(|r| r.done)
+    }
+    /// Takes a completed Read Metadata from Files batch out of the library so
+    /// the caller can flush dirty Develop edits and settle waiting Auto Sync
+    /// batches (while [`Self::rereading`] is `false`) before passing it to
+    /// [`Self::finish_ready_reread`].
+    pub fn take_ready_reread(&mut self) -> Option<Reread> {
+        if self.reread_is_ready() {
+            self.reread.take()
+        } else {
+            None
         }
-        let reread = self.reread.take().unwrap();
-        if let Err(e) = self.finish_reread(reread) {
-            self.messages.fail(format!("Metadata not read: {e:#}"));
-        }
+    }
+    /// Commits a ready Read Metadata from Files batch to the catalog (after
+    /// any dirty Develop edit, in-flight autosave, and waiting Auto Sync have
+    /// been flushed), or aborts it with `abort_reason`.
+    pub fn finish_ready_reread(&mut self, reread: Reread, abort_reason: Option<&str>) {
+        let edited = if let Some(reason) = abort_reason {
+            self.messages.fail(reason);
+            Vec::new()
+        } else {
+            match self.finish_reread(reread) {
+                Ok(edited) => edited,
+                Err(e) => {
+                    self.messages.fail(format!("Metadata not read: {e:#}"));
+                    Vec::new()
+                }
+            }
+        };
         if !self.reads_suspended {
             self.sidecar_writer.set_paused(false);
             if self.session.sidecar_settings().auto_write {
                 self.sidecar_writer.nudge_auto();
             }
         }
-        self.reread_finished = true;
+        self.reread_finished = Some(edited);
     }
-    fn finish_reread(&mut self, reread: Reread) -> Result<()> {
+    /// Takes in what the files read so far had, and once all are read,
+    /// writes it as one command.
+    pub fn poll_reread(&mut self) {
+        if self.poll_reread_batch()
+            && let Some(reread) = self.take_ready_reread()
+        {
+            self.finish_ready_reread(reread, None);
+        }
+    }
+    fn finish_reread(&mut self, reread: Reread) -> Result<Vec<PhotoId>> {
         if reread.generation != self.session.generation() {
             self.messages
                 .warn("The catalog changed while its files were read; nothing was read");
-            return Ok(());
+            return Ok(Vec::new());
         }
         // Photos removed, or made copies, while their files were read are
         // left out: copies are never read.
@@ -308,6 +378,7 @@ impl LibraryCore {
         let wanted: std::collections::HashSet<PhotoId> = ids.iter().copied().collect();
         let before = self.session.catalog().metadata_snapshot(&ids)?;
         let ratings_before = self.ratings_by_id(&wanted);
+        let all_edits_before = self.session.catalog().edit_row_snapshots(&ids)?;
         // A location the catalog has, or that was removed, stays.
         let locations: Vec<_> = reread
             .locations
@@ -317,6 +388,20 @@ impl LibraryCore {
         let mut report = reread.report;
         let written = self.session.apply_file_metadata(&ids, &read, &locations)?;
         report.unreadable.extend(written.unreadable);
+        let all_edits_after = self.session.catalog().edit_row_snapshots(&ids)?;
+        let mut edits_before = Vec::new();
+        let mut edits_after = Vec::new();
+        let mut edited_ids = Vec::new();
+        for (b, a) in all_edits_before.into_iter().zip(all_edits_after) {
+            if b != a {
+                edited_ids.push(a.photo);
+                edits_before.push(b);
+                edits_after.push(a);
+            }
+        }
+        if !edited_ids.is_empty() {
+            self.edits_changed(edited_ids.iter().copied());
+        }
         self.resort_by_capture_time();
         self.filter();
         let after = self.session.catalog().metadata_snapshot(&ids)?;
@@ -335,7 +420,7 @@ impl LibraryCore {
                 .done_with_detail(summary.clone(), report.details());
         }
         self.ui_signals.fields_reload = true;
-        if before != after || ratings_before != ratings_after {
+        if before != after || ratings_before != ratings_after || !edits_before.is_empty() {
             self.changes.descriptive.push(
                 DescriptiveCommand::new(
                     crate::app::shell::undo_log::sequence(),
@@ -345,10 +430,11 @@ impl LibraryCore {
                     reread.place,
                     summary,
                 )
-                .with_ratings(ratings_before, ratings_after),
+                .with_ratings(ratings_before, ratings_after)
+                .with_edits(edits_before, edits_after),
             );
         }
-        Ok(())
+        Ok(edited_ids)
     }
     /// Rating, flag and label of the photos in `wanted`, by id.
     fn ratings_by_id(&self, wanted: &std::collections::HashSet<PhotoId>) -> Vec<Metadata> {

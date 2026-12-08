@@ -29,10 +29,172 @@ fn child_text(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
             .to_string(),
     )
 }
+/// Outcome of inspecting an XMP packet for unapplied Camera Raw / Lightroom
+/// develop settings (`crs:*`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DevelopXmp {
+    /// The packet contains no `crs:*` develop settings (for example a
+    /// descriptive-only sidecar, or metadata/label-only `crs:` tags). A
+    /// sidecar with `Absent` allows falling back to embedded XMP.
+    Absent,
+    /// The packet carries unapplied `crs:*` develop settings.
+    Present(String),
+    /// The packet explicitly suppresses develop settings (`crs:HasSettings="False"`
+    /// or `crs:AlreadyApplied="True"`). A sidecar with `Suppressed` must not
+    /// fall back to embedded XMP develop settings.
+    Suppressed,
+}
+
+/// Reads a simple scalar `crs:` attribute or text-only child element across all
+/// same-subject `descriptions` (child elements override attributes, matching
+/// [`parse_descriptions`]).
+fn crs_scalar_in<'a>(descriptions: &[roxmltree::Node<'a, 'a>], name: &str) -> Option<&'a str> {
+    let mut value = None;
+    for &d in descriptions {
+        if let Some(attr) = d.attribute((CRS, name)) {
+            value = Some(attr);
+        }
+    }
+    for &d in descriptions {
+        for n in d.children().filter(|n| {
+            n.is_element()
+                && n.tag_name().namespace() == Some(CRS)
+                && n.tag_name().name() == name
+                && !n.children().any(|c| c.is_element())
+        }) {
+            if let Some(text) = n.text() {
+                value = Some(text.trim());
+            }
+        }
+    }
+    value
+}
+
+fn parse_crs_bool(key: &str, raw: Option<&str>) -> Result<Option<bool>> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    match s.to_ascii_lowercase().as_str() {
+        "true" | "1" => Ok(Some(true)),
+        "false" | "0" => Ok(Some(false)),
+        _ => anyhow::bail!("Invalid boolean {key}"),
+    }
+}
+
 pub fn parse(path: &Path, text: &str) -> Result<Preset> {
-    ensure!(text.len() < 8_000_000, "XMP file too large");
-    // A specific malformed export in this collection repeats the Group close tag.
-    // Repair only consecutive duplicate Group closes; never rewrite the source file.
+    parse_inner(path, text, false)
+}
+
+/// Parses an XMP packet known to belong to a specific photo (for example a
+/// sidecar beside the photo or embedded in it), applying photo-settings rules
+/// even when the writer omitted `photoshop:SidecarForExtension`.
+pub fn parse_photo_settings(path: &Path, text: &str) -> Result<Preset> {
+    parse_inner(path, text, true)
+}
+
+/// Inspects `text` for unapplied Camera Raw / Lightroom develop settings
+/// (`crs:*`) in a single XML parse.
+///
+/// Packets explicitly marked `crs:AlreadyApplied="True"` (such as
+/// Lightroom-exported JPEGs/TIFFs whose edits are baked into the pixels) or
+/// `crs:HasSettings="False"` return [`DevelopXmp::Suppressed`] before parsing
+/// curves, looks, or local edits. Packets with no `crs:*` description or only
+/// metadata/empty/skipped `crs:*` elements return [`DevelopXmp::Absent`].
+/// Malformed `crs:*` data on an active packet returns an error.
+pub fn extract_develop_xmp(text: &str) -> Result<DevelopXmp> {
+    ensure!(
+        text.len() <= super::sidecar::MAX_SIDECAR_BYTES,
+        "XMP file too large"
+    );
+    let (normalized, repaired) = repair_duplicate_group_close(text);
+    let doc = roxmltree::Document::parse(&normalized)?;
+    let descriptions = find_crs_descriptions(&doc);
+    if descriptions.is_empty() {
+        return Ok(DevelopXmp::Absent);
+    }
+    if parse_crs_bool(
+        "AlreadyApplied",
+        crs_scalar_in(&descriptions, "AlreadyApplied"),
+    )? == Some(true)
+    {
+        return Ok(DevelopXmp::Suppressed);
+    }
+    let has_settings_flag =
+        parse_crs_bool("HasSettings", crs_scalar_in(&descriptions, "HasSettings"))?;
+    if has_settings_flag == Some(false) {
+        return Ok(DevelopXmp::Suppressed);
+    }
+    let preset = parse_descriptions(Path::new("sidecar.xmp"), &descriptions, repaired, true)?;
+    let has_crop_flag = super::boolean(&preset.settings, "HasCrop")?;
+    let has_settings = has_settings_flag == Some(true)
+        || has_crop_flag == Some(true)
+        || !preset.curves.is_empty()
+        || !preset.look.is_empty()
+        || !preset.local.is_empty()
+        || !preset.blockers.is_empty()
+        || preset.settings.keys().any(|k| !super::is_metadata_key(k));
+    if has_settings {
+        Ok(DevelopXmp::Present(
+            text.trim_start_matches('\u{feff}').trim().to_string(),
+        ))
+    } else {
+        Ok(DevelopXmp::Absent)
+    }
+}
+
+/// Whether `xmp` is named as a sidecar beside `photo`: `<photo>.xmp` for any
+/// format, or `<stem>.xmp` when `photo` is a RAW file (case-insensitive).
+pub fn is_sidecar_for_photo(xmp: &Path, photo: &Path) -> bool {
+    let (Some(xmp_name), Some(photo_name)) = (
+        xmp.file_name().and_then(|n| n.to_str()),
+        photo.file_name().and_then(|n| n.to_str()),
+    ) else {
+        return false;
+    };
+    let Some(base) = xmp_name
+        .strip_suffix(".xmp")
+        .or_else(|| xmp_name.strip_suffix(".XMP"))
+        .or_else(|| {
+            xmp_name
+                .len()
+                .checked_sub(4)
+                .filter(|&i| {
+                    xmp_name.is_char_boundary(i) && xmp_name[i..].eq_ignore_ascii_case(".xmp")
+                })
+                .map(|i| &xmp_name[..i])
+        })
+    else {
+        return false;
+    };
+    fn norm_parent(p: &Path) -> &Path {
+        match p.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        }
+    }
+    let (pa, pb) = (norm_parent(xmp), norm_parent(photo));
+    let same_dir = pa == pb
+        || matches!(
+            (std::fs::canonicalize(pa), std::fs::canonicalize(pb)),
+            (Ok(ca), Ok(cb)) if ca == cb
+        );
+    if !same_dir {
+        return false;
+    }
+    if base.eq_ignore_ascii_case(photo_name) {
+        return true;
+    }
+    if crate::storage::is_raw(photo)
+        && let Some(stem) = photo.file_stem().and_then(|s| s.to_str())
+    {
+        return base.eq_ignore_ascii_case(stem);
+    }
+    false
+}
+
+/// Repairs consecutive duplicate `</crs:Group>` closing tags found in one
+/// malformed preset collection without modifying the source file.
+fn repair_duplicate_group_close(text: &str) -> (String, bool) {
     let mut normalized = String::with_capacity(text.len());
     let mut previous = "";
     let mut repaired = false;
@@ -46,35 +208,75 @@ pub fn parse(path: &Path, text: &str) -> Result<Preset> {
         normalized.push('\n');
         previous = trimmed;
     }
-    let doc = roxmltree::Document::parse(&normalized)?;
-    let description = doc
-        .descendants()
-        .find(|n| {
-            n.has_tag_name((RDF, "Description"))
-                && (n.attributes().any(|a| a.namespace() == Some(CRS))
-                    || n.children().any(|c| c.tag_name().namespace() == Some(CRS)))
-                && n.parent().is_some_and(|p| p.has_tag_name((RDF, "RDF")))
-        })
-        .context("No top-level XMP description")?;
-    let sidecar = description
-        .attribute((PHOTOSHOP, "SidecarForExtension"))
-        .is_some();
-    let mut settings: BTreeMap<_, _> = description
-        .attributes()
-        .filter(|a| a.namespace() == Some(CRS))
-        .map(|a| (a.name().to_string(), a.value().to_string()))
-        .collect();
-    // RAWmakase's own settings, under their prefix so no Camera Raw name meets them,
-    // as attributes or as elements holding their value, in this description or
-    // another of the same subject (ExifTool writes each namespace in its own).
-    let about = description.attribute((RDF, "about")).unwrap_or("");
-    for d in description
+    (normalized, repaired)
+}
+
+/// Collects every top-level `<rdf:Description>` sharing the RDF subject
+/// (`rdf:about`) of the first description carrying `crs:` properties, so
+/// packets split across multiple descriptions for the same photo (e.g.
+/// ExifTool output) are inspected as one subject without mixing distinct
+/// subjects.
+fn find_crs_descriptions<'a>(doc: &'a roxmltree::Document<'a>) -> Vec<roxmltree::Node<'a, 'a>> {
+    let Some(first) = doc.descendants().find(|n| {
+        n.has_tag_name((RDF, "Description"))
+            && (n.attributes().any(|a| a.namespace() == Some(CRS))
+                || n.children().any(|c| c.tag_name().namespace() == Some(CRS)))
+            && n.parent().is_some_and(|p| p.has_tag_name((RDF, "RDF")))
+    }) else {
+        return Vec::new();
+    };
+    let about = first.attribute((RDF, "about")).unwrap_or("");
+    first
         .parent()
         .into_iter()
         .flat_map(|rdf| rdf.children())
         .filter(|n| n.has_tag_name((RDF, "Description")))
         .filter(|n| n.attribute((RDF, "about")).unwrap_or("") == about)
-    {
+        .collect()
+}
+
+fn parse_inner(path: &Path, text: &str, force_sidecar: bool) -> Result<Preset> {
+    ensure!(
+        text.len() <= super::sidecar::MAX_SIDECAR_BYTES,
+        "XMP file too large"
+    );
+    let (normalized, repaired) = repair_duplicate_group_close(text);
+    let doc = roxmltree::Document::parse(&normalized)?;
+    let descriptions = find_crs_descriptions(&doc);
+    ensure!(!descriptions.is_empty(), "No top-level XMP description");
+    let preset = parse_descriptions(path, &descriptions, repaired, force_sidecar)?;
+    ensure!(
+        !preset.settings.is_empty()
+            || !preset.curves.is_empty()
+            || (force_sidecar
+                && (!preset.local.is_empty()
+                    || !preset.look.is_empty()
+                    || !preset.blockers.is_empty())),
+        "No camera settings"
+    );
+    Ok(preset)
+}
+
+fn parse_descriptions(
+    path: &Path,
+    descriptions: &[roxmltree::Node<'_, '_>],
+    repaired: bool,
+    force_sidecar: bool,
+) -> Result<Preset> {
+    let sidecar = force_sidecar
+        || descriptions
+            .iter()
+            .any(|d| d.attribute((PHOTOSHOP, "SidecarForExtension")).is_some());
+    let mut settings = BTreeMap::new();
+    for &d in descriptions {
+        settings.extend(
+            d.attributes()
+                .filter(|a| a.namespace() == Some(CRS))
+                .map(|a| (a.name().to_string(), a.value().to_string())),
+        );
+        // RAWmakase's own settings, under their prefix so no Camera Raw name meets them,
+        // as attributes or as elements holding their value, in this description or
+        // another of the same subject (ExifTool writes each namespace in its own).
         settings.extend(
             d.attributes()
                 .filter(|a| a.namespace() == Some(RAWMAKASE))
@@ -101,8 +303,9 @@ pub fn parse(path: &Path, text: &str) -> Result<Preset> {
     let mut blockers = Vec::new();
     let mut look = String::new();
     let mut local = BTreeMap::new();
-    for node in description
-        .children()
+    for node in descriptions
+        .iter()
+        .flat_map(|d| d.children())
         .filter(|n| n.is_element() && n.tag_name().namespace() == Some(CRS))
     {
         let name = node.tag_name().name();
@@ -221,8 +424,9 @@ pub fn parse(path: &Path, text: &str) -> Result<Preset> {
             blockers.push(format!("Unsupported structured setting: {name}"));
         }
     }
-    let name = child_text(description, "Name")
-        .filter(|s| !s.is_empty())
+    let name = descriptions
+        .iter()
+        .find_map(|&d| child_text(d, "Name").filter(|s| !s.is_empty()))
         .or_else(|| settings.get("Name").cloned())
         .unwrap_or_else(|| {
             path.file_stem()
@@ -236,15 +440,16 @@ pub fn parse(path: &Path, text: &str) -> Result<Preset> {
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
-    let group = child_text(description, "Group")
-        .filter(|s| !s.is_empty())
+    let group = descriptions
+        .iter()
+        .find_map(|&d| child_text(d, "Group").filter(|s| !s.is_empty()))
         .unwrap_or(fallback);
     let id = path.to_string_lossy().to_string();
     let mut notes = Vec::new();
     if repaired {
         notes.push("Recovered duplicated XML Group closing tag; original file unchanged".into());
     }
-    let preset = Preset {
+    Ok(Preset {
         photo_settings: sidecar,
         id,
         name,
@@ -257,10 +462,5 @@ pub fn parse(path: &Path, text: &str) -> Result<Preset> {
         notes,
         local,
         builtin: false,
-    };
-    ensure!(
-        !preset.settings.is_empty() || !preset.curves.is_empty(),
-        "No camera settings"
-    );
-    Ok(preset)
+    })
 }

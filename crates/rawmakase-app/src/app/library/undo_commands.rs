@@ -3,8 +3,8 @@
 use super::place::Place;
 use crate::app::develop::auto_kind::AutoKind;
 use crate::catalog::{
-    CatalogLocation, CollectionId, KeywordChange, Member, MetadataSnapshot, Photo, PhotoId,
-    RemovedCollections, SavedHistory, SmartRules, StackState,
+    CatalogLocation, CollectionId, EditRowSnapshot, KeywordChange, Member, MetadataSnapshot, Photo,
+    PhotoId, RemovedCollections, SavedHistory, SmartRules, StackState,
 };
 use crate::edit_session::history::Step;
 use crate::model::recipe::Recipe;
@@ -186,6 +186,10 @@ pub struct DescriptiveCommand {
     /// Metadata from Files); empty otherwise.
     pub ratings_before: Vec<Metadata>,
     pub ratings_after: Vec<Metadata>,
+    /// Edit rows replaced by Read Metadata from Files when sidecar or embedded
+    /// XMP carried develop settings; empty otherwise.
+    pub(crate) edits_before: Vec<EditRowSnapshot>,
+    pub(crate) edits_after: Vec<EditRowSnapshot>,
     /// What changed, as the status line said it.
     pub summary: String,
 }
@@ -208,6 +212,8 @@ impl DescriptiveCommand {
             place_after,
             ratings_before: Vec::new(),
             ratings_after: Vec::new(),
+            edits_before: Vec::new(),
+            edits_after: Vec::new(),
             summary,
         }
     }
@@ -216,6 +222,18 @@ impl DescriptiveCommand {
         Self {
             ratings_before: before,
             ratings_after: after,
+            ..self
+        }
+    }
+    /// The change, replacing photos' develop edits too.
+    pub(crate) fn with_edits(
+        self,
+        before: Vec<EditRowSnapshot>,
+        after: Vec<EditRowSnapshot>,
+    ) -> Self {
+        Self {
+            edits_before: before,
+            edits_after: after,
             ..self
         }
     }

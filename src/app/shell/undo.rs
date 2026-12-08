@@ -128,6 +128,11 @@ impl Editor {
                     self.develop_catalog_photo(photo);
                     true
                 }
+                CoreUndoOutcome::AppliedRefreshEdits(ids) => {
+                    self.refresh_previews(&ids);
+                    self.reopen_synced(&ids);
+                    true
+                }
                 CoreUndoOutcome::Failed => false,
                 CoreUndoOutcome::NeedsFrontend => self.apply_frontend(&command, direction),
             }

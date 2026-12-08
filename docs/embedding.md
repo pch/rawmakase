@@ -780,3 +780,6 @@ change to the listing comes with a line here.
   `Context`, `Photo`, the editor's handles and `ExportRequest` stay
   `UnwindSafe` and `RefUnwindSafe` with a `gpu-*` feature or `ai-denoise`,
   where they had lost them.
+- **Photo sidecar XMP without `SidecarForExtension`** (#1563):
+  `Context::load_photo_settings` reads an XMP sidecar under photo-settings rules
+  even when its writer omitted `photoshop:SidecarForExtension`.

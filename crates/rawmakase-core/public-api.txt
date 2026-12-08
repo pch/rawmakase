@@ -330,6 +330,7 @@ pub fn rawmakase_core::Context::cache_dir(&self) -> core::option::Option<&std::p
 pub fn rawmakase_core::Context::data_dirs(&self) -> &[std::path::PathBuf]
 pub fn rawmakase_core::Context::gpu_adapter(&self) -> rawmakase_core::Result<wgpu_types::adapter::AdapterInfo>
 impl rawmakase_core::Context
+pub fn rawmakase_core::Context::load_photo_settings(&self, impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<rawmakase_core::Preset>
 pub fn rawmakase_core::Context::load_preset(&self, impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<rawmakase_core::Preset>
 pub fn rawmakase_core::Context::presets(&self) -> (alloc::vec::Vec<rawmakase_core::Preset>, alloc::vec::Vec<alloc::string::String>)
 pub fn rawmakase_core::Context::recipe_from_preset(&self, impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<rawmakase_core::Recipe>

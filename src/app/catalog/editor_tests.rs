@@ -925,3 +925,196 @@ fn relinked_ready_catalog_starts_background_reads() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// Running Read Metadata from Files while a photo is open in Develop reloads
+/// Develop with the sidecar's develop settings, and Undo/Redo restores the
+/// previous edit in Develop as one step (#1563).
+#[test]
+fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus/charts/synthetic-d65.dng");
+    let dng = photos.join("DSC_0001.dng");
+    std::fs::copy(&chart, &dng)?;
+    let catalog_path = dir.path().join("Photos.rawmakase");
+    let mut c = crate::catalog::Catalog::create(&catalog_path)?;
+    c.add_folder(&photos)?;
+    let photo = c.photos()?.into_iter().next().unwrap();
+    drop(c);
+
+    let ctx = egui::Context::default();
+    let library = crate::app::library::Library::load(&catalog_path, ctx.clone())?;
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    editor.core.set_raw_defaults(std::sync::Arc::new(
+        crate::raw_defaults::DevelopDefaults::with_presets(Default::default(), |_| None),
+    ));
+    editor.set_library(library);
+
+    let wait_open = |editor: &mut Editor, ctx: &egui::Context| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while editor.core.document.full().is_none()
+            || editor.core.document.pending_lightroom.is_some()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "photo did not finish opening"
+            );
+            editor.events(ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+
+    // Open in Develop and verify starting defaults (exposure 0).
+    editor.open_raw(photo.path.clone(), Some(photo.id));
+    wait_open(&mut editor, &ctx);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.0);
+
+    // Write an LRTimelapse-style sidecar (no photoshop:SidecarForExtension)
+    // and run Read Metadata from Files.
+    std::fs::write(
+        photos.join("DSC_0001.xmp"),
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description
+                    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    xmp:Rating="4"
+                    crs:WhiteBalance="Custom"
+                    crs:Temperature="4034"
+                    crs:Tint="+20"
+                    crs:Exposure2012="+0.75"
+                    crs:HasSettings="True"
+                    crs:ChromaticAberrationB="0"
+                    crs:ChromaticAberrationR="0"
+                    crs:Defringe="0"
+                    crs:LensProfileChromaticAberrationScale="0"
+                    crs:ToneMapStrength="0"/>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )?;
+    editor
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .read_metadata_from_files(&[photo.id])?;
+
+    // Drive frames until Read Metadata from Files completes and reopens Develop.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while editor.core.library.as_ref().unwrap().rereading() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "reread did not finish"
+        );
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            editor.draw(ui);
+        })
+        .textures_delta
+        .clear();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    wait_open(&mut editor, &ctx);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.75);
+    assert_eq!(editor.core.document.edit.recipe().temperature, 4034.0);
+    assert_eq!(editor.core.document.edit.recipe().tint, 20.0);
+
+    // Undo restores the pre-reread state in Develop; Redo puts the sidecar edit back.
+    // Headless `step_undo_core` must defer descriptive commands that also touch
+    // develop edits to the frontend (`NeedsFrontend`), leaving the command on the log.
+    editor.sync_undo();
+    assert_eq!(
+        editor.core.step_undo_core(false),
+        rawmakase_app::app::shell::undo_core::UndoStepOutcome::NeedsFrontend
+    );
+    assert!(editor.command_history(false));
+    wait_open(&mut editor, &ctx);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.0);
+
+    assert!(editor.command_history(true));
+    wait_open(&mut editor, &ctx);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.75);
+
+    // An unsaved Develop edit made before Read Metadata from Files commits is
+    // flushed first so Undo restores that edit instead of losing it.
+    editor.core.document.edit.setup_mut().exposure = -0.5;
+    editor.core.document.edit.save_state_mut().mark_changed();
+    std::fs::write(
+        photos.join("DSC_0001.xmp"),
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description
+                    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    crs:Exposure2012="+1.25"
+                    crs:HasSettings="True"/>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )?;
+    editor
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .read_metadata_from_files(&[photo.id])?;
+    // A modal file dialog (`ChoosingFile`) defers committing the ready reread
+    // until the dialog closes so `reopen_synced` -> `load_raw` succeeds.
+    assert!(editor.core.activity.begin_dialog());
+    let wait_ready = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .reread_is_ready_for_tests()
+    {
+        assert!(
+            std::time::Instant::now() < wait_ready,
+            "reread worker did not finish"
+        );
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            editor.draw(ui);
+        })
+        .textures_delta
+        .clear();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // Draw another frame while the ready reread is blocked by `ChoosingFile`.
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        editor.draw(ui);
+    })
+    .textures_delta
+    .clear();
+    assert!(
+        editor.core.library.as_ref().unwrap().rereading(),
+        "reread must wait while ChoosingFile dialog is open"
+    );
+    editor.core.activity.finish_dialog();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while editor.core.library.as_ref().unwrap().rereading() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "second reread did not finish"
+        );
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            editor.draw(ui);
+        })
+        .textures_delta
+        .clear();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    wait_open(&mut editor, &ctx);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 1.25);
+
+    editor.sync_undo();
+    assert!(editor.command_history(false));
+    wait_open(&mut editor, &ctx);
+    assert_eq!(editor.core.document.edit.recipe().exposure, -0.5);
+    Ok(())
+}

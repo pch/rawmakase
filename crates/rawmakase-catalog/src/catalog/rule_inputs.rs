@@ -191,13 +191,13 @@ impl Catalog {
                         facts.grayscale =
                             recipe.treatment() == crate::model::recipe::Treatment::BlackWhite;
                     }
-                } else if let Some(fields) = e
+                } else if let Some((cropped, grayscale)) = e
                     .lightroom
                     .as_deref()
-                    .and_then(|t| rawmakase_interop::lr_develop::develop_fields(t).ok())
+                    .and_then(rawmakase_interop::lr_develop::edit_facts)
                 {
-                    facts.cropped = fields.get("HasCrop").is_some_and(|v| v.trim() == "true");
-                    facts.grayscale = rawmakase_interop::lr_develop::grayscale(&fields);
+                    facts.cropped = cropped;
+                    facts.grayscale = grayscale;
                 }
                 (e.id, facts)
             })

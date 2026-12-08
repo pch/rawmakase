@@ -711,10 +711,33 @@ impl Editor {
         self.tick_visible_after_frame();
         // Strictly view-driven: opens the folder-sync review modal once ready.
         self.open_folder_sync_review_if_ready();
+        if !self.core.activity.is_busy()
+            && self.core.importing.is_none()
+            && let Some(reread) = self
+                .core
+                .library
+                .as_mut()
+                .and_then(|library| library.take_ready_reread())
+        {
+            // Flush any dirty Develop edit, wait for any in-flight autosave,
+            // and settle waiting Auto Sync batches (now unheld because
+            // `take_ready_reread` cleared `library.reread`) before committing
+            // Read Metadata from Files so Undo snapshots the latest edits and
+            // neither autosave nor Auto Sync can race or overwrite the result.
+            let abort_reason = (!self.flush())
+                .then_some("Metadata not read: unsaved changes could not be saved first.");
+            if let Some(library) = &mut self.core.library {
+                library.finish_ready_reread(reread, abort_reason);
+            }
+        }
         if let Some(library) = &mut self.core.library
-            && library.take_reread_finished()
+            && let Some(edited) = library.take_reread_finished()
         {
             self.core.messages.absorb(&mut library.messages);
+            if !edited.is_empty() {
+                self.refresh_previews(&edited);
+                self.reopen_synced(&edited);
+            }
             // Reading metadata can bring in the reference photo's Lightroom edit.
             self.load_reference();
         }

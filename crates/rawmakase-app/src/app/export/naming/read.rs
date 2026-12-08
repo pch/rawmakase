@@ -286,6 +286,7 @@ fn file_names(path: &std::path::Path) -> (FileText, FileFacts) {
     use crate::metadata::Value;
     let xmp = crate::catalog_session::read_file_metadata(path)
         .0
+        .map(|m| m.descriptive)
         .unwrap_or_default();
     let lang = |value: Option<Value<crate::metadata::LangAlt>>| match value? {
         Value::Set(langs) => Some(langs.default_text().unwrap_or_default().to_string()),
@@ -414,7 +415,10 @@ pub fn read_new_photo(
     fill(&mut fields, read, false);
     // What the catalog will have of it once added, as Add Folder reads it:
     // its rating, label and keywords from its sidecar or its own XMP.
-    if let Some(xmp) = crate::catalog_session::read_file_metadata(path).0 {
+    if let Some(xmp) = crate::catalog_session::read_file_metadata(path)
+        .0
+        .map(|m| m.descriptive)
+    {
         fields.rating = xmp.rating.unwrap_or(0);
         fields.label = xmp.label.unwrap_or_default();
         let mut keywords: Vec<String> = xmp

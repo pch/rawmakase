@@ -2,7 +2,9 @@
 //! copies with their Copy Names: changes to the catalog
 //! that the session's lists must follow.
 use super::CatalogSession;
-use crate::catalog::{FileMetadata, Merge, MetadataSnapshot, PhotoId, SidecarReport};
+use crate::catalog::{
+    EditRowSnapshot, FileMetadata, Merge, MetadataSnapshot, PhotoId, SidecarReport,
+};
 use crate::metadata::TextField;
 use anyhow::Result;
 use std::path::PathBuf;
@@ -124,13 +126,30 @@ impl CatalogSession {
         other: &[MetadataSnapshot],
         ratings: &[(PhotoId, i32, i32, String)],
     ) -> Result<()> {
+        self.restore_descriptive_with_edits(values, other, ratings, &[])
+    }
+    /// [`Self::restore_descriptive`], also restoring raw edit rows in the same
+    /// transaction when Read Metadata from Files replaced develop settings.
+    pub(crate) fn restore_descriptive_with_edits(
+        &mut self,
+        values: &[MetadataSnapshot],
+        other: &[MetadataSnapshot],
+        ratings: &[(PhotoId, i32, i32, String)],
+        edits: &[EditRowSnapshot],
+    ) -> Result<()> {
         self.changed();
-        self.catalog.restore_metadata(values, other)?;
+        self.catalog
+            .restore_metadata_with_edits(values, other, edits)?;
         self.note_sidecar_dirty();
         if !ratings.is_empty() {
             self.set_ratings(ratings)?;
         }
-        let ids: Vec<PhotoId> = values.iter().map(|s| s.photo).collect();
+        let mut ids: Vec<PhotoId> = values.iter().map(|s| s.photo).collect();
+        for edit in edits {
+            if !ids.contains(&edit.photo) {
+                ids.push(edit.photo);
+            }
+        }
         self.refresh_photos(&ids)
     }
     /// Makes `edit` to the Keyword List; an error means nothing changed.

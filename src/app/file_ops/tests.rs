@@ -444,7 +444,7 @@ fn what_files_said_before_the_catalog_was_read_again_is_dropped() -> anyhow::Res
     // Another change read the catalog again meanwhile.
     library.refresh()?;
     let until = Instant::now() + Duration::from_secs(10);
-    while !library.take_reread_finished() && Instant::now() < until {
+    while library.take_reread_finished().is_none() && Instant::now() < until {
         library.poll_reread_for_tests();
         std::thread::sleep(Duration::from_millis(5));
     }

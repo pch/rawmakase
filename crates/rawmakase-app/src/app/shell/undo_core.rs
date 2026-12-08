@@ -13,7 +13,7 @@ use std::time::Instant;
 
 /// Low-level outcome of [`AppCore::apply_core_command`], shared by both
 /// headless callers ([`AppCore::step_undo_core`]) and GUI frontends (`Editor`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoreUndoOutcome {
     /// Applied completely in place.
     Applied,
@@ -24,6 +24,10 @@ pub enum CoreUndoOutcome {
     /// Develop, and that photo is not currently open so the frontend should
     /// open it.
     AppliedOpenDevelop(PhotoId),
+    /// Applied a Library metadata command that also restored photos' develop
+    /// edits; a GUI frontend should refresh their previews and reopen the
+    /// photo open in Develop if it is among them.
+    AppliedRefreshEdits(Vec<PhotoId>),
     /// Writing to the catalog failed (error reported in `AppCore::messages`).
     Failed,
     /// Requires frontend orchestration (`Command::Sync`, `Command::Develop`
@@ -210,11 +214,12 @@ impl AppCore {
                 })
             }
             Command::Descriptive(change) => {
-                let (values, other, ratings, place) = if redo {
+                let (values, other, ratings, edits, place) = if redo {
                     (
                         &change.after,
                         &change.before,
                         &change.ratings_after,
+                        &change.edits_after,
                         &change.place_after,
                     )
                 } else {
@@ -222,12 +227,20 @@ impl AppCore {
                         &change.before,
                         &change.after,
                         &change.ratings_before,
+                        &change.edits_before,
                         &change.place_before,
                     )
                 };
-                self.apply_library_core(verb, &change.summary, place, None, |library| {
-                    library.restore_descriptive(values, other, ratings)
-                })
+                let edited_ids: Vec<PhotoId> = edits.iter().map(|e| e.photo).collect();
+                let outcome =
+                    self.apply_library_core(verb, &change.summary, place, None, |library| {
+                        library.restore_descriptive_with_edits(values, other, ratings, edits)
+                    });
+                if outcome == CoreUndoOutcome::Applied && !edited_ids.is_empty() {
+                    CoreUndoOutcome::AppliedRefreshEdits(edited_ids)
+                } else {
+                    outcome
+                }
             }
             Command::Keywords(change) => {
                 let (rows, other) = if redo {
@@ -318,11 +331,22 @@ impl AppCore {
             }
             return UndoStepOutcome::Nothing;
         }
+        if matches!(
+            &command,
+            Command::Descriptive(c) if !c.edits_before.is_empty() || !c.edits_after.is_empty()
+        ) {
+            if redo {
+                self.undo_log.push_redo(command);
+            } else {
+                self.undo_log.push_undo(command);
+            }
+            return UndoStepOutcome::NeedsFrontend;
+        }
         let core_outcome = self.apply_core_command(&mut command, redo);
         let (applied, outcome) = match core_outcome {
-            CoreUndoOutcome::Applied | CoreUndoOutcome::AppliedDevelopInPlace => {
-                (true, UndoStepOutcome::Applied)
-            }
+            CoreUndoOutcome::Applied
+            | CoreUndoOutcome::AppliedDevelopInPlace
+            | CoreUndoOutcome::AppliedRefreshEdits(_) => (true, UndoStepOutcome::Applied),
             CoreUndoOutcome::AppliedOpenDevelop(id) => {
                 (true, UndoStepOutcome::NeedsDevelopPhoto(id))
             }
