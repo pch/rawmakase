@@ -4,11 +4,13 @@
 //! edit live here, and nowhere else writes those rows; a backend that
 //! detected conflicting edits would do it here.
 //!
-//! Seven operations: a checked save or clear ([`write_edit`]), of a photo
+//! Operations: a checked save or clear ([`write_edit`]), of a photo
 //! being added too ([`CheckedNew`]), an opaque copy for virtual copies
 //! ([`copy_edit`]), an opaque copy of another catalog's edits for Import
 //! from Catalog ([`copy_attached`]), a checked identity refresh for a file found moved
-//! ([`refresh_identity`]), removal with a virtual copy ([`delete_edits`]),
+//! ([`refresh_identity`]), writing or restoring sidecar Lightroom develop
+//! settings ([`write_sidecar_develop`], [`snapshot_edit_rows`], [`restore_edit_rows`]),
+//! removal with a virtual copy ([`delete_edits`]),
 //! and the catalog upgrade's migration of every stored edit and History
 //! ([`migrate_edits`], [`migrate_histories`]).
 use super::db::{LightroomWrite, Reads, Write, sql, sqlite_sql};
@@ -300,6 +302,173 @@ pub(super) fn copy_edit(w: &mut Write<'_>, from: PhotoId, to: PhotoId) -> Result
         ),
         &[&to, &from],
     )?;
+    Ok(())
+}
+
+/// One photo's edit rows as stored in the catalog, for Undo and Redo of
+/// Read Metadata from Files when a file's develop settings replace them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditRowSnapshot {
+    pub photo: PhotoId,
+    pub recipe: Option<String>,
+    pub export_options: Option<String>,
+    pub identity: Option<String>,
+    pub edited_at: Option<String>,
+    pub lightroom_develop: Option<String>,
+    pub local_edits: Option<String>,
+    pub develop_history: Option<Vec<u8>>,
+}
+
+/// Reads photo `id`'s raw edit columns (`photos`, `local_edits`,
+/// `develop_history`) without parsing them, so Undo and Redo can restore
+/// them verbatim.
+pub(super) fn snapshot_edit_rows(db: &impl Reads, id: PhotoId) -> Result<EditRowSnapshot> {
+    row! {
+        struct Columns {
+            recipe: Option<String>,
+            export_options: Option<String>,
+            identity: Option<String>,
+            edited_at: Option<String>,
+            lightroom_develop: Option<String>,
+        }
+    }
+    let columns: Columns = db.read_one(
+        sql!(
+            "SELECT recipe, export_options, identity, edited_at, lightroom_develop
+             FROM photos WHERE id=?"
+        ),
+        &[&id],
+    )?;
+    let local_edits: Option<String> =
+        db.read_optional(sql!("SELECT data FROM local_edits WHERE photo=?"), &[&id])?;
+    let develop_history: Option<Vec<u8>> = db.read_optional(
+        sql!("SELECT data FROM develop_history WHERE photo=?"),
+        &[&id],
+    )?;
+    Ok(EditRowSnapshot {
+        photo: id,
+        recipe: columns.recipe,
+        export_options: columns.export_options,
+        identity: columns.identity,
+        edited_at: columns.edited_at,
+        lightroom_develop: columns.lightroom_develop,
+        local_edits,
+        develop_history,
+    })
+}
+
+/// Applies Lightroom/Camera Raw develop settings read from a photo's XMP
+/// sidecar or embedded XMP packet.
+///
+/// With `overwrite == false` (Add Photo Folder), fills `lightroom_develop`
+/// only when empty and leaves any saved RAWmakase recipe untouched.
+/// With `overwrite == true` (Read Metadata from Files), replaces
+/// `lightroom_develop` and clears any saved RAWmakase recipe, local edits and
+/// History so the file's develop settings take effect. Returns whether any
+/// stored edit row changed.
+pub(super) fn write_sidecar_develop(
+    w: &mut Write<'_>,
+    id: PhotoId,
+    develop: &str,
+    overwrite: bool,
+) -> Result<bool> {
+    row! {
+        struct Current {
+            recipe: Option<String>,
+            lightroom_develop: Option<String>,
+        }
+    }
+    let current: Current = w.read_one(
+        sql!("SELECT recipe, lightroom_develop FROM photos WHERE id=?"),
+        &[&id],
+    )?;
+    if !overwrite {
+        if current
+            .lightroom_develop
+            .as_deref()
+            .is_some_and(|t| !t.is_empty())
+        {
+            return Ok(false);
+        }
+        ensure!(
+            w.execute(
+                sql!("UPDATE photos SET lightroom_develop=? WHERE id=?"),
+                &[&develop, &id],
+            )? == 1,
+            "Unknown photo"
+        );
+        return Ok(true);
+    }
+    if current.recipe.is_none() && current.lightroom_develop.as_deref() == Some(develop) {
+        return Ok(false);
+    }
+    ensure!(
+        w.execute(
+            sql!(
+                "UPDATE photos
+                 SET recipe=NULL, export_options=NULL, identity=NULL, edited_at=NULL,
+                     lightroom_develop=?
+                 WHERE id=?"
+            ),
+            &[&develop, &id],
+        )? == 1,
+        "Unknown photo"
+    );
+    w.execute(sql!("DELETE FROM local_edits WHERE photo=?"), &[&id])?;
+    w.execute(sql!("DELETE FROM develop_history WHERE photo=?"), &[&id])?;
+    Ok(true)
+}
+
+/// Restores one photo's raw edit columns (`photos`, `local_edits`,
+/// `develop_history`) as captured by [`snapshot_edit_rows`].
+pub(super) fn restore_edit_rows(w: &mut Write<'_>, snapshot: &EditRowSnapshot) -> Result<()> {
+    let id = &snapshot.photo;
+    ensure!(
+        w.execute(
+            sql!(
+                "UPDATE photos
+                 SET recipe=?, export_options=?, identity=?, edited_at=?, lightroom_develop=?
+                 WHERE id=?"
+            ),
+            &[
+                &snapshot.recipe,
+                &snapshot.export_options,
+                &snapshot.identity,
+                &snapshot.edited_at,
+                &snapshot.lightroom_develop,
+                id,
+            ],
+        )? == 1,
+        "Unknown photo"
+    );
+    match &snapshot.local_edits {
+        None => {
+            w.execute(sql!("DELETE FROM local_edits WHERE photo=?"), &[id])?;
+        }
+        Some(local) => {
+            w.execute(
+                sql!(
+                    "INSERT INTO local_edits(photo, data) VALUES (?, ?)
+                     ON CONFLICT(photo) DO UPDATE SET data=excluded.data"
+                ),
+                &[id, local],
+            )?;
+        }
+    }
+    match &snapshot.develop_history {
+        None => {
+            w.execute(sql!("DELETE FROM develop_history WHERE photo=?"), &[id])?;
+        }
+        Some(data) => {
+            w.execute(
+                sql!(
+                    "INSERT INTO develop_history(photo, data) VALUES (?, ?)
+                     ON CONFLICT(photo) DO UPDATE SET data=excluded.data"
+                ),
+                &[id, data],
+            )?;
+        }
+    }
     Ok(())
 }
 

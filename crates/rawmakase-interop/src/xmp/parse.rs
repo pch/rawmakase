@@ -30,9 +30,116 @@ fn child_text(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
     )
 }
 pub fn parse(path: &Path, text: &str) -> Result<Preset> {
-    ensure!(text.len() < 8_000_000, "XMP file too large");
-    // A specific malformed export in this collection repeats the Group close tag.
-    // Repair only consecutive duplicate Group closes; never rewrite the source file.
+    parse_inner(path, text, false)
+}
+
+/// Parses an XMP packet known to belong to a specific photo (for example a
+/// sidecar beside the photo or embedded in it), applying photo-settings rules
+/// even when the writer omitted `photoshop:SidecarForExtension`.
+pub fn parse_photo_settings(path: &Path, text: &str) -> Result<Preset> {
+    parse_inner(path, text, true)
+}
+
+/// Returns the raw XMP packet when `text` carries unapplied Camera Raw /
+/// Lightroom develop settings (`crs:*`), or `None` when it has none, explicitly
+/// marks `crs:HasSettings="False"`, or marks `crs:AlreadyApplied="True"` (such
+/// as a Lightroom-exported JPEG or TIFF whose edits are already baked into its
+/// pixels). Returns an error when `crs:*` data is present but malformed.
+pub fn extract_develop_xmp(text: &str) -> Result<Option<String>> {
+    ensure!(
+        text.len() <= super::sidecar::MAX_SIDECAR_BYTES,
+        "XMP file too large"
+    );
+    let normalized = repair_duplicate_group_close(text).0;
+    let doc = roxmltree::Document::parse(&normalized)?;
+    let has_crs = doc.descendants().any(|n| {
+        n.has_tag_name((RDF, "Description"))
+            && (n.attributes().any(|a| a.namespace() == Some(CRS))
+                || n.children().any(|c| c.tag_name().namespace() == Some(CRS)))
+            && n.parent().is_some_and(|p| p.has_tag_name((RDF, "RDF")))
+    });
+    if !has_crs {
+        return Ok(None);
+    }
+    let preset = parse_inner(Path::new("sidecar.xmp"), text, true)?;
+    if super::boolean(&preset.settings, "AlreadyApplied")
+        .ok()
+        .flatten()
+        == Some(true)
+    {
+        return Ok(None);
+    }
+    if super::boolean(&preset.settings, "HasSettings")
+        .ok()
+        .flatten()
+        == Some(false)
+    {
+        return Ok(None);
+    }
+    let has_settings = super::boolean(&preset.settings, "HasSettings")
+        .ok()
+        .flatten()
+        == Some(true)
+        || super::boolean(&preset.settings, "HasCrop").ok().flatten() == Some(true)
+        || !preset.curves.is_empty()
+        || !preset.look.is_empty()
+        || !preset.local.is_empty()
+        || !preset.blockers.is_empty()
+        || preset.settings.keys().any(|k| !super::is_metadata_key(k));
+    Ok(has_settings.then(|| text.trim().to_string()))
+}
+
+/// Whether `xmp` is named as a sidecar beside `photo`: `<photo>.xmp` for any
+/// format, or `<stem>.xmp` when `photo` is a RAW file (case-insensitive).
+pub fn is_sidecar_for_photo(xmp: &Path, photo: &Path) -> bool {
+    let (Some(xmp_name), Some(photo_name)) = (
+        xmp.file_name().and_then(|n| n.to_str()),
+        photo.file_name().and_then(|n| n.to_str()),
+    ) else {
+        return false;
+    };
+    let Some(base) = xmp_name
+        .strip_suffix(".xmp")
+        .or_else(|| xmp_name.strip_suffix(".XMP"))
+        .or_else(|| {
+            xmp_name
+                .len()
+                .checked_sub(4)
+                .filter(|&i| xmp_name[i..].eq_ignore_ascii_case(".xmp"))
+                .map(|i| &xmp_name[..i])
+        })
+    else {
+        return false;
+    };
+    fn norm_parent(p: &Path) -> &Path {
+        match p.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        }
+    }
+    let (pa, pb) = (norm_parent(xmp), norm_parent(photo));
+    let same_dir = pa == pb
+        || matches!(
+            (std::fs::canonicalize(pa), std::fs::canonicalize(pb)),
+            (Ok(ca), Ok(cb)) if ca == cb
+        );
+    if !same_dir {
+        return false;
+    }
+    if base.eq_ignore_ascii_case(photo_name) {
+        return true;
+    }
+    if crate::storage::is_raw(photo)
+        && let Some(stem) = photo.file_stem().and_then(|s| s.to_str())
+    {
+        return base.eq_ignore_ascii_case(stem);
+    }
+    false
+}
+
+/// Repairs consecutive duplicate `</crs:Group>` closing tags found in one
+/// malformed preset collection without modifying the source file.
+fn repair_duplicate_group_close(text: &str) -> (String, bool) {
     let mut normalized = String::with_capacity(text.len());
     let mut previous = "";
     let mut repaired = false;
@@ -46,6 +153,15 @@ pub fn parse(path: &Path, text: &str) -> Result<Preset> {
         normalized.push('\n');
         previous = trimmed;
     }
+    (normalized, repaired)
+}
+
+fn parse_inner(path: &Path, text: &str, force_sidecar: bool) -> Result<Preset> {
+    ensure!(
+        text.len() <= super::sidecar::MAX_SIDECAR_BYTES,
+        "XMP file too large"
+    );
+    let (normalized, repaired) = repair_duplicate_group_close(text);
     let doc = roxmltree::Document::parse(&normalized)?;
     let description = doc
         .descendants()
@@ -56,9 +172,10 @@ pub fn parse(path: &Path, text: &str) -> Result<Preset> {
                 && n.parent().is_some_and(|p| p.has_tag_name((RDF, "RDF")))
         })
         .context("No top-level XMP description")?;
-    let sidecar = description
-        .attribute((PHOTOSHOP, "SidecarForExtension"))
-        .is_some();
+    let sidecar = force_sidecar
+        || description
+            .attribute((PHOTOSHOP, "SidecarForExtension"))
+            .is_some();
     let mut settings: BTreeMap<_, _> = description
         .attributes()
         .filter(|a| a.namespace() == Some(CRS))
@@ -259,7 +376,12 @@ pub fn parse(path: &Path, text: &str) -> Result<Preset> {
         builtin: false,
     };
     ensure!(
-        !preset.settings.is_empty() || !preset.curves.is_empty(),
+        !preset.settings.is_empty()
+            || !preset.curves.is_empty()
+            || (force_sidecar
+                && (!preset.local.is_empty()
+                    || !preset.look.is_empty()
+                    || !preset.blockers.is_empty())),
         "No camera settings"
     );
     Ok(preset)

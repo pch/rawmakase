@@ -1001,8 +1001,17 @@ fn capture_edit(
     let xmp = match &request.xmp {
         Some(input) => {
             let (text, path) = read_text_input(input, ctx.input_roots, cancel)?;
-            let preset = xmp::parse(&path, &text)
-                .map_err(|e| CaptureError::InvalidRequest(format!("invalid XMP preset: {e:#}")))?;
+            let is_sidecar = matches!(
+                (&request.source, input),
+                (SourceSpec::Local { path: photo }, TextInput::Path { .. })
+                    if xmp::is_sidecar_for_photo(&path, photo)
+            );
+            let preset = if is_sidecar {
+                xmp::parse_photo_settings(&path, &text)
+            } else {
+                xmp::parse(&path, &text)
+            }
+            .map_err(|e| CaptureError::InvalidRequest(format!("invalid XMP preset: {e:#}")))?;
             let sha256 = hex_digest(Sha256::digest(text.as_bytes()));
             Some(CapturedXmp { preset, sha256 })
         }

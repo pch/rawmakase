@@ -462,7 +462,11 @@ pub fn render(
         Ok(decoded.get().expect("decoded"))
     };
     if let Some(path) = &o.xmp {
-        let preset = ctx.load_preset(path)?;
+        let preset = if rawmakase_interop::xmp::is_sidecar_for_photo(path, &o.input) {
+            ctx.load_photo_settings(path)?
+        } else {
+            ctx.load_preset(path)?
+        };
         // Whole, with what the XMP records (Upright's corrections), or
         // refused; decoded first only when it measures the photo.
         let measured = if preset.measures_photo() {
@@ -907,7 +911,11 @@ pub fn render_batch(
                 None => o.color_space,
             };
             check_output(&job.output, space)?;
-            let preset = ctx.load_preset(&job.xmp)?;
+            let preset = if rawmakase_interop::xmp::is_sidecar_for_photo(&job.xmp, &o.input) {
+                ctx.load_photo_settings(&job.xmp)?
+            } else {
+                ctx.load_preset(&job.xmp)?
+            };
             let applied = photo.apply_settings(&base, &preset, Some(&image))?;
             // As `render` says it: guides that corrected nothing are noted by
             // the export, which measures them again.

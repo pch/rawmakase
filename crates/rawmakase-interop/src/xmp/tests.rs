@@ -4292,3 +4292,160 @@ fn lightroom_masks_past_the_limit_are_skipped() -> Result<()> {
     );
     Ok(())
 }
+
+/// Legacy zero-valued settings LRTimelapse writes are accepted as no-ops; any
+/// non-zero value remains an explicit blocker.
+#[test]
+fn lrtimelapse_zero_legacy_keys_are_accepted_and_nonzero_refused() -> Result<()> {
+    let zeros = xml(
+        r#"c:Exposure2012="+0.50"
+           c:ChromaticAberrationB="0"
+           c:ChromaticAberrationR="0"
+           c:Defringe="0"
+           c:LensProfileChromaticAberrationScale="0"
+           c:ToneMapStrength="0""#,
+        "",
+    );
+    let preset = parse(Path::new("lrt.xmp"), &zeros)?;
+    let recipe = preset.apply(
+        &Recipe::default(),
+        &Metadata::default(),
+        &[],
+        None,
+        &crate::lens::lensfun::installed::Handle::none(),
+    )?;
+    assert_eq!(recipe.exposure, 0.5);
+
+    for key in [
+        "ChromaticAberrationB",
+        "ChromaticAberrationR",
+        "Defringe",
+        "LensProfileChromaticAberrationScale",
+        "ToneMapStrength",
+    ] {
+        let active = xml(&format!(r#"c:Exposure2012="+0.50" c:{key}="5""#), "");
+        let preset = parse(Path::new("active.xmp"), &active)?;
+        let err = preset
+            .apply(
+                &Recipe::default(),
+                &Metadata::default(),
+                &[],
+                None,
+                &crate::lens::lensfun::installed::Handle::none(),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(key), "{key}: {err}");
+    }
+    Ok(())
+}
+
+/// `extract_develop_xmp` picks up unapplied Camera Raw develop settings (even
+/// without `photoshop:SidecarForExtension`), ignores descriptive-only packets,
+/// `HasSettings="False"`, metadata-only `crs:` blocks and `AlreadyApplied="True"`
+/// exports, and `lr_develop::convert_develop` + `edit_facts` interpret the XMP.
+#[test]
+fn sidecar_develop_xmp_extraction_conversion_and_edit_facts() -> Result<()> {
+    let descriptive_only = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/>
+        </rdf:RDF>
+    </x:xmpmeta>"#;
+    assert_eq!(extract_develop_xmp(descriptive_only)?, None);
+
+    let has_settings_false = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="False" c:WhiteBalance="As Shot""#,
+        "",
+    );
+    assert_eq!(extract_develop_xmp(&has_settings_false)?, None);
+
+    let already_applied = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:HasSettings="True" c:AlreadyApplied="True" c:Exposure2012="+1.25""#,
+        "",
+    );
+    assert_eq!(extract_develop_xmp(&already_applied)?, None);
+
+    let metadata_only = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4" c:RawFileName="DSC_0001.NEF""#,
+        "",
+    );
+    assert_eq!(extract_develop_xmp(&metadata_only)?, None);
+
+    let lrt = xml(
+        r#"c:Version="15.4" c:ProcessVersion="15.4"
+           c:WhiteBalance="Custom" c:Temperature="4034" c:Tint="+20"
+           c:CameraProfile="Camera Standard" c:Exposure2012="+0.75"
+           c:HasCrop="True" c:CropLeft="0.1" c:CropTop="0.1" c:CropRight="0.9" c:CropBottom="0.9"
+           c:ConvertToGrayscale="True"
+           c:ChromaticAberrationB="0" c:ChromaticAberrationR="0"
+           c:Defringe="0" c:LensProfileChromaticAberrationScale="0" c:ToneMapStrength="0""#,
+        r#"<c:MaskGroupBasedCorrections><r:Seq>
+            <r:li><r:Description c:What="Correction" c:CorrectionName="LRT 1" c:CorrectionAmount="1" c:LocalExposure2012="-0.25">
+                <c:CorrectionMasks><r:Seq>
+                    <r:li c:What="Mask/Gradient" c:MaskBlendMode="0" c:ZeroX="0.5" c:ZeroY="0.5" c:FullX="0.5" c:FullY="0.1"/>
+                </r:Seq></c:CorrectionMasks>
+            </r:Description></r:li>
+        </r:Seq></c:MaskGroupBasedCorrections>"#,
+    );
+    let extracted = extract_develop_xmp(&lrt)?.expect("develop XMP extracted");
+    assert_eq!(
+        crate::lr_develop::edit_facts(&extracted),
+        Some((true, true))
+    );
+
+    let m = Metadata {
+        make: "NIKON CORPORATION".into(),
+        model: "NIKON D750".into(),
+        width: 6000,
+        height: 4000,
+        wb: [2., 1., 1.5],
+        cam_xyz: [
+            [0.7866, -0.2108, -0.0555],
+            [-0.4869, 1.2483, 0.2681],
+            [-0.1176, 0.2069, 0.7501],
+        ],
+        ..Default::default()
+    };
+    let profiles: Vec<_> = crate::camera_profiles::open::standard(&m)
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
+    let (recipe, warnings) = crate::lr_develop::convert_develop(&extracted, &m, &profiles, None)?;
+    assert_eq!(recipe.temperature, 4034.);
+    assert_eq!(recipe.tint, 20.);
+    assert_eq!(recipe.exposure, 0.75);
+    assert_eq!(recipe.masks.len(), 1);
+    assert_eq!(recipe.masks[0].adjust.exposure, -1.0);
+    // Missing Camera Standard DCP warns on its own; zero legacy keys do not.
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("Camera Standard"), "{warnings:?}");
+    Ok(())
+}
+
+/// `is_sidecar_for_photo` recognises `<photo>.xmp` for any format and
+/// `<stem>.xmp` beside a RAW, rejecting presets or stem sidecars beside JPEGs.
+#[test]
+fn is_sidecar_for_photo_matches_raw_stem_and_full_extension_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let nef = dir.path().join("DSC_0001.NEF");
+    let jpg = dir.path().join("DSC_0001.JPG");
+    assert!(is_sidecar_for_photo(&dir.path().join("DSC_0001.xmp"), &nef));
+    assert!(is_sidecar_for_photo(&dir.path().join("DSC_0001.XMP"), &nef));
+    assert!(is_sidecar_for_photo(
+        &dir.path().join("DSC_0001.NEF.xmp"),
+        &nef
+    ));
+    assert!(is_sidecar_for_photo(
+        &dir.path().join("DSC_0001.JPG.xmp"),
+        &jpg
+    ));
+    assert!(!is_sidecar_for_photo(
+        &dir.path().join("DSC_0001.xmp"),
+        &jpg
+    ));
+    assert!(!is_sidecar_for_photo(&dir.path().join("Warm.xmp"), &nef));
+    assert!(!is_sidecar_for_photo(
+        Path::new("/other/DSC_0001.xmp"),
+        &nef
+    ));
+}

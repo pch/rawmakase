@@ -1,7 +1,8 @@
-//! Lightroom's Develop settings, as a catalog stores them (a serialized Lua
-//! table), translated into a recipe through the XMP settings they mirror. The
-//! table is parsed as data; no interpreter runs. Used to show and resolve photos
-//! imported from Lightroom; reading the Lightroom catalog itself is
+//! Lightroom's Develop settings, either as a catalog stores them (a serialized
+//! Lua table) or as an XMP sidecar / embedded XMP packet stores them, translated
+//! into a recipe through the XMP settings they share. Both forms are parsed as
+//! data; no interpreter runs. Used to show and resolve photos imported from
+//! Lightroom or read from XMP sidecars; reading the Lightroom catalog itself is
 //! `catalog::lightroom`.
 use crate::model::recipe::Recipe;
 use crate::xmp::look::LookAmount;
@@ -35,6 +36,38 @@ pub fn grayscale(fields: &std::collections::BTreeMap<String, String>) -> bool {
             .get("ConvertToGrayscale")
             .is_some_and(|v| v.trim() == "true"),
     }
+}
+
+/// Whether a Lightroom develop record (serialized Lua table or XMP packet) is
+/// cropped and whether its Treatment is Black & White, for smart collection
+/// rules (`Cropped` and `Treatment`). Returns `None` when the text cannot be
+/// parsed.
+pub fn edit_facts(text: &str) -> Option<(bool, bool)> {
+    if text.trim_start().starts_with('<') {
+        let preset =
+            crate::xmp::parse_photo_settings(std::path::Path::new("sidecar.xmp"), text).ok()?;
+        let cropped = crate::xmp::boolean(&preset.settings, "HasCrop")
+            .ok()
+            .flatten()
+            == Some(true);
+        let grayscale = match preset
+            .settings
+            .get(crate::xmp::look::GRAYSCALE)
+            .filter(|_| !preset.look.is_empty())
+        {
+            Some(flag) => flag == "True",
+            None => {
+                crate::xmp::boolean(&preset.settings, "ConvertToGrayscale")
+                    .ok()
+                    .flatten()
+                    == Some(true)
+            }
+        };
+        return Some((cropped, grayscale));
+    }
+    let fields = develop_fields(text).ok()?;
+    let cropped = fields.get("HasCrop").is_some_and(|v| v.trim() == "true");
+    Some((cropped, grayscale(&fields)))
 }
 
 /// Parse Lightroom's serialized Lua table as data only. No interpreter is used.
@@ -113,9 +146,9 @@ pub fn convert_develop(
     profiles: &[std::sync::Arc<crate::camera_profiles::CameraProfile>],
     image: Option<&dyn crate::xmp::PhotoMeasures>,
 ) -> Result<(Recipe, Vec<String>)> {
-    // Only RAWmakase's own settings name a Lensfun lens, and a Lightroom edit
-    // has none of them: it is converted against no database.
-    let none = crate::lens::lensfun::installed::Handle::none();
+    if text.trim_start().starts_with('<') {
+        return convert_xmp_develop(text, m, profiles, image);
+    }
     let fields = develop_fields(text)?;
     let mut preset = crate::xmp::Preset {
         photo_settings: true,
@@ -270,23 +303,109 @@ pub fn convert_develop(
         }
     }
     if legacy {
-        // Any Exposure2012, even 0, means Auto Tone already ran, so without an Exposure in
-        // the record an Auto Tone record gets none.
-        let auto = crate::xmp::boolean(&preset.settings, "AutoTone")
-            .ok()
-            .flatten()
-            == Some(true);
-        for (key, value) in legacy_tone(&old, pv2003) {
-            let write = if key == "Exposure2012" {
-                old.contains_key("Exposure") || (!auto && value != 0.)
-            } else {
-                value != 0.
-            };
-            if write {
-                preset.settings.insert(key.into(), value.to_string());
+        apply_legacy_tone(&mut preset, &old, pv2003);
+    }
+    convert_preset(preset, warnings, m, profiles, image)
+}
+
+/// Converts an XMP packet storing a photo's Camera Raw / Lightroom develop
+/// settings through the same lenient Lightroom-edit pipeline as catalog tables.
+fn convert_xmp_develop(
+    text: &str,
+    m: &crate::camera_data::Metadata,
+    profiles: &[std::sync::Arc<crate::camera_profiles::CameraProfile>],
+    image: Option<&dyn crate::xmp::PhotoMeasures>,
+) -> Result<(Recipe, Vec<String>)> {
+    let mut preset = crate::xmp::parse_photo_settings(std::path::Path::new("sidecar.xmp"), text)?;
+    let mut warnings = std::mem::take(&mut preset.blockers);
+    let pv = preset.settings.get("ProcessVersion").map(String::as_str);
+    let legacy = pv.is_some_and(crate::xmp::before_process_2012);
+    let pv2003 = pv.is_some_and(|v| v.parse::<f32>().is_ok_and(|v| v < 5.7));
+    let mut old = std::collections::BTreeMap::new();
+    let settings = std::mem::take(&mut preset.settings);
+    for (key, value) in settings {
+        if legacy
+            && matches!(
+                key.as_str(),
+                "Exposure2012"
+                    | "Contrast2012"
+                    | "Highlights2012"
+                    | "Shadows2012"
+                    | "Whites2012"
+                    | "Blacks2012"
+                    | "Clarity2012"
+            )
+        {
+            continue;
+        }
+        if matches!(
+            key.as_str(),
+            "Exposure"
+                | "Contrast"
+                | "Brightness"
+                | "Shadows"
+                | "Clarity"
+                | "FillLight"
+                | "HighlightRecovery"
+        ) {
+            if legacy {
+                match value.parse::<f64>() {
+                    Ok(v) => _ = old.insert(key, v),
+                    Err(_) => warnings.push(format!("{key}: {value} is not a number")),
+                }
             }
+            continue;
+        }
+        if matches!(
+            key.as_str(),
+            "CustomTemperature"
+                | "CustomTint"
+                | "CropConstrainAspectRatio"
+                | "OverrideLookVignette"
+        ) {
+            continue;
+        }
+        preset.settings.insert(key, value);
+    }
+    if legacy {
+        apply_legacy_tone(&mut preset, &old, pv2003);
+    }
+    convert_preset(preset, warnings, m, profiles, image)
+}
+
+fn apply_legacy_tone(
+    preset: &mut crate::xmp::Preset,
+    old: &std::collections::BTreeMap<String, f64>,
+    pv2003: bool,
+) {
+    // Any Exposure2012, even 0, means Auto Tone already ran, so without an Exposure in
+    // the record an Auto Tone record gets none.
+    let auto = crate::xmp::boolean(&preset.settings, "AutoTone")
+        .ok()
+        .flatten()
+        == Some(true);
+    for (key, value) in legacy_tone(old, pv2003) {
+        let write = if key == "Exposure2012" {
+            old.contains_key("Exposure") || (!auto && value != 0.)
+        } else {
+            value != 0.
+        };
+        if write {
+            preset.settings.insert(key.into(), value.to_string());
         }
     }
+}
+
+fn convert_preset(
+    mut preset: crate::xmp::Preset,
+    mut warnings: Vec<String>,
+    m: &crate::camera_data::Metadata,
+    profiles: &[std::sync::Arc<crate::camera_profiles::CameraProfile>],
+    image: Option<&dyn crate::xmp::PhotoMeasures>,
+) -> Result<(Recipe, Vec<String>)> {
+    // Only RAWmakase's own settings name a Lensfun lens, and a Lightroom edit
+    // has none of them: it is converted against no database.
+    let none = crate::lens::lensfun::installed::Handle::none();
     // The catalog leaves out corners at their defaults (Lightroom 5 writes no CropLeft or
     // CropRight for a crop that keeps the full width, #1059). The angle turns the crop only
     // with all four corners, as in Camera Raw's sidecars, so the missing ones are written out.
@@ -339,10 +458,10 @@ pub fn convert_develop(
         .collect();
     // Auto black & white is judged with the mix Lightroom resolved for it; without
     // Auto, each mixer channel stands on its own.
-    let auto_gray_mix = preset
-        .settings
-        .get("AutoGrayscaleMix")
-        .is_some_and(|v| v == "true");
+    let auto_gray_mix = crate::xmp::boolean(&preset.settings, "AutoGrayscaleMix")
+        .ok()
+        .flatten()
+        == Some(true);
     let gray_mix: Vec<&str> = if auto_gray_mix {
         preset
             .settings
@@ -353,28 +472,49 @@ pub fn convert_develop(
     } else {
         Vec::new()
     };
-    for keys in [
-        vec!["WhiteBalance", "Temperature", "Tint"],
-        vec![
-            "CropLeft",
-            "CropTop",
-            "CropRight",
-            "CropBottom",
-            "CropAngle",
-        ],
-        vec![
-            "ParametricShadowSplit",
-            "ParametricMidtoneSplit",
-            "ParametricHighlightSplit",
-        ],
-        upright,
-        gray_mix,
-        vec!["PointColors", "ColorVariance"],
+    let look_keys = vec![
+        "RAWmakaseLookUUID",
+        crate::xmp::look::SETTING,
+        crate::xmp::look::GRAYSCALE,
+        crate::xmp::FITTED_PROFILE_KEY,
+    ];
+    let lensfun: Vec<&str> = crate::xmp::LENSFUN_KEYS.to_vec();
+    for (keep_look, keys) in [
+        (false, vec!["WhiteBalance", "Temperature", "Tint"]),
+        (
+            false,
+            vec![
+                "CropLeft",
+                "CropTop",
+                "CropRight",
+                "CropBottom",
+                "CropAngle",
+            ],
+        ),
+        (
+            false,
+            vec![
+                "ParametricShadowSplit",
+                "ParametricMidtoneSplit",
+                "ParametricHighlightSplit",
+            ],
+        ),
+        (false, upright),
+        (false, gray_mix),
+        (false, vec!["PointColors", "ColorVariance"]),
+        (true, look_keys),
+        (false, lensfun),
     ] {
         let mut p = preset.clone();
+        if !keep_look {
+            p.look.clear();
+        }
         p.settings.retain(|k, _| keys.contains(&k.as_str()));
         for k in &keys {
             grouped.insert(k.to_string());
+        }
+        if p.settings.is_empty() && p.look.is_empty() {
+            continue;
         }
         match p.apply(
             &Recipe::with_profiles(m, profiles),
@@ -384,7 +524,12 @@ pub fn convert_develop(
             &none,
         ) {
             Ok(_) => accepted.settings.extend(p.settings),
-            Err(e) => warnings.push(e.to_string()),
+            Err(e) => {
+                if keep_look {
+                    accepted.look.clear();
+                }
+                warnings.push(e.to_string());
+            }
         }
     }
     for (key, value) in &preset.settings {
@@ -392,6 +537,7 @@ pub fn convert_develop(
             continue;
         }
         let mut p = preset.clone();
+        p.look.clear();
         p.settings.clear();
         p.settings.insert(key.clone(), value.clone());
         // A tone slider is read with Auto, whose placeholder it may hold.

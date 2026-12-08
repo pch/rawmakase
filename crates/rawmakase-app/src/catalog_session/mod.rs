@@ -57,7 +57,7 @@ pub fn camera_location(
     found: &crate::catalog::SidecarReport,
     camera: impl FnOnce() -> Option<crate::metadata::Location>,
 ) -> Option<crate::metadata::Location> {
-    (found.unreadable.is_empty() && xmp.is_none_or(|r| r.location.is_none()))
+    (found.unreadable.is_empty() && xmp.is_none_or(|r| r.descriptive.location.is_none()))
         .then(camera)
         .flatten()
 }
@@ -486,6 +486,7 @@ impl CatalogSession {
                 p.flag = f.flag;
                 p.label = f.label.clone();
                 p.captured = f.captured.clone();
+                p.has_lightroom_edits = f.has_lightroom_edits;
             }
         }
         self.refresh_keywords(ids)
@@ -1297,7 +1298,7 @@ mod tests {
         assert_eq!(catalog.descriptive(photo.id)?.title, Some(title));
         let (read, report) = read_file_metadata(&file);
         assert_eq!(report, Default::default());
-        assert_eq!(read.and_then(|r| r.rating), Some(3));
+        assert_eq!(read.and_then(|r| r.descriptive.rating), Some(3));
         Ok(())
     }
 

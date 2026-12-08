@@ -233,6 +233,19 @@ impl Catalog {
             })
             .collect()
     }
+    /// Snapshots `ids`' raw edit rows (`recipe`, `local_edits`,
+    /// `develop_history`, `lightroom_develop`) in one consistent read, for
+    /// Undo and Redo of Read Metadata from Files.
+    pub fn edit_row_snapshots(
+        &self,
+        ids: &[PhotoId],
+    ) -> Result<Vec<super::edit_rows::EditRowSnapshot>> {
+        self.db.snapshot(|s| {
+            ids.iter()
+                .map(|id| super::edit_rows::snapshot_edit_rows(s, *id))
+                .collect()
+        })
+    }
     /// Puts photos' descriptive metadata, notes and keywords back as snapshotted,
     /// rows that were absent included, in one transaction: Undo and Redo of
     /// a change, `other` being the change's other side (none: everything goes
@@ -242,6 +255,17 @@ impl Catalog {
         &mut self,
         snapshots: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
+    ) -> Result<()> {
+        self.restore_metadata_with_edits(snapshots, other, &[])
+    }
+    /// [`Self::restore_metadata`], also restoring `edits` in the same
+    /// transaction when Read Metadata from Files replaced photos' develop
+    /// settings.
+    pub fn restore_metadata_with_edits(
+        &mut self,
+        snapshots: &[MetadataSnapshot],
+        other: &[MetadataSnapshot],
+        edits: &[super::edit_rows::EditRowSnapshot],
     ) -> Result<()> {
         self.db.write(|w| {
             for s in snapshots {
@@ -332,6 +356,9 @@ impl Catalog {
                     tag_photo(w, s.photo, *keyword)?;
                 }
                 super::sidecar::enqueue_if_auto(w, &[s.photo], mask)?;
+            }
+            for edit in edits {
+                super::edit_rows::restore_edit_rows(w, edit)?;
             }
             Ok(())
         })

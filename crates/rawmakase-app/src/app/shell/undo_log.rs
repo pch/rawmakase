@@ -98,6 +98,8 @@ impl Command {
                 change.after.retain(|s| s.photo != id);
                 change.ratings_before.retain(|m| m.0 != id);
                 change.ratings_after.retain(|m| m.0 != id);
+                change.edits_before.retain(|e| e.photo != id);
+                change.edits_after.retain(|e| e.photo != id);
                 change.place_before.forget_photo(id);
                 change.place_after.forget_photo(id);
                 !change.before.is_empty()

@@ -406,7 +406,11 @@ fn set_copy_as_master_apply_file_metadata_cascade_and_export_catalog() -> Result
         rating: Some(5),
         ..Default::default()
     };
-    cat.apply_file_metadata(&[(b, PathBuf::from("b.JPG"), read)], &[], Merge::Overwrite)?;
+    cat.apply_file_metadata(
+        &[(b, PathBuf::from("b.JPG"), read.into())],
+        &[],
+        Merge::Overwrite,
+    )?;
     let pending_after = cat.pending_sidecars()?;
     assert_eq!(pending_after.len(), 1);
     assert_eq!(pending_after[0].0, copy);

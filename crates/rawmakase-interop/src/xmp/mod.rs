@@ -1,7 +1,7 @@
 //! Namespace-aware Adobe settings parsing and application to a develop recipe.
 mod apply;
 mod crop;
-pub(crate) use apply::{AUTO_TONE_KEYS, boolean, look_named, profile_named};
+pub(crate) use apply::{AUTO_TONE_KEYS, boolean, is_metadata_key, look_named, profile_named};
 pub mod descriptive;
 mod filter_list;
 pub mod local;
@@ -11,7 +11,7 @@ pub mod preset_write;
 pub mod sidecar;
 pub mod write;
 use crate::color::curve::ToneCurve;
-pub use parse::parse;
+pub use parse::{extract_develop_xmp, is_sidecar_for_photo, parse, parse_photo_settings};
 /// RAWmakase's own settings (`xml::ns::RAWMAKASE`) are read and written under this
 /// prefix among the Camera Raw settings.
 pub(crate) const RAWMAKASE_PREFIX: &str = "rawmakase:";

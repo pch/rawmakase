@@ -7,7 +7,7 @@ use super::core::LibraryCore;
 use super::place::Place;
 use super::undo_commands::Metadata;
 use crate::app::formatting::plural;
-use crate::catalog::{MetadataSnapshot, PhotoId};
+use crate::catalog::{EditRowSnapshot, MetadataSnapshot, PhotoId};
 use crate::metadata::TextField;
 use anyhow::{Result, ensure};
 
@@ -154,6 +154,17 @@ impl LibraryCore {
         other: &[MetadataSnapshot],
         ratings: &[Metadata],
     ) -> Result<()> {
+        self.restore_descriptive_with_edits(values, other, ratings, &[])
+    }
+    /// [`Self::restore_descriptive`], also restoring raw edit rows when Read
+    /// Metadata from Files replaced photos' develop settings.
+    pub(crate) fn restore_descriptive_with_edits(
+        &mut self,
+        values: &[MetadataSnapshot],
+        other: &[MetadataSnapshot],
+        ratings: &[Metadata],
+        edits: &[EditRowSnapshot],
+    ) -> Result<()> {
         // A photo removed since (a virtual copy) is left out.
         let values: Vec<MetadataSnapshot> = values
             .iter()
@@ -166,7 +177,16 @@ impl LibraryCore {
             .filter(|(id, ..)| self.photo(*id).is_some())
             .cloned()
             .collect();
-        self.session.restore_descriptive(&values, other, &ratings)?;
+        let edits: Vec<EditRowSnapshot> = edits
+            .iter()
+            .filter(|e| self.photo(e.photo).is_some())
+            .cloned()
+            .collect();
+        self.session
+            .restore_descriptive_with_edits(&values, other, &ratings, &edits)?;
+        if !edits.is_empty() {
+            self.edits_changed(edits.iter().map(|e| e.photo));
+        }
         self.resort_by_capture_time();
         self.filter();
         self.ui_signals.fields_reload = true;
@@ -244,6 +264,8 @@ impl LibraryCore {
             }
             self.messages
                 .note("Read Metadata from Files stopped; nothing was read");
+            self.reread_edited.clear();
+            self.reread_develop.clear();
             self.reread_finished = true;
         }
     }
@@ -308,6 +330,12 @@ impl LibraryCore {
         let wanted: std::collections::HashSet<PhotoId> = ids.iter().copied().collect();
         let before = self.session.catalog().metadata_snapshot(&ids)?;
         let ratings_before = self.ratings_by_id(&wanted);
+        let all_edits_before = self.session.catalog().edit_row_snapshots(&ids)?;
+        let reread_develop: Vec<PhotoId> = read
+            .iter()
+            .filter(|(_, _, meta)| meta.develop.is_some())
+            .map(|(id, ..)| *id)
+            .collect();
         // A location the catalog has, or that was removed, stays.
         let locations: Vec<_> = reread
             .locations
@@ -317,6 +345,22 @@ impl LibraryCore {
         let mut report = reread.report;
         let written = self.session.apply_file_metadata(&ids, &read, &locations)?;
         report.unreadable.extend(written.unreadable);
+        let all_edits_after = self.session.catalog().edit_row_snapshots(&ids)?;
+        let mut edits_before = Vec::new();
+        let mut edits_after = Vec::new();
+        let mut edited_ids = Vec::new();
+        for (b, a) in all_edits_before.into_iter().zip(all_edits_after) {
+            if b != a {
+                edited_ids.push(a.photo);
+                edits_before.push(b);
+                edits_after.push(a);
+            }
+        }
+        if !edited_ids.is_empty() {
+            self.edits_changed(edited_ids.iter().copied());
+        }
+        self.reread_edited = edited_ids;
+        self.reread_develop = reread_develop;
         self.resort_by_capture_time();
         self.filter();
         let after = self.session.catalog().metadata_snapshot(&ids)?;
@@ -335,7 +379,7 @@ impl LibraryCore {
                 .done_with_detail(summary.clone(), report.details());
         }
         self.ui_signals.fields_reload = true;
-        if before != after || ratings_before != ratings_after {
+        if before != after || ratings_before != ratings_after || !edits_before.is_empty() {
             self.changes.descriptive.push(
                 DescriptiveCommand::new(
                     crate::app::shell::undo_log::sequence(),
@@ -345,7 +389,8 @@ impl LibraryCore {
                     reread.place,
                     summary,
                 )
-                .with_ratings(ratings_before, ratings_after),
+                .with_ratings(ratings_before, ratings_after)
+                .with_edits(edits_before, edits_after),
             );
         }
         Ok(())

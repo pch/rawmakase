@@ -845,7 +845,11 @@ fn read_new_photo<P>(
     });
     let raw_xmp: super::RawXmpReader = readers.map_or(|_| None, |r| r.raw_xmp);
     let (metadata, report) = super::sidecar::read_file_listed(&file, raw_xmp, listing);
-    let defaults = defaults.for_file(&file, metadata.as_ref(), readers.map(|r| r.camera_exif));
+    let defaults = defaults.for_file(
+        &file,
+        metadata.as_ref().map(|m| &m.descriptive),
+        readers.map(|r| r.camera_exif),
+    );
     let facts = ImportFacts::of_file(&file);
     FilesRead {
         file,
@@ -866,7 +870,7 @@ struct FilesRead<P> {
     place: P,
     facts: ImportFacts,
     legacy: Option<Result<Option<Legacy>>>,
-    metadata: Option<crate::xmp::descriptive::Read>,
+    metadata: Option<super::FileMetadata>,
     report: super::SidecarReport,
     defaults: super::defaults::Fill,
 }
@@ -1069,7 +1073,7 @@ pub(in crate::catalog) struct NewPhoto<P> {
     /// What it is as it enters the catalog (see [`ImportFacts`]).
     pub(in crate::catalog) facts: ImportFacts,
     edit: Option<NewEdit>,
-    metadata: Option<crate::xmp::descriptive::Read>,
+    metadata: Option<super::FileMetadata>,
     /// Its sidecars that could not be read, or were ignored.
     report: super::SidecarReport,
     defaults: super::defaults::Fill,

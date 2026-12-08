@@ -89,6 +89,9 @@ impl Settings<'_> {
         Ok(())
     }
 }
+pub(crate) fn is_metadata_key(key: &str) -> bool {
+    METADATA.contains(&key)
+}
 const METADATA: &[&str] = &[
     "Version",
     "ProcessVersion",
@@ -1321,6 +1324,12 @@ impl Preset {
             // Camera Raw 18.6 effects without rendering support yet.
             ("Glow", "0"),
             ("ReshapeAmount", "0"),
+            // Legacy Camera Raw / LRTimelapse settings that are no-ops at 0.
+            ("ChromaticAberrationB", "0"),
+            ("ChromaticAberrationR", "0"),
+            ("Defringe", "0"),
+            ("LensProfileChromaticAberrationScale", "0"),
+            ("ToneMapStrength", "0"),
         ] {
             // A rendered file's relative white balance is applied with white balance.
             if m.is_rendered() && key.starts_with("Incremental") {

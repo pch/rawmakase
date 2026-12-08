@@ -411,8 +411,8 @@ fn duplicate_read() -> (Fx, PhotoId, PhotoId) {
         ..Default::default()
     };
     let reads = [
-        (y, fx.root.join("a/d1/y.NEF"), read.clone()),
-        (there, fx.root.join("b/d1/y.NEF"), read),
+        (y, fx.root.join("a/d1/y.NEF"), read.clone().into()),
+        (there, fx.root.join("b/d1/y.NEF"), read.into()),
     ];
     let report = fx
         .cat

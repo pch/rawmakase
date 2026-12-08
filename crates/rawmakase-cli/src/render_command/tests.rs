@@ -1253,3 +1253,78 @@ fn render_without_catalog_callbacks_renders_files_and_refuses_catalog() {
     let err = denied.result.unwrap_err().to_string();
     assert!(err.contains("--catalog"), "{err}");
 }
+
+/// An XMP sidecar named after the RAW beside it is applied under photo-settings
+/// rules even without `photoshop:SidecarForExtension` (so `Adobe Standard`
+/// falls back to `RAWmakase Standard`, and zero legacy keys are accepted),
+/// while the same file passed from another name still uses strict preset rules.
+#[test]
+fn render_treats_beside_raw_xmp_without_sidecar_attr_as_photo_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "DSC_0001.dng");
+    let xmp_body = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                crs:Version="15.4" crs:ProcessVersion="15.4"
+                crs:CameraProfile="Adobe Standard"
+                crs:Exposure2012="+0.50"
+                crs:ChromaticAberrationB="0"
+                crs:ChromaticAberrationR="0"
+                crs:Defringe="0"
+                crs:LensProfileChromaticAberrationScale="0"
+                crs:ToneMapStrength="0"
+                crs:HasSettings="True"/>
+        </rdf:RDF>
+    </x:xmpmeta>"#;
+    let sidecar = dir.path().join("DSC_0001.xmp");
+    std::fs::write(&sidecar, xmp_body).unwrap();
+    let out = dir.path().join("sidecar.tif");
+    let ok = run(|console| {
+        render(
+            &Render {
+                input: photo.clone(),
+                output: out.clone(),
+                xmp: Some(sidecar),
+                max_edge: 64,
+                ..Default::default()
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(ok.result.is_ok(), "{:?}: {}", ok.result, ok.err);
+    assert!(out.is_file());
+
+    // The same XML passed as an unrelated preset still requires the exact DCP.
+    let preset = dir.path().join("some-preset.xmp");
+    std::fs::write(&preset, xmp_body).unwrap();
+    let refused = run(|console| {
+        render(
+            &Render {
+                input: photo,
+                output: dir.path().join("preset.tif"),
+                xmp: Some(preset),
+                max_edge: 64,
+                ..Default::default()
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    let err = refused.result.unwrap_err().to_string();
+    assert!(err.contains("Adobe Standard"), "{err}");
+}

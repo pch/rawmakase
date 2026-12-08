@@ -1,4 +1,5 @@
-//! Descriptive metadata read from XMP sidecars and from the XMP inside JPEG,
+//! Descriptive metadata and Lightroom/Camera Raw develop settings (`crs:*`)
+//! read from XMP sidecars and from the XMP inside JPEG,
 //! TIFF, PNG, WebP, AVIF, HEIF, JPEG XL, DNG and CR3 files (a CR3's found by the
 //! reader the app passes in): when a folder is added, for its
 //! new photos, and on Read Metadata from Files, for photos already in the
@@ -392,11 +393,58 @@ fn decode(bytes: &[u8]) -> Result<String> {
     }
 }
 
-/// The metadata of `file`'s sidecar and its own XMP (see [`embedded`]; a
-/// RAW's as `raw_xmp` reads it): field by field the sidecar's where it has
-/// one, an explicitly empty value included, else the file's. `None` when
-/// neither has any.
-pub fn read_file(file: &Path, raw_xmp: RawXmpReader) -> (Option<Read>, SidecarReport) {
+/// Descriptive metadata and optional Lightroom/Camera Raw develop settings
+/// read from a photo's XMP sidecar and embedded XMP.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileMetadata {
+    pub descriptive: Read,
+    /// Raw XMP packet holding unapplied `crs:*` develop settings, when present.
+    pub develop: Option<String>,
+}
+impl FileMetadata {
+    /// Each descriptive field and the develop packet from `self`, else from
+    /// `fallback` (a sidecar wins over embedded XMP).
+    pub fn or(self, fallback: Self) -> Self {
+        Self {
+            descriptive: self.descriptive.or(fallback.descriptive),
+            develop: self.develop.or(fallback.develop),
+        }
+    }
+}
+impl From<Read> for FileMetadata {
+    fn from(descriptive: Read) -> Self {
+        Self {
+            descriptive,
+            develop: None,
+        }
+    }
+}
+
+/// Parses both descriptive metadata and optional unapplied `crs:*` develop
+/// settings from one XMP packet. A malformed `crs:*` section is reported in
+/// `report.unreadable` without discarding readable descriptive fields.
+fn read_packet(text: &str, path: &Path, report: &mut SidecarReport) -> Result<FileMetadata> {
+    let descriptive = descriptive::read(text)?;
+    let develop = match crate::xmp::extract_develop_xmp(text) {
+        Ok(develop) => develop,
+        Err(e) => {
+            report
+                .unreadable
+                .push((path.to_path_buf(), format!("{e:#}")));
+            None
+        }
+    };
+    Ok(FileMetadata {
+        descriptive,
+        develop,
+    })
+}
+
+/// The metadata and optional develop settings of `file`'s sidecar and its own
+/// XMP (see [`embedded`]; a RAW's as `raw_xmp` reads it): field by field the
+/// sidecar's where it has one, an explicitly empty value included, else the
+/// file's. `None` when neither has any.
+pub fn read_file(file: &Path, raw_xmp: RawXmpReader) -> (Option<FileMetadata>, SidecarReport) {
     read_file_listed(file, raw_xmp, None)
 }
 /// [`read_file`], with `listing` of `file`'s folder saying which sidecars
@@ -405,7 +453,7 @@ pub(in crate::catalog) fn read_file_listed(
     file: &Path,
     raw_xmp: RawXmpReader,
     listing: Option<&Listing>,
-) -> (Option<Read>, SidecarReport) {
+) -> (Option<FileMetadata>, SidecarReport) {
     let mut report = SidecarReport::default();
     let mut found = sidecars_listed(file, listing).into_iter();
     let first = found.next();
@@ -418,7 +466,7 @@ pub(in crate::catalog) fn read_file_listed(
         } else {
             std::fs::read(&path).context("not readable")
         })
-        .and_then(|bytes| descriptive::read(&decode(&bytes)?))
+        .and_then(|bytes| read_packet(&decode(&bytes)?, &path, &mut report))
         {
             Ok(read) => Some(read),
             Err(e) => {
@@ -427,16 +475,17 @@ pub(in crate::catalog) fn read_file_listed(
             }
         }
     });
-    let inside =
-        match embedded(file, raw_xmp).and_then(|x| x.map(|t| descriptive::read(&t)).transpose()) {
-            Ok(read) => read,
-            Err(e) => {
-                report
-                    .unreadable
-                    .push((file.to_path_buf(), format!("{e:#}")));
-                None
-            }
-        };
+    let inside = match embedded(file, raw_xmp)
+        .and_then(|x| x.map(|t| read_packet(&t, file, &mut report)).transpose())
+    {
+        Ok(read) => read,
+        Err(e) => {
+            report
+                .unreadable
+                .push((file.to_path_buf(), format!("{e:#}")));
+            None
+        }
+    };
     let read = match (sidecar, inside) {
         (Some(s), Some(i)) => Some(s.or(i)),
         (s, i) => s.or(i),
@@ -453,9 +502,24 @@ pub enum Merge {
     Overwrite,
 }
 
-/// Writes what was read into photo `id`'s rows, in `w`'s transaction, as
+/// Writes what was read (descriptive metadata and optional `crs:*` develop
+/// settings) into photo `id`'s rows, in `w`'s transaction, as `merge` says.
+pub(super) fn apply(
+    w: &mut Write<'_>,
+    id: PhotoId,
+    read: &FileMetadata,
+    merge: Merge,
+) -> Result<()> {
+    apply_descriptive(w, id, &read.descriptive, merge)?;
+    if let Some(develop) = &read.develop {
+        super::edit_rows::write_sidecar_develop(w, id, develop, merge == Merge::Overwrite)?;
+    }
+    Ok(())
+}
+
+/// Writes descriptive metadata into photo `id`'s rows, in `w`'s transaction, as
 /// `merge` says. Rating, label and flag are set where the file has them.
-pub(super) fn apply(w: &mut Write<'_>, id: PhotoId, read: &Read, merge: Merge) -> Result<()> {
+fn apply_descriptive(w: &mut Write<'_>, id: PhotoId, read: &Read, merge: Merge) -> Result<()> {
     let overwrite = merge == Merge::Overwrite;
     let mut d = super::descriptive::read(w, id)?;
     fn put<T: Clone>(slot: &mut Option<T>, value: &Option<T>, overwrite: bool) {
@@ -502,7 +566,7 @@ impl Catalog {
     #[cfg(test)]
     pub fn read_metadata_from_files(&mut self, ids: &[PhotoId]) -> Result<SidecarReport> {
         let mut report = SidecarReport::default();
-        let reads: Vec<(PhotoId, PathBuf, Read)> = self
+        let reads: Vec<(PhotoId, PathBuf, FileMetadata)> = self
             .photos()?
             .into_iter()
             .filter(|p| ids.contains(&p.id) && p.master.is_none())
@@ -523,7 +587,7 @@ impl Catalog {
     /// for, never over one given or removed.
     pub fn apply_file_metadata(
         &mut self,
-        reads: &[(PhotoId, PathBuf, Read)],
+        reads: &[(PhotoId, PathBuf, FileMetadata)],
         locations: &[(PhotoId, crate::metadata::Location)],
         merge: Merge,
     ) -> Result<SidecarReport> {
@@ -593,7 +657,7 @@ pub(super) fn copy_lightroom_metadata(lr: &mut LightroomWrite<'_>) -> Result<usi
             flag: None,
             ..found
         };
-        apply(lr.write(), id, &descriptive_only, Merge::FillEmpty)?;
+        apply_descriptive(lr.write(), id, &descriptive_only, Merge::FillEmpty)?;
         read += 1;
     }
     Ok(read)

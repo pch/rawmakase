@@ -68,7 +68,6 @@ pub mod sort;
 mod stacks;
 mod value;
 pub use crate::ids::{CollectionId, FolderId, PhotoId, PhotoUuid, RootId, StackId};
-pub use crate::xmp::descriptive::Read as FileMetadata;
 #[doc(hidden)]
 pub use checksums::ReadChecksum;
 pub use collections::{
@@ -78,6 +77,7 @@ pub use db::assert_shape as assert_sql_shape;
 pub use defaults::{CameraExifReader, ImportOptions, MetadataDefaults, NewPhotoDefaults};
 pub use descriptive::MetadataSnapshot;
 pub use develop_history::{HistoryNotRead, HistoryUpdate, SavedHistory, SavedStep, StoredHistory};
+pub use edit_rows::EditRowSnapshot;
 pub use editable_previews::{
     EditablePreview, RAWMAKASE_DNG, file_name as editable_preview_file_name,
     folder as editable_previews_folder,
@@ -101,6 +101,7 @@ pub use models::{Collection, CollectionKind, Folder, Photo, QUICK_COLLECTION};
 pub use opener::{FileReaders, Opener};
 pub use rule_inputs::{KeywordNode, RuleTexts};
 pub use sequences::SavedSequence;
+pub use sidecar::FileMetadata;
 pub use sidecar::{
     RawXmpReader, SidecarAcquire, SidecarGuard, SidecarNaming, SidecarReport, SidecarSettings,
     SidecarSnapshot, WriteOutcome as SidecarWriteOutcome, WriteTarget as SidecarWriteTarget,

@@ -111,7 +111,8 @@ fn read_metadata_from_files_fills_the_cameras_gps_with_the_rest() -> Result<()> 
         crate::xmp::descriptive::Read {
             location: Some(from_xmp.clone()),
             ..Default::default()
-        },
+        }
+        .into(),
     )];
     let locations: Vec<_> = [a, b, c]
         .iter()
@@ -236,7 +237,7 @@ fn a_dngs_own_xmp_ending_with_a_nul_is_read() -> Result<()> {
     )?;
     let (read, report) = crate::catalog::read_file_metadata(&file, |_| None);
     assert_eq!(report, Default::default());
-    assert_eq!(read.as_ref().and_then(|r| r.rating), Some(0));
+    assert_eq!(read.as_ref().and_then(|r| r.descriptive.rating), Some(0));
     // With the export's sidecar beside it: read whole, no location in either.
     std::fs::write(dir.path().join("L1050516.xmp"), LIGHTROOM_SIDECAR)?;
     let (read, report) = crate::catalog::read_file_metadata(&file, |_| None);
@@ -244,7 +245,11 @@ fn a_dngs_own_xmp_ending_with_a_nul_is_read() -> Result<()> {
     let read = read.unwrap();
     // digiKam's pick label 1 is a reject.
     assert_eq!(
-        (read.rating, read.flag, read.location),
+        (
+            read.descriptive.rating,
+            read.descriptive.flag,
+            read.descriptive.location
+        ),
         (Some(3), Some(-1), None)
     );
     Ok(())
@@ -265,7 +270,7 @@ fn a_photo_whose_xmp_cant_be_written_gets_no_cameras_gps_either() -> Result<()> 
         }),
         ..Default::default()
     };
-    let reads = [(a, std::path::PathBuf::from("a.NEF.xmp"), bad)];
+    let reads = [(a, std::path::PathBuf::from("a.NEF.xmp"), bad.into())];
     let locations = [(a, camera_location()), (b, camera_location())];
     let report = cat.apply_file_metadata(&reads, &locations, Merge::Overwrite)?;
     assert_eq!(report.unreadable.len(), 1);

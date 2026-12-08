@@ -714,7 +714,22 @@ impl Editor {
         if let Some(library) = &mut self.core.library
             && library.take_reread_finished()
         {
+            let (edited, with_develop) = library.take_reread_edits();
             self.core.messages.absorb(&mut library.messages);
+            if !edited.is_empty() {
+                self.refresh_previews(&edited);
+            }
+            let mut reopen = edited;
+            if self.core.document.edit.save_state().needs_save()
+                && let Some(open) = self.core.document.catalog_photo
+                && with_develop.contains(&open)
+                && !reopen.contains(&open)
+            {
+                reopen.push(open);
+            }
+            if !reopen.is_empty() {
+                self.reopen_synced(&reopen);
+            }
             // Reading metadata can bring in the reference photo's Lightroom edit.
             self.load_reference();
         }
