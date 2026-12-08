@@ -305,20 +305,28 @@ DSCF2959, and so does the SDR histogram standing in for the HDR one, as
 Lightroom's did, though Adobe's
 documentation says it lights yellow or red. A click or hover still shows its warning
 ([Clipping warning](#clipping-warning)). The shadow triangle works as in SDR.
+While the clipping warning's highlights judge the master, the HDR section is tinted
+as Lightroom Classic 15.6 tints it, faintly in the warning's colors: from white to the
+display's headroom in its color for light the display shows, from the headroom to the
+HDR limit in its color for light beyond it, in place of the dimming, and dimmed past
+the limit, where no neutral light reaches (`hdr_sections`). Measured on DSCF2959 at a headroom of
+one stop and none, HDR limit 2.3: about an eighth of the warning's color over the
+histogram's background; clicking the highlight triangle off takes the tint away.
 
 The RGB readout under the histogram reads the master too: from the HDR preview shown
 there (its 100% region, or the whole photo, kept as half floats), otherwise from the
 histogram's master of the edit as it is now; where the GPU's master shows, which
 reads nothing back, from the histogram's. A channel up to graphics white reads as
-its Melissa RGB percentage, one above it as its stops above white (`+1.3`), orange
+its Melissa RGB percentage, one above it as its stops above white (`+1.3`), yellow
 where the display shows it and red beyond its headroom or at the HDR limit.
 
 ### Visualize HDR
 
 **Visualize HDR**, under the Basic panel's HDR switch while HDR is on, colors the
 photo Develop shows (the edit, or Before alone; not the side beside it) by the stop
-above SDR white its master reaches, as Lightroom's does: cyan up to one stop, blue up
-to two, purple up to three, magenta beyond. Light at or below white is left clear,
+above SDR white its master reaches, as Lightroom's does: green up to one stop,
+blue-violet up to two, yellow up to three, light blue beyond (`rendered::HDR_STOP_COLORS`,
+Lightroom Classic 15.6's overlay colors measured on screen and converted to sRGB). Light at or below white is left clear,
 so the photo shows through. A pixel's stop is that of its brightest channel in
 ProPhoto primaries, as Lightroom judges it and as the threshold view colors it
 (`rendered::hdr_highlight`), so a saturated color counts by its channel above white
@@ -344,8 +352,10 @@ The clipping warning (J, or a histogram triangle clicked or hovered) of an edit 
 HDR on whose master renders, while Preview for SDR display is off, judges the master
 as a slider's threshold view does, as Lightroom Classic 15.6's does: each pixel whose
 brightest channel of the master, in ProPhoto primaries, is above graphics white is
-orange where the display's headroom now shows it and red beyond it or flattened at
-the HDR limit (`rendered::hdr_highlight`), and each pixel crushed in all three
+yellow where the display's headroom now shows it and red beyond it or flattened at
+the HDR limit (`rendered::hdr_highlight`; Lightroom's colors measured on screen on
+DSCF2959 and converted to sRGB: (254, 188, 0) and (255, 1, 2), which the readout and
+the threshold view use too), and each pixel crushed in all three
 channels, judged in Melissa RGB as in SDR, is blue. The warning and Visualize HDR
 never show together, as in Lightroom Classic 15.6 (measured on DSCF2959 both ways):
 turning either on turns the other off (J, the toolbar's button or a triangle's click
@@ -398,7 +408,7 @@ is the SDR rendition's, as before.
 Holding Alt (Option) on Basic's Exposure, Highlights or Whites shows the threshold
 view of an edit with HDR on as Lightroom Classic 15.6 shows it while its SDR preview
 is off: black, and each pixel whose brightest channel of the master is above graphics
-white in the readout's colors, orange where the display's headroom now shows it, red
+white in the readout's colors, yellow where the display's headroom now shows it, red
 beyond it or flattened at the HDR limit (`rendered::HdrLight`). With Visualize HDR
 on, the light takes its stop's color instead, as in Lightroom. Shadows and Blacks take
 the master's channels at or below the Melissa threshold out of white, as in SDR. Each

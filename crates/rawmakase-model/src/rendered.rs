@@ -137,18 +137,22 @@ impl ClipOverlay {
 }
 
 /// A channel of an HDR master above graphics white, by whether the display shows
-/// it, as Lightroom's HDR readout marks it: orange where the display's headroom
-/// reaches it, red beyond the headroom or flattened at the HDR limit.
+/// it, as Lightroom's HDR readout and clipping warning mark it: yellow where the
+/// display's headroom reaches it, red beyond the headroom or flattened at the HDR
+/// limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HdrLight {
     Within,
     Beyond,
 }
 impl HdrLight {
-    /// The color light within the display's headroom is marked with, encoded sRGB.
-    pub const WITHIN_COLOR: [u8; 3] = [235, 160, 40];
-    /// The color light beyond the headroom or at the limit is marked with.
-    pub const BEYOND_COLOR: [u8; 3] = [230, 56, 48];
+    /// The color light within the display's headroom is marked with, encoded sRGB:
+    /// Lightroom Classic 15.6's clipping warning (J), measured on screen on DSCF2959
+    /// and converted from the display's profile to sRGB.
+    pub const WITHIN_COLOR: [u8; 3] = [254, 188, 0];
+    /// The color light beyond the headroom or at the limit is marked with, measured
+    /// as [`Self::WITHIN_COLOR`].
+    pub const BEYOND_COLOR: [u8; 3] = [255, 1, 2];
     /// How `v`, a master's channel (linear, 1 = graphics white) after the HDR limit's
     /// `peak`, shows on a display with `headroom` (linear, 1 = none); `None` at or
     /// below white.
@@ -165,13 +169,14 @@ impl HdrLight {
 }
 
 /// Visualize HDR's colors for light 0–1, 1–2, 2–3 and 3 or more stops above SDR
-/// white: cyan, blue, purple and magenta, the order Lightroom's overlay uses (its
-/// values aren't published), encoded sRGB.
+/// white, encoded sRGB: green, blue-violet, yellow and light blue, Lightroom Classic
+/// 15.6's overlay colors (its values aren't published), measured on screen on
+/// DSCF2959 and converted from the display's profile to sRGB; flat and opaque there.
 pub const HDR_STOP_COLORS: [[u8; 3]; 4] = [
-    [0, 224, 255],
-    [40, 110, 255],
-    [150, 70, 255],
-    [255, 50, 220],
+    [131, 165, 107],
+    [121, 135, 238],
+    [248, 236, 120],
+    [188, 238, 252],
 ];
 /// The [`HDR_STOP_COLORS`] index for light `stops` above SDR white, `None` at or
 /// below it. White itself reaches a few millionths above 1 through a primaries'
@@ -558,6 +563,31 @@ impl HdrImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The clipping warning's colors for light above white are Lightroom Classic
+    /// 15.6's, measured on screen and converted to sRGB: yellow where the display's
+    /// headroom shows it, red beyond.
+    #[test]
+    fn hdr_light_colors_are_lightrooms() {
+        assert_eq!(HdrLight::WITHIN_COLOR, [254, 188, 0]);
+        assert_eq!(HdrLight::BEYOND_COLOR, [255, 1, 2]);
+    }
+
+    /// Visualize HDR's colors are Lightroom Classic 15.6's overlay colors, measured on
+    /// screen and converted to sRGB: green up to one stop above white, blue-violet up to
+    /// two, yellow up to three, light blue beyond.
+    #[test]
+    fn hdr_stop_colors_are_lightrooms() {
+        assert_eq!(
+            HDR_STOP_COLORS,
+            [
+                [131, 165, 107],
+                [121, 135, 238],
+                [248, 236, 120],
+                [188, 238, 252],
+            ]
+        );
+    }
 
     /// Melissa RGB is ProPhoto's primaries with the sRGB curve: ROMM's black, mid
     /// grey and white land on sRGB's, and a channel clips at the warnings' values.

@@ -99,6 +99,7 @@ impl Editor {
             Source::Hdr(m) => (Some(m.histogram.clone()), None),
             Source::Sdr(why) => (None, why),
         };
+        let master_judges = self.hdr_master_judges();
         let headroom = self.view.hdr_display.shown_headroom();
         let x_at = |f: f32| rect.left() + f * rect.width();
         let line = |x: f32| [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())];
@@ -157,73 +158,11 @@ impl Editor {
             segment(v[0].0, v[1].0, pair(v[1].1, v[2].1));
             segment(v[1].0, v[2].0, colors[v[2].1]);
         }
-        if hdr.is_some() && self.view.visualize_hdr {
-            // Visualize HDR marks each stop's section in the color it gives the
-            // photo, as Lightroom's histogram does.
-            let mut stop = 0.;
-            while stop < HDR_SPAN {
-                let to = stop + 1.;
-                if let Some(k) = crate::rendered::hdr_stop_color(to) {
-                    let [r, g, b] = crate::rendered::HDR_STOP_COLORS[k];
-                    let (x0, x1) = (x_at(hdr_x(stop)), x_at(hdr_x(to)));
-                    painter.rect_filled(
-                        Rect::from_x_y_ranges(x0..=x1, rect.bottom() - 3.0..=rect.bottom()),
-                        0.,
-                        Color32::from_rgb(r, g, b),
-                    );
-                }
-                stop += 1.;
-            }
-        }
-        if hdr.is_some() {
-            // A dashed line at each whole stop above white, over the bars.
-            let mut stop = 1.;
-            while stop < HDR_SPAN {
-                painter.extend(egui::Shape::dashed_line(
-                    &line(x_at(hdr_x(stop))),
-                    Stroke::new(1., palette.tone(Tone::OUTLINE_STRONG)),
-                    3.,
-                    3.,
-                ));
-                stop += 1.;
-            }
-            // Graphics white, and what the display can't show now: dimmed, under a
-            // red bar, as Lightroom marks it.
-            painter.line_segment(
-                line(x_at(hdr_x(0.))),
-                Stroke::new(1., palette.tone(Tone::LABEL)),
-            );
-            let shown = headroom.log2();
-            if let Some(from) = hdr.as_ref().and_then(|h| beyond_marked_from(h, headroom)) {
-                let x = x_at(hdr_x(from));
-                let beyond = Rect::from_x_y_ranges(x..=rect.right(), rect.y_range());
-                painter.rect_filled(beyond, 0., Color32::from_black_alpha(110));
-                painter.rect_filled(
-                    Rect::from_x_y_ranges(x..=rect.right(), rect.top()..=rect.top() + 3.),
-                    0.,
-                    BEYOND_HEADROOM,
-                );
-                // The headroom's own line, where it falls within the histogram: at the
-                // headroom, whatever the shading covers.
-                if shown > 0.05 && shown < HDR_SPAN {
-                    painter.line_segment(
-                        line(x_at(hdr_x(shown))),
-                        Stroke::new(1., Color32::from_white_alpha(140)),
-                    );
-                }
-            }
-        }
-        if sdr_reason.is_some() {
-            painter.text(
-                rect.center_top() + Vec2::new(0., 4.),
-                egui::Align2::CENTER_TOP,
-                "SDR",
-                egui::FontId::proportional(text::SMALL),
-                palette.tone(Tone::LABEL),
-            );
-        }
-        // After the bars, so the region shows over them; before the triangles,
-        // so their clicks stay theirs.
+        // Register interactions before painting the overlays, region and triangles:
+        // tone drag first so the triangles sit above it in hit-testing and keep
+        // their clicks and hovers, then the triangles so this frame's click and
+        // hover update `self.view.clipping` before the HDR tint and Visualize HDR
+        // stops read it.
         let triangles = ClipSide::BOTH.map(|side| ClipTriangle::new(rect, side));
         let mut tone_draft = self.begin_draft();
         let mut tone_step = crate::app::develop::step_name::StepName::default();
@@ -250,6 +189,99 @@ impl Editor {
             crate::app::ui::widgets::menu_width(ui, 200.);
             self.scope_menu_items(ui);
         });
+        let mut hovered_clip = None;
+        let mut triangle_hovered = [false; 2];
+        for (i, (side, ClipTriangle { hit, .. })) in
+            ClipSide::BOTH.into_iter().zip(triangles).enumerate()
+        {
+            let left = side == ClipSide::Shadows;
+            let response = ui
+                .interact(hit, ui.id().with(("clip", left)), Sense::click())
+                .on_hover_text(if left {
+                    "Show shadow clipping · J shows both"
+                } else {
+                    "Show highlight clipping · J shows both"
+                });
+            if response.clicked() {
+                self.view.toggle_clipping(side);
+            }
+            if response.hovered() {
+                hovered_clip = Some(side);
+                triangle_hovered[i] = true;
+            }
+        }
+        self.view.clipping.set_hover(hovered_clip);
+        self.egui_views.histogram = true;
+        let warning = self.view.clipping.overlay();
+        // Visualize HDR's stops give way to the warning, as on the photo.
+        if hdr.is_some() && self.view.visualize_hdr && !warning.any() {
+            // Visualize HDR marks each stop's section in the color it gives the
+            // photo, as Lightroom's histogram does.
+            let mut stop = 0.;
+            while stop < HDR_SPAN {
+                let to = stop + 1.;
+                if let Some(k) = crate::rendered::hdr_stop_color(to) {
+                    let [r, g, b] = crate::rendered::HDR_STOP_COLORS[k];
+                    let (x0, x1) = (x_at(hdr_x(stop)), x_at(hdr_x(to)));
+                    painter.rect_filled(
+                        Rect::from_x_y_ranges(x0..=x1, rect.bottom() - 3.0..=rect.bottom()),
+                        0.,
+                        Color32::from_rgb(r, g, b),
+                    );
+                }
+                stop += 1.;
+            }
+        }
+        if let Some(h) = &hdr {
+            // A dashed line at each whole stop above white, over the bars.
+            let mut stop = 1.;
+            while stop < HDR_SPAN {
+                painter.extend(egui::Shape::dashed_line(
+                    &line(x_at(hdr_x(stop))),
+                    Stroke::new(1., palette.tone(Tone::OUTLINE_STRONG)),
+                    3.,
+                    3.,
+                ));
+                stop += 1.;
+            }
+            // Graphics white, and what the display can't show now: dimmed, under a
+            // red bar, as Lightroom marks it, or tinted by the clipping warning.
+            painter.line_segment(
+                line(x_at(hdr_x(0.))),
+                Stroke::new(1., palette.tone(Tone::LABEL)),
+            );
+            let warned = warning.highlights && master_judges;
+            for (from, to, fill) in hdr_sections(h, headroom, warned) {
+                let (x0, x1) = (x_at(hdr_x(from)), x_at(hdr_x(to)));
+                painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, rect.y_range()), 0., fill);
+            }
+            let shown = headroom.log2();
+            if let Some(from) = beyond_marked_from(h, headroom) {
+                let x = x_at(hdr_x(from));
+                painter.rect_filled(
+                    Rect::from_x_y_ranges(x..=rect.right(), rect.top()..=rect.top() + 3.),
+                    0.,
+                    BEYOND_HEADROOM,
+                );
+                // The headroom's own line, where it falls within the histogram: at the
+                // headroom, whatever the shading covers.
+                if shown > 0.05 && shown < HDR_SPAN {
+                    painter.line_segment(
+                        line(x_at(hdr_x(shown))),
+                        Stroke::new(1., Color32::from_white_alpha(140)),
+                    );
+                }
+            }
+        }
+        if sdr_reason.is_some() {
+            painter.text(
+                rect.center_top() + Vec2::new(0., 4.),
+                egui::Align2::CENTER_TOP,
+                "SDR",
+                egui::FontId::proportional(text::SMALL),
+                palette.tone(Tone::LABEL),
+            );
+        }
         if let Some(region) = region {
             let [from, to] = region.span();
             painter.rect_filled(
@@ -264,27 +296,13 @@ impl Editor {
         // Clipping triangles, as Lightroom's: each lit in the colors of the
         // channels clipping at its end; a click toggles its warning, hovering
         // shows it while the pointer stays, and J toggles both.
-        let master_judges = self.hdr_master_judges();
-        let mut hovered_clip = None;
-        for (side, ClipTriangle { corner, dir, hit }) in ClipSide::BOTH.into_iter().zip(triangles) {
-            let left = side == ClipSide::Shadows;
-            let response = ui
-                .interact(hit, ui.id().with(("clip", left)), Sense::click())
-                .on_hover_text(if left {
-                    "Show shadow clipping · J shows both"
-                } else {
-                    "Show highlight clipping · J shows both"
-                });
-            if response.clicked() {
-                self.view.toggle_clipping(side);
-            }
-            if response.hovered() {
-                hovered_clip = Some(side);
-            }
+        for (i, (side, ClipTriangle { corner, dir, .. })) in
+            ClipSide::BOTH.into_iter().zip(triangles).enumerate()
+        {
             let on = self.view.clipping.is_on(side);
             let color = triangle_light(&histogram, hdr.as_ref(), side, master_judges)
                 .unwrap_or_else(|| {
-                    palette.tone(if on || response.hovered() {
+                    palette.tone(if on || triangle_hovered[i] {
                         Tone::SECONDARY
                     } else {
                         Tone::OUTLINE_STRONG
@@ -304,8 +322,6 @@ impl Editor {
                 },
             ));
         }
-        self.view.clipping.set_hover(hovered_clip);
-        self.egui_views.histogram = true;
         // The region and its value take the EXIF line's place, as in Lightroom.
         let region_text = region.map(|region| {
             format!(
@@ -317,12 +333,13 @@ impl Editor {
         // So does the RGB readout while the pointer is over the photo.
         let label = palette.tone(Tone::LABEL);
         let readout = self.view.readout.segments().map(|parts| {
+            let [within, beyond] = readout_shades(!ui.visuals().dark_mode);
             let mut job = egui::text::LayoutJob::default();
             for (part, shade) in parts {
                 let color = match shade {
                     Shade::Plain => label,
-                    Shade::Within => WITHIN_HEADROOM,
-                    Shade::Beyond => BEYOND_HEADROOM,
+                    Shade::Within => within,
+                    Shade::Beyond => beyond,
                 };
                 job.append(
                     &part,
@@ -342,8 +359,9 @@ impl Editor {
                 format!(
                     "HDR histogram of the whole photo: SDR up to graphics white (the solid \
                      line), then a stop per dashed line up to four stops, light beyond \
-                     them at the right end; the HDR limit is {:.1} stops. Dimmed under \
-                     the red bar: beyond {display}.",
+                     them at the right end; the HDR limit is {:.1} stops. Under the red \
+                     bar: beyond {display}, dimmed, or tinted red up to the limit while \
+                     the highlight clipping warning shows.",
                     h.limit
                 )
             }
@@ -1652,7 +1670,17 @@ fn triangle_light(
     clipping::indicator_color(channels).map(rgb)
 }
 
-/// Light above white the display shows: the HDR readout's color, as Lightroom's.
+/// The HDR readout's colors for light above white the display shows and beyond it:
+/// Lightroom's ([`WITHIN_HEADROOM`], [`BEYOND_HEADROOM`]) on a dark palette; on a
+/// light one, darker shades of them, which its light panel leaves legible.
+fn readout_shades(light: bool) -> [Color32; 2] {
+    match light {
+        false => [WITHIN_HEADROOM, BEYOND_HEADROOM],
+        true => [Color32::from_rgb(140, 95, 0), Color32::from_rgb(185, 0, 0)],
+    }
+}
+
+/// Light above white the display shows, as Lightroom marks it.
 const WITHIN_HEADROOM: Color32 = rgb(crate::rendered::HdrLight::WITHIN_COLOR);
 /// Light beyond the display's headroom or at the HDR limit.
 const BEYOND_HEADROOM: Color32 = rgb(crate::rendered::HdrLight::BEYOND_COLOR);
@@ -1680,6 +1708,46 @@ fn beyond_marked_from(h: &crate::rendered::HdrHistogram, headroom: f32) -> Optio
         return Some(shown.min(last));
     }
     (shown < HDR_SPAN).then_some(shown)
+}
+
+/// The alpha of the clipping warning's tint over an HDR histogram's sections, about
+/// Lightroom Classic 15.6's (measured on screen: an eighth of the warning's color).
+const HDR_TINT: u8 = 32;
+
+/// `c` as the clipping warning's tint over an HDR histogram ([`HDR_TINT`]).
+fn tinted(c: Color32) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), HDR_TINT)
+}
+
+/// How an HDR histogram shades its HDR section, as `(from, to, fill)` in stops above
+/// graphics white, for a display with `headroom` (linear): what the display can't show
+/// dimmed ([`beyond_marked_from`]). While the clipping warning's highlights judge the
+/// master (`warned`), as Lightroom Classic 15.6's: tinted faintly in the warning's
+/// colors instead, [`WITHIN_HEADROOM`] up to the headroom and [`BEYOND_HEADROOM`] from
+/// it to the HDR limit, and dimmed past the limit, where no neutral light reaches.
+fn hdr_sections(
+    h: &crate::rendered::HdrHistogram,
+    headroom: f32,
+    warned: bool,
+) -> Vec<(f32, f32, Color32)> {
+    let dim = Color32::from_black_alpha(110);
+    let from = beyond_marked_from(h, headroom);
+    if !warned {
+        return from
+            .map(|from| vec![(from, HDR_SPAN, dim)])
+            .unwrap_or_default();
+    }
+    let tint = tinted;
+    let limit = h.limit.clamp(0., HDR_SPAN);
+    let edge = from.unwrap_or(HDR_SPAN).clamp(0., limit);
+    [
+        (0., edge, tint(WITHIN_HEADROOM)),
+        (edge, limit, tint(BEYOND_HEADROOM)),
+        (limit, HDR_SPAN, dim),
+    ]
+    .into_iter()
+    .filter(|(from, to, _)| to > from)
+    .collect()
 }
 
 /// Where `stops` above graphics white falls across an HDR histogram:
@@ -1899,6 +1967,107 @@ mod editor_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The HDR readout's shades stay legible on the panel they're written on: at least
+    /// 3:1 against the light palette's panel and surface greys, and the dark one's.
+    #[test]
+    fn hdr_readout_shades_are_legible_on_either_palette() {
+        let luminance = |c: Color32| {
+            let lin = |v: u8| {
+                let v = f32::from(v) / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        };
+        let contrast = |a: Color32, b: Color32| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for (light, backgrounds) in [(true, [210, 222]), (false, [35, 52])] {
+            for shade in readout_shades(light) {
+                for gray in backgrounds {
+                    let ratio = contrast(shade, Color32::from_gray(gray));
+                    assert!(ratio >= 3., "{shade:?} on {gray}: {ratio:.2}");
+                }
+            }
+        }
+    }
+
+    /// With the clipping warning's highlights on an HDR edit, the HDR section is
+    /// tinted as Lightroom Classic 15.6 tints it: the warning's light color, faintly,
+    /// from white to the display's headroom, and its beyond color from there to the
+    /// HDR limit, in place of the dimming; past the limit it stays dimmed. Without the
+    /// warning only what the display can't show is dimmed, as before.
+    #[test]
+    fn the_clipping_warning_tints_the_hdr_sections() {
+        let master = |pixels: Vec<[f32; 3]>, peak: f32| {
+            crate::rendered::HdrImage {
+                width: pixels.len() as u32,
+                height: 1,
+                pixels,
+                peak,
+            }
+            .histogram()
+        };
+        let tint = |c: Color32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), HDR_TINT);
+        let (within, beyond, dim) = (
+            tint(WITHIN_HEADROOM),
+            tint(BEYOND_HEADROOM),
+            Color32::from_black_alpha(110),
+        );
+        let limit = 2.3f32;
+        let h = master(vec![[0.5; 3], [3.; 3]], limit.exp2());
+        let close = |got: Vec<(f32, f32, Color32)>, want: &[(f32, f32, Color32)]| {
+            assert_eq!(got.len(), want.len(), "{got:?}");
+            for (g, w) in got.iter().zip(want) {
+                assert!(
+                    (g.0 - w.0).abs() < 1e-4 && (g.1 - w.1).abs() < 1e-4,
+                    "{got:?}"
+                );
+                assert_eq!(g.2, w.2, "{got:?}");
+            }
+        };
+        close(hdr_sections(&h, 2., false), &[(1., HDR_SPAN, dim)]);
+        close(
+            hdr_sections(&h, 2., true),
+            &[
+                (0., 1., within),
+                (1., limit, beyond),
+                (limit, HDR_SPAN, dim),
+            ],
+        );
+        // An SDR display: all of it beyond.
+        close(
+            hdr_sections(&h, 1., true),
+            &[(0., limit, beyond), (limit, HDR_SPAN, dim)],
+        );
+        // A headroom past the limit: all of it shown, past the limit dimmed.
+        close(
+            hdr_sections(&h, 8., true),
+            &[(0., limit, within), (limit, HDR_SPAN, dim)],
+        );
+        close(hdr_sections(&h, 8., false), &[(3., HDR_SPAN, dim)]);
+        // A limit past the histogram's end: the tint ends with it.
+        let far = master(vec![[0.5; 3], [3.; 3]], 8f32.exp2());
+        close(
+            hdr_sections(&far, 2., true),
+            &[(0., 1., within), (1., HDR_SPAN, beyond)],
+        );
+        // A headroom past the histogram's end: light piled in the last bar beyond it
+        // marks that bar red, as the dimming marks it; light within it, none.
+        let last = HDR_SPAN - 1. / crate::rendered::HDR_BINS_PER_STOP as f32;
+        let piled = master(vec![[0.5; 3], [40.; 3]], 8f32.exp2());
+        close(
+            hdr_sections(&piled, 32., true),
+            &[(0., last, within), (last, HDR_SPAN, beyond)],
+        );
+        let short = master(vec![[0.5; 3], [20.; 3]], 8f32.exp2());
+        close(hdr_sections(&short, 32., true), &[(0., HDR_SPAN, within)]);
+    }
 
     /// Where the master judges the clipping warning, the highlight triangle lights
     /// only for light past the HDR histogram's four stops, by its channels, as
