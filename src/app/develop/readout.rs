@@ -94,8 +94,10 @@ fn hdr_segments(master: [f32; 3], headroom: f32, peak: f32) -> Vec<(String, Shad
             parts.push((format!("{gap}{name} {percent:.1}%"), Shade::Plain));
         } else {
             parts.push((format!("{gap}{name} "), Shade::Plain));
-            let beyond = v > headroom || v >= crate::rendered::HIGHLIGHT_CLIP * peak;
-            let shade = if beyond { Shade::Beyond } else { Shade::Within };
+            let shade = match crate::rendered::HdrLight::of(v, headroom, peak) {
+                Some(crate::rendered::HdrLight::Beyond) => Shade::Beyond,
+                _ => Shade::Within,
+            };
             parts.push((format!("+{:.1}", v.log2()), shade));
         }
     }

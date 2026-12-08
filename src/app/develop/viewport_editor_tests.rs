@@ -1806,6 +1806,239 @@ fn the_straighten_rulers_grid_stays_upright_after_a_turned_spiral() {
     );
 }
 
+/// A slider's threshold view of an edit with HDR on judges its master, as Lightroom
+/// Classic 15.6's does: by the display's headroom now, to a tenth of a stop (none
+/// where no HDR shows), and in Visualize HDR's colors while it is on. Under Preview
+/// for SDR display, with HDR off or where the master is refused, it judges the SDR
+/// rendition. While it shows on an HDR-capable display, the window keeps asking for
+/// EDR, which the headroom it marks by needs on macOS; on an SDR display it does not.
+#[test]
+fn a_threshold_view_of_an_hdr_edit_judges_its_master() {
+    use crate::app::develop::state::AltView;
+    use crate::app::shell::display::HdrDisplay;
+    use crate::app::worker::Overlay;
+    use crate::develop::HdrThreshold;
+    use crate::rendered::ClipSide;
+    let ctx = egui::Context::default();
+    let mut e = hdr_editor(&ctx);
+    e.view.hdr_display.headroom = 2.9;
+    e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
+    let judged = |e: &crate::app::Editor| match e.overlay() {
+        Overlay::Threshold(ClipSide::Highlights, hdr) => hdr,
+        other => panic!("{other:?}"),
+    };
+    let master = judged(&e).expect("the master");
+    assert!((master.headroom - 1.5f32.exp2()).abs() < 1e-4, "{master:?}");
+    assert!(!master.visualize);
+    e.view.visualize_hdr = true;
+    assert!(judged(&e).unwrap().visualize, "Visualize HDR");
+    e.view.visualize_hdr = false;
+    e.view.hdr_display = HdrDisplay::default();
+    assert_eq!(
+        judged(&e),
+        Some(HdrThreshold {
+            headroom: 1.,
+            visualize: false
+        }),
+        "an SDR display"
+    );
+    // On an SDR display, holding Alt does not ask the window for EDR.
+    let g =
+        crate::develop::Geometry::new(e.core.document.full().unwrap(), &e.effective_recipe(), 0);
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        let painter = ui.painter().clone();
+        let due = e.hdr_preview_due();
+        e.hdr_preview_ui(&painter, ui.max_rect(), &g, due, None, Default::default());
+    });
+    output.textures_delta.clear();
+    assert!(!e.view.hdr_shown, "SDR display does not ask for EDR");
+    e.view.hdr_display = HdrDisplay {
+        headroom: 4.,
+        potential: 16.,
+        float_surface: true,
+        ..HdrDisplay::default()
+    };
+    e.view.sdr_preview = true;
+    assert_eq!(judged(&e), None, "Preview for SDR display");
+    e.view.sdr_preview = false;
+    e.core.document.edit.setup_mut().highlights = 20.;
+    assert_eq!(judged(&e), None, "refused in HDR");
+    e.core.document.edit.setup_mut().highlights = 0.;
+    // A photo without a camera matrix has no profile to render its master with.
+    let blue = e.core.document.full().unwrap().clone();
+    let mut bare = (*blue).clone();
+    bare.metadata.cam_xyz = [[0.; 3]; 3];
+    e.core.document.set_image(std::sync::Arc::new(bare));
+    let profile = e.core.document.edit.recipe().profile.clone();
+    e.core.document.edit.setup_mut().profile = None;
+    assert!(e.core.document.full().is_some());
+    assert_eq!(judged(&e), None, "a profile that renders no HDR");
+    e.core.document.edit.setup_mut().profile = profile;
+    e.core.document.set_image(blue);
+    e.core.document.edit.setup_mut().hdr.enabled = false;
+    assert_eq!(judged(&e), None, "HDR off");
+    e.core.document.edit.setup_mut().hdr.enabled = true;
+
+    // EDR stays asked for while the view shows, though no master is due.
+    assert!(
+        e.hdr_preview_due().is_err(),
+        "a visualization replaces the master"
+    );
+    let g =
+        crate::develop::Geometry::new(e.core.document.full().unwrap(), &e.effective_recipe(), 0);
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        let painter = ui.painter().clone();
+        let due = e.hdr_preview_due();
+        e.hdr_preview_ui(&painter, ui.max_rect(), &g, due, None, Default::default());
+    });
+    output.textures_delta.clear();
+    assert!(e.view.hdr_shown);
+}
+
+/// A slider's threshold view of an HDR edit marks the light the display's headroom
+/// shows, so a headroom that moves by a tenth of a stop while the slider is held
+/// renders it again, though no master is due then; a smaller move doesn't.
+#[test]
+fn a_threshold_view_renders_again_when_the_headroom_moves() {
+    use crate::app::develop::state::AltView;
+    let ctx = egui::Context::default();
+    let mut e = hdr_editor(&ctx);
+    e.view.alt_view = Some(AltView::Threshold(crate::rendered::ClipSide::Highlights));
+    e.schedule();
+    assert_eq!(e.preview.last_hdr, None, "no master is due under the view");
+    let id = e.preview.task.id();
+    e.follow_hdr_display();
+    assert_eq!(e.preview.task.id(), id, "nothing changed");
+    e.view.hdr_display.headroom = 4.1;
+    e.follow_hdr_display();
+    assert_eq!(e.preview.task.id(), id, "within a tenth of a stop");
+    e.view.hdr_display.headroom = 8.;
+    e.follow_hdr_display();
+    assert_ne!(e.preview.task.id(), id, "the view's headroom moved");
+    // The shadows view depends on neither headroom nor Visualize HDR, so moving
+    // them does not re-render it.
+    e.view.alt_view = Some(AltView::Threshold(crate::rendered::ClipSide::Shadows));
+    e.schedule();
+    let shadows_id = e.preview.task.id();
+    e.view.hdr_display.headroom = 2.;
+    e.view.visualize_hdr = true;
+    e.follow_hdr_display();
+    assert_eq!(
+        e.preview.task.id(),
+        shadows_id,
+        "shadows ignore headroom and Visualize HDR"
+    );
+}
+
+/// The Basic panel's note names the HDR threshold view once a frame of it lands, as
+/// the canvas shows it: not while it renders, not after a render of it failed and
+/// the last frame stays, not after an embedded preview replaces the frame, and not
+/// after the photo is let go.
+#[test]
+fn the_basic_note_names_the_hdr_threshold_view_shown() {
+    use crate::app::develop::hdr_preview::Presentation;
+    use crate::app::develop::state::AltView;
+    use crate::rendered::ClipSide;
+    let ctx = egui::Context::default();
+    let mut e = hdr_editor(&ctx);
+    crate::app::task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
+    let (taken_tx, _taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.core.renderer = crate::app::worker::holding(taken_tx, release);
+    let land = |e: &mut crate::app::Editor| {
+        e.core
+            .tx
+            .send(crate::app::worker::Event::Rendered {
+                id: e.preview.task.id(),
+                pane: crate::app::worker::Pane::After,
+                preview: crate::app::worker::PreviewSurface::CpuRgb8 {
+                    image: crate::rendered::Rendered {
+                        width: 1,
+                        height: 1,
+                        pixels: vec![[0.; 3]],
+                    },
+                    display_rgb: vec![0; 3],
+                    navigator: None,
+                },
+                histogram: Box::new(crate::rendered::Histogram::EMPTY),
+                thumbnail: None,
+                samples: None,
+                scope: None,
+                stage: crate::app::worker::RenderStage::Fit,
+                status: String::new(),
+            })
+            .unwrap();
+        e.events(&ctx);
+    };
+    let fail = |e: &mut crate::app::Editor| {
+        e.core
+            .tx
+            .send(crate::app::worker::Event::Failed {
+                id: e.preview.task.id(),
+                task: crate::app::worker::TaskKind::Render(crate::app::worker::Pane::After),
+                error: "failed".into(),
+            })
+            .unwrap();
+        e.events(&ctx);
+    };
+    let threshold = |e: &crate::app::Editor| {
+        matches!(
+            e.hdr_presentation(),
+            Presentation::Threshold {
+                side: ClipSide::Highlights,
+                visualize: false
+            }
+        )
+    };
+    e.schedule();
+    land(&mut e);
+    e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
+    e.schedule();
+    assert!(!threshold(&e), "still rendering");
+    // The view of the master comes unjudged: it never stands for the edit's
+    // histogram, which the HDR histogram measures from the master apart. The SDR
+    // rendition's view is judged, and does.
+    assert!(!e.preview.pending.measures);
+    e.view.sdr_preview = true;
+    e.schedule();
+    assert!(e.preview.pending.measures, "the SDR rendition's view");
+    e.view.sdr_preview = false;
+    e.schedule();
+    land(&mut e);
+    assert!(threshold(&e), "the view landed");
+    e.view.alt_view = None;
+    e.schedule();
+    land(&mut e);
+    assert!(!threshold(&e), "the photo again");
+    e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
+    e.schedule();
+    fail(&mut e);
+    assert!(!threshold(&e), "the view failed; the photo stays");
+    e.schedule();
+    land(&mut e);
+    assert!(threshold(&e));
+    // Replacing the whole frame directly (e.g. an embedded JPEG) clears the note.
+    e.set_pixels(&ctx, false, [1, 1], &[0; 3], None, None);
+    assert!(!threshold(&e), "embedded frame replaces the view");
+    e.schedule();
+    land(&mut e);
+    assert!(threshold(&e));
+    // Let go, the photo's render fails: the view's frames go, and the note with them.
+    e.view.alt_view = None;
+    e.schedule();
+    fail(&mut e);
+    assert!(!threshold(&e), "the view's frames let go");
+    e.view.alt_view = Some(AltView::Threshold(ClipSide::Highlights));
+    e.schedule();
+    land(&mut e);
+    assert!(threshold(&e));
+    e.preview.clear_document();
+    assert!(!threshold(&e), "the photo let go");
+}
+
 /// A two-finger scroll of `delta` points over the viewport, as a trackpad
 /// sends it.
 fn swipe(delta: Vec2) -> egui::Event {

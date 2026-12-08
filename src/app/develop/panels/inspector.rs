@@ -165,8 +165,8 @@ impl Editor {
             let mut stop = 0.;
             while stop < h.limit {
                 let to = (stop + 1.).min(h.limit);
-                if let Some(k) = crate::app::develop::hdr_preview::stop_color(to) {
-                    let [r, g, b] = crate::app::develop::hdr_preview::STOP_COLORS[k];
+                if let Some(k) = crate::rendered::hdr_stop_color(to) {
+                    let [r, g, b] = crate::rendered::HDR_STOP_COLORS[k];
                     let (x0, x1) = (x_at(hdr_x(stop, h.limit)), x_at(hdr_x(to, h.limit)));
                     painter.rect_filled(
                         Rect::from_x_y_ranges(x0..=x1, rect.bottom() - 3.0..=rect.bottom()),
@@ -1636,9 +1636,12 @@ fn setting_control(
 
 /// Light above white the display shows: the HDR readout's and the highlight
 /// triangle's color, as Lightroom's.
-const WITHIN_HEADROOM: Color32 = Color32::from_rgb(235, 160, 40);
+const WITHIN_HEADROOM: Color32 = rgb(crate::rendered::HdrLight::WITHIN_COLOR);
 /// Light beyond the display's headroom or at the HDR limit.
-const BEYOND_HEADROOM: Color32 = Color32::from_rgb(230, 56, 48);
+const BEYOND_HEADROOM: Color32 = rgb(crate::rendered::HdrLight::BEYOND_COLOR);
+const fn rgb([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
 /// The share of an HDR histogram's width its SDR section takes, from black to
 /// graphics white; stops above white share the rest up to the HDR limit.
 const SDR_SHARE: f32 = 0.4;

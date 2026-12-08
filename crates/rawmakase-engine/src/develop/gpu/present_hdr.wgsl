@@ -9,8 +9,9 @@ struct Params {
     width: u32, height: u32, crop_x: u32, crop_y: u32,
     crop_w: u32, crop_h: u32, radius: u32, sharpen: u32,
     amount: f32, threshold: f32, halo: f32, dark: f32,
-    // The HDR limit's peak and the display's headroom, both over graphics white.
-    peak: f32, headroom: f32, pad0: u32, pad1: u32,
+    // The HDR limit's peak and the display's headroom, both over graphics white;
+    // `master` writes the limited master back into `pixels` instead of the window's.
+    peak: f32, headroom: f32, master: u32, pad1: u32,
     // Linear ProPhoto to linear sRGB primaries, row by row.
     m00: f32, m01: f32, m02: f32, m10: f32,
     m11: f32, m12: f32, m20: f32, m21: f32,
@@ -21,6 +22,10 @@ struct Params {
 @group(0) @binding(2) var<storage, read> weights: array<f32>;
 @group(0) @binding(3) var<uniform> p: Params;
 @group(0) @binding(4) var shown: texture_storage_2d<rgba16float, write>;
+// The developed samples' positions, as `develop.wgsl` reads them: below `OUTSIDE`
+// where there is no photo.
+@group(0) @binding(5) var<storage, read> positions: array<f32>;
+const OUTSIDE: f32 = -1e38;
 
 fn rgb(i: u32) -> vec3<f32> {
     return vec3(pixels[3u * i], pixels[3u * i + 1u], pixels[3u * i + 2u]);
@@ -110,6 +115,20 @@ fn present(@builtin(global_invocation_id) id: vec3<u32>) {
         c = vec3(srgb_decode(max(c.r, 0.0)), srgb_decode(max(c.g, 0.0)), srgb_decode(max(c.b, 0.0)));
     }
     c = vec3(roll_off(c.r, p.peak), roll_off(c.g, p.peak), roll_off(c.b, p.peak));
+    if p.master != 0u {
+        // Each invocation reads and writes its own pixel only. Where the photo leaves
+        // none (a transform's corners), `OUTSIDE` marks it on the grid the develop
+        // pass sampled, which the read-back takes for `threshold::mark_outside`'s NaN
+        // (WGSL has no NaN constant).
+        let k = (p.crop_y + id.y) * p.width + p.crop_x + id.x;
+        if positions[2u * k] <= OUTSIDE {
+            c = vec3(OUTSIDE);
+        }
+        pixels[3u * k] = c.r;
+        pixels[3u * k + 1u] = c.g;
+        pixels[3u * k + 2u] = c.b;
+        return;
+    }
     let s = vec3(
         p.m00 * c.r + p.m01 * c.g + p.m02 * c.b,
         p.m10 * c.r + p.m11 * c.g + p.m12 * c.b,

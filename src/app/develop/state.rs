@@ -150,6 +150,10 @@ pub(in crate::app) struct PreviewState {
     pub(in crate::app) task: crate::app::task::Task,
     /// The last whole-photo render, always drawn so zooming never shows a gap.
     pub(in crate::app) texture: Option<Picture>,
+    /// The threshold view of the HDR master the last frame to land shows
+    /// ([`Pending::threshold_hdr`]), which the Basic panel's note names.
+    pub(in crate::app) shown_threshold_hdr:
+        Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)>,
     /// Whether `texture` is a slider's Alt view rather than the photo: the first
     /// region of the photo to land over it lets it go, as zoomed in nothing else
     /// would replace it.
@@ -239,6 +243,7 @@ impl Default for PreviewState {
             task: Default::default(),
             texture: None,
             texture_alt_view: false,
+            shown_threshold_hdr: None,
             region: None,
             region_alt_view: false,
             failed: false,
@@ -600,6 +605,7 @@ impl PreviewState {
     }
     /// Lets go of the frames of a slider's Alt view, whole and region.
     pub(in crate::app) fn forget_alt_view_frames(&mut self) {
+        self.shown_threshold_hdr = None;
         if std::mem::take(&mut self.texture_alt_view) {
             self.texture = None;
         }
@@ -613,6 +619,7 @@ impl PreviewState {
         self.overtaken.clear();
         self.texture = None;
         self.texture_alt_view = false;
+        self.shown_threshold_hdr = None;
         self.region = None;
         self.region_alt_view = false;
         self.failed = false;

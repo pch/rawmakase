@@ -29,6 +29,10 @@ pub struct PreviewRenderer {
     /// The threshold view the next renders show in place of the photo
     /// ([`Self::set_threshold`]).
     threshold: Option<crate::rendered::ClipSide>,
+    /// How a threshold view judges an edit with HDR on: its HDR master, as Lightroom's
+    /// does while its SDR preview is off, or its SDR rendition when `None`
+    /// ([`Self::set_threshold_hdr`]).
+    threshold_hdr: Option<super::HdrThreshold>,
     /// Whether a threshold view's render made the CPU noise-reduced copy `retouch`
     /// holds: a view rendered without a display, or one the GPU can't present, reads
     /// the photo back where a presented render keeps it on the GPU alone, and the copy
@@ -128,6 +132,9 @@ pub(crate) struct Backend {
     /// only for as long as it shows, so the photo's renders after it don't run noise
     /// reduction again.
     pub(crate) keep_denoised: bool,
+    /// Read an HDR master back after its limit instead of presenting it
+    /// ([`quality::Rendering::Master`]): set while a threshold view judges one.
+    pub(crate) master: bool,
 }
 /// What preview stages keep between renders: the stage cache and the GPU backend, and
 /// the display a render may be presented to.
@@ -412,6 +419,19 @@ impl PreviewRenderer {
         self.threshold = side;
         self.backend.keep_denoised = side.is_some();
     }
+    /// Judges the threshold views of the next renders on the edit's HDR master, as
+    /// `hdr` says ([`super::threshold::view_hdr`]), or on its SDR rendition when
+    /// `None`. The caller asks for it only where the master renders
+    /// ([`super::check_hdr_master`]). The master renders on the GPU and is read back
+    /// where the port covers it, otherwise on the CPU (`render_hdr_preview`,
+    /// `render_hdr_region`).
+    pub fn set_threshold_hdr(&mut self, hdr: Option<super::HdrThreshold>) {
+        self.threshold_hdr = hdr;
+    }
+    /// The HDR master's judgment of the threshold view the next renders show.
+    fn hdr_threshold(&self) -> Option<super::HdrThreshold> {
+        self.threshold.and(self.threshold_hdr)
+    }
     /// Whether the pixels [`Self::render_to`] gives come judged in Melissa RGB, and a
     /// frame of the whole photo counts its histogram, as they do unless this turns it
     /// off: judging the photo renders it once more, in ProPhoto, which a caller with
@@ -421,10 +441,10 @@ impl PreviewRenderer {
     pub fn set_judged(&mut self, judged: bool) {
         self.unjudged = !judged;
     }
-    /// The space the stages render in: ProPhoto for a threshold view and for judging
-    /// the photo.
+    /// The space the stages render in: ProPhoto for a threshold view of the SDR
+    /// rendition and for judging the photo. An HDR master renders in its own.
     fn space(&self) -> crate::color::OutputSpace {
-        if self.threshold.is_some() || self.judging {
+        if (self.threshold.is_some() && self.threshold_hdr.is_none()) || self.judging {
             crate::color::OutputSpace::ProPhoto
         } else {
             crate::color::OutputSpace::Srgb
@@ -461,19 +481,41 @@ impl PreviewRenderer {
             None => pixels,
         }
     }
+    /// What a render shows: the threshold view of an HDR master read back
+    /// ([`super::threshold::view_hdr`], with the limit's `peak`), or [`Self::view`] of
+    /// its pixels.
+    fn view_of(&self, out: Rendering, peak: f32) -> Result<Rendered> {
+        match (out, self.threshold, self.hdr_threshold()) {
+            (Rendering::Master(master), Some(side), Some(judge)) => {
+                Ok(super::threshold::view_hdr(master, side, judge, peak))
+            }
+            (out, ..) => Ok(self.view(out.into_pixels()?)),
+        }
+    }
     /// `out` as it leaves the renderer. Pixels come judged in Melissa RGB, as the
     /// threshold view judges them: a view's from the ProPhoto render it shows, so the
     /// histogram counts on while it shows; the photo's from its ProPhoto render, which
     /// `judge` makes. A frame was judged on the GPU.
+    ///
+    /// The threshold view of an HDR master comes unjudged: the master's histogram is
+    /// measured apart (the app's HDR histogram), and the SDR rendition's isn't
+    /// rendered under the view.
     fn output(
         &mut self,
         out: Rendering,
+        peak: f32,
         judge: impl FnOnce(&mut Self) -> Result<Rendering>,
     ) -> Result<Output> {
         let pixels = match out {
             Rendering::Pixels(pixels) => pixels,
             Rendering::Frame(frame) => return Ok(Output::Frame(frame)),
             Rendering::Hdr(_) => anyhow::bail!("An SDR render gave an HDR master"),
+            master @ Rendering::Master(_) => {
+                return Ok(Output::Pixels(
+                    self.view_of(master, peak)?,
+                    Default::default(),
+                ));
+            }
         };
         if self.unjudged {
             return Ok(Output::Pixels(self.view(pixels), Default::default()));
@@ -517,6 +559,10 @@ impl PreviewRenderer {
         max_edge: u32,
         cancel: Cancel<'_>,
     ) -> Result<crate::rendered::Judged> {
+        // A threshold view of an HDR master is judged as its frames are: not at all.
+        if self.hdr_threshold().is_some() {
+            return Ok(Default::default());
+        }
         let render = |p: &mut Self| p.render_in(image, recipe, max_edge, None, cancel, None, None);
         // A threshold view's stages render in ProPhoto already.
         let prophoto = match self.threshold {
@@ -592,7 +638,7 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
     ) -> Result<Rendered> {
         let out = self.render_in(image, recipe, max_edge, region, cancel, None, None)?;
-        Ok(self.view(out.into_pixels()?))
+        self.view_of(out, recipe.hdr.peak())
     }
     /// Drops cached per-region geometry samples while keeping photo-wide
     /// preparations (retouched source, measurements, texture). Used by strip
@@ -613,7 +659,7 @@ impl PreviewRenderer {
         display: Option<&gpu::Display>,
     ) -> Result<Output> {
         let out = self.render_in(image, recipe, max_edge, region, cancel, display, None)?;
-        self.output(out, |p| {
+        self.output(out, recipe.hdr.peak(), |p| {
             p.render_in(image, recipe, max_edge, region, cancel, None, None)
         })
     }
@@ -688,20 +734,55 @@ impl PreviewRenderer {
         let (display, hdr) = self.unpresented(display, hdr)?;
         let recipe = self.shown(recipe);
         let denoised = self.retouch.denoised_count();
+        self.backend.master = self.hdr_threshold().is_some();
         let out = self.render_view(image, &recipe, max_edge, region, cancel, display, hdr);
+        let out = self.or_cpu_master(out, image, &recipe, region.ok_or(max_edge), cancel);
+        self.backend.master = false;
         self.forget_gone();
         self.note_denoised(denoised);
         out
     }
-    /// The display and HDR headroom a render may use. An HDR master has no threshold
-    /// view.
+    /// `out`, or for a threshold view of an HDR master the GPU port doesn't render,
+    /// the CPU's master of the 100% region, or of the whole photo within the edge
+    /// (at full size for 0), its corners marked ([`quality::threshold_master`]). A
+    /// render superseded by then starts none.
+    fn or_cpu_master(
+        &self,
+        out: Result<Rendering>,
+        image: &CameraImage,
+        recipe: &Recipe,
+        part: std::result::Result<[u32; 4], u32>,
+        cancel: Cancel<'_>,
+    ) -> Result<Rendering> {
+        match out {
+            Err(e) if e.is::<quality::HdrNotOnGpu>() && self.hdr_threshold().is_some() => {
+                cancel.check("Render superseded")?;
+                let recipe = recipe.checked()?;
+                let ai = self.ai.as_ref();
+                let master = quality::threshold_master(image, &recipe, ai, part, cancel)?;
+                Ok(Rendering::Master(Rendered {
+                    width: master.width,
+                    height: master.height,
+                    pixels: master.pixels,
+                }))
+            }
+            out => out,
+        }
+    }
+    /// The display and HDR headroom a render may use: for a threshold view of an HDR
+    /// master, which is read back rather than presented, one that is never drawn to
+    /// ([`gpu::READ_BACK`]), so the GPU renders it whether or not the caller presents.
+    /// An HDR master presented for the window has no threshold view.
     fn unpresented<'a>(
         &self,
         display: Option<&'a gpu::Display>,
         hdr: Option<f32>,
     ) -> Result<(Option<&'a gpu::Display>, Option<f32>)> {
-        match self.threshold {
-            Some(_) if hdr.is_some() => Err(quality::HdrNotOnGpu.into()),
+        match (self.threshold, self.hdr_threshold()) {
+            (Some(_), _) if hdr.is_some() => Err(quality::HdrNotOnGpu.into()),
+            // `master_hdr` ignores the headroom (the view applies `judge.headroom` on
+            // readback), so `Some(1.)` merely selects the HDR master stage path.
+            (Some(_), Some(_)) => Ok((Some(&gpu::READ_BACK), Some(1.))),
             _ => Ok((display, hdr)),
         }
     }
@@ -721,6 +802,9 @@ impl PreviewRenderer {
         self.backend.used_gpu = false;
         cancel.check("Render superseded")?;
         let recipe = &recipe.checked()?;
+        if hdr.is_some() && !self.backend.has_gpu() {
+            return Err(quality::HdrNotOnGpu.into());
+        }
         self.hdr_files.keep_only(image);
         if let Some(headroom) = hdr
             && image.metadata.hdr_source.is_some()
@@ -797,7 +881,8 @@ impl PreviewRenderer {
             display,
             hdr: None,
             measure_crop: self.measure_crop,
-            threshold: self.threshold,
+            // An HDR master's threshold view renders the master, judged after.
+            threshold: self.threshold.filter(|_| self.threshold_hdr.is_none()),
             judging: self.judging,
             histogram: !self.unjudged,
         }
@@ -851,7 +936,7 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
     ) -> Result<Rendered> {
         let out = self.region_preview_in(image, recipe, region, cancel, None, None)?;
-        Ok(self.view(out.into_pixels()?))
+        self.view_of(out, recipe.hdr.peak())
     }
     /// As [`Self::render_region_preview`], presented for `display` when possible.
     pub fn render_region_preview_to(
@@ -863,7 +948,7 @@ impl PreviewRenderer {
         display: Option<&gpu::Display>,
     ) -> Result<Output> {
         let out = self.region_preview_in(image, recipe, region, cancel, display, None)?;
-        self.output(out, |p| {
+        self.output(out, recipe.hdr.peak(), |p| {
             p.region_preview_in(image, recipe, region, cancel, None, None)
         })
     }
@@ -899,7 +984,11 @@ impl PreviewRenderer {
         let (display, hdr) = self.unpresented(display, hdr)?;
         let recipe = self.shown(recipe);
         let denoised = self.retouch.denoised_count();
+        self.backend.master = self.hdr_threshold().is_some();
         let out = self.region_preview_view(image, &recipe, region, cancel, display, hdr);
+        // The CPU master has no reduced preview; the region's, at full size, stands in.
+        let out = self.or_cpu_master(out, image, &recipe, Ok(region), cancel);
+        self.backend.master = false;
         self.forget_gone();
         self.note_denoised(denoised);
         out
@@ -917,6 +1006,9 @@ impl PreviewRenderer {
         let recipe = shown.as_ref();
         self.backend.used_gpu = false;
         let recipe = &recipe.checked()?;
+        if hdr.is_some() && !self.backend.has_gpu() {
+            return Err(quality::HdrNotOnGpu.into());
+        }
         self.hdr_files.keep_only(image);
         if let Some(headroom) = hdr
             && image.metadata.hdr_source.is_some()
@@ -1275,6 +1367,22 @@ impl Backend {
             )
         })
     }
+    /// An HDR master's pixels read back, as [`gpu::Processor::master_hdr`] reads them.
+    pub(crate) fn master_hdr(
+        &mut self,
+        samples: &Arc<super::pipeline::Samples>,
+        params: &super::pipeline::pixel_params::PixelParams,
+        recipe: &Recipe,
+        finish: &gpu::Finish,
+        cancel: Cancel<'_>,
+    ) -> Option<Rendered> {
+        if !self.fits_frame(samples, params, finish) {
+            return None;
+        }
+        self.run(cancel, |gpu| {
+            gpu.master_hdr(gpu::Input::Cpu(samples), params, recipe, finish, cancel)
+        })
+    }
     /// As [`Self::present`] for an HDR master's parameters, held to `headroom`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn present_hdr(
@@ -1368,6 +1476,115 @@ mod tests {
         r.effects.clarity = -0.6;
         assert!(crate::model::hdr::check_for(&r, &im.metadata).is_err());
         assert!(!gpu(&r));
+    }
+    /// [`super::super::check_hdr_master`] refuses what the master refuses, before
+    /// anything renders, with the master's reason: a photo whose profile renders no
+    /// HDR (none, without a camera matrix to default to), so a threshold view of it
+    /// judges its SDR rendition rather than waiting for a master that never comes.
+    #[test]
+    fn a_master_is_refused_before_it_renders_where_it_would_fail() {
+        use crate::camera_profiles::CameraProfile;
+        let mut r = Recipe::default();
+        r.hdr.enabled = true;
+        let valid = r.checked().unwrap();
+        let bare = image(8, 8, 0.4);
+        let why = super::super::check_hdr_master(&bare, &valid).unwrap_err();
+        let failed = super::super::render_hdr(&bare, &valid, None, 0, Cancel::NEVER).unwrap_err();
+        assert_eq!(why.to_string(), failed.to_string());
+        let mut im = image(8, 8, 0.4);
+        im.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        r.profile = CameraProfile::camera_matrix_default(&im.metadata).map(Arc::new);
+        let valid = r.checked().unwrap();
+        assert!(super::super::check_hdr_master(&im, &valid).is_ok());
+        assert!(super::super::render_hdr(&im, &valid, None, 0, Cancel::NEVER).is_ok());
+        // A profile made for another camera, and an HDR file whose light isn't
+        // there (a working image), are refused for the master's reason too.
+        let refused = |im: &CameraImage, valid: &crate::model::valid::ValidRecipe<'_>| {
+            let why = super::super::check_hdr_master(im, valid).unwrap_err();
+            let failed = super::super::render_hdr(im, valid, None, 0, Cancel::NEVER).unwrap_err();
+            assert_eq!(why.to_string(), failed.to_string());
+        };
+        let mut other = im.clone();
+        (other.metadata.make, other.metadata.model) = ("Other".into(), "Camera".into());
+        let mut made = r.clone();
+        let mut camera = im.metadata.clone();
+        (camera.make, camera.model) = ("Made".into(), "For".into());
+        made.profile = CameraProfile::camera_matrix_default(&camera).map(Arc::new);
+        refused(&other, &made.checked().unwrap());
+        // An HDR file's own starting recipe, on a working copy that holds no light.
+        let mut file = im;
+        file.metadata.source = crate::camera_data::Source::Rendered;
+        file.metadata.hdr_source = Some(crate::camera_data::HdrSource {
+            peak: 4.,
+            transfer: crate::color::hdr_output::HdrTransfer::Pq,
+            gain_map: false,
+        });
+        let mut own = Recipe::for_rendered(&file.metadata);
+        own.hdr.enabled = true;
+        let own = own.checked().unwrap();
+        let why = super::super::check_hdr_master(&file, &own).unwrap_err();
+        assert_eq!(why.to_string(), "This HDR file's light was not decoded");
+        refused(&file, &own);
+    }
+    /// A threshold view of an HDR master the GPU left, because its render was
+    /// superseded, starts no CPU master: the render ends there. (The CPU master of
+    /// this HDR file, whose light isn't there, would fail for that reason instead.)
+    #[test]
+    fn a_superseded_hdr_threshold_view_starts_no_cpu_master() {
+        let mut file = image(8, 8, 0.4);
+        file.metadata.source = crate::camera_data::Source::Rendered;
+        file.metadata.hdr_source = Some(crate::camera_data::HdrSource {
+            peak: 4.,
+            transfer: crate::color::hdr_output::HdrTransfer::Pq,
+            gain_map: false,
+        });
+        let mut r = Recipe::for_rendered(&file.metadata);
+        r.hdr.enabled = true;
+        let mut p = PreviewRenderer::default();
+        p.set_threshold(Some(crate::rendered::ClipSide::Highlights));
+        p.set_threshold_hdr(Some(super::super::HdrThreshold {
+            headroom: 2.,
+            visualize: false,
+        }));
+        let master = |p: &PreviewRenderer, cancelled: bool| {
+            let flag = AtomicBool::new(cancelled);
+            let left = Err(quality::HdrNotOnGpu.into());
+            let out = p.or_cpu_master(left, &file, &r, Err(4), Cancel::new(&flag));
+            out.err().expect("no master").to_string()
+        };
+        assert_eq!(master(&p, false), "This HDR file's light was not decoded");
+        assert_ne!(master(&p, true), "This HDR file's light was not decoded");
+    }
+    /// Without a GPU, an HDR threshold view goes straight to the CPU master without
+    /// first building a Fit pyramid or sampling the photo on the GPU path.
+    #[test]
+    fn a_cpu_only_hdr_threshold_view_skips_gpu_stage_prep() {
+        use crate::camera_profiles::CameraProfile;
+        let mut im = image(64, 48, 0.3);
+        im.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let mut recipe = Recipe {
+            profile: CameraProfile::camera_matrix_default(&im.metadata).map(Arc::new),
+            ..Default::default()
+        };
+        recipe.hdr.enabled = true;
+        let mut p = PreviewRenderer::default();
+        p.set_threshold(Some(crate::rendered::ClipSide::Highlights));
+        p.set_threshold_hdr(Some(super::super::HdrThreshold {
+            headroom: 2.,
+            visualize: false,
+        }));
+        let _ = p.render(&im, &recipe, 32, None, Cancel::NEVER).unwrap();
+        assert!(
+            p.pyramid.is_none(),
+            "no Fit pyramid built before CPU master"
+        );
+        let _ = p
+            .render_region_preview(&im, &recipe, [0, 0, 32, 24], Cancel::NEVER)
+            .unwrap();
+        assert!(
+            p.pyramid.is_none(),
+            "no drag-preview pyramid built before CPU master"
+        );
     }
     /// Point Color's Visualize Range draws on sRGB values: a threshold view, which
     /// renders in ProPhoto, judges the swatches as they adjust the photo, as an export
@@ -1538,7 +1755,7 @@ mod tests {
             pixels: vec![[0.5; 3]],
         });
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = p.output(out, |_| panic!("a render panics"));
+            let _ = p.output(out, 1., |_| panic!("a render panics"));
         }));
         assert!(panicked.is_err());
         assert_eq!(p.space(), crate::color::OutputSpace::Srgb);
@@ -1650,6 +1867,107 @@ mod tests {
                     view.pixels[0]
                 );
             }
+        }
+    }
+    /// An HDR master's threshold view leaves the corners outside the photo unclipped
+    /// too, though grain takes their white above graphics white: black in the
+    /// highlights' view and white in the shadows', at full size, at Fit, at 100% and
+    /// in a region's drag preview.
+    #[test]
+    fn an_hdr_threshold_view_shows_the_corners_outside_the_photo_unclipped() {
+        use crate::camera_profiles::CameraProfile;
+        use crate::rendered::ClipSide;
+        // A dark photo, which grain keeps below white.
+        let mut im = image(64, 48, 0.02);
+        im.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let mut recipe = Recipe {
+            profile: CameraProfile::camera_matrix_default(&im.metadata).map(Arc::new),
+            sharpening: 1.,
+            ..Default::default()
+        };
+        recipe.hdr.enabled = true;
+        recipe.transform.rotate = 10.;
+        recipe.transform.scale = 0.8;
+        recipe.effects.grain = 0.8;
+        let valid = recipe.checked().unwrap();
+        super::super::check_hdr_master(&im, &valid).expect("the master renders");
+        let master = super::super::render_hdr(&im, &valid, None, 0, Cancel::NEVER).unwrap();
+        assert!(
+            master.pixels.iter().flatten().any(|v| *v > 1.),
+            "grain takes the corners' white above white"
+        );
+        let mut p = PreviewRenderer::default();
+        p.set_threshold_hdr(Some(super::super::HdrThreshold {
+            headroom: 2.,
+            visualize: false,
+        }));
+        for (side, unclipped) in [(ClipSide::Highlights, 0.), (ClipSide::Shadows, 1.)] {
+            p.set_threshold(Some(side));
+            let views = [
+                p.render(&im, &recipe, 0, None, Cancel::NEVER).unwrap(),
+                p.render(&im, &recipe, 32, None, Cancel::NEVER).unwrap(),
+                p.render(&im, &recipe, 0, Some([0, 0, 24, 20]), Cancel::NEVER)
+                    .unwrap(),
+                p.render_region_preview(&im, &recipe, [0, 0, 24, 20], Cancel::NEVER)
+                    .unwrap(),
+            ];
+            for (i, view) in views.iter().enumerate() {
+                // The dark photo's own channels crush; its corner, outside it, doesn't.
+                let judged = match side {
+                    ClipSide::Highlights => &view.pixels[..],
+                    ClipSide::Shadows => &view.pixels[..1],
+                };
+                let lit = judged.iter().flatten().filter(|v| **v != unclipped).count();
+                assert_eq!(lit, 0, "{side:?}, view {i}: {lit} lit");
+            }
+        }
+    }
+    /// An HDR master's threshold view marks the corners on the grid its master was
+    /// rendered on: a Fit of a photo whose reduced copy rounds to another size than
+    /// the full photo's layout shows. (The GPU's Fit, from a pyramid level, is
+    /// `an_hdr_threshold_view_on_the_gpu_marks_the_corners_on_its_grid`.)
+    #[test]
+    fn an_hdr_threshold_view_marks_the_corners_on_the_grid_it_rendered() {
+        use crate::camera_profiles::CameraProfile;
+        use crate::rendered::ClipSide;
+        let hdr = |w, h, value| {
+            let mut im = image(w, h, value);
+            im.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+            let mut recipe = Recipe {
+                profile: CameraProfile::camera_matrix_default(&im.metadata).map(Arc::new),
+                sharpening: 0.,
+                exposure: 3.,
+                ..Default::default()
+            };
+            recipe.hdr.enabled = true;
+            recipe.transform.rotate = 10.;
+            (im, recipe)
+        };
+        let mut p = PreviewRenderer::default();
+        p.set_threshold_hdr(Some(super::super::HdrThreshold {
+            headroom: 2.,
+            visualize: false,
+        }));
+        p.set_threshold(Some(ClipSide::Highlights));
+        for (w, h, edge) in [(66, 34, 32), (128, 65, 48)] {
+            let (im, recipe) = hdr(w, h, 0.3);
+            let view = p.render(&im, &recipe, edge, None, Cancel::NEVER).unwrap();
+            let valid = recipe.checked().unwrap();
+            let master =
+                super::super::render_hdr_preview(&im, &valid, None, edge, Cancel::NEVER).unwrap();
+            assert_eq!((view.width, view.height), (master.width, master.height));
+            // What is lit is light above white, and some is; the resize's overshoot
+            // takes the corners' white above it along the photo's edge, which the
+            // view leaves out.
+            let above: Vec<bool> = master
+                .pixels
+                .iter()
+                .map(|p| p.iter().any(|v| *v > 1.))
+                .collect();
+            let lit: Vec<bool> = view.pixels.iter().map(|p| *p != [0.; 3]).collect();
+            assert!(lit.iter().any(|l| *l), "{w}x{h}: light above white");
+            let stray = (0..lit.len()).filter(|&i| lit[i] && !above[i]).count();
+            assert_eq!(stray, 0, "{w}x{h} at {edge}");
         }
     }
     /// The corners are those of the grid the render sampled: a Fit from a pyramid

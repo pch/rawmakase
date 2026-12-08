@@ -6282,3 +6282,284 @@ fn a_threshold_view_leaves_no_cpu_denoised_copy_behind() -> Result<()> {
     presented(&mut gpu, &more);
     Ok(())
 }
+
+/// The threshold view of an edit with HDR on, judged on its HDR master
+/// (`PreviewRenderer::set_threshold_hdr`): where the GPU port can't render it, the
+/// CPU's master of the 100% region or of the whole photo within the edge, as
+/// `threshold::view_hdr` judges it, light within the headroom and beyond it both
+/// marked; the shadows' view too.
+#[test]
+fn an_hdr_threshold_view_judges_the_cpu_master() -> Result<()> {
+    use crate::develop::threshold::view_hdr;
+    use crate::develop::{HdrThreshold, PreviewRenderer, render_hdr_preview, render_hdr_region};
+    use crate::rendered::{ClipSide, HdrLight};
+    let (image, _) = hdr_fixture();
+    let recipe = hdr_recipes(&image)[1].clone();
+    let valid = recipe.checked()?;
+    let judge = HdrThreshold {
+        headroom: 2.,
+        visualize: false,
+    };
+    let mut renderer = PreviewRenderer::default();
+    renderer.set_threshold_hdr(Some(judge));
+    for side in ClipSide::BOTH {
+        renderer.set_threshold(Some(side));
+        for (edge, region) in [(64, None), (0, Some([37, 3, 150, 9])), (0, None)] {
+            let master = match region {
+                // The whole photo at full size is the master itself.
+                None if edge == 0 => {
+                    crate::develop::render_hdr(&image, &valid, None, 0, Cancel::NEVER)?
+                }
+                None => render_hdr_preview(&image, &valid, None, edge, Cancel::NEVER)?,
+                Some(r) => render_hdr_region(&image, &valid, None, r, Cancel::NEVER)?,
+            };
+            let master = crate::rendered::Rendered {
+                width: master.width,
+                height: master.height,
+                pixels: master.pixels,
+            };
+            let expected = view_hdr(master, side, judge, recipe.hdr.peak());
+            let view = renderer.render(&image, &recipe, edge, region, Cancel::NEVER)?;
+            assert_eq!(view.pixels, expected.pixels, "{side:?} {region:?}");
+            if side == ClipSide::Highlights {
+                let shade = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.);
+                for want in [
+                    [0.; 3],
+                    shade(HdrLight::WITHIN_COLOR),
+                    shade(HdrLight::BEYOND_COLOR),
+                ] {
+                    assert!(view.pixels.contains(&want), "{want:?} in {region:?}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// On the GPU, the threshold view of an HDR master reads the master back after
+/// sharpening and the limit, and judges it as the CPU's master is judged: at full
+/// size and in a 100% region, in place of the photo, with nothing presented.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn an_hdr_threshold_view_on_the_gpu_judges_the_cpu_master() -> Result<()> {
+    use crate::develop::threshold::view_hdr;
+    use crate::develop::{HdrThreshold, PreviewRenderer, render_hdr, render_hdr_region};
+    use crate::rendered::ClipSide;
+    let (image, _) = hdr_fixture();
+    let mut renderer = PreviewRenderer::with_gpu(&Default::default());
+    let display = super::Display {
+        slot: super::Slot::Whole,
+        clipping: Default::default(),
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: false,
+    };
+    let mut recipes = hdr_recipes(&image);
+    recipes[1].sharpening = 0.6;
+    for visualize in [false, true] {
+        let judge = HdrThreshold {
+            headroom: 2.,
+            visualize,
+        };
+        renderer.set_threshold_hdr(Some(judge));
+        for (i, recipe) in recipes.iter().enumerate() {
+            let valid = recipe.checked()?;
+            for side in ClipSide::BOTH {
+                renderer.set_threshold(Some(side));
+                for region in [None, Some([37, 3, 150, 9])] {
+                    let master = match region {
+                        None => render_hdr(&image, &valid, None, 0, Cancel::NEVER)?,
+                        Some(r) => render_hdr_region(&image, &valid, None, r, Cancel::NEVER)?,
+                    };
+                    let master = crate::rendered::Rendered {
+                        width: master.width,
+                        height: master.height,
+                        pixels: master.pixels,
+                    };
+                    let expected = view_hdr(master, side, judge, recipe.hdr.peak());
+                    let view = match renderer.render_to(
+                        &image,
+                        recipe,
+                        0,
+                        region,
+                        Cancel::NEVER,
+                        Some(&display),
+                    )? {
+                        crate::develop::quality::Output::Pixels(view, _) => view,
+                        _ => panic!("recipe {i}: a threshold view is pixels"),
+                    };
+                    assert!(
+                        renderer.used_gpu(),
+                        "recipe {i}: {:?}",
+                        renderer.fallback_reason()
+                    );
+                    assert_eq!((view.width, view.height), (expected.width, expected.height));
+                    // Pixels at a threshold may land on either side of it.
+                    let differ = (view.pixels.iter().zip(&expected.pixels))
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    eprintln!(
+                        "recipe {i}, {side:?}, {region:?}, visualize {visualize}: {differ} differ"
+                    );
+                    assert!(
+                        differ * 200 <= view.pixels.len(),
+                        "recipe {i}, {side:?}, {region:?}: {differ} of {} differ",
+                        view.pixels.len()
+                    );
+                }
+                // Fit, from the pyramid, on the GPU too.
+                let fit =
+                    renderer.render_to(&image, recipe, 64, None, Cancel::NEVER, Some(&display))?;
+                let crate::develop::quality::Output::Pixels(fit, _) = fit else {
+                    panic!("recipe {i}: a threshold view is pixels");
+                };
+                assert_eq!((fit.width, fit.height), (64, 4));
+                assert!(renderer.used_gpu(), "recipe {i}: Fit");
+                // Without a display, as the app asks for any view drawn into pixels,
+                // the master still renders on the GPU: nothing is presented.
+                let read = renderer.render(&image, recipe, 64, None, Cancel::NEVER)?;
+                assert_eq!(read.pixels, fit.pixels, "recipe {i}: without a display");
+                assert!(renderer.used_gpu(), "recipe {i}: without a display");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Synthetic identity-matrix camera image and matching HDR-enabled recipe for GPU
+/// HDR threshold corner tests.
+fn synthetic_hdr_image(
+    w: u32,
+    h: u32,
+    pixels: Vec<[f32; 3]>,
+) -> (crate::camera_data::CameraImage, Recipe) {
+    use crate::camera_data::{CameraImage, Metadata};
+    use crate::camera_profiles::CameraProfile;
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    };
+    let image = CameraImage {
+        width: w,
+        height: h,
+        pixels: pixels.into(),
+        metadata,
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    let mut recipe = Recipe {
+        profile: CameraProfile::camera_matrix_default(&image.metadata).map(std::sync::Arc::new),
+        ..Default::default()
+    };
+    recipe.hdr.enabled = true;
+    (image, recipe)
+}
+
+/// On the GPU too, an HDR master's threshold view leaves the corners a transform
+/// leaves outside the photo unclipped, though sharpening takes their white above
+/// white along its edge: at Fit, at 100% and in a region's drag preview, which reads
+/// the master back on the pyramid level's grid.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn an_hdr_threshold_view_on_the_gpu_shows_the_corners_unclipped() -> Result<()> {
+    use crate::develop::{HdrThreshold, PreviewRenderer};
+    use crate::rendered::ClipSide;
+    let (w, h) = (320u32, 240u32);
+    // A dark photo, which nothing takes above white.
+    let (image, mut recipe) = synthetic_hdr_image(w, h, vec![[0.02, 0.02, 0.01]; (w * h) as usize]);
+    recipe.sharpening = 1.;
+    recipe.transform.rotate = 10.;
+    recipe.transform.scale = 0.8;
+    let mut renderer = PreviewRenderer::with_gpu(&Default::default());
+    renderer.set_threshold_hdr(Some(HdrThreshold {
+        headroom: 2.,
+        visualize: false,
+    }));
+    renderer.set_threshold(Some(ClipSide::Highlights));
+    let views = [
+        (
+            "Fit",
+            renderer.render(&image, &recipe, 160, None, Cancel::NEVER)?,
+        ),
+        (
+            "100%",
+            renderer.render(&image, &recipe, 0, Some([0, 0, 120, 90]), Cancel::NEVER)?,
+        ),
+        (
+            "drag preview",
+            renderer.render_region_preview(&image, &recipe, [0, 0, 120, 90], Cancel::NEVER)?,
+        ),
+    ];
+    assert!(renderer.used_gpu(), "{:?}", renderer.fallback_reason());
+    for (what, view) in views {
+        let lit = view.pixels.iter().filter(|p| **p != [0.; 3]).count();
+        assert_eq!(lit, 0, "{what}: {lit} lit of {}", view.pixels.len());
+    }
+    Ok(())
+}
+
+/// On the GPU, an HDR master's threshold view marks the corners on the grid the
+/// render sampled: a Fit from a pyramid level whose layout isn't the full photo's
+/// takes no light above white along a transformed edge for a corner. What it lights
+/// is what the presented master shows above white (a neutral photo, unsharpened, so
+/// the corners' white stays at white and the channels agree in any primaries).
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn an_hdr_threshold_view_on_the_gpu_marks_the_corners_on_its_grid() -> Result<()> {
+    use crate::develop::{HdrThreshold, PreviewRenderer};
+    use crate::rendered::ClipSide;
+    let (w, h) = (128u32, 65u32);
+    let pixels = (0..w * h)
+        .map(|i| [0.05 + 0.3 * (i % w) as f32 / w as f32; 3])
+        .collect();
+    let (image, mut recipe) = synthetic_hdr_image(w, h, pixels);
+    recipe.sharpening = 0.;
+    recipe.exposure = 3.;
+    recipe.transform.rotate = 10.;
+    let mut renderer = PreviewRenderer::with_gpu(&Default::default());
+    let display = super::Display {
+        slot: super::Slot::Whole,
+        clipping: Default::default(),
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: false,
+    };
+    let frame = renderer
+        .render_hdr_to(&image, &recipe, 48, None, 40., Cancel::NEVER, &display)?
+        .expect("the GPU presents the master");
+    let shown = read_hdr_texture(renderer.gpu().unwrap(), frame.texture.texture())?;
+    let above: Vec<bool> = shown.iter().map(|p| p.iter().any(|v| *v > 1.)).collect();
+    assert!(above.iter().any(|a| *a), "light above white");
+    renderer.set_threshold_hdr(Some(HdrThreshold {
+        headroom: 2.,
+        visualize: false,
+    }));
+    renderer.set_threshold(Some(ClipSide::Highlights));
+    let view = renderer.render(&image, &recipe, 48, None, Cancel::NEVER)?;
+    assert!(renderer.used_gpu(), "{:?}", renderer.fallback_reason());
+    assert_eq!(view.pixels.len(), above.len());
+    let lit: Vec<bool> = view.pixels.iter().map(|p| *p != [0.; 3]).collect();
+    let differ: Vec<usize> = (0..lit.len()).filter(|&i| lit[i] != above[i]).collect();
+    assert!(
+        differ.is_empty(),
+        "{} differ, first at {:?}",
+        differ.len(),
+        differ.first()
+    );
+    Ok(())
+}

@@ -100,6 +100,10 @@ pub(crate) enum Rendering {
     Pixels(Rendered),
     Frame(Box<develop::gpu::Frame>),
     Hdr(Box<develop::gpu::HdrFrame>),
+    /// An HDR master's pixels read back after its limit (linear ProPhoto, 1 =
+    /// graphics white), for `PreviewRenderer`'s threshold view to judge: never
+    /// shown as they are.
+    Master(Rendered),
 }
 impl Rendering {
     pub(crate) fn pixels(pixels: Rendered) -> Self {
@@ -110,7 +114,9 @@ impl Rendering {
         match self {
             Self::Pixels(pixels) => Ok(pixels),
             Self::Frame(_) => Err(anyhow::anyhow!("A render without a display gave a frame")),
-            Self::Hdr(_) => Err(anyhow::anyhow!("An SDR render gave an HDR master")),
+            Self::Hdr(_) | Self::Master(_) => {
+                Err(anyhow::anyhow!("An SDR render gave an HDR master"))
+            }
         }
     }
 }
@@ -182,8 +188,8 @@ mod prepare;
 mod render;
 mod samples;
 pub(crate) use detail::*;
-pub(crate) use hdr::{hdr_file_recipe, hdr_file_scene};
-pub use hdr::{render_hdr, render_hdr_preview, render_hdr_region};
+pub use hdr::{check_hdr_master, render_hdr, render_hdr_preview, render_hdr_region};
+pub(crate) use hdr::{hdr_file_recipe, hdr_file_scene, threshold_master};
 pub use highlights::*;
 pub(crate) use local::*;
 pub(crate) use prepare::{Resolved, resolve, resolve_hdr};

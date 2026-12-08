@@ -223,9 +223,14 @@ pub struct Pending {
     /// A slider's Alt view ([`AltView`]): not the photo, so it must not overwrite
     /// the edit's vectorscope or samples.
     pub alt_view: bool,
-    /// Whether the render's histogram is the edit's: all but a Sharpening view's. A
-    /// threshold view's is the photo it replaces, judged from the render it shows.
+    /// Whether the render's histogram is the edit's: all but a Sharpening view's and
+    /// an HDR master's threshold view's. A threshold view's of the SDR rendition is the
+    /// photo it replaces, judged from the render it shows; an HDR master's comes
+    /// unjudged, as the HDR histogram measures the master apart.
     pub measures: bool,
+    /// A slider's threshold view of the HDR master, and how it judged it, which
+    /// follows the display's headroom as the master does.
+    pub threshold_hdr: Option<(crate::rendered::ClipSide, crate::develop::HdrThreshold)>,
 }
 
 /// What a slider held with Alt (Option) shows in place of the photo, as in
@@ -250,6 +255,7 @@ impl Default for Pending {
             ai: RenderedAi::None,
             alt_view: false,
             measures: true,
+            threshold_hdr: None,
         }
     }
 }

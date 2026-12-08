@@ -17,8 +17,8 @@ fn a_tone_slider_held_with_alt_shows_its_threshold_view_while_held() {
     let none = egui::Modifiers::NONE;
     let tree = frame(&ctx, &mut e, none, vec![]);
     let rail = |label| on_rail(labelled(&tree, label).unwrap_or_else(|| panic!("{label}")));
-    let highlights = Overlay::Threshold(ClipSide::Highlights);
-    let shadows = Overlay::Threshold(ClipSide::Shadows);
+    let highlights = Overlay::Threshold(ClipSide::Highlights, None);
+    let shadows = Overlay::Threshold(ClipSide::Shadows, None);
     for (label, view) in [
         ("Exposure", highlights),
         ("Highlights", highlights),
@@ -109,7 +109,7 @@ fn a_disabled_slider_held_with_alt_shows_no_threshold_view() {
     window(&mut e, alt, button(exposure, true, alt));
     assert_eq!(
         e.overlay(),
-        Overlay::Threshold(ClipSide::Highlights),
+        Overlay::Threshold(ClipSide::Highlights, None),
         "the edit"
     );
     window(&mut e, none, vec![]);

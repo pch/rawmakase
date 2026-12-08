@@ -356,7 +356,9 @@ impl Editor {
         };
         match self.view.alt_view {
             Some(AltView::Sharpening(view)) => return Overlay::Sharpening(view),
-            Some(AltView::Threshold(side)) => return Overlay::Threshold(side),
+            Some(AltView::Threshold(side)) => {
+                return Overlay::Threshold(side, self.hdr_threshold(side));
+            }
             None => {}
         }
         match self.view.tool() {
@@ -512,7 +514,8 @@ impl Editor {
                     crop: geometry.crop(),
                     ai: rendered_ai,
                     alt_view: overlay.replaces_photo(),
-                    measures: !matches!(overlay, crate::app::worker::Overlay::Sharpening(_)),
+                    measures: overlay.measures(),
+                    threshold_hdr: overlay.hdr_threshold(),
                 },
             );
             self.request_ai_denoise(&image, &geometry, region);
@@ -584,6 +587,7 @@ impl Editor {
         Picture::upload(&mut self.preview.texture, ctx, "photo", image);
         oriented(&mut self.preview.texture, orientation);
         self.preview.texture_alt_view = false;
+        self.preview.shown_threshold_hdr = None;
         // A live render replaces the stored preview; the embedded JPEG sets this
         // again once shown.
         self.preview.embedded = false;
@@ -609,6 +613,7 @@ impl Editor {
         Picture::upload(&mut self.preview.texture, ctx, "photo", image);
         oriented(&mut self.preview.texture, orientation);
         self.preview.texture_alt_view = false;
+        self.preview.shown_threshold_hdr = None;
         self.preview.embedded = false;
         self.preview.stand_in = None;
     }
@@ -648,6 +653,7 @@ impl Editor {
         }
         self.preview.texture = picture;
         self.preview.texture_alt_view = false;
+        self.preview.shown_threshold_hdr = None;
         self.preview.embedded = false;
         self.preview.stand_in = None;
     }

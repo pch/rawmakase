@@ -62,6 +62,7 @@ pub(crate) mod sdr_rendition;
 mod sdr_rendition_data;
 mod stage_cache;
 mod threshold;
+pub use threshold::HdrThreshold;
 pub mod thumbnails;
 
 pub use crate::color::{mul, srgb_encode};
@@ -77,4 +78,4 @@ pub use pipeline::{
     MeasureCrop, neutral_pick, pick_fringe, preview, render, render_export, render_region,
     render_with_ai,
 };
-pub use quality::{render_hdr, render_hdr_preview, render_hdr_region};
+pub use quality::{check_hdr_master, render_hdr, render_hdr_preview, render_hdr_region};
