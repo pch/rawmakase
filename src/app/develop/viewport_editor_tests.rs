@@ -1915,6 +1915,19 @@ fn a_threshold_view_renders_again_when_the_headroom_moves() {
     e.view.hdr_display.headroom = 8.;
     e.follow_hdr_display();
     assert_ne!(e.preview.task.id(), id, "the view's headroom moved");
+    // The shadows view depends on neither headroom nor Visualize HDR, so moving
+    // them does not re-render it.
+    e.view.alt_view = Some(AltView::Threshold(crate::rendered::ClipSide::Shadows));
+    e.schedule();
+    let shadows_id = e.preview.task.id();
+    e.view.hdr_display.headroom = 2.;
+    e.view.visualize_hdr = true;
+    e.follow_hdr_display();
+    assert_eq!(
+        e.preview.task.id(),
+        shadows_id,
+        "shadows ignore headroom and Visualize HDR"
+    );
 }
 
 /// The Basic panel's note names the HDR threshold view once a frame of it lands, as

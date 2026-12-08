@@ -1639,18 +1639,28 @@ impl crate::app::Editor {
             "a visualization is shown",
         )
     }
-    /// How a slider's threshold view judges the edit, as Lightroom's does: an edit with
-    /// HDR on whose master renders, unless Preview for SDR display is on, by its
-    /// master's light above white and the display's headroom now, which the histogram
-    /// and readout mark too (1 where no HDR shows), to a tenth of a stop; `None`
-    /// judges its SDR rendition.
-    pub(in crate::app) fn hdr_threshold(&self) -> Option<crate::develop::HdrThreshold> {
+    /// How a slider's threshold view of `side` judges the edit, as Lightroom's does: an
+    /// edit with HDR on whose master renders, unless Preview for SDR display is on, by
+    /// its master's light above white and the display's headroom now, which the
+    /// histogram and readout mark too (1 where no HDR shows), to a tenth of a stop;
+    /// `None` judges its SDR rendition. Shadows depend on neither headroom nor
+    /// Visualize HDR, so those stay fixed to avoid needless re-renders when they move.
+    pub(in crate::app) fn hdr_threshold(
+        &self,
+        side: crate::rendered::ClipSide,
+    ) -> Option<crate::develop::HdrThreshold> {
         if self.view.sdr_preview || self.core.module != Module::Develop {
             return None;
         }
         let image = self.core.document.full()?;
         let recipe = self.effective_recipe();
         crate::develop::check_hdr_master(image, &recipe.checked().ok()?).ok()?;
+        if side == crate::rendered::ClipSide::Shadows {
+            return Some(crate::develop::HdrThreshold {
+                headroom: 1.,
+                visualize: false,
+            });
+        }
         let stops = (self.view.hdr_display.shown_headroom().log2() * 10.).round() / 10.;
         Some(crate::develop::HdrThreshold {
             headroom: stops.exp2(),

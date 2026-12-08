@@ -780,7 +780,9 @@ impl PreviewRenderer {
     ) -> Result<(Option<&'a gpu::Display>, Option<f32>)> {
         match (self.threshold, self.hdr_threshold()) {
             (Some(_), _) if hdr.is_some() => Err(quality::HdrNotOnGpu.into()),
-            (Some(_), Some(judge)) => Ok((Some(&gpu::READ_BACK), Some(judge.headroom))),
+            // `master_hdr` ignores the headroom (the view applies `judge.headroom` on
+            // readback), so `Some(1.)` merely selects the HDR master stage path.
+            (Some(_), Some(_)) => Ok((Some(&gpu::READ_BACK), Some(1.))),
             _ => Ok((display, hdr)),
         }
     }

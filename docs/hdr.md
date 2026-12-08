@@ -346,12 +346,13 @@ display too (all light above white red, as at headroom 1). It renders the master
 the HDR preview does (`PreviewRenderer::set_threshold_hdr`): on the GPU the present
 pass writes the limited master back instead of the window's texture, and the view is
 judged on the CPU (`threshold::view_hdr`); where the port doesn't render the master,
-the CPU's (`render_hdr_preview`, `render_hdr_region`) is judged. While it shows, the
-window keeps asking for EDR, so macOS keeps reporting the headroom it marks by, and a
-headroom that moves by a tenth of a stop renders it again. The Basic panel's note says
-what it shows and what its colors mean. Where
-the master is refused (Whites above +50, say), the view judges the SDR rendition, and
-the Basic panel's note says why. Visualize HDR's overlay judges linear sRGB
+the CPU's (`render_hdr`, `render_hdr_preview`, `render_hdr_region`) is judged. While
+it shows on an HDR-capable display, the window keeps asking for EDR, so macOS keeps
+reporting the headroom it marks by; for the highlights view, a headroom that moves by
+a tenth of a stop renders it again. The Basic panel's note says what the landed view
+shows and what its colors mean. Where the master is refused (Whites above +50, say),
+the view judges the SDR rendition, and the Basic panel's note falls back to its
+ordinary SDR presentation note. Visualize HDR's overlay judges linear sRGB
 primaries, so a color beyond sRGB may take another stop there than in the view.
 
 ## What the master renders
