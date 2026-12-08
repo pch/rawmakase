@@ -31,6 +31,7 @@ fn a_mask_brush_paints_live_and_preserves_the_overlay_choice() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -249,6 +250,7 @@ fn dragging_a_mask_pin_moves_the_mask() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -309,6 +311,7 @@ fn dragging_a_mask_pin_moves_the_mask() {
             ..Default::default()
         });
     });
+    editor.select_mask(Some(0), Some(0));
     frame(&mut editor, vec![]);
     let steps = editor.core.document.edit.history().steps().0.len();
     // Over the pin, the mask's overlay shows though Show Overlay is off; it goes when
@@ -482,6 +485,7 @@ fn masking_tool_draws_gradients_paints_brushes_and_edits_handles() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -687,9 +691,12 @@ fn the_range_pickers_sample_without_the_sdr_rendition_sliders() {
     editor.core.document.edit.setup_mut().hdr.enabled = true;
     let rect = Rect::from_min_size(Pos2::ZERO, egui::Vec2::splat(100.));
     let at = Pos2::new(50., 50.);
-    let plain = editor.developed_lab(at, rect).unwrap();
+    let plain = editor.developed_lab(at, rect).ok().flatten().unwrap();
     editor.core.document.edit.setup_mut().hdr.sdr.brightness = 0.8;
-    assert_eq!(editor.developed_lab(at, rect).unwrap(), plain);
+    assert_eq!(
+        editor.developed_lab(at, rect).ok().flatten().unwrap(),
+        plain
+    );
 }
 
 /// Zoomed out below Fit, a radial gradient can be created and edited with its
@@ -719,6 +726,7 @@ fn radial_mask_can_be_drawn_and_edited_outside_a_zoomed_out_photo() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -941,6 +949,7 @@ fn shots_of_radial_mask_outside_zoomed_out_photo() {
                         scale_factor: 1.,
                         scale_clipped: 0,
                         hdr: Default::default(),
+                        infrared: Default::default(),
                     });
                     e.core.document.set_image(image);
                     e.preview.texture = Some(
@@ -975,6 +984,7 @@ fn shots_of_radial_mask_outside_zoomed_out_photo() {
             },
             None,
         );
+    harness.hover_at(egui::Pos2::new(360., 240.));
     harness.run_steps(4);
     let image = harness.render().expect("wgpu could not draw the shot");
     std::fs::create_dir_all(&dir).expect("the shots folder");
@@ -1114,6 +1124,7 @@ fn a_waiting_gradient_with_an_operation_does_not_outlive_undo() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     editor.preview.texture = Some(
         ctx.load_texture(
@@ -1224,6 +1235,7 @@ fn masking_on(
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     editor.preview.texture = Some(
         ctx.load_texture(
@@ -1317,7 +1329,8 @@ fn no_drag_starts_in_the_frame_a_waiting_gradient_is_dropped() {
     let pin = Pos2::new(100., 100.);
     let ctx = egui::Context::default();
     let mut editor = masking_on_photo(&ctx, vec![a.clone(), brush_mask("B"), brush_mask("C")]);
-    // Control: with none selected, a drag from there moves A.
+    // Control: with A selected, a drag from there moves A.
+    editor.select_mask(Some(0), Some(0));
     photo_frame(
         &mut editor,
         vec![egui::Event::PointerMoved(pin), primary(pin, true)],
@@ -1342,8 +1355,11 @@ fn no_drag_starts_in_the_frame_a_waiting_gradient_is_dropped() {
     editor.undo();
     let restored = editor.core.document.edit.recipe().masks.clone();
     assert_eq!(restored, [a, brush_mask("B"), brush_mask("C")]);
-    drag_on_from(&mut editor, pin);
     assert_eq!(editor.selected_mask(), None, "deselected");
+    // Select A while the spent press is still held so A's pin is live; the
+    // held press must still drag nothing.
+    editor.select_mask(Some(0), Some(0));
+    drag_on_from(&mut editor, pin);
     assert_eq!(
         editor.core.document.edit.recipe().masks,
         restored,
@@ -1429,7 +1445,8 @@ fn a_press_held_through_the_undo_that_drops_its_gradient_drags_nothing() {
         "A is left as it was"
     );
     assert_eq!(editor.core.document.edit.history().steps().0.len(), steps);
-    // The next press is the user's own: a drag from the pin moves A.
+    // The next press is the user's own: with A selected, a drag from the pin moves A.
+    editor.select_mask(Some(0), Some(0));
     photo_frame(
         &mut editor,
         vec![egui::Event::PointerMoved(pin), primary(pin, true)],
@@ -1644,6 +1661,7 @@ fn the_press_after_a_spent_one_drags_even_in_the_same_frame() {
         gradient_a(),
         "undone"
     );
+    editor.select_mask(Some(0), Some(0));
     photo_frame(&mut editor, vec![primary(PIN, false), primary(PIN, true)]);
     drag_on_from(&mut editor, PIN);
     assert_ne!(
@@ -1680,6 +1698,7 @@ fn the_press_after_a_spent_one_let_go_outside_masking_drags() {
     photo_frame(&mut editor, vec![primary(away, false)]);
     assert!(!editor.view.zoom.on);
     editor.view.set_tool(Tool::Mask);
+    editor.select_mask(Some(0), Some(0));
     photo_frame(
         &mut editor,
         vec![egui::Event::PointerMoved(PIN), primary(PIN, true)],
@@ -1793,6 +1812,7 @@ fn a_press_in_the_frame_of_the_key_that_drops_its_gradient_drags_nothing() {
             "{what}: A is left as it was"
         );
         // The next press is the user's own.
+        editor.select_mask(Some(0), Some(0));
         photo_frame(
             &mut editor,
             vec![egui::Event::PointerMoved(PIN), primary(PIN, true)],
@@ -2779,6 +2799,104 @@ fn escape_mid_box_drag_for_waiting_color_range_ends_the_drag() {
     assert!(editor.view.masking.box_source.is_none());
 }
 
+/// Shift+Escape while dragging a box, with a message shown, dismisses the
+/// message, which takes the key before the photo reads it; the drag egui
+/// stopped for the Escape still samples nothing when the button is let go.
+#[test]
+fn an_escape_taken_before_the_photo_still_ends_a_box_drag() {
+    // Let go later, or in the same frame as the Escape.
+    for same_frame in [false, true] {
+        escape_taken_before_the_photo(same_frame);
+    }
+}
+fn escape_taken_before_the_photo(same_frame: bool) {
+    use crate::app::develop::tools::mask_tool::Kind;
+    let ctx = egui::Context::default();
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![]);
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+    let (a, b) = (Pos2::new(40., 30.), Pos2::new(160., 60.));
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(a)]);
+    photo_frame(&mut editor, vec![primary(a, true)]);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(a + (b - a) / 2.)],
+    );
+    // The messages, drawn before the photo, take Shift+Escape.
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+            events: [
+                egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::SHIFT,
+                },
+            ]
+            .into_iter()
+            .chain(same_frame.then(|| primary(b, false)))
+            .collect(),
+            ..Default::default()
+        },
+        |ui| {
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Escape));
+            editor.viewport_ui(ui);
+            editor.reconcile_view();
+        },
+    );
+    output.textures_delta.clear();
+    if !same_frame {
+        photo_frame(&mut editor, vec![egui::Event::PointerMoved(b)]);
+        photo_frame(&mut editor, vec![primary(b, false)]);
+    }
+    photo_frame(&mut editor, vec![]);
+    assert!(
+        editor.core.document.edit.recipe().masks.is_empty(),
+        "same frame: {same_frame}"
+    );
+    assert!(editor.view.masking.box_source.is_none());
+}
+
+/// Leaving the window briefly mid-drag on a Color Range sample box preserves
+/// the active drag (neither losing it nor applying it), and returning to the
+/// window lets the user finish the drag.
+#[test]
+fn pointer_gone_mid_box_drag_keeps_the_sample_and_does_not_apply() {
+    use crate::app::develop::tools::mask_tool::{Drag, Kind};
+    let ctx = egui::Context::default();
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![]);
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+    let (a, mid, b) = (
+        Pos2::new(40., 30.),
+        Pos2::new(100., 50.),
+        Pos2::new(160., 80.),
+    );
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(a)]);
+    photo_frame(&mut editor, vec![primary(a, true)]);
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(mid)]);
+    assert!(matches!(editor.view.masking.drag, Drag::Sample { .. }));
+
+    // Pointer leaves the window for two frames while the button stays held.
+    photo_frame(&mut editor, vec![egui::Event::PointerGone]);
+    photo_frame(&mut editor, vec![]);
+    assert!(
+        matches!(editor.view.masking.drag, Drag::Sample { .. }),
+        "drag survives brief PointerGone"
+    );
+    assert!(
+        editor.core.document.edit.recipe().masks.is_empty(),
+        "must not apply while pointer is outside"
+    );
+
+    // Pointer returns and finishes the drag.
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(b)]);
+    photo_frame(&mut editor, vec![primary(b, false)]);
+    photo_frame(&mut editor, vec![]);
+    assert_eq!(editor.core.document.edit.recipe().masks.len(), 1);
+}
+
 /// Leaving Masking or clearing the document drops the reduced box-sampling
 /// photo and renderer so they do not stay pinned in memory.
 #[test]
@@ -2829,6 +2947,7 @@ fn dragging_a_box_samples_the_ai_denoised_photo_when_active() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let source = AiSource::recover(denoised, rawmakase_cancel::Cancel::NEVER).unwrap();
     let full = editor.core.document.full().unwrap().clone();
@@ -2922,6 +3041,7 @@ fn shots_gradient_handles() {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }));
         e.preview.texture = Some(
             ctx.load_texture(
@@ -3064,10 +3184,11 @@ fn an_undo_while_a_gradient_handle_is_held_ends_the_drag() {
     assert_eq!(shape(&editor), undone, "the drag ended with the Undo");
 }
 
-/// Another mask's pin lying on the selected linear gradient's line is that
-/// mask's to drag: the line takes only what no pin is under.
+/// Only the selected mask shows a pin on the canvas, so an unselected mask's
+/// anchor on the selected linear gradient's line does not intercept a drag on
+/// the selected gradient.
 #[test]
-fn another_masks_pin_on_a_gradients_line_moves_that_mask() {
+fn unselected_masks_pin_does_not_intercept_selected_gradient() {
     use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
     let linear = MaskShape::Linear {
         from: [0.5, 0.25],
@@ -3088,20 +3209,20 @@ fn another_masks_pin_on_a_gradients_line_moves_that_mask() {
     let mut editor = masking_on_photo(&ctx, vec![group("L", &linear), group("R", &radial)]);
     editor.select_mask(Some(0), Some(0));
     photo_frame(&mut editor, vec![]);
-    // R's pin at (50, 150), on L's no-effect line.
-    let pin = Pos2::new(50., 150.);
+    // R's anchor at (50, 150), on L's no-effect line.
+    let at = Pos2::new(50., 150.);
     photo_frame(
         &mut editor,
-        vec![egui::Event::PointerMoved(pin), primary(pin, true)],
+        vec![egui::Event::PointerMoved(at), primary(at, true)],
     );
-    drag_on_from(&mut editor, pin);
+    drag_on_from(&mut editor, at);
     let masks = &editor.core.document.edit.recipe().masks;
-    assert_eq!(masks[0].components[0].shape, linear, "L stays");
-    assert_ne!(masks[1].components[0].shape, radial, "R moves");
+    assert_ne!(masks[0].components[0].shape, linear, "L moves");
+    assert_eq!(masks[1].components[0].shape, radial, "R stays");
 }
 
-/// Moving an unselected linear gradient mask by its pin keeps the Move cursor
-/// even when a fast drag places the pointer on the gradient's middle line.
+/// Moving a selected linear gradient mask by its center keeps the Move cursor
+/// even when a fast drag jumps along the gradient's middle line.
 #[test]
 fn moving_a_gradient_by_its_pin_keeps_the_move_cursor() {
     use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
@@ -3116,8 +3237,7 @@ fn moving_a_gradient_by_its_pin_keeps_the_move_cursor() {
     };
     let ctx = egui::Context::default();
     let mut editor = masking_on_photo(&ctx, vec![group]);
-    // Unselected, so dragging the pin enters Drag::Move.
-    editor.select_mask(None, None);
+    editor.select_mask(Some(0), Some(0));
     let run = |editor: &mut Editor, events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -3309,6 +3429,54 @@ fn mask_and_part_invert_are_apart() {
     h.get_by_label("Invert").click();
     h.run_steps(4);
     assert!(mask(&h).components[0].invert);
+}
+
+/// Adding a part to an inverted mask folds the inversion into the parts above
+/// it so the new part acts on the visible mask, and removing that new part
+/// restores the mask-level invert.
+#[test]
+fn adding_a_part_to_an_inverted_mask_preserves_the_visible_invert() {
+    use crate::model::masks::{MaskComponent, MaskOp, MaskShape};
+    let mut m = brush_mask("Subject");
+    m.components.push(MaskComponent {
+        op: MaskOp::Subtract,
+        ..MaskComponent::new(MaskShape::Linear {
+            from: [0.5, 0.],
+            to: [0.5, 0.5],
+        })
+    });
+    let mut h = masking_harness(vec![m]);
+    click_through(&mut h, &["Subject mask options", "Invert"]);
+    assert!(masks_of(&h)[0].invert);
+
+    // Add a Luminance Range to the inverted mask (adds immediately on click).
+    click_through(&mut h, &["Add", "Luminance Range"]);
+    let after_add = &masks_of(&h)[0];
+    assert!(!after_add.invert);
+    assert_eq!(after_add.components.len(), 3);
+    assert!(after_add.components[1].invert_after);
+    assert!(!after_add.components[2].invert_after);
+
+    // Removing the added part normalizes the invert back onto the mask.
+    click_through(
+        &mut h,
+        &["+ Luminance Range options", "Remove Luminance Range"],
+    );
+    let after_remove = &masks_of(&h)[0];
+    assert!(after_remove.invert);
+    assert_eq!(after_remove.components.len(), 2);
+    assert!(!after_remove.components[1].invert_after);
+
+    // The row invert buttons toggle mask and part inversion directly in one click.
+    click_through(&mut h, &["Invert Subject"]);
+    assert!(!masks_of(&h)[0].invert);
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Brush").hover();
+        h.run_steps(2);
+    }
+    click_through(&mut h, &["Invert Brush"]);
+    assert!(masks_of(&h)[0].components[0].invert);
 }
 
 /// Linear Gradient has no tool settings card of its own, while parts with
@@ -4573,15 +4741,11 @@ fn a_waiting_tool_moves_nothing_without_a_selected_mask() {
     use egui_kittest::kittest::Queryable;
     let narrow = crate::app::shell::workspace::ADJUSTMENTS_MIN;
     for (what, masks, idle_note) in [
-        (
-            "no masks",
-            vec![],
-            "Choose a kind of mask above to make one.",
-        ),
+        ("no masks", vec![], None),
         (
             "none selected",
             vec![brush_mask("Sky")],
-            "Select a mask, or click its pin on the photo.",
+            Some("Select a mask above to adjust it."),
         ),
     ] {
         for wider in [1., 1.2] {
@@ -4594,7 +4758,9 @@ fn a_waiting_tool_moves_nothing_without_a_selected_mask() {
             h.state_mut().as_mut().unwrap().select_mask(None, None);
             h.run_steps(4);
             let top = h.get_by_label("Done").rect().top();
-            assert!(h.query_by_label(idle_note).is_some(), "{what}");
+            if let Some(idle_note) = idle_note {
+                assert!(h.query_by_label(idle_note).is_some(), "{what}");
+            }
             for kind in [K::Linear, K::Radial, K::Color] {
                 h.state_mut().as_mut().unwrap().create_mask(kind, None);
                 h.run_steps(4);
@@ -4605,7 +4771,9 @@ fn a_waiting_tool_moves_nothing_without_a_selected_mask() {
                 );
             }
             // The note kept for its room isn't read out while hidden.
-            assert!(h.query_by_label(idle_note).is_none(), "{what}");
+            if let Some(idle_note) = idle_note {
+                assert!(h.query_by_label(idle_note).is_none(), "{what}");
+            }
         }
     }
 }
@@ -4682,4 +4850,574 @@ fn keyboard_toggle_across_pin_threshold_preserves_focus() {
         None,
         "second Space on Sky should deselect it because focus survived the unpinned->pinned switch"
     );
+}
+
+/// A film scan of `width` × `height` with an infrared plane and dark specks of
+/// `radius` samples, three by three 16 samples apart, at its middle, which
+/// Infrared Dust Removal heals: a light film (0.6), the specks 0.1, a holder 12
+/// samples wide around it.
+fn speckled_scan(width: u32, height: u32, radius: f32) -> Arc<CameraImage> {
+    use crate::camera_data::{InfraredPlane, InfraredSlot, Source};
+    let speck = |x: u32, y: u32| {
+        let (dx, dy) = (x as f32 - width as f32 / 2., y as f32 - height as f32 / 2.);
+        let near = |d: f32| d - 16. * (d / 16.).round().clamp(-1., 1.);
+        near(dx).hypot(near(dy)) <= radius
+    };
+    let holder = |x: u32, y: u32| x < 12 || y < 12 || x >= width - 12 || y >= height - 12;
+    let samples = (0..width * height)
+        .map(
+            |i| match (holder(i % width, i / width), speck(i % width, i / width)) {
+                (true, _) => 2000,
+                (_, true) => 40000,
+                _ => 60000,
+            },
+        )
+        .collect();
+    let image = CameraImage {
+        recovered: Default::default(),
+        width,
+        height,
+        pixels: (0..width * height)
+            .map(|i| {
+                [if speck(i % width, i / width) {
+                    0.1
+                } else {
+                    0.6
+                }; 3]
+            })
+            .collect(),
+        metadata: Metadata {
+            width,
+            height,
+            source: Source::Rendered,
+            wb: [1.; 3],
+            daylight_wb: [1.; 3],
+            matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            has_infrared: true,
+            ..Default::default()
+        },
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: InfraredSlot::new(Arc::new(
+            InfraredPlane::new(width, height, samples).unwrap(),
+        )),
+    };
+    Arc::new(
+        crate::develop::quality::with_recovered(image, rawmakase_cancel::Cancel::NEVER).unwrap(),
+    )
+}
+
+/// A Luminance Range box over a speck Infrared Dust Removal healed samples the
+/// healed photo, as it is shown and the mask renders it, on a scan larger than the
+/// box's reduced copy and on a smaller one, and so does a click. Before a render
+/// has healed the scan at this sensitivity, neither samples anything, and each says
+/// why, rather than save the dust's tones; the interface never heals a scan itself.
+/// Each gesture's first sample is the first on a scan of its own, so the heal it
+/// starts can't have finished before.
+#[test]
+fn a_box_over_healed_dust_samples_the_healed_photo() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    for (width, height) in [(1600, 1200), (400, 300)] {
+        for boxed in [true, false] {
+            let what = if boxed { "box" } else { "click" };
+            let ctx = egui::Context::default();
+            let range = MaskGroup {
+                components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+                    low: 0.,
+                    high: 0.05,
+                    falloff: [0.15, 0.],
+                })],
+                ..Default::default()
+            };
+            let (mut editor, image, recipe) =
+                masking_on_scan(&ctx, width, height, 50., vec![range]);
+            editor.select_mask(Some(0), Some(0));
+            photo_frame(&mut editor, vec![]);
+            let range = |editor: &Editor| match editor.core.document.edit.recipe().masks[0]
+                .components[0]
+                .shape
+            {
+                MaskShape::LuminanceRange { low, high, .. } => (low, high),
+                _ => unreachable!(),
+            };
+            // The specks at the photo's middle, under a box over them or a click.
+            let sample = |editor: &mut Editor| match boxed {
+                true => drag_box(
+                    editor,
+                    Pos2::new(96., 96.),
+                    Pos2::new(104., 104.),
+                    egui::Modifiers::NONE,
+                ),
+                false => click_middle(editor),
+            };
+            sample(&mut editor);
+            assert_eq!(
+                range(&editor),
+                (0., 0.05),
+                "{width} {what}: sampled before the heal"
+            );
+            assert!(
+                editor.core.messages.line().contains("dust"),
+                "{width} {what}: {}",
+                editor.core.messages.line()
+            );
+            // As the render worker heals it for Develop.
+            crate::develop::render_fitted(&image, &recipe, 64, rawmakase_cancel::Cancel::NEVER)
+                .unwrap();
+            sample(&mut editor);
+            let (low, high) = range(&editor);
+            // The healed film's tone, which the dust's is far below: the range covers
+            // the area as shown. A click takes a tenth either side of it.
+            let healed = match boxed {
+                true => low > 0.75 && high > 0.75,
+                false => low > 0.7 && high > 0.9,
+            };
+            assert!(healed, "{width} {what}: sampled ({low}, {high})");
+        }
+    }
+}
+
+/// An editor in Masking on a speckled scan, Infrared Dust Removal on at
+/// `sensitivity`, with `masks`; nothing healed yet. Its preview renders nothing, so
+/// only what a test renders, and the heal a sample starts, heal the scan: a
+/// render the edit schedules can't heal it before a sample that must wait.
+fn masking_on_scan(
+    ctx: &egui::Context,
+    width: u32,
+    height: u32,
+    sensitivity: f32,
+    masks: Vec<crate::model::masks::MaskGroup>,
+) -> (Editor, Arc<CameraImage>, crate::model::recipe::Recipe) {
+    let mut editor = masking_on(ctx, vec![[0.5; 3]; 400 * 400], striped_metadata(), vec![]);
+    // Each job taken and let go of at once, unrendered.
+    let (_, release) = std::sync::mpsc::channel::<()>();
+    editor.core.renderer = crate::app::worker::holding(std::sync::mpsc::channel().0, release);
+    let image = speckled_scan(width, height, 5.);
+    editor.core.document.metadata = Some(image.metadata.clone());
+    editor.core.document.set_image(image.clone());
+    let mut recipe = crate::model::recipe::Recipe::for_rendered(&image.metadata);
+    recipe.infrared_dust = crate::model::infrared_dust::InfraredDust::new(true, sensitivity);
+    recipe.masks = masks;
+    editor.change_edit(None, |r| *r = recipe.clone());
+    photo_frame(&mut editor, vec![]);
+    (editor, image, recipe)
+}
+
+/// A click at the photo's middle, where the specks are.
+fn click_middle(editor: &mut Editor) {
+    let at = Pos2::new(100., 100.);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    photo_frame(editor, vec![egui::Event::PointerMoved(at)]);
+    photo_frame(editor, vec![button(true)]);
+    photo_frame(editor, vec![button(false)]);
+    photo_frame(editor, vec![]);
+}
+
+/// A sample that finds the scan not healed at its sensitivity, though nothing will
+/// render it again (Before rendered another sensitivity, which replaced the healed
+/// image, and After's frame came from its cache), has it healed off the interface's
+/// thread: sampled again once that is done, it takes the healed tones.
+#[test]
+fn a_sample_waiting_for_the_heal_has_it_made() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let ctx = egui::Context::default();
+    let range = MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+            low: 0.,
+            high: 0.05,
+            falloff: [0.15, 0.],
+        })],
+        ..Default::default()
+    };
+    let (mut editor, image, after) = masking_on_scan(&ctx, 1600, 1200, 80., vec![range]);
+    editor.select_mask(Some(0), Some(0));
+    let mut before = after.clone();
+    before.infrared_dust.sensitivity = 50.;
+    for r in [&after, &before] {
+        crate::develop::render_fitted(&image, r, 64, rawmakase_cancel::Cancel::NEVER).unwrap();
+    }
+    let range =
+        |editor: &Editor| match editor.core.document.edit.recipe().masks[0].components[0].shape {
+            MaskShape::LuminanceRange { low, high, .. } => (low, high),
+            _ => unreachable!(),
+        };
+    let (a, b) = (Pos2::new(96., 96.), Pos2::new(104., 104.));
+    drag_box(&mut editor, a, b, egui::Modifiers::NONE);
+    assert_eq!(range(&editor), (0., 0.05), "sampled before the heal");
+    let started = std::time::Instant::now();
+    while editor.core.document.infrared_heal.is_running() {
+        assert!(started.elapsed().as_secs() < 60, "the heal never finished");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.events(&ctx);
+    }
+    drag_box(&mut editor, a, b, egui::Modifiers::NONE);
+    let (low, high) = range(&editor);
+    assert!(low > 0.75 && high > 0.75, "sampled again ({low}, {high})");
+}
+
+/// A new Color Range whose first sample waits for the scan's dust to be healed is
+/// still waiting for it after, so the same box or click made again once the scan
+/// is healed makes it.
+#[test]
+fn a_new_color_range_waits_for_the_heal_and_is_made_after() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    let made: Vec<usize> = [true, false]
+        .into_iter()
+        .map(|boxed| {
+            let ctx = egui::Context::default();
+            let (mut editor, image, recipe) = masking_on_scan(&ctx, 1600, 1200, 50., vec![]);
+            in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+            let sample = |editor: &mut Editor| match boxed {
+                true => drag_box(
+                    editor,
+                    Pos2::new(96., 96.),
+                    Pos2::new(104., 104.),
+                    egui::Modifiers::NONE,
+                ),
+                false => click_middle(editor),
+            };
+            sample(&mut editor);
+            assert!(editor.core.document.edit.recipe().masks.is_empty());
+            assert!(
+                editor.waiting_shape().is_some(),
+                "boxed {boxed}: gave up waiting"
+            );
+            crate::develop::render_fitted(&image, &recipe, 64, rawmakase_cancel::Cancel::NEVER)
+                .unwrap();
+            sample(&mut editor);
+            editor.core.document.edit.recipe().masks.len()
+        })
+        .collect();
+    assert_eq!(made, [1, 1]);
+}
+
+/// A new Color Range keeps waiting for its first sample when the heal that sample
+/// asked for finishes before the sample is handled: the sample was still not taken.
+/// Made again, it makes the mask.
+#[test]
+fn a_heal_finishing_before_the_sample_is_handled_keeps_the_color_range_waiting() {
+    use crate::app::develop::tools::infrared_dust::HEAL_AT_ONCE;
+    use crate::app::develop::tools::mask_tool::Kind;
+    HEAL_AT_ONCE.set(true);
+    let made: Vec<usize> = [true, false]
+        .into_iter()
+        .map(|boxed| {
+            let ctx = egui::Context::default();
+            let (mut editor, _, _) = masking_on_scan(&ctx, 1600, 1200, 50., vec![]);
+            in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+            let sample = |editor: &mut Editor| match boxed {
+                true => drag_box(
+                    editor,
+                    Pos2::new(96., 96.),
+                    Pos2::new(104., 104.),
+                    egui::Modifiers::NONE,
+                ),
+                false => click_middle(editor),
+            };
+            sample(&mut editor);
+            assert!(editor.core.document.edit.recipe().masks.is_empty());
+            assert!(
+                editor.waiting_shape().is_some(),
+                "boxed {boxed}: gave up waiting"
+            );
+            sample(&mut editor);
+            editor.core.document.edit.recipe().masks.len()
+        })
+        .collect();
+    HEAL_AT_ONCE.set(false);
+    assert_eq!(made, [1, 1]);
+}
+
+fn mask_palette_harness(
+    masks: Vec<crate::model::masks::MaskGroup>,
+) -> egui_kittest::Harness<'static, Option<Editor>> {
+    let size = egui::vec2(1600., 950.);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(size)
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, editor: &mut Option<Editor>| {
+                if let Some(editor) = editor {
+                    editor.draw(ui);
+                }
+            },
+            None,
+        );
+    let mut editor = masking_on_photo(&h.ctx, masks);
+    editor.core.module = Module::Develop;
+    editor.onboarding.visible = false;
+    *h.state_mut() = Some(editor);
+    h.set_size(size);
+    h.run_steps(5);
+    h
+}
+
+#[test]
+fn mask_palette_docks_and_leaves_the_empty_drawer_and_brush_controls_in_place() {
+    use crate::app::preferences::session::Session;
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = mask_palette_harness(vec![]);
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("session.json");
+    h.state_mut()
+        .as_mut()
+        .unwrap()
+        .core
+        .session
+        .set_file(Some(file.clone()));
+    let saved = || -> Session { serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap() };
+    assert!(h.query_by_label("Float Masks").is_none());
+    assert!(h.query_by_label("Dock Masks").is_none());
+    h.get_by_label("New Brush mask").click();
+    h.run_steps(4);
+
+    let docked_list = h.get_by_label("Create New Mask").rect();
+    let docked_brush = h.get_by_label("Density").rect();
+    assert!(h.query_by_label("Dock Masks").is_none());
+    h.get_by_label("Float Masks").click();
+    h.run_steps(5);
+
+    let floated_list = h.get_by_label("Create New Mask").rect();
+    assert!(floated_list.right() < docked_list.left());
+    let floated_brush = h.get_by_label("Density").rect();
+    assert_eq!(docked_brush.x_range(), floated_brush.x_range());
+    for field in ["Size", "Feather", "Flow", "Density"] {
+        assert!(h.get_by_label(field).rect().left() > floated_list.right());
+    }
+
+    h.set_size(egui::vec2(940., 950.));
+    h.run_steps(5);
+    assert!(h.query_by_label("Dock Masks").is_none());
+    assert!(h.get_by_label("Create New Mask").rect().is_positive());
+    assert!(saved().masks_floating, "a narrow window is temporary");
+    h.set_size(egui::vec2(1600., 950.));
+    h.run_steps(5);
+    assert!(h.query_by_label("Dock Masks").is_some());
+
+    h.get_by_label("Dock Masks").click();
+    h.run_steps(5);
+    assert!(h.query_by_label("Dock Masks").is_none());
+    assert_eq!(h.get_by_label("Create New Mask").rect(), docked_list);
+    assert!(!saved().masks_floating, "an explicit dock is saved");
+    h.get_by_label("Float Masks").click();
+    h.run_steps(5);
+    let ctx = h.ctx.clone();
+    in_edit_frame(&ctx, h.state_mut().as_mut().unwrap(), |e| {
+        e.change_edit(None, |recipe| recipe.masks.clear());
+    });
+    h.run_steps(5);
+    assert!(h.query_by_label("Float Masks").is_none());
+    assert!(h.query_by_label("Dock Masks").is_none());
+    assert!(h.query_by_label("New Brush mask").is_some());
+    let relaunched = Editor::with_context(&egui::Context::default(), None, saved(), None);
+    assert!(
+        relaunched.core.session.masks_floating,
+        "an empty photo does not change the preference restored at launch"
+    );
+}
+
+#[test]
+fn dragging_the_mask_palette_does_not_paint_the_photo() {
+    use crate::model::masks::MaskShape;
+    use egui_kittest::kittest::Queryable;
+    let mut h = mask_palette_harness(vec![brush_mask("Face")]);
+    h.get_by_label("Float Masks").click();
+    h.run_steps(5);
+    let position = |h: &egui_kittest::Harness<'_, Option<Editor>>| {
+        h.ctx
+            .memory(|m| m.area_rect(egui::Id::new("develop-mask-palette")))
+            .expect("mask palette rect")
+    };
+    let before = position(&h);
+    for label in ["Dock Masks", "Create New Mask", "Show Overlay"] {
+        let button = h.get_by_label(label).rect().center();
+        let off_button = button + egui::vec2(-400., 200.);
+        h.hover_at(button);
+        h.step();
+        h.drag_at(button);
+        h.step();
+        assert_ne!(
+            h.output().platform_output.cursor_icon,
+            egui::CursorIcon::Grabbing
+        );
+        h.hover_at(off_button);
+        h.run_steps(2);
+        h.drop_at(off_button);
+        h.run_steps(2);
+        assert_eq!(position(&h), before, "moving off {label} cancels the click");
+    }
+    let dock = h.get_by_label("Dock Masks").rect();
+    h.hover_at(dock.center());
+    h.run_steps(2);
+    assert_eq!(
+        h.output().platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand
+    );
+    // The grip sits just left of the title, on the same line as the dock icon.
+    let from = Pos2::new(before.left() + 19., dock.center().y);
+    let to = from + egui::vec2(-140., 65.);
+    h.hover_at(from + egui::vec2(48., 0.));
+    h.run_steps(2);
+    assert_eq!(
+        h.output().platform_output.cursor_icon,
+        egui::CursorIcon::Grab
+    );
+    h.input_mut()
+        .events
+        .extend([egui::Event::PointerMoved(from), primary(from, true)]);
+    h.run_steps(2);
+    assert_eq!(
+        h.output().platform_output.cursor_icon,
+        egui::CursorIcon::Grabbing
+    );
+    assert_eq!(
+        position(&h),
+        before,
+        "motion before the press is not part of the drag"
+    );
+    for step in 1..=4 {
+        h.hover_at(from.lerp(to, step as f32 / 4.));
+        h.run_steps(2);
+    }
+    h.drop_at(to);
+    h.run_steps(3);
+    assert!(position(&h).left() < before.left() - 100.);
+    let e = h.state().as_ref().unwrap();
+    let recipe = e.core.document.edit.recipe();
+    assert_eq!(recipe.masks.len(), 1);
+    let MaskShape::Brush { strokes } = &recipe.masks[0].components[0].shape else {
+        panic!("expected a brush component");
+    };
+    assert!(
+        strokes.is_empty(),
+        "dragging the palette leaves the mask alone"
+    );
+}
+
+#[test]
+fn double_clicking_a_shifted_floating_mask_row_does_not_paint_the_photo() {
+    use crate::model::masks::MaskShape;
+    use egui_kittest::kittest::Queryable;
+    let mut face = brush_mask("Face");
+    face.components = vec![face.components[0].clone(); 5];
+    let mut h = mask_palette_harness(vec![face, brush_mask("Backdrop")]);
+    h.get_by_label("Float Masks").click();
+    // Let the click that floated the list age out of egui's click sequence.
+    h.run_steps(14);
+    let row = h.get_by_label("Backdrop").rect();
+    let at = Pos2::new(row.left() + 36., row.center().y);
+    let click = |h: &mut egui_kittest::Harness<'_, Option<Editor>>| {
+        h.input_mut().events.push(egui::Event::PointerMoved(at));
+        h.input_mut().events.push(primary(at, true));
+        h.step();
+        h.input_mut().events.push(primary(at, false));
+        h.step();
+    };
+    click(&mut h);
+    h.run_steps(2);
+    let palette = h
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::new("develop-mask-palette")))
+        .unwrap();
+    assert!(
+        at.y > palette.bottom(),
+        "the palette shrinks above its old row"
+    );
+    assert!(
+        h.state()
+            .as_ref()
+            .unwrap()
+            .view
+            .shown_rect
+            .unwrap()
+            .contains(at),
+        "the old row is now over the photo"
+    );
+    click(&mut h);
+    h.run_steps(2);
+
+    let editor = h.state().as_ref().unwrap();
+    assert_eq!(editor.selected_mask(), Some(1));
+    assert!(editor.view.masking.is_renaming());
+    let MaskShape::Brush { strokes } =
+        &editor.core.document.edit.recipe().masks[1].components[0].shape
+    else {
+        panic!("expected a brush component");
+    };
+    assert!(strokes.is_empty(), "the rename click landed on the photo");
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.step();
+    h.input_mut()
+        .events
+        .push(egui::Event::Text("Backdrop light".into()));
+    h.step();
+    h.set_size(egui::vec2(940., 950.));
+    h.run_steps(4);
+    assert!(h.query_by_label("Dock Masks").is_none());
+    assert!(h.state().as_ref().unwrap().view.masking.is_renaming());
+    h.key_press(egui::Key::End);
+    h.step();
+    h.input_mut()
+        .events
+        .push(egui::Event::Text(" softened".into()));
+    h.step();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let masks = &h
+        .state()
+        .as_ref()
+        .unwrap()
+        .core
+        .document
+        .edit
+        .recipe()
+        .masks;
+    assert_eq!(masks[1].name, "Backdrop light softened");
+}
+
+#[test]
+fn turning_the_lights_down_or_clicking_done_hides_the_mask_palette() {
+    use crate::app::shell::lights::Lights;
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = mask_palette_harness(vec![brush_mask("Face")]);
+    for group in 0..4 {
+        super::MaskTool::set_group_collapsed(&h.ctx, group, true);
+    }
+    h.get_by_label("Float Masks").click();
+    h.run_steps(5);
+    for lights in [Lights::Dim, Lights::Off, Lights::On] {
+        h.state_mut().as_mut().unwrap().core.lights = lights;
+        h.step();
+        assert_eq!(
+            h.query_by_label("Dock Masks").is_some(),
+            lights == Lights::On
+        );
+        assert!(h.state().as_ref().unwrap().core.session.masks_floating);
+    }
+
+    h.get_by_label("Show Overlay").click();
+    h.run_steps(2);
+    assert!(!h.state().as_ref().unwrap().view.masking.overlay);
+    h.get_by_label("Done").click();
+    // Done is processed by the drawer during the same frame the canvas draws.
+    h.step();
+    assert!(
+        !h.state()
+            .as_ref()
+            .unwrap()
+            .view
+            .is(crate::app::develop::state::Tool::Mask)
+    );
+    assert!(h.query_by_label("Dock Masks").is_none());
 }

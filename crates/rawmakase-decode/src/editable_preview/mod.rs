@@ -82,6 +82,7 @@ pub fn open(
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     // Its pixels are recovered already: a second recovery of a reduced copy
     // would not be the original's. Sharing the pixels lets the two be one buffer.

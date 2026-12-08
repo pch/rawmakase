@@ -45,6 +45,7 @@ fn keyboard_fit_and_physical_pixel_region() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     e.core.document.set_image(image);
     e.view.zoom.on = true;
@@ -85,6 +86,7 @@ fn zoom_keys_go_to_100_percent_fit_and_step_by_a_factor() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     // Fits at 0.2: 200 pixels of view for 1000 of photo.
@@ -203,6 +205,7 @@ fn crop_stays_open_zoomed_out_and_closes_when_zoomed_in() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -299,6 +302,7 @@ fn photo_click_zooms_and_drag_pans_without_editing() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     editor.core.document.set_image(image);
     editor.preview.texture = Some(
@@ -379,6 +383,7 @@ fn a_zoomed_in_photo_sits_on_whole_screen_pixels() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     e.core.module = Module::Develop;
     e.preview.texture = Some(
@@ -897,6 +902,7 @@ fn the_camera_jpeg_sits_on_the_frame_it_shows() {
                 scale_factor: 1.,
                 scale_clipped: 0,
                 hdr: Default::default(),
+                infrared: Default::default(),
             }));
         } else {
             e.core.document.metadata = Some(metadata);
@@ -968,6 +974,7 @@ fn photo_of(width: u32, height: u32, draft: bool) -> (Metadata, Arc<CameraImage>
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     (metadata, image)
 }
@@ -1962,6 +1969,97 @@ fn a_pinch_zooms_about_the_pointer_and_out_past_fit() {
         "{}",
         e.view.zoom.level
     );
+}
+
+/// One notch of a mouse wheel over the viewport, up (`notches` positive) or
+/// down, with `modifiers` held.
+fn wheel_notches(notches: f32, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0., notches),
+        phase: egui::TouchPhase::Move,
+        modifiers,
+    }
+}
+
+/// Ctrl+wheel (Cmd+wheel on a Mac) zooms about the pointer as a pinch does,
+/// as Lightroom's Ctrl+wheel does in the Loupe. It is also what a Windows
+/// precision touchpad sends for a pinch. Wheeling back down goes back out.
+#[test]
+fn command_wheel_zooms_about_the_pointer() {
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    // Fitted, the 400-pixel photo is 200 points across: 50% fits.
+    let at = Pos2::new(50., 100.);
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::PointerMoved(at)]);
+    let recipe = e.core.document.edit.recipe().clone();
+    let command = egui::Modifiers::COMMAND;
+    viewport_frame_holding(
+        &ctx,
+        &mut e,
+        size,
+        vec![wheel_notches(2., command)],
+        command,
+    );
+    let_scroll_settle(&ctx, &mut e, size);
+    assert!(e.view.zoom.on);
+    let level = e.view.zoom.level;
+    assert!(level > 0.6 && level < 1.2, "{level}");
+    // The point a quarter of the way across stays under the pointer, give or
+    // take the pixel each of the wheel's small steps snaps to.
+    let shown = e.view.shown_rect.unwrap();
+    assert!(
+        (shown.left() + shown.width() / 4. - at.x).abs() < 1.5,
+        "{shown:?}"
+    );
+    assert!((shown.center().y - at.y).abs() < 1.5, "{shown:?}");
+    // Wheeled back down by as much, it is back at Fit.
+    viewport_frame_holding(
+        &ctx,
+        &mut e,
+        size,
+        vec![wheel_notches(-2., command)],
+        command,
+    );
+    let_scroll_settle(&ctx, &mut e, size);
+    assert!(
+        (e.view.zoom.level - 0.5).abs() < 0.02,
+        "{}",
+        e.view.zoom.level
+    );
+    assert_eq!(&recipe, e.core.document.edit.recipe());
+}
+
+/// With a brush open, the plain wheel sizes it but Ctrl/Cmd+wheel zooms and
+/// leaves the brush as it was.
+#[test]
+fn with_a_brush_open_command_wheel_zooms_and_leaves_the_brush() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let size = Vec2::splat(200.);
+    e.view.set_tool(Tool::Remove);
+    let brush = e.view.retouch.brush.size;
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(Pos2::new(100., 100.))],
+    );
+    let command = egui::Modifiers::COMMAND;
+    viewport_frame_holding(
+        &ctx,
+        &mut e,
+        size,
+        vec![wheel_notches(2., command)],
+        command,
+    );
+    let_scroll_settle(&ctx, &mut e, size);
+    assert!(e.view.zoom.on);
+    assert!(e.view.zoom.level > 0.6, "{}", e.view.zoom.level);
+    assert_eq!(e.view.retouch.brush.size, brush);
+    assert!(e.view.is(Tool::Remove));
 }
 
 /// In Crop, which needs the whole photo in view, a pinch zooms nothing.

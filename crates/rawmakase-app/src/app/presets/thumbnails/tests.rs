@@ -106,6 +106,7 @@ fn blue_image() -> Arc<CameraImage> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 

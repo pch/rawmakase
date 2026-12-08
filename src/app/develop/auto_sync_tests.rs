@@ -167,6 +167,7 @@ fn with_auto_sync_off_an_edit_changes_only_the_open_photo() -> anyhow::Result<()
     let (_d, mut e, photos) = three_selected()?;
     assert!(!e.core.session.auto_sync);
     edit(&mut e, |r| r.exposure = 0.5);
+    assert_eq!(e.auto_sync.started, 0);
     assert!(!e.auto_sync_busy() && !e.core.activity.is_syncing());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.);
     assert_eq!(saved(&e, &photos[2]).exposure, 0.);
@@ -201,7 +202,9 @@ fn auto_sync_takes_the_changed_groups_synchronize_chose() -> anyhow::Result<()> 
     assert!(e.core.session.auto_sync);
 
     edit(&mut e, |r| r.exposure = 0.5);
-    assert!(e.auto_sync_busy(), "{}", e.core.messages.line());
+    // A fast batch started at the top of `draw` can finish before `draw`'s
+    // trailing `run_auto_sync`, so check `started` rather than `auto_sync_busy`.
+    assert_eq!(e.auto_sync.started, 1, "{}", e.core.messages.line());
     settle(&mut e);
     for target in &photos[1..] {
         assert_eq!(saved(&e, target).exposure, 0.5);
@@ -211,6 +214,7 @@ fn auto_sync_takes_the_changed_groups_synchronize_chose() -> anyhow::Result<()> 
 
     // Contrast is not among Synchronize's groups.
     edit(&mut e, |r| r.contrast = -0.2);
+    assert_eq!(e.auto_sync.started, 1);
     assert!(!e.auto_sync_busy());
     assert_eq!(saved(&e, &photos[1]).contrast, 0.3);
 
@@ -218,6 +222,7 @@ fn auto_sync_takes_the_changed_groups_synchronize_chose() -> anyhow::Result<()> 
     crate::app::testing::press(&mut e, egui::Key::A, keys);
     assert!(!e.core.session.auto_sync);
     edit(&mut e, |r| r.exposure = 1.);
+    assert_eq!(e.auto_sync.started, 1);
     assert!(!e.auto_sync_busy());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.5);
     Ok(())
@@ -388,6 +393,7 @@ fn auto_is_measured_on_each_photo() -> anyhow::Result<()> {
         !e.core.document.auto.is_running()
     });
     panel_frame(&mut e, Vec::new(), FocusedButton::No);
+    assert_eq!(e.auto_sync.started, 1);
     assert!(!e.auto_sync_busy());
     assert!(saved(&e, &photos[1]).auto_white_balance.is_none());
     e.undo();
@@ -536,6 +542,109 @@ fn negative_auto_is_measured_on_each_photo() -> anyhow::Result<()> {
         Some(unlevelled.clone())
     );
     assert_eq!(saved(&e, &photos[1]).negative, Some(unlevelled));
+    Ok(())
+}
+
+/// An editor in Develop on a catalog of an ordinary negative scan (`000.png`) and a
+/// scan SilverFast declares linear (`001.tif`), both selected, with Auto Sync on
+/// taking Negative Conversion, and the photo `open` (0 or 1) open.
+fn ordinary_and_linear_scans(
+    open_photo: usize,
+) -> anyhow::Result<(tempfile::TempDir, Editor, Vec<Photo>)> {
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    let d = tempfile::tempdir()?;
+    let folder = d.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    crate::app::testing::negative_scan_png(&folder.join("000.png"), 0.2, 1.4)?;
+    crate::app::testing::linear_scan_tif(&folder.join("001.tif"), 0.2, 1.4)?;
+    let path = d.path().join("test.rawmakase");
+    crate::catalog::Catalog::create(&path)?.add_folder(&folder)?;
+    let library = crate::app::library::Library::load(&path, ctx)?;
+    let mut photos: Vec<Photo> = library
+        .session
+        .photos()
+        .iter()
+        .map(|p| (p.id, p.path.clone()))
+        .collect();
+    photos.sort_by(|a, b| a.1.cmp(&b.1));
+    e.set_library(library);
+    e.core.module = Module::Develop;
+    e.onboarding.visible = false;
+    open(&mut e, &photos[open_photo]);
+    select(&mut e, &photos[open_photo], &photos[1 - open_photo]);
+    let mut chosen = GroupSelection::none();
+    chosen.set(SettingGroup::NegativeConversion, GroupInclusion::Included);
+    e.core.session.sync_groups = Some(chosen);
+    e.core.session.auto_sync = true;
+    Ok((d, e, photos))
+}
+
+/// The metadata the photo at `path` opens with.
+fn opened(path: &std::path::Path) -> crate::camera_data::Metadata {
+    crate::photo::open_source(
+        path,
+        &crate::photo::LensProfiles::none(),
+        rawmakase_cancel::Cancel::NEVER,
+    )
+    .unwrap()
+    .metadata()
+    .clone()
+}
+
+/// Auto Sync between an ordinary scan and a scan SilverFast declares linear moves a
+/// conversion in the light it was measured in. Levels measured on the ordinary one go
+/// to the linear one as they are, as of its current decode, not taken for an earlier
+/// release's and carried; Auto measured on each frame levels the linear one on its
+/// own decode. Levels in an earlier release's decode of the linear scan are carried
+/// on it before they go to the ordinary one.
+#[test]
+fn auto_sync_moves_a_conversion_between_ordinary_and_linear_scans_in_its_light()
+-> anyhow::Result<()> {
+    use crate::model::negative::{FilmType, NegativeConversion, ScanDecode};
+    let measured = NegativeConversion::from_levels(FilmType::Colour, [0.4; 3], [1.4; 3]);
+    // From the ordinary scan: the copying branch, then the measuring one.
+    let (_d, mut e, photos) = ordinary_and_linear_scans(0)?;
+    let linear = opened(&photos[1].1);
+    assert!(linear.linear_scan);
+    edit(&mut e, |r| r.negative = Some(measured.clone()));
+    settle(&mut e);
+    assert_eq!(
+        saved(&e, &photos[1]).negative,
+        Some(NegativeConversion {
+            decode: ScanDecode::Current,
+            ..measured.clone()
+        })
+    );
+    e.start_auto(crate::app::worker::AutoKind::Negative);
+    wait(&mut e, "Auto", |e| !e.core.document.auto.is_running());
+    panel_frame(&mut e, Vec::new(), FocusedButton::No);
+    settle(&mut e);
+    let levelled = saved(&e, &photos[1]);
+    let crate::photo::Opened::Rendered(image) = crate::photo::open_source(
+        &photos[1].1,
+        &crate::photo::LensProfiles::none(),
+        rawmakase_cancel::Cancel::NEVER,
+    )?
+    else {
+        panic!("a TIFF opens rendered");
+    };
+    let own = crate::develop::auto_negative(&image, &levelled, rawmakase_cancel::Cancel::NEVER)?;
+    assert_eq!(levelled.negative, Some(own.conversion));
+    assert_eq!(levelled.negative.unwrap().decode, ScanDecode::Current);
+    // From the linear scan, levels in its earlier decode.
+    let (_d, mut e, photos) = ordinary_and_linear_scans(1)?;
+    edit(&mut e, |r| r.negative = Some(measured.clone()));
+    settle(&mut e);
+    assert_eq!(
+        saved(&e, &photos[0]).negative,
+        Some(measured.for_photo(&linear))
+    );
     Ok(())
 }
 
@@ -907,6 +1016,7 @@ fn with_one_photo_selected_auto_sync_does_nothing() -> anyhow::Result<()> {
     let (_d, mut e, photos) = auto_syncing()?;
     e.core.library.as_mut().unwrap().select(Some(photos[0].0));
     edit(&mut e, |r| r.exposure = 0.5);
+    assert_eq!(e.auto_sync.started, 0);
     assert!(!e.auto_sync_busy());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.);
     Ok(())
@@ -927,6 +1037,7 @@ fn a_history_click_is_not_synced() -> anyhow::Result<()> {
     });
     panel_frame(&mut e, Vec::new(), FocusedButton::No);
     assert_eq!(e.core.document.edit.recipe().exposure, 0.);
+    assert_eq!(e.auto_sync.started, 1);
     assert!(!e.auto_sync_busy());
     assert_eq!(saved(&e, &photos[1]).exposure, 0.5);
     Ok(())

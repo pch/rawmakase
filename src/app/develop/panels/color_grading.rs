@@ -464,8 +464,18 @@ fn hue_saturation_fields(
     grade: &mut [f32; 3],
     region: Region,
 ) {
-    let size = Vec2::new(48., 18.);
-    let gap = 6.;
+    let narrow = rect.width() < 102.;
+    let gap = if narrow { 4. } else { 6. };
+    let width = ((rect.width() - gap) / 2.).min(48.);
+    let size = Vec2::new(width, 18.);
+    // A field is never narrower than egui's interact width and its text, so
+    // in a narrow column three digits would push it into its neighbour: keep
+    // its minimum to the slot and, there, its padding to the least.
+    let spacing = ui.spacing().clone();
+    ui.spacing_mut().interact_size.x = width;
+    if narrow {
+        ui.spacing_mut().button_padding.x = space::XXS;
+    }
     let left = Rect::from_min_size(
         Pos2::new(
             rect.center().x - gap / 2. - size.x,
@@ -527,6 +537,7 @@ fn hue_saturation_fields(
         grade[1] = saturation;
         name_step(step, rules::saturation_step(region, saturation));
     }
+    *ui.spacing_mut() = spacing;
 }
 
 #[derive(Clone, Copy)]

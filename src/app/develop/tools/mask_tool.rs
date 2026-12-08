@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 /// Strokes drawn as they were painted kept at once while their render comes.
 const MAX_PAINTED: usize = 4;
+const MASK_PALETTE_WIDTH: f32 = 320.;
 /// What a new mask or component is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Kind {
@@ -41,21 +42,9 @@ pub(in crate::app) enum Kind {
     Subject,
     Sky,
     Background,
+    Object,
 }
 impl Kind {
-    /// Its name on a tile.
-    fn short_name(self) -> &'static str {
-        match self {
-            Kind::Brush => "Brush",
-            Kind::Linear => "Linear",
-            Kind::Radial => "Radial",
-            Kind::Color => "Color",
-            Kind::Luminance => "Luminance",
-            Kind::Subject => "Subject",
-            Kind::Sky => "Sky",
-            Kind::Background => "Background",
-        }
-    }
     const ALL: [(Kind, &'static str, &'static str); 5] = [
         (Kind::Brush, "Brush", "K"),
         (Kind::Linear, "Linear Gradient", "M"),
@@ -121,8 +110,10 @@ enum Drag {
         points: Vec<[f32; 2]>,
         stroke: (usize, usize, usize),
     },
-    /// A gradient being drawn from its first point.
-    Create([f32; 2]),
+    /// A gradient being drawn from its first point, with the last known end
+    /// point so the preview stays visible if the pointer briefly leaves the
+    /// viewport or window.
+    Create { start: [f32; 2], to: [f32; 2] },
     /// A gradient handle moved from where the drag started.
     Handle(Handle, [f32; 2], MaskShape),
     /// The mask at `mask` moved by its pin from `start`: its shapes then, and as
@@ -134,10 +125,11 @@ enum Drag {
         moved: Vec<MaskShape>,
     },
     /// A box being dragged over the photo to sample a Color or Luminance Range
-    /// from: its first corner as a fraction of the photo's width and height, and
-    /// what it samples for.
+    /// from: its first corner and last known second corner as fractions of the
+    /// photo's width and height, and what it samples for.
     Sample {
         from: [f32; 2],
+        to: [f32; 2],
         target: SampleTarget,
     },
 }
@@ -152,9 +144,9 @@ pub(in crate::app) struct MaskTool {
     component: Option<usize>,
     /// Show the selected mask as a red overlay (O).
     pub(in crate::app) overlay: bool,
-    /// Whether moving a slider hid the overlay, rather than O or Show Overlay: it
-    /// shows again for the next mask selected or made.
-    hidden_by_adjusting: bool,
+    /// Whether a mask adjustment slider is currently being dragged, which hides
+    /// the overlay until the drag ends without changing [`Self::overlay`].
+    dragging_slider: bool,
     pub(in crate::app) brushes: [Brush; 3],
     /// The brush in use: A (0), B (1) or [`ERASE`]; set with
     /// [`MaskTool::set_brush`], which keeps `paint` with it.
@@ -176,6 +168,18 @@ pub(in crate::app) struct MaskTool {
     /// while they are drawn; each editor frame starts with neither.
     hovered_pin: Option<usize>,
     hovered_row: Option<usize>,
+    /// Whether the pointer is over, pressing, or clicking a mask row's
+    /// visibility eye button, which hides all mask overlays so before/after
+    /// toggling shows the photo itself.
+    hovered_eye: bool,
+    /// Whether a mask row's visibility eye button has keyboard focus, which
+    /// hides the selected mask's Show Overlay while still allowing row/pin
+    /// hover previews.
+    focused_eye: bool,
+    /// Whether an unfocused accessibility click on a mask row's visibility eye
+    /// suppressed the selected mask's overlay until the user toggles Show
+    /// Overlay or selects another mask.
+    eye_suppressed: bool,
     /// The brush stroke being painted, drawn over the photo until a render
     /// shows it.
     live: Option<LiveBrush>,
@@ -200,6 +204,9 @@ pub(in crate::app) struct MaskTool {
     /// Whether the selected part's tool settings card (Brush, Luminance Range,
     /// etc.) below `New mask` is collapsed to its header bar.
     part_collapsed: bool,
+    pub(in crate::app) palette_fits: bool,
+    /// The palette's position after the user first moves it.
+    palette_right_top: Option<Pos2>,
 }
 /// What a box is sampled from: the photo it was made for, reduced to
 /// [`BOX_SOURCE_EDGE`], the identity of its active AI Denoise source, and a
@@ -208,9 +215,18 @@ pub(in crate::app) struct MaskTool {
 struct BoxSource {
     photo: std::sync::Weak<crate::camera_data::CameraImage>,
     ai: Option<std::sync::Weak<crate::camera_data::CameraImage>>,
+    /// The Infrared Dust Removal `reduced` was healed by
+    /// ([`crate::develop::retouch::infrared::applies`]).
+    dust: Option<u32>,
     reduced: crate::camera_data::CameraImage,
     renderer: crate::develop::PreviewRenderer,
 }
+/// A range sample not taken because the scan's dust isn't healed yet at its
+/// sensitivity ([`Editor::range_source`]): what it was to make keeps waiting.
+pub(in crate::app) struct SampleDeferred;
+/// What a box says when it samples nothing because the scan's dust hasn't been
+/// healed at this sensitivity yet.
+const DUST_PENDING: &str = "Sample again once the scan's dust is healed";
 /// The long edge of the reduced photo boxes are sampled from: twice the
 /// rendering's, as the vectorscope reduces its photo.
 const BOX_SOURCE_EDGE: u32 = 2 * BOX_SAMPLE_EDGE;
@@ -250,7 +266,7 @@ impl Default for MaskTool {
             selected: None,
             component: None,
             overlay: true,
-            hidden_by_adjusting: false,
+            dragging_slider: false,
             brushes: [Brush::default(); 3],
             brush: 0,
             paint: 0,
@@ -261,6 +277,9 @@ impl Default for MaskTool {
             last_row_click: None,
             hovered_pin: None,
             hovered_row: None,
+            hovered_eye: false,
+            focused_eye: false,
+            eye_suppressed: false,
             live: None,
             painted: Vec::new(),
             live_textures: LiveBrushTextures::default(),
@@ -269,6 +288,8 @@ impl Default for MaskTool {
             exits: 0,
             auto_select: true,
             part_collapsed: false,
+            palette_fits: false,
+            palette_right_top: None,
         }
     }
 }
@@ -316,6 +337,15 @@ impl MaskTool {
             self.renaming = None;
         }
     }
+    /// The drawer is drawn before the canvas can measure a smaller viewport.
+    /// Keep the draft across that pass and let the docked field take focus.
+    pub(in crate::app) fn keep_rename_through_docking(&mut self, ctx: &egui::Context) {
+        if let Some(rename) = &mut self.renaming {
+            rename.shown = ctx.cumulative_pass_nr();
+            rename.focused = false;
+        }
+    }
+
     /// Masking was left, by Done or any other way (the rail, another tool's
     /// key, Before/After); [`ViewState::set_tool`] calls it for each. The
     /// shape waiting to be drawn goes, and any drag (a gradient or range box
@@ -331,7 +361,7 @@ impl MaskTool {
     pub(in crate::app) fn left(&mut self) {
         self.exits += 1;
         if self.pending.take().is_some()
-            || matches!(self.drag, Drag::Create(_) | Drag::Sample { .. })
+            || matches!(self.drag, Drag::Create { .. } | Drag::Sample { .. })
         {
             self.spent.spend_held();
         }
@@ -349,7 +379,7 @@ impl MaskTool {
     /// Ends a gradient or range box being drawn: what it started for no longer
     /// waits or is being replaced.
     fn end_pending_drag(&mut self) {
-        if matches!(self.drag, Drag::Create(_) | Drag::Sample { .. }) {
+        if matches!(self.drag, Drag::Create { .. } | Drag::Sample { .. }) {
             self.drag = Drag::None;
         }
     }
@@ -431,15 +461,53 @@ impl MaskTool {
     pub(in crate::app) fn set_hovered_row(&mut self, index: Option<usize>) {
         self.hovered_row = index;
     }
+    /// Whether the pointer is over, pressing, or clicking a mask row's eye button.
+    pub(in crate::app) fn hovered_eye(&self) -> bool {
+        self.hovered_eye
+    }
+    /// Sets whether the pointer is over, pressing, or clicking a mask row's eye button.
+    pub(in crate::app) fn set_hovered_eye(&mut self, hovered: bool) {
+        self.hovered_eye = hovered;
+    }
+    /// Whether a mask row's eye button has keyboard focus.
+    pub(in crate::app) fn focused_eye(&self) -> bool {
+        self.focused_eye
+    }
+    /// Sets whether a mask row's eye button has keyboard focus.
+    pub(in crate::app) fn set_focused_eye(&mut self, focused: bool) {
+        self.focused_eye = focused;
+    }
+    /// Whether an unfocused accessibility click on a visibility eye is
+    /// suppressing the selected mask's overlay.
+    pub(in crate::app) fn eye_suppressed(&self) -> bool {
+        self.eye_suppressed
+    }
+    /// Whether a mask adjustment slider is currently being dragged.
+    pub(in crate::app) fn dragging_slider(&self) -> bool {
+        self.dragging_slider
+    }
+    /// Sets whether a mask adjustment slider is currently being dragged.
+    pub(in crate::app) fn set_dragging_slider(&mut self, dragging: bool) {
+        self.dragging_slider = dragging;
+    }
+    /// Clears row hover and eye focus before redrawing or hiding the mask list.
+    pub(in crate::app) fn clear_panel_hover(&mut self) {
+        self.hovered_row = None;
+        self.hovered_eye = false;
+        self.focused_eye = false;
+    }
     /// Forgets what the pointer was over.
     pub(in crate::app) fn leave(&mut self) {
         self.hovered_pin = None;
         self.hovered_row = None;
+        self.hovered_eye = false;
+        self.focused_eye = false;
+        self.dragging_slider = false;
     }
     /// Drops the shape waiting to be drawn, if any. The press under way was
     /// made to draw it, so it is spent ([`SpentPress::spend`]).
     /// A gradient or range box being drawn for it is drawn no further.
-    fn drop_waiting(&mut self, ctx: &egui::Context) {
+    pub(in crate::app) fn drop_waiting(&mut self, ctx: &egui::Context) {
         if self.pending.take().is_some() {
             self.spent.spend(ctx);
             self.end_pending_drag();
@@ -455,27 +523,14 @@ impl MaskTool {
         self.select(Some(mask), Some(component), ctx);
         self.drop_waiting(ctx);
         self.overlay = true;
-        self.hidden_by_adjusting = false;
-    }
-    /// As in Lightroom, adjusting the mask hides its red overlay, which would
-    /// otherwise cover what the sliders do. O or Show Overlay brings it back, as
-    /// does selecting or making another mask; hovering the mask's row or pin
-    /// still shows it. An overlay already turned off stays the user's choice.
-    pub(in crate::app) fn adjusted(&mut self) {
-        if self.overlay {
-            self.overlay = false;
-            self.hidden_by_adjusting = true;
-        }
+        self.eye_suppressed = false;
     }
     /// Selects `mask`, or none. A shape waiting to be added to the mask that
     /// was selected is dropped with it, so it never lands on another mask or
     /// becomes a new one.
     fn select(&mut self, mask: Option<MaskId>, component: Option<usize>, ctx: &egui::Context) {
         if mask != self.selected {
-            if self.hidden_by_adjusting {
-                self.overlay = true;
-                self.hidden_by_adjusting = false;
-            }
+            self.eye_suppressed = false;
             if self.pending.is_some_and(|p| p.op.is_some()) {
                 self.drop_waiting(ctx);
             }
@@ -615,8 +670,12 @@ impl Editor {
                 });
             }
             // Made by the Select actions, never drawn.
-            Kind::Subject | Kind::Sky | Kind::Background => {}
+            Kind::Subject | Kind::Sky | Kind::Background | Kind::Object => {}
         }
+    }
+    /// Whether a shape waits to be drawn on the photo ([`Self::waiting_shape`]).
+    pub(in crate::app) fn shape_waits(&self) -> bool {
+        self.waiting_shape().is_some()
     }
     /// The shape waiting to be drawn on the photo. One for the selected mask,
     /// with an operation, waits only while that mask is there: an Undo, a
@@ -701,9 +760,14 @@ impl Editor {
             }
         }
         if keys.take(&b::MASK_BACK).is_some() {
-            // First Escape stops aiming; the next closes Masking.
-            if self.selection.prompting.is_some() {
-                self.selection.end_prompting();
+            // First Escape cancels a running selection, closes the Refine Edge
+            // popover, stops a tile or menu waiting for its first part, or
+            // drops a shape waiting to be drawn; the next closes Masking.
+            if self.selection.running().is_some() {
+                self.cancel_selection();
+            } else if self.close_active_edge_popover() {
+            } else if self.selection.waits_for_a_part() {
+                self.selection.cancel_waiting();
             } else if self.waiting_shape().is_some() {
                 self.view.masking.drop_waiting(&self.context);
             } else {
@@ -713,7 +777,7 @@ impl Editor {
         }
         if keys.take(&b::MASK_OVERLAY).is_some() {
             t.overlay ^= true;
-            t.hidden_by_adjusting = false;
+            t.eye_suppressed = false;
         }
         if keys.take(&b::MASK_SWITCH_BRUSH).is_some() {
             t.set_brush(if t.brush == 0 { 1 } else { 0 });
@@ -757,8 +821,24 @@ impl Editor {
                 (p.y - rect.top()) / rect.height(),
             )
         };
+        // Only the selected mask shows a pin on the canvas; other masks are
+        // previewed and chosen from the Masks list.
+        let pins: Vec<(usize, Pos2)> = self
+            .selected_mask()
+            .and_then(|i| {
+                self.core
+                    .document
+                    .edit
+                    .recipe()
+                    .masks
+                    .get(i)
+                    .and_then(anchor)
+                    .map(|p| (i, to_screen(p)))
+            })
+            .into_iter()
+            .collect();
         if self.selection.prompting.is_some() {
-            return self.prompt_overlay(ui, response, rect, &to_screen, &to_image);
+            return self.prompt_overlay(ui, response, area, &pins, &to_screen, &to_image, spent);
         }
         let radius_on_screen = |p: [f32; 2], r: f32| {
             let [rx, ry] = map.view_radius(p, r);
@@ -776,16 +856,6 @@ impl Editor {
             Some(s) if pending.is_none() => handles(s, space, &to_screen),
             _ => Vec::new(),
         };
-        let pins: Vec<(usize, Pos2)> = self
-            .core
-            .document
-            .edit
-            .recipe()
-            .masks
-            .iter()
-            .enumerate()
-            .filter_map(|(i, m)| anchor(m).map(|p| (i, to_screen(p))))
-            .collect();
         let view_clip = area.intersect(ui.clip_rect());
         let photo_clip = rect.intersect(ui.clip_rect());
         let pointer = response.hover_pos();
@@ -836,7 +906,8 @@ impl Editor {
             let t = &self.view.masking;
             let creating = pending.is_some_and(|p| matches!(p.kind, Kind::Linear | Kind::Radial));
             let drag = if creating {
-                Drag::Create(at)
+                let to = response.interact_pointer_pos().map(to_image).unwrap_or(at);
+                Drag::Create { start: at, to }
             } else if let (Some(h), Some(s)) = (grip_at(origin), &shape) {
                 Drag::Handle(h, at, s.clone())
             } else if let Some(i) = near_pin(origin).filter(|_| pending.is_none()) {
@@ -850,13 +921,17 @@ impl Editor {
                     moved: shapes,
                 }
             } else if sampling && rect.contains(origin) {
+                let from = to_unit(origin);
+                let to = response.interact_pointer_pos().map(to_unit).unwrap_or(from);
                 match (pending, selected, &shape) {
                     (Some(p), _, _) => Drag::Sample {
-                        from: to_unit(origin),
+                        from,
+                        to,
                         target: SampleTarget::Pending(p),
                     },
                     (None, Some((_, c)), Some(s)) if t.selected.is_some() => Drag::Sample {
-                        from: to_unit(origin),
+                        from,
+                        to,
                         target: SampleTarget::Existing {
                             mask: t.selected.expect("checked above"),
                             component: c,
@@ -943,23 +1018,36 @@ impl Editor {
                         },
                     );
                 }
-                _ => {}
+                Drag::Create { to, .. } => {
+                    *to = at;
+                }
+                Drag::Sample { to, .. } => {
+                    *to = to_unit(pos);
+                }
+                Drag::None => {}
             }
         }
         if response.drag_stopped() {
             // A brush stroke is already painted in; a gradient or range box is
-            // made now, unless by a spent press.
+            // made now, unless by a spent press, a pointer-gone stop, or a stop
+            // by Escape rather than a release.
             let end = response.interact_pointer_pos().map(to_image);
             let drag = std::mem::take(&mut self.view.masking.drag);
             self.release_gesture(crate::app::develop::gestures::id::MASK_DRAG);
-            if !spent {
+            let (released, pointer_present) = ui.input(|i| {
+                (
+                    crate::app::ui::widgets::drag_released(i),
+                    i.pointer.latest_pos().is_some(),
+                )
+            });
+            if !spent && released && pointer_present {
                 match drag {
-                    Drag::Sample { from, target } => {
+                    Drag::Sample { from, target, .. } => {
                         if let Some(pos) = response.interact_pointer_pos() {
                             self.sample_area(from, to_unit(pos), target, shift);
                         }
                     }
-                    Drag::Create(start) => {
+                    Drag::Create { start, .. } => {
                         if let (Some(p), Some(end)) = (pending, end) {
                             let shape = new_shape(p.kind, space, start, end, shift);
                             self.add_component(MaskComponent::new(shape), p.op);
@@ -991,9 +1079,6 @@ impl Editor {
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
             photo_painter.image(texture, at, uv, tint);
         }
-        if let Some(s) = &shape {
-            draw_shape(&painter, s, space, &to_screen);
-        }
         // A handle's drag outlives its release until the next drag starts.
         let held = match self.view.masking.drag {
             Drag::Handle(h, ..) if response.dragged() => Some(h),
@@ -1001,32 +1086,43 @@ impl Editor {
         };
         let moving = matches!(self.view.masking.drag, Drag::Move { .. });
         let gripped = held.or_else(|| (!moving).then(|| pointer.and_then(grip_at)).flatten());
-        // The handle under the pointer, or the one being dragged, shows larger.
-        let hot = |h: Handle, at: Pos2| {
-            gripped == Some(h)
-                && (held.is_some() || pointer.is_some_and(|p| p.distance(at) < HANDLE_REACH))
-        };
-        for (h, at) in &handles {
-            match h {
-                Handle::Feather => overlay::feather_handle(&painter, *at, hot(*h, *at)),
-                Handle::Middle => overlay::handle(&painter, *at, false),
-                _ => overlay::handle(&painter, *at, hot(*h, *at)),
+        // Mask outlines, handles and pins only show while the pointer is over
+        // the canvas (or actively dragging), keeping the photo clear while
+        // working in the side panels.
+        let on_canvas = pointer.is_some_and(|p| view_clip.contains(p))
+            || !matches!(self.view.masking.drag, Drag::None);
+        if on_canvas {
+            if let Some(s) = &shape {
+                draw_shape(&painter, s, space, &to_screen);
             }
-        }
-        let selected = self.selected_mask();
-        for (i, at) in &pins {
-            overlay::pin(&painter, *at, selected == Some(*i));
-        }
-        if let (Drag::Create(start), Some(pos), Some(p)) =
-            (&self.view.masking.drag, pointer, pending)
-        {
-            let preview = new_shape(p.kind, space, *start, to_image(pos), shift);
-            draw_shape(&painter, &preview, space, &to_screen);
-        }
-        if let (Drag::Sample { from, .. }, Some(pos)) = (&self.view.masking.drag, pointer) {
-            let corner = |[u, v]: [f32; 2]| rect.lerp_inside(Vec2::new(u, v));
-            let to = to_unit(pos);
-            overlay::sample_box(&painter, Rect::from_two_pos(corner(*from), corner(to)));
+            // The handle under the pointer, or the one being dragged, shows larger.
+            let hot = |h: Handle, at: Pos2| {
+                gripped == Some(h)
+                    && (held.is_some() || pointer.is_some_and(|p| p.distance(at) < HANDLE_REACH))
+            };
+            for (h, at) in &handles {
+                match h {
+                    Handle::Feather => overlay::feather_handle(&painter, *at, hot(*h, *at)),
+                    Handle::Middle => overlay::handle(&painter, *at, false),
+                    _ => overlay::handle(&painter, *at, hot(*h, *at)),
+                }
+            }
+            let selected = self.selected_mask();
+            for (i, at) in &pins {
+                if selected == Some(*i) {
+                    overlay::pin(&painter, *at, true);
+                }
+            }
+            if let (Drag::Create { start, to }, Some(p)) = (&self.view.masking.drag, pending) {
+                let end = response.interact_pointer_pos().map(to_image).unwrap_or(*to);
+                let preview = new_shape(p.kind, space, *start, end, shift);
+                draw_shape(&painter, &preview, space, &to_screen);
+            }
+            if let Drag::Sample { from, to, .. } = &self.view.masking.drag {
+                let corner = |[u, v]: [f32; 2]| rect.lerp_inside(Vec2::new(u, v));
+                let end = response.interact_pointer_pos().map(to_unit).unwrap_or(*to);
+                overlay::sample_box(&painter, Rect::from_two_pos(corner(*from), corner(end)));
+            }
         }
         let on_handle = gripped.is_some() || pointer.and_then(near_pin).is_some() || moving;
         let range = pending.is_some_and(|p| p.kind == Kind::Color)
@@ -1088,12 +1184,17 @@ impl Editor {
             if !rect.contains(pos) {
                 return;
             }
-            if let Some(lab) = self.developed_lab(pos, rect) {
-                let shape = MaskShape::ColorRange {
-                    samples: vec![ColorSample::point(lab)],
-                    amount: 0.5,
-                };
-                self.add_component(MaskComponent::new(shape), p.op);
+            match self.developed_lab(pos, rect) {
+                Ok(Some(lab)) => {
+                    let shape = MaskShape::ColorRange {
+                        samples: vec![ColorSample::point(lab)],
+                        amount: 0.5,
+                    };
+                    self.add_component(MaskComponent::new(shape), p.op);
+                }
+                // Waiting for the scan's dust to be healed: a click then makes it.
+                Err(SampleDeferred) => return,
+                Ok(None) => {}
             }
             self.view.masking.pending = None;
             return;
@@ -1106,7 +1207,7 @@ impl Editor {
             Some(MaskShape::ColorRange { .. } | MaskShape::LuminanceRange { .. })
         );
         let lab = if range && rect.contains(pos) {
-            self.developed_lab(pos, rect)
+            self.developed_lab(pos, rect).ok().flatten()
         } else {
             None
         };
@@ -1401,10 +1502,22 @@ impl Editor {
     }
     /// Oklab of the photo's developed color, without masks, at screen position `pos`
     /// over the photo drawn in `rect`: a 3×3 average of a small full-resolution render.
-    fn developed_lab(&self, pos: Pos2, rect: Rect) -> Option<[f32; 3]> {
-        let im = self.core.document.full()?;
-        let r = self.range_source_recipe();
-        let g = crate::develop::Geometry::new(im, &r, 0);
+    fn developed_lab(&mut self, pos: Pos2, rect: Rect) -> Result<Option<[f32; 3]>, SampleDeferred> {
+        let Some(im) = self.core.document.full().cloned() else {
+            return Ok(None);
+        };
+        let mut r = self.range_source_recipe();
+        let (im, _) = self.range_source(&im, &mut r)?;
+        Ok(Self::lab_at(&im, &r, pos, rect))
+    }
+    /// [`Self::developed_lab`] of `im`, healed as it is, with `r`.
+    fn lab_at(
+        im: &crate::camera_data::CameraImage,
+        r: &crate::model::recipe::Recipe,
+        pos: Pos2,
+        rect: Rect,
+    ) -> Option<[f32; 3]> {
+        let g = crate::develop::Geometry::new(im, r, 0);
         let (w, h) = (3.min(g.width), 3.min(g.height));
         let u = ((pos.x - rect.left()) / rect.width()).clamp(0., 1.);
         let v = ((pos.y - rect.top()) / rect.height()).clamp(0., 1.);
@@ -1422,6 +1535,33 @@ impl Editor {
             .fold([0.; 3], |s, p| std::array::from_fn(|c| s[c] + p[c] / n));
         Some(masks::oklab(mean))
     }
+    /// What a range samples `im` from with `recipe`: the photo as Develop's render
+    /// starts from it, with a scan's dust healed as a render has already made it,
+    /// and the Infrared Dust Removal it was healed by; `recipe` then leaves the
+    /// removal out, the source being as it makes it. This runs on the interface's
+    /// thread, which never heals a scan itself: until a render has healed it at
+    /// this sensitivity, [`SampleDeferred`], the message saying to sample again and
+    /// the heal started off that thread. That outcome is the attempt's own: its
+    /// caller never asks again, as the heal may have finished meanwhile.
+    fn range_source(
+        &mut self,
+        im: &Arc<crate::camera_data::CameraImage>,
+        recipe: &mut crate::model::recipe::Recipe,
+    ) -> Result<(Arc<crate::camera_data::CameraImage>, Option<u32>), SampleDeferred> {
+        use crate::develop::retouch::infrared::{Source, applies, source_now};
+        let dust = applies(im, &recipe.infrared_dust);
+        let source = match source_now(im, &recipe.infrared_dust) {
+            Source::AsIs => im.clone(),
+            Source::Ready(healed) => healed,
+            Source::Pending => {
+                self.core.messages.warn(DUST_PENDING);
+                self.heal_infrared_dust(im, &recipe.infrared_dust);
+                return Err(SampleDeferred);
+            }
+        };
+        recipe.infrared_dust = Default::default();
+        Ok((source, dust))
+    }
     /// The recipe ranges select from: the edit without its masks, sharpening or
     /// the SDR rendition's sliders, as the renderer weighs range masks.
     fn range_source_recipe(&self) -> crate::model::recipe::Recipe {
@@ -1434,14 +1574,19 @@ impl Editor {
     /// The Oklab colors of the developed photo in the box from `from` to `to`
     /// (fractions of the photo's width and height), from a reduced rendering:
     /// at least the one pixel under the box, however small it is.
-    fn developed_labs(&mut self, from: [f32; 2], to: [f32; 2]) -> Vec<[f32; 3]> {
+    fn developed_labs(
+        &mut self,
+        from: [f32; 2],
+        to: [f32; 2],
+    ) -> Result<Vec<[f32; 3]>, SampleDeferred> {
         let Some(im) = self.core.document.full().cloned() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let recipe = self.range_source_recipe();
+        let mut recipe = self.range_source_recipe();
         if recipe.validate().is_err() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
+        let (base, dust) = self.range_source(&im, &mut recipe)?;
         let ai = self
             .shown_ai_source(&im, &recipe.ai_denoise)
             .filter(|a| a.fits(&im));
@@ -1457,16 +1602,22 @@ impl Editor {
         let kept = &mut self.view.masking.box_source;
         if !kept
             .as_ref()
-            .is_some_and(|k| std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(&im)))
+            .is_some_and(|k| std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(&im)) && k.dust == dust)
         {
             // The last photo's copy goes before the next is reduced.
             *kept = None;
             let mut renderer = crate::develop::PreviewRenderer::default();
             renderer.set_ai(ai.as_ref().map(|a| a.reduced(BOX_SOURCE_EDGE)));
+            let mut reduced = crate::develop::preview(&base, BOX_SOURCE_EDGE);
+            if dust.is_some() {
+                // Healed already: a copy at the photo's size would heal again.
+                reduced.infrared = Default::default();
+            }
             *kept = Some(BoxSource {
                 photo: Arc::downgrade(&im),
                 ai: ai_weak(),
-                reduced: crate::develop::preview(&im, BOX_SOURCE_EDGE),
+                dust,
+                reduced,
                 renderer,
             });
         } else if let Some(source) = kept.as_mut()
@@ -1485,7 +1636,7 @@ impl Editor {
             None,
             rawmakase_cancel::Cancel::NEVER,
         ) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let (w, h) = (out.width as f32, out.height as f32);
         let span = |a: f32, b: f32, n: f32| {
@@ -1494,9 +1645,10 @@ impl Editor {
             lo..hi
         };
         let (xs, ys) = (span(from[0], to[0], w), span(from[1], to[1], h));
-        ys.flat_map(|y| xs.clone().map(move |x| (x, y)))
+        Ok(ys
+            .flat_map(|y| xs.clone().map(move |x| (x, y)))
             .map(|(x, y)| masks::oklab(out.pixels[y * out.width as usize + x]))
-            .collect()
+            .collect())
     }
     /// Samples the box dragged from `from` to `to` (fractions of the photo's
     /// width and height) for `target`: a Color Range waiting for its first
@@ -1512,7 +1664,10 @@ impl Editor {
                 else {
                     return;
                 };
-                let labs = self.developed_labs(from, to);
+                let Ok(labs) = self.developed_labs(from, to) else {
+                    // Waiting for the scan's dust to be healed: a box then makes it.
+                    return;
+                };
                 if let Some(sample) = masks::area_sample(&labs) {
                     let shape = MaskShape::ColorRange {
                         samples: vec![sample],
@@ -1536,7 +1691,7 @@ impl Editor {
                 }) else {
                     return;
                 };
-                let labs = self.developed_labs(from, to);
+                let labs = self.developed_labs(from, to).unwrap_or_default();
                 let mut full = false;
                 self.change_edit(None, |r| {
                     let Some(comp) = r
@@ -1594,29 +1749,43 @@ impl Editor {
                 .show(ui, |ui| {
                     panel_inset(space::M, space::L).show(ui, |ui| {
                         ui.add_space(space::S);
-                        let _ = self.selection_actions(ui, true);
+                        let said = self.selection_actions(ui, true);
+                        if said.drew() {
+                            let palette = theme::palette(ui.ctx());
+                            ui.add_space(space::XXS);
+                            let (rule, _) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 1.),
+                                Sense::hover(),
+                            );
+                            ui.painter()
+                                .rect_filled(rule, 0., palette.tone(Tone::OUTLINE));
+                            ui.add_space(space::XXS);
+                        }
                         self.create_row(ui);
-                        // Its room is kept while a tool waits, so Done stays put.
-                        let idle = self.waiting_shape().is_none();
-                        ui.scope(|ui| {
-                            if !idle {
-                                ui.set_invisible();
-                            }
-                            note(ui, "Choose a kind of mask above to make one.");
-                        });
                         self.masking_done(ui);
                     });
                 });
             return;
         }
         let drawer_id = ui.id();
+        let floating = self.egui_views.floating_masks;
+        let list_reserve = if floating {
+            0.
+        } else {
+            MIN_PINNED_LIST + CREATE_BAR_HEIGHT
+        };
+        let select_hint = if floating {
+            "Select a mask to adjust it."
+        } else {
+            "Select a mask above to adjust it."
+        };
         let avail = ui.available_height();
         let status_est = self.selection_status_card_height();
         let part_est = self.estimated_part_height();
         let min_pinned_avail = if self.selected_mask().is_some() {
-            MIN_PINNED_LIST + CREATE_BAR_HEIGHT + status_est + part_est + MIN_INSPECTOR_HEIGHT
+            list_reserve + status_est + part_est + MIN_INSPECTOR_HEIGHT
         } else {
-            MIN_PINNED_LIST + CREATE_BAR_HEIGHT + status_est + 90.
+            list_reserve + status_est + 90.
         };
         let pin = avail >= min_pinned_avail;
         if !pin {
@@ -1628,25 +1797,18 @@ impl Editor {
                 .show(ui, |ui| {
                     let said = self.selection_status_block(ui);
                     let top_pad = if said_any(said) { space::XS } else { space::M };
-                    let shifted_rename = panel_inset(top_pad, space::XS)
-                        .show(ui, |ui| self.mask_list(ui, drawer_id))
-                        .inner;
-                    panel_inset(space::XS, space::XS).show(ui, |ui| {
-                        if shifted_rename {
-                            ui.style_mut().visuals.disabled_alpha = 1.0;
-                            ui.disable();
-                        }
-                        self.create_mask_button(ui);
-                    });
+                    let shifted_rename = !floating && {
+                        let shifted = panel_inset(top_pad, space::XS)
+                            .show(ui, |ui| self.mask_list(ui, drawer_id))
+                            .inner;
+                        self.mask_list_bar(ui, shifted, true);
+                        shifted
+                    };
                     if let Some(m) = self.selected_mask() {
-                        self.part_settings_card(ui, drawer_id, m, shifted_rename, said);
-                        let palette = theme::palette(ui.ctx());
-                        let (rule, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 1.),
-                            Sense::hover(),
-                        );
-                        ui.painter()
-                            .rect_filled(rule, 0., palette.tone(Tone::OUTLINE));
+                        let part = self.part_settings_card(ui, drawer_id, m, shifted_rename, said);
+                        if !floating || said_any(said) || part {
+                            mask_adjustment_rule(ui);
+                        }
                         panel_inset(space::M, space::L).show(ui, |ui| {
                             if shifted_rename {
                                 ui.style_mut().visuals.disabled_alpha = 1.0;
@@ -1664,7 +1826,7 @@ impl Editor {
                                 if !idle {
                                     ui.set_invisible();
                                 }
-                                note(ui, "Select a mask, or click its pin on the photo.");
+                                note(ui, select_hint);
                             });
                             self.masking_done(ui);
                         });
@@ -1678,6 +1840,79 @@ impl Editor {
         // them.
         let said = self.selection_status_block(ui);
         let list_top = if said_any(said) { space::XS } else { space::M };
+        let shifted_rename = !floating && self.pinned_mask_list(ui, drawer_id, list_top, part_est);
+        let palette = theme::palette(ui.ctx());
+        let Some(selected) = self.selected_mask() else {
+            panel_inset(space::XS, space::L).show(ui, |ui| {
+                // Its room is kept while a tool waits, so Done stays put.
+                let idle = self.waiting_shape().is_none();
+                ui.scope(|ui| {
+                    if !idle {
+                        ui.set_invisible();
+                    }
+                    note(ui, select_hint);
+                });
+                self.masking_done(ui);
+            });
+            return;
+        };
+        let part = self.part_settings_card(ui, drawer_id, selected, shifted_rename, said);
+        // Zero vertical spacing between the divider and the scroll area so
+        // scrolled adjustments clip cleanly right against the rule.
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            let rule = if !floating || said_any(said) || part {
+                mask_adjustment_rule(ui)
+            } else {
+                Rect::from_min_size(
+                    ui.next_widget_position(),
+                    Vec2::new(ui.available_width(), 1.),
+                )
+            };
+            let inspector_out = egui::ScrollArea::vertical()
+                .id_salt("mask-inspector")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    panel_inset(space::M, space::L).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
+                        if shifted_rename {
+                            // Suppress the second click of a shifted row
+                            // double-click without a one-frame dim flash, so
+                            // inspector sliders that moved under the pointer
+                            // cannot reset while opening rename.
+                            ui.style_mut().visuals.disabled_alpha = 1.0;
+                            ui.disable();
+                        }
+                        if let Some(m) = self.selected_mask() {
+                            self.adjustment_sliders(ui, m);
+                        }
+                        self.masking_done(ui);
+                    });
+                });
+            if inspector_out.state.offset.y > 0.5 {
+                ui.painter()
+                    .rect_filled(rule, 0., palette.tone(Tone::OUTLINE_STRONG));
+                for (i, alpha) in [36u8, 18, 6].into_iter().enumerate() {
+                    let y = rule.bottom() + (i as f32) * 2.;
+                    ui.painter().rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(rule.left(), y),
+                            Pos2::new(rule.right(), y + 2.),
+                        ),
+                        0.,
+                        Color32::from_black_alpha(alpha),
+                    );
+                }
+            }
+        });
+    }
+    fn pinned_mask_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        drawer_id: egui::Id,
+        list_top: f32,
+        part_est: f32,
+    ) -> bool {
         let list_avail = ui.available_height();
         let list_max = if self.selected_mask().is_some() {
             let max_for_list =
@@ -1720,72 +1955,158 @@ impl Editor {
                 palette.tone(Tone::OUTLINE),
             );
         }
+        self.mask_list_bar(ui, shifted_rename, true);
+        shifted_rename
+    }
+
+    fn mask_list_bar(&mut self, ui: &mut egui::Ui, shifted_rename: bool, hint_inline: bool) {
         panel_inset(space::XS, space::XS).show(ui, |ui| {
             if shifted_rename {
                 ui.style_mut().visuals.disabled_alpha = 1.0;
                 ui.disable();
             }
-            self.create_mask_button(ui);
-        });
-        let Some(selected) = self.selected_mask() else {
-            panel_inset(space::XS, space::L).show(ui, |ui| {
-                // Its room is kept while a tool waits, so Done stays put.
-                let idle = self.waiting_shape().is_none();
-                ui.scope(|ui| {
-                    if !idle {
-                        ui.set_invisible();
-                    }
-                    note(ui, "Select a mask, or click its pin on the photo.");
+            self.create_mask_button(ui, hint_inline);
+            if !hint_inline && self.waiting_shape().is_some() {
+                ui.horizontal(|ui| {
+                    ui.add_space(space::S);
+                    self.waiting_hint(ui);
                 });
-                self.masking_done(ui);
-            });
-            return;
-        };
-        self.part_settings_card(ui, drawer_id, selected, shifted_rename, said);
-        // Zero vertical spacing between the divider and the scroll area so
-        // scrolled adjustments clip cleanly right against the rule.
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.;
-            let (rule, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.), Sense::hover());
-            ui.painter()
-                .rect_filled(rule, 0., palette.tone(Tone::OUTLINE));
-            let inspector_out = egui::ScrollArea::vertical()
-                .id_salt("mask-inspector")
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    panel_inset(space::M, space::L).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
-                        if shifted_rename {
-                            // Suppress the second click of a shifted row
-                            // double-click without a one-frame dim flash, so
-                            // inspector sliders that moved under the pointer
-                            // cannot reset while opening rename.
-                            ui.style_mut().visuals.disabled_alpha = 1.0;
-                            ui.disable();
-                        }
-                        if let Some(m) = self.selected_mask() {
-                            self.adjustment_sliders(ui, m);
-                        }
-                        self.masking_done(ui);
-                    });
-                });
-            if inspector_out.state.offset.y > 0.5 {
-                ui.painter()
-                    .rect_filled(rule, 0., palette.tone(Tone::OUTLINE_STRONG));
-                for (i, alpha) in [36u8, 18, 6].into_iter().enumerate() {
-                    let y = rule.bottom() + (i as f32) * 2.;
-                    ui.painter().rect_filled(
-                        Rect::from_min_max(
-                            Pos2::new(rule.left(), y),
-                            Pos2::new(rule.right(), y + 2.),
-                        ),
-                        0.,
-                        Color32::from_black_alpha(alpha),
-                    );
-                }
             }
         });
+    }
+
+    pub(in crate::app) fn mask_palette_fits(area: Rect) -> bool {
+        area.width() >= MASK_PALETTE_WIDTH * 2. && area.height() >= 320.
+    }
+
+    pub(in crate::app) fn mask_palette(&mut self, ui: &egui::Ui, area: Rect) {
+        let room = area.shrink(space::S);
+        let palette = theme::palette(ui.ctx());
+        let id = egui::Id::new("develop-mask-palette");
+        let mut window = egui::Area::new(id)
+            .order(egui::Order::Middle)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .default_pos(room.right_top())
+            .default_width(MASK_PALETTE_WIDTH)
+            .movable(false)
+            .enabled(ui.is_enabled())
+            .constrain_to(room);
+        if let Some(position) = self.view.masking.palette_right_top {
+            window = window.current_pos(position);
+        }
+        let floating = window.show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(palette.tone(Tone::PANEL).to_opaque())
+                .stroke(Stroke::new(1., palette.tone(Tone::OUTLINE)))
+                .corner_radius(radius::CARD)
+                .inner_margin(space::S)
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 3],
+                    blur: 10,
+                    spread: 0,
+                    color: Color32::from_black_alpha(110),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(MASK_PALETTE_WIDTH);
+                    ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
+                    let list_id = ui.id();
+                    let mut caption = widgets::panel_caption_with_grip(ui, "Masks");
+                    let button = self.mask_list_location_button(ui, caption, false);
+                    caption.max.x = button.left();
+                    let drag = ui.interact(caption, id.with("header-drag"), Sense::drag());
+                    let shifted = egui::ScrollArea::vertical()
+                        .id_salt("mask-list")
+                        .max_height((room.height() * 0.5).min(280.))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            panel_inset(space::XS, space::XS)
+                                .show(ui, |ui| self.mask_list(ui, list_id))
+                                .inner
+                        })
+                        .inner;
+                    if shifted {
+                        self.view.masking.spent.spend(ui.ctx());
+                    }
+                    self.mask_list_bar(ui, shifted, false);
+                    drag
+                })
+                .inner
+        });
+        let drag = floating.inner;
+        let drag_origin_id = id.with("drag-origin");
+        if let Some(delta) = drag.total_drag_delta() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let rect = floating.response.rect;
+            // Use the press as the origin so the header stays under the pointer
+            // even when movement and the press arrive in the same frame.
+            let origin = ui.ctx().data_mut(|data| {
+                if drag.drag_started() {
+                    data.insert_temp(drag_origin_id, rect.min);
+                }
+                *data.get_temp_mut_or(drag_origin_id, rect.min)
+            });
+            let min = (origin + delta).clamp(room.min, (room.max - rect.size()).max(room.min));
+            let position = min + Vec2::new(rect.width(), 0.);
+            if self.view.masking.palette_right_top != Some(position) {
+                self.view.masking.palette_right_top = Some(position);
+                ui.ctx().request_repaint();
+            }
+        } else {
+            ui.ctx()
+                .data_mut(|data| data.remove::<Pos2>(drag_origin_id));
+            drag.on_hover_cursor(egui::CursorIcon::Grab);
+        }
+    }
+
+    pub(in crate::app) fn mask_list_location_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        caption: Rect,
+        float: bool,
+    ) -> Rect {
+        let (icon, label) = if float {
+            (Icon::ExternalEditing, "Float Masks")
+        } else {
+            (Icon::PanelRight, "Dock Masks")
+        };
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(caption.shrink2(Vec2::new(space::XS, 0.)))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| {
+                let enabled = ui.is_enabled();
+                let response = widgets::toolbar_action_sized(
+                    ui,
+                    "",
+                    Vec2::splat(size::CONTROL),
+                    false,
+                    enabled,
+                    0,
+                );
+                let ink = theme::palette(ui.ctx()).tone(if response.hovered() {
+                    Tone::STRONG
+                } else {
+                    Tone::SECONDARY
+                });
+                icons::paint_at(ui.painter(), icon, response.rect.center(), 15., ink);
+                focus_ring(ui, response.rect, &response);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label)
+                });
+                let response = response.on_hover_text(label);
+                if response.clicked() {
+                    self.core.session.masks_floating = float;
+                    if let Err(error) = self.save_session() {
+                        self.core
+                            .messages
+                            .warn(format!("Could not save the Masks layout. {error:#}"));
+                    }
+                    ui.ctx().request_repaint();
+                }
+                response.rect
+            },
+        )
+        .inner
     }
     /// Active selection progress, prompting, setup or failure card above the
     /// mask list when one is showing; takes no space when idle.
@@ -1797,10 +2118,7 @@ impl Editor {
             return crate::app::develop::tools::subject_mask::Said::default();
         }
         panel_inset(space::M, space::XS)
-            .show(ui, |ui| {
-                ui.add_space(space::S);
-                self.selection_actions(ui, false)
-            })
+            .show(ui, |ui| self.selection_actions(ui, false))
             .inner
     }
     /// What the waiting tool wants done on the photo, if a tool waits, in a
@@ -1886,66 +2204,80 @@ impl Editor {
         self.view.set_tool(crate::app::develop::state::Tool::None);
         self.end_aiming_off_mask();
     }
-    /// The five drawn kinds of mask as tiles, each with its name, under the
-    /// Select tiles.
+    /// The five drawn and range mask kinds as a grouped action list under the
+    /// Select tiles, showing each tool's full name and keyboard shortcut.
     fn create_row(&mut self, ui: &mut egui::Ui) {
         let pending = self.waiting_shape();
         let palette = theme::palette(ui.ctx());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = TILE_GAP;
-            let w = (ui.available_width() - 4. * TILE_GAP) / 5.;
-            for (kind, name, key) in Kind::ALL {
-                let active = pending.is_some_and(|p| p.kind == kind && p.op.is_none());
-                let (rect, response) =
-                    ui.allocate_exact_size(Vec2::new(w, TILE_HEIGHT), Sense::click());
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::WidgetType::Button,
-                        true,
-                        active,
-                        format!("New {name} mask"),
-                    )
-                });
-                let hot = active || response.hovered();
-                ui.painter().rect_filled(
-                    rect,
-                    radius::CONTROL,
-                    palette.tone(if active {
-                        Tone::PRESSED
+        egui::Frame::new()
+            .fill(palette.tone(Tone::CARD))
+            .corner_radius(radius::CARD)
+            .inner_margin(crate::app::ui::design::margin_same(space::XS))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = space::XXS;
+                for (kind, name, key) in Kind::ALL {
+                    let active = pending.is_some_and(|p| p.kind == kind && p.op.is_none());
+                    let (rect, response) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), size::HEADER),
+                        Sense::click(),
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::Button,
+                            true,
+                            active,
+                            format!("New {name} mask"),
+                        )
+                    });
+                    let hot = active || response.hovered();
+                    if active {
+                        ui.painter().rect_filled(
+                            rect,
+                            radius::CONTROL,
+                            palette.tone(Tone::PRESSED),
+                        );
                     } else if response.hovered() {
-                        Tone::OUTLINE
+                        ui.painter()
+                            .rect_filled(rect, radius::CONTROL, palette.tone(Tone::FIELD));
+                    }
+                    focus_ring(ui, rect, &response);
+                    kind_icon(
+                        ui.painter(),
+                        Pos2::new(rect.left() + 18., rect.center().y),
+                        kind,
+                        hot,
+                    );
+                    ui.painter().text(
+                        Pos2::new(rect.left() + 34., rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        name,
+                        egui::FontId::proportional(text::LABEL),
+                        palette.tone(if hot { Tone::BRIGHT } else { Tone::TEXT }),
+                    );
+                    if !key.is_empty() {
+                        ui.painter().text(
+                            Pos2::new(rect.right() - space::M, rect.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            key,
+                            egui::FontId::proportional(text::SMALL),
+                            palette.tone(if hot { Tone::SOFT } else { Tone::FAINT }),
+                        );
+                    }
+                    let tip = if key.is_empty() {
+                        format!("New {name} mask")
                     } else {
-                        Tone::FIELD
-                    }),
-                );
-                focus_ring(ui, rect, &response);
-                kind_icon(
-                    ui.painter(),
-                    rect.center_top() + Vec2::new(0., 16.),
-                    kind,
-                    hot,
-                );
-                ui.painter().text(
-                    rect.center_bottom() - Vec2::new(0., 9.),
-                    egui::Align2::CENTER_CENTER,
-                    kind.short_name(),
-                    egui::FontId::proportional(text::MICRO),
-                    palette.tone(if hot { Tone::BRIGHT } else { Tone::SOFT }),
-                );
-                let tip = if key.is_empty() {
-                    format!("New {name} mask")
-                } else {
-                    format!("New {name} mask · {key}")
-                };
-                if response
-                    .on_hover_text(tip)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    self.create_mask(kind, None);
+                        format!("New {name} mask · {key}")
+                    };
+                    if response
+                        .on_hover_text(tip)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.create_mask(kind, None);
+                    }
                 }
-            }
-        });
+            });
         // One line, always there, so the panel does not jump when a tool waits for
         // the photo.
         self.waiting_hint_line(ui);
@@ -1953,7 +2285,7 @@ impl Editor {
     /// Compact drawer-level bar below the mask list once masks exist: an accent
     /// `⊕ New mask` menu trigger on the left (aligned with the mask icon column
     /// above it) and the `Overlay` switch on the right.
-    fn create_mask_button(&mut self, ui: &mut egui::Ui) {
+    fn create_mask_button(&mut self, ui: &mut egui::Ui, hint_inline: bool) {
         let palette = theme::palette(ui.ctx());
         let room = crate::model::masks::room_for_another(&self.core.document.edit.recipe().masks);
         let enabled = room.is_ok();
@@ -2072,8 +2404,10 @@ impl Editor {
                             overlay ^= true;
                         }
                         // Between New mask and Overlay, in what room is left.
-                        ui.add_space(space::S);
-                        self.waiting_hint(ui);
+                        if hint_inline {
+                            ui.add_space(space::S);
+                            self.waiting_hint(ui);
+                        }
                     });
                     button
                 },
@@ -2081,7 +2415,7 @@ impl Editor {
             .inner;
         if overlay != self.view.masking.overlay {
             self.view.masking.overlay = overlay;
-            self.view.masking.hidden_by_adjusting = false;
+            self.view.masking.eye_suppressed = false;
         }
         if enabled {
             egui::Popup::menu(&button).show(|ui| {
@@ -2112,8 +2446,8 @@ impl Editor {
     /// opened rename on this frame so controls below suppress that click.
     fn mask_list(&mut self, ui: &mut egui::Ui, drawer_id: egui::Id) -> bool {
         self.egui_views.mask_panel = true;
-        // Each row drawn under the pointer sets this again.
-        self.view.masking.set_hovered_row(None);
+        // Each row drawn under the pointer sets these again.
+        self.view.masking.clear_panel_hover();
         let selected = self.selected_mask();
         // Each mask with its identity, which its row and menus are known by.
         self.core.document.edit.mask_id(0);
@@ -2218,9 +2552,6 @@ impl Editor {
                         mask.adjust = LocalAdjust::default();
                     }
                 });
-                if selected == Some(i) {
-                    self.view.masking.adjusted();
-                }
             }
             Some(RowAct::Duplicate(i)) => {
                 self.view.masking.last_row_click = None;
@@ -2300,7 +2631,9 @@ impl Editor {
         });
         let menu_open =
             egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more_response));
-        let hovered = response.hovered() || more_response.hovered() || menu_open;
+        let pointer_in_row =
+            (!egui::Popup::is_any_open(ui.ctx()) || menu_open) && ui.rect_contains_pointer(rect);
+        let hovered = response.hovered() || more_response.hovered() || menu_open || pointer_in_row;
         if hovered {
             self.view.masking.set_hovered_row(Some(i));
             ui.painter()
@@ -2392,6 +2725,7 @@ impl Editor {
             rect.left_top() + Vec2::new(PART_INDENT, 2.),
             Pos2::new(name_right, rect.bottom() - 2.),
         );
+        let mut invert_response = None;
         if let Some(renaming) = self
             .view
             .masking
@@ -2399,12 +2733,11 @@ impl Editor {
             .as_mut()
             .filter(|r| mask.id == Some(r.mask))
         {
-            // Known by its mask, so it keeps the keyboard wherever an Undo
-            // moves its row.
+            // Known by its mask across Undo and between the palette and drawer.
             let edit = ui.put(
                 name_rect,
                 egui::TextEdit::singleline(&mut renaming.name)
-                    .id(drawer_id.with(("mask-name", renaming.mask)))
+                    .id(egui::Id::new(("mask-name", renaming.mask)))
                     .font(egui::FontId::proportional(text::LABEL)),
             );
             renaming.shown = pass;
@@ -2436,17 +2769,75 @@ impl Editor {
                 (false, true) => Tone::BRIGHT,
                 (false, false) => Tone::TEXT,
             });
-            row_label(
+            let show_invert = mask.invert || show_more;
+            let name_end = row_label_width(
                 ui,
                 Pos2::new(name_rect.left(), rect.center().y),
-                name_rect.right(),
+                if show_invert {
+                    name_rect.right() - INVERT_BTN_SLOT
+                } else {
+                    name_rect.right()
+                },
                 &mask.display_name(i),
-                mask.invert,
                 font,
                 ink,
             );
+            if show_invert {
+                let invert_rect = Rect::from_center_size(
+                    Pos2::new(name_end + space::S + INVERT_BTN_SIZE * 0.5, rect.center().y),
+                    Vec2::splat(INVERT_BTN_SIZE),
+                );
+                let resp = ui.interact(
+                    invert_rect,
+                    drawer_id.with(("mask-invert", mask.id)),
+                    click_sense,
+                );
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::Checkbox,
+                        true,
+                        mask.invert,
+                        format!("Invert {}", mask.display_name(i)),
+                    )
+                });
+                if resp.hovered() {
+                    ui.painter().rect_filled(
+                        invert_rect,
+                        radius::CONTROL,
+                        palette.tone(Tone::OUTLINE),
+                    );
+                }
+                focus_ring(ui, invert_rect, &resp);
+                invert_icon(
+                    ui.painter(),
+                    invert_rect.center(),
+                    mask.invert,
+                    resp.hovered(),
+                );
+                invert_response = Some(resp.on_hover_text(if mask.invert {
+                    "Remove mask inversion"
+                } else {
+                    "Invert mask"
+                }));
+            }
         }
         let eye_response = ui.interact(eye, drawer_id.with(("mask-eye", mask.id)), Sense::click());
+        if eye_response.hovered()
+            || eye_response.is_pointer_button_down_on()
+            || eye_response.clicked()
+        {
+            self.view.masking.set_hovered_eye(true);
+            self.view.masking.set_hovered_row(None);
+        }
+        if eye_response.has_focus() {
+            self.view.masking.set_focused_eye(true);
+        }
+        // A discrete activation with neither pointer hover nor keyboard focus
+        // (e.g. an AccessKit Click) has no subsequent frame holding the eye, so
+        // suppress the overlay without changing the user's Show Overlay toggle.
+        if eye_response.clicked() && !eye_response.hovered() && !eye_response.has_focus() {
+            self.view.masking.eye_suppressed = true;
+        }
         eye_response.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::WidgetType::Checkbox,
@@ -2521,6 +2912,8 @@ impl Editor {
         egui::Popup::menu(&more_response).show(&mut menu);
         widgets::context_menu(&response, &mut menu);
         if act.is_some() {
+        } else if invert_response.is_some_and(|r| r.clicked()) {
+            act = Some(RowAct::InvertMask(i));
         } else if eye_response
             .on_hover_text("Show or hide this mask's effect")
             .clicked()
@@ -2556,6 +2949,9 @@ impl Editor {
             let active = self.view.masking.component == Some(k);
             let row_act = self.component_row(ui, drawer_id, m, k, mask, c, active, suppress_clicks);
             act = act.or(row_act);
+            if c.invert_after && k + 1 < mask.components.len() {
+                invert_boundary_row(ui);
+            }
         }
         act
     }
@@ -2603,7 +2999,9 @@ impl Editor {
         });
         let menu_open =
             egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more_response));
-        let hovered = response.hovered() || more_response.hovered();
+        let pointer_in_row = (!egui::Popup::is_any_open(ui.ctx()) || menu_open)
+            && ui.rect_contains_pointer(row_rect);
+        let hovered = response.hovered() || more_response.hovered() || pointer_in_row;
         if active || hovered || menu_open {
             ui.painter().rect_filled(
                 rect,
@@ -2619,6 +3017,7 @@ impl Editor {
             active,
         );
         let show_more = hovered || menu_open || more_response.has_focus();
+        let show_invert = inverted || (active && show_more);
         let text_right = if show_more {
             more.left() - space::XS
         } else {
@@ -2639,15 +3038,44 @@ impl Editor {
             );
             text_left += 14.;
         }
-        row_label(
+        let name_end = row_label_width(
             ui,
             Pos2::new(text_left, rect.center().y),
-            text_right,
+            if show_invert {
+                text_right - INVERT_BTN_SLOT
+            } else {
+                text_right
+            },
             kind_text,
-            inverted,
             egui::FontId::proportional(text::SMALL),
             ink,
         );
+        let invert_response = show_invert.then(|| {
+            let invert_rect = Rect::from_center_size(
+                Pos2::new(name_end + space::S + INVERT_BTN_SIZE * 0.5, rect.center().y),
+                Vec2::splat(INVERT_BTN_SIZE),
+            );
+            let resp = ui.interact(invert_rect, list_id.with(("part-invert", id)), click_sense);
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Checkbox,
+                    true,
+                    inverted,
+                    format!("Invert {name}"),
+                )
+            });
+            if resp.hovered() {
+                ui.painter()
+                    .rect_filled(invert_rect, radius::CONTROL, palette.tone(Tone::OUTLINE));
+            }
+            focus_ring(ui, invert_rect, &resp);
+            invert_icon(ui.painter(), invert_rect.center(), inverted, resp.hovered());
+            resp.on_hover_text(if inverted {
+                "Remove part inversion"
+            } else {
+                "Invert this part"
+            })
+        });
         if show_more {
             if more_response.hovered() || menu_open {
                 ui.painter()
@@ -2701,6 +3129,8 @@ impl Editor {
         egui::Popup::menu(&more_response).show(&mut menu);
         widgets::context_menu(&response, &mut menu);
         if act.is_some() {
+        } else if invert_response.is_some_and(|r| r.clicked()) {
+            act = Some(RowAct::InvertComponent(m, k));
         } else if !more_response.clicked()
             && !widgets::context_clicked(&response)
             && response
@@ -2723,19 +3153,19 @@ impl Editor {
         m: usize,
         suppress_clicks: bool,
         said: crate::app::develop::tools::subject_mask::Said,
-    ) {
+    ) -> bool {
         let Some((sel_m, k)) = self.selected_component() else {
-            return;
+            return false;
         };
         if sel_m != m {
-            return;
+            return false;
         }
         let (mask_id, kind, kind_text, inverted, name, op, has_settings) = {
             let Some(mask) = self.core.document.edit.recipe().masks.get(m) else {
-                return;
+                return false;
             };
             let Some(c) = mask.components.get(k) else {
-                return;
+                return false;
             };
             let (kind_text, inverted) = component_kind(c);
             (
@@ -2749,7 +3179,7 @@ impl Editor {
             )
         };
         if !has_settings {
-            return;
+            return false;
         }
         let palette = theme::palette(ui.ctx());
         let expanded = !self.view.masking.part_collapsed;
@@ -2758,7 +3188,12 @@ impl Editor {
         } else {
             Sense::click()
         };
-        panel_inset(0., space::S).show(ui, |ui| {
+        let top = if self.egui_views.floating_masks && !said_any(said) {
+            space::M
+        } else {
+            0.
+        };
+        panel_inset(top, space::S).show(ui, |ui| {
             egui::Frame::new()
                 .fill(palette.tone(Tone::CARD))
                 .corner_radius(radius::CARD)
@@ -2874,108 +3309,119 @@ impl Editor {
                     });
                 });
         });
+        true
     }
     /// Add, Subtract and Intersect for mask `i`, left-aligned with its parts.
     /// Returns the row's bottom Y coordinate so the tree rail can end on it.
     fn operation_buttons(&mut self, ui: &mut egui::Ui, i: usize, suppress_clicks: bool) -> f32 {
         let palette = theme::palette(ui.ctx());
         ui.add_space(space::XS);
-        ui.horizontal(|ui| {
-            ui.add_space(PART_INDENT);
-            ui.spacing_mut().item_spacing.x = space::XS;
-            let font = egui::FontId::proportional(text::SMALL);
-            let pad_x = space::S;
-            let icon_w = 10.;
-            let icon_gap = space::XS;
-            let sense = if suppress_clicks {
-                Sense::hover()
-            } else {
-                Sense::click()
-            };
-            for (op, label, tip) in [
-                (
-                    MaskOp::Add,
-                    "Add",
-                    "Add a brush, gradient, range or selection to this mask",
-                ),
-                (
-                    MaskOp::Subtract,
-                    "Subtract",
-                    "Take a brush, gradient, range or selection out of this mask",
-                ),
-                (
-                    MaskOp::Intersect,
-                    "Intersect",
-                    "Keep only where this mask and another shape overlap",
-                ),
-            ] {
-                let galley = ui.painter().layout_no_wrap(
-                    label.to_owned(),
-                    font.clone(),
-                    Color32::PLACEHOLDER,
-                );
-                let width = pad_x + icon_w + icon_gap + galley.size().x + pad_x;
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(width, size::ROW), sense);
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                });
-                let menu_open =
-                    egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-                let hot = response.hovered() || menu_open;
-                if hot {
-                    ui.painter().rect_filled(
-                        rect,
-                        radius::CONTROL,
-                        palette.tone(if menu_open { Tone::RAISED } else { Tone::CARD }),
-                    );
-                }
-                focus_ring(ui, rect, &response);
-                let ink = palette.tone(if hot { Tone::TEXT } else { Tone::SECONDARY });
-                let icon_center = Pos2::new(rect.left() + pad_x + icon_w / 2., rect.center().y);
-                op_icon(ui.painter(), icon_center, op, ink);
-                let text_pos = Pos2::new(
-                    rect.left() + pad_x + icon_w + icon_gap,
-                    rect.center().y - galley.size().y / 2.,
-                );
-                ui.painter().galley(text_pos, galley, ink);
-                let button = response.on_hover_text(tip);
-                egui::Popup::menu(&button).show(|ui| {
-                    widgets::menu_width(ui, 190.);
-                    ui.spacing_mut().item_spacing.y = 0.;
-                    for (kind, name, _) in Kind::ALL {
-                        let response = widgets::menu_item_with_custom_icon(
-                            ui,
-                            name,
-                            name,
-                            "",
-                            true,
-                            false,
-                            |painter, c, color, _| kind_icon_colored(painter, c, kind, color),
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: PART_INDENT as i8,
+                ..Default::default()
+            })
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::XXS);
+                    let font = egui::FontId::proportional(text::SMALL);
+                    let pad_x = space::S;
+                    let icon_w = 10.;
+                    let icon_gap = space::XS;
+                    let sense = if suppress_clicks {
+                        Sense::hover()
+                    } else {
+                        Sense::click()
+                    };
+                    for (op, label, tip) in [
+                        (
+                            MaskOp::Add,
+                            "Add",
+                            "Add a brush, gradient, range or selection to this mask",
+                        ),
+                        (
+                            MaskOp::Subtract,
+                            "Subtract",
+                            "Take a brush, gradient, range or selection out of this mask",
+                        ),
+                        (
+                            MaskOp::Intersect,
+                            "Intersect",
+                            "Keep only where this mask and another shape overlap",
+                        ),
+                    ] {
+                        let galley = ui.painter().layout_no_wrap(
+                            label.to_owned(),
+                            font.clone(),
+                            Color32::PLACEHOLDER,
                         );
-                        if response.clicked() {
-                            self.create_mask(kind, Some(op));
-                            ui.close();
+                        let width = pad_x + icon_w + icon_gap + galley.size().x + pad_x;
+                        let (rect, response) =
+                            ui.allocate_exact_size(Vec2::new(width, size::ROW), sense);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                        });
+                        let menu_open = egui::Popup::is_id_open(
+                            ui.ctx(),
+                            egui::Popup::default_response_id(&response),
+                        );
+                        let hot = response.hovered() || menu_open;
+                        if hot {
+                            ui.painter().rect_filled(
+                                rect,
+                                radius::CONTROL,
+                                palette.tone(if menu_open { Tone::RAISED } else { Tone::CARD }),
+                            );
                         }
+                        focus_ring(ui, rect, &response);
+                        let ink = palette.tone(if hot { Tone::TEXT } else { Tone::SECONDARY });
+                        let icon_center =
+                            Pos2::new(rect.left() + pad_x + icon_w / 2., rect.center().y);
+                        op_icon(ui.painter(), icon_center, op, ink);
+                        let text_pos = Pos2::new(
+                            rect.left() + pad_x + icon_w + icon_gap,
+                            rect.center().y - galley.size().y / 2.,
+                        );
+                        ui.painter().galley(text_pos, galley, ink);
+                        let button = response.on_hover_text(tip);
+                        egui::Popup::menu(&button).show(|ui| {
+                            widgets::menu_width(ui, 190.);
+                            ui.spacing_mut().item_spacing.y = 0.;
+                            for (kind, name, _) in Kind::ALL {
+                                let response = widgets::menu_item_with_custom_icon(
+                                    ui,
+                                    name,
+                                    name,
+                                    "",
+                                    true,
+                                    false,
+                                    |painter, c, color, _| {
+                                        kind_icon_colored(painter, c, kind, color)
+                                    },
+                                );
+                                if response.clicked() {
+                                    self.create_mask(kind, Some(op));
+                                    ui.close();
+                                }
+                            }
+                            self.selection_menu(ui, Some((i, op)));
+                        });
                     }
-                    self.selection_menu(ui, Some((i, op)));
                 });
-            }
-        })
-        .response
-        .rect
-        .bottom()
+            })
+            .response
+            .rect
+            .bottom()
     }
     /// Removes part `c` of mask `m`, and the mask with its last part.
     fn remove_component(&mut self, m: usize, c: usize) {
         let emptied = self.change_edit(None, |r| {
             if let Some(mask) = r.masks.get_mut(m)
-                && c < mask.components.len()
+                && mask.remove_component(c).is_some()
+                && mask.components.is_empty()
             {
-                mask.components.remove(c);
-                if mask.components.is_empty() {
-                    r.masks.remove(m);
-                    return true;
-                }
+                r.masks.remove(m);
+                return true;
             }
             false
         });
@@ -3026,7 +3472,7 @@ impl Editor {
             _ => None,
         };
         if let Some((source, generator)) = generated {
-            self.regenerate_ui(ui, m, c, generator, &source, said);
+            self.regenerate_ui(ui, m, c, generator, source.as_deref(), said);
         }
         let percent = Some((100., 0));
         let mut draft = self.begin_draft();
@@ -3120,26 +3566,34 @@ impl Editor {
         }
     }
     /// Paint or Erase, which of the two painting brushes, and the brush's own
-    /// settings. Erase keeps settings of its own.
+    /// settings. Erase keeps settings of its own; holding Alt temporarily
+    /// highlights Erase and shows its settings without changing the stored mode.
     fn brush_settings(&mut self, ui: &mut egui::Ui) {
+        let alt = ui.input(|i| i.modifiers.alt);
         let t = &mut self.view.masking;
-        let mut erasing = t.brush == ERASE;
+        let erasing = t.brush == ERASE;
+        let mut shown = erasing || alt;
         if !erasing {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
-                let ab_width = 72.;
-                let mode_width = (ui.available_width() - ab_width - space::S).max(96.);
-                if segmented(
-                    ui,
-                    &mut erasing,
-                    &[(false, "Paint"), (true, "Erase")],
-                    mode_width,
-                ) {
-                    t.brush = if erasing { ERASE } else { t.paint };
-                }
+                let ab_width = 56.;
+                let mode_width = (ui.available_width() - ab_width - space::S).max(0.);
+                ui.allocate_ui(
+                    Vec2::new(mode_width, widgets::COMPACT_SEGMENT_HEIGHT),
+                    |ui| {
+                        if segmented(
+                            ui,
+                            &mut shown,
+                            &[(false, "Paint"), (true, "Erase")],
+                            mode_width,
+                        ) {
+                            t.brush = if shown { ERASE } else { t.paint };
+                        }
+                    },
+                );
                 let mut paint = t.paint;
                 let ab = ui
-                    .scope(|ui| {
+                    .allocate_ui(Vec2::new(ab_width, widgets::COMPACT_SEGMENT_HEIGHT), |ui| {
                         if segmented(ui, &mut paint, &[(0, "A"), (1, "B")], ab_width) {
                             t.set_brush(paint);
                         }
@@ -3151,13 +3605,13 @@ impl Editor {
             });
         } else if segmented(
             ui,
-            &mut erasing,
+            &mut shown,
             &[(false, "Paint"), (true, "Erase")],
             ui.available_width(),
         ) {
-            t.brush = if erasing { ERASE } else { t.paint };
+            t.brush = if shown { ERASE } else { t.paint };
         }
-        let b = &mut t.brushes[t.brush];
+        let b = &mut t.brushes[if shown { ERASE } else { t.brush }];
         // The next stroke's, not the photo's: nothing to peek at.
         let _no_peek = crate::app::ui::widgets::PeekScope::forbid(ui);
         let mut brush_step = crate::app::develop::step_name::StepName::default();
@@ -3264,12 +3718,13 @@ impl Editor {
         if m >= self.core.document.edit.recipe().masks.len() {
             return;
         }
+        self.egui_views.mask_adjustments = true;
         let mut draft = self.begin_draft();
         let mut step = crate::app::develop::step_name::StepName::default();
         crate::app::ui::widgets::take_peeked(ui);
+        let drag_before = crate::app::ui::widgets::slider_drag_active(ui.ctx());
         let mask = &mut draft.masks[m];
         let mask_name = mask.display_name(m);
-        let before = (mask.amount, mask.adjust);
         set_edit_context(ui, &format!("{mask_name}:"));
         slider_with(
             ui,
@@ -3328,7 +3783,8 @@ impl Editor {
                 }
             }
         }
-        let changed_adjust = (mask.amount, mask.adjust) != before;
+        let dragging_slider = !drag_before && crate::app::ui::widgets::slider_drag_active(ui.ctx());
+        self.view.masking.set_dragging_slider(dragging_slider);
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         if peeked {
             self.report_peek(
@@ -3344,9 +3800,6 @@ impl Editor {
                 step.take(),
                 draft,
             );
-            if changed_adjust {
-                self.view.masking.adjusted();
-            }
         }
     }
 }
@@ -3374,6 +3827,13 @@ const CHEVRON_X: f32 = 12.;
 /// How far a selected mask's parts sit inside its row, lined up with the mask
 /// name.
 const PART_INDENT: f32 = 24.;
+fn mask_adjustment_rule(ui: &mut egui::Ui) -> Rect {
+    let (rule, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.), Sense::hover());
+    let ink = theme::palette(ui.ctx()).tone(Tone::OUTLINE);
+    ui.painter().rect_filled(rule, 0., ink);
+    rule
+}
+
 /// Whether `part` has settings of its own to show in the pinned tool card
 /// above the mask's adjustment sliders.
 fn part_has_settings(part: &MaskComponent) -> bool {
@@ -3396,8 +3856,8 @@ fn said_any(said: crate::app::develop::tools::subject_mask::Said) -> bool {
 }
 /// The gap between tiles and buttons in a row, and the height of the tiles
 /// that make a new mask.
-pub(in crate::app) const TILE_GAP: f32 = space::XS;
-pub(in crate::app) const TILE_HEIGHT: f32 = 46.;
+pub(in crate::app) const TILE_GAP: f32 = space::S;
+pub(in crate::app) const TILE_HEIGHT: f32 = 52.;
 /// A part's kind label and whether it is inverted (Background is an inverted
 /// Subject, so it says so by its name).
 fn component_kind(c: &MaskComponent) -> (&'static str, bool) {
@@ -3444,6 +3904,38 @@ fn row(
     let id = base_id.with(salt);
     (rect, ui.interact(rect, id, Sense::click()))
 }
+/// Quiet divider drawn along the tree rail where the mask above it is inverted
+/// before the parts below combine with it (`MaskComponent::invert_after`).
+fn invert_boundary_row(ui: &mut egui::Ui) {
+    let palette = theme::palette(ui.ctx());
+    let (_, row_rect) = ui.allocate_space(Vec2::new(ui.available_width(), 16.));
+    let left = row_rect.left() + PART_INDENT + space::XS;
+    let right = row_rect.right() - space::XS;
+    let y = row_rect.center().y;
+    let galley = ui.painter().layout_no_wrap(
+        "inverted".into(),
+        egui::FontId::proportional(text::MICRO),
+        palette.tone(Tone::MUTED),
+    );
+    let label_w = galley.size().x;
+    let label_x = ((left + right - label_w) * 0.5).max(left);
+    let rule = Stroke::new(1., palette.tone(Tone::OUTLINE));
+    let left_end = label_x - space::S;
+    if left_end > left {
+        ui.painter()
+            .line_segment([Pos2::new(left, y), Pos2::new(left_end, y)], rule);
+    }
+    ui.painter().galley(
+        Pos2::new(label_x, y - galley.size().y * 0.5),
+        galley,
+        Color32::PLACEHOLDER,
+    );
+    let right_start = label_x + label_w + space::S;
+    if right > right_start {
+        ui.painter()
+            .line_segment([Pos2::new(right_start, y), Pos2::new(right, y)], rule);
+    }
+}
 /// A row's name for assistive technology, with the note [`row_label`] paints.
 fn row_name(name: &str, inverted: bool) -> String {
     if inverted {
@@ -3451,6 +3943,31 @@ fn row_name(name: &str, inverted: bool) -> String {
     } else {
         name.to_owned()
     }
+}
+/// Hit target size of the inline invert button beside a row's name, and the
+/// horizontal room reserved for it (`space::S` gap + button).
+const INVERT_BTN_SIZE: f32 = 18.;
+const INVERT_BTN_SLOT: f32 = space::S + INVERT_BTN_SIZE;
+/// Paints a truncated row name from `at` (left middle) to `right`, returning
+/// the x-coordinate right after the rendered text.
+fn row_label_width(
+    ui: &egui::Ui,
+    at: Pos2,
+    right: f32,
+    name: &str,
+    font: egui::FontId,
+    color: Color32,
+) -> f32 {
+    let mut job = egui::text::LayoutJob::single_section(
+        name.to_owned(),
+        egui::TextFormat::simple(font, color),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - at.x).max(0.));
+    let galley = ui.painter().layout_job(job);
+    let size = galley.size();
+    ui.painter()
+        .galley(at - Vec2::new(0., size.y / 2.), galley, color);
+    at.x + size.x
 }
 /// A row's name from `at` (its left middle) to no further than `right`, cut
 /// short with an ellipsis, and after it a quiet "inverted" when `inverted`, so
@@ -3734,7 +4251,7 @@ fn drawn_live(recipe: &crate::model::recipe::Recipe, (m, ..): StrokeAt, s: &Brus
         && mask
             .components
             .iter()
-            .all(|c| c.op == MaskOp::Add && !c.invert)
+            .all(|c| c.op == MaskOp::Add && !c.invert && !c.invert_after)
 }
 fn kind_of(component: &MaskComponent) -> Kind {
     match &component.shape {
@@ -3747,6 +4264,7 @@ fn kind_of(component: &MaskComponent) -> Kind {
             match crate::app::develop::tools::subject_mask::feature_of(b, component.invert) {
                 crate::app::develop::tools::subject_mask::Feature::Sky => Kind::Sky,
                 crate::app::develop::tools::subject_mask::Feature::Background => Kind::Background,
+                crate::app::develop::tools::subject_mask::Feature::Object => Kind::Object,
                 crate::app::develop::tools::subject_mask::Feature::Subject => Kind::Subject,
             }
         }
@@ -3832,10 +4350,11 @@ pub(super) fn kind_icon_colored(painter: &egui::Painter, c: Pos2, kind: Kind, co
         Kind::Color => {
             icons::paint_at(painter, Icon::Palette, c, 14., color);
         }
-        Kind::Subject | Kind::Sky | Kind::Background => {
+        Kind::Subject | Kind::Sky | Kind::Background | Kind::Object => {
             let feature = match kind {
                 Kind::Sky => crate::app::develop::tools::subject_mask::Feature::Sky,
                 Kind::Background => crate::app::develop::tools::subject_mask::Feature::Background,
+                Kind::Object => crate::app::develop::tools::subject_mask::Feature::Object,
                 _ => crate::app::develop::tools::subject_mask::Feature::Subject,
             };
             crate::app::develop::tools::subject_mask::paint_feature_icon_scaled(
@@ -3886,6 +4405,28 @@ fn eye_icon(painter: &egui::Painter, c: Pos2, open: bool, hovered: bool) {
             Tone::SECONDARY
         }),
     );
+}
+/// Compact half-filled circle matching `op_icon`'s 9×9 weight: monochrome
+/// light gray when inverted, faint on row hover when off, brighter on direct
+/// hover.
+fn invert_icon(painter: &egui::Painter, c: Pos2, inverted: bool, hovered: bool) {
+    let palette = theme::palette(painter.ctx());
+    let color = palette.tone(match (inverted, hovered) {
+        (true, true) => Tone::BRIGHT,
+        (true, false) => Tone::TEXT,
+        (false, true) => Tone::STRONG,
+        (false, false) => Tone::FAINT,
+    });
+    let r = 4.25;
+    let steps = 16;
+    let pts: Vec<Pos2> = (0..=steps)
+        .map(|i| {
+            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / steps as f32);
+            c + Vec2::new(r * a.cos(), r * a.sin())
+        })
+        .collect();
+    painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+    painter.circle_stroke(c, r, Stroke::new(1.15, color));
 }
 
 #[cfg(test)]
@@ -3979,10 +4520,320 @@ mod tests {
         e.reconcile_view();
         assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
     }
-    /// Moving a mask's slider hides its red overlay, as Lightroom does, so what the
-    /// slider does shows; O, Show Overlay or hovering the mask brings it back.
     #[test]
-    fn moving_a_masks_slider_hides_its_overlay() {
+    fn hovering_a_masks_eye_hides_the_overlay() {
+        let mut e = editor(&["Sky"]);
+        e.context.enable_accesskit();
+        e.select_mask(Some(0), Some(0));
+        assert!(e.view.masking.overlay);
+        let run = |e: &mut Editor, events| {
+            let ctx = e.context.clone();
+            e.view.masking.leave();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 900.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| e.mask_panel(ui),
+            );
+            output.textures_delta.clear();
+            e.reconcile_view();
+            output
+                .platform_output
+                .accesskit_update
+                .expect("accessibility is on")
+        };
+        let t = run(&mut e, vec![]);
+        assert!(matches!(
+            e.overlay(),
+            crate::app::worker::Overlay::Mask { index: 0, .. }
+        ));
+        let eye = crate::app::testing::labelled(&t, "Show Sky")
+            .and_then(|n| n.bounds())
+            .expect("the mask's eye button");
+        let eye_pos = Pos2::new(
+            (eye.x0 + eye.x1) as f32 * 0.5,
+            (eye.y0 + eye.y1) as f32 * 0.5,
+        );
+        let row_pos = Pos2::new(eye.x0 as f32 - 80., eye_pos.y);
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Hovering the eye hides the overlay even when Show Overlay is on.
+        run(&mut e, vec![egui::Event::PointerMoved(eye_pos)]);
+        assert_eq!(
+            e.overlay(),
+            crate::app::worker::Overlay::None,
+            "overlay should hide while hovering the eye"
+        );
+        assert!(e.view.masking.overlay, "Show Overlay stays on");
+        // Clicking the eye toggles the mask without bringing the overlay back.
+        run(
+            &mut e,
+            vec![egui::Event::PointerMoved(eye_pos), click(eye_pos, true)],
+        );
+        run(&mut e, vec![click(eye_pos, false)]);
+        assert!(e.core.document.edit.recipe().masks[0].hidden);
+        assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
+        run(&mut e, vec![click(eye_pos, true)]);
+        run(&mut e, vec![click(eye_pos, false)]);
+        assert!(!e.core.document.edit.recipe().masks[0].hidden);
+        assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
+        // With Show Overlay off, hovering the eye still keeps the overlay off.
+        e.view.masking.overlay = false;
+        run(&mut e, vec![egui::Event::PointerMoved(eye_pos)]);
+        assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
+        // Moving onto the rest of the row still shows that mask's overlay.
+        run(&mut e, vec![egui::Event::PointerMoved(row_pos)]);
+        assert!(matches!(
+            e.overlay(),
+            crate::app::worker::Overlay::Mask { index: 0, .. }
+        ));
+        // Moving off the row restores Show Overlay when it is on.
+        e.view.masking.overlay = true;
+        run(&mut e, vec![egui::Event::PointerMoved(Pos2::new(5., 5.))]);
+        assert!(matches!(
+            e.overlay(),
+            crate::app::worker::Overlay::Mask { index: 0, .. }
+        ));
+        // Keyboard-focusing the eye (Tab + Space) also hides the overlay while
+        // toggling, even with the pointer off the panel.
+        let eye_node_id = t
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Show Sky"))
+            .map(|(id, _)| *id)
+            .expect("the eye's accesskit node");
+        run(&mut e, vec![egui::Event::PointerGone]);
+        let mut focused = false;
+        for _ in 0..30 {
+            let t = run(&mut e, vec![key(egui::Key::Tab)]);
+            if t.focus == eye_node_id {
+                focused = true;
+                break;
+            }
+        }
+        assert!(focused, "Tab reaches the eye button");
+        assert_eq!(
+            e.overlay(),
+            crate::app::worker::Overlay::None,
+            "keyboard focus on the eye hides the overlay"
+        );
+        run(&mut e, vec![key(egui::Key::Space)]);
+        assert!(e.core.document.edit.recipe().masks[0].hidden);
+        assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
+        // Passive keyboard focus on an eye still allows hovering a row to
+        // preview its overlay.
+        e.view.masking.overlay = false;
+        run(&mut e, vec![egui::Event::PointerMoved(row_pos)]);
+        assert!(matches!(
+            e.overlay(),
+            crate::app::worker::Overlay::Mask { index: 0, .. }
+        ));
+        // An AccessKit Click action on an unfocused eye hides the overlay and
+        // keeps it hidden on subsequent frames so a delayed render still shows
+        // the untinted photo.
+        e.view.masking.overlay = true;
+        e.context.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        run(&mut e, vec![egui::Event::PointerGone]);
+        assert!(
+            matches!(
+                e.overlay(),
+                crate::app::worker::Overlay::Mask { index: 0, .. }
+            ),
+            "overlay is visible before unfocused AccessKit click"
+        );
+        run(
+            &mut e,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Click,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: eye_node_id,
+                    data: None,
+                },
+            )],
+        );
+        assert!(!e.core.document.edit.recipe().masks[0].hidden);
+        assert_eq!(
+            e.overlay(),
+            crate::app::worker::Overlay::None,
+            "AccessKit click on the eye hides the overlay"
+        );
+        run(&mut e, vec![egui::Event::PointerGone]);
+        assert_eq!(
+            e.overlay(),
+            crate::app::worker::Overlay::None,
+            "overlay stays hidden on the next frame for a delayed render"
+        );
+        assert!(
+            e.view.masking.overlay,
+            "unfocused AccessKit eye click does not mutate the user's overlay toggle"
+        );
+        let ctx = e.context.clone();
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Brush, None));
+        assert!(
+            matches!(
+                e.overlay(),
+                crate::app::worker::Overlay::Mask { index: 1, .. }
+            ),
+            "selecting another mask restores the overlay"
+        );
+    }
+    #[test]
+    fn mask_viewport_chrome_only_shows_while_pointer_is_on_canvas() {
+        use crate::camera_data::{CameraImage, Metadata};
+        use std::sync::Arc;
+        let ctx = egui::Context::default();
+        let mut e = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        e.core.document.set_image(Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: 40,
+            height: 40,
+            pixels: vec![[0.2; 3]; 1600].into(),
+            metadata: Metadata {
+                width: 40,
+                height: 40,
+                wb: [1.; 3],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        }));
+        e.view.set_tool(Tool::Mask);
+        e.core.document.edit.change(None, |r| {
+            r.masks.push(MaskGroup {
+                name: "Radial".into(),
+                components: vec![MaskComponent::new(MaskShape::Radial {
+                    center: [0.5, 0.5],
+                    radii: [0.25, 0.25],
+                    angle: 0.,
+                    feather: 0.5,
+                })],
+                ..Default::default()
+            });
+        });
+        e.select_mask(Some(0), Some(0));
+        let draw_overlay = |e: &mut Editor, pointer: Option<Pos2>| {
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.));
+            let events = pointer
+                .map(|p| vec![egui::Event::PointerMoved(p)])
+                .unwrap_or_else(|| vec![egui::Event::PointerGone]);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.allocate_rect(rect, Sense::click_and_drag());
+                    e.mask_overlay(ui, &response, rect, rect, false);
+                },
+            );
+            output.textures_delta.clear();
+            output.shapes.len()
+        };
+        assert_eq!(
+            draw_overlay(&mut e, None),
+            0,
+            "off the canvas, radial circles, handles and pins stay hidden"
+        );
+        assert!(
+            draw_overlay(&mut e, Some(Pos2::new(100., 100.))) > 0,
+            "on the canvas, radial circles, handles and pins draw"
+        );
+        assert_eq!(
+            draw_overlay(&mut e, None),
+            0,
+            "leaving the canvas hides them again"
+        );
+        // With another mask (or no mask) selected, the unselected radial mask's
+        // pin does not show on the canvas.
+        e.select_mask(None, None);
+        assert_eq!(
+            draw_overlay(&mut e, Some(Pos2::new(100., 100.))),
+            0,
+            "unselected masks show no pins on the canvas"
+        );
+        e.select_mask(Some(0), Some(0));
+        // Releasing a canvas drag onto a mask eye must still finish the gesture
+        // rather than dropping it.
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let run_overlay = |e: &mut Editor, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.allocate_rect(rect, Sense::click_and_drag());
+                    e.mask_overlay(ui, &response, rect, rect, false);
+                },
+            );
+            output.textures_delta.clear();
+        };
+        e.view.masking.pending = Some(Pending {
+            kind: Kind::Radial,
+            op: None,
+            mask: None,
+        });
+        let start = Pos2::new(60., 60.);
+        let end = Pos2::new(140., 140.);
+        run_overlay(
+            &mut e,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        run_overlay(&mut e, vec![egui::Event::PointerMoved(end)]);
+        assert!(
+            matches!(e.view.masking.drag, Drag::Create { .. }),
+            "radial creation drag started"
+        );
+        // Simulate releasing over the eye button in the Masks panel.
+        e.view.masking.set_hovered_eye(true);
+        run_overlay(&mut e, vec![button(end, false)]);
+        assert!(
+            matches!(e.view.masking.drag, Drag::None),
+            "drag state cleared on release over eye"
+        );
+        assert_eq!(
+            e.core.document.edit.recipe().masks.len(),
+            2,
+            "radial gradient created on release over eye"
+        );
+    }
+    /// Dragging a mask's adjustment slider hides its red overlay only while
+    /// dragging, then restores whatever the user's overlay toggle says.
+    #[test]
+    fn dragging_a_masks_slider_hides_its_overlay_until_released() {
+        for floating in [false, true] {
+            mask_slider_drag_overlay(floating);
+        }
+    }
+
+    fn mask_slider_drag_overlay(floating: bool) {
         let mut e = editor(&["Radial"]);
         e.context.enable_accesskit();
         e.select_mask(Some(0), Some(0));
@@ -3993,11 +4844,24 @@ mod tests {
             // Tall enough for the panel down to its Exposure slider with two masks.
             let mut output = ctx.run_ui(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 1400.))),
+                    screen_rect: Some(Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(if floating { 1200. } else { 400. }, 1400.),
+                    )),
                     events,
                     ..Default::default()
                 },
-                |ui| e.mask_panel(ui),
+                |ui| {
+                    e.egui_views.floating_masks = floating;
+                    if floating {
+                        egui::Panel::right("test-mask-inspector")
+                            .exact_size(400.)
+                            .show(ui, |ui| e.mask_panel(ui));
+                        e.mask_palette(ui, ui.available_rect_before_wrap());
+                    } else {
+                        e.mask_panel(ui);
+                    }
+                },
             );
             output.textures_delta.clear();
             e.reconcile_view();
@@ -4026,6 +4890,11 @@ mod tests {
             &mut e,
             vec![egui::Event::PointerMoved(at), button(at, true)],
         );
+        assert_eq!(
+            e.overlay(),
+            crate::app::worker::Overlay::None,
+            "hidden immediately on pointer down before dragging"
+        );
         let to = at + Vec2::new(40., 0.);
         tree(&mut e, vec![egui::Event::PointerMoved(to)]);
         assert!(
@@ -4037,23 +4906,22 @@ mod tests {
             crate::app::worker::Overlay::None,
             "hidden while dragging"
         );
+        assert!(
+            e.view.masking.overlay,
+            "the user's overlay toggle stays on during the drag"
+        );
         tree(&mut e, vec![button(to, false)]);
-        assert_eq!(e.overlay(), crate::app::worker::Overlay::None, "and after");
-        // The next mask made shows its own overlay.
-        let ctx = e.context.clone();
-        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Brush, None));
-        assert_eq!(e.selected_mask(), Some(1));
-        assert!(matches!(
-            e.overlay(),
-            crate::app::worker::Overlay::Mask { index: 1, .. }
-        ));
-        // Hidden again by a slider, O shows it.
-        e.select_mask(Some(0), Some(0));
-        let t = tree(&mut e, vec![]);
-        let field = crate::app::testing::labelled(&t, "Exposure")
-            .and_then(|n| n.bounds())
-            .expect("the Exposure slider");
-        let at = Pos2::new(field.x0 as f32 - 60., field.y1 as f32 + 6.);
+        assert!(
+            matches!(
+                e.overlay(),
+                crate::app::worker::Overlay::Mask { index: 0, .. }
+            ),
+            "returns on release when overlay is toggled on"
+        );
+        // When the user turned the overlay off with O, it stays off after a drag.
+        frame(&mut e, vec![key(egui::Key::O)]);
+        assert!(!e.view.masking.overlay);
+        assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
         tree(
             &mut e,
             vec![egui::Event::PointerMoved(at), button(at, true)],
@@ -4062,15 +4930,43 @@ mod tests {
             &mut e,
             vec![egui::Event::PointerMoved(at + Vec2::new(20., 0.))],
         );
+        assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
         tree(&mut e, vec![button(at + Vec2::new(20., 0.), false)]);
         assert!(!e.view.masking.overlay);
-        frame(&mut e, vec![key(egui::Key::O)]);
-        assert!(e.view.masking.overlay);
-        // An overlay turned off with O stays off for the next mask.
-        frame(&mut e, vec![key(egui::Key::O)]);
+        assert_eq!(
+            e.overlay(),
+            crate::app::worker::Overlay::None,
+            "stays off after release when overlay is toggled off"
+        );
+        // An overlay turned off with O also stays off for the next mask.
         let ctx = e.context.clone();
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Brush, None));
         assert!(!e.view.masking.overlay);
+        assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
+        // Dragging a shape/brush setting slider (like Brush Size) keeps the overlay visible.
+        frame(&mut e, vec![key(egui::Key::O)]);
+        assert!(e.view.masking.overlay);
+        let t = tree(&mut e, vec![]);
+        let size = crate::app::testing::labelled(&t, "Size")
+            .and_then(|n| n.bounds())
+            .expect("the Brush Size slider");
+        let size_at = Pos2::new(size.x0 as f32 - 80., size.y1 as f32 + 6.);
+        tree(
+            &mut e,
+            vec![egui::Event::PointerMoved(size_at), button(size_at, true)],
+        );
+        tree(
+            &mut e,
+            vec![egui::Event::PointerMoved(size_at + Vec2::new(20., 0.))],
+        );
+        assert!(
+            matches!(
+                e.overlay(),
+                crate::app::worker::Overlay::Mask { index: 1, .. }
+            ),
+            "dragging a brush slider keeps the mask overlay visible"
+        );
+        tree(&mut e, vec![button(size_at + Vec2::new(20., 0.), false)]);
     }
     fn names(e: &Editor) -> Vec<&str> {
         let masks = &e.core.document.edit.recipe().masks;
@@ -4371,4 +5267,4 @@ mod editor_tests;
 
 #[cfg(test)]
 #[path = "mask_panel_shots.rs"]
-mod panel_shots;
+pub(in crate::app) mod panel_shots;

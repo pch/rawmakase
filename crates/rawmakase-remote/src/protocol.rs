@@ -15,7 +15,7 @@ use std::io::{self, Read, Write};
 
 /// The protocol this build speaks. A worker that answers with another version
 /// is refused, not half understood.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// The largest frame accepted, in either direction: two coverages of the
 /// largest raster the renderer stores (4096 × 4096, base64) plus room for the
@@ -70,6 +70,9 @@ pub enum Op {
         key: String,
         /// The clicks and box.
         prompt: WirePrompt,
+        /// Optional edge refinement settings; omitted uses the worker's default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edge: Option<WireEdge>,
     },
     /// The photo's sky, from its own model.
     Sky {
@@ -260,6 +263,58 @@ impl WirePrompt {
         };
         prompt.validate().map_err(|e| e.to_string())?;
         Ok(prompt)
+    }
+}
+
+/// Edge refinement options as they travel on `segment`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct WireEdge {
+    /// Edge snapping mode (`"crisp"` or `"soft"`).
+    pub mode: WireEdgeMode,
+    /// Boundary shift in `-1.0..=1.0`.
+    pub shift: f32,
+    /// Boundary feathering in `0.0..=1.0`.
+    pub feather: f32,
+}
+
+/// Edge snapping mode on the wire.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WireEdgeMode {
+    /// Crisp edge snapped to photo colors with contrast narrowing.
+    Crisp,
+    /// Soft edge preserving fractional coverage for hair, fur and foliage.
+    Soft,
+}
+
+impl WireEdge {
+    /// Converts `edge` for sending.
+    pub fn of(edge: rawmakase_selection::EdgeOptions) -> Self {
+        Self {
+            mode: match edge.mode {
+                rawmakase_selection::EdgeMode::Crisp => WireEdgeMode::Crisp,
+                rawmakase_selection::EdgeMode::Soft => WireEdgeMode::Soft,
+            },
+            shift: edge.shift,
+            feather: edge.feather,
+        }
+    }
+    /// Validates and converts back into [`rawmakase_selection::EdgeOptions`].
+    pub fn to_edge(self) -> Result<rawmakase_selection::EdgeOptions, String> {
+        if !self.shift.is_finite() || !(-1.0..=1.0).contains(&self.shift) {
+            return Err("edge.shift must be finite and within -1.0..=1.0".into());
+        }
+        if !self.feather.is_finite() || !(0.0..=1.0).contains(&self.feather) {
+            return Err("edge.feather must be finite and within 0.0..=1.0".into());
+        }
+        Ok(rawmakase_selection::EdgeOptions {
+            mode: match self.mode {
+                WireEdgeMode::Crisp => rawmakase_selection::EdgeMode::Crisp,
+                WireEdgeMode::Soft => rawmakase_selection::EdgeMode::Soft,
+            },
+            shift: self.shift,
+            feather: self.feather,
+        })
     }
 }
 

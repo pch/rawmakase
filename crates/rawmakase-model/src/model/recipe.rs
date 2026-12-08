@@ -59,9 +59,19 @@ pub struct Recipe {
     /// the per-pixel stage, before white balance (`develop::negative`). RAWmakase's
     /// own, so XMP neither reads nor writes it. Omitted when off, so a recipe without
     /// it is written as before; releases that predate it keep it as an unknown setting
-    /// and render the scan as the negative it is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// and render the scan as the negative it is. Saved with the decode its values are
+    /// in, for a linear scan's ([`crate::model::negative::saved`]).
+    #[serde(flatten, with = "crate::model::negative::saved")]
     pub negative: Option<crate::model::negative::NegativeConversion>,
+    /// Infrared Dust Removal, for a film scan with an infrared plane: RAWmakase's own,
+    /// so XMP neither reads nor writes it. Omitted at its default (off, at the middle
+    /// sensitivity), so a recipe without it is written as before; releases that
+    /// predate it keep it as an unknown setting and render the dust untreated.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::model::infrared_dust::InfraredDust::is_default"
+    )]
+    pub infrared_dust: crate::model::infrared_dust::InfraredDust,
     pub effects: crate::model::effects::Effects,
     pub preset_name: String,
     /// A saved Embedded profile loads with today's tone curve (`CameraProfile::loaded`),
@@ -236,6 +246,7 @@ impl Default for Recipe {
             lens_manual_distortion: 0.,
             lens_ca: false,
             negative: None,
+            infrared_dust: Default::default(),
             effects: Default::default(),
             preset_name: String::new(),
             profile: None,
@@ -532,6 +543,7 @@ impl Recipe {
         if let Some(negative) = &self.negative {
             negative.validate()?;
         }
+        self.infrared_dust.validate()?;
         ensure!(
             self.lens_profile_choice
                 .lensfun()
@@ -709,6 +721,14 @@ impl Recipe {
             return Default::default();
         }
         self.lens_profile_choice.resolve(&m.lens_profiles, m)
+    }
+    /// Whether a mask holds a mid-stack inversion (`invert_after`): it is saved
+    /// in a format releases before it refuse (`saved_format::schema_for`).
+    pub fn uses_mask_invert_after(&self) -> bool {
+        self.masks
+            .iter()
+            .flat_map(|m| &m.components)
+            .any(|c| c.invert_after)
     }
     /// Whether a mask holds a Color Range area sample: it is saved in a format
     /// releases before area samples refuse (`saved_format::schema_for`).
@@ -2104,6 +2124,84 @@ mod tests {
         );
     }
 
+    /// Infrared Dust Removal round-trips as a top-level setting; at its default it
+    /// writes nothing, and a sensitivity set while it is off is kept. It needs no
+    /// new schema version, and an invalid sensitivity is refused.
+    #[test]
+    fn infrared_dust_round_trips_and_is_omitted_at_its_default() {
+        use crate::model::infrared_dust::InfraredDust;
+        let plain = Recipe::default();
+        let before = serde_json::to_string(&plain).unwrap();
+        assert!(!before.contains("infrared"), "{before}");
+        let read: Recipe = serde_json::from_str(&before).unwrap();
+        assert_eq!(read.infrared_dust, InfraredDust::default());
+        for dust in [InfraredDust::new(true, 50.), InfraredDust::new(false, 80.)] {
+            let edited = Recipe {
+                infrared_dust: dust.clone(),
+                ..Recipe::default()
+            };
+            let saved = serde_json::to_value(&edited).unwrap();
+            assert_eq!(saved["infrared_dust"]["enabled"], dust.enabled);
+            assert_eq!(saved["infrared_dust"]["sensitivity"], dust.sensitivity);
+            let back: Recipe = serde_json::from_value(saved).unwrap();
+            assert!(back.unknown.is_empty(), "{:?}", back.unknown.keys());
+            assert_eq!(back, edited);
+            back.validate().unwrap();
+            assert_eq!(
+                crate::model::saved_format::schema_for(&edited),
+                crate::model::saved_format::schema_for(&plain)
+            );
+        }
+        for sensitivity in [f32::NAN, -1., 100.5] {
+            let bad = Recipe {
+                infrared_dust: InfraredDust::new(true, sensitivity),
+                ..Recipe::default()
+            };
+            assert!(bad.validate().is_err(), "{sensitivity}");
+        }
+    }
+
+    /// A member a later release adds to the setting is kept, and written back as it
+    /// was: the edit is neither refused nor stripped of it.
+    #[test]
+    fn a_later_releases_infrared_dust_member_is_kept() {
+        let text = r#"{"infrared_dust":{"enabled":true,"sensitivity":40,"mode":"deep"}}"#;
+        let read: Recipe = serde_json::from_str(text).unwrap();
+        assert!(read.infrared_dust.enabled);
+        assert_eq!(read.infrared_dust.sensitivity, 40.);
+        read.validate().unwrap();
+        let written = serde_json::to_value(&read).unwrap();
+        assert_eq!(written["infrared_dust"]["mode"], "deep");
+    }
+
+    /// How 0.10.0 and 0.11.0, which predate Infrared Dust Removal, read a recipe
+    /// holding it: as a top-level setting they don't know (their `Recipe` flattens
+    /// unknown members into `unknown`, and `infrared_dust` isn't among their
+    /// obsolete settings), kept and written back as it was. They render the dust
+    /// untreated.
+    #[test]
+    fn a_release_before_infrared_dust_removal_keeps_it_as_an_unknown_setting() {
+        use crate::model::infrared_dust::InfraredDust;
+        #[derive(Deserialize, Serialize)]
+        struct Older {
+            exposure: f32,
+            #[serde(flatten)]
+            unknown: std::collections::BTreeMap<String, serde_json::Value>,
+        }
+        let healed = Recipe {
+            exposure: 0.25,
+            infrared_dust: InfraredDust::new(true, 65.),
+            ..Default::default()
+        };
+        let written = serde_json::to_value(&healed).unwrap();
+        let older: Older = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(older.unknown["infrared_dust"], written["infrared_dust"]);
+        assert!(!crate::model::saved_format::is_obsolete("infrared_dust"));
+        let rewritten = serde_json::to_value(&older).unwrap();
+        let back: Recipe = serde_json::from_value(rewritten).unwrap();
+        assert_eq!(back.infrared_dust, healed.infrared_dust);
+    }
+
     /// How a release that predates the conversion reads a recipe holding one: as a
     /// setting it doesn't know, kept and written back as it was, so going back to this
     /// release finds the conversion again. That release renders the scan unconverted.
@@ -2209,6 +2307,7 @@ mod tests {
             Recipe::with_profile_preference(&far, &profiles, ProfilePreference::Rawmakase);
         assert_eq!(far_shot.wb, [1.; 3]);
         let measured = NegativeConversion {
+            decode: Default::default(),
             base: [0.8, 0.5, 0.3],
             dmin: [0.05, 0.1, 0.15],
             dmax: [1.1, 1.3, 1.4],

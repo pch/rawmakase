@@ -53,12 +53,22 @@ const VERSION: i64 = 1;
 //     Profile Corrections on render with; and a profile that keeps the camera's
 //     distortion (PreferMetadataDistort) continues that table past the corner when it
 //     zooms out.
-const GENERATION: i64 = 18;
+// 19: Sony's tables standing in for an Adobe profile are framed as that profile is,
+//     which photos from E-mount bodies with Enable Profile Corrections on and no
+//     matching imported profile render with a different frame.
+const GENERATION: i64 = 19;
 // 3: a JPEG, PNG or TIFF is converted from its embedded ICC profile.
 // 4: the one engine, as `GENERATION` 3.
 // 5: an edited JPEG, PNG or TIFF renders from the scene its rendering is of.
 // 6: Highlights, as `GENERATION` 6.
 const RASTER_GENERATION: i64 = 6;
+/// A TIFF's thumbnails and previews: a generation ahead of the other rendered
+/// formats', since a scan SilverFast declares linear decodes as linear light rather
+/// than as sRGB (`raster::linear_scan`), which its thumbnails and edited previews show
+/// differently. Which TIFFs are such scans only the file says, and a preview's
+/// freshness is told without reading it, so every TIFF's are made again once; JPEGs,
+/// PNGs and the other formats keep theirs.
+const TIFF_GENERATION: i64 = RASTER_GENERATION + 1;
 /// The oldest generation whose RAW thumbnails without a tag, the file's
 /// embedded preview (the camera's JPEG, or the JPEG XL Lightroom writes into a
 /// DNG), are still made as this build makes them. Such a preview is not an
@@ -150,7 +160,9 @@ impl Previews {
 // 15: the EOS Rebel T8i as the EOS 850D, as `GENERATION` 17.
 // 16: the file's lateral CA and the camera's distortion past the corner beside an
 //     imported Adobe profile, as `GENERATION` 18.
-const SIZED_GENERATION: i64 = 16;
+// 17: the framing of Sony's tables standing in for an Adobe profile, as `GENERATION`
+//     19.
+const SIZED_GENERATION: i64 = 17;
 const SIZED_QUALITY: u8 = 85;
 /// Tables added after version 1, created on open so older builds, which ignore
 /// them, keep opening the file.
@@ -233,9 +245,20 @@ fn tagged(path: &Path, tag: &str) -> String {
 fn generation(path: &Path) -> i64 {
     if crate::storage::is_raw(path) {
         GENERATION
+    } else if is_tiff(path) {
+        TIFF_GENERATION
     } else {
         RASTER_GENERATION
     }
+}
+/// Whether `path` is named as a TIFF ([`TIFF_GENERATION`]).
+fn is_tiff(path: &Path) -> bool {
+    crate::storage::RasterFormat::of(path) == Some(crate::storage::RasterFormat::Tiff)
+}
+/// The generation a Standard or 1:1 preview of `path` is made in now: a TIFF's a
+/// generation ahead, as its thumbnails are ([`TIFF_GENERATION`]).
+fn sized_generation(path: &Path) -> i64 {
+    SIZED_GENERATION + i64::from(is_tiff(path))
 }
 /// What a `previews` row is a thumbnail of, as its key and the family stored
 /// with it tell: the file, and the edit it was rendered with, if any.
@@ -604,7 +627,7 @@ impl PreviewCache {
                 params![&source, identity, kind.code()],
             );
         };
-        if generation != SIZED_GENERATION || stale(path, size, &modified) {
+        if generation != sized_generation(path) || stale(path, size, &modified) {
             forget();
             return Ok(None);
         }
@@ -648,7 +671,7 @@ impl PreviewCache {
             )
             .optional()?;
         Ok(row.is_some_and(|(size, modified, generation, edge)| {
-            generation == SIZED_GENERATION
+            generation == sized_generation(path)
                 && edge >= requested_edge
                 && !stale(path, size, &modified)
         }))
@@ -687,7 +710,7 @@ impl PreviewCache {
                 kind.code(),
                 stamp.size as i64,
                 stamp.modified_ns.to_string(),
-                SIZED_GENERATION,
+                sized_generation(path),
                 requested_edge,
                 image.width(),
                 image.height(),
@@ -1907,6 +1930,54 @@ mod tests {
         // Offline, the embedded preview still shows.
         std::fs::remove_file(&raw)?;
         assert!(cache.load(&raw)?.is_some());
+        Ok(())
+    }
+    /// A TIFF's thumbnails, edited thumbnails and built previews made before linear
+    /// scans decoded as linear light are made again; a JPEG's and a RAW's stay, and
+    /// a TIFF's made since stay too.
+    #[test]
+    fn a_tiffs_previews_from_before_linear_scans_are_made_again() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let tiff = d.path().join("scan.tif");
+        let jpeg = d.path().join("photo.jpg");
+        let raw = d.path().join("photo.ARW");
+        for path in [&tiff, &jpeg, &raw] {
+            std::fs::write(path, b"original")?;
+        }
+        let mut cache = PreviewCache::open(&d.path().join("previews.sqlite3"))?;
+        let im = image::RgbImage::new(8, 8);
+        for path in [&tiff, &jpeg, &raw] {
+            let stamp = Stamp::read(path)?;
+            cache.store(path, &stamp, &im)?;
+            store_variant(&mut cache, path, &family(1), "-fit")?;
+            cache.store_sized(path, "edit-1", PreviewKind::Standard, &stamp, 2048, &im)?;
+        }
+        let fresh = |cache: &PreviewCache, path: &Path| -> Result<[bool; 3]> {
+            Ok([
+                cache.load(path)?.is_some(),
+                cache
+                    .load_tagged(path, &format!("{}-fit", family(1)))?
+                    .is_some(),
+                cache
+                    .load_sized(path, "edit-1", PreviewKind::Standard)?
+                    .is_some(),
+            ])
+        };
+        assert_eq!(fresh(&cache, &tiff)?, [true; 3]);
+        // As the release before this one stored them.
+        for (path, thumbnails) in [(&tiff, RASTER_GENERATION), (&jpeg, RASTER_GENERATION)] {
+            cache.db.execute(
+                "UPDATE previews SET generation=?2 WHERE source_path=?1 OR source_path LIKE ?3",
+                params![key(path), thumbnails, format!("{}#%", key(path))],
+            )?;
+            cache.db.execute(
+                "UPDATE sized_previews SET generation=?2 WHERE source_path=?1",
+                params![key(path), SIZED_GENERATION],
+            )?;
+        }
+        assert_eq!(fresh(&cache, &tiff)?, [false; 3]);
+        assert_eq!(fresh(&cache, &jpeg)?, [true; 3]);
+        assert_eq!(fresh(&cache, &raw)?, [true; 3]);
         Ok(())
     }
     /// Each saved edit leaves its own previews; a file keeps those of the

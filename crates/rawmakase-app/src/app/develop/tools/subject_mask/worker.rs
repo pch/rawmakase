@@ -1,6 +1,6 @@
 //! The thread that does the pixel work on either side of a mask request
 //! ([`Worker::call`]): rendering the photo as the generator sees it into the
-//! request's buffers ([`render_input`]), and copying the coverage out of them
+//! request's buffers ([`render_input_region`]), and copying the coverage out of them
 //! and keeping it as an unsaved raster ([`keep`],
 //! [`crate::app::extensions::mask_generator`]). Neither runs on the UI thread;
 //! the models run in the generator's program.
@@ -120,28 +120,49 @@ fn run(inbox: mpsc::Receiver<Message>) {
     }
 }
 
-/// The photo as a mask generator sees it ([`crate::develop::masks::selection_input`]):
-/// its width, height and 8-bit sRGB pixels, at most
-/// [`SELECTION_INPUT_EDGE`](crate::develop::masks::SELECTION_INPUT_EDGE) on the
-/// long side. Fails with [`Failure::Cancelled`] once `cancel` is raised.
-pub fn render_input(
+/// The photo as a mask generator sees it: either the whole photo
+/// ([`crate::develop::masks::selection_input`]) or, when `focus` is small
+/// enough ([`crate::develop::masks::selection_input_region`]), a crop around
+/// it rendered from the full-resolution photo, with its
+/// [`SelectionCrop`](crate::develop::masks::SelectionCrop). Fails with
+/// [`Failure::Cancelled`] once `cancel` is raised.
+pub fn render_input_region(
     image: &CameraImage,
     recipe: &Recipe,
+    focus: Option<crate::develop::masks::SelectionFocus>,
     cancel: &AtomicBool,
-) -> Result<(u32, u32, Vec<u8>), Failure> {
+) -> Result<
+    (
+        u32,
+        u32,
+        Vec<u8>,
+        Option<crate::develop::masks::SelectionCrop>,
+    ),
+    Failure,
+> {
     let cancelled = || cancel.load(Ordering::Relaxed);
     if cancelled() {
         return Err(Failure::Cancelled);
     }
-    let input = crate::develop::masks::selection_input(image, recipe, Cancel::new(cancel))
-        .map_err(|e| {
-            if cancelled() {
-                Failure::Cancelled
-            } else {
-                Failure::Failed(format!("{e:#}"))
-            }
-        })?;
-    Ok((input.width, input.height, input.rgb8()))
+    let mapped = |e: anyhow::Error| {
+        if cancelled() {
+            Failure::Cancelled
+        } else {
+            Failure::Failed(format!("{e:#}"))
+        }
+    };
+    let (input, crop) = match focus {
+        Some(focus) => {
+            crate::develop::masks::selection_input_region(image, recipe, focus, Cancel::new(cancel))
+                .map_err(mapped)?
+        }
+        None => (
+            crate::develop::masks::selection_input(image, recipe, Cancel::new(cancel))
+                .map_err(mapped)?,
+            None,
+        ),
+    };
+    Ok((input.width, input.height, input.rgb8(), crop))
 }
 
 /// Keeps a coverage of `width` by `height` as an unsaved raster from
@@ -170,5 +191,7 @@ pub fn keep(
         width,
         height,
         source,
+        candidate: None,
+        candidates: None,
     })
 }

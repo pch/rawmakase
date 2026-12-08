@@ -559,3 +559,38 @@ fn shots_of_the_reference_card_in_develop() {
         },
     );
 }
+
+/// The reference card over Develop, searched for its zoom rows, the wheel and
+/// trackpad gestures among them:
+/// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
+#[test]
+fn shots_of_the_reference_cards_zoom_rows_in_develop() {
+    use crate::app::testing::blue_image;
+    crate::app::ui::shots::shot(
+        "reference-card-develop-zoom",
+        egui::vec2(1300., 1000.),
+        |e, ctx| {
+            e.core.module = Module::Develop;
+            e.onboarding.visible = false;
+            e.core.document.metadata = Some(blue_image().metadata.clone());
+            e.core.document.set_image(blue_image());
+            e.view.shortcuts = true;
+            ctx.data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("keyboard-shortcuts-query"),
+                    "zoom".to_string(),
+                )
+            });
+        },
+        |e, ctx| {
+            let mut ui = egui::Ui::new(
+                ctx.clone(),
+                egui::Id::new("reference-card-shot"),
+                egui::UiBuilder::new()
+                    .layer_id(egui::LayerId::background())
+                    .max_rect(ctx.content_rect()),
+            );
+            e.draw(&mut ui);
+        },
+    );
+}

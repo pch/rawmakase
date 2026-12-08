@@ -325,6 +325,7 @@ mod known_groups {
                             SettingGroup::AiDenoise
                                 | SettingGroup::HighDynamicRange
                                 | SettingGroup::NegativeConversion
+                                | SettingGroup::InfraredDustRemoval
                         )
                     })
                     .collect::<Vec<_>>()
@@ -399,6 +400,13 @@ pub struct Session {
     /// The panels Develop and the Library show; all of them by default.
     #[serde(default, deserialize_with = "lenient_panels")]
     pub panels: WorkspacePanels,
+    /// The user floated the Masks list when there are masks and room to show it.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub masks_floating: bool,
     /// The first-run setup was completed; until then it opens on launch.
     #[serde(default, deserialize_with = "lenient")]
     pub onboarding_done: bool,
@@ -500,7 +508,8 @@ pub struct Session {
     /// with only the groups releases before AI Denoise know (an unknown one makes them
     /// drop the whole session) and read leniently, skipping names this release does
     /// not know; AI Denoise's group is in `copy_ai_denoise`, High Dynamic Range's in
-    /// `copy_hdr`, Negative Conversion's in `copy_negative`.
+    /// `copy_hdr`, Negative Conversion's in `copy_negative`, Infrared Dust Removal's in
+    /// `copy_infrared_dust`.
     #[serde(default, with = "known_groups")]
     pub copy_groups: Option<crate::model::settings_groups::GroupSelection>,
     /// The groups Synchronize Settings applied last time, which Auto Sync applies;
@@ -541,6 +550,14 @@ pub struct Session {
         skip_serializing_if = "Option::is_none"
     )]
     pub copy_negative: Option<bool>,
+    /// Whether Copy Settings includes Infrared Dust Removal, apart from `copy_groups`;
+    /// off until chosen.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub copy_infrared_dust: Option<bool>,
     /// Develop's Presets panel shows its presets as a list of names rather than
     /// as thumbnails of the photo.
     #[serde(
@@ -732,6 +749,12 @@ impl Session {
             GroupInclusion::Excluded
         };
         groups.set(SettingGroup::NegativeConversion, inclusion);
+        let inclusion = if self.copy_infrared_dust.unwrap_or(false) {
+            GroupInclusion::Included
+        } else {
+            GroupInclusion::Excluded
+        };
+        groups.set(SettingGroup::InfraredDustRemoval, inclusion);
         Some(groups)
     }
     /// The Thumbnail Cache size in MiB, or the default when none in
@@ -1250,11 +1273,13 @@ mod copy_groups_tests {
             groups.set(SettingGroup::AiDenoise, inclusion);
             groups.set(SettingGroup::HighDynamicRange, inclusion);
             groups.set(SettingGroup::NegativeConversion, inclusion);
+            groups.set(SettingGroup::InfraredDustRemoval, inclusion);
             let session = Session {
                 copy_groups: Some(groups.clone()),
                 copy_ai_denoise: Some(groups.contains(SettingGroup::AiDenoise)),
                 copy_hdr: Some(groups.contains(SettingGroup::HighDynamicRange)),
                 copy_negative: Some(groups.contains(SettingGroup::NegativeConversion)),
+                copy_infrared_dust: Some(groups.contains(SettingGroup::InfraredDustRemoval)),
                 ..Default::default()
             };
             let json = serde_json::to_value(&session).unwrap();
@@ -1269,6 +1294,11 @@ mod copy_groups_tests {
                 "{names:?}"
             );
             assert_eq!(json["copy_negative"], included);
+            assert!(
+                !names.iter().any(|n| n == "infrared_dust_removal"),
+                "{names:?}"
+            );
+            assert_eq!(json["copy_infrared_dust"], included);
             assert!(names.iter().any(|n| n == "color_noise_reduction"));
             let read: Session = serde_json::from_value(json).unwrap();
             assert_eq!(read.copy_groups(), Some(groups));
@@ -1282,6 +1312,8 @@ mod copy_groups_tests {
         assert!(groups.contains(SettingGroup::AiDenoise));
         assert!(groups.contains(SettingGroup::HighDynamicRange));
         assert!(groups.contains(SettingGroup::NegativeConversion));
+        // Infrared Dust Removal is chosen by hand.
+        assert!(!groups.contains(SettingGroup::InfraredDustRemoval));
         assert!(!groups.contains(SettingGroup::Contrast));
     }
 }

@@ -133,6 +133,7 @@ fn everything_changed() -> Recipe {
         dmax: [1.2, 1.3, 1.4],
         ..crate::model::negative::NegativeConversion::new(crate::model::negative::FilmType::Colour)
     });
+    r.infrared_dust = crate::model::infrared_dust::InfraredDust::new(true, 70.);
     r.unknown
         .insert("from_a_newer_release".into(), Value::Bool(true));
     let e = &mut r.effects;
@@ -1358,6 +1359,140 @@ fn the_negative_conversion_group_moves_the_conversion_and_nothing_else() {
         out.notes,
         vec!["Negative Conversion applies to RAW and rendered files separately".to_string()]
     );
+}
+
+/// Infrared Dust Removal's group carries the switch and the sensitivity, and only
+/// them: a roll shares them, where spots belong to their frame, so Spot Removal
+/// leaves them and they leave the spots. Paste leaves the group out until it is
+/// chosen; a preset's Amount doesn't scale it.
+#[test]
+fn the_infrared_dust_group_moves_its_setting_and_nothing_else() {
+    let m = camera("Fujifilm", "X100F");
+    let target = Target {
+        metadata: &m,
+        profiles: &[],
+    };
+    let source = everything_changed();
+    let moved = |group| {
+        let mut selection = GroupSelection::none();
+        selection.set(group, GroupInclusion::Included);
+        let to = Recipe::default();
+        let out = transfer(
+            from(&source, &m),
+            &to,
+            &selection,
+            target,
+            &crate::lens::lensfun::installed::Handle::none(),
+        );
+        (changed(&to, &out.recipe), out.recipe)
+    };
+    let (names, recipe) = moved(SettingGroup::InfraredDustRemoval);
+    assert_eq!(names, BTreeSet::from(["infrared_dust".to_string()]));
+    assert_eq!(recipe.infrared_dust, source.infrared_dust);
+    let (names, recipe) = moved(SettingGroup::SpotRemoval);
+    assert!(!names.contains("infrared_dust"), "{names:?}");
+    assert_eq!(recipe.infrared_dust, Recipe::default().infrared_dust);
+    assert!(!GroupSelection::default().contains(SettingGroup::InfraredDustRemoval));
+    assert!(!SettingGroup::InfraredDustRemoval.scales_with_amount());
+}
+
+/// A conversion moves between rendered scans in the light it was measured in. One
+/// measured on an ordinary TIFF (as sRGB) and pasted onto a scan SilverFast declares
+/// linear renders the same decoded light the same there, rather than being taken for
+/// an earlier release's levels and carried again; one an earlier release saved on a
+/// linear scan is carried on its own photo before it goes to an ordinary TIFF, and
+/// once only onto another linear scan. Between ordinary photos it moves as it is.
+#[test]
+fn a_conversion_moves_between_rendered_scans_in_the_light_it_was_measured_in() {
+    use crate::model::negative::{FilmType, NegativeConversion};
+    let ordinary = jpeg();
+    let linear = Metadata {
+        linear_scan: true,
+        ..jpeg()
+    };
+    let mut selection = GroupSelection::none();
+    selection.set(SettingGroup::NegativeConversion, GroupInclusion::Included);
+    let measured = NegativeConversion::from_levels(FilmType::Colour, [0.4; 3], [1.4; 3]);
+    let source = Recipe {
+        negative: Some(measured.clone()),
+        ..Default::default()
+    };
+    let moved = |from_m: &Metadata, to_m: &Metadata| {
+        transfer(
+            from(&source, from_m),
+            &Recipe::for_rendered(to_m),
+            &selection,
+            Target {
+                metadata: to_m,
+                profiles: &[],
+            },
+            &crate::lens::lensfun::installed::Handle::none(),
+        )
+        .recipe
+        .negative
+        .unwrap()
+    };
+    // What decoded light renders at through a conversion on its photo.
+    let light = [0.1053029f32; 3];
+    let rendered = |n: &NegativeConversion, m: &Metadata| {
+        let n = n.for_photo(m);
+        n.levels()
+            .render(std::array::from_fn(|c| (n.base[c] / light[c]).log10()))
+    };
+    let was = rendered(&measured, &ordinary);
+    let pasted = moved(&ordinary, &linear);
+    let is = rendered(&pasted, &linear);
+    assert!(
+        (0..3).all(|c| (is[c] - was[c]).abs() < 1e-4),
+        "{was:?} -> {is:?}: {pasted:?}"
+    );
+    // An earlier release's levels on a linear scan, onto an ordinary TIFF.
+    assert_eq!(moved(&linear, &ordinary), measured.for_photo(&linear));
+    // Onto another linear scan: carried once.
+    let twice = moved(&linear, &linear);
+    assert_eq!(twice.for_photo(&linear), measured.for_photo(&linear));
+    // Between ordinary photos, as it is.
+    assert_eq!(moved(&ordinary, &ordinary), measured);
+}
+
+/// Between a RAW and a rendered file the target keeps its own conversion even when
+/// the two are equal: the same saved values are in light the two don't share, so a
+/// linear scan's isn't carried onto the RAW and the RAW's isn't marked as of the
+/// scan's current decode. Equal, there is nothing to say.
+#[test]
+fn a_raw_and_a_rendered_file_keep_their_own_conversions_even_when_equal() {
+    use crate::model::negative::{FilmType, NegativeConversion};
+    let raw = camera("Fujifilm", "X100F");
+    let linear = Metadata {
+        linear_scan: true,
+        ..jpeg()
+    };
+    let mut selection = GroupSelection::none();
+    selection.set(SettingGroup::NegativeConversion, GroupInclusion::Included);
+    let n = NegativeConversion::from_levels(FilmType::Colour, [0.4; 3], [1.4; 3]);
+    let recipe = Recipe {
+        negative: Some(n.clone()),
+        ..Default::default()
+    };
+    for (source, target) in [(&linear, &raw), (&raw, &linear)] {
+        let out = transfer(
+            from(&recipe, source),
+            &recipe,
+            &selection,
+            Target {
+                metadata: target,
+                profiles: &[],
+            },
+            &crate::lens::lensfun::installed::Handle::none(),
+        );
+        assert_eq!(
+            out.recipe.negative,
+            Some(n.clone()),
+            "{}",
+            target.linear_scan
+        );
+        assert!(out.notes.is_empty(), "{:?}", out.notes);
+    }
 }
 
 /// What a colour negative conversion turned on over RAWmakase Color brings another

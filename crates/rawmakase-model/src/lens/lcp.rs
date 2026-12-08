@@ -41,6 +41,29 @@ fn camera_centre(m: &Metadata) -> [f32; 2] {
 fn camera_lens(m: &Metadata) -> Option<&LensCorrection> {
     (m.lens_stand_in.as_ref().or(m.lens.as_ref())).filter(|l| l.distortion.is_some())
 }
+/// The camera's fuller data ([`Metadata::lens_stand_in`], Sony's tables) as it renders
+/// in place of the Adobe profile Lightroom would use, when `rendered` is that data and
+/// the file's own correction has no distortion (Sony's bodies with interchangeable
+/// lenses, and the RX1 series): its distortion continued past the corner, as
+/// [`correction_from`] continues it for a profile with PreferMetadataDistort, which
+/// keeps this same table. The renderer frames it as it frames that profile
+/// ([`LensCorrection::profile_fill_scale`]), so a photo frames alike with and without
+/// the profile imported. `None` for any other correction: where the file's own
+/// correction carries the distortion (Sony's compacts), the table renders with its own
+/// framing, which is the camera's.
+pub fn stand_in_as_profile(m: &Metadata, rendered: &LensCorrection) -> Option<LensCorrection> {
+    let stand_in = m.lens_stand_in.as_ref().filter(|s| *s == rendered)?;
+    if m.lens.as_ref().is_some_and(|l| l.distortion.is_some()) {
+        return None;
+    }
+    let table = stand_in.distortion.as_ref()?;
+    let size = [m.width as f32, m.height as f32];
+    let end = stand_in.reach(size) * LensCorrection::ADOBE_MAX_FILL;
+    Some(LensCorrection {
+        distortion: Some(extend_builtin(table, end)),
+        ..stand_in.clone()
+    })
+}
 
 fn key(s: &str) -> String {
     s.to_ascii_lowercase()
@@ -520,7 +543,7 @@ impl Profiles {
     }
     /// No imported profiles at all.
     pub fn none() -> Self {
-        Self::in_dirs(Vec::new())
+        Self::fixed(Arc::new(Library::default()))
     }
     /// The folders searched, in order.
     pub fn dirs(&self) -> &[PathBuf] {
@@ -885,6 +908,9 @@ impl LibraryCache {
     }
     /// The profiles in `dirs` as the files are now.
     fn current(&self, dirs: &[PathBuf], at: Option<&index::IndexAt>) -> Arc<Library> {
+        if dirs.is_empty() {
+            return Arc::new(Library::default());
+        }
         self.current_at(dirs, at, Instant::now(), SystemTime::now())
     }
     /// [`Self::current`] at monotonic time `now` and wall-clock time `wall`.
@@ -1329,6 +1355,90 @@ mod tests {
             d.eval(r),
             values[32]
         );
+    }
+    /// Sony's tables standing in for a profile carry the distortion a profile with
+    /// `PreferMetadataDistort` keeps, so they render it as that profile does: the same
+    /// table about the same centre, continued as far past the corner, and the same
+    /// frame at any Distortion amount.
+    #[test]
+    fn stand_in_as_profile_matches_the_profile_that_keeps_its_distortion() {
+        let text = test_profile("Testcam", "20mm F4", "Adobe (Testcam 20mm F4)", 0., 0.).replace(
+            r#"stCamera:SensorFormatFactor="1""#,
+            r#"stCamera:SensorFormatFactor="1" stCamera:PreferMetadataDistort="True""#,
+        );
+        let entries = parse(&text).unwrap();
+        let knots: Vec<f32> = (0..=32).map(|i| i as f32 / 32.).collect();
+        let values: Vec<f32> = knots.iter().map(|r| 1. - 0.12 * r * r).collect();
+        let ca = Radial::new(vec![0., 1.], vec![1., 1.0005]).unwrap();
+        let stand_in = LensCorrection {
+            source: LensCorrection::SONY_BUILTIN.into(),
+            default_on: true,
+            vignetting: Radial::new(vec![0., 1.], vec![1., 1.6]),
+            distortion: Radial::new(knots, values),
+            chromatic: Some([ca.clone(), ca]),
+            centre: [0.502, 0.497],
+            ..Default::default()
+        };
+        // What Lightroom always applies on an E-mount body: the lateral CA alone.
+        let always = LensCorrection {
+            vignetting: None,
+            distortion: None,
+            ..stand_in.clone()
+        };
+        let mut m = Metadata {
+            make: "Testcam".into(),
+            model: "X".into(),
+            lens_model: "20mm F4".into(),
+            focal: 20.,
+            aperture: 4.,
+            width: 6000,
+            height: 4000,
+            crop_left: 12,
+            crop_top: 8,
+            crop_width: 5976,
+            crop_height: 3984,
+            lens: Some(always.clone()),
+            lens_stand_in: Some(stand_in.clone()),
+            ..Default::default()
+        };
+        let profile = correction(&entries, &m).expect("a correction");
+        let rendered = stand_in_as_profile(&m, &stand_in).expect("the stand-in");
+        assert_eq!(rendered.distortion, profile.distortion);
+        assert_ne!(rendered.distortion, stand_in.distortion);
+        assert_eq!(rendered.centre, profile.centre);
+        // Everything but the distortion's continuation is the stand-in's own.
+        assert_eq!(
+            LensCorrection {
+                distortion: stand_in.distortion.clone(),
+                ..rendered.clone()
+            },
+            stand_in
+        );
+        let (size, frame) = ([6000., 4000.], [12., 8., 5988., 3992.]);
+        for amount in [0.5, 1., 1.107_027, 2.] {
+            let fill = rendered.profile_fill_scale(amount, size, frame);
+            assert_eq!(fill, profile.fill_scale(amount, size, frame), "{amount}");
+            assert!(fill > 1., "{amount}: {fill}");
+            // Its own source's rule zooms in only where it has to: never for a barrel.
+            assert_eq!(rendered.fill_scale(amount, size, frame), 1., "{amount}");
+        }
+        // Only the stand-in itself: not the profile in use, nor the file's own CA with
+        // Enable Profile Corrections off.
+        assert!(stand_in_as_profile(&m, &profile).is_none());
+        assert!(stand_in_as_profile(&m, &always).is_none());
+        // A compact's own correction carries the distortion, with the camera's framing.
+        m.lens = Some(LensCorrection {
+            vignetting: None,
+            ..stand_in.clone()
+        });
+        assert!(stand_in_as_profile(&m, &stand_in).is_none());
+        // Tables without distortion frame nothing.
+        m.lens = Some(always);
+        m.lens_stand_in = Some(LensCorrection {
+            distortion: None,
+            ..stand_in
+        });
+        assert!(stand_in_as_profile(&m, m.lens_stand_in.as_ref().unwrap()).is_none());
     }
     /// A camera distortion table whose end tangent drops below `Radial::VALUES` before
     /// `ADOBE_MAX_FILL` stops at the valid bound and keeps its correction usable.

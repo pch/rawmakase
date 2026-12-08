@@ -111,6 +111,13 @@ pub(crate) fn halve(
 /// gives its red, its blue and the mean of its greens; another pattern is
 /// demosaiced in full and the block's pixels averaged.
 pub(crate) fn half(cfa: &Cfa) -> (usize, usize, Vec<[f32; 3]>) {
+    #[cfg(target_arch = "wasm32")]
+    if !cfa.is_bayer()
+        && let Some(third) = xtrans_third(cfa)
+    {
+        return third;
+    }
+
     let (w, h) = (cfa.width.div_ceil(2), cfa.height.div_ceil(2));
     // The block's corner, inside the image.
     let start = |i: usize, n: usize| half_block(i, n).start;
@@ -141,6 +148,74 @@ pub(crate) fn half(cfa: &Cfa) -> (usize, usize, Vec<[f32; 3]>) {
         .2
     };
     (w, h, pixels)
+}
+
+/// Fast 3×3 block decode for Fujifilm X-Trans sensors in single-threaded WASM.
+///
+/// Every 3×3 tile of the 6×6 X-Trans CFA holds all three channels (5 G, 2 R, 2 B),
+/// producing 2000–2576 px on 24–40 MP sensors (still above the 1600 px web preview)
+/// in a single pass (~20 ms, ~10× less peak memory) instead of running the full
+/// 4-direction X-Trans demosaic on all 24–40 M pixels on one WASM thread.
+/// Desktop builds never call this and continue to run full `xtrans::demosaic`.
+#[cfg(any(target_arch = "wasm32", test))]
+fn xtrans_third(cfa: &Cfa) -> Option<(usize, usize, Vec<[f32; 3]>)> {
+    if cfa.width < 3 || cfa.height < 3 {
+        return None;
+    }
+    // Verify that every 3×3 window at any 6×6 phase contains all three channels
+    // (including shifted trailing blocks when width/height is not a multiple of 3).
+    for py in 0..PATTERN {
+        for px in 0..PATTERN {
+            let mut has = [false; 3];
+            for dy in 0..3 {
+                for dx in 0..3 {
+                    has[usize::from(cfa.color(px + dx, py + dy))] = true;
+                }
+            }
+            if !has.into_iter().all(|present| present) {
+                return None;
+            }
+        }
+    }
+
+    let w = cfa.width.div_ceil(3);
+    let h = cfa.height.div_ceil(3);
+    let stride = cfa.width;
+    let mut pixels = Vec::with_capacity(w * h);
+    for by in 0..h {
+        let y0 = (by * 3).min(cfa.height - 3);
+        for bx in 0..w {
+            let x0 = (bx * 3).min(cfa.width - 3);
+            let mut sum = [0f32; 3];
+            let mut count = [0u32; 3];
+            for y in y0..y0 + 3 {
+                let row = y * stride;
+                for x in x0..x0 + 3 {
+                    let c = usize::from(cfa.color(x, y));
+                    sum[c] += cfa.data[row + x];
+                    count[c] += 1;
+                }
+            }
+            pixels.push([
+                if count[0] > 0 {
+                    (sum[0] / count[0] as f32).max(0.)
+                } else {
+                    0.
+                },
+                if count[1] > 0 {
+                    (sum[1] / count[1] as f32).max(0.)
+                } else {
+                    0.
+                },
+                if count[2] > 0 {
+                    (sum[2] / count[2] as f32).max(0.)
+                } else {
+                    0.
+                },
+            ]);
+        }
+    }
+    Some((w, h, pixels))
 }
 
 pub(crate) fn demosaic(cfa: &Cfa) -> Vec<[f32; 3]> {
@@ -1029,5 +1104,45 @@ mod tests {
                 assert_eq!(reduced[y * hw + x], expected, "block ({x}, {y})");
             }
         }
+    }
+
+    #[test]
+    fn wasm_xtrans_third_preserves_flat_color_handles_odd_sizes_and_rejects_invalid_cfa() {
+        let pattern = xtrans_pattern();
+        let (w, h) = (19usize, 14usize); // non-multiples of 3
+        let target = [0.62f32, 0.41, 0.23];
+        let mut data = vec![0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let c = pattern[(y % PATTERN) * PATTERN + (x % PATTERN)] as usize;
+                data[y * w + x] = target[c];
+            }
+        }
+        let cfa = Cfa {
+            data: &data,
+            width: w,
+            height: h,
+            pattern: &pattern,
+            white: [1.; 3],
+        };
+        let (tw, th, pixels) = xtrans_third(&cfa).expect("valid X-Trans should succeed");
+        assert_eq!((tw, th), (w.div_ceil(3), h.div_ceil(3)));
+        assert_eq!(pixels.len(), tw * th);
+        for px in &pixels {
+            for c in 0..3 {
+                assert!((px[c] - target[c]).abs() < 1e-6, "got {px:?}");
+            }
+        }
+
+        // An all-green pattern lacks R and B and must return None.
+        let bad_pattern = [1u8; PATTERN * PATTERN];
+        let bad_cfa = Cfa {
+            data: &data,
+            width: w,
+            height: h,
+            pattern: &bad_pattern,
+            white: [1.; 3],
+        };
+        assert!(xtrans_third(&bad_cfa).is_none());
     }
 }

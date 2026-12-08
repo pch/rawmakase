@@ -217,6 +217,7 @@ fn gpu_clarity_reconstructs_fine_edges_like_the_cpu() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let samples = Arc::new(Samples {
         width: w,
@@ -338,6 +339,7 @@ fn gpu_measured_tails_match_cpu_globally_and_in_masks() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let samples = Arc::new(Samples {
         width: 240,
@@ -547,6 +549,7 @@ fn gpu_preview_preserves_regions_spatial_effects_and_falls_back() -> Result<()> 
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let mut renderer = PreviewRenderer::with_gpu(&Default::default());
     assert!(
@@ -705,6 +708,7 @@ fn a_region_beyond_the_gpu_limits_renders_on_the_cpu_and_keeps_the_gpu() {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     p.render(&image, &Recipe::default(), 0, None, Cancel::new(&cancel))
         .unwrap();
@@ -749,6 +753,7 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     // The same with its darkest level lifted to about 2^-6, where Camera Raw's default
     // black adapts to it (`GlobalTone`'s default black).
@@ -1014,6 +1019,7 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
         // Valid extreme channel range whose dark pixels hit the exponent clamp.
         recipes.push(Recipe {
             negative: Some(NegativeConversion {
+                decode: Default::default(),
                 film: FilmType::Colour,
                 base: [1.; 3],
                 dmin: [0.; 3],
@@ -1050,6 +1056,7 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
     // their prints have no lift.
     let dim = Recipe {
         negative: Some(crate::model::negative::NegativeConversion {
+            decode: Default::default(),
             film: crate::model::negative::FilmType::Colour,
             base: [1.25; 3],
             dmin: [0.05; 3],
@@ -1326,6 +1333,7 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let profile = CameraProfile::camera_matrix_default(&metadata)
         .unwrap()
@@ -1604,6 +1612,7 @@ fn panning_never_writes_the_drawn_region() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let recipe = Recipe {
         profile: Some(std::sync::Arc::new(
@@ -1700,6 +1709,7 @@ fn gpu_masks_match_cpu_pixel_stage() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     let n = 4000;
     let samples = Arc::new(Samples {
@@ -1967,6 +1977,7 @@ fn the_device_lets_go_of_a_photo_left_when_the_next_render_uploads_none() -> Res
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let profile = CameraProfile::camera_matrix_default(&metadata)
         .unwrap()
@@ -2058,6 +2069,7 @@ fn kept_stages_present_the_frames_of_a_fresh_renderer() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     let profile = CameraProfile::camera_matrix_default(&metadata)
         .unwrap()
@@ -2149,6 +2161,7 @@ fn an_unsubmitted_pass_leaves_its_kept_colour_unwritten() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let samples = |step: usize| {
         Arc::new(Samples {
@@ -2460,6 +2473,7 @@ fn check_lens_render(
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let cancel = AtomicBool::new(false);
     let mut cpu = PreviewRenderer::default();
@@ -2592,6 +2606,7 @@ fn hdr_fixture() -> (
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let samples = std::sync::Arc::new(Samples {
         width: w,
@@ -3238,6 +3253,7 @@ fn hdr_file_fixture() -> crate::camera_data::CameraImage {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }
     .with_hdr(std::sync::Arc::new(hdr))
     .unwrap()
@@ -3457,6 +3473,7 @@ fn gpu_local_laplacian_guided_upsampling_matches_cpu_across_edges() -> Result<()
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let samples = Arc::new(Samples {
         width: w,
@@ -3603,6 +3620,7 @@ fn preview_renderer_uses_shared_gpu_pyramids_for_nr_and_texture_with_cpu_and_exp
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let profile = Arc::new(CameraProfile::camera_matrix_default(&image.metadata).unwrap());
 
@@ -3980,6 +3998,7 @@ fn rendered_s3_tone_controls_match_cpu_and_preserve_default_identity() -> Result
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let samples = Arc::new(Samples {
         width: w,
@@ -4141,6 +4160,7 @@ fn gpu_rendered_exposure_matches_cpu_and_identity() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     let samples = Arc::new(Samples {
         width: w,
@@ -4391,6 +4411,7 @@ fn sliced_upload_cancellation_and_prompt_release_lifecycle() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let profile = CameraProfile::camera_matrix_default(&metadata)
         .unwrap()
@@ -4590,6 +4611,7 @@ fn gpu_halve_rgb_and_sliced_readback_match_cpu() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     });
     let mut cpu_pyramid = crate::develop::pyramid::Pyramid::new(&photo);
 
@@ -4785,6 +4807,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         }
     };
     let profile = Arc::new(
@@ -5585,6 +5608,7 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let profile = CameraProfile::camera_matrix_default(&metadata)
         .unwrap()
@@ -5688,6 +5712,7 @@ fn a_threshold_view_leaves_no_cpu_denoised_copy_behind() -> Result<()> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     };
     let recipe = Recipe {
         profile: Some(Arc::new(

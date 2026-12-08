@@ -124,7 +124,7 @@ pub const SUBJECT: ModelSpec = ModelSpec {
     mask_size: 256,
     mean: [0.485, 0.456, 0.406],
     std: [0.229, 0.224, 0.225],
-    processing_version: 5,
+    processing_version: 6,
     license: "Apache-2.0 (facebook/sam2.1-hiera-small, weights and code). The ONNX export is \
               the Hugging Face onnx-community's conversion of those weights.",
     attribution: "Segment Anything Model 2 (SAM 2), Ravi et al., Meta AI, 2024, \
@@ -381,7 +381,7 @@ mod tests {
         assert_eq!(SUBJECT.provenance(), "sam2.1-hiera-small@260fd1f0a34e72a3");
         assert_eq!(
             SUBJECT.key(),
-            "sam2.1-hiera-small|260fd1f0a34e72a3dc79a739e563b4facc0ba75504818b433a1f808e66637456|1|5"
+            "sam2.1-hiera-small|260fd1f0a34e72a3dc79a739e563b4facc0ba75504818b433a1f808e66637456|1|6"
         );
         assert_eq!(SKY.provenance(), "upernet-convnext-base@ed75b2ad81ad2099");
         assert_eq!(

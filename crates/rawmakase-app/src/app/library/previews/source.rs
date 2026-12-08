@@ -108,6 +108,9 @@ impl EditSource {
                 if saved.recipe.negative.is_some() {
                     crate::develop::negatives_rendered().hash(&mut h);
                 }
+                if saved.recipe.infrared_dust.enabled {
+                    crate::develop::retouch::infrared::rendered().hash(&mut h);
+                }
             }
             Self::Unreadable(why) => ("unreadable", why).hash(&mut h),
             Self::Lightroom(text) => ("lightroom", text).hash(&mut h),

@@ -57,6 +57,9 @@ pub struct LibraryUiSignals {
     pub gpu_prune_previews: bool,
     pub gpu_prune_screen: bool,
     pub gpu_prune_zoom: bool,
+    /// The defaults photos are developed with changed: Compare looks its
+    /// photos' 1:1 previews up again.
+    pub one_to_one_stale: bool,
     pub display_changed: Option<DisplayProfile>,
     pub renewed_files: Vec<PathBuf>,
     pub open_auto_stack: bool,
@@ -1795,6 +1798,7 @@ impl LibraryCore {
         }
         self.ui_signals.gpu_prune_previews = true;
         self.ui_signals.gpu_prune_screen = true;
+        self.ui_signals.one_to_one_stale = true;
     }
     /// Whether the photo's thumbnail already shows its edit (crop included).
     pub fn has_edited_thumbnail(&self, id: PhotoId) -> bool {

@@ -764,17 +764,11 @@ impl Editor {
             self.view.glide = None;
             pan_over(&mut self.view.zoom, scrolled, under, on_before);
         }
-        // A pinch zooms about the pointer. Not in Crop, which needs the whole
-        // photo in view and would close.
-        let pinched: f32 = ui.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::Zoom(factor) => Some(*factor),
-                    _ => None,
-                })
-                .product()
-        });
+        // A pinch, or Ctrl+wheel (Cmd+wheel on a Mac) as in Lightroom's Loupe,
+        // zooms about the pointer. egui folds both into `zoom_delta`, and Windows
+        // precision touchpads send their pinches as Ctrl+wheel. Not in Crop,
+        // which needs the whole photo in view and would close.
+        let pinched = ui.input(egui::InputState::zoom_delta);
         if pinched != 1.
             && response.hovered()
             && !on_minimap

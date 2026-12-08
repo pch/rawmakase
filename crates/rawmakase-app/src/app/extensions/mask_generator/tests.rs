@@ -80,6 +80,8 @@ fn the_input_identity_covers_the_model_the_generator_and_the_input() {
         },
         image,
         image_key: "k".into(),
+        candidate: None,
+        edge: None,
     };
     let identity = input_identity(&asked, "v1").unwrap();
     assert_ne!(identity, input_identity(&asked, "v2").unwrap());
@@ -171,5 +173,77 @@ fn errors_map_onto_what_the_drawer_says() {
     assert_eq!(
         error(ErrorCode::Exited, "gone"),
         Failure::Failed("gone".into())
+    );
+}
+
+#[test]
+fn remap_input_for_crop_maps_box_and_clicks_into_crop_space() {
+    let input = ViewerInput::Prompt {
+        clicks: vec![Click {
+            x: 0.5,
+            y: 0.5,
+            positive: true,
+        }],
+        bounds: Some(rawmakase_extensions::protocol::viewer::Bounds {
+            x0: 0.45,
+            y0: 0.45,
+            x1: 0.55,
+            y1: 0.55,
+        }),
+    };
+    let remapped = remap_input_for_crop(input, [0.4, 0.4, 0.6, 0.6]);
+    let ViewerInput::Prompt { clicks, bounds } = remapped else {
+        panic!("expected prompt");
+    };
+    assert!((clicks[0].x - 0.5).abs() < 1e-5);
+    assert!((clicks[0].y - 0.5).abs() < 1e-5);
+    let b = bounds.expect("bounds");
+    assert!((b.x0 - 0.25).abs() < 1e-5);
+    assert!((b.y0 - 0.25).abs() < 1e-5);
+    assert!((b.x1 - 0.75).abs() < 1e-5);
+    assert!((b.y1 - 0.75).abs() < 1e-5);
+}
+
+#[test]
+fn selection_focus_uses_box_first_and_viewport_for_contained_clicks() {
+    let view = [0.3, 0.2, 0.6, 0.5];
+    let click_inside = ViewerInput::Prompt {
+        clicks: vec![Click {
+            x: 0.45,
+            y: 0.35,
+            positive: true,
+        }],
+        bounds: None,
+    };
+    assert_eq!(
+        selection_focus(Some(&click_inside), Some(view)),
+        Some(SelectionFocus::Viewport(view))
+    );
+    assert_eq!(selection_focus(Some(&click_inside), None), None);
+
+    // Click outside the viewport falls back to full photo.
+    let click_outside = ViewerInput::Prompt {
+        clicks: vec![Click {
+            x: 0.9,
+            y: 0.9,
+            positive: true,
+        }],
+        bounds: None,
+    };
+    assert_eq!(selection_focus(Some(&click_outside), Some(view)), None);
+
+    // A prompt box always takes precedence over the viewport.
+    let box_prompt = ViewerInput::Prompt {
+        clicks: vec![],
+        bounds: Some(rawmakase_extensions::protocol::viewer::Bounds {
+            x0: 0.4,
+            y0: 0.3,
+            x1: 0.5,
+            y1: 0.4,
+        }),
+    };
+    assert_eq!(
+        selection_focus(Some(&box_prompt), Some(view)),
+        Some(SelectionFocus::Box([0.4, 0.3, 0.5, 0.4]))
     );
 }

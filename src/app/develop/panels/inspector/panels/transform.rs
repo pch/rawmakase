@@ -83,7 +83,28 @@ pub(in crate::app::develop::panels::inspector) fn show(
         }
         if u.mode == UprightMode::Guided {
             let count = u.guides.len();
-            control_row(ui, "Guides", |ui| {
+            let counted = egui::RichText::new(format!(
+                "{count} of {}",
+                crate::model::transform::MAX_GUIDES
+            ))
+            .color(palette.tone(Tone::LABEL));
+            // Draw, the count and Clear on one row where they fit, and in a
+            // narrow panel the count on a line of its own under them.
+            let count_below = control_row(ui, "Guides", |ui| {
+                let count_width = ui
+                    .painter()
+                    .layout_no_wrap(
+                        counted.text().to_owned(),
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        egui::Color32::PLACEHOLDER,
+                    )
+                    .size()
+                    .x;
+                let row_width = crate::app::ui::widgets::button_width(ui, "Draw")
+                    + count_width
+                    + crate::app::ui::widgets::button_width(ui, "Clear")
+                    + 2. * ui.spacing().item_spacing.x;
+                let count_below = row_width > ui.available_width();
                 let drawing = view.is(Tool::Guided);
                 if ui
                     .selectable_label(drawing, "Draw")
@@ -94,13 +115,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 {
                     actions.push(Action::Guided(GuidedAction::Toggle));
                 }
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{count} of {}",
-                        crate::model::transform::MAX_GUIDES
-                    ))
-                    .color(palette.tone(Tone::LABEL)),
-                );
+                if !count_below {
+                    ui.label(counted.clone());
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_enabled(count > 0, egui::Button::new("Clear"))
@@ -110,7 +127,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
                         actions.push(Action::Guided(GuidedAction::Clear));
                     }
                 });
+                count_below
             });
+            if count_below {
+                control_row(ui, "", |ui| ui.label(counted));
+            }
             if view.is(Tool::Guided) {
                 checkbox_row(ui, |ui| {
                     ui.checkbox(&mut view.guided.loupe, "Show Loupe")

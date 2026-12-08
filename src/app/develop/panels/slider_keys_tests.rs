@@ -35,6 +35,7 @@ fn develop() -> Editor {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     }));
     e
 }
@@ -552,7 +553,7 @@ fn a_wheel_notch_steps_by_its_own_modifiers() {
 }
 
 #[test]
-fn moving_a_masks_slider_hides_its_overlay() {
+fn moving_a_masks_slider_hides_its_overlay_only_while_held() {
     let mut e = develop();
     e.core
         .document
@@ -563,10 +564,49 @@ fn moving_a_masks_slider_hides_its_overlay() {
     e.view.masking.overlay = true;
     e.view.slider_keys.on = true;
     frame(&mut e, vec![press(Key::S, Modifiers::NONE)]);
-    assert!(e.view.masking.overlay, "the letter alone");
+    assert!(
+        matches!(
+            e.overlay(),
+            crate::app::worker::Overlay::Mask { index: 0, .. }
+        ),
+        "the letter alone keeps the overlay"
+    );
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
+    assert_eq!(
+        e.overlay(),
+        crate::app::worker::Overlay::None,
+        "hidden while moving the slider"
+    );
+    assert!(e.view.masking.overlay, "user overlay toggle stays on");
     frame(&mut e, vec![release(Key::S)]);
-    assert!(!e.view.masking.overlay);
+    assert!(
+        matches!(
+            e.overlay(),
+            crate::app::worker::Overlay::Mask { index: 0, .. }
+        ),
+        "returns once the key is released"
+    );
+    // A quick step (ArrowUp + release in the same frame) must not leave the
+    // overlay hidden after the key is already up.
+    frame(&mut e, vec![press(Key::S, Modifiers::NONE)]);
+    frame(
+        &mut e,
+        vec![press(Key::ArrowUp, Modifiers::NONE), release(Key::S)],
+    );
+    assert!(
+        matches!(
+            e.overlay(),
+            crate::app::worker::Overlay::Mask { index: 0, .. }
+        ),
+        "quick step with same-frame release keeps overlay visible"
+    );
+    // With the overlay toggled off, it stays off after releasing the key.
+    e.view.masking.overlay = false;
+    frame(&mut e, vec![press(Key::S, Modifiers::NONE)]);
+    frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
+    assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
+    frame(&mut e, vec![release(Key::S)]);
+    assert_eq!(e.overlay(), crate::app::worker::Overlay::None);
 }
 
 #[test]

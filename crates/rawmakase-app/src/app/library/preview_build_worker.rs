@@ -81,6 +81,10 @@ pub fn identity(
     if record.recipe.as_deref().is_some_and(converts_a_negative) {
         crate::develop::negatives_rendered().hash(&mut h);
     }
+    // Likewise an edit with Infrared Dust Removal on follows how it renders.
+    if record.recipe.as_deref().is_some_and(removes_infrared_dust) {
+        crate::develop::retouch::infrared::rendered().hash(&mut h);
+    }
     format!("{:016x}", h.finish())
 }
 
@@ -94,6 +98,17 @@ pub fn converts_a_negative(text: &str) -> bool {
         negative: Option<serde::de::IgnoredAny>,
     }
     serde_json::from_str::<Fields>(text).is_ok_and(|f| f.negative.is_some())
+}
+
+/// Whether the stored recipe `text` has Infrared Dust Removal on, read from its one
+/// field.
+fn removes_infrared_dust(text: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Fields {
+        #[serde(default)]
+        infrared_dust: Option<crate::model::infrared_dust::InfraredDust>,
+    }
+    serde_json::from_str::<Fields>(text).is_ok_and(|f| f.infrared_dust.is_some_and(|d| d.enabled))
 }
 
 /// Whether a photo has an edit of its own, saved or from Lightroom; the grid
@@ -340,6 +355,16 @@ pub enum Op {
     /// built) is built again, unless its preview is still fresh.
     Refresh(Vec<Item>),
 }
+impl Op {
+    /// Whether it removes stored previews of `kind`.
+    fn drops(&self, kind: PreviewKind) -> bool {
+        match self {
+            Op::Discard(.., kinds) => kinds.contains(&kind),
+            Op::Clear(cleared) | Op::Expire(cleared, _) => *cleared == kind,
+            _ => false,
+        }
+    }
+}
 
 #[derive(Default)]
 struct State {
@@ -353,6 +378,8 @@ struct State {
     progress: Progress,
     /// Bumped by Cancel and Discard: a refresh taken before then queues nothing.
     generation: u64,
+    /// A Discard, Clear or expiry of 1:1 previews has run since last taken.
+    one_to_one_dropped: bool,
 }
 
 struct Shared {
@@ -401,11 +428,20 @@ impl Builder {
                     }
                     Next::Op(op, _) => {
                         release |= matches!(op, Op::Discard(..) | Op::Clear(_) | Op::Expire(..));
+                        let drops_one_to_one = op.drops(PreviewKind::OneToOne);
                         if let Some(cache) = &mut cache {
                             // Best effort, and never worth ending the worker for.
                             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 maintain(cache, op)
                             }));
+                        }
+                        if drops_one_to_one {
+                            worker
+                                .state
+                                .lock()
+                                .expect("preview builds")
+                                .one_to_one_dropped = true;
+                            changed();
                         }
                         continue;
                     }
@@ -545,6 +581,24 @@ impl Builder {
         }
     }
 
+    /// Whether 1:1 previews were discarded, cleared or expired since last
+    /// asked: those found stored may be gone.
+    pub fn take_one_to_one_dropped(&self) -> bool {
+        std::mem::take(
+            &mut self
+                .shared
+                .state
+                .lock()
+                .expect("preview builds")
+                .one_to_one_dropped,
+        )
+    }
+    /// Whether 1:1 previews were dropped and not taken yet, leaving it to
+    /// `take_one_to_one_dropped`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn one_to_one_dropped(&self) -> bool {
+        self.shared.state.lock().unwrap().one_to_one_dropped
+    }
     pub fn progress(&self) -> Progress {
         self.shared
             .state

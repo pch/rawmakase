@@ -148,6 +148,8 @@ pub struct SessionState {
     layout: LibraryLayout,
     /// Whether the window is maximized, as last saved.
     pub maximized: bool,
+    /// The preferred Masks list layout, regardless of available space.
+    pub masks_floating: bool,
     /// The panel sections folded, default-collapsed sections expanded, and the sides in
     /// solo mode.
     pub collapsed: std::collections::BTreeSet<String>,
@@ -199,6 +201,7 @@ impl SessionState {
             place,
             layout,
             maximized: session.maximized,
+            masks_floating: session.masks_floating,
             collapsed: session.collapsed.clone(),
             expanded: session.expanded.clone(),
             solo: session.solo.clone(),
@@ -262,6 +265,7 @@ impl SessionState {
             &Session {
                 last_path: path.or_else(|| self.fallback_path.clone()),
                 maximized: self.maximized,
+                masks_floating: self.masks_floating,
                 collapsed: self.collapsed.clone(),
                 expanded: self.expanded.clone(),
                 solo: self.solo.clone(),
@@ -288,6 +292,10 @@ impl SessionState {
                 copy_negative: Some(
                     self.copy_groups
                         .contains(crate::model::settings_groups::SettingGroup::NegativeConversion),
+                ),
+                copy_infrared_dust: Some(
+                    self.copy_groups
+                        .contains(crate::model::settings_groups::SettingGroup::InfraredDustRemoval),
                 ),
                 zoom_level: self.zoom_level,
                 unknown: self.unknown.clone(),

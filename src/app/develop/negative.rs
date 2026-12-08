@@ -31,8 +31,11 @@ impl Editor {
     /// (`develop::film_base_pick`), as one History step, and the picker put away. The
     /// base becomes the black point and nothing else changes: the levels move onto it
     /// ([`crate::model::negative::NegativeConversion::with_base`]), so the midtones stay
-    /// where they were, before Auto or after it. A patch that holds no base changes
-    /// nothing and leaves the picker out, and the panel and the status line say why.
+    /// where they were, before Auto or after it. A conversion an earlier release saved
+    /// in another decode of the scan is carried into this one's first
+    /// ([`crate::model::negative::NegativeConversion::for_photo`]), as the base is read
+    /// in it. A patch that holds no base changes nothing and leaves the picker out, and
+    /// the panel and the status line say why.
     pub(in crate::app) fn pick_film_base(&mut self, u: f32, v: f32) {
         let Some(im) = self.core.document.full().cloned() else {
             return;
@@ -45,11 +48,13 @@ impl Editor {
             Ok(base) => {
                 let mut draft = self.core.document.edit.recipe().clone();
                 let mut changed = false;
-                if let Some(n) = draft.negative.as_mut()
-                    && n.base != base
-                {
-                    *n = n.with_base(base, grey_before(draft.camera_exposure));
-                    changed = true;
+                let grey = grey_before(draft.camera_exposure);
+                if let Some(n) = draft.negative.as_mut() {
+                    let current = n.for_photo(&im.metadata);
+                    if current.base != base {
+                        *n = current.with_base(base, grey);
+                        changed = true;
+                    }
                 }
                 if changed {
                     self.change_edit(

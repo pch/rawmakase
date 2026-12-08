@@ -55,7 +55,10 @@ const FIXED: &[(&str, &str, usize)] = &[
     // A slider drag's Escape, taken before the frame's keys so it cancels the
     // drag without also closing a tool, when it came before the button's release.
     ("ui/widgets.rs", "consume_key(", 1),
-    ("ui/widgets.rs", "Event::Key {", 3),
+    // The same Escape, read where a mask or Object box drag stops, from the
+    // frame's input as egui got it: egui stopped the drag for it, so the
+    // box is not applied, whatever took the key since.
+    ("ui/widgets.rs", "Event::Key {", 4),
     // RangeBar: focused graph's Backspace/Delete reset and Left/Right nudging.
     ("ui/range_bar.rs", "consume_key(", 4),
     // Any key stops the grid's glide or cancels a pending wheel or rail click.

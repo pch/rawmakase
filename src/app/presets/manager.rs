@@ -9,7 +9,9 @@ use crate::app::shell::dialogs::FileDialog;
 use crate::app::ui::design::{self, Tone, button, inset, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::{destructive_choice, modal_frame, plural, primary_button};
+use crate::app::ui::widgets::{
+    destructive_choice, modal_frame, paint_drag_grip, plural, primary_button,
+};
 use crate::app::worker::Event;
 use crate::import::ImportKind;
 use crate::presets::PresetLayout;
@@ -736,22 +738,6 @@ fn rename_field(
     Some((!name.is_empty() && name != current).then(|| name.to_string()))
 }
 
-/// Two columns of three dots: a row that can be dragged.
-fn grip(painter: &egui::Painter, center: Pos2, palette: &theme::Palette) {
-    for col in 0..2 {
-        for row in 0..3 {
-            painter.circle_filled(
-                Pos2::new(
-                    center.x - 2. + col as f32 * 4.,
-                    center.y - 4. + row as f32 * 4.,
-                ),
-                1.2,
-                palette.tone(Tone::FAINT),
-            );
-        }
-    }
-}
-
 /// What a row shows: a group's chevron (`open`) and count, a preset's name under
 /// it; `name` is None while it is being typed instead.
 struct RowLook<'a> {
@@ -777,7 +763,11 @@ fn paint_row(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, look: &RowLook)
     // A preset's grip and name sit under its group's name.
     let indent = if look.open.is_some() { 0. } else { 22. };
     if look.grip {
-        grip(painter, Pos2::new(rect.left() + 12. + indent, y), &palette);
+        paint_drag_grip(
+            painter,
+            Pos2::new(rect.left() + 12. + indent, y),
+            palette.tone(Tone::FAINT),
+        );
     }
     if let Some(open) = look.open {
         icons::paint_at(

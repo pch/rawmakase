@@ -785,6 +785,7 @@ mod view_tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         });
         t.editor.core.document.set_image(photo);
         t.editor.view.viewport = egui::vec2(640., 480.);

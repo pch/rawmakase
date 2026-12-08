@@ -8,7 +8,7 @@ use crate::{Action, Failure, Feature};
 use rawmakase_cancel::Cancel;
 use rawmakase_inference::InferenceError;
 use rawmakase_remote::{ClientError, RemoteAnalysis, RemoteSession};
-use rawmakase_selection::{Coverage, RgbImage, SKY, SUBJECT};
+use rawmakase_selection::{Coverage, EdgeOptions, RgbImage, SKY, SUBJECT};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -21,6 +21,10 @@ pub(crate) struct Ask<'a> {
     /// rendered), which names the photo in what is kept of it.
     pub(crate) image_key: &'a str,
     pub(crate) action: &'a Action,
+    /// Optional area-ordered candidate index for a prompt request.
+    pub(crate) candidate: Option<u8>,
+    /// Edge refinement controls for a prompt request.
+    pub(crate) edge: EdgeOptions,
     /// The model's folder, when the selection runs on this computer.
     pub(crate) model: Option<&'a Path>,
     /// The remote worker to ask instead, when one is configured.
@@ -40,6 +44,10 @@ pub(crate) struct Answer {
     /// Everything besides the pixels the answer depends on
     /// ([`ModelId::key`]).
     pub(crate) model_key: String,
+    /// Chosen candidate index (`0..candidates`) when multiple scopes exist.
+    pub(crate) candidate: Option<u8>,
+    /// Number of distinct scopes SAM 2 offered for the prompt, when > 1.
+    pub(crate) candidates: Option<u8>,
 }
 
 /// Asks the models, reusing what `state` kept of this photo.
@@ -50,17 +58,23 @@ pub(crate) fn generate(
 ) -> Result<Answer, Failure> {
     let model = ask.action.model();
     let key = format!("{}|{}", ask.image_key, model.key());
-    let (coverage, empty) = match (ask.action, ask.endpoint) {
-        (Action::Auto(Feature::Sky), endpoint) => select_sky(
-            ask.rgb,
-            &key,
-            endpoint,
-            ask.model,
-            Cancel::new(ask.cancel),
-            state,
-            engine,
-        )?,
-        (_, Some(endpoint)) => select_remotely(endpoint, ask.rgb, &key, ask, state)?,
+    let (coverage, empty, candidate, candidates) = match (ask.action, ask.endpoint) {
+        (Action::Auto(Feature::Sky), endpoint) => {
+            let (cov, emp) = select_sky(
+                ask.rgb,
+                &key,
+                endpoint,
+                ask.model,
+                Cancel::new(ask.cancel),
+                state,
+                engine,
+            )?;
+            (cov, emp, None, None)
+        }
+        (_, Some(endpoint)) => {
+            let (cov, emp) = select_remotely(endpoint, ask.rgb, &key, ask, state)?;
+            (cov, emp, None, None)
+        }
         (_, None) => select_locally(ask.rgb, &key, ask, engine)?,
     };
     Ok(Answer {
@@ -68,16 +82,23 @@ pub(crate) fn generate(
         empty,
         model: model.provenance(),
         model_key: model.key(),
+        candidate,
+        candidates,
     })
 }
 
-/// Over the remote endpoint, the worker's answer for the photo last asked
-/// about, so its clicks are answered from what it kept. The sky of the photo
+/// How many remote analyses [`State`] keeps at once, matching the remote
+/// worker's cache capacity (`rawmakase_remote::server::ENTRIES`).
+const REMOTE_CACHE_CAP: usize = 2;
+
+/// Over the remote endpoint, the worker's answers for the photos last asked
+/// about, so their clicks are answered from what it kept. The sky of the photo
 /// last asked about, from either, so finding it again costs nothing. The local
 /// models keep their own ([`Engine`]).
 #[derive(Default)]
 pub(crate) struct State {
-    remote_analysis: Option<(String, RemoteAnalysis)>,
+    /// Most recently used analysis at the back.
+    remote_analyses: Vec<(String, RemoteAnalysis)>,
     sky: Option<(String, Coverage)>,
 }
 
@@ -116,7 +137,7 @@ fn select_locally(
     key: &str,
     ask: &Ask<'_>,
     engine: &mut dyn Engine,
-) -> Result<(Coverage, Failure), Failure> {
+) -> Result<(Coverage, Failure, Option<u8>, Option<u8>), Failure> {
     let Some(model) = ask.model else {
         return Err(Failure::ModelMissing);
     };
@@ -125,13 +146,28 @@ fn select_locally(
         Action::Auto(_) => (
             engine.subject(model, rgb, key, cancel).map_err(failure)?,
             Failure::NoSubject,
+            None,
+            None,
         ),
-        Action::Click(prompt) => (
-            engine
-                .segment(model, rgb, key, prompt, cancel)
-                .map_err(failure)?,
-            Failure::NothingThere,
-        ),
+        Action::Click(prompt) => {
+            let seg = engine
+                .segment(
+                    model,
+                    rgb,
+                    key,
+                    prompt,
+                    ask.candidate.map(usize::from),
+                    ask.edge,
+                    cancel,
+                )
+                .map_err(failure)?;
+            let (candidate, candidates) = if seg.candidates > 1 {
+                (Some(seg.candidate as u8), Some(seg.candidates as u8))
+            } else {
+                (None, None)
+            };
+            (seg.coverage, Failure::NothingThere, candidate, candidates)
+        }
     })
 }
 
@@ -146,23 +182,24 @@ fn select_remotely(
     state: &mut State,
 ) -> Result<(Coverage, Failure), Failure> {
     let session = RemoteSession::new(endpoint);
-    // The worker keeps the photo's analysis under its own name; the one it
-    // sent last is kept here, keyed the same way as a local one would be.
+    // The worker keeps each photo's analysis under its own name; the last few
+    // are kept here, keyed the same way as local ones.
     let analysed = |state: &mut State| {
-        if state
-            .remote_analysis
-            .as_ref()
-            .is_none_or(|(k, _)| *k != key)
-        {
-            state.remote_analysis = None;
+        if let Some(pos) = state.remote_analyses.iter().position(|(k, _)| k == key) {
+            let entry = state.remote_analyses.remove(pos);
+            state.remote_analyses.push(entry);
+        } else {
             let analysis = session
                 .analyze(rgb, Cancel::new(ask.cancel))
                 .map_err(remote_failure)?;
-            state.remote_analysis = Some((key.to_string(), analysis));
+            if state.remote_analyses.len() >= REMOTE_CACHE_CAP {
+                state.remote_analyses.remove(0);
+            }
+            state.remote_analyses.push((key.to_string(), analysis));
         }
         Ok(state
-            .remote_analysis
-            .as_ref()
+            .remote_analyses
+            .last()
             .map(|(_, a)| a.clone())
             .expect("analysed above"))
     };
@@ -172,19 +209,29 @@ fn select_remotely(
             Ok((analysis.subject, Failure::NoSubject))
         }
         Action::Click(prompt) => {
+            if Cancel::new(ask.cancel).is_cancelled() {
+                return Err(Failure::Cancelled);
+            }
             let analysis = analysed(state)?;
-            let coverage = match session.segment(&analysis, prompt, Cancel::new(ask.cancel)) {
+            let coverage = match session.segment_with_edge(
+                &analysis,
+                prompt,
+                ask.edge,
+                Cancel::new(ask.cancel),
+            ) {
                 Ok(coverage) => coverage,
                 Err(ClientError::Expired) => {
                     // The worker keeps only the last photos: ask once more.
-                    state.remote_analysis = None;
+                    state.remote_analyses.retain(|(k, _)| k != key);
                     let analysis = analysed(state)?;
                     session
-                        .segment(&analysis, prompt, Cancel::new(ask.cancel))
+                        .segment_with_edge(&analysis, prompt, ask.edge, Cancel::new(ask.cancel))
                         .map_err(remote_failure)?
                 }
                 Err(e) => return Err(remote_failure(e)),
             };
+            // The worker offers one scope, so no candidates are reported and
+            // none is asked for.
             Ok((coverage, Failure::NothingThere))
         }
     }

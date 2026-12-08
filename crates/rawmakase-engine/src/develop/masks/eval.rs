@@ -160,6 +160,7 @@ fn raster_coverage(raster: &rawmakase_model::storage::bitmaps::Bitmap, p: [f32; 
 struct Component {
     op: MaskOp,
     invert: bool,
+    invert_after: bool,
     opacity: f32,
     shape: Shape,
 }
@@ -219,6 +220,7 @@ impl Weigher {
                 .map(|c| Component {
                     op: c.op,
                     invert: c.invert,
+                    invert_after: c.invert_after,
                     opacity: c.opacity,
                     shape: match &c.shape {
                         MaskShape::Brush { strokes } => {
@@ -307,6 +309,9 @@ impl Weigher {
                     MaskOp::Subtract => (m - v).max(0.),
                     MaskOp::Intersect => m.min(v),
                 };
+                if c.invert_after {
+                    m = 1. - m;
+                }
                 continue;
             }
             let v = match &c.shape {
@@ -340,6 +345,9 @@ impl Weigher {
                 MaskOp::Subtract => (m - v).max(0.),
                 MaskOp::Intersect => m.min(v),
             };
+            if c.invert_after {
+                m = 1. - m;
+            }
         }
         if g.invert { 1. - m } else { m }
     }

@@ -10,7 +10,9 @@ use rawmakase_model::camera_data::{CameraImage, Metadata, Source};
 use rayon::prelude::*;
 use std::path::Path;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod av1;
+#[cfg(not(target_arch = "wasm32"))]
 mod avif;
 mod gain_map;
 mod heic;
@@ -18,8 +20,12 @@ mod heif;
 mod hevc;
 #[cfg(target_vendor = "apple")]
 mod imageio;
+mod infrared;
 mod jpeg;
 mod jxl;
+mod linear_scan;
+#[cfg(test)]
+mod linear_scan_tests;
 #[cfg(windows)]
 mod wic;
 
@@ -64,6 +70,9 @@ struct Prepared {
     kind: Kind,
     orientation: image::metadata::Orientation,
     profile: Option<ColorProfile>,
+    /// A scan whose samples are linear light though it has no profile
+    /// ([`linear_scan`]): decoded by [`linear_scan_decoding`], not as sRGB.
+    linear_scan: bool,
     /// Why Develop must not edit it, though the Library can show it.
     refused: Option<Unsupported>,
     /// How many times HDR reference white its linear 1.0 is, for an HDR file.
@@ -450,11 +459,14 @@ fn open_decoder_reaching(path: &Path, reaching: Option<u32>) -> Result<Decoder> 
                 ..opened(Box::new(file), refused, turned)
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         Kind::Avif => {
             let file = avif::AvifFile::open(path)?;
             let refused = file.refusal();
             opened(Box::new(file), refused, false)
         }
+        #[cfg(target_arch = "wasm32")]
+        Kind::Avif => anyhow::bail!("AVIF images are not supported in WebAssembly builds"),
         Kind::Heic => {
             let mut file = heic::HeicFile::open(path)?;
             if let Some(edge) = reaching {
@@ -509,14 +521,27 @@ fn prepare_reaching(path: &Path, reaching: Option<u32>) -> Result<Prepared> {
         true => png_facts(path)?.unwrap_or_default(),
         false => PngFacts::default(),
     };
-    let profile = png.cicp.clone().or_else(|| {
-        decoder
+    let icc = match png.cicp {
+        Some(_) => None,
+        None => decoder
             .icc_profile()
             .ok()
             .flatten()
-            .or_else(|| generic.then(|| tiff_icc(path)).flatten())
-            .and_then(|icc| ColorProfile::new_from_slice(&icc).ok())
+            .or_else(|| generic.then(|| tiff_icc(path)).flatten()),
+    };
+    let profile = png.cicp.clone().or_else(|| {
+        icc.as_deref()
+            .and_then(|icc| ColorProfile::new_from_slice(icc).ok())
     });
+    // A profile, even one that doesn't read, says what the samples are; without one,
+    // a 16-bit colour scan SilverFast declares linear is linear light.
+    let linear_scan = generic
+        && icc.is_none()
+        && matches!(
+            decoder.color_type(),
+            image::ColorType::Rgb16 | image::ColorType::Rgba16
+        )
+        && linear_scan::declared(path);
     let float = generic
         && matches!(
             decoder.color_type(),
@@ -590,11 +615,21 @@ fn prepare_reaching(path: &Path, reaching: Option<u32>) -> Result<Prepared> {
         kind,
         orientation,
         profile,
+        linear_scan,
         refused,
         hdr_white,
         hdr,
         gain_map,
     })
+}
+
+/// How a scan's linear samples ([`linear_scan`]) decode: linear light in sRGB's
+/// primaries, as an untagged file's are taken to be, to linear ProPhoto. Exact in
+/// f32, so every 16-bit code stays its own.
+fn linear_scan_decoding() -> Result<HdrDecoding> {
+    colorants_to_pro_photo(&ColorProfile::new_srgb())
+        .map(HdrDecoding::Colorants)
+        .context("sRGB's primaries don't convert to ProPhoto")
 }
 
 /// The ICC profile of the TIFF at `path`, if it is one and has one, read apart
@@ -694,7 +729,12 @@ pub(crate) fn metadata(path: &Path) -> Result<Metadata> {
     }
     let (w, h) = prepared.decoder.dimensions();
     let (width, height) = oriented_dimensions(w, h, prepared.orientation);
-    Ok(rendered_metadata(path, width, height))
+    Ok(Metadata {
+        // As `open` finds it, from the infrared page's tags alone.
+        has_infrared: infrared::may_have(prepared.decoder.color_type(), false)
+            && infrared::present(path, w, h),
+        ..rendered_metadata(path, width, height, prepared.linear_scan)
+    })
 }
 
 fn oriented_dimensions(w: u32, h: u32, orientation: Orientation) -> (u32, u32) {
@@ -705,7 +745,7 @@ fn oriented_dimensions(w: u32, h: u32, orientation: Orientation) -> (u32, u32) {
     }
 }
 
-fn rendered_metadata(path: &Path, width: u32, height: u32) -> Metadata {
+fn rendered_metadata(path: &Path, width: u32, height: u32, linear_scan: bool) -> Metadata {
     let info = rawmakase_interop::exif::photo_info(path).unwrap_or_default();
     let (make, model) = rawmakase_interop::exif::camera_names(path).unwrap_or_default();
     let number = |v: Option<f64>| v.map_or(0., |v| v as f32);
@@ -724,6 +764,7 @@ fn rendered_metadata(path: &Path, width: u32, height: u32) -> Metadata {
         daylight_wb: [1.; 3],
         matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         source: Source::Rendered,
+        linear_scan,
         ..Default::default()
     }
 }
@@ -740,8 +781,9 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
 /// The image at `path` decoded, turned upright and converted from its embedded
 /// ICC profile to 8-bit sRGB; refused above 150 MP. A file without a profile,
 /// or with one that cannot be read or does not describe its pixels (RGB, or
-/// grey for a grey image), is taken to be sRGB already. An HDR (PQ or HLG)
-/// file is tone mapped: its reference white shown as white.
+/// grey for a grey image), is taken to be sRGB already, unless it is a scan
+/// declared linear ([`linear_scan`]), which shows as Develop opens it. An HDR (PQ
+/// or HLG) file is tone mapped: its reference white shown as white.
 pub fn decode(path: &Path) -> Result<RgbImage> {
     decode_from(prepare(path)?, path)
 }
@@ -763,10 +805,19 @@ fn decode_from(prepared: Prepared, path: &Path) -> Result<RgbImage> {
         decoder,
         orientation,
         profile,
+        linear_scan,
         hdr_white,
         hdr,
         ..
     } = prepared;
+    // A linear scan's light, as Develop opens it.
+    if linear_scan {
+        let mut image = DynamicImage::from_decoder(decoder).map_err(read_error(path))?;
+        image.apply_orientation(orientation);
+        let (width, height) = (image.width(), image.height());
+        let pixels = linear_scan_decoding()?.apply(image, Cancel::NEVER)?;
+        return Ok(linear_pro_photo_to_srgb(&pixels, width, height));
+    }
     if let Some(hdr) = hdr {
         let mut image = DynamicImage::from_decoder(decoder).map_err(read_error(path))?;
         image.apply_orientation(orientation);
@@ -830,7 +881,10 @@ fn decode_from(prepared: Prepared, path: &Path) -> Result<RgbImage> {
 /// The photo at `path` for Develop: decoded, turned upright and converted
 /// from its embedded ICC profile to linear ProPhoto (D50) in f32, so wide
 /// gamuts and 16-bit levels survive. A file without a readable profile is taken
-/// to be sRGB. Transparency is dropped, as Lightroom ignores it in Develop.
+/// to be sRGB, unless it has none and is a scan its scanner software declares
+/// linear ([`linear_scan`]): linear light in sRGB's primaries, which its
+/// metadata says (`Metadata::linear_scan`). Transparency is dropped, as Lightroom
+/// ignores it in Develop, and with it a scan's infrared kept as a fourth sample.
 /// A color space other than RGB or grey is refused with [`Unsupported`]: an
 /// edit of wrong colors is worse than none. `cancel` is checked between rows.
 /// The EXIF camera and exposure are kept when the file has them.
@@ -842,6 +896,7 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
         decoder,
         orientation,
         profile,
+        linear_scan,
         refused,
         hdr,
         gain_map,
@@ -850,6 +905,18 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
     if let Some(refused) = refused {
         return Err(refused.into());
     }
+    // A film scan's infrared plane, when its scanner software keeps one beside the
+    // colour: optional, so a plane that doesn't read leaves the photo without one.
+    let (file_width, file_height) = decoder.dimensions();
+    let has_light = hdr.is_some() || gain_map.is_some();
+    let infrared = match infrared::may_have(decoder.color_type(), has_light) {
+        true => match infrared::read(path, file_width, file_height) {
+            infrared::Infrared::Available(plane) => infrared::oriented(plane, orientation),
+            infrared::Infrared::Absent | infrared::Infrared::Unsupported(_) => None,
+        },
+        false => None,
+    };
+    cancel.check("Opening cancelled")?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(read_error(path))?;
     image.apply_orientation(orientation);
     // The map: a HEIC's decoded with the image, turned as it is.
@@ -902,13 +969,17 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
             let linear = to_linear(&profile, image.color())?;
             (Some(light), linear.apply(image, cancel)?)
         }
+        (None, None) if linear_scan => (None, linear_scan_decoding()?.apply(image, cancel)?),
         (None, None) => {
             let profile = profile.unwrap_or_else(ColorProfile::new_srgb);
             let linear = to_linear(&profile, image.color())?;
             (None, linear.apply(image, cancel)?)
         }
     };
-    let metadata = rendered_metadata(path, width, height);
+    let metadata = Metadata {
+        has_infrared: infrared.is_some(),
+        ..rendered_metadata(path, width, height, linear_scan)
+    };
     let image = CameraImage {
         width,
         height,
@@ -919,6 +990,11 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: infrared
+            .map(|plane| {
+                rawmakase_model::camera_data::InfraredSlot::new(std::sync::Arc::new(plane))
+            })
+            .unwrap_or_default(),
     };
     match light {
         Some(light) => image
@@ -926,6 +1002,91 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
             .context("Could not decode the HDR image"),
         None => Ok(image),
     }
+}
+
+/// Decodes a rendered image (JPEG, PNG, WebP, TIFF) directly from in-memory `bytes`
+/// into linear ProPhoto [`CameraImage`] pixels, ready for `develop::rendered::to_scene`.
+/// Explicitly rejects unsupported formats such as HEIC/HEIF and animated WebP with
+/// clear user-facing errors.
+pub fn open_bytes(bytes: &[u8], filename: &str, cancel: Cancel<'_>) -> Result<CameraImage> {
+    cancel.check("Opening cancelled")?;
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(ext.as_str(), "heic" | "heif" | "hif") {
+        anyhow::bail!(
+            "HEIC/HEIF files are not supported in RAWmakase Web. Please use RAW (DNG, ARW, CR3, RAF, NEF, ORF, RW2) or JPEG, PNG, or WebP."
+        );
+    }
+    let kind = sniff(&bytes[..bytes.len().min(64)]);
+    match kind {
+        Kind::Heic => anyhow::bail!(
+            "HEIC/HEIF files are not supported in RAWmakase Web. Please use RAW (DNG, ARW, CR3, RAF, NEF, ORF, RW2) or JPEG, PNG, or WebP."
+        ),
+        Kind::Avif => anyhow::bail!(
+            "AVIF files are not supported in RAWmakase Web. Please use RAW (DNG, ARW, CR3, RAF, NEF, ORF, RW2) or JPEG, PNG, or WebP."
+        ),
+        Kind::Jxl => anyhow::bail!(
+            "JPEG XL files are not supported in RAWmakase Web. Please use RAW (DNG, ARW, CR3, RAF, NEF, ORF, RW2) or JPEG, PNG, or WebP."
+        ),
+        Kind::Webp { animated: true } => {
+            anyhow::bail!("Animated WebP files are not supported for photo editing.")
+        }
+        Kind::Webp { animated: false } | Kind::Other => {}
+    }
+
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .context("Could not detect image format")?;
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|e| anyhow!("Could not decode {filename}: {e}"))?;
+    let (w, h) = decoder.dimensions();
+    anyhow::ensure!(
+        (w as u64) * (h as u64) <= 150_000_000,
+        "Image is too large to open in the browser"
+    );
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let icc = decoder.icc_profile().ok().flatten();
+    let profile = icc
+        .as_deref()
+        .and_then(|raw| ColorProfile::new_from_slice(raw).ok())
+        .unwrap_or_else(ColorProfile::new_srgb);
+    if let Err(err) = layout(&profile, decoder.color_type()) {
+        return Err(err.into());
+    }
+    let mut image = DynamicImage::from_decoder(decoder)
+        .map_err(|e| anyhow!("Could not decode {filename}: {e}"))?;
+    cancel.check("Opening cancelled")?;
+    image.apply_orientation(orientation);
+    let (width, height) = (image.width(), image.height());
+    let linear = to_linear(&profile, image.color())?;
+    let pixels = linear.apply(image, cancel)?;
+    let metadata = Metadata {
+        width,
+        height,
+        raw_width: width,
+        raw_height: height,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        source: Source::Rendered,
+        ..Default::default()
+    };
+    Ok(CameraImage {
+        width,
+        height,
+        recovered: Default::default(),
+        pixels: pixels.into(),
+        metadata,
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    })
 }
 
 /// Whether this system can decode a HEIF (HEIC) photo's pixels, or what to

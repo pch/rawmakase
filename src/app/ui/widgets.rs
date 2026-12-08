@@ -589,17 +589,22 @@ fn section_header(
         ui.painter()
             .rect_filled(rect, radius::CONTROL, palette.tone(fill));
     }
-    ui.painter().text(
-        // Over the sidebar rows' text at their 10 px inset; elsewhere over the
-        // contents' labels.
-        Pos2::new(
-            rect.left() + if sidebar { 10. } else { content_inset },
-            rect.center().y,
-        ),
-        egui::Align2::LEFT_CENTER,
+    // Over the sidebar rows' text at their 10 px inset; elsewhere over the
+    // contents' labels. In a narrow panel a long title ends in an ellipsis
+    // short of the header's buttons rather than running under them.
+    let title_left = rect.left() + if sidebar { 10. } else { content_inset };
+    let title_color = palette.tone(if enabled { Tone::TEXT } else { Tone::DISABLED });
+    let mut job = egui::text::LayoutJob::single_section(
         title.to_uppercase(),
-        egui::FontId::proportional(text::SMALL),
-        palette.tone(if enabled { Tone::TEXT } else { Tone::DISABLED }),
+        egui::TextFormat::simple(egui::FontId::proportional(text::SMALL), title_color),
+    );
+    job.wrap =
+        egui::text::TextWrapping::truncate_at_width((toggle_right - space::S - title_left).max(0.));
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        Pos2::new(title_left, rect.center().y - galley.size().y / 2.),
+        galley,
+        title_color,
     );
     if !sidebar || hovered || !open {
         let chevron = if open {
@@ -1462,6 +1467,9 @@ fn slider_drag_id() -> egui::Id {
 fn slider_cancelled_id() -> egui::Id {
     egui::Id::new("rawmakase-slider-drag-cancelled")
 }
+fn slider_held_id() -> egui::Id {
+    egui::Id::new("rawmakase-slider-held")
+}
 /// Takes an Escape pressed during a slider drag, before the frame's keys are
 /// read, so that it cancels the drag and doesn't also close a tool, Masking
 /// or the whole-window mode. egui itself drops the drag on Escape; the slider
@@ -1511,12 +1519,35 @@ pub(in crate::app) fn take_slider_escape(ctx: &egui::Context) {
         ctx.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
     }
 }
+/// Whether a drag that stopped this frame ended by letting go of a button,
+/// and so is to be applied. egui also stops a drag on any Escape press in
+/// the frame, with the button still down or let go in the same frame; this
+/// reads the frame's input as egui received it, so an Escape that something
+/// drawn earlier took (Shift+Escape dismissing the messages) still cancels.
+pub(in crate::app) fn drag_released(i: &egui::InputState) -> bool {
+    let escaped = i.raw.events.iter().any(|e| {
+        matches!(
+            e,
+            egui::Event::Key {
+                key: egui::Key::Escape,
+                pressed: true,
+                ..
+            }
+        )
+    });
+    i.pointer.any_released() && !escaped
+}
 /// Whether a slider drag was cancelled with Escape in this pass, for the edit
 /// frame to put back what else the drag changed with
 /// [`crate::edit_session::EditSession::cancel_gesture`].
 pub(in crate::app) fn slider_drag_cancelled(ctx: &egui::Context) -> bool {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<u64>(slider_cancelled_id())) == Some(pass)
+}
+/// Whether a slider rail or value field is held or dragged in this pass.
+pub(in crate::app) fn slider_drag_active(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(slider_held_id())) == Some(pass)
 }
 /// Registers a custom control drag with [`take_slider_escape`] so pressing
 /// Escape cancels the drag instead of leaking to tool/panel Escape handlers.
@@ -2425,6 +2456,16 @@ pub(in crate::app) fn slider_styled(
         {
             ui.data_mut(|d| d.remove::<SliderDrag>(slider_drag_id()));
         }
+        if !drag_cancelled
+            && response.enabled()
+            && ui.input(|i| i.pointer.primary_down())
+            && (response.is_pointer_button_down_on()
+                || response.dragged()
+                || value_response.is_pointer_button_down_on()
+                || value_response.dragged())
+        {
+            ui.data_mut(|d| d.insert_temp(slider_held_id(), pass));
+        }
         // A disabled slider (Before alone) keeps a press it had, but shows no view.
         if !drag_cancelled
             && event == SliderEvent::None
@@ -2917,7 +2958,7 @@ pub(in crate::app) fn dropdown(ui: &mut egui::Ui, id_salt: impl egui::AsIdSalt) 
         clippy::disallowed_methods,
         reason = "the one place that builds an egui combo box, in the panels' style"
     )]
-    let combo = egui::ComboBox::from_id_salt(id_salt);
+    let combo = egui::ComboBox::from_id_salt(id_salt).truncate();
     combo.icon(|ui, rect, visuals, _open| {
         icons::paint_at(
             ui.painter(),
@@ -4171,7 +4212,7 @@ pub(in crate::app) fn paint_spinner(ui: &egui::Ui, rect: Rect, color: Option<Col
 
 /// The slider grid's label column: captions end 5 pt short of it, slider
 /// rails and controls start 5 pt past it.
-const LABEL_COLUMN: f32 = 83.;
+const LABEL_COLUMN: f32 = 68.;
 fn label_column_id() -> egui::Id {
     egui::Id::new("rawmakase-label-column")
 }
@@ -4185,6 +4226,20 @@ pub(in crate::app) fn label_column(ui: &egui::Ui) -> f32 {
 /// Between the label column and what is beside it: captions end this far
 /// short of it, slider rails and controls start this far past it.
 pub(in crate::app) const LABEL_GAP: f32 = 5.;
+/// How wide egui lays out a button reading `label` in `ui`: its text in the
+/// Button style between its side padding. A [small](egui::Button::small)
+/// button trims only its top and bottom padding, so it is as wide.
+pub(in crate::app) fn button_width(ui: &egui::Ui, label: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            label.to_owned(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            Color32::PLACEHOLDER,
+        )
+        .size()
+        .x
+        + 2. * ui.spacing().button_padding.x
+}
 /// Where a row's slider rail or control starts, from the row's left.
 pub(in crate::app) fn control_left(ui: &egui::Ui) -> f32 {
     label_column(ui) + LABEL_GAP
@@ -4217,20 +4272,47 @@ impl Drop for LabelColumn {
     }
 }
 
+/// Two columns of dots marking a surface that can be dragged.
+pub(in crate::app) fn paint_drag_grip(painter: &egui::Painter, center: Pos2, ink: Color32) {
+    for x in [-2., 2.] {
+        for y in [-4., 0., 4.] {
+            painter.circle_filled(center + Vec2::new(x, y), 1.2, ink);
+        }
+    }
+}
+
 /// The caption band at the top of Develop's tab panel, naming what it shows
 /// as the panels' section headers do. Returns the band, for what its right
 /// end holds.
 pub(in crate::app) fn panel_caption(ui: &mut egui::Ui, name: &str) -> Rect {
-    let palette = theme::palette(ui.ctx());
     ui.add_space(inset::SECTION);
+    caption_band(ui, name, false)
+}
+
+/// As [`panel_caption`], with a visible grip for a movable panel.
+pub(in crate::app) fn panel_caption_with_grip(ui: &mut egui::Ui, name: &str) -> Rect {
+    caption_band(ui, name, true)
+}
+
+fn caption_band(ui: &mut egui::Ui, name: &str, grip: bool) -> Rect {
+    let palette = theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), size::HEADER),
         Sense::hover(),
     );
     ui.painter()
         .rect_filled(rect, radius::CONTROL, palette.tone(Tone::CARD));
+    let mut text_x = rect.left() + space::M;
+    if grip {
+        paint_drag_grip(
+            ui.painter(),
+            Pos2::new(rect.left() + space::L, rect.center().y),
+            palette.tone(Tone::SECONDARY),
+        );
+        text_x += space::XL;
+    }
     ui.painter().text(
-        Pos2::new(rect.left() + 8., rect.center().y),
+        Pos2::new(text_x, rect.center().y),
         egui::Align2::LEFT_CENTER,
         name.to_uppercase(),
         egui::FontId::proportional(text::SMALL),

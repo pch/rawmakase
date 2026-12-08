@@ -14,6 +14,7 @@ notarization must pass before anything is published. No AUR pushes occur.
 | Fedora x86_64 and aarch64 | `.rpm` | Fedora 43+ |
 | Arch x86_64 | `.pkg.tar.zst` | Current Arch system dependencies |
 | Linux archive | `rawmakase-VERSION-x86_64-linux.tar.gz`, `rawmakase-VERSION-aarch64-linux.tar.gz` | Same system baseline as DEB/RPM; not a universal static binary |
+| Linux headless CLI | `rawmakase-cli-VERSION-x86_64-linux.tar.gz`, `rawmakase-cli-VERSION-aarch64-linux.tar.gz` | Linux glibc 2.34+ (Amazon Linux 2023 / AWS Lambda, RHEL 9, Ubuntu 22.04+, Debian 12+); no GUI, Vulkan or SQLite dependencies |
 | Linux AppImage | `rawmakase-VERSION-x86_64.AppImage`, `rawmakase-VERSION-aarch64.AppImage` | Same payload and system baseline as the archive; does not extend support to older distributions. Each has a `.zsync` file beside it for AppImage updaters |
 | Windows x86_64 installer | `rawmakase-vVERSION-x86_64-pc-windows-msvc-setup.exe` | Windows 10+; per-user install, no administrator rights |
 | Windows x86_64 archive | `rawmakase-vVERSION-x86_64-pc-windows-msvc.zip` | Windows 10+ |
@@ -207,6 +208,19 @@ Linux bundles any library outside the host's core OS/C++/zlib/graphics set
 with its notice (today none but ONNX Runtime). Application source is attached
 to the release.
 
+The standalone `rawmakase-cli` Linux archives (`rawmakase-cli-VERSION-x86_64-linux.tar.gz`
+and `rawmakase-cli-VERSION-aarch64-linux.tar.gz`) are built inside an
+`amazonlinux:2023` container (glibc 2.34) with `packaging/linux/build-cli-in-container.sh`
+and staged with `packaging/linux/bundle_cli.py`, which places `libonnxruntime.so`
+and the applicable notices beside `rawmakase-cli`, confirms no GUI or SQLite
+libraries are linked, and checks `objdump -T` on both `rawmakase-cli` (max
+`GLIBC_2.34`) and `libonnxruntime.so` (max `GLIBC_2.34`, `GLIBCXX_3.4.29`,
+`CXXABI_1.3.13`). Each archive is then unpacked and verified in a clean
+`amazonlinux:2023` container with `packaging/linux/verify-cli.sh` (version
+check, `inspect`, CPU render, `install-model` and an AI Denoise render using
+the bundled `libonnxruntime.so`). Tags predating `crates/rawmakase-cli` skip
+this job during rehearsals.
+
 Windows builds with MSVC. Windows builds link the C runtime statically
 (`.cargo/config.toml`), so `rawmakase.exe` imports only Windows' own DLLs: the
 updater runs a copy of it alone as its helper. `packaging/windows/stage.ps1`
@@ -289,7 +303,7 @@ releases always require signing.
 
 Release CI installs/removes DEB/RPM packages in clean Ubuntu 24.04, Debian 13,
 Fedora 43 and Fedora 44 containers on both x86_64 and arm64 runners; checks linked and dynamically loaded GUI
-libraries; and verifies removal preserves user data. Arch builds its exact
+libraries; and verifies removal preserves user data. It also builds `rawmakase-cli` in `amazonlinux:2023` on both x86_64 and arm64, checks `ldd` and `objdump -T` against the glibc 2.34 ceiling, and runs CPU and AI Denoise renders inside a clean `amazonlinux:2023` container. Arch builds its exact
 tagged source recipe, installs it, runs the CLI and loads the bundled ONNX Runtime. Windows installs the finished
 setup program silently, checks the installed app's `--version` and marker, and
 uninstalls it (`packaging/windows/verify.ps1`); pull requests that touch packaging

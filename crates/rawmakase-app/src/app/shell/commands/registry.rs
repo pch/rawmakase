@@ -549,6 +549,7 @@ pub mod bindings {
         COMPARE_SWAP = b("compare_view:swap", Compare, &[
             d(&[Key::ArrowDown], NONE).once_per_press(),
         ]);
+        COMPARE_ZOOM = b("zoom", Compare, &[d(&[Key::Z], NONE).once_per_press()]);
         COMPARE_CLOSE = b("close_view", Compare, &[d(&[Key::Escape], NONE)]);
         COMPARE_LOUPE = b("loupe", Compare, &[d(&[Key::E, Key::Enter], NONE).off_card()]);
         COMPARE_SURVEY = b("library:survey", Compare, &[d(&[Key::N], NONE).off_card()]);

@@ -586,7 +586,11 @@ fn render(
     // An Alt view comes at full resolution alone (see the test
     // `an_alt_view_shows_no_reduced_preview_while_its_slider_moves`), and its
     // render, read back from the GPU, says nothing of how quick the photo's is.
-    let drafts = !replaced;
+    // A zoomed-in mask overlay skips reduced drafts too: the user is inspecting
+    // fine mask edges, so flashing a blurry low-resolution frame only hides the
+    // edge and adds extra render work.
+    let mask_region = job.region.is_some() && matches!(job.overlay, Overlay::Mask { .. });
+    let drafts = !replaced && !mask_region;
     let RendererState {
         processor,
         lut,
@@ -1241,6 +1245,7 @@ mod tests {
             scale_factor: 1.,
             scale_clipped: 0,
             hdr: Default::default(),
+            infrared: Default::default(),
         })
     }
     /// Renders one job and returns its published stages and final pixels.

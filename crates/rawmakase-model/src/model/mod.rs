@@ -6,6 +6,7 @@ pub mod edit;
 pub mod effects;
 pub mod hdr;
 pub mod image_frame;
+pub mod infrared_dust;
 pub mod masks;
 pub mod measures;
 pub mod negative;

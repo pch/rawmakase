@@ -10,7 +10,7 @@ use crate::camera_data::{CameraImage, Metadata};
 use crate::storage::mask_assets;
 use eframe::egui;
 use rawmakase_cancel::Cancel;
-use rawmakase_extensions::protocol::viewer::{Bounds, Click, MAX_CLICKS};
+use rawmakase_extensions::protocol::viewer::{Bounds, Click};
 use rawmakase_extensions::session::Launch;
 use rawmakase_extensions::store::Store;
 use std::path::{Path, PathBuf};
@@ -135,6 +135,7 @@ fn image(level: f32) -> Arc<CameraImage> {
         scale_factor: 1.,
         scale_clipped: 0,
         hdr: Default::default(),
+        infrared: Default::default(),
     })
 }
 
@@ -242,7 +243,13 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
         .filter(|(o, _)| o.extension == ID)
         .map(|(o, _)| o.name)
         .collect();
-    assert!(names.starts_with(&["Blob".into(), "Not Blob".into(), "Flat".into()]));
+    assert!(names.starts_with(&[
+        "Blob".into(),
+        "Not Blob".into(),
+        "Pick".into(),
+        "Not Pick".into(),
+        "Flat".into()
+    ]));
     // Automatic: the left half of the photo, as one mask and one History step.
     let blob = tile(e, "Blob");
     e.request_selection(blob.clone());
@@ -283,7 +290,10 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
         "Select Blob"
     );
     // Its label and its generator come from its provenance.
-    assert_eq!(e.raster_source_text(&b), "Made by Example Masks (blob)");
+    assert_eq!(
+        e.raster_source_text(&b).as_deref(),
+        Some("Made by Example Masks (blob)")
+    );
     assert_eq!(e.raster_generator(&b, false), Ok(blob.generator));
     // What the request held is let go of once it is kept.
     pump(e, "the buffers", |e| leased(e) == 0);
@@ -313,8 +323,10 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
     pump(e, "Flat", settled);
     let c = &e.core.document.edit.recipe().masks[0].components;
     assert_eq!((c.len(), c[1].op), (2, MaskOp::Subtract));
-    // Flat takes no clicks: nothing to refine it with.
-    e.begin_refining(0, 1);
+    // Flat takes no clicks: selecting it picks nothing.
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    e.select_mask(Some(0), Some(1));
+    e.end_aiming_off_mask();
     assert!(e.selection.prompting.is_none());
 
     // Regenerate finds the generator from the raster and keeps the inversion.
@@ -335,7 +347,7 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
     assert!(e.core.document.edit.recipe().masks[1].components[0].invert);
     assert_eq!(raster(e, 1, 0), not_blob);
     let (steps, count) = e.core.document.edit.history().steps();
-    assert_eq!(steps[count - 1].name, "Refine Not Blob");
+    assert_eq!(steps[count - 1].name, "Regenerate Not Blob");
     assert_eq!(e.core.document.edit.recipe().masks.len(), 2);
     pump(e, "the buffers", |e| leased(e) == 0);
 }
@@ -344,13 +356,13 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
 fn aiming_an_extensions_generator_sends_what_the_gestures_made() {
     let mut f = fixture(0.6);
     let e = &mut f.editor;
-    e.begin_aiming(tile(e, "Blob"));
+    e.begin_aiming(tile(e, "Pick"));
     assert!(e.selection.prompting.is_some());
     assert_eq!(
         e.core.messages.line(),
-        "Click the blob, or drag a box around it"
+        "Click a part, or drag a box around it"
     );
-    // A box, then clicks: one prompt carrying the box and every click.
+    // A box selects the first part.
     e.prompt_box([0.8, 0.9], [0.2, 0.1]);
     // Clicks and boxes while it runs are ignored, not queued.
     e.prompt_click([0.5, 0.5], true);
@@ -360,79 +372,57 @@ fn aiming_an_extensions_generator_sends_what_the_gestures_made() {
     pump(e, "the box", settled);
     assert_eq!(sent_count(e), 1);
     assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
+    // A click selects afresh, in place of the box: asked alone.
     e.prompt_click([0.5, 0.5], true);
-    assert_eq!(sent(e, 1), prompt(&[at(0.5, 0.5, true)], bounds));
-    // Every result after the first refines the mask the first one made.
-    let refine = Target::Regenerate {
+    assert_eq!(sent(e, 1), prompt(&[at(0.5, 0.5, true)], None));
+    let part = Target::Regenerate {
         mask: id(e, 0),
         component: 0,
     };
-    assert_eq!(e.selection.running().unwrap().target, refine);
+    assert_eq!(e.selection.running().unwrap().target, part);
     pump(e, "the click", settled);
+    // An Alt-click asks what is there, as a click does, and takes it out.
     e.prompt_click([0.3, 0.4], false);
-    assert_eq!(
-        sent(e, 2),
-        prompt(&[at(0.5, 0.5, true), at(0.3, 0.4, false)], bounds)
-    );
-    pump(e, "the second click", settled);
+    assert_eq!(sent(e, 2), prompt(&[at(0.3, 0.4, true)], None));
+    pump(e, "the Alt-click", settled);
     let (steps, count) = e.core.document.edit.history().steps();
-    assert_eq!(count, 3);
-    assert_eq!(steps[2].name, "Refine Blob");
-    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
-    // The cap: asked again without the extra click.
-    e.selection.prompting.as_mut().unwrap().input.clicks = vec![at(0.5, 0.5, true); MAX_CLICKS];
-    e.prompt_click([0.1, 0.1], true);
-    let Some(ViewerInput::Prompt { clicks, .. }) = sent(e, 3) else {
-        panic!("a prompt")
-    };
-    assert_eq!(clicks.len(), MAX_CLICKS);
-    assert!(!clicks.contains(&at(0.1, 0.1, true)));
-    pump(e, "the capped click", settled);
-    // A drag under a hundredth of the photo is not a box; a box starts over.
-    e.prompt_box([0.5, 0.2], [0.509, 0.8]);
-    assert_eq!(sent_count(e), 4);
-    e.prompt_box([0.1, 0.1], [0.4, 0.4]);
-    assert_eq!(sent(e, 4), prompt(&[], Some([0.1, 0.1, 0.4, 0.4])));
-    pump(e, "the new box", settled);
-    e.selection.end_prompting();
-
-    // Leaving out first, on a thin raster, sends its extent as the box.
-    let mut data = vec![0; 200];
-    data[0] = 200;
-    let thin = mask_assets::register(crate::storage::bitmaps::Bitmap {
-        width: 200,
-        height: 1,
-        channels: 1,
-        depth: 1,
-        data,
-    })
-    .unwrap();
-    let mut b = raster(e, 0, 0);
-    (b.id, b.width, b.height) = (thin, 200, 1);
-    e.change_edit(None, |r| {
-        r.masks[0].components[0].shape = MaskShape::Bitmap(b);
-    });
-    e.begin_refining(0, 0);
-    let Some(p) = &e.selection.prompting else {
-        panic!("refining")
-    };
-    assert_eq!(p.request.generator, tile(e, "Blob").generator);
-    e.prompt_click([0.002, 0.5], false);
+    assert_eq!(count, 3, "{}", e.core.messages.line());
     assert_eq!(
-        sent(e, 5),
-        prompt(&[at(0.002, 0.5, false)], Some([0.0, 0.0, 0.005, 1.0]))
+        [steps[1].name.as_str(), steps[2].name.as_str()],
+        ["Select Pick", "Select Pick"]
     );
-    pump(e, "the thin extent", settled);
+    // Shift-click: another part, asked alone, joined into the component.
+    e.add_part_click([0.9, 0.9]);
+    assert_eq!(sent(e, 3), prompt(&[at(0.9, 0.9, true)], None));
+    assert_eq!(e.selection.running().unwrap().target, part);
+    pump(e, "the Shift-click", settled);
+    let masks = &e.core.document.edit.recipe().masks;
+    assert_eq!((masks.len(), masks[0].components.len()), (1, 1));
+    // A drag under 0.2% of the photo is not a box.
+    e.prompt_box([0.5, 0.2], [0.501, 0.8]);
+    assert!(settled(e));
+    assert_eq!(sent_count(e), 4);
     e.selection.end_prompting();
 
-    // Aiming with a Background-style tile keeps the component inverted.
-    e.begin_aiming(tile(e, "Not Blob"));
+    // Selecting its component picks its parts again, with its generator.
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    e.select_mask(Some(0), Some(0));
+    e.end_aiming_off_mask();
+    let Some(p) = &e.selection.prompting else {
+        panic!("picking its parts")
+    };
+    assert_eq!(p.request.generator, tile(e, "Pick").generator);
+    e.select_mask(None, None);
+    e.end_aiming_off_mask();
+    assert!(e.selection.prompting.is_none());
+
+    // A Background-style tile keeps the component inverted.
+    e.begin_aiming(tile(e, "Not Pick"));
     e.prompt_click([0.5, 0.5], true);
-    pump(e, "Not Blob", settled);
+    pump(e, "Not Pick", settled);
     let masks = &e.core.document.edit.recipe().masks;
-    assert_eq!((masks.len(), masks[1].name.as_str()), (2, "Not Blob"));
+    assert_eq!((masks.len(), masks[1].name.as_str()), (2, "Not Pick"));
     assert!(masks[1].components[0].invert);
-    // Done ends aiming.
     e.selection.end_prompting();
     assert!(e.selection.prompting.is_none());
     pump(e, "the buffers", |e| leased(e) == 0);
@@ -453,6 +443,12 @@ fn an_input_a_mask_generator_doesnt_take_is_refused_before_it_is_sent() {
             x1: 0.3,
             y1: 0.4,
         }),
+        false,
+        None,
+        None,
+        None,
+        None,
+        None,
         false,
     );
     pump(e, "the refusal", settled);
@@ -673,14 +669,19 @@ fn a_generator_set_up_then_disabled_keeps_its_saved_masks() {
     release(&folder);
     assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
     draw_masking_panel(e);
-    // Its saved mask keeps its label and still renders; what would refine it
-    // says why it can't.
-    assert_eq!(e.raster_source_text(&b), "Made by Example Masks (setup)");
+    // Its saved mask keeps its label and still renders; what would pick or
+    // regenerate it says why it can't.
+    assert_eq!(
+        e.raster_source_text(&b).as_deref(),
+        Some("Made by Example Masks (setup)")
+    );
     assert_eq!(
         e.raster_generator(&b, false),
         Err("Example Masks is disabled".into())
     );
-    e.begin_refining(0, 0);
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    e.select_mask(Some(0), Some(0));
+    e.end_aiming_off_mask();
     assert!(e.selection.prompting.is_none());
     let mut recipe = e.core.document.edit.recipe().clone();
     recipe.masks[0].adjust.exposure = 2.;
@@ -987,6 +988,8 @@ fn rasters_set_aside_are_let_go_of_when_a_selection_ends_without_a_result() {
                     model: "m@1".into(),
                     input: "i".into(),
                 },
+                candidate: None,
+                candidates: None,
             }),
         };
         e.selection_done(done);
@@ -1035,7 +1038,7 @@ fn switching_tools_while_a_setup_runs_drops_the_aiming_it_would_resume() {
         e.core.document.edit.recipe().masks.clone()
     };
     // A saved mask of a generator whose model isn't set up here.
-    let id = mask_assets::register(crate::storage::bitmaps::Bitmap {
+    let raster_id = mask_assets::register(crate::storage::bitmaps::Bitmap {
         width: 8,
         height: 6,
         channels: 1,
@@ -1044,7 +1047,7 @@ fn switching_tools_while_a_setup_runs_drops_the_aiming_it_would_resume() {
     })
     .unwrap();
     let shape = MaskShape::Bitmap(BitmapMask {
-        id,
+        id: raster_id,
         width: 8,
         height: 6,
         sampling: BITMAP_SAMPLING,
@@ -1062,8 +1065,13 @@ fn switching_tools_while_a_setup_runs_drops_the_aiming_it_would_resume() {
         });
     });
     let saved = mask(e);
-    // Refining it asks for setup at the first click.
-    e.begin_refining(0, 0);
+    // Aiming at it asks for setup at the first click.
+    let mut setup = tile(e, "Setup");
+    setup.target = Target::Component {
+        mask: id(e, 0),
+        op: MaskOp::Add,
+    };
+    e.begin_aiming(setup.clone());
     assert!(e.selection.prompting.is_some());
     e.prompt_click([0.5, 0.5], true);
     pump(e, "the click", settled);
@@ -1107,7 +1115,7 @@ fn switching_tools_while_a_setup_runs_drops_the_aiming_it_would_resume() {
     assert_eq!(mask(e), saved);
     assert_eq!(e.core.messages.line(), "the Example model installed");
     // Set up, it aims at once the next time.
-    e.begin_refining(0, 0);
+    e.begin_aiming(setup);
     assert!(e.selection.prompting.is_some());
 }
 

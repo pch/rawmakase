@@ -42,7 +42,7 @@ pub(crate) fn gaussian(sigma: f32) -> (i32, Vec<f32>) {
 /// Sharpening; masks' Sharpness adds to the amount per pixel, and below zero softens.
 /// The detail is that of luminance with the primaries of `space`, the one `im` is
 /// encoded in.
-pub(super) fn sharpen_with_radius(
+pub(crate) fn sharpen_with_radius(
     im: &mut Rendered,
     r: &Recipe,
     sigma: f32,

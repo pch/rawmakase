@@ -6,7 +6,7 @@ use crate::model::masks::{MaskComponent, MaskGroup, MaskOp, MaskShape};
 use eframe::egui;
 
 /// The adjustments panel's usual width, less its frame.
-const WIDTH: f32 = 320.;
+pub(in crate::app) const WIDTH: f32 = 320.;
 
 fn brush() -> MaskComponent {
     MaskComponent::new(MaskShape::Brush { strokes: vec![] })
@@ -70,10 +70,14 @@ fn drawer(name: &str, height: f32, setup: impl FnOnce(&mut Editor)) {
 }
 /// Draws the Masking drawer inside a fixed-height panel matching Develop's
 /// right-hand adjustments panel.
-fn draw_drawer(e: &mut Editor, ctx: &egui::Context, height: f32) {
+pub(in crate::app) fn draw_drawer(e: &mut Editor, ctx: &egui::Context, height: f32) {
+    draw_drawer_at(e, ctx, egui::Pos2::ZERO, height);
+}
+
+fn draw_drawer_at(e: &mut Editor, ctx: &egui::Context, position: egui::Pos2, height: f32) {
     let fill = crate::app::ui::theme::palette(ctx).tone(crate::app::ui::design::Tone::WINDOW);
     egui::Area::new(egui::Id::new("shot-panel"))
-        .fixed_pos(egui::Pos2::ZERO)
+        .fixed_pos(position)
         .show(ctx, |ui| {
             egui::Frame::side_top_panel(&ctx.global_style())
                 .fill(fill)
@@ -320,6 +324,15 @@ fn shots_mask_panel() {
         e.core.document.edit.setup_mut().masks = masks;
         e.select_mask(Some(0), Some(0));
     });
+    drawer("mask-panel-inverted-boundary", 720., |e| {
+        let mut sub = linear();
+        sub.op = MaskOp::Subtract;
+        let mut m = group("Subject", vec![brush(), sub]);
+        m.invert = true;
+        m.add_component(radial()).unwrap();
+        e.core.document.edit.setup_mut().masks = vec![m];
+        e.select_mask(Some(0), Some(2));
+    });
     // Realistic right-panel height with adjustments scrolled underneath the
     // pinned mask list and Luminance Range card.
     drawer_after(
@@ -422,4 +435,49 @@ fn shots_mask_panel() {
             h.run_steps(4);
         },
     );
+}
+
+#[test]
+fn shots_dockable_mask_palette() {
+    let stage = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(740., 790.));
+    for (name, floating, waiting, part) in [
+        ("mask-palette-docked", false, false, 0),
+        ("mask-palette-floating", true, false, 0),
+        ("mask-palette-waiting", true, true, 0),
+        ("mask-palette-linear", true, false, 1),
+    ] {
+        shots::shot(
+            name,
+            egui::vec2(stage.width() + WIDTH + 20., stage.height()),
+            |e, _| {
+                e.core.module = crate::app::Module::Develop;
+                e.view.set_tool(Tool::Mask);
+                e.core.document.set_image(crate::app::testing::blue_image());
+                let mut groups = masks();
+                groups[1].name = "Bright sky above the snow-covered mountain".into();
+                e.core.document.edit.setup_mut().masks = groups;
+                e.select_mask(Some(0), Some(part));
+                e.view.masking.palette_fits = true;
+                e.egui_views.floating_masks = floating;
+                if waiting {
+                    e.create_mask(crate::app::develop::tools::mask_tool::Kind::Linear, None);
+                }
+            },
+            |e, ctx| {
+                ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                    stage,
+                    0.,
+                    egui::Color32::from_rgb(71, 94, 105),
+                );
+                draw_drawer_at(e, ctx, stage.right_top(), stage.height());
+                if floating {
+                    egui::Area::new(egui::Id::new("shot-photo"))
+                        .order(egui::Order::Background)
+                        .interactable(false)
+                        .fixed_pos(stage.min)
+                        .show(ctx, |ui| e.mask_palette(ui, stage.shrink(16.)));
+                }
+            },
+        );
+    }
 }

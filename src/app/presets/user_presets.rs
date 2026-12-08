@@ -82,11 +82,13 @@ impl Editor {
         };
         let info = PresetInfo::new(&form.name, &form.group);
         // Presets do not carry AI Denoise (docs/rendering-quality.md#ai-denoise), nor
-        // a negative conversion, which an XMP preset can't hold.
+        // a negative conversion or infrared dust removal, which an XMP preset can't
+        // hold.
         let mut groups = groups.clone();
         for group in [
             crate::model::settings_groups::SettingGroup::AiDenoise,
             crate::model::settings_groups::SettingGroup::NegativeConversion,
+            crate::model::settings_groups::SettingGroup::InfraredDustRemoval,
         ] {
             groups.set(
                 group,
@@ -333,6 +335,7 @@ mod tests {
                 scale_factor: 1.,
                 scale_clipped: 0,
                 hdr: Default::default(),
+                infrared: Default::default(),
             }));
         e.core.document.edit.setup_mut().exposure = 0.7;
         let mut groups = GroupSelection::none();
@@ -374,6 +377,21 @@ mod tests {
         };
         e.create_preset_in(&user, &form, &negative_only);
         assert!(!user.dir.join("Mine/Roll.xmp").exists());
+        assert!(
+            e.core.messages.line().contains("no settings chosen"),
+            "{}",
+            e.core.messages.line()
+        );
+        // Nor Infrared Dust Removal, RAWmakase's own too.
+        let mut dust_only = GroupSelection::none();
+        dust_only.set(SettingGroup::InfraredDustRemoval, GroupInclusion::Included);
+        e.core.document.edit.setup_mut().infrared_dust.enabled = true;
+        let form = PresetForm {
+            name: "Dust".into(),
+            group: "Mine".into(),
+        };
+        e.create_preset_in(&user, &form, &dust_only);
+        assert!(!user.dir.join("Mine/Dust.xmp").exists());
         assert!(
             e.core.messages.line().contains("no settings chosen"),
             "{}",
