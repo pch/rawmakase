@@ -494,7 +494,7 @@ pub const WHITE_ROUNDING: f32 = 1.001;
 /// channels above it by stops above white. Channels are the master's in linear sRGB
 /// primaries, as the HDR preview shows them; negative values count as 0. Nothing in
 /// it depends on a display: headroom is applied by whoever draws it
-/// ([`HdrHistogram::above`], [`HdrHistogram::brightest`]).
+/// ([`HdrHistogram::brightest`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HdrHistogram {
     /// 256 bins per channel from 0 to graphics white, by sRGB-encoded value.
@@ -505,9 +505,6 @@ pub struct HdrHistogram {
     /// Per channel, the pixels whose encoded value is at or below [`SHADOW_CLIP`], as
     /// [`Clipped::shadows`].
     pub shadows: [u32; 3],
-    /// Per ProPhoto channel, the pixels at the HDR limit: at or above
-    /// [`HIGHLIGHT_CLIP`] of [`HdrImage::peak`], where its roll-off flattens them.
-    pub at_limit: [u32; 3],
     /// The master's HDR limit, in stops above graphics white.
     pub limit: f32,
     /// Per channel, the pixels past [`HDR_SHOWN_STOPS`] above white, beyond the
@@ -522,14 +519,6 @@ impl HdrHistogram {
     pub fn total(&self) -> u32 {
         self.sdr[1].iter().sum::<u32>() + self.hdr[1].iter().sum::<u32>()
     }
-    /// Per channel, the pixels above `stops` over graphics white, to a bin: what a
-    /// display with 2^`stops` of headroom can't show. At 0 stops or less, every pixel
-    /// above white.
-    pub fn above(&self, stops: f32) -> [u32; 3] {
-        let from = (stops.max(0.) * HDR_BINS_PER_STOP as f32).ceil() as usize;
-        self.hdr
-            .map(|bins| bins.get(from..).map_or(0, |b| b.iter().sum()))
-    }
 }
 
 impl HdrImage {
@@ -540,17 +529,12 @@ impl HdrImage {
             sdr: [[0; 256]; 3],
             hdr: [[0; HDR_BINS]; 3],
             shadows: [0; 3],
-            at_limit: [0; 3],
             limit: self.peak.log2(),
             past_shown: [0; 3],
             brightest: 0.,
         };
         let past_shown = HDR_SHOWN_STOPS.exp2() * WHITE_ROUNDING;
-        let top = HIGHLIGHT_CLIP * self.peak;
         for p in &self.pixels {
-            for (c, &v) in p.iter().enumerate() {
-                h.at_limit[c] += (v >= top) as u32;
-            }
             for (c, v) in crate::color::mul(to_srgb, *p).into_iter().enumerate() {
                 let v = if v.is_finite() { v.max(0.) } else { 0. };
                 // Graphics white converts to sRGB primaries a rounding above 1; it
@@ -759,14 +743,6 @@ mod tests {
             assert_eq!(h.shadows[c], 1);
             assert_eq!(h.hdr[c].iter().sum::<u32>(), 3);
         }
-        assert_eq!(h.at_limit, [1; 3]);
-        // A display with 2 stops of headroom can't show the two brightest; with 3
-        // stops only the one at the limit; with none, all three above white.
-        assert_eq!(h.above(2.), [2; 3]);
-        assert_eq!(h.above(3.), [1; 3]);
-        assert_eq!(h.above(0.), [3; 3]);
-        assert_eq!(h.above(-1.), [3; 3]);
-        assert_eq!(h.above(8.), [0; 3]);
         // Nothing past the four stops shown, the top at the limit included; the
         // brightest channel is the one at the limit.
         assert_eq!(h.past_shown, [0; 3]);
@@ -798,7 +774,7 @@ mod tests {
         }
         .histogram();
         assert_eq!(bright.total(), 2);
-        assert_eq!(bright.above(7.9), [1; 3]);
+        assert_eq!(bright.hdr.map(|c| c[HDR_BINS - 1]), [1; 3]);
         assert_eq!(bright.sdr.map(|c| c[0]), [1; 3]);
     }
 

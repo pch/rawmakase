@@ -149,14 +149,18 @@ Reference View, where each side shows its own settings' master or SDR rendition.
 
 Where the GPU renders the master ([GPU preview](#gpu-preview)), the render worker
 presents it with each SDR frame of the same view, drafts during slider drags
-included: a render job asks for it at the headroom due (`RenderJob::hdr`), and the
-viewport draws it over the SDR picture it came with while the master is still due at
-that headroom. The status line then says `GPU HDR`. A headroom that moves by a tenth
-of a stop, or a master that becomes due or stops being due, renders the view again
+included: a render job asks for it at the headroom and marks due (`RenderJob::hdr`),
+and the viewport draws it over the SDR picture it came with while the master is
+still due at that headroom and marks (or unmarked while marks render). The status
+line then says `GPU HDR`. A headroom that moves by a tenth of a stop, a change in
+marks, or a master that becomes due or stops being due, renders the view again
 (`Editor::follow_hdr_display`; Before's job compares its own).
 
-Elsewhere, and until the GPU's frame is there, the CPU master shows
-(`app::develop::hdr_preview`). A
+Elsewhere, and until a first GPU frame lands for a view, the CPU master shows
+(`app::develop::hdr_preview`). Where the GPU presented the last view and its next
+render is pending (after a headroom move, a pan, or a marks toggle), the viewport
+waits for that GPU frame rather than starting a CPU master, showing the SDR
+rendition meanwhile when the previous GPU master no longer matches (`Editor::cpu_master_needed`). A
 whole photo is rendered on the CPU from a reduced copy of it at the size shown
 (`develop::render_hdr_preview`); a
 100% region (the part of the photo the SDR rendition renders at 100%, with its
@@ -370,19 +374,22 @@ photo: the edit's render asks for them (`Editor::hdr_job`) and renders again whe
 they change, Visualize HDR included. The CPU's overlay isn't drawn where the master
 drawn carries them over all of the part due, nor while the render bringing them is
 asked for or runs where the GPU presented the view last shown (nor the CPU's master,
-when a master shown with marks no longer due waits for its render without them),
+while a pending GPU render replaces a previous GPU-presented view),
 nor over a photo drawn with marks of its own (a kept whole frame under a 100%
 region not drawn yet, unless the CPU's master of the region covers it), whose marks
 stand with the photo they mark until the region lands
 (`Editor::cpu_overlay_needed`); likewise over a region the GPU marked that a failed
-render left where it was. A master carrying
-other marks, stale ones after J is let go, isn't drawn as the master at all. The GPU
-replaces marked pixels before the viewport resamples them, as the SDR warning is
-drawn into its render, where the CPU's overlay is blended after: at a zoom between
-Fit and 100%, a mark's edge pixels may blend a little differently. Elsewhere (the SDR rendition shown, or the CPU's master) the CPU
-draws them over the photo as before (`hdr_preview::marks`), about 0.7 s per frame
-at Fit on a 40 MP photo, where the GPU's add nothing to the master's 3 ms (Apple M1
-Ultra, release build). Where Preview for SDR
+render left where it was. A master carrying other marks, stale ones after J is let
+go, isn't drawn as the master at all (so turning J off briefly shows the clean SDR
+rendition until the unmarked GPU frame lands). The GPU replaces marked pixels before
+the viewport resamples them, as the SDR warning is drawn into its render, where the
+CPU's overlay is blended after: at a zoom between Fit and 100%, a mark's edge pixels
+may blend a little differently. Elsewhere (on an SDR display, with a device-RGB
+monitor profile or 8-bit surface, or over the CPU's master) the CPU draws them over
+the photo (`hdr_preview::marks`), about 0.7 s per frame at Fit on a 40 MP photo
+where the GPU's add nothing to the master's 3 ms (Apple M1 Ultra, release build);
+because each drag frame cancels the previous CPU overlay job, marks on the CPU
+overlay path wait until a slider drag settles. Where Preview for SDR
 display is on, HDR is off or the master is refused (`check_hdr_master`), the warning
 is the SDR rendition's, as before.
 
