@@ -1324,7 +1324,8 @@ impl Preset {
             // Camera Raw 18.6 effects without rendering support yet.
             ("Glow", "0"),
             ("ReshapeAmount", "0"),
-            // Legacy Camera Raw / LRTimelapse settings that are no-ops at 0.
+            // Legacy Camera Raw / LRTimelapse settings that are no-ops at 0 (the lens
+            // profile's scale also while profile corrections are off, below).
             ("ChromaticAberrationB", "0"),
             ("ChromaticAberrationR", "0"),
             ("Defringe", "0"),
@@ -1336,6 +1337,16 @@ impl Preset {
                 continue;
             }
             settings.seen.insert(key.into());
+            // The scale of a lens profile's chromatic aberration correction scales
+            // nothing while profile corrections are off. LRTimelapse writes its
+            // default, 100, beside LensProfileEnable 0 into every sidecar.
+            if key == "LensProfileChromaticAberrationScale"
+                && v.get("LensProfileEnable")
+                    .and_then(|on| on.trim().parse::<f32>().ok())
+                    == Some(0.)
+            {
+                continue;
+            }
             if let Some(value) = v.get(key) {
                 ensure!(
                     value.parse::<f32>().ok() == default.parse::<f32>().ok(),

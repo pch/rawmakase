@@ -4340,6 +4340,42 @@ fn lrtimelapse_zero_legacy_keys_are_accepted_and_nonzero_refused() -> Result<()>
     Ok(())
 }
 
+/// LRTimelapse writes the lens profile's chromatic aberration scale at its
+/// default, 100, beside `LensProfileEnable="0"` (5,037 of 5,037 sidecars of
+/// one LRTimelapse 7 project). With profile corrections off the scale scales
+/// nothing, so it blocks neither the strict path (the CLI) nor the lenient
+/// one; with them on, or unstated, a value other than 0 is still refused.
+#[test]
+fn lrtimelapse_lens_profile_ca_scale_is_inert_while_profile_corrections_are_off() -> Result<()> {
+    let none = crate::lens::lensfun::installed::Handle::none();
+    let apply = |attrs: &str| {
+        parse(Path::new("lrt.xmp"), &xml(attrs, ""))?.apply(
+            &Recipe::default(),
+            &Metadata::default(),
+            &[],
+            None,
+            &none,
+        )
+    };
+    let off = apply(
+        r#"c:Exposure2012="+0.50" c:LensProfileEnable="0"
+           c:LensProfileChromaticAberrationScale="100""#,
+    )?;
+    assert_eq!(off.exposure, 0.5);
+    for attrs in [
+        r#"c:Exposure2012="+0.50" c:LensProfileEnable="1"
+           c:LensProfileChromaticAberrationScale="100""#,
+        r#"c:Exposure2012="+0.50" c:LensProfileChromaticAberrationScale="100""#,
+    ] {
+        let err = apply(attrs).unwrap_err().to_string();
+        assert!(
+            err.contains("LensProfileChromaticAberrationScale"),
+            "{attrs}: {err}"
+        );
+    }
+    Ok(())
+}
+
 /// `extract_develop_xmp` picks up unapplied Camera Raw develop settings (even
 /// without `photoshop:SidecarForExtension`), ignores descriptive-only packets,
 /// `HasSettings="False"`, metadata-only `crs:` blocks and `AlreadyApplied="True"`
