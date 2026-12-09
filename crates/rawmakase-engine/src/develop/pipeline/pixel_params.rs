@@ -93,6 +93,9 @@ pub(crate) mod slot {
         // blend fractions for each sign combination, then the four uniform log2 shifts.
         // All 0 without one: nothing is blended or shifted.
         PAIR: 16,
+        // An HDR master's positive Highlights above white (`hdr_highlights::HdrHighlights`):
+        // 1 and its ceiling, or 0 for none.
+        HDR_HIGHLIGHTS: 2,
         BASIC: 1,
         LEVELS: 3,
         // The measured parametric curve's table, or -1 (see `parametric::curve`).
@@ -189,13 +192,19 @@ pub(crate) fn wgsl_prelude() -> String {
              const SCENE_S: vec3<f32> = vec3(-1.0, {SLIDER_STEP:?}, {SLIDERS}.0);\n\
              const MASK_VALUES = array<f32, {}>({});\n\
              const LOCAL_FLOOR: f32 = {:?};\nconst LAPLACIAN_SIGMA: f32 = {:?};\n\
-             const PAIR_SAME_POWER: f32 = {:?};\nconst PAIR_OPPOSITE_RATE: f32 = {:?};\n",
+             const PAIR_SAME_POWER: f32 = {:?};\nconst PAIR_OPPOSITE_RATE: f32 = {:?};\n\
+             const HL_WHITE: f32 = {:?};\nconst HL_BOOST: f32 = {:?};\nconst HL_GAMMA: f32 = {:?};\n\
+             const HL_TANH_LIMIT: f32 = {:?};\n",
             MASK_VALUES.len(),
             MASK_VALUES.map(|v| format!("{v:?}")).join(", "),
             crate::develop::local_tone::FLOOR,
             crate::develop::local_tone::LAPLACIAN_SIGMA,
             crate::develop::local_tone_rule::PAIR_SAME_POWER,
-            crate::develop::local_tone_rule::PAIR_OPPOSITE_RATE
+            crate::develop::local_tone_rule::PAIR_OPPOSITE_RATE,
+            crate::develop::hdr_highlights::WHITE,
+            crate::develop::hdr_highlights::BOOST,
+            crate::develop::hdr_highlights::GAMMA,
+            crate::develop::hdr_highlights::TANH_LIMIT
         )
         + &{
             use crate::develop::scene_tone::hdr_whites::{GRID, IDENTITY_FROM, SAMPLES};
@@ -521,6 +530,9 @@ fn set_local(p: &mut PixelParams, local: &LocalToneMap) {
             .chain(pair.shifts)
             .collect();
         p.set(slot::PAIR, &values);
+    }
+    if let Some(h) = &local.hdr_highlights {
+        p.set(slot::HDR_HIGHLIGHTS, &[1., h.ceiling]);
     }
 }
 fn set_rgb_table(p: &mut PixelParams, look: Option<&crate::camera_profiles::RgbLook>) {

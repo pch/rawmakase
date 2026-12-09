@@ -289,9 +289,12 @@ fn unmeasured(r: &super::recipe::Recipe) -> Option<&'static str> {
         // percentile predicts to 0.17 stop; above +50 that error grows past the HDR
         // tolerances (docs/records/hdr-stage1-results.md#whites).
         ("Whites above +50", r.whites > POSITIVE_WHITES_MEASURED),
-        // Camera Raw's HDR Highlights levels off (negative) or fades (positive) above
-        // white, unlike the SDR-trained rule; Shadows renders as in SDR.
-        ("Highlights", r.highlights != 0.),
+        // Camera Raw's negative HDR Highlights levels off above white, unlike the
+        // SDR-trained rule, whose pull at white is already off on dark scenes. Positive
+        // Highlights renders, saturating under the sensor's white (the engine's
+        // `hdr_highlights`); Shadows renders as in SDR
+        // (docs/records/hdr-stage1-results.md#highlights-and-shadows).
+        ("Negative Highlights", r.highlights < 0.),
         // A point curve whose last point is left of white continues from it along its
         // slope, as Camera Raw's does; measured up to a value at white of
         // `LEFT_END_MEASURED` (docs/records/hdr-stage1-results.md#tone-curves).
@@ -842,7 +845,7 @@ mod tests {
         defringe.effects.monochrome = true;
         assert!(check_recipe(&defringe).is_ok());
         let unmeasured: [fn(&mut Recipe); 7] = [
-            |r| r.highlights = 0.1,
+            |r| r.highlights = -0.1,
             |r| {
                 r.effects.vignette = -0.3;
                 r.effects.vignette_highlights = 0.4;
@@ -962,7 +965,7 @@ mod tests {
             ),
             (
                 |p| p.enhanced.as_mut().unwrap().highlights = -0.12,
-                "Highlights, which the look sets",
+                "Negative Highlights, which the look sets",
             ),
         ];
         for (change, reason) in refused {
@@ -978,7 +981,7 @@ mod tests {
         // A look's Clarity is added to the user's once: checked before the recipe is
         // resolved, or after it without adding it again.
         let mut both = r.clone();
-        let mut p = color;
+        let mut p = color.clone();
         p.enhanced.as_mut().unwrap().clarity = 0.1;
         both.profile = Some(Arc::new(p));
         both.effects.clarity = 0.35;
@@ -990,9 +993,17 @@ mod tests {
         assert!(check_recipe(&both).is_err());
         // The user's own Highlights is named as the user's.
         let mut own = r.clone();
-        own.highlights = 0.1;
+        own.highlights = -0.1;
         let error = check_recipe(&own).unwrap_err().to_string();
-        assert_eq!(error, "Highlights is not supported in HDR yet");
+        assert_eq!(error, "Negative Highlights is not supported in HDR yet");
+        // Positive Highlights renders, the user's or a look's.
+        own.highlights = 1.;
+        check_recipe(&own).unwrap();
+        let mut look = r.clone();
+        let mut p = color;
+        p.enhanced.as_mut().unwrap().highlights = 0.12;
+        look.profile = Some(Arc::new(p));
+        check_recipe(&look).unwrap();
         // A look with Profile Amount renders at every amount.
         r.profile = Some(Arc::new(CameraProfile::creative_for_test(&m)));
         for amount in [0., 0.5, 1., 1.5, 2.] {

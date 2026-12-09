@@ -2854,6 +2854,18 @@ fn hdr_recipes(image: &crate::camera_data::CameraImage) -> Vec<Recipe> {
             exposure: 0.6,
             ..base.clone()
         },
+        // Positive Highlights, the rule's lift saturating under the sensor's white above
+        // white (`hdr_highlights`), alone and with Shadows.
+        Recipe {
+            highlights: 0.5,
+            ..base.clone()
+        },
+        Recipe {
+            highlights: 1.,
+            shadows: 0.4,
+            exposure: -0.5,
+            ..base.clone()
+        },
     ];
     // Contrast, positive and negative, Levels, the point and parametric curves, and all
     // of them together, after the profile's finish.

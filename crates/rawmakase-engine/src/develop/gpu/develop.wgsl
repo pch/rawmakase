@@ -1228,6 +1228,23 @@ fn pair_ramp(ratio: f32, same: bool) -> f32 {
     }
     return (1.0 - exp(-PAIR_OPPOSITE_RATE * r)) / (1.0 - exp(-PAIR_OPPOSITE_RATE));
 }
+// `hdr_highlights::HdrHighlights::change`: what an HDR master's positive Highlights `s_in`
+// adds above white to the rule's lift `s·unit` at own level `own`.
+fn hdr_highlights(own: f32, s_in: f32, unit: f32) -> f32 {
+    if p(P_HDR_HIGHLIGHTS) == 0.0 || own <= HL_WHITE || s_in <= 0.0 || unit <= 0.0 {
+        return 0.0;
+    }
+    let s = min(s_in, 1.0);
+    let t = min(own - HL_WHITE, 1.0);
+    let w = t * t * (3.0 - 2.0 * t);
+    let room = max(p(P_HDR_HIGHLIGHTS + 1u) - own, 0.0);
+    var lift = 0.0;
+    if room >= 1e-4 {
+        let se = powf(s, 1.0 - (1.0 - HL_GAMMA) * w);
+        lift = room * tanh(min(se * HL_BOOST * unit / room, HL_TANH_LIMIT));
+    }
+    return w * (lift - s * unit);
+}
 fn local_gain(pos: vec2<f32>, clarity_lum: f32) -> f32 {
     let w = u32(p(P_LOCAL_SIZE));
     let h = u32(p(P_LOCAL_SIZE + 1u));
@@ -1342,12 +1359,19 @@ fn local_gain(pos: vec2<f32>, clarity_lum: f32) -> f32 {
         } else if h > 0.0 && offset(P_RULE + 9u) >= 0 {
             let g = local_curve(P_RULE + 9u, base);
             let pg = local_curve(P_RULE_PIX + 9u, own);
-            hg = (g + blend.z * (blend.w - g) + pg) * min(h, 1.0);
+            let unit = g + blend.z * (blend.w - g) + pg;
+            hg = unit * min(h, 1.0) + hdr_highlights(own, h, unit);
         }
         return exp2(sg + hg + pair_shift + clarity);
     }
     let sg = local_curve(P_SHADOWS, base);
-    let hg = local_curve(P_HIGHLIGHTS, base);
+    var hg = local_curve(P_HIGHLIGHTS, base);
+    let highlights = p(P_GLOBAL_SH + 1u);
+    if highlights > 0.0 && own > HL_WHITE && p(P_HDR_HIGHLIGHTS) != 0.0 {
+        // `LocalToneMap::hdr_change`, on the rule's Highlights +100 curves.
+        let unit = local_curve(P_RULE + 9u, base) + local_curve(P_RULE_PIX + 9u, own);
+        hg += hdr_highlights(own, highlights, unit);
+    }
     let pg = local_curve(P_PIX, own);
     return exp2(sg + hg + pg + clarity);
 }

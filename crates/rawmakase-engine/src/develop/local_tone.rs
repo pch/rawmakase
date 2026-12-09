@@ -5,6 +5,7 @@
 //! guided filter of it, with a radius of 3.2% of the long edge and ε = 0.5 (log2 units
 //! squared). The levels come from the photo's measurement copy, so the result does not
 //! depend on the rendered region or preview size.
+use super::hdr_highlights::HdrHighlights;
 use super::local_tone_rule::RuleCurve;
 use rayon::prelude::*;
 
@@ -72,6 +73,11 @@ pub(crate) struct LocalToneMap {
     /// when both sliders are set or masks may set them; `shadows` and `highlights`
     /// already carry it for the recipe's own values.
     pub(crate) pair: Option<super::local_tone_rule::Pair>,
+    /// An HDR master's positive Highlights above white (`hdr_highlights`), when the
+    /// rule's Highlights +100 curve is built.
+    pub(crate) hdr_highlights: Option<HdrHighlights>,
+    /// The recipe's Highlights, which [`Self::gain`] renders.
+    highlights_slider: f32,
 }
 #[derive(Clone)]
 pub(crate) struct Curve {
@@ -87,7 +93,8 @@ impl Curve {
     }
 }
 /// The slider values a map is built for: Shadows, Highlights and Clarity, whether
-/// masks change Clarity, and whether it is for an HDR master.
+/// masks change Clarity, and whether it is for an HDR master, with the photo's sensor
+/// white.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Sliders {
     pub(crate) shadows: f32,
@@ -96,9 +103,14 @@ pub(crate) struct Sliders {
     pub(crate) mask_clarity: bool,
     /// Whether the map is for an HDR master.
     pub(crate) hdr: bool,
+    /// The photo's sensor white, log2 scene luminance at the recipe's Exposure: where
+    /// an HDR master's positive Highlights saturates ([`HdrHighlights`]).
+    pub(crate) sensor_white: f32,
 }
 impl Sliders {
-    pub(crate) fn of(r: &crate::model::recipe::Recipe) -> Self {
+    /// The recipe's, for a photo whose sensor white at the recipe's Exposure is
+    /// `sensor_white` (log2 scene luminance).
+    pub(crate) fn of(r: &crate::model::recipe::Recipe, sensor_white: f32) -> Self {
         Self {
             shadows: r.shadows,
             highlights: r.highlights,
@@ -108,6 +120,7 @@ impl Sliders {
                 .iter()
                 .any(|m| m.is_active() && m.adjust.clarity != 0.),
             hdr: r.hdr.is_active(),
+            sensor_white,
         }
     }
 }
@@ -967,6 +980,10 @@ impl LocalToneMap {
             }
             (_, s, h) => (s, h),
         };
+        let hdr_highlights = rule[RuleCurve::HighlightsUp as usize]
+            .as_ref()
+            .filter(|_| sliders.hdr)
+            .and_then(|_| HdrHighlights::new(sliders.sensor_white));
         Self {
             width: w,
             height: h,
@@ -987,6 +1004,8 @@ impl LocalToneMap {
             rule,
             rule_pix,
             pair,
+            hdr_highlights,
+            highlights_slider: sliders.highlights,
         }
     }
     /// Luminance gain for a pixel at camera-image sample position `x`, `y`. `lum` is the
@@ -998,6 +1017,7 @@ impl LocalToneMap {
             let base = self.base(x, y, lum);
             self.shadows.as_ref().map_or(0., |c| c.eval(base))
                 + self.highlights.as_ref().map_or(0., |c| c.eval(base))
+                + self.hdr_change(base, own)
         } else {
             0.
         };
@@ -1061,7 +1081,11 @@ impl LocalToneMap {
                     let pix = self.rule_pix[kind as usize]
                         .as_ref()
                         .map_or(0., |p| p.eval(own));
-                    (gain + pix) * slider.abs().min(1.)
+                    let hdr = match &self.hdr_highlights {
+                        Some(h) if which == 1 => h.change(own, slider, gain + pix),
+                        _ => 0.,
+                    };
+                    (gain + pix) * slider.abs().min(1.) + hdr
                 })
         };
         let shadows = ruled(RuleCurve::ShadowsUp, RuleCurve::ShadowsDown, sliders[0], 0);
@@ -1135,6 +1159,20 @@ impl LocalToneMap {
                 total += (gain + pix) * h_scale;
             }
             total
+        }
+    }
+    /// What an HDR master's positive Highlights changes above white in the rule's lift at
+    /// the recipe's Highlights, at a pixel of base level `base` and own level `own`.
+    fn hdr_change(&self, base: f32, own: f32) -> f32 {
+        let up = RuleCurve::HighlightsUp as usize;
+        match (&self.hdr_highlights, &self.rule[up]) {
+            (Some(h), Some(unit))
+                if self.highlights_slider > 0. && own > super::hdr_highlights::WHITE =>
+            {
+                let pix = self.rule_pix[up].as_ref().map_or(0., |p| p.eval(own));
+                h.change(own, self.highlights_slider, unit.eval(base) + pix)
+            }
+            _ => 0.,
         }
     }
     /// What the GPU reads of this map's grids (`MapGrid`).
@@ -1753,6 +1791,89 @@ mod tests {
         let shadows = m.shadows.as_ref().unwrap();
         for (got, unit) in shadows.table.iter().zip(&unit(RuleCurve::ShadowsUp).table) {
             assert_eq!(*got, unit * 0.8);
+        }
+    }
+
+    /// A frame from 4 stops under the map's graphics white (own level −1.1) on the left
+    /// to 4 over it on the right, textured, with a bright block in its middle.
+    fn ramp() -> Vec<f32> {
+        let (w, h) = (240, 160);
+        (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let noise = ((i as u32).wrapping_mul(2_654_435_761) >> 16) as f32 / 65536. - 0.5;
+                let block = (100..140).contains(&x) && (60..100).contains(&y);
+                (-5.1 + 8. * x as f32 / w as f32 + 0.4 * noise + if block { 1.5 } else { 0. })
+                    .exp2()
+            })
+            .collect()
+    }
+    fn highlights_map(lum: &[f32], highlights: f32, hdr: bool, local: bool) -> LocalToneMap {
+        let sliders = Sliders {
+            highlights,
+            hdr,
+            sensor_white: 2.5,
+            ..Default::default()
+        };
+        LocalToneMap::from_luminance(lum.to_vec(), [240, 160], [240, 160], sliders, local)
+    }
+
+    #[test]
+    fn an_hdr_masters_positive_highlights_saturate_under_the_sensor_white() {
+        let lum = ramp();
+        let ceiling = 2.5 + super::super::hdr_highlights::CEILING;
+        for h in [0.25, 0.5, 1.] {
+            let sdr = highlights_map(&lum, h, false, false);
+            let hdr = highlights_map(&lum, h, true, false);
+            assert!(sdr.hdr_highlights.is_none());
+            let mut above = 0;
+            for i in (0..lum.len()).step_by(7) {
+                let (x, y, l) = ((i % 240) as f32, (i / 240) as f32, lum[i]);
+                let (own, a, b) = (level(l), sdr.gain(x, y, l).log2(), hdr.gain(x, y, l).log2());
+                if own <= super::super::hdr_highlights::WHITE {
+                    // Below white the rule renders as in SDR, bit for bit.
+                    assert_eq!(a, b, "{h} at {x}, {y}");
+                } else if own >= super::super::hdr_highlights::WHITE + 1. {
+                    // From a stop above white nothing is lifted past the ceiling.
+                    assert!(
+                        own + b < ceiling.max(own) + 1e-4,
+                        "{h} at {x}, {y}: {own} + {b}"
+                    );
+                    above += 1;
+                }
+            }
+            assert!(above > 500, "{above}");
+        }
+        // Negative Highlights is the rule's, as in SDR.
+        let sdr = highlights_map(&lum, -0.5, false, false);
+        let hdr = highlights_map(&lum, -0.5, true, false);
+        for i in (0..lum.len()).step_by(7) {
+            let (x, y, l) = ((i % 240) as f32, (i / 240) as f32, lum[i]);
+            assert_eq!(sdr.gain(x, y, l), hdr.gain(x, y, l));
+        }
+    }
+
+    #[test]
+    fn masks_read_an_hdr_masters_highlights_as_the_slider_does() {
+        let lum = ramp();
+        for h in [-0.5, 0.3, 1.] {
+            let global = highlights_map(&lum, h, true, false);
+            let masked = highlights_map(&lum, h, true, true);
+            for i in (0..lum.len()).step_by(13) {
+                let (x, y, l) = ((i % 240) as f32, (i / 240) as f32, lum[i]);
+                let a = global.gain(x, y, l).log2();
+                let b = masked.gain_with(x, y, l, [0., h, 0.]).log2();
+                assert!((a - b).abs() < 1e-4, "{h} at {x}, {y}: {a} against {b}");
+            }
+        }
+        // A mask that adds Highlights reads it as a global slider of their sum would.
+        let sum = highlights_map(&lum, 0.8, true, false);
+        let masked = highlights_map(&lum, 0.3, true, true);
+        for i in (0..lum.len()).step_by(13) {
+            let (x, y, l) = ((i % 240) as f32, (i / 240) as f32, lum[i]);
+            let a = sum.gain(x, y, l).log2();
+            let b = masked.gain_with(x, y, l, [0., 0.8, 0.]).log2();
+            assert!((a - b).abs() < 1e-4, "at {x}, {y}: {a} against {b}");
         }
     }
 

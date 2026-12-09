@@ -1106,6 +1106,39 @@ Highlights above white or white's level (above white 0.171 / 0.381 at +50 at bes
 needs the rule's gain at and above white fitted to HDR targets, which these captures now
 give for 10 scenes; that is the SDR rule's own top end, not an HDR-only change.
 
+Re-examined on 2026-12-09 with Camera Raw 19.0.1 (Lightroom Classic 16.0.1) captures of
+the 16 photo renders at Highlights −100, −50, +50 and +100, HDR and SDR. Ten reshapings
+of the rule's gain were rendered through RAWmakase and scored as above, their parameters
+chosen on the seven validation scenes and checked once on the six holdout photos. One
+holds on both: positive Highlights reshaped per pixel on its own level (log2 scene
+luminance at the recipe's Exposure; graphics white is about −1.1 there). Over the stop
+above white the rule's lift `s·G` fades into `room·tanh(s^0.8·1.1·G / room)`, `room`
+being the distance to 0.1 stop under the photo's sensor white (`develop::hdr_highlights`):
+Camera Raw's HDR lift converges under a ceiling a little below the sensor's white
+whatever the slider, and +50 lifts nearly as much as +100 there. Above white, at full
+size (15 of the 16 photos have light there):
+
+| Highlights | The rule | Saturating lift | SDR below white |
+| --- | --- | --- | --- |
+| +50 | 0.087 / 0.397 | 0.084 / 0.172 | 0.015 / 0.046 |
+| +100 | 0.189 / 0.671 | 0.133 / 0.243 | 0.030 / 0.088 |
+
+At the capture's reduced size it holds on each set: validation +50 0.087 / 0.454 →
+0.072 / 0.189 and +100 0.190 / 0.700 → 0.122 / 0.270, holdout +50 0.083 / 0.286 →
+0.079 / 0.265 and +100 0.116 / 0.351 → 0.107 / 0.188. Below white the HDR render stays
+within 0.002 stop of the SDR one. What it leaves:
+
+- **Just above white** the lift is still 0.2–0.5 stop under Camera Raw's on some
+  photos. A fixed boost there helps some and nearly doubles the holdout's p95 at +100:
+  the amount depends on the photo.
+- **Negative Highlights** gains nothing from any reshaping on both sets. Its large
+  errors are the SDR rule's own on dark scenes, where Camera Raw pulls 1.3 to 2 times as
+  hard from 4 stops under white, in SDR too.
+
+**Decision, 2026-12-09: positive Highlights renders in HDR with the saturating lift;
+negative Highlights stays refused** ([Decisions](#decisions)). Both need the rule's gain
+at and above white fitted to HDR targets.
+
 ### Validation
 
 `scripts/corpus/hdr_validate.py` renders each HDR job of the family with
@@ -2268,6 +2301,11 @@ stay refused.
   difference), and the mean ΔE_ITP compares what the control adds to the default
   render's, within 1 ([Presence](#presence)). Controls rendered before this decision are not
   re-scored by it.
+- **Positive Highlights renders though it misses that rule** (2026-12-09). Above white
+  it is 3 to 6 times SDR's error below white, but the saturating lift more than halves
+  the SDR rule's p95 there at +50 and +100 and changes nothing below white
+  ([Highlights and Shadows](#highlights-and-shadows)). A master refused for it loses
+  more than it renders wrong.
 - **The SDR rendition is the edit with HDR off.** Camera Raw's own is a local tone
   map of the HDR master ([SDR rendition](#sdr-rendition)); the SDR rendition sliders
   never change the master, which renders with them; the SDR rendition doesn't render
