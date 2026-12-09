@@ -144,9 +144,8 @@ pub(crate) struct MapBase {
     cell_base: std::sync::OnceLock<Vec<f32>>,
     /// Cached exact 0.1th percentile of unmasked active `logs` (`shift_dark`'s `q_pre`).
     q_pre: std::sync::OnceLock<f32>,
-    /// Cached `(adjusted_dark_shift, mask_keys, post_max)` results for `shift_dark` and
-    /// `shift_white`, keyed by `(shadows_bits, highlights_bits, local_tone, shift_dark,
-    /// shift_white, has_crop_mask)` so unrelated sliders skip re-evaluating the map.
+    /// Cached [`ShiftResult`] values for `shift_dark` and `shift_white`, keyed by
+    /// [`ShiftCacheKey`] so unrelated sliders skip re-evaluating the map.
     shift_cache: std::sync::Mutex<Vec<ShiftCacheEntry>>,
     /// Full-depth (`1×1`) symmetric local Laplacian base level ([`laplacian_base_sym`]),
     /// lazily computed when positive Clarity is active so Shadows and Highlights stay

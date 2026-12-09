@@ -2560,4 +2560,120 @@ mod tests {
             "HDR shift_result must not reuse cached SDR pair-blended dark_shift"
         );
     }
+
+    #[test]
+    fn as_shot_measures_reuse_matches_fresh_across_white_balance() {
+        let mut pixels = Vec::with_capacity(64 * 64);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let u = x as f32 / 63.;
+                let v = y as f32 / 63.;
+                let r = 0.02 + 0.75 * u;
+                let g = 0.02 + 0.65 * (0.5 * u + 0.5 * v);
+                let b = 0.02 + 0.55 * v;
+                pixels.push([r, g, b]);
+            }
+        }
+        let metadata = Metadata {
+            width: 64,
+            height: 64,
+            source: rawmakase_model::camera_data::Source::Raw,
+            wb: [2.0, 1.0, 1.6],
+            matrix: [[0.7, -0.1, -0.05], [-0.2, 1.1, 0.05], [0.02, -0.1, 0.85]],
+            cam_xyz: [[0.7, -0.1, -0.05], [-0.2, 1.1, 0.05], [0.02, -0.1, 0.85]],
+            ..Default::default()
+        };
+        let profile = Arc::new(
+            crate::camera_profiles::CameraProfile::camera_matrix_default(&metadata)
+                .expect("default camera profile"),
+        );
+        assert!(
+            profile.as_shot_white_balance(&metadata).is_some(),
+            "test profile must provide an as-shot white balance to exercise reuse"
+        );
+        let image = Arc::new(CameraImage {
+            width: 64,
+            height: 64,
+            pixels: pixels.into(),
+            metadata,
+            recovered: Default::default(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        });
+        let measures = Arc::new(crate::develop::stage_cache::MeasuresCache::default());
+        let cached_source = Source {
+            measured: Some(&image),
+            measures: Some(&measures),
+            ..Source::new(&image)
+        };
+
+        let base = Recipe {
+            profile: Some(profile),
+            highlights: -0.6,
+            shadows: 0.4,
+            temperature: 5200.,
+            tint: 0.,
+            ..Recipe::default()
+        };
+        let warm = Recipe {
+            temperature: 7400.,
+            tint: 25.,
+            ..base.clone()
+        };
+        let cool = Recipe {
+            temperature: 3400.,
+            tint: -20.,
+            ..base.clone()
+        };
+
+        let base_cam = camera_stage(&image.metadata, &base);
+        let warm_cam = camera_stage(&image.metadata, &warm);
+        let cool_cam = camera_stage(&image.metadata, &cool);
+
+        // Prime cache with base WB, then render shifted Temp/Tint through the same cache.
+        let _base_curves = CurveSet::for_image(cached_source, &base, base_cam, false);
+        let warm_cached = CurveSet::for_image(cached_source, &warm, warm_cam, false);
+        let cool_cached = CurveSet::for_image(cached_source, &cool, cool_cam, false);
+
+        // Fresh uncached renders must match the cached as-shot reuse path identically.
+        let warm_fresh = CurveSet::for_image(Source::new(&image), &warm, warm_cam, false);
+        let cool_fresh = CurveSet::for_image(Source::new(&image), &cool, cool_cam, false);
+        assert_eq!(warm_cached.scene.global, warm_fresh.scene.global);
+        assert_eq!(cool_cached.scene.global, cool_fresh.scene.global);
+
+        // Verify the cached entries actually shared the same Arc<Vec<[f32; 3]>> camera buffer.
+        let base_mr = measure_recipe(cached_source, &base);
+        let warm_mr = measure_recipe(cached_source, &warm);
+        let base_key = crate::develop::stage_cache::MeasuresKey::new(
+            &image,
+            cached_source.unretouched,
+            cached_source.signed_measured,
+            &base_mr,
+            base_cam,
+        );
+        let warm_key = crate::develop::stage_cache::MeasuresKey::new(
+            &image,
+            cached_source.unretouched,
+            cached_source.signed_measured,
+            &warm_mr,
+            warm_cam,
+        );
+        assert!(base_key.as_shot_same(&warm_key));
+        let mut guard = measures.lock().unwrap();
+        let base_as_shot = guard
+            .get(&base_key)
+            .and_then(|m| m.as_shot_measures.clone())
+            .expect("base entry must retain as-shot measures");
+        let warm_as_shot = guard
+            .get(&warm_key)
+            .and_then(|m| m.as_shot_measures.clone())
+            .expect("warm entry must retain as-shot measures");
+        assert!(
+            Arc::ptr_eq(&base_as_shot.camera, &warm_as_shot.camera),
+            "Temp/Tint edit must reuse the cached as-shot camera buffer"
+        );
+    }
 }

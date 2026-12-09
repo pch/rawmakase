@@ -1214,15 +1214,15 @@ impl Processor {
         let counting = histogram && display.slot == Slot::Whole;
         // The photo's histogram and clipping overlay judge it in Melissa RGB, as a
         // threshold view does: from a ProPhoto render of the same samples beside the
-        // sRGB one shown (`rendered::Judged`). When `n * 24` fits in a storage buffer,
+        // sRGB one shown (`rendered::Judged`). When the extra retained working set fits
+        // within `MAX_DUAL_EXTRA_BYTES` and `n * 24` fits in a storage buffer,
         // `record_develop_dual` writes both sRGB (`[0..3*n]`) and ProPhoto (`[3*n..6*n]`)
         // into one retained buffer in a single compute pass (`dual = true`).
         let wants_judged = threshold.is_none() && (counting || display.clipping.any());
         let limits = device.limits();
         let can_dual = wants_judged
             && params.space == crate::color::OutputSpace::Srgb
-            && n * 24 <= limits.max_storage_buffer_binding_size
-            && n * 24 <= limits.max_buffer_size;
+            && dual_output_allowed(n, &limits);
         let (pixels, positions, judged, dual) = if can_dual {
             let buffer = self
                 .presenter
@@ -2021,6 +2021,18 @@ fn readback(
     (texture.width(), texture.height(), row, buffer)
 }
 
+/// Extra GPU memory cap for single-pass dual output (`+12 B/px` in `judged` and
+/// `+4 B/px` in `scratch`, totaling `+16 B/px`). 128 MiB covers up to ~8.39 MP (Fit
+/// previews up through 4K) while keeping huge unresized frames on the two-pass path.
+const MAX_DUAL_EXTRA_BYTES: u64 = 128 * 1024 * 1024;
+fn dual_output_allowed(n: u64, limits: &wgpu::Limits) -> bool {
+    n.checked_mul(16)
+        .is_some_and(|extra| extra <= MAX_DUAL_EXTRA_BYTES)
+        && n.checked_mul(24).is_some_and(|bytes| {
+            bytes <= limits.max_storage_buffer_binding_size && bytes <= limits.max_buffer_size
+        })
+}
+
 #[cfg(test)]
 mod monitor_tests {
     use super::*;
@@ -2203,5 +2215,28 @@ mod monitor_tests {
         );
         assert_eq!(w2.strong_count(), 0);
         assert_eq!(w3.strong_count(), 0);
+    }
+
+    #[test]
+    fn dual_output_budget_caps_huge_frames() {
+        let generous = wgpu::Limits {
+            max_storage_buffer_binding_size: u64::MAX,
+            max_buffer_size: u64::MAX,
+            ..wgpu::Limits::default()
+        };
+        // Fit 1402 (~1.3 MP), Fit 2560 (~4.4 MP), and 4K Fit (~8.3 MP) stay single-pass.
+        assert!(dual_output_allowed(1402 * 935, &generous));
+        assert!(dual_output_allowed(2560 * 1707, &generous));
+        assert!(dual_output_allowed(3840 * 2160, &generous));
+        // A 20 MP unresized preview exceeds the 128 MiB extra working-set cap.
+        assert!(!dual_output_allowed(5472 * 3648, &generous));
+        assert!(!dual_output_allowed(u64::MAX / 16, &generous));
+        // Tight device binding limits still win below the memory cap.
+        let tight = wgpu::Limits {
+            max_storage_buffer_binding_size: 16 * 1024 * 1024,
+            max_buffer_size: 16 * 1024 * 1024,
+            ..wgpu::Limits::default()
+        };
+        assert!(!dual_output_allowed(1402 * 935, &tight));
     }
 }

@@ -26,7 +26,7 @@ impl<T: Send + 'static> Latest<T> {
     /// As [`Self::with_lanes`], also passing a [`Pending`] handle to `run` so a worker
     /// can skip deferrable tail work (like a whole-photo histogram after a 100% region
     /// render) when a newer job is already queued.
-    pub fn with_lanes_and_pending(
+    pub(crate) fn with_lanes_and_pending(
         lanes: usize,
         mut run: impl FnMut(T, &Pending<T>) + Send + 'static,
     ) -> Self {
@@ -79,10 +79,10 @@ impl<T: Send + 'static> Latest<T> {
     }
 }
 /// Lets a [`Latest`] worker check whether a newer job is already waiting in a lane.
-pub struct Pending<T>(Arc<Slot<T>>);
+pub(crate) struct Pending<T>(Arc<Slot<T>>);
 impl<T> Pending<T> {
     /// Whether `lane` currently holds a pending job or the worker is stopping.
-    pub fn has_pending(&self, lane: usize) -> bool {
+    pub(crate) fn has_pending(&self, lane: usize) -> bool {
         if self.0.stopped.load(Ordering::Relaxed) {
             return true;
         }
@@ -220,13 +220,15 @@ mod tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let (seen_tx, seen_rx) = std::sync::mpsc::channel();
         let worker = Latest::with_lanes_and_pending(2, move |i: u32, pending| {
-            started_tx.send(i).unwrap();
             if i == 1 {
                 let before = pending.has_pending(0);
+                started_tx.send(i).unwrap();
                 release_rx.recv().unwrap();
                 let after = pending.has_pending(0);
                 let other = pending.has_pending(1);
                 seen_tx.send((before, after, other)).unwrap();
+            } else {
+                started_tx.send(i).unwrap();
             }
         });
         worker.submit_to(0, 1);
