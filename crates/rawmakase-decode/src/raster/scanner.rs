@@ -36,8 +36,12 @@ pub fn read_contract(path: &Path, cancel: Cancel<'_>) -> Result<Option<ScannerSa
     if !facts.linear || facts.negative != Some(true) {
         return Ok(None);
     }
-    if let Some(raw) = dng::locate(path)? {
-        return dng::read(path, raw, facts.software, cancel);
+    match dng::locate(path)? {
+        dng::Located::Raw(raw) => return dng::read(path, raw, facts.software, cancel),
+        // A DNG's photo is its raw image. IFD0 is often a preview a TIFF reader
+        // opens happily: its pixels are not the samples the photo decodes from.
+        dng::Located::NoLinearRaw => return Ok(None),
+        dng::Located::NotDng => {}
     }
     let mut decoder = image::ImageReader::open(path)?
         .with_guessed_format()?
@@ -104,54 +108,112 @@ mod dng {
         little: bool,
     }
 
+    /// What [`locate`] found of `path`'s raw image.
+    pub(super) enum Located {
+        /// Not a DNG: a TIFF, read as one.
+        NotDng,
+        /// A DNG whose photo does not decode from LinearRaw samples: its raw
+        /// image is a mosaic, or it has none this reader follows.
+        NoLinearRaw,
+        Raw(Raw),
+    }
+
+    /// As many directories as `rawmakase-raw`'s TIFF reader keeps, and follows.
+    const MAX_IFDS: usize = 64;
+    const MAX_FOLLOWED: usize = 4 * MAX_IFDS;
+    /// How deep SubIFDs are followed below a directory of the chain.
+    const MAX_DEPTH: u32 = 3;
+
     /// The directory holding `path`'s raw image when it is LinearRaw: the first
     /// full-resolution directory (NewSubFileType's reduced bit clear) that is CFA
     /// or LinearRaw, which is the one `rawmakase-raw`'s DNG reader develops the
-    /// photo from. `None` when that directory is CFA, even if a later one is
-    /// LinearRaw: its samples would be another image's than the decoded photo's.
-    pub(super) fn locate(path: &Path) -> Result<Option<Raw>> {
+    /// photo from (`container/dng.rs`). The directories are visited in that
+    /// reader's order (`container/tiff.rs`, `follow`): IFD0 and its chain, each
+    /// followed by its SubIFDs, depth first, within the same bounds. When that
+    /// first directory is CFA there is none, even if a later one is LinearRaw:
+    /// its samples would be another image's than the decoded photo's.
+    pub(super) fn locate(path: &Path) -> Result<Located> {
         let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
         let Some(mut tiff) = Tiff::open(file, 0) else {
-            return Ok(None);
+            return Ok(Located::NotDng);
         };
         let first = tiff.first;
         let Some(ifd0) = tiff.ifd(first) else {
-            return Ok(None);
+            return Ok(Located::NotDng);
         };
         if !ifd0.contains_key(&DNG_VERSION) {
-            return Ok(None);
+            return Ok(Located::NotDng);
         }
         let number = |tiff: &mut Tiff, ifd: &BTreeMap<u16, Entry>, tag| {
             ifd.get(&tag)
                 .and_then(|e| tiff.numbers(e))
                 .and_then(|v| v.first().copied())
         };
-        let subs = ifd0
-            .get(&SUB_IFDS)
-            .and_then(|e| tiff.offsets(e))
-            .unwrap_or_default();
-        let mut candidates = vec![first];
-        candidates.extend(subs.into_iter().take(8));
-        for offset in candidates {
-            let Some(ifd) = tiff.ifd(offset) else {
-                continue;
+        let mut directories = Vec::new();
+        let mut seen = Vec::new();
+        let mut next = first;
+        while next != 0
+            && directories.len() < MAX_IFDS
+            && seen.len() < MAX_FOLLOWED
+            && !seen.contains(&next)
+        {
+            seen.push(next);
+            let Some(entries) = tiff.ifd(next) else { break };
+            let Some(count) = tiff.bytes(next, 2).map(|b| u64::from(tiff.u16(&b))) else {
+                break;
             };
+            let link = tiff
+                .bytes(next + 2 + count * 12, 4)
+                .map(|b| u64::from(tiff.u32(&b)))
+                .unwrap_or(0);
+            let subs = entries.get(&SUB_IFDS).and_then(|e| tiff.offsets(e));
+            directories.push(entries);
+            for sub in subs.into_iter().flatten() {
+                walk(&mut tiff, sub, &mut directories, &mut seen, 1);
+            }
+            next = link;
+        }
+        for ifd in directories {
             let sub_kind = number(&mut tiff, &ifd, NEW_SUBFILE_TYPE).unwrap_or(0.) as u32;
             if sub_kind & 1 != 0 {
                 continue;
             }
             match number(&mut tiff, &ifd, PHOTOMETRIC) {
                 Some(LINEAR_RAW) => {
-                    return Ok(Some(Raw {
+                    return Ok(Located::Raw(Raw {
                         entries: ifd,
                         little: tiff.little,
                     }));
                 }
-                Some(CFA) => return Ok(None),
+                Some(CFA) => return Ok(Located::NoLinearRaw),
                 _ => {}
             }
         }
-        Ok(None)
+        Ok(Located::NoLinearRaw)
+    }
+
+    /// The directory at `at` and, after it, its SubIFDs: [`locate`]'s order.
+    fn walk(
+        tiff: &mut Tiff,
+        at: u64,
+        directories: &mut Vec<BTreeMap<u16, Entry>>,
+        seen: &mut Vec<u64>,
+        depth: u32,
+    ) {
+        if depth > MAX_DEPTH
+            || directories.len() >= MAX_IFDS
+            || seen.len() >= MAX_FOLLOWED
+            || seen.contains(&at)
+        {
+            return;
+        }
+        seen.push(at);
+        let Some(entries) = tiff.ifd(at) else { return };
+        let subs = entries.get(&SUB_IFDS).and_then(|e| tiff.offsets(e));
+        directories.push(entries);
+        for sub in subs.into_iter().flatten() {
+            walk(tiff, sub, directories, seen, depth + 1);
+        }
     }
 
     pub(super) fn read(
@@ -310,9 +372,38 @@ mod dng {
     mod tests {
         use super::*;
 
-        /// A little-endian DNG of two directories, IFD0 and its one SubIFD, each
-        /// with the NewSubFileType and PhotometricInterpretation given.
-        fn dng(ifd0: (u32, u16), sub: (u32, u16)) -> tempfile::NamedTempFile {
+        /// One directory of a test DNG: its NewSubFileType, its
+        /// PhotometricInterpretation, its ImageWidth (which names it in a
+        /// test) and its SubIFDs, as places in the list.
+        struct Dir {
+            kind: u32,
+            photometric: u16,
+            width: u32,
+            subs: &'static [usize],
+        }
+
+        /// A little-endian DNG of `dirs`, the first of them IFD0.
+        fn dng(dirs: &[Dir]) -> tempfile::NamedTempFile {
+            let entries =
+                |d: &Dir, first: bool| 3 + usize::from(!d.subs.is_empty()) + usize::from(first);
+            let size = |d: &Dir, first: bool| 2 + 12 * entries(d, first) + 4;
+            let mut at = Vec::new();
+            let mut end = 8;
+            for (i, d) in dirs.iter().enumerate() {
+                at.push(end as u32);
+                end += size(d, i == 0);
+            }
+            // The lists of two or more SubIFDs follow the directories.
+            let mut lists = Vec::new();
+            let mut list_at = Vec::new();
+            for d in dirs {
+                list_at.push((end + lists.len()) as u32);
+                if d.subs.len() > 1 {
+                    for sub in d.subs {
+                        lists.extend(at[*sub].to_le_bytes());
+                    }
+                }
+            }
             let entry = |tag: u16, kind: u16, count: u32, value: [u8; 4]| {
                 let mut e = Vec::new();
                 e.extend(tag.to_le_bytes());
@@ -322,37 +413,170 @@ mod dng {
                 e
             };
             let short = |v: u16| [v.to_le_bytes()[0], v.to_le_bytes()[1], 0, 0];
-            // Header (8 bytes), IFD0 (2 + 4 × 12 + 4 = 54 bytes), then the SubIFD.
-            let sub_at = 8 + 54u32;
             let mut bytes = b"II\x2a\0\x08\0\0\0".to_vec();
-            bytes.extend(4u16.to_le_bytes());
-            bytes.extend(entry(NEW_SUBFILE_TYPE, 4, 1, ifd0.0.to_le_bytes()));
-            bytes.extend(entry(PHOTOMETRIC, 3, 1, short(ifd0.1)));
-            bytes.extend(entry(SUB_IFDS, 4, 1, sub_at.to_le_bytes()));
-            bytes.extend(entry(DNG_VERSION, 1, 4, [1, 4, 0, 0]));
-            bytes.extend(0u32.to_le_bytes());
-            bytes.extend(2u16.to_le_bytes());
-            bytes.extend(entry(NEW_SUBFILE_TYPE, 4, 1, sub.0.to_le_bytes()));
-            bytes.extend(entry(PHOTOMETRIC, 3, 1, short(sub.1)));
-            bytes.extend(0u32.to_le_bytes());
+            for (i, d) in dirs.iter().enumerate() {
+                bytes.extend((entries(d, i == 0) as u16).to_le_bytes());
+                bytes.extend(entry(NEW_SUBFILE_TYPE, 4, 1, d.kind.to_le_bytes()));
+                bytes.extend(entry(WIDTH, 4, 1, d.width.to_le_bytes()));
+                bytes.extend(entry(PHOTOMETRIC, 3, 1, short(d.photometric)));
+                match d.subs {
+                    [] => {}
+                    [one] => bytes.extend(entry(SUB_IFDS, 4, 1, at[*one].to_le_bytes())),
+                    many => bytes.extend(entry(
+                        SUB_IFDS,
+                        4,
+                        many.len() as u32,
+                        list_at[i].to_le_bytes(),
+                    )),
+                }
+                if i == 0 {
+                    bytes.extend(entry(DNG_VERSION, 1, 4, [1, 4, 0, 0]));
+                }
+                bytes.extend(0u32.to_le_bytes());
+            }
+            bytes.extend(lists);
             let file = tempfile::NamedTempFile::new().unwrap();
             std::fs::write(file.path(), bytes).unwrap();
             file
         }
 
+        const RGB: u16 = 2;
+        const LINEAR: u16 = LINEAR_RAW as u16;
+        const MOSAIC: u16 = CFA as u16;
+
+        /// The ImageWidth of the directory `locate` takes the samples from.
+        fn located(dirs: &[Dir]) -> Option<u32> {
+            let file = dng(dirs);
+            match locate(file.path()).unwrap() {
+                Located::Raw(raw) => {
+                    let mut tiff = Tiff::open(std::fs::File::open(file.path()).unwrap(), 0)?;
+                    let width = tiff.numbers(raw.entries.get(&WIDTH)?)?;
+                    Some(width[0] as u32)
+                }
+                Located::NoLinearRaw => None,
+                Located::NotDng => panic!("the file is a DNG"),
+            }
+        }
+        fn dir(kind: u32, photometric: u16, width: u32, subs: &'static [usize]) -> Dir {
+            Dir {
+                kind,
+                photometric,
+                width,
+                subs,
+            }
+        }
+
         #[test]
         fn the_raw_directory_is_the_one_the_photo_decodes_from() {
-            const RGB: u16 = 2;
             // A preview in IFD0 and the LinearRaw image in its SubIFD.
-            let scan = dng((1, RGB), (0, LINEAR_RAW as u16));
-            assert!(locate(scan.path()).unwrap().is_some());
+            let scan = [dir(1, RGB, 10, &[1]), dir(0, LINEAR, 11, &[])];
+            assert_eq!(located(&scan), Some(11));
             // LinearRaw in IFD0 itself.
-            let flat = dng((0, LINEAR_RAW as u16), (1, RGB));
-            assert!(locate(flat.path()).unwrap().is_some());
+            let flat = [dir(0, LINEAR, 10, &[1]), dir(1, RGB, 11, &[])];
+            assert_eq!(located(&flat), Some(10));
             // A full-resolution CFA image first: the photo decodes from it, so a
-            // LinearRaw SubIFD after it is not the photo's samples.
-            let mosaic = dng((0, CFA as u16), (0, LINEAR_RAW as u16));
-            assert!(locate(mosaic.path()).unwrap().is_none());
+            // LinearRaw SubIFD after it is not the photo's samples, and neither
+            // is IFD0's preview, which a TIFF reader would open.
+            let mosaic = [
+                dir(0, RGB, 10, &[1, 2]),
+                dir(0, MOSAIC, 11, &[]),
+                dir(0, LINEAR, 12, &[]),
+            ];
+            assert_eq!(located(&mosaic), None);
         }
+
+        /// IFD0's SubIFDs are A and B, and A's is C: the RAW reader visits IFD0,
+        /// A, C, B and decodes the photo from C.
+        #[test]
+        fn a_nested_raw_directory_comes_before_a_later_sibling() {
+            let nested = [
+                dir(1, RGB, 10, &[1, 3]),
+                dir(1, RGB, 11, &[2]),
+                dir(0, LINEAR, 12, &[]),
+                dir(0, LINEAR, 13, &[]),
+            ];
+            assert_eq!(located(&nested), Some(12));
+            // A mosaic nested there hides the sibling as well.
+            let nested_mosaic = [
+                dir(1, RGB, 10, &[1, 3]),
+                dir(1, RGB, 11, &[2]),
+                dir(0, MOSAIC, 12, &[]),
+                dir(0, LINEAR, 13, &[]),
+            ];
+            assert_eq!(located(&nested_mosaic), None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 4 × 2 RGB16 TIFF SilverFast declares a linear negative. With `mosaic`
+    /// it is a DNG whose IFD0 is that image, as a preview a TIFF reader opens,
+    /// and whose SubIFD is a full-resolution CFA image: the photo's raw image.
+    fn silverfast(mosaic: bool) -> tempfile::NamedTempFile {
+        use tiff::encoder::{TiffEncoder, colortype};
+        use tiff::tags::Tag;
+        let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:Silverfast="LSI/" Silverfast:HDRScan="Yes" Silverfast:Gamma="1" Silverfast:GammaMakernotes="1" Silverfast:Negative="Yes"/></rdf:RDF></x:xmpmeta>"#;
+        let file = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
+        let mut tiff = TiffEncoder::new(std::fs::File::create(file.path()).unwrap()).unwrap();
+        let mut image = tiff.new_image::<colortype::RGB16>(4, 2).unwrap();
+        let encoder = image.encoder();
+        encoder
+            .write_tag(Tag::Software, "SilverFast 9.2.9")
+            .unwrap();
+        encoder
+            .write_tag(Tag::Unknown(700), xmp.as_bytes())
+            .unwrap();
+        if mosaic {
+            // SubIFDs, pointed at the directory appended below, and DNGVersion.
+            encoder.write_tag(Tag::Unknown(330), 0u32).unwrap();
+            encoder
+                .write_tag(Tag::Unknown(50706), &[1u8, 4, 0, 0][..])
+                .unwrap();
+        }
+        image.write_data(&[30_000u16; 4 * 2 * 3]).unwrap();
+        drop(tiff);
+        if mosaic {
+            let mut bytes = std::fs::read(file.path()).unwrap();
+            assert_eq!(&bytes[..4], b"II\x2a\0", "the encoder writes little-endian");
+            let ifd0 = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+            let count = u16::from_le_bytes(bytes[ifd0..ifd0 + 2].try_into().unwrap()) as usize;
+            let sub_ifds = (0..count)
+                .map(|i| ifd0 + 2 + 12 * i)
+                .find(|at| u16::from_le_bytes(bytes[*at..*at + 2].try_into().unwrap()) == 330)
+                .expect("the SubIFDs entry");
+            let sub_at = bytes.len() as u32 + bytes.len() as u32 % 2;
+            bytes.resize(sub_at as usize, 0);
+            bytes[sub_ifds + 8..sub_ifds + 12].copy_from_slice(&sub_at.to_le_bytes());
+            // NewSubFileType 0 and PhotometricInterpretation CFA.
+            bytes.extend(2u16.to_le_bytes());
+            bytes.extend([254u16.to_le_bytes(), 4u16.to_le_bytes()].concat());
+            bytes.extend([1u32.to_le_bytes(), 0u32.to_le_bytes()].concat());
+            bytes.extend([262u16.to_le_bytes(), 3u16.to_le_bytes()].concat());
+            bytes.extend([1u32.to_le_bytes(), 32803u32.to_le_bytes()].concat());
+            bytes.extend(0u32.to_le_bytes());
+            std::fs::write(file.path(), bytes).unwrap();
+        }
+        file
+    }
+
+    /// A DNG's photo decodes from its raw image. When that is a mosaic, IFD0's
+    /// preview must not pass as the scanner's samples just because it reads as
+    /// a 16-bit TIFF of the right size.
+    #[test]
+    fn a_mosaic_dngs_preview_is_not_read_as_scanner_samples() {
+        let scan = silverfast(false);
+        let read = read_contract(scan.path(), Cancel::NEVER).unwrap().unwrap();
+        assert_eq!((read.width, read.height, read.channels), (4, 2, 3));
+        assert_eq!(read.samples, [30_000; 24]);
+
+        let dng = silverfast(true);
+        assert!(matches!(
+            dng::locate(dng.path()).unwrap(),
+            dng::Located::NoLinearRaw
+        ));
+        assert!(read_contract(dng.path(), Cancel::NEVER).unwrap().is_none());
     }
 }
