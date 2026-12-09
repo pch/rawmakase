@@ -96,6 +96,7 @@ mod dng {
     const TILE_WIDTH: u16 = 322;
     const SAMPLE_FORMAT: u16 = 339;
     const LINEAR_RAW: f32 = 34892.;
+    const CFA: f32 = 32803.;
     const RESCALING: [u16; 8] = [50712, 50714, 50715, 50716, 50717, 50719, 50720, 50829];
 
     pub(super) struct Raw {
@@ -103,6 +104,11 @@ mod dng {
         little: bool,
     }
 
+    /// The directory holding `path`'s raw image when it is LinearRaw: the first
+    /// full-resolution directory (NewSubFileType's reduced bit clear) that is CFA
+    /// or LinearRaw, which is the one `rawmakase-raw`'s DNG reader develops the
+    /// photo from. `None` when that directory is CFA, even if a later one is
+    /// LinearRaw: its samples would be another image's than the decoded photo's.
     pub(super) fn locate(path: &Path) -> Result<Option<Raw>> {
         let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
         let Some(mut tiff) = Tiff::open(file, 0) else {
@@ -130,12 +136,19 @@ mod dng {
             let Some(ifd) = tiff.ifd(offset) else {
                 continue;
             };
-            let sub_kind = number(&mut tiff, &ifd, NEW_SUBFILE_TYPE).unwrap_or(0.);
-            if sub_kind == 0. && number(&mut tiff, &ifd, PHOTOMETRIC) == Some(LINEAR_RAW) {
-                return Ok(Some(Raw {
-                    entries: ifd,
-                    little: tiff.little,
-                }));
+            let sub_kind = number(&mut tiff, &ifd, NEW_SUBFILE_TYPE).unwrap_or(0.) as u32;
+            if sub_kind & 1 != 0 {
+                continue;
+            }
+            match number(&mut tiff, &ifd, PHOTOMETRIC) {
+                Some(LINEAR_RAW) => {
+                    return Ok(Some(Raw {
+                        entries: ifd,
+                        little: tiff.little,
+                    }));
+                }
+                Some(CFA) => return Ok(None),
+                _ => {}
             }
         }
         Ok(None)
@@ -291,5 +304,55 @@ mod dng {
             return Some(e.value[..len].to_vec());
         }
         tiff.bytes(u64::from(tiff.u32(&e.value)), len)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A little-endian DNG of two directories, IFD0 and its one SubIFD, each
+        /// with the NewSubFileType and PhotometricInterpretation given.
+        fn dng(ifd0: (u32, u16), sub: (u32, u16)) -> tempfile::NamedTempFile {
+            let entry = |tag: u16, kind: u16, count: u32, value: [u8; 4]| {
+                let mut e = Vec::new();
+                e.extend(tag.to_le_bytes());
+                e.extend(kind.to_le_bytes());
+                e.extend(count.to_le_bytes());
+                e.extend(value);
+                e
+            };
+            let short = |v: u16| [v.to_le_bytes()[0], v.to_le_bytes()[1], 0, 0];
+            // Header (8 bytes), IFD0 (2 + 4 × 12 + 4 = 54 bytes), then the SubIFD.
+            let sub_at = 8 + 54u32;
+            let mut bytes = b"II\x2a\0\x08\0\0\0".to_vec();
+            bytes.extend(4u16.to_le_bytes());
+            bytes.extend(entry(NEW_SUBFILE_TYPE, 4, 1, ifd0.0.to_le_bytes()));
+            bytes.extend(entry(PHOTOMETRIC, 3, 1, short(ifd0.1)));
+            bytes.extend(entry(SUB_IFDS, 4, 1, sub_at.to_le_bytes()));
+            bytes.extend(entry(DNG_VERSION, 1, 4, [1, 4, 0, 0]));
+            bytes.extend(0u32.to_le_bytes());
+            bytes.extend(2u16.to_le_bytes());
+            bytes.extend(entry(NEW_SUBFILE_TYPE, 4, 1, sub.0.to_le_bytes()));
+            bytes.extend(entry(PHOTOMETRIC, 3, 1, short(sub.1)));
+            bytes.extend(0u32.to_le_bytes());
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), bytes).unwrap();
+            file
+        }
+
+        #[test]
+        fn the_raw_directory_is_the_one_the_photo_decodes_from() {
+            const RGB: u16 = 2;
+            // A preview in IFD0 and the LinearRaw image in its SubIFD.
+            let scan = dng((1, RGB), (0, LINEAR_RAW as u16));
+            assert!(locate(scan.path()).unwrap().is_some());
+            // LinearRaw in IFD0 itself.
+            let flat = dng((0, LINEAR_RAW as u16), (1, RGB));
+            assert!(locate(flat.path()).unwrap().is_some());
+            // A full-resolution CFA image first: the photo decodes from it, so a
+            // LinearRaw SubIFD after it is not the photo's samples.
+            let mosaic = dng((0, CFA as u16), (0, LINEAR_RAW as u16));
+            assert!(locate(mosaic.path()).unwrap().is_none());
+        }
     }
 }

@@ -91,6 +91,11 @@ impl Editor {
                     {
                         want_detect = true;
                     }
+                    // A detection under way turns removal on when it lands
+                    // ([`Editor::film_dust_detected`]): switching it off stops it.
+                    if !dust.enabled && detecting {
+                        want_cancel_detect = true;
+                    }
                 }
                 ui.add(egui::Label::new("Remove dust (AI)").wrap());
             });
@@ -345,7 +350,20 @@ impl Editor {
         if self.film_dust_detect_unavailable(&im).is_some() {
             return;
         }
-        let path = self.core.document.path.clone();
+        // Exact scanner samples are read from the file only while it is known to be
+        // the one the decoded image came from.
+        let document = &self.core.document;
+        let scan =
+            document
+                .path
+                .clone()
+                .zip(document.image_file.clone())
+                .map(
+                    |(path, decoded_from)| crate::app::develop::film_dust::ScanFile {
+                        path,
+                        decoded_from,
+                    },
+                );
         let id = self.core.document.load_id();
         let (generation, cancel) = self.core.document.film_dust_detect.start();
         let progress = Arc::new(crate::app::develop::film_dust::DetectProgress::default());
@@ -359,7 +377,7 @@ impl Editor {
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     crate::app::develop::film_dust::detect_on_image(
-                        path.as_deref(),
+                        scan.as_ref(),
                         &im,
                         &pack_dir,
                         &runtimes,
@@ -393,23 +411,6 @@ impl Editor {
         self.core.document.film_dust_progress = None;
     }
 
-    /// Whether `id` is still referenced by the open photo's recipe, History, or Before.
-    fn film_dust_asset_referenced(&self, id: &str) -> bool {
-        let edit = &self.core.document.edit;
-        edit.recipe().mask_asset_ids().any(|i| i == id)
-            || edit
-                .history()
-                .saved(edit.recipe())
-                .mask_asset_ids()
-                .contains(id)
-            || self
-                .core
-                .document
-                .before
-                .as_ref()
-                .is_some_and(|r| r.mask_asset_ids().any(|i| i == id))
-    }
-
     /// Handles a completed AI film dust detection event from the worker.
     pub(in crate::app) fn film_dust_detected(
         &mut self,
@@ -420,11 +421,8 @@ impl Editor {
         if id != self.core.document.load_id()
             || !self.core.document.film_dust_detect.counts(generation)
         {
-            if let Ok(done) = result
-                && !self.film_dust_asset_referenced(&done.asset.id)
-            {
-                crate::storage::mask_assets::discard_unsaved(&done.asset.id);
-            }
+            // A stale result's map was never published, so dropping it here leaves
+            // the store as it was, whatever another detection put there.
             return;
         }
         self.core.document.film_dust_detect.finish(generation);
@@ -434,6 +432,8 @@ impl Editor {
                 self.core.document.film_dust_error = None;
                 self.core.document.film_dust_heal_failed = None;
                 let asset = done.asset;
+                let published = crate::storage::mask_assets::publish(done.map);
+                debug_assert_eq!(published, asset.id);
                 self.change_edit(
                     Some(crate::app::history::Step::new(
                         "AI Film Dust Removal",
@@ -557,13 +557,9 @@ impl Editor {
 
     /// Toggles exclusion of `region` on the open photo as one Undoable History step.
     pub(in crate::app) fn toggle_film_dust_exclusion(&mut self, region: Region) {
-        let Some(im) = self.core.document.full() else {
+        if self.core.document.full().is_none() {
             return;
-        };
-        let frame = crate::model::image_frame::ImageFrame::new(im);
-        let long = frame.long_edge().max(1.);
-        let [cx, cy] = frame.to_source(region.centre);
-        let radius_px = (region.radius * long).max(3.);
+        }
         if region.excluded {
             let matched = region.excluded_points;
             self.change_edit(
@@ -572,14 +568,12 @@ impl Editor {
                     "Include Region",
                 )),
                 |r| {
+                    // The points that exclude this region, and no others: a point
+                    // near its ring that excludes a neighbour stays the neighbour's.
                     r.film_dust.excluded.retain(|p| {
-                        if matched.iter().any(|m| {
+                        !matched.iter().any(|m| {
                             m[0].to_bits() == p[0].to_bits() && m[1].to_bits() == p[1].to_bits()
-                        }) {
-                            return false;
-                        }
-                        let [ex, ey] = frame.to_source(*p);
-                        (ex - cx).hypot(ey - cy) > radius_px + 4.
+                        })
                     });
                 },
             );

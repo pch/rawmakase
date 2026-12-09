@@ -78,7 +78,24 @@ fn preview_master(
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
     let reduce = max_edge.saturating_mul(2);
-    let reduced = crate::develop::preview(im, reduce);
+    // A dust map fits the photo's own size, so AI Film Dust Removal heals before
+    // the photo is reduced, as the full-size master heals it, and is left off for
+    // the copy. An HDR file keeps its own path: its light is reduced with it.
+    let heals = im.hdr().is_none()
+        && crate::develop::retouch::film_dust::applies(im, &r.film_dust).is_some();
+    let without = heals.then(|| {
+        let mut recipe = (**r).clone();
+        recipe.film_dust.enabled = false;
+        recipe
+    });
+    let healed;
+    let (reduced, r) = match &without {
+        Some(recipe) => {
+            healed = recipe.checked()?;
+            (healed_preview(im, r, reduce, cancel)?, &healed)
+        }
+        None => (crate::develop::preview(im, reduce), r),
+    };
     let ai = ai.filter(|a| a.fits(im)).map(|a| a.reduced(reduce));
     master(
         &reduced,
@@ -2095,6 +2112,100 @@ mod tests {
         };
         let ratio = luma(&reduced, 2) / luma(&reduced_plain, 2);
         assert!(ratio > 1.2, "the reduced preview shows the source: {ratio}");
+        Ok(())
+    }
+
+    /// A dust map fits the photo's own size, so the preview heals the photo before
+    /// reducing it, as the full-size master does, and the reduced copy counts as
+    /// recovered already.
+    #[test]
+    fn the_preview_heals_film_dust_before_reducing() -> Result<()> {
+        use crate::model::film_dust::{FilmDust, FilmDustAsset};
+        use rawmakase_model::storage::dust_maps::{self, DustCandidate, DustMap};
+        let strip = grays(&[0.4; 8]);
+        let (w, h) = (64u32, 64u32);
+        let square = |pixels: Vec<[f32; 3]>| CameraImage {
+            height: h,
+            pixels: pixels.into(),
+            metadata: Metadata {
+                height: h,
+                ..strip.metadata.clone()
+            },
+            ..strip.clone()
+        };
+        let clean = square(vec![[0.4; 3]; (w * h) as usize]);
+        let mut pixels = vec![[0.4; 3]; (w * h) as usize];
+        let mut candidates = Vec::new();
+        for y in 28..32 {
+            for x in 28..32 {
+                pixels[(y * w + x) as usize] = [0.02; 3];
+                candidates.push(DustCandidate {
+                    index: y * w + x,
+                    confidence: 0.9,
+                    contrast: 8.,
+                });
+            }
+        }
+        let dusty = square(pixels);
+        let map = dust_maps::encode(&DustMap {
+            width: w,
+            height: h,
+            candidates,
+        })?;
+        let mut r = hdr_recipe(&dusty);
+        r.film_dust = FilmDust {
+            enabled: true,
+            sensitivity: 50.,
+            asset: Some(FilmDustAsset {
+                id: rawmakase_model::storage::mask_assets::register(map)?,
+                width: w,
+                height: h,
+                manifest_sha256: "deadbeef".into(),
+                within_contract: true,
+                unknown: Default::default(),
+            }),
+            ..Default::default()
+        };
+        let mut off = r.clone();
+        off.film_dust.enabled = false;
+        // The speck is the preview's pixel (7, 7).
+        let speck = |o: &crate::rendered::HdrImage| {
+            assert_eq!((o.width, o.height), (16, 16));
+            crate::develop::scene_tone::luminance(o.pixels[7 * 16 + 7])
+        };
+        let reference = speck(&render_hdr_preview(
+            &clean,
+            &off.checked()?,
+            None,
+            16,
+            Cancel::NEVER,
+        )?);
+        let unhealed = speck(&render_hdr_preview(
+            &dusty,
+            &off.checked()?,
+            None,
+            16,
+            Cancel::NEVER,
+        )?);
+        let healed = speck(&render_hdr_preview(
+            &dusty,
+            &r.checked()?,
+            None,
+            16,
+            Cancel::NEVER,
+        )?);
+        assert!(unhealed < 0.5 * reference, "{unhealed} {reference}");
+        assert!(
+            (healed / reference - 1.).abs() < 0.05,
+            "{healed} {reference}"
+        );
+
+        let small = healed_preview(&dusty, &r, 32, Cancel::NEVER)?;
+        let recovered = small
+            .recovered
+            .get()
+            .expect("the copy is recovered already");
+        assert_eq!(recovered.pixels[..], small.pixels[..]);
         Ok(())
     }
 

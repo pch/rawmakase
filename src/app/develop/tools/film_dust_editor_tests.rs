@@ -50,11 +50,39 @@ fn negative_scan() -> Arc<CameraImage> {
     )
 }
 
-/// Registers a sparse [`DustMap`] whose blobs sit at `blobs` (`([cx, cy], radius, conf, contrast)`).
-fn register_dust_asset(
-    blobs: &[([u32; 2], u32, f32, f32)],
-    within_contract: bool,
-) -> FilmDustAsset {
+/// A blob of dust: `([cx, cy], radius, confidence, contrast)`.
+type Blob = ([u32; 2], u32, f32, f32);
+
+/// Registers a sparse [`DustMap`] whose blobs sit at `blobs`.
+fn register_dust_asset(blobs: &[Blob], within_contract: bool) -> FilmDustAsset {
+    let id = mask_assets::register(dust_bitmap(blobs)).unwrap();
+    asset_named(id, within_contract)
+}
+
+/// What a detection that found `blobs` hands the editor: its map is prepared,
+/// not in the store until the editor accepts the result.
+fn detected(blobs: &[Blob]) -> crate::app::develop::film_dust::Detected {
+    let map = mask_assets::prepare(dust_bitmap(blobs)).unwrap();
+    crate::app::develop::film_dust::Detected {
+        asset: asset_named(map.id().to_string(), true),
+        candidates: 1,
+        map,
+    }
+}
+
+fn asset_named(id: String, within_contract: bool) -> FilmDustAsset {
+    FilmDustAsset {
+        id,
+        manifest_sha256: rawmakase_dust::pack::MANIFEST_FILE.sha256.to_string(),
+        width: W,
+        height: H,
+        within_contract,
+        unknown: Default::default(),
+    }
+}
+
+/// The encoded sparse [`DustMap`] whose blobs sit at `blobs`.
+fn dust_bitmap(blobs: &[Blob]) -> crate::storage::bitmaps::Bitmap {
     let mut candidates = Vec::new();
     for y in 0..H {
         for x in 0..W {
@@ -69,21 +97,12 @@ fn register_dust_asset(
             }
         }
     }
-    let bitmap = encode(&DustMap {
+    encode(&DustMap {
         width: W,
         height: H,
         candidates,
     })
-    .unwrap();
-    let id = mask_assets::register(bitmap).unwrap();
-    FilmDustAsset {
-        id,
-        manifest_sha256: rawmakase_dust::pack::MANIFEST_FILE.sha256.to_string(),
-        width: W,
-        height: H,
-        within_contract,
-        unknown: Default::default(),
-    }
+    .unwrap()
 }
 
 /// Writes sparse pinned-size files and a matching receipt into `editor`'s
@@ -353,27 +372,78 @@ fn click_on_ring_toggles_exclusion_with_undo_and_does_not_add_spot() {
     );
 }
 
+/// A cancelled detection may hand over its result after the retry made the same
+/// map. Its result is dropped without touching the store, so the retry's map,
+/// published when the editor accepts it, is there to render and save.
 #[test]
-fn stale_detection_event_is_dropped_and_discards_unsaved_bitmap() {
+fn a_stale_detection_publishes_nothing_and_takes_nothing_from_a_later_one() {
     let ctx = egui::Context::default();
     let mut editor = editor_with(&ctx, negative_scan(), Some(FilmType::BlackWhite));
-    let asset = register_dust_asset(&[([100, 80], 3, 0.9, 6.0)], true);
-    let id = asset.id.clone();
+    let load = editor.core.document.load_id();
+    // A map no other test makes, so the store holds it only if this test put it there.
+    let blobs = [([137, 91], 3, 0.87, 5.5)];
+    let id = detected(&blobs).asset.id;
+    assert!(!mask_assets::is_held(&id));
 
-    // Send a detection result for a stale document load_id.
-    editor.film_dust_detected(
-        editor.core.document.load_id() + 99,
-        1,
-        Ok(crate::app::develop::film_dust::Detected {
-            asset,
-            candidates: 1,
-        }),
-    );
+    // Another photo's detection.
+    editor.film_dust_detected(load + 99, 1, Ok(detected(&blobs)));
     assert!(editor.core.document.edit.recipe().film_dust.asset.is_none());
     assert!(
-        mask_assets::resolve_dust_map(&id).is_err(),
-        "stale detection must discard its unsaved dust bitmap"
+        !mask_assets::is_held(&id),
+        "a stale result publishes nothing"
     );
+
+    // Cancelled, then started again: both runs end with the same map, the
+    // cancelled one's result arriving first and then again after the retry's.
+    let (cancelled, _) = editor.core.document.film_dust_detect.start();
+    editor.cancel_film_dust_detection();
+    let (retry, _) = editor.core.document.film_dust_detect.start();
+    editor.film_dust_detected(load, cancelled, Ok(detected(&blobs)));
+    assert!(editor.core.document.edit.recipe().film_dust.asset.is_none());
+    assert!(!mask_assets::is_held(&id));
+
+    editor.film_dust_detected(load, retry, Ok(detected(&blobs)));
+    let recipe = editor.core.document.edit.recipe();
+    assert_eq!(recipe.film_dust.asset.as_ref().map(|a| &a.id), Some(&id));
+    assert!(recipe.film_dust.enabled);
+    editor.film_dust_detected(load, cancelled, Ok(detected(&blobs)));
+    assert!(
+        mask_assets::resolve_dust_map(&id).is_ok(),
+        "the accepted map stays for the edit that refers to it"
+    );
+    assert_eq!(mask_assets::unsaved([id.as_str()]).len(), 1);
+}
+
+/// A detection under way turns removal on when it lands, so switching removal
+/// off stops it: its result must not turn healing back on.
+#[test]
+fn switching_removal_off_stops_a_detection_under_way() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with(&ctx, negative_scan(), Some(FilmType::BlackWhite));
+    install_stub_pack(&mut editor);
+    editor.core.document.edit.setup_mut().film_dust.enabled = true;
+    let load = editor.core.document.load_id();
+    let (generation, cancel) = editor.core.document.film_dust_detect.start();
+
+    let shown = controls_frame(&ctx, &mut editor, vec![]);
+    assert!(has_label_containing(&shown, "Detecting dust"));
+    let switch = node(&shown, Role::CheckBox, SWITCH).expect("switch");
+    for ev in press_and_release(centre(&switch)) {
+        controls_frame(&ctx, &mut editor, ev);
+    }
+    assert!(!editor.core.document.edit.recipe().film_dust.enabled);
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(!editor.core.document.film_dust_detect.is_running());
+
+    editor.film_dust_detected(load, generation, Ok(detected(&[([61, 47], 3, 0.9, 6.0)])));
+    let dust = &editor.core.document.edit.recipe().film_dust;
+    assert!(!dust.enabled && dust.asset.is_none());
+
+    // Detect dust, asked for explicitly, still turns removal on when it lands.
+    let (generation, _) = editor.core.document.film_dust_detect.start();
+    editor.film_dust_detected(load, generation, Ok(detected(&[([61, 47], 3, 0.9, 6.0)])));
+    let dust = &editor.core.document.edit.recipe().film_dust;
+    assert!(dust.enabled && dust.asset.is_some());
 }
 
 /// Visual snapshots of every AI Film Dust Removal drawer state and the canvas
@@ -629,25 +699,19 @@ fn stale_detection_keeps_referenced_unsaved_asset() {
     let ctx = egui::Context::default();
     let image = negative_scan();
     let mut editor = editor_with(&ctx, image, Some(FilmType::BlackWhite));
-    let asset = register_dust_asset(&[([100, 80], 4, 0.92, 6.0)], true);
+    let blobs = [([100, 80], 4, 0.92, 6.0)];
+    let asset = register_dust_asset(&blobs, true);
     let id = asset.id.clone();
     editor.core.document.edit.setup_mut().film_dust = FilmDust {
         enabled: true,
         sensitivity: 50.,
-        asset: Some(asset.clone()),
+        asset: Some(asset),
         excluded: Vec::new(),
         unknown: Default::default(),
     };
     // Simulate a stale second detection returning the same deterministic content ID.
     let stale_load = editor.core.document.load_id() + 99;
-    editor.film_dust_detected(
-        stale_load,
-        1,
-        Ok(crate::app::develop::film_dust::Detected {
-            asset,
-            candidates: 49,
-        }),
-    );
+    editor.film_dust_detected(stale_load, 1, Ok(detected(&blobs)));
     assert!(
         mask_assets::resolve_dust_map(&id).is_ok(),
         "stale detection must not evict an unsaved asset still referenced by the live recipe"
@@ -777,6 +841,10 @@ fn live_detect_and_heal_real_scan() {
     let runtimes = crate::environment::onnx_runtime();
     let t0 = std::time::Instant::now();
     let wake: crate::app::shell::host::Wake = Arc::new(|| {});
+    let scan = crate::app::develop::film_dust::ScanFile {
+        decoded_from: crate::storage::Identity::read(&scan).expect("the scan's identity"),
+        path: scan,
+    };
     let detected = crate::app::develop::film_dust::detect_on_image(
         Some(&scan),
         &image,
@@ -787,6 +855,7 @@ fn live_detect_and_heal_real_scan() {
         &wake,
     )
     .expect("detect_on_image");
+    mask_assets::publish(detected.map.clone());
     let detect_s = t0.elapsed().as_secs_f64();
 
     let dust = FilmDust {

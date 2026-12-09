@@ -200,14 +200,45 @@ pub fn validate_raster(bitmap: &Bitmap) -> Result<()> {
 /// Registers a new raster as unsaved and returns its content ID. Registering the
 /// same coverage again returns the same ID.
 pub fn register(bitmap: Bitmap) -> Result<String> {
+    Ok(publish(prepare(bitmap)?))
+}
+
+/// A raster checked, named and compressed, but not in the store yet: what a
+/// background job hands over with its result, for [`publish`] once the result is
+/// accepted. A result that is dropped instead leaves nothing in the store to
+/// clean up, so it can't take away the entry of another job that made the same
+/// raster.
+#[derive(Clone, Debug)]
+pub struct Prepared {
+    id: String,
+    raster: Arc<Bitmap>,
+    blob: Arc<Vec<u8>>,
+}
+impl Prepared {
+    /// The content ID [`publish`] will keep the raster under.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// The slow part of [`register`]: validating and compressing `bitmap`.
+pub fn prepare(bitmap: Bitmap) -> Result<Prepared> {
     validate_raster(&bitmap)?;
-    let id = bitmap.content_id();
-    let blob = Arc::new(bitmap.compress()?);
+    Ok(Prepared {
+        id: bitmap.content_id(),
+        blob: Arc::new(bitmap.compress()?),
+        raster: Arc::new(bitmap),
+    })
+}
+
+/// Puts a [`prepare`]d raster in the store as unsaved and returns its content ID.
+pub fn publish(prepared: Prepared) -> String {
+    let Prepared { id, raster, blob } = prepared;
     let mut store = lock();
     store.clock += 1;
     let used = store.clock;
     let entry = store.entries.entry(id.clone()).or_insert_with(|| Entry {
-        raster: Arc::new(bitmap),
+        raster,
         blob: Some(blob.clone()),
         saved: false,
         used,
@@ -219,7 +250,7 @@ pub fn register(bitmap: Bitmap) -> Result<String> {
         entry.saved = false;
         entry.blob = Some(blob);
     }
-    Ok(id)
+    id
 }
 
 /// Installs the reader for the catalog just opened; readers of catalogs opened
@@ -515,6 +546,13 @@ mod tests {
         assert!(a.starts_with("sha256:") && Bitmap::is_valid_id(&a));
         assert_eq!(register(raster(4, 3, 200)).unwrap(), a);
         assert_ne!(register(raster(3, 4, 200)).unwrap(), a);
+        // A prepared raster is in the store only once it is published.
+        let waiting = prepare(raster(6, 2, 7)).unwrap();
+        assert!(!is_held(waiting.id()));
+        let published = publish(waiting.clone());
+        assert_eq!(published, waiting.id());
+        assert_eq!(resolve(&published).unwrap().data, vec![7; 12]);
+        assert_eq!(unsaved([published.as_str()]).len(), 1);
         assert_eq!(resolve(&a).unwrap().data, vec![200; 12]);
         // Unsaved rasters are what a catalog write must store; saved ones are not.
         assert_eq!(unsaved([a.as_str()]).len(), 1);

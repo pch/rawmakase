@@ -42,18 +42,19 @@ pub struct DustMap {
     pub candidates: Vec<DustCandidate>,
 }
 
+/// The pixels of a `width` × `height` frame, when a dust map can be kept for it:
+/// not empty and at most [`MAX_FRAME_PIXELS`]. Detection asks before it runs the
+/// model, so a frame [`encode`] would refuse costs no inference.
+pub fn frame_pixels(width: u32, height: u32) -> Result<u64> {
+    (width as u64)
+        .checked_mul(height as u64)
+        .filter(|&n| n > 0 && n <= MAX_FRAME_PIXELS && n <= u32::MAX as u64)
+        .ok_or_else(|| anyhow::anyhow!("A dust map's frame size {width}×{height} is invalid"))
+}
+
 /// Encodes `map` into a canonical `Kind::DustMap` [`Bitmap`].
 pub fn encode(map: &DustMap) -> Result<Bitmap> {
-    let frame_pixels = (map.width as u64)
-        .checked_mul(map.height as u64)
-        .filter(|&n| n > 0 && n <= MAX_FRAME_PIXELS && n <= u32::MAX as u64)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "A dust map's frame size {}×{} is invalid",
-                map.width,
-                map.height
-            )
-        })?;
+    let frame_pixels = frame_pixels(map.width, map.height)?;
     ensure!(
         map.candidates.len() <= MAX_CANDIDATES,
         "A dust map has too many candidates ({})",

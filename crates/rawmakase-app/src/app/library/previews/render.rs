@@ -145,7 +145,10 @@ pub fn develop_quickly(
     finish_quickly(&image, &recipe, edge, cancel)
 }
 /// `path` opened for a quick render, with the recipe `edit` gives it: a RAW from
-/// the fast half-size decode, a JPEG, PNG or TIFF from the file.
+/// the fast half-size decode, a JPEG, PNG or TIFF from the file. A RAW whose edit
+/// heals AI-detected film dust is decoded at full size, the only size its dust map
+/// fits (as `preview_build_worker::needs_full` decides for a built preview): the
+/// half-size decode would render, and the Library keep, a preview with the dust.
 pub fn open_quickly(
     path: &Path,
     libraries: &crate::libraries::Libraries,
@@ -155,11 +158,20 @@ pub fn open_quickly(
     let opened = crate::photo::open_source(path, &libraries.lenses, cancel)?;
     let recipe = EditSource::recipe(edit, opened.metadata(), path, libraries, cancel)?;
     let image = match opened {
-        crate::photo::Opened::Raw(raw) => raw.develop(crate::camera_data::Decode::Half, cancel)?,
+        crate::photo::Opened::Raw(raw) => raw.develop(quick_decode(&recipe), cancel)?,
         crate::photo::Opened::Rendered(image) => image,
     };
     anyhow::ensure!(!cancel.is_cancelled(), "Cancelled");
     Ok((image, recipe))
+}
+/// The decode a quick render of `recipe` takes a RAW at.
+fn quick_decode(recipe: &Recipe) -> crate::camera_data::Decode {
+    use crate::camera_data::Decode;
+    if recipe.film_dust.enabled && recipe.film_dust.asset.is_some() {
+        Decode::Full(Default::default())
+    } else {
+        Decode::Half
+    }
 }
 pub fn rgb(out: crate::rendered::Rendered) -> anyhow::Result<image::RgbImage> {
     image::RgbImage::from_raw(out.width, out.height, out.rgb8())
@@ -180,4 +192,31 @@ pub fn finish_quickly(
         edge,
         cancel,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera_data::Decode;
+    use crate::model::film_dust::FilmDustAsset;
+
+    /// A dust map fits the full-size photo only: the half-size decode never heals.
+    #[test]
+    fn an_edit_healing_film_dust_is_previewed_from_the_full_decode() {
+        let mut recipe = Recipe::default();
+        assert_eq!(quick_decode(&recipe), Decode::Half);
+        recipe.film_dust.enabled = true;
+        assert_eq!(quick_decode(&recipe), Decode::Half);
+        recipe.film_dust.asset = Some(FilmDustAsset {
+            id: format!("sha256:{}", "0".repeat(64)),
+            width: 6000,
+            height: 4000,
+            manifest_sha256: "0".repeat(64),
+            within_contract: false,
+            unknown: Default::default(),
+        });
+        assert!(matches!(quick_decode(&recipe), Decode::Full(_)));
+        recipe.film_dust.enabled = false;
+        assert_eq!(quick_decode(&recipe), Decode::Half);
+    }
 }

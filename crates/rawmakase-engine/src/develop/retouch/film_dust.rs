@@ -234,15 +234,17 @@ fn heal(
         .collect();
     let mut seen = vec![false; over.len()];
     let mut stack = Vec::new();
-    let mut members = Vec::new();
     let frame = ImageFrame::new(recovered);
     let long = frame.long_edge().max(1.);
-    let excluded_px: Vec<[f32; 2]> = dust.excluded.iter().map(|p| frame.to_source(*p)).collect();
 
-    let mut ui_regions = Vec::new();
-    let mut active_pixels = Vec::new();
-    let mut healed_regions = 0usize;
-    let mut excluded_regions = 0usize;
+    // Every region kept at this Sensitivity, in the order of its first pixel, with
+    // its pixels side by side in `members`.
+    let mut kept: Vec<Component> = Vec::new();
+    let mut members: Vec<usize> = Vec::new();
+    // The kept region each entry of `over` belongs to, `NONE` for a dropped one.
+    const NONE: u32 = u32::MAX;
+    let mut region_of = vec![NONE; over.len()];
+    let mut entries: Vec<usize> = Vec::new();
 
     for start in 0..over.len() {
         if seen[start] {
@@ -251,11 +253,13 @@ fn heal(
         cancel.check("Render superseded")?;
         seen[start] = true;
         stack.push(start);
-        members.clear();
+        entries.clear();
+        let from = members.len();
         let mut max_contrast = f32::NEG_INFINITY;
         let mut bounds = [usize::MAX, usize::MAX, 0, 0];
         while let Some(k) = stack.pop() {
             let (idx, contrast) = over[k];
+            entries.push(k);
             members.push(idx);
             max_contrast = max_contrast.max(contrast);
             let (x, y) = (idx % w, idx / w);
@@ -285,40 +289,63 @@ fn heal(
             }
         }
         if max_contrast < min_contrast_f32 {
+            members.truncate(from);
             continue;
         }
+        for &k in &entries {
+            region_of[k] = kept.len() as u32;
+        }
         let [x0, y0, x1, y1] = bounds;
-        let cx = (x0 + x1) as f32 / 2. - 0.5;
-        let cy = (y0 + y1) as f32 / 2. - 0.5;
-        let centre = frame.to_image(cx, cy);
-        let radius_px = ((x1 - x0).max(y1 - y0) as f32 / 2.).max(3.);
-        let radius = (x1 - x0).max(y1 - y0) as f32 / 2. / long;
-        let excluded_points: Vec<[f32; 2]> = dust
-            .excluded
-            .iter()
-            .zip(&excluded_px)
-            .filter_map(|(&img_pt, &[ex, ey])| {
-                let hit_circle = (ex - cx).hypot(ey - cy) <= radius_px + 2.;
-                let hit_member = hit_circle
-                    || members.iter().any(|&idx| {
-                        let (px, py) = ((idx % w) as f32, (idx / w) as f32);
-                        (ex - px).abs() <= 2. && (ey - py).abs() <= 2.
-                    });
-                hit_member.then_some(img_pt)
-            })
-            .collect();
+        let span = (x1 - x0).max(y1 - y0) as f32 / 2.;
+        kept.push(Component {
+            cx: (x0 + x1) as f32 / 2. - 0.5,
+            cy: (y0 + y1) as f32 / 2. - 0.5,
+            reach: span.max(3.) + 2.,
+            radius: span / long,
+            members: from..members.len(),
+        });
+    }
+
+    let excluded_px: Vec<[f32; 2]> = dust.excluded.iter().map(|p| frame.to_source(*p)).collect();
+    let owners = exclusion_owners(
+        &kept,
+        &excluded_px,
+        |idx| {
+            pos_of
+                .get(&idx)
+                .map(|&k| region_of[k])
+                .filter(|&region| region != NONE)
+        },
+        (w, h),
+        cancel,
+    )?;
+    let mut points_of: Vec<Vec<[f32; 2]>> = vec![Vec::new(); kept.len()];
+    for (point, owner) in dust.excluded.iter().zip(&owners) {
+        if let Some(region) = owner {
+            points_of[*region].push(*point);
+        }
+    }
+
+    let mut ui_regions = Vec::with_capacity(kept.len());
+    let mut active_pixels = Vec::new();
+    let mut excluded_pixels = Vec::new();
+    let mut healed_regions = 0usize;
+    let mut excluded_regions = 0usize;
+    for (component, excluded_points) in kept.iter().zip(points_of) {
         let is_excluded = !excluded_points.is_empty();
         ui_regions.push(Region {
-            centre,
-            radius,
+            centre: frame.to_image(component.cx, component.cy),
+            radius: component.radius,
             excluded: is_excluded,
             excluded_points,
         });
+        let pixels = &members[component.members.clone()];
         if is_excluded {
             excluded_regions += 1;
+            excluded_pixels.extend_from_slice(pixels);
         } else {
             healed_regions += 1;
-            active_pixels.extend_from_slice(&members);
+            active_pixels.extend_from_slice(pixels);
         }
     }
 
@@ -343,6 +370,11 @@ fn heal(
     }
     for _ in 0..DILATION {
         active_mask = mask::dilate_once(&active_mask, w, h);
+    }
+    // Dilation reaches into an excluded region that lies within its steps of an
+    // active one: the pixels the overlay shows as excluded stay as they are.
+    for idx in excluded_pixels {
+        active_mask[idx] = false;
     }
     cancel.check("Render superseded")?;
     let covered = active_mask.iter().filter(|m| **m).count();
@@ -409,6 +441,114 @@ fn heal(
             seconds: started.elapsed().as_secs_f32(),
         }),
     })
+}
+
+/// One region kept at the current Sensitivity, in source pixels.
+struct Component {
+    /// The centre of its bounding box.
+    cx: f32,
+    cy: f32,
+    /// How far from the centre an exclusion point still matches it: its ring's
+    /// radius (at least 3 px) and 2 px more.
+    reach: f32,
+    /// Its ring's radius in long-edge units.
+    radius: f32,
+    /// Its pixels' place in the list of every kept region's pixels.
+    members: std::ops::Range<usize>,
+}
+
+/// The side of a cell of the grid exclusion points are looked up in, in pixels.
+const CELL: f32 = 64.;
+
+/// The region each exclusion point (`points`, in source pixels) excludes, if any.
+///
+/// A point matches a region whose ring it lies in (within [`Component::reach`] of
+/// its centre) or one with a pixel within 2 px of it on both axes, which keeps a
+/// long hair matched where its bounding box's centre is off the hair. It excludes
+/// one region only: of those it matches, the one whose centre is nearest, the
+/// earlier region on a tie. A point saved from a ring's centre is at distance 0
+/// from that ring, so it never takes a neighbour with it, and it follows the ring
+/// when another Sensitivity moves the centre.
+///
+/// `region_at` names the kept region a pixel index belongs to. The work is
+/// bounded by the regions and points, not their product: a region looks only at
+/// the points in the grid cells its ring touches (or at every point, when that is
+/// fewer), and a point probes the 25 pixels around it.
+fn exclusion_owners(
+    regions: &[Component],
+    points: &[[f32; 2]],
+    region_at: impl Fn(usize) -> Option<u32>,
+    (w, h): (usize, usize),
+    cancel: Cancel<'_>,
+) -> Result<Vec<Option<usize>>> {
+    let mut best: Vec<Option<(f32, usize)>> = vec![None; points.len()];
+    if points.is_empty() || regions.is_empty() {
+        return Ok(vec![None; points.len()]);
+    }
+    let consider = |best: &mut [Option<(f32, usize)>], point: usize, region: usize| {
+        let (c, [ex, ey]) = (&regions[region], points[point]);
+        let distance = (ex - c.cx).hypot(ey - c.cy);
+        let nearer = best[point].is_none_or(|(d, r)| distance < d || (distance == d && region < r));
+        if nearer {
+            best[point] = Some((distance, region));
+        }
+    };
+    let cell = |v: f32| (v / CELL).floor() as i64;
+    let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for (i, [ex, ey]) in points.iter().enumerate() {
+        if ex.is_finite() && ey.is_finite() {
+            grid.entry((cell(*ex), cell(*ey))).or_default().push(i);
+        }
+    }
+    for (region, c) in regions.iter().enumerate() {
+        if region % 4096 == 0 {
+            cancel.check("Render superseded")?;
+        }
+        let in_ring = |point: usize| {
+            let [ex, ey] = points[point];
+            (ex - c.cx).hypot(ey - c.cy) <= c.reach
+        };
+        let (x0, x1) = (cell(c.cx - c.reach), cell(c.cx + c.reach));
+        let (y0, y1) = (cell(c.cy - c.reach), cell(c.cy + c.reach));
+        let cells = ((x1 - x0 + 1) as u64).saturating_mul((y1 - y0 + 1) as u64);
+        if cells > points.len() as u64 {
+            for point in (0..points.len()).filter(|&p| in_ring(p)) {
+                consider(&mut best, point, region);
+            }
+            continue;
+        }
+        for gy in y0..=y1 {
+            for gx in x0..=x1 {
+                for &point in grid.get(&(gx, gy)).into_iter().flatten() {
+                    if in_ring(point) {
+                        consider(&mut best, point, region);
+                    }
+                }
+            }
+        }
+    }
+    for (point, [ex, ey]) in points.iter().enumerate() {
+        if !ex.is_finite() || !ey.is_finite() {
+            continue;
+        }
+        // Whole pixels `p` with `|e - p| <= 2`, inside the frame.
+        let span = |e: f32, n: usize| {
+            let lo = (e - 2.).ceil().max(0.);
+            let hi = (e + 2.).floor().min(n as f32 - 1.);
+            (lo <= hi).then_some(lo as usize..=hi as usize)
+        };
+        let (Some(xs), Some(ys)) = (span(*ex, w), span(*ey, h)) else {
+            continue;
+        };
+        for y in ys {
+            for x in xs.clone() {
+                if let Some(region) = region_at(y * w + x) {
+                    consider(&mut best, point, region as usize);
+                }
+            }
+        }
+    }
+    Ok(best.into_iter().map(|b| b.map(|(_, r)| r)).collect())
 }
 
 #[cfg(test)]
@@ -525,6 +665,127 @@ mod tests {
         let _ = cleaned(&img, &img, &high, None, Cancel::NEVER).unwrap();
         let f3 = found(&img, &high, None).unwrap();
         assert_eq!(f3.healed_regions, 2);
+    }
+
+    /// A flat grey `w` × `h` photo with a dark pixel at each of `specks`, and the
+    /// setting whose dust map marks exactly those pixels.
+    fn specks(w: u32, h: u32, specks: &[[u32; 2]]) -> (Arc<CameraImage>, FilmDust) {
+        let mut pixels = vec![[0.5f32; 3]; (w * h) as usize];
+        let mut candidates = Vec::new();
+        for [x, y] in specks {
+            pixels[(y * w + x) as usize] = [0.05; 3];
+            candidates.push(DustCandidate {
+                index: y * w + x,
+                confidence: 0.9,
+                contrast: 8.0,
+            });
+        }
+        candidates.sort_by_key(|c| c.index);
+        let image = Arc::new(CameraImage {
+            pixels: pixels.into(),
+            recovered: Default::default(),
+            infrared: Default::default(),
+            ..(*synthetic_image(w, h)).clone()
+        });
+        let _ = image.recovered.set(image.clone());
+        let bitmap = dust_maps::encode(&DustMap {
+            width: w,
+            height: h,
+            candidates,
+        })
+        .unwrap();
+        let dust = FilmDust {
+            enabled: true,
+            sensitivity: 50.,
+            asset: Some(FilmDustAsset {
+                id: mask_assets::register(bitmap).unwrap(),
+                width: w,
+                height: h,
+                manifest_sha256: "deadbeef".into(),
+                within_contract: true,
+                unknown: Default::default(),
+            }),
+            ..Default::default()
+        };
+        (image, dust)
+    }
+
+    #[test]
+    fn an_exclusion_point_excludes_only_the_ring_it_was_saved_from() {
+        // Two one-pixel regions 4 px apart: each ring's centre lies within the
+        // other's 5 px match radius.
+        let (w, h) = (96u32, 80u32);
+        let (img, dust) = specks(w, h, &[[20, 20], [24, 20]]);
+        cleaned(&img, &img, &dust, None, Cancel::NEVER).unwrap();
+        let all = found(&img, &dust, None).unwrap();
+        assert_eq!((all.healed_regions, all.excluded_regions), (2, 0));
+
+        let one = FilmDust {
+            excluded: vec![all.regions[0].centre],
+            ..dust.clone()
+        };
+        let healed = cleaned(&img, &img, &one, None, Cancel::NEVER).unwrap();
+        let f = found(&img, &one, None).unwrap();
+        assert_eq!((f.healed_regions, f.excluded_regions), (1, 1));
+        assert!(f.regions[0].excluded && !f.regions[1].excluded);
+        assert_eq!(f.regions[0].excluded_points, vec![all.regions[0].centre]);
+        assert_eq!(healed.pixels[(20 * w + 20) as usize][0], 0.05);
+        assert!(healed.pixels[(20 * w + 24) as usize][0] > 0.4);
+
+        // A point off both centres, as another Sensitivity leaves it, goes to the
+        // nearer ring; a tie goes to the earlier one.
+        let frame = ImageFrame::new(&img);
+        for (x, expected) in [(23., [false, true]), (22., [true, false])] {
+            let moved = FilmDust {
+                excluded: vec![frame.to_image(x, 20.)],
+                ..dust.clone()
+            };
+            cleaned(&img, &img, &moved, None, Cancel::NEVER).unwrap();
+            let f = found(&img, &moved, None).unwrap();
+            assert_eq!(
+                [f.regions[0].excluded, f.regions[1].excluded],
+                expected,
+                "a point at x = {x}"
+            );
+        }
+    }
+
+    #[test]
+    fn dilation_does_not_reach_into_an_excluded_region() {
+        // Two steps of dilation around the active pixel at x = 34 cover x = 32.
+        let (w, h) = (96u32, 80u32);
+        let (img, dust) = specks(w, h, &[[32, 20], [34, 20]]);
+        cleaned(&img, &img, &dust, None, Cancel::NEVER).unwrap();
+        let all = found(&img, &dust, None).unwrap();
+        assert_eq!(all.regions.len(), 2);
+        let one = FilmDust {
+            excluded: vec![all.regions[0].centre],
+            ..dust
+        };
+        let healed = cleaned(&img, &img, &one, None, Cancel::NEVER).unwrap();
+        let f = found(&img, &one, None).unwrap();
+        assert_eq!((f.healed_regions, f.excluded_regions), (1, 1));
+        assert_eq!(healed.pixels[(20 * w + 32) as usize], [0.05; 3]);
+        assert!(healed.pixels[(20 * w + 34) as usize][0] > 0.25);
+    }
+
+    #[test]
+    fn a_point_on_a_long_hair_excludes_it_away_from_its_centre() {
+        // An L-shaped hair: its bounding box's centre is far from every pixel.
+        let (w, h) = (128u32, 96u32);
+        let mut hair: Vec<[u32; 2]> = (10..70).map(|x| [x, 10]).collect();
+        hair.extend((11..70).map(|y| [10, y]));
+        hair.push([100, 80]);
+        let (img, dust) = specks(w, h, &hair);
+        let frame = ImageFrame::new(&img);
+        let on_hair = FilmDust {
+            excluded: vec![frame.to_image(60., 11.)],
+            ..dust
+        };
+        cleaned(&img, &img, &on_hair, None, Cancel::NEVER).unwrap();
+        let f = found(&img, &on_hair, None).unwrap();
+        assert_eq!(f.regions.len(), 2);
+        assert!(f.regions[0].excluded && !f.regions[1].excluded);
     }
 
     #[test]

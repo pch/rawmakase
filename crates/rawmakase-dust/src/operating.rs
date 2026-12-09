@@ -8,6 +8,8 @@
 //! Persisting these sparse `(index, confidence, contrast)` candidates lets the engine
 //! re-threshold and re-filter at any Sensitivity in milliseconds without ONNX.
 use crate::InferenceError;
+use rawmakase_cancel::Cancel;
+use rawmakase_inference::runtime::cancelled;
 use rayon::prelude::*;
 
 /// The side of the median window.
@@ -35,12 +37,19 @@ pub struct Candidate {
 
 /// Extracts all pixels with `confidence >= floor` together with their SciPy-exact
 /// local grain contrast. Returned in strictly increasing `index` order.
+///
+/// More than `limit` such pixels is an error, raised before any contrast is
+/// computed: whoever stores the candidates passes the most it can keep, and a
+/// shortened list would change which pixels a later Sensitivity can recover.
+/// Stops with [`InferenceError::Cancelled`] once `cancel` is set.
 pub fn extract_candidates(
     confidence: &[f32],
     intensity: &[f32],
     width: usize,
     height: usize,
     floor: f32,
+    limit: usize,
+    cancel: Cancel<'_>,
 ) -> Result<Vec<Candidate>, InferenceError> {
     let n = frame_size(width, height)?;
     if confidence.len() != n || intensity.len() != n {
@@ -55,13 +64,24 @@ pub fn extract_candidates(
             "a frame of {width} × {height} exceeds 32-bit pixel indices"
         )));
     }
-    let at: Vec<usize> = (0..n).filter(|&i| confidence[i] >= floor).collect();
+    let mut at: Vec<usize> = Vec::new();
+    for (i, c) in confidence.iter().enumerate() {
+        if *c >= floor {
+            if at.len() == limit {
+                return Err(InferenceError::Failed(format!(
+                    "more than {limit} pixels look like dust, too many to keep"
+                )));
+            }
+            at.push(i);
+        }
+    }
+    cancelled(cancel)?;
     let frame = Frame {
         values: intensity,
         width,
         height,
     };
-    let contrasts = sparse_contrast(frame, &at);
+    let contrasts = sparse_contrast(frame, &at, cancel)?;
     Ok(at
         .into_iter()
         .zip(contrasts)
@@ -92,7 +112,7 @@ pub fn contrast(
         height,
     };
     let all: Vec<usize> = (0..n).collect();
-    Ok(sparse_contrast(frame, &all))
+    sparse_contrast(frame, &all, Cancel::NEVER)
 }
 
 fn frame_size(width: usize, height: usize) -> Result<usize, InferenceError> {
@@ -277,9 +297,16 @@ fn background(frame: Frame<'_>, y: usize, x: usize, window: &mut Vec<f64>) -> f6
     *window.select_nth_unstable_by(mid, f64::total_cmp).1
 }
 
-fn sparse_contrast(frame: Frame<'_>, at: &[usize]) -> Vec<f64> {
+/// Candidates between two looks at `cancel` inside a block: a 15 × 15 median each.
+const CANCEL_EVERY: usize = 1024;
+
+fn sparse_contrast(
+    frame: Frame<'_>,
+    at: &[usize],
+    cancel: Cancel<'_>,
+) -> Result<Vec<f64>, InferenceError> {
     if at.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let smooth_kernel = gaussian_kernel(GRAIN_SMOOTH);
     let window_kernel = gaussian_kernel(GRAIN_WINDOW);
@@ -295,25 +322,29 @@ fn sparse_contrast(frame: Frame<'_>, at: &[usize]) -> Vec<f64> {
         .enumerate()
         .filter(|(_, ks)| !ks.is_empty())
         .map(|(b, ks)| {
+            cancelled(cancel)?;
             let (by, bx) = (b / blocks_across, b % blocks_across);
             let rows = by * BLOCK..((by + 1) * BLOCK).min(h);
             let cols = bx * BLOCK..((bx + 1) * BLOCK).min(w);
             let grain = grain_patch(frame, rows, cols, &smooth_kernel, &window_kernel);
             let mut window = Vec::with_capacity(BACKGROUND * BACKGROUND);
-            ks.iter()
-                .map(|&k| {
+            let mut answers = Vec::with_capacity(ks.len());
+            for chunk in ks.chunks(CANCEL_EVERY) {
+                cancelled(cancel)?;
+                answers.extend(chunk.iter().map(|&k| {
                     let (y, x) = (at[k] / w, at[k] % w);
                     let bg = background(frame, y, x, &mut window);
                     (k, (bg - frame.at(y, x)) / grain.at(y, x))
-                })
-                .collect()
+                }));
+            }
+            Ok(answers)
         })
-        .collect();
+        .collect::<Result<_, InferenceError>>()?;
     let mut out = vec![0f64; at.len()];
     for (k, v) in answers.into_iter().flatten() {
         out[k] = v;
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -346,10 +377,63 @@ mod tests {
         conf[24 * w + 32] = 0.9;
         conf[10 * w + 10] = 0.3;
         let full = contrast(&intensity, w, h).unwrap();
-        let cands = extract_candidates(&conf, &intensity, w, h, CANDIDATE_FLOOR).unwrap();
+        let cands = extract_candidates(
+            &conf,
+            &intensity,
+            w,
+            h,
+            CANDIDATE_FLOOR,
+            usize::MAX,
+            Cancel::NEVER,
+        )
+        .unwrap();
         assert_eq!(cands.len(), 2);
         for c in cands {
             assert_eq!(c.contrast, full[c.index as usize] as f32);
         }
+    }
+
+    #[test]
+    fn the_candidate_limit_is_exact_and_never_shortens_the_list() {
+        let (w, h) = (64, 48);
+        let intensity = vec![0.5f32; w * h];
+        let mut conf = vec![0f32; w * h];
+        for i in [70, 700, 1700] {
+            conf[i] = 0.9;
+        }
+        let extract = |limit| {
+            extract_candidates(
+                &conf,
+                &intensity,
+                w,
+                h,
+                CANDIDATE_FLOOR,
+                limit,
+                Cancel::NEVER,
+            )
+        };
+        assert_eq!(extract(3).unwrap().len(), 3);
+        let Err(InferenceError::Failed(why)) = extract(2) else {
+            panic!("three candidates passed a limit of two");
+        };
+        assert!(why.contains("more than 2 pixels"), "{why}");
+    }
+
+    #[test]
+    fn a_raised_cancel_stops_extraction() {
+        let (w, h) = (64, 48);
+        let intensity = vec![0.5f32; w * h];
+        let conf = vec![0.9f32; w * h];
+        let flag = std::sync::atomic::AtomicBool::new(true);
+        let result = extract_candidates(
+            &conf,
+            &intensity,
+            w,
+            h,
+            CANDIDATE_FLOOR,
+            usize::MAX,
+            Cancel::new(&flag),
+        );
+        assert!(matches!(result, Err(InferenceError::Cancelled)));
     }
 }

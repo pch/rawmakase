@@ -18,7 +18,9 @@ pub fn positions(n: usize, tile: usize, overlap: usize) -> Result<Vec<usize>, In
     let stride = tile - overlap;
     let mut out = Vec::new();
     let mut x = 0;
-    while x + tile < n {
+    // `n > tile` here, so comparing origins with `n - tile` can't overflow the way
+    // `x + tile` does for a tile near `usize::MAX`.
+    while x < n - tile {
         out.push(x);
         x += stride;
     }
@@ -204,8 +206,12 @@ pub fn run(
             progress(done, total);
         }
     }
+    // The last tile's progress callback, or a row handed out below, may raise
+    // `cancel`: a cancelled run must not report success.
+    rawmakase_inference::runtime::cancelled(cancel)?;
     flush(height, &mut low, &mut sum, &mut weights, &mut row);
     debug_assert_eq!(low, height);
+    rawmakase_inference::runtime::cancelled(cancel)?;
     Ok(())
 }
 
@@ -311,6 +317,39 @@ mod tests {
             .is_err()
         );
         assert!(positions(100, 16, 16).is_err());
+    }
+
+    #[test]
+    fn positions_near_the_largest_tile_do_not_overflow() {
+        let tile = usize::MAX / 2 + 1;
+        assert_eq!(positions(tile + 1, tile, 0).unwrap(), [0, 1]);
+        assert_eq!(positions(100, 64, 16).unwrap(), [0, 36]);
+        assert_eq!(positions(160, 64, 16).unwrap(), [0, 48, 96]);
+    }
+
+    #[test]
+    fn a_cancel_raised_by_the_last_tile_fails_the_run() {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let img = image(48, 40);
+        let mut rows = 0;
+        let result = run(
+            &mut Identity,
+            Frame {
+                values: &img,
+                width: 48,
+                height: 40,
+                channels: 1,
+            },
+            TILING,
+            Cancel::new(&flag),
+            &mut |done, total| {
+                assert_eq!((done, total), (1, 1));
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            },
+            |_, _| rows += 1,
+        );
+        assert!(matches!(result, Err(InferenceError::Cancelled)));
+        assert_eq!(rows, 0, "a cancelled run hands out no rows");
     }
 
     #[test]

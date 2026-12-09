@@ -86,10 +86,11 @@ fn camera_gain(means: &[f32]) -> f32 {
     if means.is_empty() {
         return 1.;
     }
-    let step = (means.len() / 200_000).max(1);
-    let mut sample: Vec<f32> = means.iter().step_by(step).copied().collect();
-    let idx = (sample.len().saturating_sub(1)) * 995 / 1000;
-    let p995 = *sample.select_nth_unstable_by(idx, f32::total_cmp).1;
+    // Every pixel counts: a fixed stride lands on the same columns in each row
+    // whenever it divides the frame's width, and measures those columns alone.
+    let mut all = means.to_vec();
+    let idx = ((all.len() - 1) as u64 * 995 / 1000) as usize;
+    let p995 = *all.select_nth_unstable_by(idx, f32::total_cmp).1;
     if p995 > 1e-6 { CAMERA_LEVEL / p995 } else { 1. }
 }
 
@@ -213,6 +214,26 @@ mod tests {
         let (out, gain) = from_camera_rgb(&pixels, [1., 2., 1.]);
         assert!((gain - CAMERA_LEVEL / 0.2).abs() < 1e-4, "{gain}");
         assert!((out[0] - CAMERA_LEVEL).abs() < 1e-5, "{}", out[0]);
+    }
+
+    #[test]
+    fn camera_gain_measures_every_column() {
+        // 1000 × 400: a stride of 2 (400 000 / 200 000) would read the dark even
+        // columns only and scale them to `CAMERA_LEVEL`, clipping the bright ones.
+        let pixels: Vec<[f32; 3]> = (0..400_000)
+            .map(|i| {
+                if i % 1000 % 2 == 0 {
+                    [0.1; 3]
+                } else {
+                    [0.5; 3]
+                }
+            })
+            .collect();
+        let (out, gain) = from_camera_rgb(&pixels, [1.; 3]);
+        assert!((gain - CAMERA_LEVEL / 0.5).abs() < 1e-4, "{gain}");
+        assert!((out[1] - CAMERA_LEVEL).abs() < 1e-5, "{}", out[1]);
+        let (_, _, rgb_gain) = rgb_from_camera_rgb(&pixels, [1.; 3]);
+        assert_eq!(rgb_gain, gain);
     }
 
     #[test]
