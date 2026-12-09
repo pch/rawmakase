@@ -21,7 +21,7 @@ struct Params {
     // photo (`view` 1 for the highlights', 2 for the shadows'), as `OutputSpace` codes.
     dark: f32, grain_fine: f32, output_space: u32, view: u32,
     // `ClipSide::romm_cutoff` of the view's side: its channels are judged against it.
-    view_cutoff: f32, pad5: u32, pad6: u32, pad7: u32,
+    view_cutoff: f32, write_plain: u32, pad6: u32, pad7: u32,
     // 1 when `judged` holds the photo's ProPhoto render, finished as `pixels` is, which
     // the histogram and the clipping overlay judge in Melissa RGB (`rendered::Judged`).
     // `ClipSide::romm_cutoff` of the highlights and the shadows, which the clipped
@@ -39,6 +39,7 @@ struct Params {
 // where there is no photo.
 @group(0) @binding(7) var<storage, read> positions: array<f32>;
 @group(0) @binding(8) var<storage, read> judged: array<f32>;
+@group(0) @binding(9) var plain_out: texture_storage_2d<rgba8unorm, write>;
 const OUTSIDE: f32 = -1e38;
 // The `OutputSpace` code of ProPhoto, in which a judged render is encoded.
 const PROPHOTO: u32 = 2u;
@@ -56,15 +57,61 @@ fn luminance(v: vec3<f32>, space: u32) -> f32 {
     }
     return 0.2126 * v.r + 0.7152 * v.g + 0.0722 * v.b;
 }
-@compute @workgroup_size(16, 16)
-fn blur_horizontal(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= p.width || id.y >= p.height { return; }
-    var value = 0.0;
-    for (var k = 0u; k <= 2u * p.radius; k++) {
-        let x = u32(clamp(i32(id.x) + i32(k) - i32(p.radius), 0, i32(p.width) - 1));
-        value += luminance(rgb(id.y * p.width + x), p.output_space) * weights[k];
+const TILE_MAX_RADIUS: u32 = 12u;
+const TILE_SPAN: u32 = 16u + 2u * TILE_MAX_RADIUS;
+var<workgroup> blur_tile: array<f32, 640>;
+
+fn blur_horizontal_plane(
+    group: vec3<u32>,
+    lid: vec3<u32>,
+    id: vec3<u32>,
+    pix_offset: u32,
+    scratch_offset: u32,
+    space: u32,
+) {
+    let r = p.radius;
+    if r <= TILE_MAX_RADIUS {
+        let tile_w = 16u + 2u * r;
+        let base_x = i32(group.x * 16u) - i32(r);
+        if id.y < p.height {
+            let row = pix_offset + id.y * p.width;
+            for (var tx = lid.x; tx < tile_w; tx += 16u) {
+                let sx = u32(clamp(base_x + i32(tx), 0, i32(p.width) - 1));
+                blur_tile[lid.y * TILE_SPAN + tx] = luminance(rgb(row + sx), space);
+            }
+        }
+        workgroupBarrier();
+        if id.x < p.width && id.y < p.height {
+            var value = 0.0;
+            let row_base = lid.y * TILE_SPAN + lid.x;
+            for (var k = 0u; k <= 2u * r; k++) {
+                value += blur_tile[row_base + k] * weights[k];
+            }
+            scratch[scratch_offset + id.y * p.width + id.x] = value;
+        }
+        workgroupBarrier();
+    } else if id.x < p.width && id.y < p.height {
+        var value = 0.0;
+        let row = pix_offset + id.y * p.width;
+        for (var k = 0u; k <= 2u * r; k++) {
+            let x = u32(clamp(i32(id.x) + i32(k) - i32(r), 0, i32(p.width) - 1));
+            value += luminance(rgb(row + x), space) * weights[k];
+        }
+        scratch[scratch_offset + id.y * p.width + id.x] = value;
     }
-    scratch[id.y * p.width + id.x] = value;
+}
+
+@compute @workgroup_size(16, 16)
+fn blur_horizontal(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(global_invocation_id) id: vec3<u32>,
+) {
+    blur_horizontal_plane(group, lid, id, 0u, 0u, p.output_space);
+    if p.judge == 2u {
+        let n = p.width * p.height;
+        blur_horizontal_plane(group, lid, id, n, n, PROPHOTO);
+    }
 }
 // `sharpening::Sharpener::delta` for a non-negative `amount` (strength already
 // applied): the high-pass shaped, dark halos at `dark` of light ones.
@@ -76,22 +123,62 @@ fn sharpen_delta(d: f32, amount: f32, threshold: f32, halo: f32, dark: f32) -> f
     let shaped = d / (1.0 + r * r * r);
     return k * select(shaped, shaped * dark, shaped < 0.0);
 }
-@compute @workgroup_size(16, 16)
-fn sharpen(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= p.width || id.y >= p.height { return; }
+
+fn sharpen_plane(
+    group: vec3<u32>,
+    lid: vec3<u32>,
+    id: vec3<u32>,
+    pix_offset: u32,
+    scratch_offset: u32,
+    space: u32,
+) {
+    let r = p.radius;
     var blur = 0.0;
-    for (var k = 0u; k <= 2u * p.radius; k++) {
-        let y = u32(clamp(i32(id.y) + i32(k) - i32(p.radius), 0, i32(p.height) - 1));
-        blur += scratch[y * p.width + id.x] * weights[k];
+    if r <= TILE_MAX_RADIUS {
+        let tile_h = 16u + 2u * r;
+        let base_y = i32(group.y * 16u) - i32(r);
+        if id.x < p.width {
+            for (var ty = lid.y; ty < tile_h; ty += 16u) {
+                let sy = u32(clamp(base_y + i32(ty), 0, i32(p.height) - 1));
+                blur_tile[ty * 16u + lid.x] = scratch[scratch_offset + sy * p.width + id.x];
+            }
+        }
+        workgroupBarrier();
+        if id.x < p.width && id.y < p.height {
+            for (var k = 0u; k <= 2u * r; k++) {
+                blur += blur_tile[(lid.y + k) * 16u + lid.x] * weights[k];
+            }
+        }
+        workgroupBarrier();
+    } else if id.x < p.width && id.y < p.height {
+        for (var k = 0u; k <= 2u * r; k++) {
+            let y = u32(clamp(i32(id.y) + i32(k) - i32(r), 0, i32(p.height) - 1));
+            blur += scratch[scratch_offset + y * p.width + id.x] * weights[k];
+        }
     }
-    let i = id.y * p.width + id.x;
-    let color = rgb(i);
-    let d = luminance(color, p.output_space) - blur;
-    let delta = sharpen_delta(d, p.amount, p.threshold, p.halo, p.dark);
-    let result = clamp(color + vec3(delta), vec3(0.0), vec3(1.0));
-    pixels[3u * i] = result.r;
-    pixels[3u * i + 1u] = result.g;
-    pixels[3u * i + 2u] = result.b;
+    if id.x < p.width && id.y < p.height {
+        let i = pix_offset + id.y * p.width + id.x;
+        let color = rgb(i);
+        let d = luminance(color, space) - blur;
+        let delta = sharpen_delta(d, p.amount, p.threshold, p.halo, p.dark);
+        let result = clamp(color + vec3(delta), vec3(0.0), vec3(1.0));
+        pixels[3u * i] = result.r;
+        pixels[3u * i + 1u] = result.g;
+        pixels[3u * i + 2u] = result.b;
+    }
+}
+
+@compute @workgroup_size(16, 16)
+fn sharpen(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(global_invocation_id) id: vec3<u32>,
+) {
+    sharpen_plane(group, lid, id, 0u, 0u, p.output_space);
+    if p.judge == 2u {
+        let n = p.width * p.height;
+        sharpen_plane(group, lid, id, n, n, PROPHOTO);
+    }
 }
 
 // `grain::hash`: integer hash to [-1, 1].
@@ -162,13 +249,21 @@ fn encode_space(v: f32, space: u32) -> f32 {
     return encode(v);
 }
 // `color::melissa`: a ROMM-encoded channel in Melissa RGB, ProPhoto's primaries with
-// the sRGB curve.
+// the sRGB curve. Above `0.0031308^(1/1.8) ≈ 0.040616024`, `(v^1.8)^(1/2.4) = v^(3/4)
+// = sqrt(v) * sqrt(sqrt(v))`, avoiding two `pow()` calls per channel.
+const MELISSA_KNEE: f32 = 0.040616024;
+fn melissa_ch(v: f32) -> f32 {
+    if v >= MELISSA_KNEE {
+        let s = sqrt(v);
+        return 1.055 * (s * sqrt(s)) - 0.055;
+    }
+    if v < ROMM_ENCODED {
+        return 0.8075 * v;
+    }
+    return 12.92 * pow(v, 1.8);
+}
 fn melissa(romm: vec3<f32>) -> vec3<f32> {
-    return vec3(
-        encode(decode_space(romm.r, PROPHOTO)),
-        encode(decode_space(romm.g, PROPHOTO)),
-        encode(decode_space(romm.b, PROPHOTO)),
-    );
+    return vec3(melissa_ch(romm.r), melissa_ch(romm.g), melissa_ch(romm.b));
 }
 // `threshold::view` of a ROMM-encoded color, judged in Melissa RGB against `cutoff`,
 // `ClipSide::romm_cutoff`: the highlights' view lights each channel at or above it on
@@ -267,30 +362,46 @@ fn vignette(encoded: vec3<f32>, mask: f32, space: u32) -> vec3<f32> {
     let o = clamp(out, vec3(0.0), vec3(1.0));
     return vec3(encode_space(o.r, space), encode_space(o.g, space), encode_space(o.b, space));
 }
-// Post-Crop Vignette and Film Grain of `color`, encoded in `space`.
-fn spatial(color: vec3<f32>, x: u32, y: u32, space: u32) -> vec3<f32> {
-    var c = color;
-    let nx = ((f32(x) + 0.5) / f32(p.full_w) - 0.5) * 2.0;
-    let ny = ((f32(y) + 0.5) / f32(p.full_h) - 0.5) * 2.0;
-    let l = luminance(c, space);
+// Position-dependent vignette mask and raw grain noise shared between `color` and
+// `romm` at output pixel `(x, y)`.
+struct SpatialSample {
+    vmask: f32,
+    grain_raw: f32,
+}
+fn spatial_sample(x: u32, y: u32) -> SpatialSample {
+    var vmask = 0.0;
     if p.vignette != 0.0 {
-        c = vignette(c, vignette_mask(nx, ny), space);
+        let nx = ((f32(x) + 0.5) / f32(p.full_w) - 0.5) * 2.0;
+        let ny = ((f32(y) + 0.5) / f32(p.full_h) - 0.5) * 2.0;
+        vmask = vignette_mask(nx, ny);
     }
-    var gx = f32(x);
-    var gy = f32(y);
-    if p.scale != 1.0 {
-        gx = (f32(x) + 0.5) / p.scale - 0.5;
-        gy = (f32(y) + 0.5) / p.scale - 0.5;
-    }
-    var noise = 0.0;
+    var grain_raw = 0.0;
     if p.grain != 0.0 {
+        var gx = f32(x);
+        var gy = f32(y);
+        if p.scale != 1.0 {
+            gx = (f32(x) + 0.5) / p.scale - 0.5;
+            gy = (f32(y) + 0.5) / p.scale - 0.5;
+        }
         // Grain below a pixel wide averages away within the pixel.
         let averaged = min(p.grain_cell * p.scale, 1.0);
-        let strength = grain_strength(l);
         let coarse = grain_noise(gx, gy, p.grain_cell, p.grain_seed) * averaged;
         let fine = hash(i32(round_away(gx)), i32(round_away(gy)), p.grain_seed ^ 0x21f09u)
             * min(p.scale, 1.0);
-        noise = (coarse * p.grain_coarse + fine * p.grain_fine) * p.grain * strength;
+        grain_raw = (coarse * p.grain_coarse + fine * p.grain_fine) * p.grain;
+    }
+    return SpatialSample(vmask, grain_raw);
+}
+// Post-Crop Vignette and Film Grain of `color`, encoded in `space`, reusing `s`.
+fn spatial_apply(color: vec3<f32>, s: SpatialSample, space: u32) -> vec3<f32> {
+    var c = color;
+    let l = luminance(c, space);
+    if p.vignette != 0.0 {
+        c = vignette(c, s.vmask, space);
+    }
+    var noise = 0.0;
+    if p.grain != 0.0 {
+        noise = s.grain_raw * grain_strength(l);
     }
     return clamp(c + vec3(noise), vec3(0.0), vec3(1.0));
 }
@@ -344,8 +455,10 @@ fn finish_pixel(x: u32, y: u32, counting: bool) {
     let i = by * p.width + bx;
     let photo = inside(i);
     var color = rgb(i);
+    var sp = SpatialSample(0.0, 0.0);
     if p.effects != 0u {
-        color = spatial(color, p.origin_x + bx, p.origin_y + by, p.output_space);
+        sp = spatial_sample(p.origin_x + bx, p.origin_y + by);
+        color = spatial_apply(color, sp, p.output_space);
     }
     // The photo in ProPhoto, judged in Melissa RGB: a threshold view's own pixels, or
     // the photo's ProPhoto render beside its sRGB one, finished alike.
@@ -353,9 +466,13 @@ fn finish_pixel(x: u32, y: u32, counting: bool) {
     if p.view != 0u {
         romm = clamp(color, vec3(0.0), vec3(1.0));
     } else if p.judge != 0u {
-        romm = vec3(judged[3u * i], judged[3u * i + 1u], judged[3u * i + 2u]);
+        if p.judge == 2u {
+            romm = rgb(p.width * p.height + i);
+        } else {
+            romm = vec3(judged[3u * i], judged[3u * i + 1u], judged[3u * i + 2u]);
+        }
         if p.effects != 0u {
-            romm = spatial(romm, p.origin_x + bx, p.origin_y + by, PROPHOTO);
+            romm = spatial_apply(romm, sp, PROPHOTO);
         }
         romm = clamp(romm, vec3(0.0), vec3(1.0));
     }
@@ -368,6 +485,9 @@ fn finish_pixel(x: u32, y: u32, counting: bool) {
         return;
     }
     var bytes = floor(clamp(color, vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
+    if p.write_plain != 0u {
+        textureStore(plain_out, vec2(x, y), vec4(bytes / 255.0, 1.0));
+    }
     if p.lut_size > 1u {
         bytes = monitor(bytes);
     }
@@ -378,6 +498,43 @@ fn finish_pixel(x: u32, y: u32, counting: bool) {
         bytes = vec3(40.0, 80.0, 255.0);
     }
     textureStore(shown, vec2(x, y), vec4(bytes / 255.0, 1.0));
+}
+@compute @workgroup_size(16, 16)
+fn judge_only(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(local_invocation_index) local: u32,
+) {
+    for (var b = local; b < BINS; b += 256u) {
+        atomicStore(&counts[b], 0u);
+    }
+    workgroupBarrier();
+    for (var dy = 0u; dy < 4u; dy++) {
+        for (var dx = 0u; dx < 4u; dx++) {
+            let x = group.x * TILE + lid.x + 16u * dx;
+            let y = group.y * TILE + lid.y + 16u * dy;
+            if x < p.crop_w && y < p.crop_h {
+                let bx = p.crop_x + x;
+                let by = p.crop_y + y;
+                let i = by * p.width + bx;
+                if inside(i) {
+                    var romm = rgb(i);
+                    if p.effects != 0u {
+                        let sp = spatial_sample(p.origin_x + bx, p.origin_y + by);
+                        romm = spatial_apply(romm, sp, PROPHOTO);
+                    }
+                    count(clamp(romm, vec3(0.0), vec3(1.0)));
+                }
+            }
+        }
+    }
+    workgroupBarrier();
+    for (var b = local; b < BINS; b += 256u) {
+        let n = atomicLoad(&counts[b]);
+        if n != 0u {
+            atomicAdd(&histogram[b], n);
+        }
+    }
 }
 @compute @workgroup_size(16, 16)
 fn present(

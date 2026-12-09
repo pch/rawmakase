@@ -104,6 +104,9 @@ pub(crate) enum Rendering {
     /// graphics white), for `PreviewRenderer`'s threshold view to judge: never
     /// shown as they are.
     Master(Rendered),
+    /// Only the photo's Melissa RGB histogram counted on the GPU without reading back
+    /// pixels ([`develop::PreviewRenderer::judge_histogram`]).
+    Histogram(Box<crate::rendered::Histogram>),
 }
 impl Rendering {
     pub(crate) fn pixels(pixels: Rendered) -> Self {
@@ -117,6 +120,7 @@ impl Rendering {
             Self::Hdr(_) | Self::Master(_) => {
                 Err(anyhow::anyhow!("An SDR render gave an HDR master"))
             }
+            Self::Histogram(_) => Err(anyhow::anyhow!("A pixel render gave a histogram")),
         }
     }
 }

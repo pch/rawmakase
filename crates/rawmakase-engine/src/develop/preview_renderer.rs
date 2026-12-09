@@ -43,6 +43,9 @@ pub struct PreviewRenderer {
     /// Whether the render under way is the photo's ProPhoto render, which judges it in
     /// Melissa RGB for its histogram and clipping warnings ([`Self::output`]).
     judging: bool,
+    /// Whether the render under way only needs the Melissa RGB histogram on the GPU
+    /// ([`Self::judge_histogram`]).
+    judge_only: bool,
     /// Whether pixels leave unjudged ([`Self::set_judged`]).
     unjudged: bool,
     /// An HDR file's master on the GPU ([`HdrFileScenes`]), apart from the stages and
@@ -170,6 +173,9 @@ pub(crate) struct Stages<'a> {
     /// warnings ([`PreviewRenderer::output`]): in ProPhoto, as a threshold view, but
     /// never presented.
     pub(crate) judging: bool,
+    /// Count only the Melissa RGB histogram on the GPU without reading back pixels
+    /// ([`PreviewRenderer::judge_histogram`]).
+    pub(crate) judge_only: bool,
     /// Whether a presented frame of the whole photo counts its histogram, which a
     /// caller with none to show turns off ([`PreviewRenderer::set_judged`]).
     pub(crate) histogram: bool,
@@ -346,8 +352,9 @@ impl PreviewRenderer {
             return Ok(None);
         };
         let k = Pyramid::level_index(recovered.width, recovered.height, needed);
+        let gpu_target = display.is_some() || self.judge_only;
         let out = if k == 0 {
-            if display.is_some()
+            if gpu_target
                 && self.backend.resident_fallback.is_none()
                 && quality::resident_gpu_eligible(&resolved.recipe, &recovered, hdr.is_some())
                 && let Some(buf) = self
@@ -377,7 +384,14 @@ impl PreviewRenderer {
             if !same_source {
                 self.pyramid = Some(Pyramid::for_key(key, recovered.width, recovered.height));
             }
-            let seed_resident = display.is_some() && self.backend.resident_fallback.is_none();
+            let seed_resident = (display.is_some()
+                || (self.judge_only
+                    && quality::resident_untextured_supported(
+                        &resolved.recipe,
+                        &recovered,
+                        hdr.is_some(),
+                    )))
+                && self.backend.resident_fallback.is_none();
             let pyramid = self.pyramid.as_mut().unwrap();
             let backend = &mut self.backend;
             let level = pyramid.level_for_gpu(needed, |steps| {
@@ -559,6 +573,7 @@ impl PreviewRenderer {
             Rendering::Pixels(pixels) => pixels,
             Rendering::Frame(frame) => return Ok(Output::Frame(frame)),
             Rendering::Hdr(_) => anyhow::bail!("An SDR render gave an HDR master"),
+            Rendering::Histogram(_) => anyhow::bail!("An SDR render gave a histogram"),
             master @ Rendering::Master(_) => {
                 return Ok(Output::Pixels(
                     self.view_of(master, peak)?,
@@ -621,6 +636,39 @@ impl PreviewRenderer {
         Ok(crate::rendered::Judged::of(
             &prophoto?.into_pixels()?.pixels,
         ))
+    }
+    /// As [`Self::judge`], returning only the Melissa RGB histogram so the GPU can
+    /// reduce it on the device and read back 3 KB instead of the whole float frame.
+    pub fn judge_histogram(
+        &mut self,
+        image: &CameraImage,
+        recipe: &Recipe,
+        max_edge: u32,
+        cancel: Cancel<'_>,
+    ) -> Result<Box<crate::rendered::Histogram>> {
+        if self.hdr_threshold().is_some() {
+            return Ok(Box::new(crate::rendered::Histogram::EMPTY));
+        }
+        struct JudgeOnly<'a>(&'a mut PreviewRenderer);
+        impl Drop for JudgeOnly<'_> {
+            fn drop(&mut self) {
+                self.0.judge_only = false;
+                self.0.judging = false;
+            }
+        }
+        let guard = JudgeOnly(self);
+        guard.0.judge_only = true;
+        if guard.0.threshold.is_none() {
+            guard.0.judging = true;
+        }
+        let out = guard
+            .0
+            .render_in(image, recipe, max_edge, None, cancel, None, None)?;
+        drop(guard);
+        match out {
+            Rendering::Histogram(histogram) => Ok(histogram),
+            other => Ok(crate::rendered::Judged::of(&other.into_pixels()?.pixels).histogram),
+        }
     }
     /// Sets a crop override for negative measurements on the next renders, so an
     /// uncropped view (such as the Crop tool) still measures inside the active crop.
@@ -891,7 +939,7 @@ impl PreviewRenderer {
             || quality::output_size(resolved.geometry.width, resolved.geometry.height, max_edge)
                 == (resolved.geometry.width, resolved.geometry.height);
         if unresized
-            && display.is_some()
+            && (display.is_some() || self.judge_only)
             && self.backend.resident_fallback.is_none()
             && quality::resident_gpu_eligible(&resolved.recipe, image, hdr.is_some())
             && let Some((recovered, tag)) = self.try_gpu_denoised(image, &resolved, cancel)?
@@ -944,6 +992,7 @@ impl PreviewRenderer {
             // An HDR master's threshold view renders the master, judged after.
             threshold: self.threshold.filter(|_| self.threshold_hdr.is_none()),
             judging: self.judging,
+            judge_only: self.judge_only,
             histogram: !self.unjudged,
         }
     }
@@ -976,7 +1025,7 @@ impl PreviewRenderer {
             &resolved.recipe,
             image,
             hdr.is_some(),
-            display.is_some(),
+            display.is_some() || self.judge_only,
             k == 0,
         );
         let (level, source) = self.level(image, resolved, needed, keep_resident, cancel)?;
@@ -1194,6 +1243,7 @@ impl PreviewRenderer {
             measure_crop: None,
             threshold: None,
             judging: false,
+            judge_only: false,
             histogram: true,
         };
         quality::render_level(
@@ -1367,6 +1417,25 @@ impl Backend {
             gpu.finish(image, recipe, sigma, max_edge, cancel)
         })
     }
+    /// Dimension-only preflight for [`super::pipeline::render_display`]: rejects extents
+    /// that exceed GPU develop or present/judge limits before sampling or packing mask
+    /// weights.
+    pub(crate) fn fits_display_extent(
+        &self,
+        w: u32,
+        h: u32,
+        finish: &gpu::Finish,
+        judge_only: bool,
+    ) -> bool {
+        self.gpu.as_ref().is_some_and(|gpu| {
+            gpu.fits_develop_extent(w, h)
+                && if judge_only {
+                    gpu.fits_judge(w, h, finish.crop)
+                } else {
+                    gpu.fits_present(w, h, finish.crop)
+                }
+        })
+    }
     /// Whether the GPU can develop `samples` with `params`; checked before [`Self::run`],
     /// so a region too large for the device renders on the CPU without turning the GPU
     /// off for the next one.
@@ -1427,6 +1496,26 @@ impl Backend {
                 histogram,
                 cancel,
             )
+        })
+    }
+    pub(crate) fn judge_histogram(
+        &mut self,
+        samples: &Arc<super::pipeline::Samples>,
+        params: &super::pipeline::pixel_params::PixelParams,
+        recipe: &Recipe,
+        finish: &gpu::Finish,
+        cancel: Cancel<'_>,
+    ) -> Option<Box<crate::rendered::Histogram>> {
+        if !self.fits(samples, params)
+            || !self
+                .gpu
+                .as_ref()
+                .is_some_and(|gpu| gpu.fits_judge(samples.width, samples.height, finish.crop))
+        {
+            return None;
+        }
+        self.run(cancel, |gpu| {
+            gpu.judge_histogram(gpu::Input::Cpu(samples), params, recipe, finish, cancel)
         })
     }
     /// An HDR master's pixels read back, as [`gpu::Processor::master_hdr`] reads them.

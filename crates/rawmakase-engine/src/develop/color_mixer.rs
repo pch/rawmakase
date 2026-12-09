@@ -190,9 +190,10 @@ fn raw_vibrance_value(knot: usize, channel: usize, cell: usize) -> f32 {
 }
 
 /// A RAW SDR render's pre-tone-curve Vibrance lookup table in linear ProPhoto HSV.
+#[derive(Clone)]
 pub(crate) struct RawVibrance {
     /// `[saturation_factor, value_factor]` per cell of the 36 × 12 × 11 grid.
-    pub(crate) factors: Vec<[f32; 2]>,
+    pub(crate) factors: std::sync::Arc<[[f32; 2]]>,
 }
 
 impl RawVibrance {
@@ -209,6 +210,16 @@ impl RawVibrance {
             VIBRANCE_KNOTS.len() * RAW_VIBRANCE_TABLE * 2
         );
         let v = vibrance.clamp(-1., 1.);
+        static LAST: std::sync::OnceLock<std::sync::Mutex<Option<(u32, RawVibrance)>>> =
+            std::sync::OnceLock::new();
+        let key = v.to_bits();
+        let cache = LAST.get_or_init(|| std::sync::Mutex::new(None));
+        if let Ok(lock) = cache.lock()
+            && let Some((k, cached)) = lock.as_ref()
+            && *k == key
+        {
+            return Some(cached.clone());
+        }
         let i = VIBRANCE_KNOTS.partition_point(|k| *k < v);
         let below = i.checked_sub(1).map(|k| (k, VIBRANCE_KNOTS[k]));
         let above = (i < VIBRANCE_KNOTS.len()).then(|| (i, VIBRANCE_KNOTS[i]));
@@ -254,7 +265,13 @@ impl RawVibrance {
             }
             (None, None) => return None,
         }
-        Some(Self { factors })
+        let built = Self {
+            factors: std::sync::Arc::from(factors),
+        };
+        if let Ok(mut lock) = cache.lock() {
+            *lock = Some((key, built.clone()));
+        }
+        Some(built)
     }
 
     /// Applies pre-tone-curve Vibrance to linear ProPhoto RGB `pro`.
@@ -1220,7 +1237,7 @@ mod tests {
             RawVibrance::new(-0.75).unwrap().factors,
             RawVibrance::new(-0.625).unwrap().factors,
         );
-        for ((a, b), m) in neg50.iter().zip(&neg75).zip(&neg625) {
+        for ((a, b), m) in neg50.iter().zip(neg75.iter()).zip(neg625.iter()) {
             assert!((m[0] - 0.5 * (a[0] + b[0])).abs() < 1e-5);
             assert!((m[1] - 0.5 * (a[1] + b[1])).abs() < 1e-5);
         }
@@ -1229,7 +1246,7 @@ mod tests {
             RawVibrance::new(0.75).unwrap().factors,
             RawVibrance::new(0.625).unwrap().factors,
         );
-        for ((a, b), m) in pos50.iter().zip(&pos75).zip(&pos625) {
+        for ((a, b), m) in pos50.iter().zip(pos75.iter()).zip(pos625.iter()) {
             assert!((m[0] - (a[0] * b[0]).sqrt()).abs() < 1e-5);
             assert!((m[1] - (a[1] * b[1]).sqrt()).abs() < 1e-5);
         }

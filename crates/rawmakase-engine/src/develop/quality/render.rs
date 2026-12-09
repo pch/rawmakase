@@ -29,7 +29,7 @@ fn mask_has_auto_mask(r: &Recipe) -> bool {
 
 /// Whether `r` on `meta` is eligible for untextured resident GPU sampling on the
 /// unretouched full-resolution photo (before distinguishing GPU-only vs Auto Mask).
-fn resident_untextured_supported(r: &Recipe, meta: &CameraImage, hdr: bool) -> bool {
+pub(crate) fn resident_untextured_supported(r: &Recipe, meta: &CameraImage, hdr: bool) -> bool {
     if !develop::retouch::Retouching::of(r).is_empty() {
         return false;
     }
@@ -98,9 +98,10 @@ fn render_resident(
     cancel: Cancel<'_>,
     stages: &mut Stages,
 ) -> Result<Option<Rendering>> {
-    let Some(display) = stages.display else {
+    let display = stages.display;
+    if display.is_none() && !stages.judge_only {
         return Ok(None);
-    };
+    }
     let meta = match &source {
         ResidentInput::Cpu(im) => *im,
         ResidentInput::Gpu { meta, .. } => *meta,
@@ -110,6 +111,9 @@ fn render_resident(
         .gpu
         .as_ref()
         .is_some_and(|gpu| gpu.fits_resident(meta))
+        || !stages
+            .backend
+            .fits_display_extent(region[2], region[3], finish, stages.judge_only)
         || stages.backend.resident_fallback.is_some()
     {
         return Ok(None);
@@ -222,11 +226,14 @@ fn render_resident(
     sampling.extend(tables);
     let backend = &mut *stages.backend;
     // A region too large for the device renders on the CPU, without turning the GPU off.
-    if !backend
-        .gpu
-        .as_ref()
-        .is_some_and(|gpu| gpu.fits_develop(w, h, &params) && gpu.fits_present(w, h, finish.crop))
-    {
+    if !backend.gpu.as_ref().is_some_and(|gpu| {
+        gpu.fits_develop(w, h, &params)
+            && if stages.judge_only {
+                gpu.fits_judge(w, h, finish.crop)
+            } else {
+                gpu.fits_present(w, h, finish.crop)
+            }
+    }) {
         return Ok(None);
     }
     let photo = match resident_photo {
@@ -245,6 +252,14 @@ fn render_resident(
     let input = develop::gpu::Input::Device(&samples);
     let (threshold, histogram, marks) = (stages.threshold, stages.histogram, stages.hdr_marks);
     use crate::develop::preview_renderer::MasterView;
+    if stages.judge_only {
+        return Ok(backend
+            .run(cancel, |gpu| {
+                gpu.judge_histogram(input, &params, r, finish, cancel)
+            })
+            .map(Rendering::Histogram));
+    }
+    let display = display.expect("present requires a display");
     Ok(match stages.hdr {
         Some(_) if let Some(view) = backend.master => match view {
             MasterView::ReadBack => backend
@@ -649,8 +664,13 @@ pub(crate) fn render_preview(
         region.is_some() || output_size(g.width, g.height, max_edge) == (g.width, g.height);
     let source = match stages.as_deref_mut() {
         Some(s) => {
-            let keep_resident =
-                keep_resident_on_readback(r, im, s.hdr.is_some(), s.display.is_some(), unresized);
+            let keep_resident = keep_resident_on_readback(
+                r,
+                im,
+                s.hdr.is_some(),
+                s.display.is_some() || s.judge_only,
+                unresized,
+            );
             resolved.source_with_backend(
                 im,
                 ai,

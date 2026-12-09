@@ -157,10 +157,14 @@ pub(crate) fn render_display(
     stages: &mut crate::develop::preview_renderer::Stages,
 ) -> Result<Option<crate::develop::quality::Rendering>> {
     use crate::develop::quality::Rendering;
-    let Some(display) = stages.display else {
+    let display = stages.display;
+    if display.is_none() && !stages.judge_only {
         return Ok(None);
-    };
-    if !stages.backend.has_gpu() {
+    }
+    if !stages
+        .backend
+        .fits_display_extent(region[2], region[3], finish, stages.judge_only)
+    {
         return Ok(None);
     }
     let mut base = r.clone();
@@ -207,6 +211,13 @@ pub(crate) fn render_display(
         cancel,
     )?;
     use crate::develop::preview_renderer::MasterView;
+    if stages.judge_only {
+        return Ok(stages
+            .backend
+            .judge_histogram(&samples, &params, finished, finish, cancel)
+            .map(Rendering::Histogram));
+    }
+    let display = display.expect("present requires a display");
     Ok(match stages.hdr {
         Some(_) if let Some(view) = stages.backend.master => match view {
             MasterView::ReadBack => stages

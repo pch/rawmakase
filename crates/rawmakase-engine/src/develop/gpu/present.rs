@@ -404,11 +404,18 @@ const TARGETS: usize = 2;
 pub(super) struct Presenter {
     layout: wgpu::BindGroupLayout,
     reduce_layout: wgpu::BindGroupLayout,
-    /// blur_horizontal, sharpen, present.
-    pipelines: [wgpu::ComputePipeline; 3],
+    /// blur_horizontal, sharpen, present, judge_only.
+    pipelines: [wgpu::ComputePipeline; 4],
     reduce: wgpu::ComputePipeline,
     histogram: wgpu::Buffer,
     histogram_staging: wgpu::Buffer,
+    /// Reusable MAP_READ staging buffers for thumbnail and vectorscope readbacks so
+    /// slider drags do not allocate and free staging memory per frame.
+    thumbnail_staging: Option<wgpu::Buffer>,
+    scope_staging: Option<wgpu::Buffer>,
+    /// Two 1×1 Rgba8Unorm stand-in storage texture views (distinct so bindings 6 and 9
+    /// never alias the same write-only texture) bound when an output is unused.
+    stand_in: [wgpu::TextureView; 2],
     scratch: Option<wgpu::Buffer>,
     /// The photo's ProPhoto render, which its histogram and clipping overlay judge;
     /// retained across unjudged frames so alternating with regions or overlays does
@@ -470,6 +477,7 @@ impl Presenter {
                 write_texture(6),
                 storage(7, true),
                 storage(8, true),
+                write_texture(9),
             ],
         });
         let reduce_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -516,8 +524,30 @@ impl Presenter {
                 mapped_at_creation: false,
             })
         };
+        let make_stand_in = |label| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let stand_in = [
+            make_stand_in("Present stand-in shown"),
+            make_stand_in("Present stand-in plain"),
+        ];
         Self {
-            pipelines: ["blur_horizontal", "sharpen", "present"]
+            pipelines: ["blur_horizontal", "sharpen", "present", "judge_only"]
                 .map(|entry| pipeline(&present, &layout, entry)),
             reduce: pipeline(include_str!("reduce.wgsl"), &reduce_layout, "reduce"),
             layout,
@@ -532,6 +562,9 @@ impl Presenter {
                 "Histogram readback",
                 wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             ),
+            thumbnail_staging: None,
+            scope_staging: None,
+            stand_in,
             scratch: None,
             judged: None,
             lut: None,
@@ -707,6 +740,14 @@ impl Processor {
             && w.div_ceil(16).max(h.div_ceil(16)) <= limits.max_compute_workgroups_per_dimension
             && width.div_ceil(16).max(height.div_ceil(16))
                 <= limits.max_compute_workgroups_per_dimension
+    }
+    /// Whether [`Self::judge_histogram`] fits this device's compute dispatch limits
+    /// (without requiring a full-size texture, since `judge_only` writes no texture).
+    pub(crate) fn fits_judge(&self, width: u32, height: u32, crop: [u32; 4]) -> bool {
+        let max = self.device.limits().max_compute_workgroups_per_dimension;
+        let [_, _, w, h] = crop;
+        w.div_ceil(64).max(h.div_ceil(64)) <= max
+            && width.div_ceil(16).max(height.div_ceil(16)) <= max
     }
     /// The cached `Judged render` storage buffer, if one has been allocated.
     #[cfg(test)]
@@ -1165,7 +1206,6 @@ impl Processor {
     ) -> Result<Frame> {
         let device = self.device.clone();
         let mut encoder = device.create_command_encoder(&Default::default());
-        let (pixels, positions) = self.record_develop(input, params, &mut encoder);
         let (width, height) = input.size();
         let n = width as u64 * height as u64;
         // The histogram is the whole photo's, never a region's, and only for a caller
@@ -1174,25 +1214,62 @@ impl Processor {
         let counting = histogram && display.slot == Slot::Whole;
         // The photo's histogram and clipping overlay judge it in Melissa RGB, as a
         // threshold view does: from a ProPhoto render of the same samples beside the
-        // sRGB one shown (`rendered::Judged`).
-        let judged = (threshold.is_none() && (counting || display.clipping.any())).then(|| {
+        // sRGB one shown (`rendered::Judged`). When the extra retained working set fits
+        // within `MAX_DUAL_EXTRA_BYTES` and `n * 24` fits in a storage buffer,
+        // `record_develop_dual` writes both sRGB (`[0..3*n]`) and ProPhoto (`[3*n..6*n]`)
+        // into one retained buffer in a single compute pass (`dual = true`).
+        let wants_judged = threshold.is_none() && (counting || display.clipping.any());
+        let limits = device.limits();
+        let can_dual = wants_judged
+            && params.space == crate::color::OutputSpace::Srgb
+            && dual_output_allowed(n, &limits);
+        let (pixels, positions, judged, dual) = if can_dual {
+            // Prepare/evict obsolete CPU sample uploads before allocating the packed
+            // `n * 24` judged buffer so cache misses do not overlap old uploads with it.
+            if let Input::Cpu(samples) = input {
+                let developer = self
+                    .developer
+                    .get_or_insert_with(|| super::develop::Developer::new(&device));
+                developer.upload(&device, samples);
+            }
             let buffer = self
                 .presenter
                 .as_mut()
                 .and_then(|p| p.judged.take())
-                .filter(|b| b.size() >= n * 12)
+                .filter(|b| b.size() >= n * 24)
                 .unwrap_or_else(|| {
                     device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("Judged render"),
-                        size: n * 12,
+                        size: n * 24,
                         usage: wgpu::BufferUsages::STORAGE,
                         mapped_at_creation: false,
                     })
                 });
-            let prophoto = crate::color::OutputSpace::ProPhoto;
-            self.record_develop_in(input, params, prophoto, Some(&buffer), &mut encoder);
-            buffer
-        });
+            let (pixels, positions) =
+                self.record_develop_dual(input, params, &buffer, &mut encoder);
+            (pixels, positions, Some(buffer), true)
+        } else {
+            let (pixels, positions) = self.record_develop(input, params, &mut encoder);
+            let judged = wants_judged.then(|| {
+                let buffer = self
+                    .presenter
+                    .as_mut()
+                    .and_then(|p| p.judged.take())
+                    .filter(|b| b.size() >= n * 12)
+                    .unwrap_or_else(|| {
+                        device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("Judged render"),
+                            size: n * 12,
+                            usage: wgpu::BufferUsages::STORAGE,
+                            mapped_at_creation: false,
+                        })
+                    });
+                let prophoto = crate::color::OutputSpace::ProPhoto;
+                self.record_develop_in(input, params, prophoto, Some(&buffer), &mut encoder);
+                buffer
+            });
+            (pixels, positions, judged, false)
+        };
         // A threshold view is drawn alone: the reduced copies stay the photo's.
         let photo_only = |wanted: bool| wanted && threshold.is_none();
         let presenter = self
@@ -1201,16 +1278,27 @@ impl Processor {
         if let Some(buffer) = &judged {
             presenter.judged = Some(buffer.clone());
         }
-        if presenter.scratch.as_ref().is_none_or(|b| b.size() < n * 4) {
+        let sharpen = recipe.sharpening != 0.;
+        let scratch_bytes = if !sharpen {
+            4
+        } else if dual {
+            n * 8
+        } else {
+            n * 4
+        };
+        if presenter
+            .scratch
+            .as_ref()
+            .is_none_or(|b| b.size() < scratch_bytes)
+        {
             presenter.scratch = None;
             presenter.scratch = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Sharpening blur"),
-                size: n * 4,
+                size: scratch_bytes,
                 usage: wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             }));
         }
-        let sharpen = recipe.sharpening != 0.;
         let sharpener = crate::develop::sharpening::Sharpener::new(recipe);
         let (radius, weights) = if sharpen {
             quality::gaussian(finish.sigma)
@@ -1246,6 +1334,10 @@ impl Processor {
         let vignette = PostCropVignette::new(e, finish.full);
         let grain = GrainField::new(e, finish.full[0].max(finish.full[1]) as f32 / finish.scale);
         // `judging` finishes the judged render, in ProPhoto, rather than `pixels`.
+        let overlays = display.clipping.any() || display.monitor.is_some();
+        let wants_plain =
+            photo_only(display.thumbnail.is_some() || display.scope.is_some() || display.samples);
+        let write_plain_target = wants_plain && overlays;
         let parameters = |shown: bool, judging: bool| -> wgpu::Buffer {
             let values = PresentParams {
                 width,
@@ -1301,9 +1393,16 @@ impl Processor {
                     Some(ClipSide::Shadows) => 2,
                 },
                 view_cutoff: threshold.map_or(0., ClipSide::romm_cutoff),
+                write_plain: (shown && write_plain_target) as u32,
                 // Only the shown image counts and carries warnings: the plain copy for
-                // the thumbnail, vectorscope and samples judges nothing.
-                judge: (shown && judged.is_some() && !judging) as u32,
+                // the thumbnail, vectorscope and samples judges nothing. `2` means the
+                // ProPhoto judged pixels are packed in `pixels` at offset `n` (single-pass
+                // dual output); `1` reads the separate `judged` buffer.
+                judge: if shown && judged.is_some() && !judging {
+                    if dual { 2 } else { 1 }
+                } else {
+                    0
+                },
                 high_cutoff: ClipSide::Highlights.romm_cutoff(),
                 low_cutoff: ClipSide::Shadows.romm_cutoff(),
                 ..Default::default()
@@ -1318,12 +1417,14 @@ impl Processor {
         let scratch = presenter.scratch.clone().unwrap();
         let histogram = presenter.histogram.clone();
         let layout = presenter.layout.clone();
-        let [blur, sharpening, present] = presenter.pipelines.clone();
+        let stand_in = presenter.stand_in[1].clone();
+        let [blur, sharpening, present, _judge_only] = presenter.pipelines.clone();
         // Runs `pipelines` over `size` with `view` as the texture. Only the shown image
         // counts towards the histogram and carries the overlay and monitor profile.
         // `judging` runs them over the judged render instead of `pixels`.
         let record = |encoder: &mut wgpu::CommandEncoder,
                       view: &wgpu::TextureView,
+                      plain_view: &wgpu::TextureView,
                       shown: bool,
                       judging: bool,
                       pipelines: &[&wgpu::ComputePipeline],
@@ -1334,8 +1435,12 @@ impl Processor {
                 _ => &pixels,
             };
             // Read alone, as the present pass reads it; a pass with nothing to judge,
-            // or finishing the judged render itself, binds the positions in its place.
-            let judged = judged.as_ref().filter(|_| !judging).unwrap_or(&positions);
+            // finishing the judged render itself, or reading the dual-packed `pixels`
+            // buffer binds `positions` in its place (avoiding aliasing `pixels` rw/ro).
+            let judged_binding = judged
+                .as_ref()
+                .filter(|_| !judging && !dual)
+                .unwrap_or(&positions);
             let buffers = [source, &scratch, &weights, &uniform, &lut, &histogram];
             let mut entries: Vec<_> = buffers
                 .into_iter()
@@ -1355,7 +1460,11 @@ impl Processor {
             });
             entries.push(wgpu::BindGroupEntry {
                 binding: 8,
-                resource: judged.as_entire_binding(),
+                resource: judged_binding.as_entire_binding(),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(plain_view),
             });
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Present bindings"),
@@ -1378,15 +1487,17 @@ impl Processor {
             record(
                 &mut encoder,
                 &view,
+                &stand_in,
                 true,
                 false,
                 &[&blur, &sharpening],
                 [width, height],
             );
-            if judged.is_some() {
+            if judged.is_some() && !dual {
                 record(
                     &mut encoder,
                     &view,
+                    &stand_in,
                     false,
                     true,
                     &[&blur, &sharpening],
@@ -1394,22 +1505,12 @@ impl Processor {
                 );
             }
         }
-        // Library thumbnails, the vectorscope and loupe samples show the photo
-        // without the overlay or monitor profile.
-        let overlays = display.clipping.any() || display.monitor.is_some();
-        let wants_plain =
-            photo_only(display.thumbnail.is_some() || display.scope.is_some() || display.samples);
-        let plain = (wants_plain && overlays).then(|| {
+        // Library thumbnails, the vectorscope and loupe samples show the photo without the
+        // overlay or monitor profile; when either is active, `present` writes the clean
+        // sRGB copy to `Kind::Plain` in the same compute pass (`write_plain = 1`).
+        let plain = write_plain_target.then(|| {
             let plain = presenter.target(&device, Kind::Plain, cw, ch);
             let view = plain.texture().create_view(&Default::default());
-            record(
-                &mut encoder,
-                &view,
-                false,
-                false,
-                &[&present],
-                [cw.div_ceil(4), ch.div_ceil(4)],
-            );
             (plain, view)
         });
         // Only a frame of the whole photo counts a histogram and reads it back.
@@ -1417,9 +1518,11 @@ impl Processor {
         if counted {
             encoder.clear_buffer(&presenter.histogram, 0, None);
         }
+        let plain_view = plain.as_ref().map_or(&stand_in, |(_, view)| view);
         record(
             &mut encoder,
             &view,
+            plain_view,
             true,
             false,
             &[&present],
@@ -1460,18 +1563,29 @@ impl Processor {
             .navigator
             .filter(|_| photo_only(true))
             .map(|edge| reduce(Kind::Navigator, &view, edge, &mut encoder));
-        let thumbnail = display.thumbnail.filter(|_| photo_only(true)).map(|edge| {
+        let thumb_lease = display.thumbnail.filter(|_| photo_only(true)).map(|edge| {
             let source = plain.as_ref().map_or(&view, |(_, view)| view);
-            let lease = reduce(Kind::Thumbnail, source, edge, &mut encoder);
-            readback(&device, &mut encoder, lease.texture(), "Thumbnail readback")
+            reduce(Kind::Thumbnail, source, edge, &mut encoder)
         });
-        let scope = display.scope.filter(|_| photo_only(true)).map(|edge| {
+        let scope_lease = display.scope.filter(|_| photo_only(true)).map(|edge| {
             let source = plain.as_ref().map_or(&view, |(_, view)| view);
-            let lease = reduce(Kind::Scope, source, edge, &mut encoder);
-            readback(
+            reduce(Kind::Scope, source, edge, &mut encoder)
+        });
+        let thumbnail = thumb_lease.map(|lease| {
+            readback_cached(
                 &device,
                 &mut encoder,
                 lease.texture(),
+                &mut presenter.thumbnail_staging,
+                "Thumbnail readback",
+            )
+        });
+        let scope = scope_lease.map(|lease| {
+            readback_cached(
+                &device,
+                &mut encoder,
+                lease.texture(),
+                &mut presenter.scope_staging,
                 "Vectorscope readback",
             )
         });
@@ -1538,9 +1652,9 @@ impl Processor {
             unmap(presenter);
             return Err(error);
         }
-        let mut histogram = Box::new(Histogram::EMPTY);
-        if counted {
-            let counts = presenter.histogram_staging.slice(..).get_mapped_range()?;
+        let read_histogram = |buffer: &wgpu::Buffer| -> Result<Box<Histogram>> {
+            let mut histogram = Box::new(Histogram::EMPTY);
+            let counts = buffer.slice(..).get_mapped_range()?;
             let counts = bytemuck::cast_slice::<u8, u32>(&counts);
             for (c, channel) in counts[..768].as_chunks::<256>().0.iter().enumerate() {
                 histogram.bins[c].copy_from_slice(channel);
@@ -1550,14 +1664,27 @@ impl Processor {
                 .highlights
                 .copy_from_slice(&counts[768..771]);
             histogram.clipped.shadows.copy_from_slice(&counts[771..774]);
-        }
+            Ok(histogram)
+        };
+        let histogram = if counted {
+            read_histogram(&presenter.histogram_staging)
+        } else {
+            Ok(Box::new(Histogram::EMPTY))
+        };
         let rgb = |(tw, th, row, buffer): &(u32, u32, u32, wgpu::Buffer)| -> Result<_> {
-            let bytes = buffer.slice(..).get_mapped_range()?;
-            let rgb = bytes
-                .chunks_exact(*row as usize)
-                .flat_map(|r| r[..*tw as usize * 4].as_chunks::<4>().0.iter())
-                .flat_map(|p| [p[0], p[1], p[2]])
-                .collect();
+            let used = *row as u64 * *th as u64;
+            let bytes = buffer.slice(..used).get_mapped_range()?;
+            // Copy out of uncached / write-combining GPU mapped memory in one contiguous
+            // memcpy before stripping alpha in cached RAM.
+            let cached = bytes.to_vec();
+            drop(bytes);
+            let (tw_u, th_u, row_u) = (*tw as usize, *th as usize, *row as usize);
+            let mut rgb = Vec::with_capacity(tw_u * th_u * 3);
+            for r in cached.chunks_exact(row_u).take(th_u) {
+                for p in r[..tw_u * 4].as_chunks::<4>().0 {
+                    rgb.extend_from_slice(&[p[0], p[1], p[2]]);
+                }
+            }
             Ok((*tw, *th, rgb))
         };
         let small = thumbnail.as_ref().map(rgb).transpose();
@@ -1565,7 +1692,8 @@ impl Processor {
         let shown = samples.as_ref().map(rgb).transpose();
         let frame_pixels = shown_pixels.as_ref().map(frame_rgba).transpose();
         unmap(presenter);
-        let (small, scoped, shown, frame_pixels) = (small?, scoped?, shown?, frame_pixels?);
+        let (histogram, small, scoped, shown, frame_pixels) =
+            (histogram?, small?, scoped?, shown?, frame_pixels?);
         cancel.check("Render superseded")?;
         Ok(Frame {
             #[cfg(test)]
@@ -1580,6 +1708,234 @@ impl Processor {
             samples: shown,
             pixels: frame_pixels,
         })
+    }
+    /// Develops `input` in ProPhoto, applies sharpening and spatial effects on the GPU,
+    /// and reads back only the 3 KB Melissa RGB histogram (no texture or pixel readback).
+    pub(crate) fn judge_histogram(
+        &mut self,
+        input: Input,
+        params: &PixelParams,
+        recipe: &Recipe,
+        finish: &Finish,
+        cancel: Cancel<'_>,
+    ) -> Result<Box<Histogram>> {
+        self.check_develop(input, params, cancel)?;
+        let (width, height) = input.size();
+        let [x, y, w, h] = finish.crop;
+        ensure!(
+            w > 0 && h > 0 && x + w <= width && y + h <= height,
+            "Invalid preview crop"
+        );
+        ensure!(
+            finish.full[0] > 0 && finish.full[1] > 0,
+            "Invalid full preview size"
+        );
+        ensure!(
+            self.fits_judge(width, height, finish.crop),
+            "Preview exceeds GPU compute dispatch limits"
+        );
+        self.scoped(|gpu| gpu.judge_histogram_inner(input, params, recipe, finish, cancel))
+    }
+    fn judge_histogram_inner(
+        &mut self,
+        input: Input,
+        params: &PixelParams,
+        recipe: &Recipe,
+        finish: &Finish,
+        cancel: Cancel<'_>,
+    ) -> Result<Box<Histogram>> {
+        let device = self.device.clone();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let (width, height) = input.size();
+        let n = width as u64 * height as u64;
+        let (pixels, positions) = self.record_develop_in(
+            input,
+            params,
+            crate::color::OutputSpace::ProPhoto,
+            None,
+            &mut encoder,
+        );
+        let presenter = self
+            .presenter
+            .get_or_insert_with(|| Presenter::new(&device));
+        let sharpen = recipe.sharpening != 0.;
+        let scratch_bytes = if sharpen { n * 4 } else { 4 };
+        if presenter
+            .scratch
+            .as_ref()
+            .is_none_or(|b| b.size() < scratch_bytes)
+        {
+            presenter.scratch = None;
+            presenter.scratch = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Sharpening blur"),
+                size: scratch_bytes,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }));
+        }
+        let sharpener = crate::develop::sharpening::Sharpener::new(recipe);
+        let (radius, weights) = if sharpen {
+            quality::gaussian(finish.sigma)
+        } else {
+            (0, vec![1.])
+        };
+        let weights = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Sharpening weights"),
+            contents: bytemuck::cast_slice(&weights),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let e = &recipe.effects;
+        let effects = e.grain != 0. || e.vignette != 0.;
+        let [cx, cy, cw, ch] = finish.crop;
+        let vignette = PostCropVignette::new(e, finish.full);
+        let grain = GrainField::new(e, finish.full[0].max(finish.full[1]) as f32 / finish.scale);
+        let values = PresentParams {
+            width,
+            height,
+            crop_x: cx,
+            crop_y: cy,
+            crop_w: cw,
+            crop_h: ch,
+            radius: radius as u32,
+            sharpen: sharpen as u32,
+            amount: recipe.sharpening * sharpener.gain,
+            threshold: sharpener.threshold,
+            origin_x: finish.origin[0],
+            origin_y: finish.origin[1],
+            full_w: finish.full[0],
+            full_h: finish.full[1],
+            scale: finish.scale,
+            grain: grain.amount,
+            grain_cell: grain.cell,
+            grain_coarse: grain.coarse,
+            grain_seed: grain.seed,
+            vignette: vignette.map_or(0., |v| v.amount),
+            vignette_style: vignette.map_or(0, |v| v.style.code() as u32),
+            vignette_highlights: vignette.map_or(0., |v| v.highlights),
+            vignette_scale_x: vignette.map_or(1., |v| v.scale[0]),
+            vignette_scale_y: vignette.map_or(1., |v| v.scale[1]),
+            vignette_power: vignette.map_or(2., |v| v.power),
+            vignette_midpoint: vignette.map_or(0., |v| v.midpoint),
+            vignette_feather: vignette.map_or(1., |v| v.feather),
+            effects: effects as u32,
+            count: 1,
+            halo: sharpener.halo,
+            dark: sharpener.dark,
+            grain_fine: grain.fine,
+            output_space: super::develop::Variant::output_space_code(
+                crate::color::OutputSpace::ProPhoto,
+            ),
+            high_cutoff: ClipSide::Highlights.romm_cutoff(),
+            low_cutoff: ClipSide::Shadows.romm_cutoff(),
+            ..Default::default()
+        };
+        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Judge parameters"),
+            contents: bytemuck::bytes_of(&values),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let scratch = presenter.scratch.clone().unwrap();
+        let histogram_buf = presenter.histogram.clone();
+        let [stand_in_shown, stand_in_plain] = presenter.stand_in.clone();
+        let [blur, sharpening, _present, judge_only] = presenter.pipelines.clone();
+        let buffers = [
+            &pixels,
+            &scratch,
+            &weights,
+            &uniform,
+            &presenter.no_lut,
+            &histogram_buf,
+        ];
+        let mut entries: Vec<_> = buffers
+            .into_iter()
+            .enumerate()
+            .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: buffer.as_entire_binding(),
+            })
+            .collect();
+        entries.push(wgpu::BindGroupEntry {
+            binding: 6,
+            resource: wgpu::BindingResource::TextureView(&stand_in_shown),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 7,
+            resource: positions.as_entire_binding(),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 8,
+            resource: positions.as_entire_binding(),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 9,
+            resource: wgpu::BindingResource::TextureView(&stand_in_plain),
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Judge bindings"),
+            layout: &presenter.layout,
+            entries: &entries,
+        });
+        encoder.clear_buffer(&presenter.histogram, 0, None);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Judge"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &group, &[]);
+            if sharpen {
+                pass.set_pipeline(&blur);
+                pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
+                pass.set_pipeline(&sharpening);
+                pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
+            }
+            pass.set_pipeline(&judge_only);
+            pass.dispatch_workgroups(cw.div_ceil(4).div_ceil(16), ch.div_ceil(4).div_ceil(16), 1);
+        }
+        encoder.copy_buffer_to_buffer(
+            &presenter.histogram,
+            0,
+            &presenter.histogram_staging,
+            0,
+            HISTOGRAM_WORDS * 4,
+        );
+        cancel.check("Render superseded")?;
+        let submission = super::submit_on(&self.queue, encoder, self.shared_with_surface);
+        super::develop::submitted(&mut self.kept);
+        let (tx, rx) = mpsc::channel();
+        presenter
+            .histogram_staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+        let poll = super::wait_on(&device, submission, self.shared_with_surface);
+        let mapped: Result<()> = poll.map_err(anyhow::Error::from).and_then(|_| {
+            rx.recv_timeout(Duration::from_secs(1))
+                .context("GPU histogram readback timed out")??;
+            Ok(())
+        });
+        if let Err(error) = mapped {
+            presenter.histogram_staging.unmap();
+            return Err(error);
+        }
+        let histogram = (|| -> Result<Box<Histogram>> {
+            let mut histogram = Box::new(Histogram::EMPTY);
+            let counts = presenter.histogram_staging.slice(..).get_mapped_range()?;
+            let counts = bytemuck::cast_slice::<u8, u32>(&counts);
+            for (c, channel) in counts[..768].as_chunks::<256>().0.iter().enumerate() {
+                histogram.bins[c].copy_from_slice(channel);
+            }
+            histogram
+                .clipped
+                .highlights
+                .copy_from_slice(&counts[768..771]);
+            histogram.clipped.shadows.copy_from_slice(&counts[771..774]);
+            Ok(histogram)
+        })();
+        presenter.histogram_staging.unmap();
+        let histogram = histogram?;
+        cancel.check("Render superseded")?;
+        Ok(histogram)
     }
 }
 /// The largest channel value the clipping warning counts as crushed, as
@@ -1615,6 +1971,40 @@ fn frame_rgba(
     }
     Ok((*tw, *th, rgba))
 }
+/// Records a copy of `texture` into a cached mappable buffer (reallocated only when
+/// `slot` is smaller than needed): width, height, padded row bytes and the buffer.
+fn readback_cached(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    texture: &wgpu::Texture,
+    slot: &mut Option<wgpu::Buffer>,
+    label: &str,
+) -> (u32, u32, u32, wgpu::Buffer) {
+    let row = (texture.width() * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let size = row as u64 * texture.height() as u64;
+    if slot.as_ref().is_none_or(|b| b.size() < size) {
+        *slot = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        }));
+    }
+    let buffer = slot.as_ref().unwrap().clone();
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
+        },
+        texture.size(),
+    );
+    (texture.width(), texture.height(), row, buffer)
+}
 /// Records a copy of `texture` into a mappable buffer: width, height, padded row
 /// bytes and the buffer.
 fn readback(
@@ -1643,6 +2033,18 @@ fn readback(
         texture.size(),
     );
     (texture.width(), texture.height(), row, buffer)
+}
+
+/// Extra GPU memory cap for single-pass dual output (`+12 B/px` in `judged` and
+/// `+4 B/px` in `scratch`, totaling `+16 B/px`). 128 MiB covers up to ~8.39 MP (Fit
+/// previews up through 4K) while keeping huge unresized frames on the two-pass path.
+const MAX_DUAL_EXTRA_BYTES: u64 = 128 * 1024 * 1024;
+fn dual_output_allowed(n: u64, limits: &wgpu::Limits) -> bool {
+    n.checked_mul(16)
+        .is_some_and(|extra| extra <= MAX_DUAL_EXTRA_BYTES)
+        && n.checked_mul(24).is_some_and(|bytes| {
+            bytes <= limits.max_storage_buffer_binding_size && bytes <= limits.max_buffer_size
+        })
 }
 
 #[cfg(test)]
@@ -1827,5 +2229,28 @@ mod monitor_tests {
         );
         assert_eq!(w2.strong_count(), 0);
         assert_eq!(w3.strong_count(), 0);
+    }
+
+    #[test]
+    fn dual_output_budget_caps_huge_frames() {
+        let generous = wgpu::Limits {
+            max_storage_buffer_binding_size: u64::MAX,
+            max_buffer_size: u64::MAX,
+            ..wgpu::Limits::default()
+        };
+        // Fit 1402 (~1.3 MP), Fit 2560 (~4.4 MP), and 4K Fit (~8.3 MP) stay single-pass.
+        assert!(dual_output_allowed(1402 * 935, &generous));
+        assert!(dual_output_allowed(2560 * 1707, &generous));
+        assert!(dual_output_allowed(3840 * 2160, &generous));
+        // A 20 MP unresized preview exceeds the 128 MiB extra working-set cap.
+        assert!(!dual_output_allowed(5472 * 3648, &generous));
+        assert!(!dual_output_allowed(u64::MAX / 16, &generous));
+        // Tight device binding limits still win below the memory cap.
+        let tight = wgpu::Limits {
+            max_storage_buffer_binding_size: 16 * 1024 * 1024,
+            max_buffer_size: 16 * 1024 * 1024,
+            ..wgpu::Limits::default()
+        };
+        assert!(!dual_output_allowed(1402 * 935, &tight));
     }
 }

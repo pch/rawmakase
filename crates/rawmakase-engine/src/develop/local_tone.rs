@@ -139,6 +139,14 @@ pub(crate) struct MapBase {
     /// Local linear upsampling coefficients (`a`, `b`, `sg`, `og`) for [`LocalToneMap::base`],
     /// lazily computed once per `MapBase` when Shadows or Highlights is active.
     guided: std::sync::OnceLock<GuidedUpsample>,
+    /// Precomputed [`LocalToneMap::base`] value at each exact map cell center, reused by
+    /// `shift_dark` and `shift_white` without bilinear interpolation or per-tick `exp()`.
+    cell_base: std::sync::OnceLock<Vec<f32>>,
+    /// Cached exact 0.1th percentile of unmasked active `logs` (`shift_dark`'s `q_pre`).
+    q_pre: std::sync::OnceLock<f32>,
+    /// Cached [`ShiftResult`] values for `shift_dark` and `shift_white`, keyed by
+    /// [`ShiftCacheKey`] so unrelated sliders skip re-evaluating the map.
+    shift_cache: std::sync::Mutex<Vec<ShiftCacheEntry>>,
     /// Full-depth (`1×1`) symmetric local Laplacian base level ([`laplacian_base_sym`]),
     /// lazily computed when positive Clarity is active so Shadows and Highlights stay
     /// untouched and non-Clarity renders pay no extra cost.
@@ -156,7 +164,67 @@ pub(crate) struct MapBase {
     detail: std::sync::OnceLock<super::clarity::ClarityDetail>,
     clarity_rule: std::sync::OnceLock<[Curve; 2]>,
     rule: std::sync::OnceLock<super::local_tone_rule::RuleStats>,
+    /// Cached unit base and pixel curves derived from [`Self::rule`].
+    rule_curves: std::sync::OnceLock<RuleCurves>,
 }
+type RuleCurves = ([Option<Curve>; 4], [Option<Curve>; 4]);
+/// Cached `shift_dark` / `shift_white` measurement result on a [`MapBase`].
+#[derive(Clone)]
+pub(crate) struct ShiftResult {
+    pub(crate) dark_shift: f32,
+    pub(crate) mask_keys: Option<[f32; 21]>,
+    pub(crate) post_max: Option<f32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShiftCacheKey {
+    pub(crate) shadows: u32,
+    pub(crate) highlights: u32,
+    pub(crate) local_tone: bool,
+    pub(crate) shift_dark: bool,
+    pub(crate) shift_white: bool,
+    pub(crate) hdr: bool,
+    pub(crate) has_crop_mask: bool,
+}
+
+struct ShiftCacheEntry {
+    key: ShiftCacheKey,
+    value: ShiftResult,
+}
+
+/// Fast 3×3 box mean (radius 1, clamped borders), bit-equivalent to `blur(x, w, h, 1)`.
+fn blur_r1(x: &[f32], w: usize, h: usize) -> Vec<f32> {
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    let mut rows = vec![0f32; x.len()];
+    rows.par_chunks_exact_mut(w)
+        .zip(x.par_chunks_exact(w))
+        .for_each(|(out, row)| {
+            if w == 1 {
+                out[0] = ((row[0] as f64 * 3.0) / 3.0) as f32;
+                return;
+            }
+            out[0] = ((row[0] as f64 + row[0] as f64 + row[1] as f64) / 3.0) as f32;
+            for i in 1..w - 1 {
+                out[i] = ((row[i - 1] as f64 + row[i] as f64 + row[i + 1] as f64) / 3.0) as f32;
+            }
+            out[w - 1] = ((row[w - 2] as f64 + row[w - 1] as f64 + row[w - 1] as f64) / 3.0) as f32;
+        });
+    let mut out = vec![0f32; x.len()];
+    out.par_chunks_exact_mut(w)
+        .enumerate()
+        .for_each(|(y, dst)| {
+            let r0 = &rows[y.saturating_sub(1) * w..][..w];
+            let r1 = &rows[y * w..][..w];
+            let r2 = &rows[(y + 1).min(h - 1) * w..][..w];
+            for i in 0..w {
+                dst[i] = ((r0[i] as f64 + r1[i] as f64 + r2[i] as f64) / 3.0) as f32;
+            }
+        });
+    out
+}
+
 impl std::fmt::Debug for MapBase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MapBase")
@@ -165,6 +233,16 @@ impl std::fmt::Debug for MapBase {
             .finish_non_exhaustive()
     }
 }
+/// Computes a `OnceLock` value outside the lock so Rayon work inside `init` can never
+/// re-enter `get_or_init` on a stolen task from another render sharing the same `MapBase`.
+fn init_outside_lock<T>(cell: &std::sync::OnceLock<T>, init: impl FnOnce() -> T) -> &T {
+    if let Some(value) = cell.get() {
+        return value;
+    }
+    let value = init();
+    cell.get_or_init(|| value)
+}
+
 impl MapBase {
     /// Of `small`, the measurement copy, with `scene` its samples' scene luminance.
     pub(crate) fn of(
@@ -203,6 +281,9 @@ impl MapBase {
             logs,
             laplacian,
             guided: Default::default(),
+            cell_base: Default::default(),
+            q_pre: Default::default(),
+            shift_cache: Default::default(),
             clarity_laplacian: Default::default(),
             crop: None,
             rendered: false,
@@ -210,13 +291,14 @@ impl MapBase {
             detail: Default::default(),
             clarity_rule: Default::default(),
             rule: Default::default(),
+            rule_curves: Default::default(),
         }
     }
     /// Local linear guided-upsampling coefficients (`a`, `b`, `sg`, `og`) mapping
     /// `self.laplacian` and `self.logs` to render resolution, lazily computed once per
     /// `MapBase`.
     fn guided(&self) -> &GuidedUpsample {
-        self.guided.get_or_init(|| {
+        init_outside_lock(&self.guided, || {
             let (w, h) = (self.width, self.height);
             let n = self.logs.len();
             if w == 0 || h == 0 || n == 0 {
@@ -227,7 +309,13 @@ impl MapBase {
                     og: Vec::new(),
                 };
             }
-            let mean = |x: &[f32]| blur(x, w, h, UPSAMPLE_RADIUS);
+            let mean = |x: &[f32]| {
+                if UPSAMPLE_RADIUS == 1 {
+                    blur_r1(x, w, h)
+                } else {
+                    blur(x, w, h, UPSAMPLE_RADIUS)
+                }
+            };
             let gg: Vec<f32> = self.logs.iter().map(|v| v * v).collect();
             let gl: Vec<f32> = self
                 .logs
@@ -263,7 +351,7 @@ impl MapBase {
     }
     /// The histogram statistics the global rule reads (of the base level).
     fn rule(&self) -> &super::local_tone_rule::RuleStats {
-        self.rule.get_or_init(|| {
+        init_outside_lock(&self.rule, || {
             if let Some([x0, y0, x1, y1]) = self.crop {
                 let (cw, ch) = (x1 - x0, y1 - y0);
                 let mut logs = Vec::with_capacity(cw * ch);
@@ -293,15 +381,33 @@ impl MapBase {
             }
         })
     }
+    /// Cached unit base and pixel curves derived from [`Self::rule`].
+    fn rule_curves(&self) -> &RuleCurves {
+        init_outside_lock(&self.rule_curves, || {
+            let stats = self.rule();
+            let rule = RuleCurve::ALL.map(|kind| Some(stats.curve(kind)));
+            let rule_pix = std::array::from_fn(|k| {
+                rule[k]
+                    .as_ref()
+                    .and_then(|base_curve| stats.curve_pix(RuleCurve::ALL[k], base_curve))
+            });
+            (rule, rule_pix)
+        })
+    }
+    /// Cached exact 0.1th percentile of unmasked active `logs` on this base.
+    pub(crate) fn q_pre(&self, compute: impl FnOnce() -> f32) -> f32 {
+        *init_outside_lock(&self.q_pre, compute)
+    }
     /// The full-depth (`1×1`) symmetric local Laplacian base positive Clarity reads,
     /// lazily computed once per `MapBase`.
     fn clarity_laplacian(&self) -> &[f32] {
-        self.clarity_laplacian
-            .get_or_init(|| laplacian_base_sym(&self.logs, self.width, self.height))
+        init_outside_lock(&self.clarity_laplacian, || {
+            laplacian_base_sym(&self.logs, self.width, self.height)
+        })
     }
     /// Positive Clarity's unit (+100) base and pixel curves (`clarity_rule.rs`).
     fn clarity_rule(&self) -> &[Curve; 2] {
-        self.clarity_rule.get_or_init(|| {
+        init_outside_lock(&self.clarity_rule, || {
             let clarity_lap = self.clarity_laplacian();
             if let Some([x0, y0, x1, y1]) = self.crop {
                 let (cw, ch) = (x1 - x0, y1 - y0);
@@ -324,14 +430,68 @@ impl MapBase {
             }
         })
     }
-    /// The copy's scene luminance.
-    pub(crate) fn lum(&self) -> &[f32] {
-        &self.lum
+    /// Precomputed [`LocalToneMap::base`] value at each exact map cell center.
+    pub(crate) fn cell_base(&self) -> &[f32] {
+        init_outside_lock(&self.cell_base, || {
+            let g = self.guided();
+            self.logs
+                .par_iter()
+                .enumerate()
+                .map(|(i, &l)| {
+                    let lap_hat = g.a[i] * l + g.b[i];
+                    let d = g.sg[i] * l + g.og[i];
+                    l + (-0.5 * d * d).exp() * (lap_hat - l)
+                })
+                .collect()
+        })
+    }
+    /// Looks up or computes a cached `shift_dark`/`shift_white` measurement on this base.
+    pub(crate) fn shift_result(
+        &self,
+        key: ShiftCacheKey,
+        compute: impl FnOnce() -> ShiftResult,
+    ) -> ShiftResult {
+        {
+            let lock = self
+                .shift_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = lock.iter().find(|e| e.key == key) {
+                return entry.value.clone();
+            }
+        }
+        let value = compute();
+        let mut lock = self
+            .shift_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        lock.retain(|e| e.key != key);
+        lock.insert(
+            0,
+            ShiftCacheEntry {
+                key,
+                value: value.clone(),
+            },
+        );
+        lock.truncate(4);
+        value
+    }
+    /// The copy's log2 luminance at every map cell.
+    pub(crate) fn logs(&self) -> &[f32] {
+        &self.logs
+    }
+    /// The map's dimensions `(width, height)`.
+    pub(crate) fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+    /// The map's active crop rectangle `[x0, y0, x1, y1]`, when smaller than the map.
+    pub(crate) fn crop(&self) -> Option<[usize; 4]> {
+        self.crop
     }
     /// Negative Clarity's detail, computed lazily on first use with a guided filter of
     /// log2 luminance.
     fn detail(&self) -> &super::clarity::ClarityDetail {
-        self.detail.get_or_init(|| {
+        init_outside_lock(&self.detail, || {
             let (w, h) = (self.width, self.height);
             let r = ((RADIUS * w.max(h) as f32).round() as usize).max(1);
             // He et al. guided filter with the image as its own guide.
@@ -471,25 +631,12 @@ pub(crate) fn active_crop_rect(im: &crate::camera_data::CameraImage) -> Option<[
 pub(crate) fn inner_crop_rect(im: &crate::camera_data::CameraImage) -> Option<[usize; 4]> {
     crop_rect(im, true)
 }
-/// The local Laplacian base level of `logs` (`w` × `h` log2 luminance): see
-/// [`LAPLACIAN_SIGMA`]. Each coefficient of the output's Laplacian pyramid is that of
-/// the map remapped about the Gaussian pyramid's value there, interpolated between the
-/// reference levels the remapping is sampled at; the coarsest level is the map's own.
-fn laplacian_base(logs: &[f32], w: usize, h: usize) -> Vec<f32> {
+/// Shared workspace for [`laplacian_base`] and [`laplacian_base_sym`], kept per Rayon
+/// worker thread so reference levels reuse pyramid and scratch buffers without nested
+/// parallelism or per-level allocations.
+fn laplacian_filter(logs: &[f32], w: usize, h: usize, levels: usize, sym: bool) -> Vec<f32> {
     use super::laplacian::Plane;
     use rawmakase_cancel::Cancel;
-    let levels = (w.min(h).max(4).ilog2() as usize).saturating_sub(1).max(1);
-    if w == 0 || h == 0 {
-        return logs.to_vec();
-    }
-    let pyramid = |data: Vec<f32>| {
-        let mut p = vec![Plane { w, h, data }];
-        for _ in 0..levels {
-            let next = p[p.len() - 1].down(Cancel::NEVER);
-            p.push(next);
-        }
-        p
-    };
     let (lo, hi) = logs
         .iter()
         .copied()
@@ -500,7 +647,28 @@ fn laplacian_base(logs: &[f32], w: usize, h: usize) -> Vec<f32> {
     if !lo.is_finite() || !hi.is_finite() || hi <= lo {
         return logs.to_vec();
     }
-    let gauss = pyramid(logs.to_vec());
+    // Build the Gaussian pyramid of `logs` once sequentially using reusable scratch.
+    let mut scratch = Vec::new();
+    let mut gauss = Vec::with_capacity(levels + 1);
+    gauss.push(Plane {
+        w,
+        h,
+        data: logs.to_vec(),
+    });
+    for _ in 0..levels {
+        let prev = gauss.last().unwrap();
+        let mut next = Vec::new();
+        let (nw, nh) = if sym {
+            Plane::down_sym_seq(&prev.data, prev.w, prev.h, &mut next, &mut scratch)
+        } else {
+            Plane::down_seq(&prev.data, prev.w, prev.h, &mut next, &mut scratch)
+        };
+        gauss.push(Plane {
+            w: nw,
+            h: nh,
+            data: next,
+        });
+    }
     let first = (lo / LAPLACIAN_STEP).floor() * LAPLACIAN_STEP;
     let count = (((hi - first) / LAPLACIAN_STEP).ceil().clamp(0., 256.) as usize).saturating_add(1);
     let zero = || -> Vec<Vec<f32>> {
@@ -509,35 +677,91 @@ fn laplacian_base(logs: &[f32], w: usize, h: usize) -> Vec<f32> {
             .map(|g| vec![0.; g.data.len()])
             .collect()
     };
+    let inv_step = 1. / LAPLACIAN_STEP;
+    let neg_half_inv_sigma2 = -0.5 / (LAPLACIAN_SIGMA * LAPLACIAN_SIGMA);
+    struct ThreadState {
+        detail: Vec<Vec<f32>>,
+        remapped: Vec<Vec<f32>>,
+        up: Vec<f32>,
+        scratch: Vec<f32>,
+    }
     let detail = (0..count)
         .into_par_iter()
-        .map(|j| {
-            let k = first + j as f32 * LAPLACIAN_STEP;
-            let mut out = zero();
-            let near = |v: &f32| (v - k).abs() < LAPLACIAN_STEP;
-            if !gauss[..levels].iter().any(|g| g.data.iter().any(near)) {
-                return out;
-            }
-            let remapped = pyramid(
-                logs.iter()
-                    .map(|l| {
-                        let d = (l - k) / LAPLACIAN_SIGMA;
-                        l + (-0.5 * d * d).exp() * (k - l)
-                    })
-                    .collect(),
-            );
-            for (l, out) in out.iter_mut().enumerate() {
-                let g = &gauss[l];
-                let up = remapped[l + 1].up(g.w, g.h, Cancel::NEVER);
-                for (i, o) in out.iter_mut().enumerate() {
-                    let weight = (1. - (g.data[i] - k).abs() / LAPLACIAN_STEP).max(0.);
-                    if weight > 0. {
-                        *o = weight * (remapped[l].data[i] - up.data[i]);
+        .fold(
+            || ThreadState {
+                detail: zero(),
+                remapped: gauss.iter().map(|g| vec![0.; g.data.len()]).collect(),
+                up: Vec::with_capacity(w * h),
+                scratch: Vec::with_capacity(w * h),
+            },
+            |mut st, j| {
+                let k = first + j as f32 * LAPLACIAN_STEP;
+                let near = |v: &f32| (v - k).abs() < LAPLACIAN_STEP;
+                let Some(max_l) = (0..levels).rev().find(|&l| gauss[l].data.iter().any(near))
+                else {
+                    return st;
+                };
+                // Remap `logs` about reference level `k` into `remapped[0]`.
+                // Beyond 6 sigma (`d*d >= 81.0`, since sigma = 1.5), `exp(-0.5*(d/1.5)^2) < 1.5e-8`,
+                // below f32 precision of `l`.
+                for (dst, &l) in st.remapped[0].iter_mut().zip(logs) {
+                    let d = l - k;
+                    let d2 = d * d;
+                    *dst = if d2 < 81.0 {
+                        l + (d2 * neg_half_inv_sigma2).exp() * (k - l)
+                    } else {
+                        l
+                    };
+                }
+                // Only build the remapped pyramid down to `max_l + 1`.
+                for l in 0..=max_l {
+                    let (src_w, src_h) = (gauss[l].w, gauss[l].h);
+                    let (left, right) = st.remapped.split_at_mut(l + 1);
+                    if sym {
+                        Plane::down_sym_seq(&left[l], src_w, src_h, &mut right[0], &mut st.scratch);
+                    } else {
+                        Plane::down_seq(&left[l], src_w, src_h, &mut right[0], &mut st.scratch);
                     }
                 }
-            }
-            out
-        })
+                for l in 0..=max_l {
+                    let g = &gauss[l];
+                    let next = &gauss[l + 1];
+                    if sym {
+                        Plane::up_sym_seq(
+                            &st.remapped[l + 1],
+                            next.w,
+                            next.h,
+                            g.w,
+                            g.h,
+                            &mut st.up,
+                            &mut st.scratch,
+                        );
+                    } else {
+                        Plane::up_seq(
+                            &st.remapped[l + 1],
+                            next.w,
+                            next.h,
+                            g.w,
+                            g.h,
+                            &mut st.up,
+                            &mut st.scratch,
+                        );
+                    }
+                    let out = &mut st.detail[l];
+                    let rem = &st.remapped[l];
+                    let up = &st.up;
+                    let gd = &g.data;
+                    for i in 0..out.len() {
+                        let weight = 1. - (gd[i] - k).abs() * inv_step;
+                        if weight > 0. {
+                            out[i] += weight * (rem[i] - up[i]);
+                        }
+                    }
+                }
+                st
+            },
+        )
+        .map(|st| st.detail)
         .reduce(zero, |mut a, b| {
             for (a, b) in a.iter_mut().zip(&b) {
                 for (a, b) in a.iter_mut().zip(b) {
@@ -546,26 +770,43 @@ fn laplacian_base(logs: &[f32], w: usize, h: usize) -> Vec<f32> {
             }
             a
         });
-    let mut out = Plane {
-        w: gauss[levels].w,
-        h: gauss[levels].h,
-        data: gauss[levels].data.clone(),
-    };
+    let mut cur = gauss[levels].data.clone();
+    let (mut cw, mut ch) = (gauss[levels].w, gauss[levels].h);
+    let mut next = Vec::with_capacity(w * h);
+    let _ = Cancel::NEVER;
     for l in (0..levels).rev() {
-        out = out.up(gauss[l].w, gauss[l].h, Cancel::NEVER);
-        for (o, d) in out.data.iter_mut().zip(&detail[l]) {
+        let g = &gauss[l];
+        if sym {
+            Plane::up_sym_seq(&cur, cw, ch, g.w, g.h, &mut next, &mut scratch);
+        } else {
+            Plane::up_seq(&cur, cw, ch, g.w, g.h, &mut next, &mut scratch);
+        }
+        for (o, &d) in next.iter_mut().zip(&detail[l]) {
             *o += d;
         }
+        std::mem::swap(&mut cur, &mut next);
+        cw = g.w;
+        ch = g.h;
     }
-    out.data
+    cur
+}
+
+/// The local Laplacian base level of `logs` (`w` × `h` log2 luminance): see
+/// [`LAPLACIAN_SIGMA`]. Each coefficient of the output's Laplacian pyramid is that of
+/// the map remapped about the Gaussian pyramid's value there, interpolated between the
+/// reference levels the remapping is sampled at; the coarsest level is the map's own.
+fn laplacian_base(logs: &[f32], w: usize, h: usize) -> Vec<f32> {
+    if w == 0 || h == 0 {
+        return logs.to_vec();
+    }
+    let levels = (w.min(h).max(4).ilog2() as usize).saturating_sub(1).max(1);
+    laplacian_filter(logs, w, h, levels, false)
 }
 /// Full-depth (`1×1`) symmetric local Laplacian base level of `logs` (`w` × `h` log2
 /// luminance) for positive Clarity. Continuing the pyramid to `1×1` removes the `4×3`
-/// region-scale residual left by [`laplacian_base`], while [`super::laplacian::Plane::down_sym`] /
-/// [`super::laplacian::Plane::up_sym`] preserve exact center-of-mass symmetry and rotation invariance.
+/// region-scale residual left by [`laplacian_base`], while [`super::laplacian::Plane::down_sym_seq`] /
+/// [`super::laplacian::Plane::up_sym_seq`] preserve exact center-of-mass symmetry and rotation invariance.
 fn laplacian_base_sym(logs: &[f32], w: usize, h: usize) -> Vec<f32> {
-    use super::laplacian::Plane;
-    use rawmakase_cancel::Cancel;
     if w == 0 || h == 0 || (w == 1 && h == 1) {
         return logs.to_vec();
     }
@@ -576,82 +817,7 @@ fn laplacian_base_sym(logs: &[f32], w: usize, h: usize) -> Vec<f32> {
         ch = ch.div_ceil(2);
         levels += 1;
     }
-    let pyramid = |data: Vec<f32>| {
-        let mut p = vec![Plane { w, h, data }];
-        for _ in 0..levels {
-            let next = p[p.len() - 1].down_sym(Cancel::NEVER);
-            p.push(next);
-        }
-        p
-    };
-    let (lo, hi) = logs
-        .iter()
-        .copied()
-        .filter(|v| v.is_finite())
-        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
-            (lo.min(v), hi.max(v))
-        });
-    if !lo.is_finite() || !hi.is_finite() || hi <= lo {
-        return logs.to_vec();
-    }
-    let gauss = pyramid(logs.to_vec());
-    let first = (lo / LAPLACIAN_STEP).floor() * LAPLACIAN_STEP;
-    let count = (((hi - first) / LAPLACIAN_STEP).ceil().clamp(0., 256.) as usize).saturating_add(1);
-    let zero = || -> Vec<Vec<f32>> {
-        gauss[..levels]
-            .iter()
-            .map(|g| vec![0.; g.data.len()])
-            .collect()
-    };
-    let detail = (0..count)
-        .into_par_iter()
-        .map(|j| {
-            let k = first + j as f32 * LAPLACIAN_STEP;
-            let mut out = zero();
-            let near = |v: &f32| (v - k).abs() < LAPLACIAN_STEP;
-            if !gauss[..levels].iter().any(|g| g.data.iter().any(near)) {
-                return out;
-            }
-            let remapped = pyramid(
-                logs.iter()
-                    .map(|l| {
-                        let d = (l - k) / LAPLACIAN_SIGMA;
-                        l + (-0.5 * d * d).exp() * (k - l)
-                    })
-                    .collect(),
-            );
-            for (l, out) in out.iter_mut().enumerate() {
-                let g = &gauss[l];
-                let up = remapped[l + 1].up_sym(g.w, g.h, Cancel::NEVER);
-                for (i, o) in out.iter_mut().enumerate() {
-                    let weight = (1. - (g.data[i] - k).abs() / LAPLACIAN_STEP).max(0.);
-                    if weight > 0. {
-                        *o = weight * (remapped[l].data[i] - up.data[i]);
-                    }
-                }
-            }
-            out
-        })
-        .reduce(zero, |mut a, b| {
-            for (a, b) in a.iter_mut().zip(&b) {
-                for (a, b) in a.iter_mut().zip(b) {
-                    *a += b;
-                }
-            }
-            a
-        });
-    let mut out = Plane {
-        w: gauss[levels].w,
-        h: gauss[levels].h,
-        data: gauss[levels].data.clone(),
-    };
-    for l in (0..levels).rev() {
-        out = out.up_sym(gauss[l].w, gauss[l].h, Cancel::NEVER);
-        for (o, d) in out.data.iter_mut().zip(&detail[l]) {
-            *o += d;
-        }
-    }
-    out.data
+    laplacian_filter(logs, w, h, levels, true)
 }
 /// log2 of a scene luminance, as the map reads it.
 pub(crate) fn level(y: f32) -> f32 {
@@ -729,14 +895,7 @@ impl LocalToneMap {
         let (rule, rule_pix) = if sliders.shadows != 0. || sliders.highlights != 0. || local {
             // Prime guided upsampling before parallel per-pixel evaluation.
             base.guided();
-            let stats = base.rule();
-            let rule = RuleCurve::ALL.map(|kind| Some(stats.curve(kind)));
-            let rule_pix = std::array::from_fn(|k| {
-                rule[k]
-                    .as_ref()
-                    .and_then(|base_curve| stats.curve_pix(RuleCurve::ALL[k], base_curve))
-            });
-            (rule, rule_pix)
+            base.rule_curves().clone()
         } else {
             ([None, None, None, None], [None, None, None, None])
         };
@@ -918,6 +1077,66 @@ impl LocalToneMap {
         };
         (shadows.unwrap_or(0.) + highlights.unwrap_or(0.) + pair_shift + clarity).exp2()
     }
+    /// Pre-resolved evaluator for Shadows+Highlights log2 gain at map cell `i`, hoisting
+    /// slider/pair/curve lookups out of the 160K-cell `shift_dark`/`shift_white` loops.
+    pub(crate) fn cell_sh_eval(
+        &self,
+        shadows: f32,
+        highlights: f32,
+    ) -> impl Fn(usize) -> f32 + Sync + '_ {
+        let logs: &[f32] = &self.base.logs;
+        let cell_base: &[f32] = self.base.cell_base();
+        let pair_at = self.pair.as_ref().and_then(|p| p.at(shadows, highlights));
+        let blend = pair_at.map(|(b, _)| b);
+        let s_scale = shadows.abs().min(1.);
+        let h_scale = highlights.abs().min(1.);
+        let s_kind = if shadows > 0. {
+            RuleCurve::ShadowsUp as usize
+        } else {
+            RuleCurve::ShadowsDown as usize
+        };
+        let h_kind = if highlights > 0. {
+            RuleCurve::HighlightsUp as usize
+        } else {
+            RuleCurve::HighlightsDown as usize
+        };
+        let s_curve = (shadows != 0.)
+            .then(|| self.rule[s_kind].as_ref())
+            .flatten();
+        let s_pix = (shadows != 0.)
+            .then(|| self.rule_pix[s_kind].as_ref())
+            .flatten();
+        let h_curve = (highlights != 0.)
+            .then(|| self.rule[h_kind].as_ref())
+            .flatten();
+        let h_pix = (highlights != 0.)
+            .then(|| self.rule_pix[h_kind].as_ref())
+            .flatten();
+        let pair_shift = match (pair_at, s_curve.is_some() && h_curve.is_some()) {
+            (Some((_, shift)), true) => shift,
+            _ => 0.,
+        };
+        move |i: usize| {
+            let mut total = pair_shift;
+            if let Some(unit) = s_curve {
+                let mut gain = unit.eval(cell_base[i]);
+                if let Some(b) = blend {
+                    gain += b[0][0] * (b[0][1] - gain);
+                }
+                let pix = s_pix.map_or(0., |p| p.eval(logs[i]));
+                total += (gain + pix) * s_scale;
+            }
+            if let Some(unit) = h_curve {
+                let mut gain = unit.eval(cell_base[i]);
+                if let Some(b) = blend {
+                    gain += b[1][0] * (b[1][1] - gain);
+                }
+                let pix = h_pix.map_or(0., |p| p.eval(logs[i]));
+                total += (gain + pix) * h_scale;
+            }
+            total
+        }
+    }
     /// What the GPU reads of this map's grids (`MapGrid`).
     pub(crate) fn grid(&self) -> MapGrid {
         MapGrid {
@@ -1087,32 +1306,72 @@ fn rendered_neg_clarity_weights(base: &MapBase) -> Vec<f32> {
 }
 /// Mean over a (2r+1)² window, clamped at the borders, via running sums.
 pub(crate) fn blur(x: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
-    // One line: `out[i]` for `len` values read through `get`; lines are independent,
-    // so they run in parallel with the same arithmetic.
-    let line = |len: usize, get: &dyn Fn(usize) -> f32| -> Vec<f32> {
-        let get = |i: isize| get(i.clamp(0, len as isize - 1) as usize) as f64;
-        let mut out = vec![0.; len];
-        let mut sum: f64 = (-(r as isize)..=r as isize).map(get).sum();
-        for (i, v) in out.iter_mut().enumerate() {
-            *v = (sum / (2 * r + 1) as f64) as f32;
-            sum += get(i as isize + r as isize + 1) - get(i as isize - r as isize);
-        }
-        out
-    };
-    let rows: Vec<f32> = (0..h)
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    let scale = (2 * r + 1) as f64;
+    let r_i = r as isize;
+    let w_i = w as isize;
+    let h_i = h as isize;
+
+    // Horizontal pass into a flat buffer, zero per-row allocations.
+    let mut rows = vec![0f32; x.len()];
+    rows.par_chunks_exact_mut(w)
+        .zip(x.par_chunks_exact(w))
+        .for_each(|(out, row)| {
+            let mut sum = 0f64;
+            for k in -r_i..=r_i {
+                sum += row[k.clamp(0, w_i - 1) as usize] as f64;
+            }
+            for (i, dst) in out.iter_mut().enumerate().take(w) {
+                *dst = (sum / scale) as f32;
+                let add = (i as isize + r_i + 1).clamp(0, w_i - 1) as usize;
+                let sub = (i as isize - r_i).clamp(0, w_i - 1) as usize;
+                sum += row[add] as f64 - row[sub] as f64;
+            }
+        });
+
+    // Vertical pass over contiguous column strips (keeps rows L1-resident with zero transpose).
+    const STRIP: usize = 64;
+    let mut out = vec![0f32; x.len()];
+    let strips = w.div_ceil(STRIP);
+    let strip_bufs: Vec<Vec<f32>> = (0..strips)
         .into_par_iter()
-        .flat_map_iter(|y| line(w, &|i| x[y * w + i]))
+        .map(|s| {
+            let c0 = s * STRIP;
+            let c1 = (c0 + STRIP).min(w);
+            let sw = c1 - c0;
+            let mut sums = [0f64; STRIP];
+            for k in -r_i..=r_i {
+                let row = &rows[k.clamp(0, h_i - 1) as usize * w + c0..][..sw];
+                for j in 0..sw {
+                    sums[j] += row[j] as f64;
+                }
+            }
+            let mut buf = vec![0f32; h * sw];
+            for y in 0..h {
+                let dst = &mut buf[y * sw..(y + 1) * sw];
+                let add_row =
+                    &rows[(y as isize + r_i + 1).clamp(0, h_i - 1) as usize * w + c0..][..sw];
+                let sub_row = &rows[(y as isize - r_i).clamp(0, h_i - 1) as usize * w + c0..][..sw];
+                for j in 0..sw {
+                    dst[j] = (sums[j] / scale) as f32;
+                    sums[j] += add_row[j] as f64 - sub_row[j] as f64;
+                }
+            }
+            buf
+        })
         .collect();
-    let columns: Vec<Vec<f32>> = (0..w)
-        .into_par_iter()
-        .map(|c| line(h, &|i| rows[i * w + c]))
-        .collect();
-    let mut out = vec![0.; x.len()];
-    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        for (c, v) in row.iter_mut().enumerate() {
-            *v = columns[c][y];
-        }
-    });
+    out.par_chunks_exact_mut(w)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for (s, buf) in strip_bufs.iter().enumerate() {
+                let c0 = s * STRIP;
+                let c1 = (c0 + STRIP).min(w);
+                let sw = c1 - c0;
+                row[c0..c1].copy_from_slice(&buf[y * sw..(y + 1) * sw]);
+            }
+        });
     out
 }
 
@@ -2365,5 +2624,90 @@ mod tests {
             (mid_ren - mid_raw).abs() < 1e-4,
             "midtone changed: raw={mid_raw}, ren={mid_ren}"
         );
+    }
+
+    #[test]
+    fn map_base_lazy_inits_do_not_deadlock_on_rayon_reentry() {
+        // On a 1-thread FIFO (`breadth_first`) Rayon pool, the first nested Rayon split
+        // inside an initializer deterministically dequeues the sibling `join` branch onto
+        // the exact same thread. Computing outside `OnceLock` must not deadlock on
+        // re-entry, and `a_done` asserts that re-entry actually occurred for each field.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (w, h) = (48usize, 32usize);
+        let lum: Vec<f32> = (0..w * h)
+            .map(|i| 0.02 + 0.8 * (i as f32 / (w * h) as f32))
+            .collect();
+        let make_base = || std::sync::Arc::new(MapBase::new(lum.clone(), [w as u32, h as u32]));
+        #[allow(deprecated)]
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .breadth_first()
+            .build()
+            .unwrap();
+        let assert_reentered = |name: &str, f: &(dyn Fn() + Sync)| {
+            let a_done = AtomicBool::new(false);
+            let b_reentered = AtomicBool::new(false);
+            pool.install(|| {
+                rayon::join(
+                    || {
+                        f();
+                        a_done.store(true, Ordering::SeqCst);
+                    },
+                    || {
+                        if !a_done.load(Ordering::SeqCst) {
+                            b_reentered.store(true, Ordering::SeqCst);
+                        }
+                        f();
+                    },
+                );
+            });
+            assert!(
+                b_reentered.load(Ordering::SeqCst),
+                "{name} did not actually trigger same-thread Rayon re-entry"
+            );
+        };
+
+        let base = make_base();
+        assert_reentered("guided", &|| {
+            assert_eq!(base.guided().a.len(), w * h);
+        });
+
+        let base = make_base();
+        let _ = base.guided();
+        assert_reentered("cell_base", &|| {
+            assert_eq!(base.cell_base().len(), w * h);
+        });
+
+        let base = make_base();
+        assert_reentered("rule_curves", &|| {
+            let _ = base.rule_curves();
+        });
+
+        let base = make_base();
+        assert_reentered("clarity_laplacian", &|| {
+            assert_eq!(base.clarity_laplacian().len(), w * h);
+        });
+
+        let base = make_base();
+        let _ = base.clarity_laplacian();
+        assert_reentered("clarity_rule", &|| {
+            let _ = base.clarity_rule();
+        });
+
+        let base = make_base();
+        assert_reentered("detail", &|| {
+            let _ = base.detail();
+        });
+
+        let base = make_base();
+        assert_reentered("q_pre", &|| {
+            let q = base.q_pre(|| {
+                base.logs()
+                    .par_iter()
+                    .copied()
+                    .reduce(|| f32::INFINITY, f32::min)
+            });
+            assert!(q.is_finite());
+        });
     }
 }
