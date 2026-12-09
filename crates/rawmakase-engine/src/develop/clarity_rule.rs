@@ -15,6 +15,7 @@ use super::clarity_rule_data::{
 };
 use super::local_tone::{Curve, blur};
 use super::local_tone_rule::monotone;
+use rayon::prelude::*;
 
 const LEVELS: usize = 48;
 const STAT_BLUR: usize = 4;
@@ -93,42 +94,52 @@ pub(super) fn unit_curves_for(
     let logs = clamped_logs.as_slice();
     let base = clamped_base.as_slice();
 
-    let mut order: Vec<u32> = (0..n as u32).collect();
-    order.sort_by(|&a, &b| base[a as usize].total_cmp(&base[b as usize]));
-    let sorted: Vec<f32> = order.iter().map(|&i| base[i as usize]).collect();
-    let (base_lo, base_hi) = (sorted[0], sorted[n - 1]);
+    let mut keyed: Vec<(f32, u32)> = base
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| (v, i as u32))
+        .collect();
 
-    // Compute all spatial box blurs in parallel.
-    let (blurs_log, blurs_base) = rayon::join(
+    // Compute spatial box blurs and base sort in parallel.
+    let ((), (blurs_log, blurs_base)) = rayon::join(
+        || keyed.par_sort_unstable_by(|a, b| a.0.total_cmp(&b.0)),
         || {
-            let (b4, (b2, b12)) = rayon::join(
-                || blur(logs, w, h, STAT_BLUR),
+            rayon::join(
                 || {
-                    rayon::join(
-                        || blur(logs, w, h, TEXTURE_RADIUS),
-                        || blur(logs, w, h, COARSE_RADIUS),
-                    )
+                    let (b4, (b2, b12)) = rayon::join(
+                        || {
+                            let mut levels = blur(logs, w, h, STAT_BLUR);
+                            levels.par_sort_unstable_by(f32::total_cmp);
+                            levels
+                        },
+                        || {
+                            rayon::join(
+                                || blur(logs, w, h, TEXTURE_RADIUS),
+                                || blur(logs, w, h, COARSE_RADIUS),
+                            )
+                        },
+                    );
+                    (b4, b2, b12)
                 },
-            );
-            (b4, b2, b12)
-        },
-        || {
-            let ((b12, b24), (b36, (b72, b96))) = rayon::join(
-                || rayon::join(|| blur(base, w, h, 12), || blur(base, w, h, 24)),
                 || {
-                    rayon::join(
-                        || blur(base, w, h, 36),
-                        || rayon::join(|| blur(base, w, h, 72), || blur(base, w, h, 96)),
-                    )
+                    let ((b12, b24), (b36, (b72, b96))) = rayon::join(
+                        || rayon::join(|| blur(base, w, h, 12), || blur(base, w, h, 24)),
+                        || {
+                            rayon::join(
+                                || blur(base, w, h, 36),
+                                || rayon::join(|| blur(base, w, h, 72), || blur(base, w, h, 96)),
+                            )
+                        },
+                    );
+                    (b12, b24, b36, b72, b96)
                 },
-            );
-            (b12, b24, b36, b72, b96)
+            )
         },
     );
-    let (mut levels, smooth2, coarse12) = blurs_log;
+    let sorted: Vec<f32> = keyed.iter().map(|&(v, _)| v).collect();
+    let (base_lo, base_hi) = (sorted[0], sorted[n - 1]);
+    let (levels, smooth2, coarse12) = blurs_log;
     let (b12, b24, b36, b72, b96) = blurs_base;
-
-    levels.sort_by(f32::total_cmp);
     let q4 = |p: f64| levels[((p * (n - 1) as f64) as usize).min(n - 1)];
     let top = levels[n - 1];
     let bot = q4(0.001);
@@ -247,141 +258,176 @@ pub(super) fn unit_curves_for(
         adlb_gt05,
     ];
 
-    // Per-level arrays sorted by base level (`order`), for exact median lookups at each knot.
-    let by_order =
-        |f: &dyn Fn(usize) -> f32| -> Vec<f32> { order.iter().map(|&i| f(i as usize)).collect() };
-    let fine_by = by_order(&|i| (logs[i] - smooth2[i]).abs());
-    let coarse_by = by_order(&|i| (logs[i] - coarse12[i]).abs());
-    let adlb_by = by_order(&|i| dlb[i].abs());
-    let dlb_by = by_order(&|i| dlb[i]);
-    let ab24_by = by_order(&|i| (base[i] - b24[i]).abs());
-    let db24_by = by_order(&|i| base[i] - b24[i]);
-    let db72_by = by_order(&|i| base[i] - b72[i]);
+    // Per-level arrays sorted by base level (`keyed`), for exact median lookups at each knot.
+    fn by_order(keyed: &[(f32, u32)], f: impl Fn(usize) -> f32) -> Vec<f32> {
+        keyed.iter().map(|&(_, i)| f(i as usize)).collect()
+    }
+    let ((fine_by, coarse_by, adlb_by, dlb_by), (ab24_by, db24_by, db72_by)) = rayon::join(
+        || {
+            let ((a, b), (c, d)) = rayon::join(
+                || {
+                    rayon::join(
+                        || by_order(&keyed, |i| (logs[i] - smooth2[i]).abs()),
+                        || by_order(&keyed, |i| (logs[i] - coarse12[i]).abs()),
+                    )
+                },
+                || {
+                    rayon::join(
+                        || by_order(&keyed, |i| dlb[i].abs()),
+                        || by_order(&keyed, |i| dlb[i]),
+                    )
+                },
+            );
+            (a, b, c, d)
+        },
+        || {
+            let (a, (b, c)) = rayon::join(
+                || by_order(&keyed, |i| (base[i] - b24[i]).abs()),
+                || {
+                    rayon::join(
+                        || by_order(&keyed, |i| base[i] - b24[i]),
+                        || by_order(&keyed, |i| base[i] - b72[i]),
+                    )
+                },
+            );
+            (a, b, c)
+        },
+    );
 
-    let globs = [
-        median(&fine_by).min(TEX_AT_CLAMP),
-        median(&coarse_by).min(TEX_AT_CLAMP),
-        median(&adlb_by).clamp(-3., 3.),
-        median(&dlb_by).clamp(-3., 3.),
-        median(&ab24_by).clamp(-3., 3.),
-        median(&db24_by).clamp(-3., 3.),
-        median(&db72_by).clamp(-3., 3.),
+    let globs_in: [&[f32]; 7] = [
+        &fine_by, &coarse_by, &adlb_by, &dlb_by, &ab24_by, &db24_by, &db72_by,
     ];
+    let mut globs = [0f32; 7];
+    globs
+        .par_iter_mut()
+        .enumerate()
+        .for_each_init(Vec::new, |scratch, (k, dst)| {
+            let m = median_into(globs_in[k], scratch);
+            *dst = if k < 2 {
+                m.min(TEX_AT_CLAMP)
+            } else {
+                m.clamp(-3., 3.)
+            };
+        });
 
     let lo = bot.min(base_lo) - 1.;
     let hi = top.max(base_hi) + 1.;
     let step = (hi - lo) / LEVELS as f32;
 
-    let mut flat_table = [0f32; LEVELS];
-    let mut pix_table = [0f32; LEVELS];
-    for i in 0..LEVELS {
-        let x = (lo + (i as f32 + 0.5) * step).max(floor);
-        let w_lo = sorted.partition_point(|v| *v < x - LEVEL_WINDOW);
-        let w_hi = sorted.partition_point(|v| *v <= x + LEVEL_WINDOW);
-        let [fine, coarse, m_adlb, m_dlb, m_ab24, m_db24, m_db72] = if w_hi - w_lo >= LEVEL_MIN {
-            [
-                median(&fine_by[w_lo..w_hi]).min(TEX_AT_CLAMP),
-                median(&coarse_by[w_lo..w_hi]).min(TEX_AT_CLAMP),
-                median(&adlb_by[w_lo..w_hi]).clamp(-3., 3.),
-                median(&dlb_by[w_lo..w_hi]).clamp(-3., 3.),
-                median(&ab24_by[w_lo..w_hi]).clamp(-3., 3.),
-                median(&db24_by[w_lo..w_hi]).clamp(-3., 3.),
-                median(&db72_by[w_lo..w_hi]).clamp(-3., 3.),
-            ]
-        } else {
-            globs
-        };
-        let m4 = |a: f32, b: f32| c4(x + b) - c4(x + a);
-        let mb = |a: f32, b: f32| cb(x + b) - cb(x + a);
-        let feat: [f32; FEATURES] = [
-            // 0..28: RuleStats features
-            top - x,
-            x - bot,
-            mean - x,
-            q50 - x,
-            q75 - x,
-            q90 - x,
-            q25 - x,
-            q10 - x,
-            c4(x),
-            top - bot,
-            m4(0., 1.),
-            m4(1., 2.),
-            m4(2., 3.),
-            m4(3., 5.),
-            m4(-1., 0.),
-            m4(-2., -1.),
-            m4(-3., -2.),
-            m4(-5., -3.),
-            tex.min(TEX_CLAMP),
-            tex_top.min(TEX_TOP_CLAMP) / TEX_TOP_CLAMP,
-            fine,
-            coarse,
-            m_top1,
-            m_top2,
-            lin_mean - x,
-            q99 - x,
-            x - q01,
-            lin_mean - mean,
-            // 28..58: local-Laplacian base histogram & coherence
-            b_top - x,
-            x - b_bot,
-            b_mean - x,
-            b_lin_mean - x,
-            bq01 - x,
-            bq10 - x,
-            bq25 - x,
-            bq50 - x,
-            bq75 - x,
-            bq90 - x,
-            bq99 - x,
-            cb(x),
-            b_top - b_bot,
-            bq95 - bq05,
-            mb(0., 1.),
-            mb(1., 2.),
-            mb(2., 3.),
-            mb(3., 5.),
-            mb(-1., 0.),
-            mb(-2., -1.),
-            mb(-3., -2.),
-            mb(-5., -3.),
-            b_std,
-            l_std,
-            d_std,
-            coh,
-            b_skew,
-            b_m_top1,
-            b_m_top2,
-            b_lin_mean - b_mean,
-            // 58..72: macro-spatial & signed per-level contrast
-            g9[0],
-            g9[1],
-            g9[2],
-            g9[3],
-            g9[4],
-            g9[5],
-            g9[6],
-            g9[7],
-            g9[8],
-            m_adlb,
-            m_dlb,
-            m_ab24,
-            m_db24,
-            m_db72,
-        ];
-        let z: [f32; FEATURES] =
-            std::array::from_fn(|k| ((feat[k] - MU[k]) / SD[k]).clamp(-Z_CLAMP, Z_CLAMP));
-        let mut flat = eval_ensemble(&z, &FW1, &FB1, &FW2, &FB2, &FW3, &FB3);
-        let mut pix = eval_ensemble(&z, &PW1, &PB1, &PW2, &PB2, &PW3, &PB3);
-        if rendered {
-            flat += RENDERED_FLAT_SLOPE
-                * (x - bq90).clamp(RENDERED_FLAT_DELTA_MIN, RENDERED_FLAT_DELTA_MAX);
-            pix *= RENDERED_PIX_SCALE;
-        }
-        flat_table[i] = flat;
-        pix_table[i] = pix;
-    }
+    let mut pairs = [[0f32; 2]; LEVELS];
+    pairs
+        .par_iter_mut()
+        .enumerate()
+        .for_each_init(Vec::new, |scratch, (i, out)| {
+            let x = (lo + (i as f32 + 0.5) * step).max(floor);
+            let w_lo = sorted.partition_point(|v| *v < x - LEVEL_WINDOW);
+            let w_hi = sorted.partition_point(|v| *v <= x + LEVEL_WINDOW);
+            let [fine, coarse, m_adlb, m_dlb, m_ab24, m_db24, m_db72] = if w_hi - w_lo >= LEVEL_MIN
+            {
+                [
+                    median_into(&fine_by[w_lo..w_hi], scratch).min(TEX_AT_CLAMP),
+                    median_into(&coarse_by[w_lo..w_hi], scratch).min(TEX_AT_CLAMP),
+                    median_into(&adlb_by[w_lo..w_hi], scratch).clamp(-3., 3.),
+                    median_into(&dlb_by[w_lo..w_hi], scratch).clamp(-3., 3.),
+                    median_into(&ab24_by[w_lo..w_hi], scratch).clamp(-3., 3.),
+                    median_into(&db24_by[w_lo..w_hi], scratch).clamp(-3., 3.),
+                    median_into(&db72_by[w_lo..w_hi], scratch).clamp(-3., 3.),
+                ]
+            } else {
+                globs
+            };
+            let m4 = |a: f32, b: f32| c4(x + b) - c4(x + a);
+            let mb = |a: f32, b: f32| cb(x + b) - cb(x + a);
+            let feat: [f32; FEATURES] = [
+                // 0..28: RuleStats features
+                top - x,
+                x - bot,
+                mean - x,
+                q50 - x,
+                q75 - x,
+                q90 - x,
+                q25 - x,
+                q10 - x,
+                c4(x),
+                top - bot,
+                m4(0., 1.),
+                m4(1., 2.),
+                m4(2., 3.),
+                m4(3., 5.),
+                m4(-1., 0.),
+                m4(-2., -1.),
+                m4(-3., -2.),
+                m4(-5., -3.),
+                tex.min(TEX_CLAMP),
+                tex_top.min(TEX_TOP_CLAMP) / TEX_TOP_CLAMP,
+                fine,
+                coarse,
+                m_top1,
+                m_top2,
+                lin_mean - x,
+                q99 - x,
+                x - q01,
+                lin_mean - mean,
+                // 28..58: local-Laplacian base histogram & coherence
+                b_top - x,
+                x - b_bot,
+                b_mean - x,
+                b_lin_mean - x,
+                bq01 - x,
+                bq10 - x,
+                bq25 - x,
+                bq50 - x,
+                bq75 - x,
+                bq90 - x,
+                bq99 - x,
+                cb(x),
+                b_top - b_bot,
+                bq95 - bq05,
+                mb(0., 1.),
+                mb(1., 2.),
+                mb(2., 3.),
+                mb(3., 5.),
+                mb(-1., 0.),
+                mb(-2., -1.),
+                mb(-3., -2.),
+                mb(-5., -3.),
+                b_std,
+                l_std,
+                d_std,
+                coh,
+                b_skew,
+                b_m_top1,
+                b_m_top2,
+                b_lin_mean - b_mean,
+                // 58..72: macro-spatial & signed per-level contrast
+                g9[0],
+                g9[1],
+                g9[2],
+                g9[3],
+                g9[4],
+                g9[5],
+                g9[6],
+                g9[7],
+                g9[8],
+                m_adlb,
+                m_dlb,
+                m_ab24,
+                m_db24,
+                m_db72,
+            ];
+            let z: [f32; FEATURES] =
+                std::array::from_fn(|k| ((feat[k] - MU[k]) / SD[k]).clamp(-Z_CLAMP, Z_CLAMP));
+            let mut flat = eval_ensemble(&z, &FW1, &FB1, &FW2, &FB2, &FW3, &FB3);
+            let mut pix = eval_ensemble(&z, &PW1, &PB1, &PW2, &PB2, &PW3, &PB3);
+            if rendered {
+                flat += RENDERED_FLAT_SLOPE
+                    * (x - bq90).clamp(RENDERED_FLAT_DELTA_MIN, RENDERED_FLAT_DELTA_MAX);
+                pix *= RENDERED_PIX_SCALE;
+            }
+            *out = [flat, pix];
+        });
+    let mut flat_table: [f32; LEVELS] = std::array::from_fn(|i| pairs[i][0]);
+    let mut pix_table: [f32; LEVELS] = std::array::from_fn(|i| pairs[i][1]);
 
     // Project both smooth-gradient output (`x + G_flat(x)`) and fine-detail output
     // (`x + G_pix(x)`) onto nondecreasing curves so Clarity never solarises or inverts tones.
@@ -437,8 +483,9 @@ fn stddev(v: &[f32], mean: f64) -> f32 {
     var.max(0.).sqrt() as f32
 }
 
-fn median(v: &[f32]) -> f32 {
-    let mut buf = v.to_vec();
+fn median_into(v: &[f32], buf: &mut Vec<f32>) -> f32 {
+    buf.clear();
+    buf.extend_from_slice(v);
     let mid = buf.len() / 2;
     let (_, m, _) = buf.select_nth_unstable_by(mid, f32::total_cmp);
     let hi = *m;

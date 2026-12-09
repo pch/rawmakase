@@ -1856,13 +1856,23 @@ fn shaders_are_valid_wgsl() {
         dehaze: false,
         hdr: false,
         output_space: crate::color::OutputSpace::Srgb,
+        judged: false,
     };
-    let modules: [(&str, String, &[&str]); 7] = [
+    let dual = super::develop::Variant {
+        judged: true,
+        ..super::develop::Variant::FULL
+    };
+    let modules: [(&str, String, &[&str]); 8] = [
         (
             "develop.wgsl",
             prelude.clone()
                 + &super::develop::Variant::FULL.constants()
                 + include_str!("develop.wgsl"),
+            &["develop"],
+        ),
+        (
+            "develop.wgsl, dual judged variant",
+            prelude.clone() + &dual.constants() + include_str!("develop.wgsl"),
             &["develop"],
         ),
         (
@@ -1893,7 +1903,7 @@ fn shaders_are_valid_wgsl() {
         (
             "present.wgsl",
             crate::develop::effects::PostCropVignette::wgsl_tone() + include_str!("present.wgsl"),
-            &["blur_horizontal", "sharpen", "present"],
+            &["blur_horizontal", "sharpen", "present", "judge_only"],
         ),
         (
             "reduce.wgsl",
@@ -1921,6 +1931,108 @@ fn shaders_are_valid_wgsl() {
             );
         }
     }
+}
+
+/// `PreviewRenderer::judge_histogram` reduces the Melissa RGB histogram on the GPU
+/// (with sharpening, vignette, and grain) and matches the CPU `judge()` reference.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn gpu_judge_histogram_matches_cpu() -> Result<()> {
+    use crate::camera_data::{CameraImage, Metadata};
+    use crate::develop::PreviewRenderer;
+    use std::sync::Arc;
+    let (w, h) = (128u32, 96u32);
+    let pixels: Vec<[f32; 3]> = (0..h)
+        .flat_map(|y| {
+            (0..w).map(move |x| {
+                let u = x as f32 / w as f32;
+                let v = y as f32 / h as f32;
+                [0.02 + 0.9 * u, 0.04 + 0.8 * v, 0.03 + 0.7 * (1. - u * v)]
+            })
+        })
+        .collect();
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [2.02, 1., 1.89],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.524],
+        ],
+        ..Default::default()
+    };
+    let image = CameraImage {
+        width: w,
+        height: h,
+        pixels: pixels.into(),
+        metadata,
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    let profile = crate::camera_profiles::CameraProfile::camera_matrix_default(&image.metadata)
+        .unwrap()
+        .with_test_tables();
+    let mut recipe = Recipe {
+        profile: Some(Arc::new(profile)),
+        exposure: 0.35,
+        contrast: 0.25,
+        shadows: 0.3,
+        highlights: -0.25,
+        sharpening: 0.4,
+        ..Recipe::default()
+    };
+    recipe.effects.vignette = -0.25;
+    recipe.effects.grain = 0.2;
+    let mut cpu = PreviewRenderer::default();
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
+    assert!(gpu.gpu().is_some(), "expected hardware GPU adapter");
+    for edge in [128, 80] {
+        let expected = cpu.judge(&image, &recipe, edge, Cancel::NEVER)?.histogram;
+        let display = super::Display {
+            slot: super::Slot::Whole,
+            clipping: crate::rendered::ClipOverlay::NONE,
+            monitor: None,
+            navigator: None,
+            thumbnail: None,
+            scope: None,
+            samples: false,
+            pixels: false,
+        };
+        let crate::develop::quality::Output::Frame(frame) =
+            gpu.render_to(&image, &recipe, edge, None, Cancel::NEVER, Some(&display))?
+        else {
+            panic!("expected GPU frame at edge={edge}");
+        };
+        let actual = gpu.judge_histogram(&image, &recipe, edge, Cancel::NEVER)?;
+        assert!(
+            gpu.used_gpu(),
+            "expected judge_histogram(edge={edge}) to run on GPU (fallback={:?})",
+            gpu.fallback_reason()
+        );
+        assert_eq!(
+            *actual, *frame.histogram,
+            "edge={edge}: judge_histogram must match present's histogram exactly"
+        );
+        for (c, (g, e)) in actual.bins.iter().zip(&expected.bins).enumerate() {
+            let total: u32 = g.iter().sum();
+            assert_eq!(
+                total,
+                e.iter().sum::<u32>(),
+                "edge={edge} channel {c} pixel count"
+            );
+            let moved: u32 = g.iter().zip(e).map(|(a, b)| a.abs_diff(*b)).sum();
+            assert!(
+                moved <= total / 50 + 2,
+                "edge={edge} channel {c} histogram diverged: moved {moved} of {total}"
+            );
+        }
+    }
+    Ok(())
 }
 #[test]
 fn previews_submit_only_once_the_window_surface_is_reconfigured() {

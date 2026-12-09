@@ -83,6 +83,7 @@ struct WebGpuPresenter {
     no_lut: wgpu::Buffer,
     histogram: wgpu::Buffer,
     histogram_staging: wgpu::Buffer,
+    stand_in_plain: wgpu::TextureView,
     targets: Vec<FinishTarget>,
 }
 
@@ -128,6 +129,16 @@ impl WebGpuPresenter {
                 },
                 storage(7, true),
                 storage(8, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
             ],
         });
         let source = PostCropVignette::wgsl_tone() + include_str!("present.wgsl");
@@ -170,6 +181,22 @@ impl WebGpuPresenter {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
+        let stand_in_plain = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("WebGPU stand-in plain"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::STORAGE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
         Self {
             layout,
             blur_horizontal: make_pipeline("blur_horizontal"),
@@ -180,6 +207,7 @@ impl WebGpuPresenter {
             no_lut,
             histogram,
             histogram_staging,
+            stand_in_plain,
             targets: Vec::new(),
         }
     }
@@ -528,7 +556,9 @@ impl WebGpuProcessor {
             2,
             bytemuck::cast_slice(&params.weights),
         );
-        let grid = self.developer.grid(&self.device, params.grid.as_ref());
+        let grid = self
+            .developer
+            .grid(&self.device, &self.queue, params.grid.as_ref());
         let groups = (n as u32).div_ceil(GROUP);
         let max_wg = self.device.limits().max_compute_workgroups_per_dimension;
         let (gx, gy) = (groups.min(max_wg), groups.div_ceil(groups.min(max_wg)));
@@ -700,6 +730,12 @@ impl WebGpuProcessor {
                     wgpu::BindGroupEntry {
                         binding: 8,
                         resource: judged_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: wgpu::BindingResource::TextureView(
+                            &self.presenter.stand_in_plain,
+                        ),
                     },
                 ],
             })

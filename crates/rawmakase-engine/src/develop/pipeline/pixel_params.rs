@@ -680,10 +680,10 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     };
     p.set(slot::MASTER, &[master]);
     p.set(slot::REFINE_SATURATION, &[r.curve_saturation.clamp(0., 1.)]);
-    let channels = lut
-        .channels
-        .each_ref()
-        .map(|c| p.push(c.values().iter().copied()));
+    let channels = lut.channels.each_ref().map(|c| match c {
+        Some(curve) => p.push(curve.values().iter().copied()),
+        None => -1.,
+    });
     p.set(slot::CHANNELS, &channels);
     let mixer = match &lut.mixer {
         Some(m) => p.push(m.delta.iter().flatten().copied()),

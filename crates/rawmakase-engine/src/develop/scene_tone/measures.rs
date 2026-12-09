@@ -35,6 +35,21 @@ pub(crate) struct PhotoMeasures {
     /// files, `contrast_pivot` uses the legacy Lightroom-calibrated rendered rule instead.
     pub(crate) contrast_pivot: f32,
 }
+/// As-shot white-balance quantities measured on the measurement copy that stay
+/// unchanged when only Temp or Tint moves on a photo with a camera profile.
+#[derive(Debug)]
+pub(crate) struct AsShotMeasures {
+    pub(crate) max: f32,
+    pub(crate) white: f32,
+    pub(crate) rendered: bool,
+    /// Per `bw × bh` box cell, whether the as-shot cell is flat (excluded from
+    /// `whites_p99`). Empty when `!(!grid_lum.is_empty() && !rendered && white > 1e-6)`.
+    pub(crate) flat: Vec<bool>,
+    pub(crate) bw: usize,
+    pub(crate) bh: usize,
+    /// The copy's linear scene RGB at as-shot white balance and Exposure 0.
+    pub(crate) camera: std::sync::Arc<Vec<[f32; 3]>>,
+}
 /// What the stage cache keeps of a photo's measurement copy for the settings the
 /// measures read: the measures, and the haze Dehaze uses, measured on the
 /// same scene values the first time a render needs it; and what renders measure on
@@ -53,16 +68,27 @@ pub(crate) struct Measured {
     /// The copy's linear scene RGB at as-shot white balance and Exposure 0, reused
     /// across Highlights slider edits to measure the post-Highlights maximum.
     as_shot: std::sync::OnceLock<std::sync::Arc<Vec<[f32; 3]>>>,
+    /// As-shot measures shared across Temp/Tint edits when the profile supplies an
+    /// as-shot white balance.
+    pub(crate) as_shot_measures: Option<std::sync::Arc<AsShotMeasures>>,
 }
 impl Measured {
-    pub(crate) fn new(measures: PhotoMeasures) -> Self {
+    pub(crate) fn new(
+        measures: PhotoMeasures,
+        as_shot_measures: Option<std::sync::Arc<AsShotMeasures>>,
+    ) -> Self {
+        let as_shot = std::sync::OnceLock::new();
+        if let Some(m) = &as_shot_measures {
+            let _ = as_shot.set(m.camera.clone());
+        }
         Self {
             measures,
             haze: Default::default(),
             pivots: Kept::default(),
             maps: Kept::default(),
             colors: Default::default(),
-            as_shot: Default::default(),
+            as_shot,
+            as_shot_measures,
         }
     }
     /// The copy's camera color, made by `make` unless kept. Not initialised in place: a
