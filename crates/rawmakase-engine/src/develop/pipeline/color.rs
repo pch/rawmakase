@@ -80,8 +80,11 @@ pub(crate) struct Camera {
     pub(crate) clip: [f32; 3],
     /// The film negative conversion, prepared for this photo (`develop::negative`).
     pub(crate) negative: Option<crate::develop::negative::Inversion>,
-    /// Whether the recipe's profile applies the hue-preserving gamut clamp
-    /// (`CameraProfile::uses_open_gamut_clamp`), computed once per render.
+    /// Whether the hue-preserving gamut clamp applies, computed once per render:
+    /// for a RAW whose profile asks for it
+    /// ([`CameraProfile::uses_open_gamut_clamp`](crate::camera_profiles::CameraProfile::uses_open_gamut_clamp)).
+    /// Never for a rendered file, which can carry a fitted look on RAWmakase
+    /// Standard but has no inverted ColorMatrix to correct.
     pub(crate) open_gamut_clamp: bool,
 }
 /// No clip: `Camera::clip` for samples kept as they are.
@@ -92,10 +95,10 @@ pub(crate) const UNCLIPPED: f32 = f32::MAX;
 pub(crate) fn camera_stage(m: &Metadata, r: &Recipe) -> Camera {
     let matrix = profile_matrix(m, r);
     let negative = crate::develop::negative::Inversion::of(r, m);
-    let open_gamut_clamp = r
-        .profile
-        .as_deref()
-        .is_some_and(crate::camera_profiles::CameraProfile::uses_open_gamut_clamp);
+    let open_gamut_clamp = !m.is_rendered()
+        && r.profile
+            .as_deref()
+            .is_some_and(crate::camera_profiles::CameraProfile::uses_open_gamut_clamp);
     if !m.is_rendered() {
         return Camera {
             matrix,
@@ -190,5 +193,38 @@ mod tests {
             );
             assert_eq!(hdr_stage.matrix, sdr_stage.matrix);
         }
+    }
+
+    /// A carried fitted look is checked against the camera, not the source type, so
+    /// a same-camera JPEG can render through a look layered on RAWmakase Standard.
+    /// The hue-preserving clamp is for a RAW's inverted ColorMatrix; a rendered
+    /// file's conversion must stay as it was.
+    #[test]
+    fn open_gamut_clamp_applies_to_raw_sources_only() {
+        use crate::camera_profiles::fitted;
+        let raw = Metadata {
+            make: "Canon".into(),
+            model: "EOS R50".into(),
+            cam_xyz: [
+                [0.9269, -0.2012, -0.1107],
+                [-0.3990, 1.1762, 0.2527],
+                [-0.0569, 0.2093, 0.4913],
+            ],
+            wb: [1.7265625, 1.0, 1.6953125],
+            ..Default::default()
+        };
+        let base = fitted::standard_base(&raw).unwrap();
+        let look = fitted::with_look(&base, &fitted::FittedLook::identity()).unwrap();
+        assert!(look.uses_open_gamut_clamp());
+
+        let mut r = Recipe::for_rendered(&raw);
+        r.profile = Some(std::sync::Arc::new(look));
+        assert!(camera_stage(&raw, &r).open_gamut_clamp);
+
+        let jpeg = Metadata {
+            source: Source::Rendered,
+            ..raw
+        };
+        assert!(!camera_stage(&jpeg, &r).open_gamut_clamp);
     }
 }
