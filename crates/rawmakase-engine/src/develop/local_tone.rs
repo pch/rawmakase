@@ -233,6 +233,16 @@ impl std::fmt::Debug for MapBase {
             .finish_non_exhaustive()
     }
 }
+/// Computes a `OnceLock` value outside the lock so Rayon work inside `init` can never
+/// re-enter `get_or_init` on a stolen task from another render sharing the same `MapBase`.
+fn init_outside_lock<T>(cell: &std::sync::OnceLock<T>, init: impl FnOnce() -> T) -> &T {
+    if let Some(value) = cell.get() {
+        return value;
+    }
+    let value = init();
+    cell.get_or_init(|| value)
+}
+
 impl MapBase {
     /// Of `small`, the measurement copy, with `scene` its samples' scene luminance.
     pub(crate) fn of(
@@ -288,7 +298,7 @@ impl MapBase {
     /// `self.laplacian` and `self.logs` to render resolution, lazily computed once per
     /// `MapBase`.
     fn guided(&self) -> &GuidedUpsample {
-        self.guided.get_or_init(|| {
+        init_outside_lock(&self.guided, || {
             let (w, h) = (self.width, self.height);
             let n = self.logs.len();
             if w == 0 || h == 0 || n == 0 {
@@ -341,7 +351,7 @@ impl MapBase {
     }
     /// The histogram statistics the global rule reads (of the base level).
     fn rule(&self) -> &super::local_tone_rule::RuleStats {
-        self.rule.get_or_init(|| {
+        init_outside_lock(&self.rule, || {
             if let Some([x0, y0, x1, y1]) = self.crop {
                 let (cw, ch) = (x1 - x0, y1 - y0);
                 let mut logs = Vec::with_capacity(cw * ch);
@@ -373,7 +383,7 @@ impl MapBase {
     }
     /// Cached unit base and pixel curves derived from [`Self::rule`].
     fn rule_curves(&self) -> &RuleCurves {
-        self.rule_curves.get_or_init(|| {
+        init_outside_lock(&self.rule_curves, || {
             let stats = self.rule();
             let rule = RuleCurve::ALL.map(|kind| Some(stats.curve(kind)));
             let rule_pix = std::array::from_fn(|k| {
@@ -386,17 +396,18 @@ impl MapBase {
     }
     /// Cached exact 0.1th percentile of unmasked active `logs` on this base.
     pub(crate) fn q_pre(&self, compute: impl FnOnce() -> f32) -> f32 {
-        *self.q_pre.get_or_init(compute)
+        *init_outside_lock(&self.q_pre, compute)
     }
     /// The full-depth (`1×1`) symmetric local Laplacian base positive Clarity reads,
     /// lazily computed once per `MapBase`.
     fn clarity_laplacian(&self) -> &[f32] {
-        self.clarity_laplacian
-            .get_or_init(|| laplacian_base_sym(&self.logs, self.width, self.height))
+        init_outside_lock(&self.clarity_laplacian, || {
+            laplacian_base_sym(&self.logs, self.width, self.height)
+        })
     }
     /// Positive Clarity's unit (+100) base and pixel curves (`clarity_rule.rs`).
     fn clarity_rule(&self) -> &[Curve; 2] {
-        self.clarity_rule.get_or_init(|| {
+        init_outside_lock(&self.clarity_rule, || {
             let clarity_lap = self.clarity_laplacian();
             if let Some([x0, y0, x1, y1]) = self.crop {
                 let (cw, ch) = (x1 - x0, y1 - y0);
@@ -421,7 +432,7 @@ impl MapBase {
     }
     /// Precomputed [`LocalToneMap::base`] value at each exact map cell center.
     pub(crate) fn cell_base(&self) -> &[f32] {
-        self.cell_base.get_or_init(|| {
+        init_outside_lock(&self.cell_base, || {
             let g = self.guided();
             self.logs
                 .par_iter()
@@ -480,7 +491,7 @@ impl MapBase {
     /// Negative Clarity's detail, computed lazily on first use with a guided filter of
     /// log2 luminance.
     fn detail(&self) -> &super::clarity::ClarityDetail {
-        self.detail.get_or_init(|| {
+        init_outside_lock(&self.detail, || {
             let (w, h) = (self.width, self.height);
             let r = ((RADIUS * w.max(h) as f32).round() as usize).max(1);
             // He et al. guided filter with the image as its own guide.
@@ -2613,5 +2624,90 @@ mod tests {
             (mid_ren - mid_raw).abs() < 1e-4,
             "midtone changed: raw={mid_raw}, ren={mid_ren}"
         );
+    }
+
+    #[test]
+    fn map_base_lazy_inits_do_not_deadlock_on_rayon_reentry() {
+        // On a 1-thread FIFO (`breadth_first`) Rayon pool, the first nested Rayon split
+        // inside an initializer deterministically dequeues the sibling `join` branch onto
+        // the exact same thread. Computing outside `OnceLock` must not deadlock on
+        // re-entry, and `a_done` asserts that re-entry actually occurred for each field.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (w, h) = (48usize, 32usize);
+        let lum: Vec<f32> = (0..w * h)
+            .map(|i| 0.02 + 0.8 * (i as f32 / (w * h) as f32))
+            .collect();
+        let make_base = || std::sync::Arc::new(MapBase::new(lum.clone(), [w as u32, h as u32]));
+        #[allow(deprecated)]
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .breadth_first()
+            .build()
+            .unwrap();
+        let assert_reentered = |name: &str, f: &(dyn Fn() + Sync)| {
+            let a_done = AtomicBool::new(false);
+            let b_reentered = AtomicBool::new(false);
+            pool.install(|| {
+                rayon::join(
+                    || {
+                        f();
+                        a_done.store(true, Ordering::SeqCst);
+                    },
+                    || {
+                        if !a_done.load(Ordering::SeqCst) {
+                            b_reentered.store(true, Ordering::SeqCst);
+                        }
+                        f();
+                    },
+                );
+            });
+            assert!(
+                b_reentered.load(Ordering::SeqCst),
+                "{name} did not actually trigger same-thread Rayon re-entry"
+            );
+        };
+
+        let base = make_base();
+        assert_reentered("guided", &|| {
+            assert_eq!(base.guided().a.len(), w * h);
+        });
+
+        let base = make_base();
+        let _ = base.guided();
+        assert_reentered("cell_base", &|| {
+            assert_eq!(base.cell_base().len(), w * h);
+        });
+
+        let base = make_base();
+        assert_reentered("rule_curves", &|| {
+            let _ = base.rule_curves();
+        });
+
+        let base = make_base();
+        assert_reentered("clarity_laplacian", &|| {
+            assert_eq!(base.clarity_laplacian().len(), w * h);
+        });
+
+        let base = make_base();
+        let _ = base.clarity_laplacian();
+        assert_reentered("clarity_rule", &|| {
+            let _ = base.clarity_rule();
+        });
+
+        let base = make_base();
+        assert_reentered("detail", &|| {
+            let _ = base.detail();
+        });
+
+        let base = make_base();
+        assert_reentered("q_pre", &|| {
+            let q = base.q_pre(|| {
+                base.logs()
+                    .par_iter()
+                    .copied()
+                    .reduce(|| f32::INFINITY, f32::min)
+            });
+            assert!(q.is_finite());
+        });
     }
 }
