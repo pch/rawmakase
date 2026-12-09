@@ -1224,6 +1224,14 @@ impl Processor {
             && params.space == crate::color::OutputSpace::Srgb
             && dual_output_allowed(n, &limits);
         let (pixels, positions, judged, dual) = if can_dual {
+            // Prepare/evict obsolete CPU sample uploads before allocating the packed
+            // `n * 24` judged buffer so cache misses do not overlap old uploads with it.
+            if let Input::Cpu(samples) = input {
+                let developer = self
+                    .developer
+                    .get_or_insert_with(|| super::develop::Developer::new(&device));
+                developer.upload(&device, samples);
+            }
             let buffer = self
                 .presenter
                 .as_mut()
