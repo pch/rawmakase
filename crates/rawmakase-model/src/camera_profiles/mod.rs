@@ -649,19 +649,23 @@ impl CameraProfile {
     pub fn exposure(&self) -> f32 {
         self.exposure
     }
-    /// Whether this profile is RAWmakase's own matrix-only profile
-    /// (`RAWmakase Standard` or `RAWmakase Color`), without measured forward
-    /// matrices or a HueSatMap, where inverting the 3×3 ColorMatrix can drive
-    /// narrowband LED colors negative in linear ProPhoto RGB.
+    /// Whether this profile is RAWmakase's own matrix-only base
+    /// ([`open::STANDARD`]) or a look layered on it (such as [`open::COLOR`] or a
+    /// creative/LUT look), without measured forward matrices or a HueSatMap, where
+    /// inverting the 3×3 ColorMatrix can drive narrowband LED colors negative in
+    /// linear ProPhoto RGB.
+    ///
+    /// Fuji-ish film looks ([`film_looks::base`]) are excluded on purpose: they
+    /// keep both illuminants' `color2` set so [`Self::color_matrix_tint`] returns
+    /// `None`, preserving their measured patch fits.
     pub fn uses_open_gamut_clamp(&self) -> bool {
         self.hue1.is_none()
             && self.color_matrix_tint().is_some()
             && (self.name == open::STANDARD
-                || self.name == open::COLOR
-                    && self
-                        .enhanced
-                        .as_ref()
-                        .is_some_and(|e| e.base_name == open::STANDARD))
+                || self
+                    .enhanced
+                    .as_ref()
+                    .is_some_and(|e| e.base_name == open::STANDARD))
     }
     pub fn camera_color(&self, p: [f32; 3], matrix: Matrix, t: f32) -> [f32; 3] {
         let mut rgb = mul(matrix, p);

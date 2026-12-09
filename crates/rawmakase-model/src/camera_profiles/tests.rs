@@ -872,7 +872,10 @@ fn open_profiles_preserve_hue_for_out_of_gamut_samples() {
     };
     let standard = open::standard(&m).unwrap();
     let color = open::color(&m).unwrap();
+    let mut custom_look = color.clone();
+    custom_look.name = "Artistic 01".into();
     let plain = CameraProfile::camera_matrix_default(&m).unwrap();
+    let fuji_base = film_looks::base(&m).unwrap();
 
     // Narrowband purple LED sample in camera RGB.
     let led = [0.05, 0.02, 0.25];
@@ -884,6 +887,7 @@ fn open_profiles_preserve_hue_for_out_of_gamut_samples() {
     );
 
     // Default (camera matrix) stays untouched for Camera Raw / DNG parity.
+    assert!(!plain.uses_open_gamut_clamp());
     let plain_pro = mul(
         RGB_TO_PRO,
         plain.camera_color(led, plain.camera_matrix_at(t, 0.), t),
@@ -892,8 +896,15 @@ fn open_profiles_preserve_hue_for_out_of_gamut_samples() {
         (plain_pro[1] - raw_pro[1]).abs() < 1e-5,
         "Default (camera matrix) must not be altered: {plain_pro:?} vs {raw_pro:?}"
     );
+    // Fuji-ish film looks keep both illuminants' color2 set and stay unclamped.
+    assert!(!fuji_base.uses_open_gamut_clamp());
 
-    for profile in [&standard, &color] {
+    for profile in [&standard, &color, &custom_look] {
+        assert!(
+            profile.uses_open_gamut_clamp(),
+            "{} should use the open gamut clamp",
+            profile.name
+        );
         let mat = profile.camera_matrix_at(t, 0.);
         let rgb = profile.camera_color(led, mat, t);
         let pro = mul(RGB_TO_PRO, rgb);
