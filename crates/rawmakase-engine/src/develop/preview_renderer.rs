@@ -313,7 +313,10 @@ impl PreviewRenderer {
             return Ok(None);
         }
         resolved.prepare_image(image)?;
-        self.release_replaced(image, &resolved.recipe, ai.as_ref(), cancel)?;
+        // The source as it was handed over, as the other renders pass it:
+        // `release_replaced` heals it itself, to the one `d` holds.
+        let handed = self.ai.clone();
+        self.release_replaced(image, &resolved.recipe, handed.as_ref(), cancel)?;
         let Some(tag) = self.backend.run_pyramid(cancel, |gpu| {
             gpu.ensure_denoised_resident(&recovered, &d, cancel)
         }) else {

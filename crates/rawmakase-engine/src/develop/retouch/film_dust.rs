@@ -432,20 +432,30 @@ fn heal(
     // rebuild a RAW's highlights a second time.
     image.recovered = std::sync::OnceLock::from(Arc::new(image.clone()));
     let healed_px = repair_regions.iter().map(|r| r.pixels.len()).sum::<usize>() - counts.unhealed;
+    let found = Arc::new(Found {
+        regions: ui_regions,
+        healed_regions,
+        excluded_regions,
+        pixels: healed_px,
+        from_donor: counts.donor,
+        diffused: counts.diffused,
+        refused: None,
+        seconds: started.elapsed().as_secs_f32(),
+    });
+    // The healed image is what this setting makes of itself: asked to heal it
+    // again ([`cleaned`] with it as the image and its own slot), it is returned
+    // as it is, the same image, not healed a second time into another one.
+    *image.infrared.film_dust_derived() = Some(Arc::new(Cleaned {
+        key: key.clone(),
+        ir_key,
+        image: None,
+        found: found.clone(),
+    }));
     Ok(Cleaned {
         key,
         ir_key,
         image: Some(Arc::new(image)),
-        found: Arc::new(Found {
-            regions: ui_regions,
-            healed_regions,
-            excluded_regions,
-            pixels: healed_px,
-            from_donor: counts.donor,
-            diffused: counts.diffused,
-            refused: None,
-            seconds: started.elapsed().as_secs_f32(),
-        }),
+        found,
     })
 }
 
@@ -840,6 +850,9 @@ mod tests {
         // cached by it stays, and the source handed over is left as it was.
         let healed = ai.healed(&img, &r, Cancel::NEVER).unwrap();
         assert!(healed != ai && healed == ai.healed(&img, &r, Cancel::NEVER).unwrap());
+        // Healing the healed source is the healed source: a caller that resolved
+        // it once and passes it on gets the same identity, not a third image.
+        assert!(healed.healed(&img, &r, Cancel::NEVER).unwrap() == healed);
         assert!(ai.image().pixels[speck][0] < 0.1);
         r.film_dust.enabled = false;
         assert!(ai.healed(&img, &r, Cancel::NEVER).unwrap() == ai);
