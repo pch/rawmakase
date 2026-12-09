@@ -133,7 +133,13 @@ pub struct Document {
     /// AI Film Dust Removal healing the photo off the UI thread when no render has
     /// produced the current sensitivity's regions yet.
     pub film_dust_heal: Task,
-    pub film_dust_heal_for: Option<crate::develop::retouch::film_dust::ApplyKey>,
+    pub film_dust_heal_for: Option<(Option<u32>, crate::develop::retouch::film_dust::ApplyKey)>,
+    /// Non-cancelled failure from the last background AI film dust heal, keyed by
+    /// `(ir_key, film_dust_key)` so a missing/corrupt asset stops retrying.
+    pub film_dust_heal_failed: Option<(
+        (Option<u32>, crate::develop::retouch::film_dust::ApplyKey),
+        String,
+    )>,
     /// What the running estimate measures: the recipe without the settings Auto sets.
     pub auto_input: Option<Recipe>,
     /// The recipe as Auto last left it; while it is unchanged, Auto has nothing to do.
@@ -522,6 +528,7 @@ impl Document {
         self.film_dust_error = None;
         self.film_dust_heal.invalidate();
         self.film_dust_heal_for = None;
+        self.film_dust_heal_failed = None;
     }
     /// The AI Denoise source a render of `image` with `setting` uses: the latest result,
     /// partial or final, when the setting renders AI Denoise and `image` is this

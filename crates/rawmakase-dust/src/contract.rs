@@ -92,21 +92,19 @@ impl Contract {
                 self.format, self.format_version
             ));
         }
-        let expected_input_channels = match (
-            self.preprocessing.name.as_str(),
-            self.preprocessing.version,
-        ) {
-            (PREPROCESSING, PREPROCESSING_VERSION) => 1,
-            (PREPROCESSING_RGB, PREPROCESSING_RGB_VERSION) => 3,
-            _ => {
-                return invalid(format!(
-                    "the model takes {} version {}, not {PREPROCESSING} version \
+        let expected_input_channels =
+            match (self.preprocessing.name.as_str(), self.preprocessing.version) {
+                (PREPROCESSING, PREPROCESSING_VERSION) => 1,
+                (PREPROCESSING_RGB, PREPROCESSING_RGB_VERSION) => 3,
+                _ => {
+                    return invalid(format!(
+                        "the model takes {} version {}, not {PREPROCESSING} version \
                      {PREPROCESSING_VERSION} or {PREPROCESSING_RGB} version \
                      {PREPROCESSING_RGB_VERSION}",
-                    self.preprocessing.name, self.preprocessing.version
-                ));
-            }
-        };
+                        self.preprocessing.name, self.preprocessing.version
+                    ));
+                }
+            };
         if self.input.channels != expected_input_channels || self.output.channels != 1 {
             return invalid(format!(
                 "the model must take {expected_input_channels} channel(s) and answer one channel"
@@ -118,7 +116,7 @@ impl Contract {
                 "a tile of {tile} pixels: tiles are {MIN_TILE} to {MAX_TILE}, a multiple of 16"
             ));
         }
-        if overlap * 2 >= tile {
+        if overlap.saturating_mul(2) >= tile {
             return invalid(format!(
                 "an overlap of {overlap} pixels must be less than half the {tile}-pixel tile"
             ));
@@ -297,5 +295,12 @@ mod tests {
         rgb.input.channels = 3;
         rgb.output.channels = 3;
         assert!(rgb.check().is_err());
+    }
+
+    #[test]
+    fn huge_overlap_is_rejected_without_overflow() {
+        let mut c = manifest(b"weights");
+        c.tiling.overlap = usize::MAX / 2 + 1;
+        assert!(c.check().is_err());
     }
 }

@@ -90,11 +90,7 @@ fn camera_gain(means: &[f32]) -> f32 {
     let mut sample: Vec<f32> = means.iter().step_by(step).copied().collect();
     let idx = (sample.len().saturating_sub(1)) * 995 / 1000;
     let p995 = *sample.select_nth_unstable_by(idx, f32::total_cmp).1;
-    if p995 > 1e-6 {
-        CAMERA_LEVEL / p995
-    } else {
-        1.
-    }
+    if p995 > 1e-6 { CAMERA_LEVEL / p995 } else { 1. }
 }
 
 /// Intensity of a camera-digitized negative from linear camera RGB (`pixels`) and
@@ -137,7 +133,10 @@ pub fn rgb_from_camera_rgb(pixels: &[[f32; 3]], wb: [f32; 3]) -> (Vec<f32>, Vec<
         })
         .collect();
     let gain = camera_gain(&means);
-    let intensity: Vec<f32> = means.into_iter().map(|v| (v * gain).clamp(0., 1.)).collect();
+    let intensity: Vec<f32> = means
+        .into_iter()
+        .map(|v| (v * gain).clamp(0., 1.))
+        .collect();
     let mut rgb = vec![0f32; n * 3];
     let (rp, gb) = rgb.split_at_mut(n);
     let (gp, bp) = gb.split_at_mut(n);

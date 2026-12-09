@@ -34,6 +34,9 @@ pub struct FilmDustAsset {
     /// (false for camera-digitized negatives or generic scans).
     #[serde(default)]
     pub within_contract: bool,
+    /// Members a later release adds, preserved on round-trip.
+    #[serde(flatten, default)]
+    pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
 impl FilmDustAsset {
@@ -179,5 +182,27 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn unknown_asset_fields_survive_round_trip() {
+        let json = serde_json::json!({
+            "enabled": true,
+            "sensitivity": 50.0,
+            "asset": {
+                "id": format!("sha256:{}", "a".repeat(64)),
+                "width": 100,
+                "height": 80,
+                "manifest_sha256": "b".repeat(64),
+                "within_contract": true,
+                "future_asset_field": 42
+            },
+            "future_field": "kept"
+        });
+        let parsed: FilmDust = serde_json::from_value(json).unwrap();
+        assert!(parsed.validate().is_ok());
+        let written = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(written["future_field"], "kept");
+        assert_eq!(written["asset"]["future_asset_field"], 42);
     }
 }

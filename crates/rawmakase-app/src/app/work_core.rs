@@ -362,6 +362,8 @@ impl AppCore {
     pub fn cancel_core_jobs(&mut self) {
         self.profile_download.cancel();
         self.document.invalidate_load();
+        self.document.film_dust_detect.invalidate();
+        self.document.film_dust_heal.invalidate();
         self.neighbour_prefetch.cancel();
         self.automation.cancel_outputs();
         self.extensions.cancel_requests();

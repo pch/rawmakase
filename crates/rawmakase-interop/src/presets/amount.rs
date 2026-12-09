@@ -127,7 +127,7 @@ fn fixed_change(a: &Recipe, b: &Recipe) -> Option<SettingGroup> {
         (a.transform != b.transform, TransformAdjustments),
         (a.upright != b.upright, UprightMode),
         (
-            a.retouch != b.retouch || a.red_eye != b.red_eye,
+            a.retouch != b.retouch || a.red_eye != b.red_eye || a.film_dust != b.film_dust,
             SpotRemoval,
         ),
         (a.masks != b.masks, Masking),

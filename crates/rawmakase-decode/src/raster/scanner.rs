@@ -37,7 +37,7 @@ pub fn read_contract(path: &Path, cancel: Cancel<'_>) -> Result<Option<ScannerSa
         return Ok(None);
     }
     if let Some(raw) = dng::locate(path)? {
-        return dng::read(path, raw, facts.software, cancel).map(Some);
+        return dng::read(path, raw, facts.software, cancel);
     }
     let mut decoder = image::ImageReader::open(path)?
         .with_guessed_format()?
@@ -74,7 +74,7 @@ pub fn read_contract(path: &Path, cancel: Cancel<'_>) -> Result<Option<ScannerSa
 
 mod dng {
     use super::ScannerSamples;
-    use anyhow::{Context, Result, bail};
+    use anyhow::{Context, Result};
     use rawmakase_cancel::Cancel;
     use rawmakase_model::tiff::{Entry, Tiff, kind};
     use std::collections::BTreeMap;
@@ -89,7 +89,6 @@ mod dng {
     const BITS: u16 = 258;
     const COMPRESSION: u16 = 259;
     const PHOTOMETRIC: u16 = 262;
-    const ORIENTATION: u16 = 274;
     const SAMPLES: u16 = 277;
     const STRIP_OFFSETS: u16 = 273;
     const STRIP_BYTES: u16 = 279;
@@ -102,7 +101,6 @@ mod dng {
     pub(super) struct Raw {
         entries: BTreeMap<u16, Entry>,
         little: bool,
-        orientation: u16,
     }
 
     pub(super) fn locate(path: &Path) -> Result<Option<Raw>> {
@@ -122,7 +120,6 @@ mod dng {
                 .and_then(|e| tiff.numbers(e))
                 .and_then(|v| v.first().copied())
         };
-        let orientation = number(&mut tiff, &ifd0, ORIENTATION).unwrap_or(1.) as u16;
         let subs = ifd0
             .get(&SUB_IFDS)
             .and_then(|e| tiff.offsets(e))
@@ -138,7 +135,6 @@ mod dng {
                 return Ok(Some(Raw {
                     entries: ifd,
                     little: tiff.little,
-                    orientation,
                 }));
             }
         }
@@ -150,8 +146,9 @@ mod dng {
         raw: Raw,
         software: String,
         cancel: Cancel<'_>,
-    ) -> Result<ScannerSamples> {
+    ) -> Result<Option<ScannerSamples>> {
         let file = std::fs::File::open(path)?;
+        let file_len = file.metadata()?.len();
         let mut tiff = Tiff::open(file, 0).context("the DNG's header")?;
         let ifd = &raw.entries;
         let number = |tiff: &mut Tiff, tag| {
@@ -159,17 +156,15 @@ mod dng {
                 .and_then(|e| tiff.numbers(e))
                 .and_then(|v| v.first().copied())
         };
-        if let Some(tag) = RESCALING.iter().find(|t| ifd.contains_key(t)) {
-            bail!(
-                "{}'s raw image has tag {tag}, which rescales or crops its samples",
-                path.display()
-            );
+        if RESCALING.iter().any(|t| ifd.contains_key(t)) || ifd.contains_key(&TILE_WIDTH) {
+            return Ok(None);
         }
-        if ifd.contains_key(&TILE_WIDTH) {
-            bail!("{}'s raw image is tiled, which isn't read", path.display());
-        }
-        let width = number(&mut tiff, WIDTH).context("no width")? as usize;
-        let height = number(&mut tiff, HEIGHT).context("no height")? as usize;
+        let Some(width) = number(&mut tiff, WIDTH).map(|v| v as usize) else {
+            return Ok(None);
+        };
+        let Some(height) = number(&mut tiff, HEIGHT).map(|v| v as usize) else {
+            return Ok(None);
+        };
         let channels = number(&mut tiff, SAMPLES).unwrap_or(1.) as usize;
         let bits = ifd
             .get(&BITS)
@@ -188,52 +183,73 @@ mod dng {
             || planar != 1.
             || !unsigned
         {
-            bail!(
-                "{}'s raw image is not uncompressed interleaved 16-bit unsigned grey or RGB",
-                path.display()
-            );
+            return Ok(None);
         }
-        let pixels = (width as u64)
+        let Some(pixels) = (width as u64)
             .checked_mul(height as u64)
             .filter(|&n| n > 0 && n <= 150_000_000)
-            .with_context(|| format!("{}'s raw image is {width} × {height}", path.display()))?;
-        let expected_u64 = pixels
+        else {
+            return Ok(None);
+        };
+        let Some(expected_u64) = pixels
             .checked_mul(channels as u64)
             .and_then(|n| n.checked_mul(2))
-            .context("the raw image's size overflows")?;
-        let expected = usize::try_from(expected_u64).context("the raw image's size overflows")?;
-        let offsets = ifd
+        else {
+            return Ok(None);
+        };
+        let Ok(expected) = usize::try_from(expected_u64) else {
+            return Ok(None);
+        };
+        let Some(offsets) = ifd
             .get(&STRIP_OFFSETS)
             .and_then(|e| strip_values(&mut tiff, e))
-            .context("no strip offsets")?;
-        let counts = ifd
+        else {
+            return Ok(None);
+        };
+        let Some(counts) = ifd
             .get(&STRIP_BYTES)
             .and_then(|e| strip_values(&mut tiff, e))
-            .context("no strip byte counts")?;
-        anyhow::ensure!(
-            offsets.len() == counts.len(),
-            "the strips don't match their sizes"
-        );
-        let total = counts
+        else {
+            return Ok(None);
+        };
+        if offsets.len() != counts.len() {
+            return Ok(None);
+        }
+        let Some(total) = counts.iter().try_fold(0u64, |a, &c| a.checked_add(c)) else {
+            return Ok(None);
+        };
+        if total != expected_u64 {
+            return Ok(None);
+        }
+        // Validate every strip lies within the file before allocating the sample buffer.
+        if !offsets
             .iter()
-            .try_fold(0u64, |a, &c| a.checked_add(c))
-            .context("the strips' sizes overflow")?;
-        anyhow::ensure!(
-            total == expected_u64,
-            "the strips hold {total} bytes, the image {expected_u64}"
-        );
+            .zip(&counts)
+            .all(|(&offset, &count)| offset.checked_add(count).is_some_and(|end| end <= file_len))
+        {
+            return Ok(None);
+        }
+        cancel.check("Reading cancelled")?;
         let mut bytes = Vec::with_capacity(expected);
         let mut file = std::fs::File::open(path)?;
-        for (offset, count) in offsets.iter().zip(&counts) {
-            if bytes.len().is_multiple_of(1 << 24) {
+        let mut since_check = 0usize;
+        for (&offset, &count) in offsets.iter().zip(&counts) {
+            if since_check >= (1 << 24) {
                 cancel.check("Reading cancelled")?;
+                since_check = 0;
             }
-            file.seek(SeekFrom::Start(*offset))?;
+            file.seek(SeekFrom::Start(offset))?;
             let start = bytes.len();
-            bytes.resize(start + *count as usize, 0);
+            let len = count as usize;
+            bytes.resize(start + len, 0);
             file.read_exact(&mut bytes[start..])
                 .context("the raw image is cut off")?;
+            since_check += len;
         }
+        // DNG files open via `Raw::develop`, which keeps `CameraImage::pixels` in
+        // stored sensor orientation and records any turn in `Metadata::flip`.
+        // Keep the raw samples in that same unoriented grid so dust map indices
+        // match `CameraImage::pixels` and `ImageFrame` handles orientation once.
         let samples: Vec<u16> = bytes
             .as_chunks::<2>()
             .0
@@ -243,15 +259,13 @@ mod dng {
                 false => u16::from_be_bytes(*b),
             })
             .collect();
-        let (width, height, samples) =
-            oriented(width, height, channels, samples, raw.orientation, path)?;
-        Ok(ScannerSamples {
+        Ok(Some(ScannerSamples {
             width: width as u32,
             height: height as u32,
             channels,
             samples,
             software,
-        })
+        }))
     }
 
     fn strip_values(tiff: &mut Tiff, e: &Entry) -> Option<Vec<u64>> {
@@ -277,39 +291,5 @@ mod dng {
             return Some(e.value[..len].to_vec());
         }
         tiff.bytes(u64::from(tiff.u32(&e.value)), len)
-    }
-
-    fn oriented(
-        width: usize,
-        height: usize,
-        channels: usize,
-        samples: Vec<u16>,
-        orientation: u16,
-        path: &Path,
-    ) -> Result<(usize, usize, Vec<u16>)> {
-        if orientation == 1 {
-            return Ok((width, height, samples));
-        }
-        let Some(turn) = image::metadata::Orientation::from_exif(orientation as u8) else {
-            bail!("{} has orientation {orientation}", path.display());
-        };
-        let mut image = match channels {
-            1 => image::DynamicImage::ImageLuma16(
-                image::ImageBuffer::from_raw(width as u32, height as u32, samples)
-                    .context("size")?,
-            ),
-            _ => image::DynamicImage::ImageRgb16(
-                image::ImageBuffer::from_raw(width as u32, height as u32, samples)
-                    .context("size")?,
-            ),
-        };
-        image.apply_orientation(turn);
-        let (w, h) = (image.width() as usize, image.height() as usize);
-        let samples = match image {
-            image::DynamicImage::ImageLuma16(b) => b.into_raw(),
-            image::DynamicImage::ImageRgb16(b) => b.into_raw(),
-            _ => unreachable!("turned images keep their sample type"),
-        };
-        Ok((w, h, samples))
     }
 }

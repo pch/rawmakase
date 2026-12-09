@@ -82,6 +82,7 @@ fn register_dust_asset(
         width: W,
         height: H,
         within_contract,
+        unknown: Default::default(),
     }
 }
 
@@ -307,6 +308,7 @@ fn click_on_ring_toggles_exclusion_with_undo_and_does_not_add_spot() {
     let found = crate::develop::retouch::film_dust::found(
         &image,
         &editor.core.document.edit.recipe().film_dust,
+        None,
     )
     .expect("healed cache");
     assert_eq!(found.healed_regions, 1);
@@ -538,17 +540,204 @@ fn shots_film_dust() {
                 });
         },
     );
+
+    // 7. Narrow adjustments panel width (ADJUSTMENTS_MIN) with installed/healed/excluded state.
+    let narrow_specks = three_specks;
+    crate::app::ui::shots::shot(
+        "film-dust-narrow",
+        egui::Vec2::new(crate::app::shell::workspace::ADJUSTMENTS_MIN, 640.),
+        move |e, _| {
+            let image = negative_scan();
+            install_stub_pack(e);
+            let asset = register_dust_asset(&narrow_specks, true);
+            e.core.module = Module::Develop;
+            e.core.document.metadata = Some(image.metadata.clone());
+            e.core.document.set_image(image.clone());
+            e.core.document.edit.setup_mut().negative = Some(negative_for(FilmType::Colour));
+            e.core.document.edit.setup_mut().film_dust = FilmDust {
+                enabled: true,
+                sensitivity: 50.,
+                asset: Some(asset),
+                excluded: vec![[90. / W as f32, 75. / H as f32]],
+                unknown: Default::default(),
+            };
+            e.view.retouch.show_film_dust = true;
+            e.view.set_tool(crate::app::develop::state::Tool::Remove);
+            let recipe = e.core.document.edit.recipe().clone();
+            crate::develop::render_fitted(&image, &recipe, 64, rawmakase_cancel::Cancel::NEVER)
+                .unwrap();
+        },
+        |e, ctx| draw_drawer_in(e, ctx, crate::app::shell::workspace::ADJUSTMENTS_MIN),
+    );
+}
+
+#[test]
+fn the_section_fits_every_panel_width() {
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    let ctx = egui::Context::default();
+    let image = negative_scan();
+    let asset = register_dust_asset(&[([90, 75], 5, 0.94, 6.5)], true);
+    let mut editor = editor_with(&ctx, image.clone(), Some(FilmType::Colour));
+    install_stub_pack(&mut editor);
+    editor.core.document.edit.setup_mut().film_dust = FilmDust {
+        enabled: true,
+        sensitivity: 50.,
+        asset: Some(asset),
+        excluded: vec![[90. / W as f32, 75. / H as f32]],
+        unknown: Default::default(),
+    };
+    let recipe = editor.core.document.edit.recipe().clone();
+    crate::develop::render_fitted(&image, &recipe, 64, rawmakase_cancel::Cancel::NEVER).unwrap();
+
+    let mut crowded = Vec::new();
+    for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
+        let width = panel as f32 - 2. * 8.;
+        let mut tree = None;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 900.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let column =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                        in_drawer(&mut editor, ui)
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            tree = output.platform_output.accesskit_update;
+        }
+        let tree = tree.expect("accessibility is on");
+        crowded.extend(
+            crate::app::testing::crowded_controls(&tree, width)
+                .into_iter()
+                .map(|c| format!("{panel} pt: {c}")),
+        );
+    }
+    crowded.truncate(8);
+    assert!(crowded.is_empty(), "{}", crowded.join("\n"));
+}
+
+#[test]
+fn stale_detection_keeps_referenced_unsaved_asset() {
+    let ctx = egui::Context::default();
+    let image = negative_scan();
+    let mut editor = editor_with(&ctx, image, Some(FilmType::BlackWhite));
+    let asset = register_dust_asset(&[([100, 80], 4, 0.92, 6.0)], true);
+    let id = asset.id.clone();
+    editor.core.document.edit.setup_mut().film_dust = FilmDust {
+        enabled: true,
+        sensitivity: 50.,
+        asset: Some(asset.clone()),
+        excluded: Vec::new(),
+        unknown: Default::default(),
+    };
+    // Simulate a stale second detection returning the same deterministic content ID.
+    let stale_load = editor.core.document.load_id() + 99;
+    editor.film_dust_detected(
+        stale_load,
+        1,
+        Ok(crate::app::develop::film_dust::Detected {
+            asset,
+            candidates: 49,
+        }),
+    );
+    assert!(
+        mask_assets::resolve_dust_map(&id).is_ok(),
+        "stale detection must not evict an unsaved asset still referenced by the live recipe"
+    );
+}
+
+#[test]
+fn detect_is_gated_on_fast_draft_and_protected_edit() {
+    let ctx = egui::Context::default();
+    let mut fast = (*negative_scan()).clone();
+    fast.fast = true;
+    let fast = Arc::new(fast);
+    let mut editor = editor_with(&ctx, fast.clone(), Some(FilmType::BlackWhite));
+    install_stub_pack(&mut editor);
+    assert!(editor.film_dust_detect_unavailable(&fast).is_some());
+    editor.start_film_dust_detection();
+    assert!(!editor.core.document.film_dust_detect.is_running());
+
+    // A full-resolution image becomes available again.
+    let full = negative_scan();
+    editor.core.document.set_image(full.clone());
+    assert!(editor.film_dust_detect_unavailable(&full).is_none());
+}
+
+#[test]
+fn missing_asset_heal_error_stops_retry_loop() {
+    let ctx = egui::Context::default();
+    let image = negative_scan();
+    let mut editor = editor_with(&ctx, image.clone(), Some(FilmType::BlackWhite));
+    editor.core.document.edit.setup_mut().film_dust = FilmDust {
+        enabled: true,
+        sensitivity: 50.,
+        asset: Some(FilmDustAsset {
+            id: format!("sha256:{}", "9".repeat(64)),
+            width: W,
+            height: H,
+            manifest_sha256: "a".repeat(64),
+            within_contract: true,
+            unknown: Default::default(),
+        }),
+        excluded: Vec::new(),
+        unknown: Default::default(),
+    };
+    let dust = editor.core.document.edit.recipe().film_dust.clone();
+    let ir_dust = editor.core.document.edit.recipe().infrared_dust.clone();
+    let ai_key = crate::develop::retouch::film_dust::applies(&image, &dust).unwrap();
+    let ir_key = crate::develop::retouch::infrared::applies(&image, &ir_dust);
+    editor.core.document.film_dust_heal_failed = Some(((ir_key, ai_key), "missing asset".into()));
+    assert!(editor.found_film_dust(&image, &ir_dust, &dust).is_none());
+    assert!(
+        !editor.core.document.film_dust_heal.is_running(),
+        "a recorded missing-asset error must prevent re-spawning the background heal"
+    );
+}
+
+#[test]
+fn turning_off_negative_keeps_active_film_dust_controls_visible() {
+    let ctx = egui::Context::default();
+    let image = negative_scan();
+    let mut editor = editor_with(&ctx, image, Some(FilmType::BlackWhite));
+    let asset = register_dust_asset(&[([100, 80], 4, 0.92, 6.0)], true);
+    editor.core.document.edit.setup_mut().film_dust = FilmDust {
+        enabled: true,
+        sensitivity: 50.,
+        asset: Some(asset),
+        excluded: Vec::new(),
+        unknown: Default::default(),
+    };
+    editor.core.document.edit.setup_mut().negative = None;
+    let tree = controls_frame(&ctx, &mut editor, vec![]);
+    assert!(
+        tree.nodes.iter().any(|(_, n)| n.label() == Some(SWITCH)),
+        "turning off Negative Conversion must not hide active AI Film Dust controls"
+    );
 }
 
 fn draw_drawer(e: &mut Editor, ctx: &egui::Context) {
+    draw_drawer_in(e, ctx, 336.);
+}
+
+fn draw_drawer_in(e: &mut Editor, ctx: &egui::Context, panel_width: f32) {
     let fill = crate::app::ui::theme::palette(ctx).tone(crate::app::ui::design::Tone::WINDOW);
+    let width = panel_width - 2. * 8.;
     egui::Area::new(egui::Id::new("shot-panel"))
         .fixed_pos(egui::Pos2::ZERO)
         .show(ctx, |ui| {
             egui::Frame::side_top_panel(&ctx.global_style())
                 .fill(fill)
                 .show(ui, |ui| {
-                    let size = egui::Vec2::new(320., 600.);
+                    let size = egui::Vec2::new(width, 600.);
                     ui.set_min_size(size);
                     ui.set_max_size(size);
                     in_drawer(e, ui);
@@ -587,6 +776,7 @@ fn live_detect_and_heal_real_scan() {
     let progress = Arc::new(crate::app::develop::film_dust::DetectProgress::default());
     let runtimes = crate::environment::onnx_runtime();
     let t0 = std::time::Instant::now();
+    let wake: crate::app::shell::host::Wake = Arc::new(|| {});
     let detected = crate::app::develop::film_dust::detect_on_image(
         Some(&scan),
         &image,
@@ -594,6 +784,7 @@ fn live_detect_and_heal_real_scan() {
         &runtimes,
         rawmakase_cancel::Cancel::NEVER,
         &progress,
+        &wake,
     )
     .expect("detect_on_image");
     let detect_s = t0.elapsed().as_secs_f64();
@@ -613,11 +804,12 @@ fn live_detect_and_heal_real_scan() {
     crate::develop::quality::prepare_source(&image, &recipe, rawmakase_cancel::Cancel::NEVER)
         .expect("heal scan");
     let heal_s = t1.elapsed().as_secs_f64();
-    let healed = match crate::develop::retouch::film_dust::source_now(&image, &dust) {
+    let healed = match crate::develop::retouch::film_dust::source_now(&image, &image, &dust, None) {
         crate::develop::retouch::film_dust::Source::Ready(im) => im,
         _ => panic!("expected healed image in cache"),
     };
-    let found = crate::develop::retouch::film_dust::found(&image, &dust).expect("found cached");
+    let found =
+        crate::develop::retouch::film_dust::found(&image, &dust, None).expect("found cached");
     eprintln!(
         "LIVE SCAN {}x{}: within_contract={}, candidates={}, healed_regions={}, pixels={}, detect={:.2}s, heal={:.2}s, changed={}",
         image.width,

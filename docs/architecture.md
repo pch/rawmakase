@@ -52,7 +52,7 @@ flowchart TD
     app --> appcore & cli & ctl
     app -->|render, render-batch| core
     appcore --> export & decode & catalog & engine & interop & model & editing
-    appcore --> denoise & fs & exthost & hdrmerge & pano & cli
+    appcore --> denoise & dust & fs & exthost & hdrmerge & pano & cli
     cli --> core & export & decode & denoise & engine & fs & inference & install & interop & model & pack & protocol & s3
     s3 --> cancel
     core --> export & editing
@@ -222,9 +222,10 @@ reads and writes them on a thread of its own, since a store may wait for the use
 unlock it, and sends loaded values to the program in `hello` and
 `setting-changed`; the page, errors, logs and diagnostics never see them.
 
-No value, catalog or rendering crate can reach `rawmakase-inference` or
-`rawmakase-selection`, and the app never reaches the selection models or the
-remote client, so saved masks render without any inference installed and a photo with AI Denoise renders from a
+No value, catalog or rendering crate can reach `rawmakase-inference`,
+`rawmakase-selection` or `rawmakase-dust`, and the app never reaches the
+selection models or the remote client, so saved masks and dust maps render
+without any inference installed and a photo with AI Denoise renders from a
 result handed to it. The app crate re-exports these crates' modules at its root
 (`crate::model`, `crate::xmp`, `crate::catalog`, `crate::develop`…), so paths read
 the same on either side; parsing, persistence and rendering never import the

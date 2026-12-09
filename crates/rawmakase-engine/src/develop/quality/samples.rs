@@ -355,7 +355,13 @@ pub fn curve_input_histogram(
     let reduce = max_edge.saturating_mul(2);
     let reduced = healed_preview(im, r, reduce, cancel)?;
     let ai = ai.filter(|a| a.fits(im)).map(|a| a.reduced(reduce));
-    let resolved = resolve(&reduced, r);
+    // `healed_preview` already healed any active film dust on `im`; leaving it
+    // enabled here would double-heal small photos (<= `reduce`) or redundantly
+    // decode the dust map on large ones.
+    let mut recipe_reduced = (**r).clone();
+    recipe_reduced.film_dust.enabled = false;
+    let valid_reduced = recipe_reduced.checked()?;
+    let resolved = resolve(&reduced, &valid_reduced);
     let source = resolved.source(&reduced, ai.as_ref(), cancel, None)?;
     let r = resolved.recipe.as_ref();
     let g = Geometry::new(&source.image, r, max_edge);

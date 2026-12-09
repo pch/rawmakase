@@ -45,9 +45,12 @@ pub const AREA_SAMPLES_SCHEMA: u32 = 16;
 /// it rather than fail to read the mask component.
 pub const MASK_INVERT_AFTER_SCHEMA: u32 = 17;
 /// The version a recipe using AI Film Dust Removal (a persisted dust map or
-/// non-default setting) is written as: releases before it read up to
+/// non-default setting) is written as in saved envelopes (native presets,
+/// legacy sidecars, CLI `--recipe`): releases before it read up to
 /// [`MASK_INVERT_AFTER_SCHEMA`] and refuse it rather than drop the dust map or
-/// render without healing.
+/// render without healing. Version-7 catalogs write recipes without an
+/// envelope; earlier 0.12.x builds preserve `film_dust` in `Recipe::unknown`
+/// and render the scan untreated.
 pub const FILM_DUST_SCHEMA: u32 = 18;
 /// The newest version this release reads.
 pub const NEWEST: u32 = FILM_DUST_SCHEMA;
@@ -684,5 +687,38 @@ mod tests {
         let read: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
         assert_eq!(read.masks, r.masks);
         const { assert!(super::MASK_INVERT_AFTER_SCHEMA > super::AREA_SAMPLES_SCHEMA) };
+    }
+
+    #[test]
+    fn film_dust_is_saved_as_its_own_schema() {
+        use crate::model::film_dust::{FilmDust, FilmDustAsset};
+        use crate::model::recipe::Recipe;
+        let mut r = Recipe::default();
+        assert_eq!(super::schema_for(&r), super::SCHEMA);
+        r.film_dust = FilmDust {
+            enabled: true,
+            sensitivity: 60.,
+            asset: Some(FilmDustAsset {
+                id: format!("sha256:{}", "c".repeat(64)),
+                width: 640,
+                height: 480,
+                manifest_sha256: "d".repeat(64),
+                within_contract: true,
+                unknown: Default::default(),
+            }),
+            excluded: vec![[0.25, 0.75]],
+            unknown: Default::default(),
+        };
+        assert_eq!(super::schema_for(&r), super::FILM_DUST_SCHEMA);
+        let saved = serde_json::json!({
+            "schema": super::schema_for(&r),
+            "pipeline": super::schema_for(&r),
+            "recipe": r,
+        });
+        assert!(!super::reads(&saved, super::MASK_INVERT_AFTER_SCHEMA));
+        assert!(super::reads(&saved, super::NEWEST));
+        let read: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
+        assert_eq!(read.film_dust, r.film_dust);
+        const { assert!(super::FILM_DUST_SCHEMA > super::MASK_INVERT_AFTER_SCHEMA) };
     }
 }

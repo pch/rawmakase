@@ -64,7 +64,7 @@ pub enum Refusal {
 
 /// One detected dust region in image space, for the Remove drawer overlay and
 /// click-to-exclude hit testing.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Region {
     /// Centre in normalised upright image space (`0..=1`).
     pub centre: [f32; 2],
@@ -72,6 +72,9 @@ pub struct Region {
     pub radius: f32,
     /// True when the user excluded this region from healing.
     pub excluded: bool,
+    /// Image-space exclusion points in `FilmDust::excluded` that matched this
+    /// region (used to re-include elongated regions accurately on click).
+    pub excluded_points: Vec<[f32; 2]>,
 }
 
 /// Summary of what AI Film Dust Removal found and healed on one photo.
@@ -145,9 +148,9 @@ pub(crate) fn cleaned(
     Ok(image)
 }
 
-/// What [`cleaned`] found on `image` for `dust`, once a render or background heal
-/// has produced it; `None` before or while running.
-pub fn found(image: &CameraImage, dust: &FilmDust) -> Option<Arc<Found>> {
+/// What [`cleaned`] found on `image` for `dust` (over `ir_key`), once a render
+/// or background heal has produced it; `None` before or while running.
+pub fn found(image: &CameraImage, dust: &FilmDust, ir_key: Option<u32>) -> Option<Arc<Found>> {
     let key = applies(image, dust)?;
     let recovered = image.recovered.get()?.clone();
     let cached = recovered
@@ -155,7 +158,7 @@ pub fn found(image: &CameraImage, dust: &FilmDust) -> Option<Arc<Found>> {
         .try_film_dust_derived()?
         .downcast::<Cleaned>()
         .ok()?;
-    (cached.key == key).then(|| cached.found.clone())
+    (cached.key == key && cached.ir_key == ir_key).then(|| cached.found.clone())
 }
 
 /// Non-blocking check for the UI thread (mirrors `infrared::source_now`).
@@ -165,7 +168,15 @@ pub enum Source {
     Pending,
 }
 
-pub fn source_now(image: &CameraImage, dust: &FilmDust) -> Source {
+/// Non-blocking lookup of the AI-healed image for `image` (over `after_ir` /
+/// `ir_key`). Returns `Source::Ready(after_ir)` when `dust` produced no active
+/// edits, preserving any Infrared Dust Removal already applied to `after_ir`.
+pub fn source_now(
+    image: &CameraImage,
+    after_ir: &Arc<CameraImage>,
+    dust: &FilmDust,
+    ir_key: Option<u32>,
+) -> Source {
     let Some(key) = applies(image, dust) else {
         return Source::AsIs;
     };
@@ -177,8 +188,8 @@ pub fn source_now(image: &CameraImage, dust: &FilmDust) -> Source {
         .try_film_dust_derived()
         .and_then(|s| s.downcast::<Cleaned>().ok());
     match cached {
-        Some(c) if c.key == key => {
-            Source::Ready(c.image.clone().unwrap_or_else(|| recovered.clone()))
+        Some(c) if c.key == key && c.ir_key == ir_key => {
+            Source::Ready(c.image.clone().unwrap_or_else(|| after_ir.clone()))
         }
         _ => Source::Pending,
     }
@@ -282,18 +293,26 @@ fn heal(
         let centre = frame.to_image(cx, cy);
         let radius_px = ((x1 - x0).max(y1 - y0) as f32 / 2.).max(3.);
         let radius = (x1 - x0).max(y1 - y0) as f32 / 2. / long;
-        let is_excluded = excluded_px.iter().any(|&[ex, ey]| {
-            let hit_circle = (ex - cx).hypot(ey - cy) <= radius_px + 2.;
-            hit_circle
-                || members.iter().any(|&idx| {
-                    let (px, py) = ((idx % w) as f32, (idx / w) as f32);
-                    (ex - px).abs() <= 2. && (ey - py).abs() <= 2.
-                })
-        });
+        let excluded_points: Vec<[f32; 2]> = dust
+            .excluded
+            .iter()
+            .zip(&excluded_px)
+            .filter_map(|(&img_pt, &[ex, ey])| {
+                let hit_circle = (ex - cx).hypot(ey - cy) <= radius_px + 2.;
+                let hit_member = hit_circle
+                    || members.iter().any(|&idx| {
+                        let (px, py) = ((idx % w) as f32, (idx / w) as f32);
+                        (ex - px).abs() <= 2. && (ey - py).abs() <= 2.
+                    });
+                hit_member.then_some(img_pt)
+            })
+            .collect();
+        let is_excluded = !excluded_points.is_empty();
         ui_regions.push(Region {
             centre,
             radius,
             excluded: is_excluded,
+            excluded_points,
         });
         if is_excluded {
             excluded_regions += 1;
@@ -463,6 +482,7 @@ mod tests {
             height: h,
             manifest_sha256: "deadbeef".into(),
             within_contract: true,
+            unknown: Default::default(),
         };
 
         let dust = FilmDust {
@@ -474,9 +494,15 @@ mod tests {
         };
         let healed = cleaned(&img, &img, &dust, None, Cancel::NEVER).unwrap();
         assert!((healed.pixels[(30 * w + 40) as usize][0] - 0.5).abs() < 0.1);
-        let f = found(&img, &dust).unwrap();
+        let f = found(&img, &dust, None).unwrap();
         assert_eq!(f.healed_regions, 1);
         assert_eq!(f.excluded_regions, 0);
+        // A different `ir_key` misses the cache instead of returning stale pixels.
+        assert!(found(&img, &dust, Some(50u32)).is_none());
+        assert!(matches!(
+            source_now(&img, &img, &dust, Some(50u32)),
+            Source::Pending
+        ));
 
         // Exclude the healed region by its centre: pixels stay untouched.
         let excluded = FilmDust {
@@ -485,10 +511,11 @@ mod tests {
         };
         let untouched = cleaned(&img, &img, &excluded, None, Cancel::NEVER).unwrap();
         assert_eq!(untouched.pixels[(30 * w + 40) as usize][0], 0.05);
-        let f2 = found(&img, &excluded).unwrap();
+        let f2 = found(&img, &excluded, None).unwrap();
         assert_eq!(f2.healed_regions, 0);
         assert_eq!(f2.excluded_regions, 1);
         assert!(f2.regions[0].excluded);
+        assert_eq!(f2.regions[0].excluded_points, vec![f.regions[0].centre]);
 
         // At sensitivity 100, the low-contrast speck (contrast 2.0 >= 1.5) is also kept.
         let high = FilmDust {
@@ -496,7 +523,7 @@ mod tests {
             ..dust
         };
         let _ = cleaned(&img, &img, &high, None, Cancel::NEVER).unwrap();
-        let f3 = found(&img, &high).unwrap();
+        let f3 = found(&img, &high, None).unwrap();
         assert_eq!(f3.healed_regions, 2);
     }
 
@@ -512,6 +539,7 @@ mod tests {
                 height: 64,
                 manifest_sha256: "abc".into(),
                 within_contract: true,
+                unknown: Default::default(),
             }),
             ..Default::default()
         };

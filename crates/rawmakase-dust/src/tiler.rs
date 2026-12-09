@@ -107,7 +107,7 @@ pub fn run(
     mut row: impl FnMut(usize, &[f32]),
 ) -> Result<(), InferenceError> {
     let Tiling { tile, overlap } = tiling;
-    if tile == 0 || overlap * 2 >= tile {
+    if tile == 0 || overlap.saturating_mul(2) >= tile {
         return Err(InferenceError::Failed(format!(
             "tiles of {tile} pixels overlapping by {overlap}: the overlap must be under half a tile"
         )));

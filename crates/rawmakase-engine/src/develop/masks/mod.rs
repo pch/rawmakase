@@ -172,11 +172,12 @@ pub fn selection_input(
     cancel: Cancel<'_>,
 ) -> anyhow::Result<crate::rendered::Rendered> {
     let max_edge = SELECTION_INPUT_EDGE;
-    let recipe = selection_input_recipe(user);
+    let mut recipe = selection_input_recipe(user);
     // The model looks at about a megapixel: reduce the sensor image first, as Fit
     // does, instead of developing every pixel only to throw most of them away (a
     // scan's dust healed first, which the reduced copy can't be).
     let reduced = crate::develop::quality::healed_preview(image, &recipe, max_edge, cancel)?;
+    recipe.film_dust.enabled = false;
     crate::develop::render(&reduced, &recipe.checked()?, max_edge, cancel)
 }
 

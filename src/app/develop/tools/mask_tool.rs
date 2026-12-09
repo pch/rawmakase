@@ -1554,24 +1554,25 @@ impl Editor {
         recipe: &mut crate::model::recipe::Recipe,
     ) -> Result<(Arc<crate::camera_data::CameraImage>, DustKeys), SampleDeferred> {
         use crate::develop::retouch::{film_dust, infrared};
-        let ir_dust = infrared::applies(im, &recipe.infrared_dust);
-        let source = match infrared::source_now(im, &recipe.infrared_dust) {
+        let ir_dust_setting = recipe.infrared_dust.clone();
+        let ir_dust = infrared::applies(im, &ir_dust_setting);
+        let source = match infrared::source_now(im, &ir_dust_setting) {
             infrared::Source::AsIs => im.clone(),
             infrared::Source::Ready(healed) => healed,
             infrared::Source::Pending => {
                 self.core.messages.warn(DUST_PENDING);
-                self.heal_infrared_dust(im, &recipe.infrared_dust);
+                self.heal_infrared_dust(im, &ir_dust_setting);
                 return Err(SampleDeferred);
             }
         };
         recipe.infrared_dust = Default::default();
-        let ai_dust = film_dust::applies(&source, &recipe.film_dust);
-        let source = match film_dust::source_now(&source, &recipe.film_dust) {
+        let ai_dust = film_dust::applies(im, &recipe.film_dust);
+        let source = match film_dust::source_now(im, &source, &recipe.film_dust, ir_dust) {
             film_dust::Source::AsIs => source,
             film_dust::Source::Ready(healed) => healed,
             film_dust::Source::Pending => {
                 self.core.messages.warn(DUST_PENDING);
-                self.heal_film_dust(&source, &recipe.film_dust);
+                self.heal_film_dust(im, &ir_dust_setting, &recipe.film_dust);
                 return Err(SampleDeferred);
             }
         };

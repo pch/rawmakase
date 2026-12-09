@@ -225,10 +225,18 @@ fn masks_changed(generator: &Offer) -> String {
 pub(in crate::app) fn content(recipe: &Recipe) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let dust = &recipe.infrared_dust;
+    let ai_dust = &recipe.film_dust;
     serde_json::to_string(&(
         &recipe.retouch,
         &recipe.red_eye,
         dust.enabled.then(|| dust.threshold().to_bits()),
+        ai_dust.enabled.then(|| {
+            (
+                ai_dust.asset_id(),
+                ai_dust.sensitivity.to_bits(),
+                &ai_dust.excluded,
+            )
+        }),
         recipe.camera_exposure.to_bits(),
         [
             crate::model::panels::Panel::SpotRemoval,

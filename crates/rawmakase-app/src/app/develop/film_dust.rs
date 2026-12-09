@@ -51,12 +51,16 @@ impl DetectProgress {
     }
 }
 
-/// The AI Film Dust model pack on disk and any install/removal in progress.
+/// The AI Film Dust model pack on disk and any install/removal or detection in progress.
 pub struct Installer {
     dir: PathBuf,
     seen: std::cell::Cell<Option<(std::time::Instant, bool)>>,
     progress: Option<Arc<Progress>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Active or recently cancelled ONNX detection threads, joined before model
+    /// removal and under the shared exit deadline so ONNX Runtime never tears down
+    /// underneath a running call.
+    detect_threads: Vec<std::thread::JoinHandle<()>>,
     removing: bool,
     failed: Option<String>,
 }
@@ -68,9 +72,15 @@ impl Installer {
             seen: Default::default(),
             progress: None,
             thread: None,
+            detect_threads: Vec::new(),
             removing: false,
             failed: None,
         }
+    }
+    /// Tracks an ONNX detection thread so shutdown and model removal wait for it.
+    pub fn track_detect(&mut self, handle: std::thread::JoinHandle<()>) {
+        self.detect_threads.retain(|h| !h.is_finished());
+        self.detect_threads.push(handle);
     }
     /// Default pack directory under this computer's local data folder.
     pub fn default_dir() -> PathBuf {
@@ -156,7 +166,13 @@ impl Installer {
     }
     pub fn stop(&mut self) -> Vec<Stopping> {
         self.cancel();
-        vec![Stopping::new(self.thread.take())]
+        let mut stopping = vec![Stopping::new(self.thread.take())];
+        stopping.extend(
+            self.detect_threads
+                .drain(..)
+                .map(|h| Stopping::new(Some(h))),
+        );
+        stopping
     }
     pub fn remove(&mut self, tx: Sender<Event>, wake: Wake) {
         if self.busy() || !self.installed() {
@@ -164,10 +180,16 @@ impl Installer {
         }
         self.removing = true;
         let dir = self.dir.clone();
+        let pending = std::mem::take(&mut self.detect_threads);
         crate::app::task::spawn(
             tx,
             wake,
             move |tx| {
+                // Wait for any cancelled detection thread to drop its ONNX session
+                // before deleting the model files from disk.
+                for handle in pending {
+                    let _ = handle.join();
+                }
                 let result = std::fs::remove_dir_all(&dir)
                     .or_else(|e| {
                         if e.kind() == std::io::ErrorKind::NotFound {
@@ -211,6 +233,7 @@ pub fn detect_on_image(
     runtime_candidates: &[PathBuf],
     cancel: Cancel<'_>,
     progress: &Arc<DetectProgress>,
+    wake: &Wake,
 ) -> Result<Detected, String> {
     let pack = Pack::open(pack_dir).map_err(|e| e.to_string())?;
     let manifest_sha256 = pack.digest.clone();
@@ -237,6 +260,7 @@ pub fn detect_on_image(
     let mut model = DustModel::load(pack, &options).map_err(|e| e.to_string())?;
     let mut on_progress = |done: usize, total: usize| {
         progress.set(done, total);
+        wake();
     };
     let confidence = tiler::run_frame_channels(
         &mut model,
@@ -272,6 +296,9 @@ pub fn detect_on_image(
         candidates,
     };
     let bitmap = dust_maps::encode(&map).map_err(|e| format!("{e:#}"))?;
+    cancel
+        .check("Detection cancelled")
+        .map_err(|e| e.to_string())?;
     let id = mask_assets::register(bitmap).map_err(|e| format!("{e:#}"))?;
     Ok(Detected {
         asset: FilmDustAsset {
@@ -280,6 +307,7 @@ pub fn detect_on_image(
             height: image.height,
             manifest_sha256,
             within_contract,
+            unknown: Default::default(),
         },
         candidates: count,
     })
@@ -302,30 +330,33 @@ fn prepare_inputs(
     input_channels: usize,
     cancel: Cancel<'_>,
 ) -> Result<PreparedInputs, String> {
-    if let Some(p) = path
-        && let Ok(Some(scan)) = crate::raster::scanner::read_contract(p, cancel)
-        && (scan.width, scan.height) == (image.width, image.height)
-    {
-        if input_channels == 3
-            && let (Some(rgb), Some(values)) = (
-                intensity::rgb_from_samples(&scan.samples, scan.channels),
-                intensity::from_samples(&scan.samples, scan.channels),
-            )
-        {
-            return Ok(PreparedInputs {
-                model_input: rgb,
-                intensity: Some(values),
-                within_contract: true,
-            });
-        }
-        if input_channels == 1
-            && let Some(values) = intensity::from_samples(&scan.samples, scan.channels)
-        {
-            return Ok(PreparedInputs {
-                model_input: values,
-                intensity: None,
-                within_contract: true,
-            });
+    if let Some(p) = path {
+        match crate::raster::scanner::read_contract(p, cancel) {
+            Ok(Some(scan)) if (scan.width, scan.height) == (image.width, image.height) => {
+                if input_channels == 3
+                    && let (Some(rgb), Some(values)) = (
+                        intensity::rgb_from_samples(&scan.samples, scan.channels),
+                        intensity::from_samples(&scan.samples, scan.channels),
+                    )
+                {
+                    return Ok(PreparedInputs {
+                        model_input: rgb,
+                        intensity: Some(values),
+                        within_contract: true,
+                    });
+                }
+                if input_channels == 1
+                    && let Some(values) = intensity::from_samples(&scan.samples, scan.channels)
+                {
+                    return Ok(PreparedInputs {
+                        model_input: values,
+                        intensity: None,
+                        within_contract: true,
+                    });
+                }
+            }
+            Err(_) if cancel.is_cancelled() => return Err("Detection cancelled".into()),
+            Ok(_) | Err(_) => {}
         }
     }
     if !image.metadata.is_rendered() {

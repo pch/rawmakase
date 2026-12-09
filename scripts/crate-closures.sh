@@ -22,7 +22,7 @@ native="rawmakase-decode|rawmakase-raw|$c_imaging"
 # The ONNX Runtime binding opens a library at run time. Only the app composes it: no
 # value, file-format, catalog or rendering crate may reach it or the selection models
 # built on it, so saved masks render without any inference installed.
-inference='rawmakase-inference|rawmakase-selection|ort.*'
+inference='rawmakase-inference|rawmakase-selection|rawmakase-dust|ort.*'
 leaf="rawmakase|wgpu.*|naga|$gui|$native|$inference"
 status=0
 # `check crate forbidden [allowed]` with every feature on; FEATURES, when set,
@@ -103,7 +103,7 @@ FEATURES=edit,export,gpu-metal,gpu-vulkan,gpu-dx12 check rawmakase-core "$infere
 # its GUI/windowing stack, its file chooser, SQLite/catalogs, the edit session,
 # extensions, selection models, merge tools, or C imaging libraries. wgpu stays
 # linked through the engine (docs/headless-plan.md).
-check rawmakase-cli "rawmakase|rawmakase-app|rawmakase-catalog|rawmakase-editing|rawmakase-extensions|rawmakase-extension.*|rawmakase-selection|rawmakase-remote|rawmakase-ai-masks|rawmakase-mcp|rawmakase-midi|rawmakase-ctl|rawmakase-hdr-merge|rawmakase-pano|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|$gui|$c_imaging"
+check rawmakase-cli "rawmakase|rawmakase-app|rawmakase-catalog|rawmakase-editing|rawmakase-extensions|rawmakase-extension.*|rawmakase-selection|rawmakase-dust|rawmakase-remote|rawmakase-ai-masks|rawmakase-mcp|rawmakase-midi|rawmakase-ctl|rawmakase-hdr-merge|rawmakase-pano|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|$gui|$c_imaging"
 # Headless desktop application core (`rawmakase-app`): never the root binary/UI
 # crate, its GUI/windowing stack (`egui`, `eframe`, `winit`, `rfd`, `emath`,
 # `ecolor`, GUI `fastframe-*` crates — `fastframe-update` stays allowed),
@@ -127,12 +127,12 @@ check rawmakase-pano "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-den
 # and knows no workspace crate but the cancellation token and the pack record
 # (not the selection models or the remote worker built on it), and no window,
 # GPU or imaging library.
-check rawmakase-inference "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase-engine|rawmakase-export|rawmakase-interop|rawmakase-decode|rawmakase-protocol|rawmakase-selection|rawmakase-remote|wgpu.*|naga|$gui|$native"
+check rawmakase-inference "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase-engine|rawmakase-export|rawmakase-interop|rawmakase-decode|rawmakase-protocol|rawmakase-selection|rawmakase-dust|rawmakase-remote|wgpu.*|naga|$gui|$native"
 # AI Denoise's service sits on inference and decoding: no app, catalog,
 # export, selection model, installer or HTTP client (whether its pack is
 # installed is rawmakase-pack's to answer), window, GUI or C imaging library. It
 # reaches wgpu only through the renderer, whose decoded-image types it passes on.
-check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-selection|rawmakase-remote|rawmakase-install|ureq|rustls.*|$gui|$c_imaging"
+check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-selection|rawmakase-dust|rawmakase-remote|rawmakase-install|ureq|rustls.*|$gui|$c_imaging"
 # What RAWmakase downloads on request is checked and put in a folder its
 # caller names: no workspace crate but the model and the pack record, and no
 # inference, GPU, GUI or native imaging library (an HTTPS client brings ring,
@@ -142,6 +142,10 @@ check rawmakase-install "rawmakase|rawmakase-inference|rawmakase-selection|rawma
 # inference, the cancellation token and the pack record, and no edit, catalog,
 # renderer, decoder, extension host, window, GPU or imaging library.
 check rawmakase-selection "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase-engine|rawmakase-export|rawmakase-interop|rawmakase-decode|rawmakase-protocol|rawmakase-remote|rawmakase-extension.*|wgpu.*|naga|$gui|$native"
+# The film dust detector sits on inference, the cancellation token and the pack
+# record alone: no edit, catalog, renderer, decoder, extension host, window, GPU
+# or imaging library.
+check rawmakase-dust "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase-engine|rawmakase-export|rawmakase-interop|rawmakase-decode|rawmakase-protocol|rawmakase-selection|rawmakase-remote|rawmakase-extension.*|wgpu.*|naga|$gui|$native"
 # The remote worker and its client sit on top of the selection models and inference (and the cancellation token) alone: the protocol
 # and the worker know no catalog, renderer, GUI or native library, and only the
 # AI masks extension composes the client.

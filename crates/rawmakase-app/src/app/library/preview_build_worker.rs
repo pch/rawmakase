@@ -327,7 +327,11 @@ pub fn develop(
 /// Straighten Auto still to be worked out always takes the full decode, which
 /// Develop measures on, and completing it can shrink the photo (Constrain Crop).
 pub fn needs_full(recipe: &Recipe, m: &Metadata, edge: u32) -> bool {
-    if edge == 0 || recipe.upright.needs_analysis() || recipe.straighten_pending() {
+    if edge == 0
+        || recipe.upright.needs_analysis()
+        || recipe.straighten_pending()
+        || (recipe.film_dust.enabled && recipe.film_dust.asset.is_some())
+    {
         return true;
     }
     let g = crate::develop::Geometry::for_metadata(m, recipe);

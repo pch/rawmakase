@@ -224,6 +224,7 @@ pub enum Event {
     FilmDustHealed {
         id: u64,
         generation: u64,
+        error: Option<String>,
     },
     /// An Auto estimate for the photo loaded as `id`; for the Negative panel's, whether
     /// the crop seems to hold part of the film holder.

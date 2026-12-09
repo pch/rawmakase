@@ -30,7 +30,13 @@ impl Editor {
         let Some(im) = self.core.document.full().cloned() else {
             return;
         };
-        if self.core.document.edit.recipe().negative.is_none() {
+        let recipe = self.core.document.edit.recipe();
+        let detecting = self.core.document.film_dust_detect.is_running();
+        if recipe.negative.is_none()
+            && !recipe.film_dust.enabled
+            && recipe.film_dust.asset.is_none()
+            && !detecting
+        {
             return;
         }
 
@@ -38,12 +44,13 @@ impl Editor {
         let mut draft = self.begin_draft();
         let mut step = crate::app::develop::step_name::StepName::default();
         let mut dust = draft.film_dust.clone();
+        let ir_dust = draft.infrared_dust.clone();
         crate::app::ui::widgets::take_peeked(ui);
 
         let installed = self.core.film_dust_model.installed();
         let install_progress = self.core.film_dust_model.progress();
         let install_failure = self.core.film_dust_model.failure().map(str::to_string);
-        let detecting = self.core.document.film_dust_detect.is_running();
+        let detect_unavailable = self.film_dust_detect_unavailable(&im);
         let detect_progress = self
             .core
             .document
@@ -59,7 +66,10 @@ impl Editor {
         let mut want_remove_model = false;
 
         indented(ui, |ui| {
-            let can_toggle = dust.asset.is_some() || installed || dust.enabled;
+            let can_toggle = !self.core.document.edit.save_state().is_protected()
+                && (dust.asset.is_some()
+                    || (installed && detect_unavailable.is_none())
+                    || dust.enabled);
             ui.add_enabled_ui(can_toggle, |ui| {
                 if crate::app::ui::widgets::switch(ui, dust.enabled, "Remove dust (AI)")
                     .on_hover_text(
@@ -73,11 +83,16 @@ impl Editor {
                         "AI Film Dust Removal".into(),
                         if dust.enabled { "On" } else { "Off" }.into(),
                     );
-                    if dust.enabled && dust.asset.is_none() && installed && !detecting {
+                    if dust.enabled
+                        && dust.asset.is_none()
+                        && installed
+                        && !detecting
+                        && detect_unavailable.is_none()
+                    {
                         want_detect = true;
                     }
                 }
-                ui.label("Remove dust (AI)");
+                ui.add(egui::Label::new("Remove dust (AI)").wrap());
             });
         });
 
@@ -114,73 +129,81 @@ impl Editor {
         if installed {
             ui.add_space(space::XS);
             indented(ui, |ui| {
-                let palette = theme::palette(ui.ctx());
-                ui.spacing_mut().button_padding = egui::vec2(space::M, space::XXS);
-                if detecting {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new("Cancel")
-                                    .size(crate::app::ui::design::text::SMALL),
+                ui.horizontal_wrapped(|ui| {
+                    let palette = theme::palette(ui.ctx());
+                    ui.spacing_mut().button_padding = egui::vec2(space::M, space::XXS);
+                    if detecting {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Cancel")
+                                        .size(crate::app::ui::design::text::SMALL),
+                                )
+                                .min_size(egui::vec2(0., 22.)),
                             )
-                            .min_size(egui::vec2(0., 22.)),
-                        )
-                        .on_hover_text("Stop dust detection on this photo")
-                        .clicked()
+                            .on_hover_text("Stop dust detection on this photo")
+                            .clicked()
+                        {
+                            want_cancel_detect = true;
+                        }
+                    } else {
+                        let label = if dust.asset.is_some() {
+                            "Re-detect"
+                        } else {
+                            "Detect dust"
+                        };
+                        let clicked = ui
+                            .add_enabled_ui(detect_unavailable.is_none(), |ui| {
+                                if dust.asset.is_none() {
+                                    ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new(label)
+                                                .size(crate::app::ui::design::text::SMALL)
+                                                .color(palette.on_accent()),
+                                        )
+                                        .fill(palette.accent())
+                                        .min_size(egui::vec2(0., 22.)),
+                                    )
+                                    .on_hover_text("Run local AI dust detection on this negative")
+                                    .clicked()
+                                } else {
+                                    ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new(label)
+                                                .size(crate::app::ui::design::text::SMALL),
+                                        )
+                                        .min_size(egui::vec2(0., 22.)),
+                                    )
+                                    .on_hover_text(
+                                        "Run local AI dust detection again on this negative",
+                                    )
+                                    .clicked()
+                                }
+                            })
+                            .inner;
+                        if clicked {
+                            want_detect = true;
+                        }
+                    }
+                    if !detecting
+                        && !self.core.film_dust_model.busy()
+                        && ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Remove model")
+                                        .size(crate::app::ui::design::text::SMALL),
+                                )
+                                .min_size(egui::vec2(0., 22.)),
+                            )
+                            .on_hover_text(
+                                "Delete the AI dust model from this computer; saved edits keep \
+                                 their dust maps",
+                            )
+                            .clicked()
                     {
-                        want_cancel_detect = true;
+                        want_remove_model = true;
                     }
-                } else {
-                    let label = if dust.asset.is_some() {
-                        "Re-detect"
-                    } else {
-                        "Detect dust"
-                    };
-                    let clicked = if dust.asset.is_none() {
-                        ui.add(
-                            egui::Button::new(
-                                egui::RichText::new(label)
-                                    .size(crate::app::ui::design::text::SMALL)
-                                    .color(palette.on_accent()),
-                            )
-                            .fill(palette.accent())
-                            .min_size(egui::vec2(0., 22.)),
-                        )
-                        .on_hover_text("Run local AI dust detection on this negative")
-                        .clicked()
-                    } else {
-                        ui.add(
-                            egui::Button::new(
-                                egui::RichText::new(label)
-                                    .size(crate::app::ui::design::text::SMALL),
-                            )
-                            .min_size(egui::vec2(0., 22.)),
-                        )
-                        .on_hover_text("Run local AI dust detection again on this negative")
-                        .clicked()
-                    };
-                    if clicked {
-                        want_detect = true;
-                    }
-                }
-                if !detecting
-                    && !self.core.film_dust_model.busy()
-                    && ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new("Remove model")
-                                    .size(crate::app::ui::design::text::SMALL),
-                            )
-                            .min_size(egui::vec2(0., 22.)),
-                        )
-                        .on_hover_text(
-                            "Delete the AI dust model from this computer; saved edits keep their \
-                             dust maps",
-                        )
-                        .clicked()
-                {
-                    want_remove_model = true;
-                }
+                });
             });
         }
 
@@ -198,6 +221,7 @@ impl Editor {
                     None,
                 );
                 indented(ui, |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                     ui.checkbox(&mut self.view.retouch.show_film_dust, "Show detected dust")
                         .on_hover_text(
                             "Outline detected dust on the photo; click any ring to exclude or \
@@ -206,8 +230,15 @@ impl Editor {
                 });
                 if !dust.excluded.is_empty() {
                     indented(ui, |ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(space::M, space::XXS);
                         if ui
-                            .small_button("Reset exclusions")
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Reset exclusions")
+                                        .size(crate::app::ui::design::text::SMALL),
+                                )
+                                .min_size(egui::vec2(0., 22.)),
+                            )
                             .on_hover_text("Include all manually excluded dust detections again")
                             .clicked()
                         {
@@ -219,21 +250,30 @@ impl Editor {
             });
         }
 
-        let found = self.found_film_dust(&im, &dust);
+        let found = self.found_film_dust(&im, &ir_dust, &dust);
+        let heal_error = self
+            .film_dust_heal_error(&im, &ir_dust, &dust)
+            .map(str::to_string);
         if let Some(err) = &detect_error {
+            indented(ui, |ui| warning(ui, err));
+        } else if let Some(err) = &heal_error {
             indented(ui, |ui| warning(ui, err));
         }
         if installed || has_asset || detecting {
-            hint(
-                ui,
-                &status(
-                    &dust,
-                    installed,
-                    detecting,
-                    detect_progress,
-                    found.as_deref(),
-                ),
-            );
+            let line = status(StatusCtx {
+                dust: &dust,
+                installed,
+                detecting,
+                detect_progress,
+                found: found.as_deref(),
+                detect_unavailable,
+                heal_failed: heal_error.is_some(),
+                opened_from_copy: self.core.document.opened_from_copy(),
+                is_fast: im.fast,
+            });
+            if !line.is_empty() {
+                hint(ui, &line);
+            }
         }
 
         draft.film_dust = dust;
@@ -260,6 +300,7 @@ impl Editor {
         } else if want_cancel_install {
             self.core.film_dust_model.cancel();
         } else if want_remove_model {
+            self.cancel_film_dust_detection();
             self.core
                 .film_dust_model
                 .remove(self.core.tx.clone(), self.core.wake.clone());
@@ -276,6 +317,23 @@ impl Editor {
         ui.add_space(space::M);
     }
 
+    /// Why AI film dust detection cannot run on `im` right now, if any.
+    pub(in crate::app) fn film_dust_detect_unavailable(
+        &self,
+        im: &CameraImage,
+    ) -> Option<&'static str> {
+        if self.core.document.opened_from_copy() {
+            return Some("Connect the original file to detect dust.");
+        }
+        if self.core.document.edit.save_state().is_protected() {
+            return Some("This edit is protected and cannot be changed.");
+        }
+        if im.fast {
+            return Some("Waiting for the full-resolution photo…");
+        }
+        None
+    }
+
     /// Starts off-thread AI film dust detection on the open full-resolution image.
     pub(in crate::app) fn start_film_dust_detection(&mut self) {
         let Some(pack_dir) = self.core.film_dust_model.path() else {
@@ -284,6 +342,9 @@ impl Editor {
         let Some(im) = self.core.document.full().cloned() else {
             return;
         };
+        if self.film_dust_detect_unavailable(&im).is_some() {
+            return;
+        }
         let path = self.core.document.path.clone();
         let id = self.core.document.load_id();
         let (generation, cancel) = self.core.document.film_dust_detect.start();
@@ -291,38 +352,62 @@ impl Editor {
         self.core.document.film_dust_progress = Some(progress.clone());
         self.core.document.film_dust_error = None;
         let runtimes = crate::environment::onnx_runtime();
-        crate::app::task::spawn(
-            self.core.tx.clone(),
-            self.core.wake.clone(),
-            move |tx| {
-                let result = crate::app::develop::film_dust::detect_on_image(
-                    path.as_deref(),
-                    &im,
-                    &pack_dir,
-                    &runtimes,
-                    rawmakase_cancel::Cancel::new(&cancel),
-                    &progress,
-                );
+        let tx = self.core.tx.clone();
+        let wake = self.core.wake.clone();
+        let spawned = std::thread::Builder::new()
+            .name("film-dust-detect".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::app::develop::film_dust::detect_on_image(
+                        path.as_deref(),
+                        &im,
+                        &pack_dir,
+                        &runtimes,
+                        rawmakase_cancel::Cancel::new(&cancel),
+                        &progress,
+                        &wake,
+                    )
+                }))
+                .unwrap_or_else(|_| Err("AI film dust detection stopped unexpectedly".into()));
                 let _ = tx.send(crate::app::worker::Event::FilmDustDetected {
                     id,
                     generation,
                     result,
                 });
-            },
-            move |tx, message| {
-                let _ = tx.send(crate::app::worker::Event::FilmDustDetected {
-                    id,
-                    generation,
-                    result: Err(message),
-                });
-            },
-        );
+                wake();
+            });
+        match spawned {
+            Ok(handle) => self.core.film_dust_model.track_detect(handle),
+            Err(e) => {
+                self.core.document.film_dust_detect.finish(generation);
+                self.core.document.film_dust_progress = None;
+                self.core.document.film_dust_error =
+                    Some(format!("Could not start dust detection: {e}"));
+            }
+        }
     }
 
     /// Cancels an in-flight AI film dust detection on the open photo.
     pub(in crate::app) fn cancel_film_dust_detection(&mut self) {
         self.core.document.film_dust_detect.invalidate();
         self.core.document.film_dust_progress = None;
+    }
+
+    /// Whether `id` is still referenced by the open photo's recipe, History, or Before.
+    fn film_dust_asset_referenced(&self, id: &str) -> bool {
+        let edit = &self.core.document.edit;
+        edit.recipe().mask_asset_ids().any(|i| i == id)
+            || edit
+                .history()
+                .saved(edit.recipe())
+                .mask_asset_ids()
+                .contains(id)
+            || self
+                .core
+                .document
+                .before
+                .as_ref()
+                .is_some_and(|r| r.mask_asset_ids().any(|i| i == id))
     }
 
     /// Handles a completed AI film dust detection event from the worker.
@@ -335,7 +420,9 @@ impl Editor {
         if id != self.core.document.load_id()
             || !self.core.document.film_dust_detect.counts(generation)
         {
-            if let Ok(done) = result {
+            if let Ok(done) = result
+                && !self.film_dust_asset_referenced(&done.asset.id)
+            {
                 crate::storage::mask_assets::discard_unsaved(&done.asset.id);
             }
             return;
@@ -345,6 +432,7 @@ impl Editor {
         match result {
             Ok(done) => {
                 self.core.document.film_dust_error = None;
+                self.core.document.film_dust_heal_failed = None;
                 let asset = done.asset;
                 self.change_edit(
                     Some(crate::app::history::Step::new(
@@ -366,24 +454,62 @@ impl Editor {
         }
     }
 
-    /// What AI Film Dust Removal found on `im` for `dust`; starts a background heal
-    /// when no render has produced it yet.
+    /// Non-cancelled failure recorded for `(ir_dust, dust)` on `im`, if any.
+    fn film_dust_heal_error(
+        &self,
+        im: &CameraImage,
+        ir_dust: &crate::model::infrared_dust::InfraredDust,
+        dust: &FilmDust,
+    ) -> Option<&str> {
+        let key = (
+            crate::develop::retouch::infrared::applies(im, ir_dust),
+            crate::develop::retouch::film_dust::applies(im, dust)?,
+        );
+        self.core
+            .document
+            .film_dust_heal_failed
+            .as_ref()
+            .filter(|(failed_key, _)| *failed_key == key)
+            .map(|(_, why)| why.as_str())
+    }
+
+    /// What AI Film Dust Removal found on `im` for `(ir_dust, dust)`; starts a
+    /// background heal when no render has produced it yet (unless this key already
+    /// failed with an asset error).
     pub(in crate::app) fn found_film_dust(
         &mut self,
         im: &Arc<CameraImage>,
+        ir_dust: &crate::model::infrared_dust::InfraredDust,
         dust: &FilmDust,
     ) -> Option<Arc<Found>> {
-        crate::develop::retouch::film_dust::applies(im, dust)?;
-        let found = crate::develop::retouch::film_dust::found(im, dust);
-        if found.is_none() && !self.preview.task.is_running() {
-            self.heal_film_dust(im, dust);
+        let ai_key = crate::develop::retouch::film_dust::applies(im, dust)?;
+        let ir_key = crate::develop::retouch::infrared::applies(im, ir_dust);
+        let found = crate::develop::retouch::film_dust::found(im, dust, ir_key);
+        let failed = self
+            .core
+            .document
+            .film_dust_heal_failed
+            .as_ref()
+            .is_some_and(|(k, _)| *k == (ir_key, ai_key));
+        if found.is_none() && !failed && !self.preview.task.is_running() {
+            self.heal_film_dust(im, ir_dust, dust);
         }
         found
     }
 
-    /// Heals `im` of its AI-detected dust off the UI thread when no render has made it.
-    pub(in crate::app) fn heal_film_dust(&mut self, im: &Arc<CameraImage>, dust: &FilmDust) {
-        let key = crate::develop::retouch::film_dust::applies(im, dust);
+    /// Heals `im` of its AI-detected dust (over `ir_dust`) off the UI thread when no
+    /// render has made it.
+    pub(in crate::app) fn heal_film_dust(
+        &mut self,
+        im: &Arc<CameraImage>,
+        ir_dust: &crate::model::infrared_dust::InfraredDust,
+        dust: &FilmDust,
+    ) {
+        let Some(ai_key) = crate::develop::retouch::film_dust::applies(im, dust) else {
+            return;
+        };
+        let ir_key = crate::develop::retouch::infrared::applies(im, ir_dust);
+        let key = Some((ir_key, ai_key));
         let document = &mut self.core.document;
         if document.film_dust_heal.is_running() && document.film_dust_heal_for == key {
             return;
@@ -393,6 +519,7 @@ impl Editor {
         let id = document.load_id();
         let im = im.clone();
         let recipe = crate::model::recipe::Recipe {
+            infrared_dust: ir_dust.clone(),
             film_dust: dust.clone(),
             ..Default::default()
         };
@@ -400,15 +527,30 @@ impl Editor {
             self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
-                let _ = crate::develop::quality::prepare_source(
+                let error = match crate::develop::quality::prepare_source(
                     &im,
                     &recipe,
                     rawmakase_cancel::Cancel::new(&cancel),
-                );
-                let _ = tx.send(crate::app::worker::Event::FilmDustHealed { id, generation });
+                ) {
+                    Ok(()) => None,
+                    Err(e) if cancel.load(std::sync::atomic::Ordering::Relaxed) => {
+                        let _ = e;
+                        None
+                    }
+                    Err(e) => Some(format!("{e:#}")),
+                };
+                let _ = tx.send(crate::app::worker::Event::FilmDustHealed {
+                    id,
+                    generation,
+                    error,
+                });
             },
-            move |tx, _| {
-                let _ = tx.send(crate::app::worker::Event::FilmDustHealed { id, generation });
+            move |tx, message| {
+                let _ = tx.send(crate::app::worker::Event::FilmDustHealed {
+                    id,
+                    generation,
+                    error: Some(message),
+                });
             },
         );
     }
@@ -423,6 +565,7 @@ impl Editor {
         let [cx, cy] = frame.to_source(region.centre);
         let radius_px = (region.radius * long).max(3.);
         if region.excluded {
+            let matched = region.excluded_points;
             self.change_edit(
                 Some(crate::app::history::Step::new(
                     "AI Film Dust Removal",
@@ -430,6 +573,11 @@ impl Editor {
                 )),
                 |r| {
                     r.film_dust.excluded.retain(|p| {
+                        if matched.iter().any(|m| {
+                            m[0].to_bits() == p[0].to_bits() && m[1].to_bits() == p[1].to_bits()
+                        }) {
+                            return false;
+                        }
                         let [ex, ey] = frame.to_source(*p);
                         (ex - cx).hypot(ey - cy) > radius_px + 4.
                     });
@@ -455,13 +603,30 @@ impl Editor {
     }
 }
 
-fn status(
-    dust: &FilmDust,
+struct StatusCtx<'a> {
+    dust: &'a FilmDust,
     installed: bool,
     detecting: bool,
     detect_progress: Option<(usize, usize)>,
-    found: Option<&Found>,
-) -> String {
+    found: Option<&'a Found>,
+    detect_unavailable: Option<&'a str>,
+    heal_failed: bool,
+    opened_from_copy: bool,
+    is_fast: bool,
+}
+
+fn status(ctx: StatusCtx<'_>) -> String {
+    let StatusCtx {
+        dust,
+        installed,
+        detecting,
+        detect_progress,
+        found,
+        detect_unavailable,
+        heal_failed,
+        opened_from_copy,
+        is_fast,
+    } = ctx;
     use crate::app::formatting::plural;
     if detecting {
         return match detect_progress {
@@ -471,7 +636,13 @@ fn status(
             _ => "Detecting dust…".into(),
         };
     }
+    if heal_failed {
+        return String::new();
+    }
     if dust.asset.is_none() {
+        if let Some(reason) = detect_unavailable {
+            return reason.into();
+        }
         return if installed {
             "Click Detect dust to find dust and hairs on this negative.".into()
         } else {
@@ -483,6 +654,13 @@ fn status(
     }
     if !dust.enabled {
         return "Turn on to heal detected dust.".into();
+    }
+    if is_fast {
+        return if opened_from_copy {
+            "Dust map kept; reconnect the original file to heal.".into()
+        } else {
+            "Healing dust once the full photo loads…".into()
+        };
     }
     let Some(found) = found else {
         return "Healing dust…".into();

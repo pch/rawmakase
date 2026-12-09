@@ -167,7 +167,7 @@ impl Editor {
         let hovered = pointer.and_then(hit);
         let command = ui.input(|i| i.modifiers.command);
         let film_dust_found = (!generating && self.view.retouch.show_film_dust)
-            .then(|| self.found_film_dust(&im, &recipe.film_dust))
+            .then(|| self.found_film_dust(&im, &recipe.infrared_dust, &recipe.film_dust))
             .flatten();
         let hit_film_dust = |pos: Pos2| -> Option<usize> {
             film_dust_found.as_deref().and_then(|found| {
@@ -276,7 +276,7 @@ impl Editor {
                     if let Some(idx) = hit_film_dust(pos)
                         && let Some(found) = film_dust_found.as_deref()
                     {
-                        self.toggle_film_dust_exclusion(found.regions[idx]);
+                        self.toggle_film_dust_exclusion(found.regions[idx].clone());
                     } else {
                         self.add_spot(to_image(pos), [f32::NAN; 2], false);
                     }

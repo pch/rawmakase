@@ -187,12 +187,19 @@ impl Editor {
                     generation,
                     result,
                 } => self.film_dust_detected(id, generation, result),
-                Event::FilmDustHealed { id, generation }
-                    if id == self.core.document.load_id()
-                        && self.core.document.film_dust_heal.id() == generation =>
+                Event::FilmDustHealed {
+                    id,
+                    generation,
+                    error,
+                } if id == self.core.document.load_id()
+                    && self.core.document.film_dust_heal.id() == generation =>
                 {
                     self.core.document.film_dust_heal.finish(generation);
-                    self.core.document.film_dust_heal_for = None;
+                    let key = self.core.document.film_dust_heal_for.take();
+                    self.core.document.film_dust_heal_failed = match (key, error) {
+                        (Some(k), Some(why)) => Some((k, why)),
+                        _ => None,
+                    };
                     self.context.request_repaint();
                 }
                 Event::Upright {

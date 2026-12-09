@@ -232,6 +232,10 @@ mod tests {
         assert_eq!(kind(anyhow::Error::new(raster)), raster_missing);
         let patch = mask_assets::AssetError::PatchMissing("abc".into());
         assert_eq!(kind(anyhow::Error::new(patch)), raster_missing);
+        let dust = mask_assets::AssetError::DustMissing("abc".into());
+        assert_eq!(kind(anyhow::Error::new(dust)), raster_missing);
+        let dust_corrupt = mask_assets::AssetError::DustCorrupt("abc".into(), "short".into());
+        assert_eq!(kind(anyhow::Error::new(dust_corrupt)), ErrorKind::Other);
         let damaged = mask_assets::AssetError::Corrupt("abc".into(), "short".into());
         assert_eq!(kind(anyhow::Error::new(damaged)), ErrorKind::Other);
         let asset = recipe_assets::AssetError::NoSource;

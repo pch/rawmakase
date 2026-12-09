@@ -391,3 +391,36 @@ fn sidecar_xmp_beside_relative_source_changes_digest_from_preset_xmp() {
     assert_ne!(sidecar_job.render_digest, preset_job.render_digest);
     assert_ne!(sidecar_job.job_digest, preset_job.job_digest);
 }
+
+#[test]
+fn capture_refuses_uncarried_film_dust_map() {
+    use rawmakase_model::model::film_dust::{FilmDust, FilmDustAsset};
+    let recipe = Recipe {
+        film_dust: FilmDust {
+            enabled: true,
+            sensitivity: 50.,
+            asset: Some(FilmDustAsset {
+                id: format!("sha256:{}", "a".repeat(64)),
+                width: 100,
+                height: 80,
+                manifest_sha256: "b".repeat(64),
+                within_contract: true,
+                unknown: Default::default(),
+            }),
+            excluded: Vec::new(),
+            unknown: Default::default(),
+        },
+        ..Default::default()
+    };
+    let err = validate_no_uncarried_mask_assets(&recipe).unwrap_err();
+    assert_eq!(err.http_status(), 422);
+    assert_eq!(err.code(), "uncarried_mask_assets");
+    assert_eq!(
+        err,
+        CaptureError::UncarriedMaskAssets {
+            bitmap_count: 0,
+            patch_count: 0,
+            dust_map_count: 1,
+        }
+    );
+}
