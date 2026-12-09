@@ -249,9 +249,9 @@ fn encode_space(v: f32, space: u32) -> f32 {
     return encode(v);
 }
 // `color::melissa`: a ROMM-encoded channel in Melissa RGB, ProPhoto's primaries with
-// the sRGB curve. Above `0.0031308^(1/1.8) ≈ 0.040653802`, `(v^1.8)^(1/2.4) = v^(3/4)
+// the sRGB curve. Above `0.0031308^(1/1.8) ≈ 0.040616024`, `(v^1.8)^(1/2.4) = v^(3/4)
 // = sqrt(v) * sqrt(sqrt(v))`, avoiding two `pow()` calls per channel.
-const MELISSA_KNEE: f32 = 0.040653802;
+const MELISSA_KNEE: f32 = 0.040616024;
 fn melissa_ch(v: f32) -> f32 {
     if v >= MELISSA_KNEE {
         let s = sqrt(v);

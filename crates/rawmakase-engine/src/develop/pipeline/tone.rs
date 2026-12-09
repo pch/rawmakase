@@ -480,14 +480,15 @@ impl CurveSet {
             && let (Some(map), Some(base)) = (&lut.local, &base)
         {
             let has_crop_mask = im.measure_crop.is_some();
-            let cache_key = (
-                r.shadows.to_bits(),
-                r.highlights.to_bits(),
+            let cache_key = crate::develop::local_tone::ShiftCacheKey {
+                shadows: r.shadows.to_bits(),
+                highlights: r.highlights.to_bits(),
                 local_tone,
                 shift_dark,
                 shift_white,
+                hdr: r.hdr.is_active(),
                 has_crop_mask,
-            );
+            };
             let res = base.shift_result(cache_key, || {
                 let logs = base.logs();
                 let (sw, sh) = base.size();
@@ -2499,5 +2500,64 @@ mod tests {
             let actual_hi = kth_largest_par(vals.len(), k, |i| vals[i]);
             assert_eq!(actual_hi.to_bits(), expected_hi.to_bits(), "k_hi={k}");
         }
+    }
+
+    #[test]
+    fn shift_cache_separates_sdr_and_hdr_on_shared_map_base() {
+        let mut pixels = Vec::with_capacity(64 * 64);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let u = x as f32 / 63.;
+                let v = y as f32 / 63.;
+                let val = 0.01 + 0.85 * (u * 0.6 + v * 0.4);
+                pixels.push([val, val * 0.95, val * 0.9]);
+            }
+        }
+        let metadata = Metadata {
+            width: 64,
+            height: 64,
+            source: rawmakase_model::camera_data::Source::Rendered,
+            wb: [1., 1., 1.],
+            matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            ..Default::default()
+        };
+        let image = Arc::new(CameraImage {
+            width: 64,
+            height: 64,
+            pixels: pixels.into(),
+            metadata,
+            recovered: Default::default(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        });
+        let measures = Arc::new(crate::develop::stage_cache::MeasuresCache::default());
+        let mut sdr = Recipe {
+            shadows: 0.8,
+            highlights: -0.8,
+            ..Recipe::default()
+        };
+        let mut hdr = sdr.clone();
+        hdr.hdr.enabled = true;
+        sdr.blacks = 0.2;
+        hdr.blacks = 0.2;
+
+        let cached_source = Source {
+            measured: Some(&image),
+            measures: Some(&measures),
+            ..Source::new(&image)
+        };
+        let sdr_cam = camera_stage(&image.metadata, &sdr);
+        let hdr_cam = camera_stage(&image.metadata, &hdr);
+        // Prime cache with SDR, then compute HDR on the shared MapBase.
+        let _sdr_cached = CurveSet::for_image(cached_source, &sdr, sdr_cam, false);
+        let hdr_cached = CurveSet::for_image(cached_source, &hdr, hdr_cam, false);
+        let hdr_fresh = CurveSet::for_image(Source::new(&image), &hdr, hdr_cam, false);
+        assert_eq!(
+            hdr_cached.scene.global, hdr_fresh.scene.global,
+            "HDR shift_result must not reuse cached SDR pair-blended dark_shift"
+        );
     }
 }

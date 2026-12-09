@@ -741,6 +741,14 @@ impl Processor {
             && width.div_ceil(16).max(height.div_ceil(16))
                 <= limits.max_compute_workgroups_per_dimension
     }
+    /// Whether [`Self::judge_histogram`] fits this device's compute dispatch limits
+    /// (without requiring a full-size texture, since `judge_only` writes no texture).
+    pub(crate) fn fits_judge(&self, width: u32, height: u32, crop: [u32; 4]) -> bool {
+        let max = self.device.limits().max_compute_workgroups_per_dimension;
+        let [_, _, w, h] = crop;
+        w.div_ceil(64).max(h.div_ceil(64)) <= max
+            && width.div_ceil(16).max(height.div_ceil(16)) <= max
+    }
     /// The cached `Judged render` storage buffer, if one has been allocated.
     #[cfg(test)]
     pub(super) fn judged_buffer(&self) -> Option<&wgpu::Buffer> {
@@ -1630,9 +1638,9 @@ impl Processor {
             unmap(presenter);
             return Err(error);
         }
-        let mut histogram = Box::new(Histogram::EMPTY);
-        if counted {
-            let counts = presenter.histogram_staging.slice(..).get_mapped_range()?;
+        let read_histogram = |buffer: &wgpu::Buffer| -> Result<Box<Histogram>> {
+            let mut histogram = Box::new(Histogram::EMPTY);
+            let counts = buffer.slice(..).get_mapped_range()?;
             let counts = bytemuck::cast_slice::<u8, u32>(&counts);
             for (c, channel) in counts[..768].as_chunks::<256>().0.iter().enumerate() {
                 histogram.bins[c].copy_from_slice(channel);
@@ -1642,7 +1650,13 @@ impl Processor {
                 .highlights
                 .copy_from_slice(&counts[768..771]);
             histogram.clipped.shadows.copy_from_slice(&counts[771..774]);
-        }
+            Ok(histogram)
+        };
+        let histogram = if counted {
+            read_histogram(&presenter.histogram_staging)
+        } else {
+            Ok(Box::new(Histogram::EMPTY))
+        };
         let rgb = |(tw, th, row, buffer): &(u32, u32, u32, wgpu::Buffer)| -> Result<_> {
             let used = *row as u64 * *th as u64;
             let bytes = buffer.slice(..used).get_mapped_range()?;
@@ -1664,7 +1678,8 @@ impl Processor {
         let shown = samples.as_ref().map(rgb).transpose();
         let frame_pixels = shown_pixels.as_ref().map(frame_rgba).transpose();
         unmap(presenter);
-        let (small, scoped, shown, frame_pixels) = (small?, scoped?, shown?, frame_pixels?);
+        let (histogram, small, scoped, shown, frame_pixels) =
+            (histogram?, small?, scoped?, shown?, frame_pixels?);
         cancel.check("Render superseded")?;
         Ok(Frame {
             #[cfg(test)]
@@ -1696,6 +1711,14 @@ impl Processor {
         ensure!(
             w > 0 && h > 0 && x + w <= width && y + h <= height,
             "Invalid preview crop"
+        );
+        ensure!(
+            finish.full[0] > 0 && finish.full[1] > 0,
+            "Invalid full preview size"
+        );
+        ensure!(
+            self.fits_judge(width, height, finish.crop),
+            "Preview exceeds GPU compute dispatch limits"
         );
         self.scoped(|gpu| gpu.judge_histogram_inner(input, params, recipe, finish, cancel))
     }
@@ -1881,8 +1904,8 @@ impl Processor {
             presenter.histogram_staging.unmap();
             return Err(error);
         }
-        let mut histogram = Box::new(Histogram::EMPTY);
-        {
+        let histogram = (|| -> Result<Box<Histogram>> {
+            let mut histogram = Box::new(Histogram::EMPTY);
             let counts = presenter.histogram_staging.slice(..).get_mapped_range()?;
             let counts = bytemuck::cast_slice::<u8, u32>(&counts);
             for (c, channel) in counts[..768].as_chunks::<256>().0.iter().enumerate() {
@@ -1893,8 +1916,10 @@ impl Processor {
                 .highlights
                 .copy_from_slice(&counts[768..771]);
             histogram.clipped.shadows.copy_from_slice(&counts[771..774]);
-        }
+            Ok(histogram)
+        })();
         presenter.histogram_staging.unmap();
+        let histogram = histogram?;
         cancel.check("Render superseded")?;
         Ok(histogram)
     }

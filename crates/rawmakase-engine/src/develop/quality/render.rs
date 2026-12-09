@@ -225,7 +225,11 @@ fn render_resident(
     // A region too large for the device renders on the CPU, without turning the GPU off.
     if !backend.gpu.as_ref().is_some_and(|gpu| {
         gpu.fits_develop(w, h, &params)
-            && (stages.judge_only || gpu.fits_present(w, h, finish.crop))
+            && if stages.judge_only {
+                gpu.fits_judge(w, h, finish.crop)
+            } else {
+                gpu.fits_present(w, h, finish.crop)
+            }
     }) {
         return Ok(None);
     }
@@ -657,8 +661,13 @@ pub(crate) fn render_preview(
         region.is_some() || output_size(g.width, g.height, max_edge) == (g.width, g.height);
     let source = match stages.as_deref_mut() {
         Some(s) => {
-            let keep_resident =
-                keep_resident_on_readback(r, im, s.hdr.is_some(), s.display.is_some(), unresized);
+            let keep_resident = keep_resident_on_readback(
+                r,
+                im,
+                s.hdr.is_some(),
+                s.display.is_some() || s.judge_only,
+                unresized,
+            );
             resolved.source_with_backend(
                 im,
                 ai,

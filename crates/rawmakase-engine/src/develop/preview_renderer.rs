@@ -932,7 +932,7 @@ impl PreviewRenderer {
             || quality::output_size(resolved.geometry.width, resolved.geometry.height, max_edge)
                 == (resolved.geometry.width, resolved.geometry.height);
         if unresized
-            && display.is_some()
+            && (display.is_some() || self.judge_only)
             && self.backend.resident_fallback.is_none()
             && quality::resident_gpu_eligible(&resolved.recipe, image, hdr.is_some())
             && let Some((recovered, tag)) = self.try_gpu_denoised(image, &resolved, cancel)?
@@ -1480,7 +1480,12 @@ impl Backend {
         finish: &gpu::Finish,
         cancel: Cancel<'_>,
     ) -> Option<Box<crate::rendered::Histogram>> {
-        if !self.fits(samples, params) {
+        if !self.fits(samples, params)
+            || !self
+                .gpu
+                .as_ref()
+                .is_some_and(|gpu| gpu.fits_judge(samples.width, samples.height, finish.crop))
+        {
             return None;
         }
         self.run(cancel, |gpu| {

@@ -1608,9 +1608,18 @@ fn reference_curves(rgb: vec3<f32>) -> vec3<f32> {
             m = refine_saturation(q, m, per);
         }
     }
-    let c0 = select(m.x, lut(ch0, 4096u, m.x), ch0 >= 0);
-    let c1 = select(m.y, lut(ch1, 4096u, m.y), ch1 >= 0);
-    let c2 = select(m.z, lut(ch2, 4096u, m.z), ch2 >= 0);
+    var c0 = m.x;
+    if ch0 >= 0 {
+        c0 = lut(ch0, 4096u, m.x);
+    }
+    var c1 = m.y;
+    if ch1 >= 0 {
+        c1 = lut(ch1, 4096u, m.y);
+    }
+    var c2 = m.z;
+    if ch2 >= 0 {
+        c2 = lut(ch2, 4096u, m.z);
+    }
     let channels = vec3(srgb_decode(c0), srgb_decode(c1), srgb_decode(c2));
     return PRO_TO_RGB * channels;
 }

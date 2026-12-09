@@ -177,7 +177,16 @@ pub(crate) struct ShiftResult {
     pub(crate) post_max: Option<f32>,
 }
 
-type ShiftCacheKey = (u32, u32, bool, bool, bool, bool);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShiftCacheKey {
+    pub(crate) shadows: u32,
+    pub(crate) highlights: u32,
+    pub(crate) local_tone: bool,
+    pub(crate) shift_dark: bool,
+    pub(crate) shift_white: bool,
+    pub(crate) hdr: bool,
+    pub(crate) has_crop_mask: bool,
+}
 
 struct ShiftCacheEntry {
     key: ShiftCacheKey,
