@@ -420,11 +420,9 @@ pub fn compare(
     let look = render(Some(fitted.profile.clone()))?;
     let baseline = render(fitted::standard_base(&m))?;
     let (width, height) = (look.width, look.height);
-    let mut base = fitted.profile.clone();
-    base.enhanced = None;
     let scene = develop::quality::render_stage_sized(
         &im,
-        &pairing_recipe(&m, Some(base)),
+        &pairing_recipe(&m, Some(fitted::base_of(&fitted.profile))),
         develop::quality::Stage::SceneOutput,
         edge,
         cancel,
