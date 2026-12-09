@@ -384,7 +384,14 @@ impl PreviewRenderer {
             if !same_source {
                 self.pyramid = Some(Pyramid::for_key(key, recovered.width, recovered.height));
             }
-            let seed_resident = gpu_target && self.backend.resident_fallback.is_none();
+            let seed_resident = (display.is_some()
+                || (self.judge_only
+                    && quality::resident_untextured_supported(
+                        &resolved.recipe,
+                        &recovered,
+                        hdr.is_some(),
+                    )))
+                && self.backend.resident_fallback.is_none();
             let pyramid = self.pyramid.as_mut().unwrap();
             let backend = &mut self.backend;
             let level = pyramid.level_for_gpu(needed, |steps| {
@@ -1408,6 +1415,25 @@ impl Backend {
         }
         self.run(cancel, |gpu| {
             gpu.finish(image, recipe, sigma, max_edge, cancel)
+        })
+    }
+    /// Dimension-only preflight for [`super::pipeline::render_display`]: rejects extents
+    /// that exceed GPU develop or present/judge limits before sampling or packing mask
+    /// weights.
+    pub(crate) fn fits_display_extent(
+        &self,
+        w: u32,
+        h: u32,
+        finish: &gpu::Finish,
+        judge_only: bool,
+    ) -> bool {
+        self.gpu.as_ref().is_some_and(|gpu| {
+            gpu.fits_develop_extent(w, h)
+                && if judge_only {
+                    gpu.fits_judge(w, h, finish.crop)
+                } else {
+                    gpu.fits_present(w, h, finish.crop)
+                }
         })
     }
     /// Whether the GPU can develop `samples` with `params`; checked before [`Self::run`],

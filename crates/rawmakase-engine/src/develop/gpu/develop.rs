@@ -719,13 +719,19 @@ impl Processor {
     /// Whether a `w` × `h` region with `params` is within the device's buffer limits
     /// and the develop memory budget. A region outside them renders on the CPU; it
     /// says nothing about the device, which stays in use for the next region.
-    pub(crate) fn fits_develop(&self, w: u32, h: u32, params: &PixelParams) -> bool {
+    /// Whether `w × h` fits the dimension-only GPU develop buffer and memory limits,
+    /// checked before packing per-pixel tables or mask weights.
+    pub(crate) fn fits_develop_extent(&self, w: u32, h: u32) -> bool {
         let n = w as u64 * h as u64;
         let limits = self.device.limits();
         n * 12 <= limits.max_storage_buffer_binding_size
             && n * 12 <= limits.max_buffer_size
-            && (params.tables.len() as u64 * 4) <= limits.max_storage_buffer_binding_size
             && n * 44 <= 1024 * 1024 * 1024
+    }
+    pub(crate) fn fits_develop(&self, w: u32, h: u32, params: &PixelParams) -> bool {
+        self.fits_develop_extent(w, h)
+            && (params.tables.len() as u64 * 4)
+                <= self.device.limits().max_storage_buffer_binding_size
     }
     /// Runs `work` inside validation, internal and memory error scopes; a device error
     /// releases the uploaded samples and resident buffers and fails.

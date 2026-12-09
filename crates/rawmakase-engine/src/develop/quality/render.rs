@@ -29,7 +29,7 @@ fn mask_has_auto_mask(r: &Recipe) -> bool {
 
 /// Whether `r` on `meta` is eligible for untextured resident GPU sampling on the
 /// unretouched full-resolution photo (before distinguishing GPU-only vs Auto Mask).
-fn resident_untextured_supported(r: &Recipe, meta: &CameraImage, hdr: bool) -> bool {
+pub(crate) fn resident_untextured_supported(r: &Recipe, meta: &CameraImage, hdr: bool) -> bool {
     if !develop::retouch::Retouching::of(r).is_empty() {
         return false;
     }

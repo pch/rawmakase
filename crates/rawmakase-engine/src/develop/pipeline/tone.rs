@@ -1312,7 +1312,9 @@ fn photo_measures_with(
         rendered,
         contrast_pivot,
     };
-    (pm, Some(as_shot_measures))
+    // Ordinary rendered files never reuse `as_shot_measures` (no as-shot WB profile
+    // reuse or RAW flat-cell pass), so release the `camera_as_shot` buffer here.
+    (pm, (!rendered).then_some(as_shot_measures))
 }
 #[derive(Clone, Copy)]
 struct OrdF32(f32);
@@ -2552,9 +2554,53 @@ mod tests {
         let sdr_cam = camera_stage(&image.metadata, &sdr);
         let hdr_cam = camera_stage(&image.metadata, &hdr);
         // Prime cache with SDR, then compute HDR on the shared MapBase.
-        let _sdr_cached = CurveSet::for_image(cached_source, &sdr, sdr_cam, false);
+        let sdr_cached = CurveSet::for_image(cached_source, &sdr, sdr_cam, false);
+        let sdr_key = crate::develop::stage_cache::MeasuresKey::new(
+            &image,
+            cached_source.unretouched,
+            cached_source.signed_measured,
+            &measure_recipe(cached_source, &sdr),
+            sdr_cam,
+        );
+        let hdr_key = crate::develop::stage_cache::MeasuresKey::new(
+            &image,
+            cached_source.unretouched,
+            cached_source.signed_measured,
+            &measure_recipe(cached_source, &hdr),
+            hdr_cam,
+        );
+        assert!(
+            sdr_key == hdr_key,
+            "SDR and HDR renders must share the same MeasuresKey and MapBase"
+        );
+        let sdr_measured = measures
+            .lock()
+            .unwrap()
+            .get(&sdr_key)
+            .expect("SDR render must populate MeasuresCache");
+        assert!(
+            sdr_measured.as_shot_measures.is_none(),
+            "ordinary rendered files must not retain the as-shot camera buffer"
+        );
+        let sdr_map =
+            sdr_measured.map_base(sdr.exposure, || unreachable!("MapBase already cached"));
         let hdr_cached = CurveSet::for_image(cached_source, &hdr, hdr_cam, false);
+        let hdr_measured = measures
+            .lock()
+            .unwrap()
+            .get(&hdr_key)
+            .expect("HDR render must hit the same MeasuresCache entry");
+        let hdr_map =
+            hdr_measured.map_base(hdr.exposure, || unreachable!("MapBase already cached"));
+        assert!(
+            Arc::ptr_eq(&sdr_map, &hdr_map),
+            "SDR and HDR renders must share the same MapBase instance"
+        );
         let hdr_fresh = CurveSet::for_image(Source::new(&image), &hdr, hdr_cam, false);
+        assert_ne!(
+            sdr_cached.scene.global, hdr_fresh.scene.global,
+            "fixture must produce distinct SDR and HDR global curves so a cache collision would fail"
+        );
         assert_eq!(
             hdr_cached.scene.global, hdr_fresh.scene.global,
             "HDR shift_result must not reuse cached SDR pair-blended dark_shift"

@@ -161,7 +161,10 @@ pub(crate) fn render_display(
     if display.is_none() && !stages.judge_only {
         return Ok(None);
     }
-    if !stages.backend.has_gpu() {
+    if !stages
+        .backend
+        .fits_display_extent(region[2], region[3], finish, stages.judge_only)
+    {
         return Ok(None);
     }
     let mut base = r.clone();
