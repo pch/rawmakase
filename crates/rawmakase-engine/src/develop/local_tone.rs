@@ -1166,7 +1166,7 @@ impl LocalToneMap {
     fn hdr_change(&self, base: f32, own: f32) -> f32 {
         let up = RuleCurve::HighlightsUp as usize;
         match (&self.hdr_highlights, &self.rule[up]) {
-            (Some(h), Some(unit)) if self.highlights_slider > 0. && own > h.start() => {
+            (Some(h), Some(unit)) if self.highlights_slider > 0. => {
                 let pix = self.rule_pix[up].as_ref().map_or(0., |p| p.eval(own));
                 h.change(own, self.highlights_slider, unit.eval(base) + pix)
             }
@@ -1830,15 +1830,17 @@ mod tests {
                 let (x, y, l) = ((i % 240) as f32, (i / 240) as f32, lum[i]);
                 let (own, a, b) = (level(l), sdr.gain(x, y, l).log2(), hdr.gain(x, y, l).log2());
                 if own <= shape.start() {
-                    // Under the reshaping the rule renders as in SDR, bit for bit.
+                    // Under the reshaping the rule renders as in SDR, bit for bit: this
+                    // ramp's lifts there stay far under the ceiling.
                     assert_eq!(a, b, "{h} at {x}, {y}");
-                } else if own >= shape.knee {
-                    // Where it applies in full nothing is lifted past the ceiling.
+                } else {
+                    // Through the fade and where it applies in full nothing is lifted
+                    // past the ceiling.
                     assert!(
                         own + b < ceiling.max(own) + 1e-4,
                         "{h} at {x}, {y}: {own} + {b}"
                     );
-                    above += 1;
+                    above += usize::from(own >= shape.knee);
                 }
             }
             assert!(above > 500, "{above}");

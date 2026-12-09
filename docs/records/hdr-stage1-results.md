@@ -1283,6 +1283,30 @@ rule** ([Decisions](#decisions)). Its color passes at the photo's own exposure, 
 white it is SDR's, and above white it is 2 to 7 times SDR's error, as positive
 Highlights is.
 
+In review the same day, the fade from the rule's lift to the saturated lift turned out
+to render a brighter pixel darker where the rule lifted the fade's start past the
+ceiling (`G` above about 2.4 stops at +100): the rendered level fell by 0.24 stop across
+the fade at 2.4 and 0.55 at 2.8, and under the fade the rule could pass the ceiling. The
+rule's +100 gain passes 2.4 stops on 4 of the 99 curves of the public and private photos
+at Exposure 0 and 7 of the 90 of the night shots. No fade kept to its stop avoids it,
+as its start is then above the ceiling and its end under it. Now, under the knee, the
+rule's lift is held softly under the level the knee renders to (`x / (1 + x^16)^(1/16)`
+of the room to it, the rule itself up to half of it), and over the fade it is raised to
+the saturated lift only where that is higher. Both rise with the level and the fade only
+raises, so the rendered level never falls (checked up to gains of 8 stops) and never
+passes the ceiling. Holding the rule under the saturated lift itself fixed it too, but
+took more of the lift Camera Raw keeps on night scenes. At +100, Exposure 0, above
+white:
+
+| Photos | Before | Held under the saturated lift | Held under the knee's level |
+| --- | --- | --- | --- |
+| Validation | 0.121 / 0.273 | 0.129 / 0.277 | 0.119 / 0.273 |
+| Holdout | 0.090 / 0.192 | 0.090 / 0.203 | 0.102 / 0.199 |
+| Private (42) | 0.167 / 0.387 | 0.241 / 0.411 | 0.150 / 0.287 |
+
++50 and Exposure −2 and +2 are unchanged (within 0.002 stop), below white too, and the
+color it adds is within 0.02 ΔE_ITP of before.
+
 ### Validation
 
 `scripts/corpus/hdr_validate.py` renders each HDR job of the family with

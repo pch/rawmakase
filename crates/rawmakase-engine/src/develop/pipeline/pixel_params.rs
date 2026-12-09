@@ -194,7 +194,7 @@ pub(crate) fn wgsl_prelude() -> String {
              const LOCAL_FLOOR: f32 = {:?};\nconst LAPLACIAN_SIGMA: f32 = {:?};\n\
              const PAIR_SAME_POWER: f32 = {:?};\nconst PAIR_OPPOSITE_RATE: f32 = {:?};\n\
              const HL_BOOST: f32 = {:?};\nconst HL_GAMMA: f32 = {:?};\n\
-             const HL_TANH_LIMIT: f32 = {:?};\n",
+             const HL_TANH_LIMIT: f32 = {:?};\nconst HL_RULE_KEPT: f32 = {:?};\n",
             MASK_VALUES.len(),
             MASK_VALUES.map(|v| format!("{v:?}")).join(", "),
             crate::develop::local_tone::FLOOR,
@@ -203,7 +203,8 @@ pub(crate) fn wgsl_prelude() -> String {
             crate::develop::local_tone_rule::PAIR_OPPOSITE_RATE,
             crate::develop::hdr_highlights::BOOST,
             crate::develop::hdr_highlights::GAMMA,
-            crate::develop::hdr_highlights::TANH_LIMIT
+            crate::develop::hdr_highlights::TANH_LIMIT,
+            crate::develop::hdr_highlights::RULE_KEPT
         )
         + &{
             use crate::develop::scene_tone::hdr_whites::{GRID, IDENTITY_FROM, SAMPLES};

@@ -1247,28 +1247,54 @@ fn pair_ramp(ratio: f32, same: bool) -> f32 {
     }
     return (1.0 - exp(-PAIR_OPPOSITE_RATE * r)) / (1.0 - exp(-PAIR_OPPOSITE_RATE));
 }
-// `hdr_highlights::HdrHighlights::start`: the own level at and under which positive
-// Highlights renders as the rule's, a stop under the knee.
+// `hdr_highlights::HdrHighlights::start`: the own level positive Highlights fades in
+// from, a stop under the knee.
 fn hdr_highlights_start() -> f32 {
     return p(P_HDR_HIGHLIGHTS + 2u) - 1.0;
 }
+// `hdr_highlights::HdrHighlights::lift`: the saturated lift at own level `own`.
+fn hdr_highlights_lift(own: f32, s: f32, unit: f32, w: f32) -> f32 {
+    let room = max(p(P_HDR_HIGHLIGHTS + 1u) - own, 0.0);
+    if room < 1e-4 {
+        return 0.0;
+    }
+    let se = powf(s, 1.0 - (1.0 - HL_GAMMA) * w);
+    return room * tanh(min(se * HL_BOOST * unit / room, HL_TANH_LIMIT));
+}
 // `hdr_highlights::HdrHighlights::change`: what an HDR master's positive Highlights `s_in`
-// adds near and above white to the rule's lift `s·unit` at own level `own`.
+// adds to the rule's lift `s·unit` at own level `own`: from the knee up the saturated
+// lift; under it the rule's lift held softly under the knee's level, over the fade
+// raised to the saturated lift where that is higher.
 fn hdr_highlights(own: f32, s_in: f32, unit: f32) -> f32 {
-    let start = hdr_highlights_start();
-    if p(P_HDR_HIGHLIGHTS) == 0.0 || own <= start || s_in <= 0.0 || unit <= 0.0 {
+    if p(P_HDR_HIGHLIGHTS) == 0.0 || s_in <= 0.0 || unit <= 0.0 {
         return 0.0;
     }
     let s = min(s_in, 1.0);
+    let rule = s * unit;
+    let knee = p(P_HDR_HIGHLIGHTS + 2u);
+    if own >= knee {
+        return hdr_highlights_lift(own, s, unit, 1.0) - rule;
+    }
+    let start = hdr_highlights_start();
+    if own <= start && rule <= HL_RULE_KEPT * (knee - own) {
+        return 0.0;
+    }
+    let room = knee + hdr_highlights_lift(knee, s, unit, 1.0) - own;
+    let x = min(rule / room, 100.0);
+    var held = rule;
+    if x > HL_RULE_KEPT {
+        let x2 = x * x;
+        let x4 = x2 * x2;
+        let x8 = x4 * x4;
+        held = room * x / powf(1.0 + x8 * x8, 0.0625);
+    }
+    if own <= start {
+        return held - rule;
+    }
     let t = min(own - start, 1.0);
     let w = t * t * (3.0 - 2.0 * t);
-    let room = max(p(P_HDR_HIGHLIGHTS + 1u) - own, 0.0);
-    var lift = 0.0;
-    if room >= 1e-4 {
-        let se = powf(s, 1.0 - (1.0 - HL_GAMMA) * w);
-        lift = room * tanh(min(se * HL_BOOST * unit / room, HL_TANH_LIMIT));
-    }
-    return w * (lift - s * unit);
+    let raised = max(hdr_highlights_lift(own, s, unit, w), held);
+    return held + w * (raised - held) - rule;
 }
 fn local_gain(pos: vec2<f32>, clarity_lum: f32) -> f32 {
     let w = u32(p(P_LOCAL_SIZE));
@@ -1392,7 +1418,7 @@ fn local_gain(pos: vec2<f32>, clarity_lum: f32) -> f32 {
     let sg = local_curve(P_SHADOWS, base);
     var hg = local_curve(P_HIGHLIGHTS, base);
     let highlights = p(P_GLOBAL_SH + 1u);
-    if highlights > 0.0 && p(P_HDR_HIGHLIGHTS) != 0.0 && own > hdr_highlights_start() {
+    if highlights > 0.0 && p(P_HDR_HIGHLIGHTS) != 0.0 {
         // `LocalToneMap::hdr_change`, on the rule's Highlights +100 curves.
         let unit = local_curve(P_RULE + 9u, base) + local_curve(P_RULE_PIX + 9u, own);
         hg += hdr_highlights(own, highlights, unit);
