@@ -2849,6 +2849,7 @@ pub(in crate::app) fn action_button(
             Sense::hover()
         },
     );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
     let (fill, stroke, ink) = if enabled {

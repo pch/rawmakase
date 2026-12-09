@@ -69,6 +69,9 @@ pub struct FaceModels<'a> {
 pub struct People {
     /// The catalog's setting, once read.
     on: Option<bool>,
+    /// When the setting is read again after the catalog couldn't say it: a failed
+    /// read isn't kept as off.
+    on_again_at: Option<std::time::Instant>,
     scan: Option<scan::Scan>,
     /// Stop was pressed: nothing is scanned again until the catalog opens again or
     /// finding people is turned on again.
@@ -94,6 +97,9 @@ pub struct People {
     /// something changed that may change them.
     todo: Option<Vec<(PhotoId, PathBuf)>>,
     todo_for: (u64, usize),
+    /// When the photos to scan are worked out again after the catalog couldn't say
+    /// which were scanned: a failed read isn't kept as nothing to scan.
+    todo_again_at: Option<std::time::Instant>,
     /// How many times the grouping thread was started again after it was lost.
     restarts: usize,
     /// How many times in a row grouping couldn't read the faces, or write its answer.
@@ -111,6 +117,15 @@ pub struct People {
     /// Reading faces back for grouping fails, for the tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fail_face_reads: bool,
+    /// Reading which photos were scanned fails, for the tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fail_scan_reads: bool,
+    /// Reading how many times all face data was deleted fails, for the tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fail_deletion_reads: bool,
+    /// Reading whether finding people is on fails, for the tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fail_setting_reads: bool,
     /// How many times the photos to scan were worked out, for the tests.
     #[cfg(any(test, feature = "test-support"))]
     pub todo_reads: usize,
@@ -124,14 +139,34 @@ const RELOADS: usize = 3;
 /// time, and how many times it does.
 const READ_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
 const ROUNDS: usize = 5;
+/// How long the photos to scan wait to be worked out again after the catalog couldn't
+/// say which were scanned.
+const TODO_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl LibraryCore {
-    /// Whether finding people is on for this catalog.
+    /// Whether finding people is on for this catalog. While the catalog can't say,
+    /// it is off, and the setting is read again after a while.
     pub fn finds_people(&mut self) -> bool {
-        if self.people.on.is_none() {
-            self.people.on = Some(self.session.catalog().finds_people().unwrap_or(false));
+        let now = std::time::Instant::now();
+        if self.people.on.is_none() && self.people.on_again_at.is_none_or(|at| at <= now) {
+            match self.read_finds_people() {
+                Ok(on) => {
+                    self.people.on = Some(on);
+                    self.people.on_again_at = None;
+                }
+                Err(_) => self.people.on_again_at = Some(now + TODO_AGAIN),
+            }
         }
         self.people.on == Some(true)
+    }
+
+    fn read_finds_people(&self) -> anyhow::Result<bool> {
+        #[cfg(any(test, feature = "test-support"))]
+        anyhow::ensure!(
+            !self.people.fail_setting_reads,
+            "the setting could not be read"
+        );
+        self.session.catalog().finds_people()
     }
 
     /// Turns finding people on or off for this catalog. Off, the scan stops and what
@@ -140,6 +175,7 @@ impl LibraryCore {
     pub fn set_finds_people(&mut self, on: bool) -> anyhow::Result<()> {
         self.session.set_finds_people(on)?;
         self.people.on = Some(on);
+        self.people.on_again_at = None;
         if !on {
             if let Some(scan) = self.people.scan.take() {
                 scan.cancel();
@@ -161,6 +197,7 @@ impl LibraryCore {
         self.people.failure = None;
         self.people.tried.clear();
         self.people.todo = None;
+        self.people.todo_again_at = None;
         self.people.restarts = 0;
     }
 
@@ -252,8 +289,31 @@ impl LibraryCore {
     /// installed; `pause` holds off a new scan while heavier work reads files.
     /// `folder_change` says a folder change writes the catalog on a connection of its
     /// own: grouping's answer waits until it ends (asked again meanwhile, it keeps the
-    /// newest).
+    /// newest). Returns when to poll again at the latest, for a read retried after a
+    /// wait to happen in a window that draws nothing meanwhile.
     pub fn poll_people(
+        &mut self,
+        models: Option<FaceModels<'_>>,
+        pause: bool,
+        folder_change: bool,
+    ) -> Option<std::time::Instant> {
+        // Only a time still ahead when the poll began: one passed then was due to this
+        // poll, which retried it if it could, and asking for a frame at it would ask
+        // for one every frame meanwhile. One passing during the poll is still asked for.
+        let now = std::time::Instant::now();
+        self.poll_people_now(models, pause, folder_change);
+        [
+            self.people.read_again_at,
+            self.people.todo_again_at,
+            self.people.on_again_at,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|at| *at > now)
+        .min()
+    }
+
+    fn poll_people_now(
         &mut self,
         models: Option<FaceModels<'_>>,
         pause: bool,
@@ -316,7 +376,15 @@ impl LibraryCore {
             let todo = self.people_todo();
             if !todo.is_empty() {
                 let generation = self.session.generation();
-                let deletions = self.session.catalog().face_data_deletions().ok();
+                // Without it, a scan could not tell it started before all face data
+                // was deleted: none starts, and the read is tried at the next poll.
+                let Ok(deletions) = self.face_data_deletions() else {
+                    // As a failed read of the photos to scan: tried again after a while.
+                    self.people.todo = None;
+                    self.people.todo_again_at = Some(std::time::Instant::now() + TODO_AGAIN);
+                    return;
+                };
+                let deletions = Some(deletions);
                 self.people.scan = Some(scan::Scan::start(
                     todo,
                     models.dir.to_path_buf(),
@@ -338,13 +406,28 @@ impl LibraryCore {
         if self.people.todo_for != now {
             self.people.todo = None;
             self.people.todo_for = now;
+            self.people.todo_again_at = None;
         }
-        if self.people.todo.is_none() {
+        let waiting = self
+            .people
+            .todo_again_at
+            .is_some_and(|at| std::time::Instant::now() < at);
+        if self.people.todo.is_none() && !waiting {
             #[cfg(any(test, feature = "test-support"))]
             {
                 self.people.todo_reads += 1;
             }
-            self.people.todo = Some(self.read_people_todo());
+            match self.read_people_todo() {
+                Ok(todo) => {
+                    self.people.todo = Some(todo);
+                    self.people.todo_again_at = None;
+                }
+                // Nothing to scan for now, but not remembered so: the read is tried
+                // again after a while, and at once when something changes.
+                Err(_) => {
+                    self.people.todo_again_at = Some(std::time::Instant::now() + TODO_AGAIN);
+                }
+            }
         }
         self.people.todo.clone().unwrap_or_default()
     }
@@ -352,6 +435,7 @@ impl LibraryCore {
     /// Lets the photos to scan be worked out again: something may have changed them.
     pub(crate) fn people_todo_changed(&mut self) {
         self.people.todo = None;
+        self.people.todo_again_at = None;
     }
 
     /// The files of `photos` were checksummed: one changed since it was scanned or
@@ -361,6 +445,7 @@ impl LibraryCore {
             self.people.tried.remove(photo);
         }
         self.people.todo = None;
+        self.people.todo_again_at = None;
     }
 
     /// Stops a scan under way, before a change that may move files or give removed
@@ -372,15 +457,26 @@ impl LibraryCore {
         self.people.todo = None;
     }
 
+    /// How many times all face data was deleted, as a scan notes when it starts.
+    fn face_data_deletions(&self) -> anyhow::Result<i64> {
+        #[cfg(any(test, feature = "test-support"))]
+        anyhow::ensure!(
+            !self.people.fail_deletion_reads,
+            "the face data deletions could not be read"
+        );
+        self.session.catalog().face_data_deletions()
+    }
+
     /// The masters still to scan: online, not tried this session, and never scanned
     /// or scanned as another version of their file than the one checksummed since.
-    fn read_people_todo(&self) -> Vec<(PhotoId, PathBuf)> {
+    fn read_people_todo(&self) -> anyhow::Result<Vec<(PhotoId, PathBuf)>> {
+        #[cfg(any(test, feature = "test-support"))]
+        anyhow::ensure!(!self.people.fail_scan_reads, "the scans could not be read");
         let catalog = self.session.catalog();
-        let Ok(scanned) = catalog.face_scans(&FACES.key()) else {
-            return Vec::new();
-        };
+        let scanned = catalog.face_scans(&FACES.key())?;
         let checked = catalog.checksums().unwrap_or_default();
-        self.session
+        Ok(self
+            .session
             .photos()
             .iter()
             .filter(|p| p.master.is_none() && !self.people.tried.contains(&p.id))
@@ -390,7 +486,7 @@ impl LibraryCore {
             })
             .filter(|p| self.is_available(&p.path))
             .map(|p| (p.id, p.path.clone()))
-            .collect()
+            .collect())
     }
 
     /// Saves what the scan found, and hands the faces to grouping.
@@ -412,19 +508,46 @@ impl LibraryCore {
         for read in reads {
             match read {
                 scan::Read::Scanned(scans) if !scans.is_empty() => {
+                    // A file changed since it was read (its scan saved late, after
+                    // the file changed again) is of a version the photo no longer
+                    // has: it isn't saved, and the photo is scanned again. One stat
+                    // each: the scan compared the whole identity as it read.
+                    let scans: Vec<_> = scans
+                        .into_iter()
+                        .filter(|s| {
+                            self.photo(s.photo).is_some_and(|p| {
+                                crate::storage::Stamp::read(&p.path).is_ok_and(|now| {
+                                    now.size == s.identity.size
+                                        && now.modified_ns == s.identity.modified_ns
+                                })
+                            })
+                        })
+                        .collect();
+                    if scans.is_empty() {
+                        continue;
+                    }
                     self.people.tried.extend(scans.iter().map(|s| s.photo));
                     let saved = self.session.save_face_scans(&scans, deletions).map(|c| {
+                        // A person keyword taken off: the photos are shown and their
+                        // fields read again, as after a change of people, so a field
+                        // being typed in is saved first, not dropped.
                         if !c.value.untagged.is_empty() {
-                            self.listed_after(&c.listed, "Faces found");
+                            if let Err(e) = &c.listed {
+                                self.messages.fail(format!(
+                                    "Faces found, but the catalog could not be read again: {e:#}"
+                                ));
+                            }
+                            self.filter();
+                            self.ui_signals.fields_reload = true;
                         }
                         c.value
                     });
                     match saved {
                         Ok(saved) if saved.off => {
-                            // Not kept: scanned again once finding people is on.
-                            for scan in &scans {
-                                self.people.tried.remove(&scan.photo);
-                            }
+                            // Not kept: scanned again once finding people is on. The
+                            // photos saved before may have lost their faces with all
+                            // face data, so every photo is tried again.
+                            self.people.tried.clear();
                             self.people_turned_off();
                             return;
                         }
@@ -490,6 +613,7 @@ impl LibraryCore {
     fn people_turned_off(&mut self) {
         self.stop_people_scan();
         self.people.on = None;
+        self.people.on_again_at = None;
         self.people.data = None;
         // What grouping holds may be deleted: as after Delete All Face Data here, it
         // stops, and a new one reads the faces once finding people is on again. The
@@ -671,6 +795,7 @@ impl LibraryCore {
     pub fn retry_people(&mut self) {
         self.people.tried.clear();
         self.people.todo = None;
+        self.people.todo_again_at = None;
         // Cut-outs that couldn't be made are tried again too.
         self.ui_signals.people_crops_retry = true;
     }
@@ -704,6 +829,7 @@ impl LibraryCore {
         // fail and leave the deletion half said.
         self.session.delete_face_data()?;
         self.people.on = Some(false);
+        self.people.on_again_at = None;
         self.people.failure = None;
         self.people.tried.clear();
         self.people.data = None;
@@ -831,6 +957,21 @@ impl People {
         self.scan = Some(scan::Scan::finished(
             vec![scan::Read::Scanned(found)],
             generation,
+            None,
+        ));
+    }
+    /// A scan that found `found` and ended, started when all face data had been
+    /// deleted `deletions` times.
+    pub fn scan_found_since_for_tests(
+        &mut self,
+        found: Vec<crate::catalog::FaceScan>,
+        generation: u64,
+        deletions: i64,
+    ) {
+        self.scan = Some(scan::Scan::finished(
+            vec![scan::Read::Scanned(found)],
+            generation,
+            Some(deletions),
         ));
     }
     /// A scan that couldn't read `photos` and ended, as if it had run for
@@ -839,6 +980,7 @@ impl People {
         self.scan = Some(scan::Scan::finished(
             vec![scan::Read::Skipped(photos)],
             generation,
+            None,
         ));
     }
     /// Counts `photos` as tried this session.
@@ -932,6 +1074,16 @@ impl People {
         self.reloads = RELOADS + 1;
         self.rounds = ROUNDS;
         self.read_again_at = None;
+    }
+    /// The wait to work out the photos to scan again, or to read the setting again,
+    /// after a failed read, is over.
+    pub fn scan_reads_wait_over_for_tests(&mut self) {
+        if self.todo_again_at.is_some() {
+            self.todo_again_at = Some(std::time::Instant::now());
+        }
+        if self.on_again_at.is_some() {
+            self.on_again_at = Some(std::time::Instant::now());
+        }
     }
     /// Whether saving what a scan found failed, and was said.
     pub fn save_failing_for_tests(&self) -> bool {

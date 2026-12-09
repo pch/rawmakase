@@ -538,6 +538,7 @@ impl Editor {
         let faces_dir = self.core.faces_model.path();
         let onnx_runtime = self.core.onnx_runtime.clone();
         let changing = self.core.activity.is_changing_folder();
+        let mut people_due = None;
         if let Some(mut library) = self.library_host() {
             // Over whatever is shown, an empty Library or Develop included:
             // while it is open it holds the keys (`workspace_modal`).
@@ -564,7 +565,10 @@ impl Editor {
             if changing {
                 library.stop_people_scan();
             }
-            library.poll_people(models, busy || changing, changing);
+            people_due = library.poll_people(models, busy || changing, changing);
+        }
+        if let Some(at) = people_due {
+            self.schedule_at(at);
         }
         self.egui_views = Default::default();
         self.tick_visible_before_frame();
@@ -1773,6 +1777,9 @@ impl Editor {
                 // First, so Report an Issue stays clickable while the rest of
                 // the sidebar is disabled.
                 let mut export = false;
+                // The People view hides the photos chosen, as the menu bar's
+                // Export… and its key know.
+                let hidden = self.people_hides_photos();
                 egui::Panel::bottom("library-export")
                     .frame(egui::Frame::new().inner_margin(design::margin(0., space::M)))
                     .show_separator_line(false)
@@ -1797,7 +1804,7 @@ impl Editor {
                                             ui,
                                             "Export…",
                                             Some(crate::app::ui::icons::Icon::Export),
-                                            true,
+                                            !hidden,
                                         )
                                         .on_hover_text(if cfg!(target_os = "macos") {
                                             "Export the selected photos · ⇧⌘E"
@@ -1842,7 +1849,7 @@ impl Editor {
                 egui::Frame::new()
                     .inner_margin(design::margin(inset::SIDEBAR_ROWS, 0.))
                     .show(ui, |ui| self.catalog_switcher(ui, Some(ui.available_width())));
-                if export {
+                if export && !hidden {
                     self.open_export_dialog();
                 }
                 if let Some(mut library) = self.library_host() {

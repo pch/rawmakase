@@ -108,7 +108,7 @@ impl Scan {
 
     /// A scan that has read `reads` and ended, for the tests.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn finished(reads: Vec<Read>, generation: u64) -> Self {
+    pub(crate) fn finished(reads: Vec<Read>, generation: u64, deletions: Option<i64>) -> Self {
         let (tx, rx) = channel();
         for read in reads {
             let _ = tx.send(read);
@@ -120,7 +120,7 @@ impl Scan {
             total: 1,
             done: 0,
             generation,
-            deletions: None,
+            deletions,
         }
     }
 

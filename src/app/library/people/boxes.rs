@@ -33,6 +33,10 @@ impl Naming {
     pub(super) fn naming_face(&self) -> Option<crate::catalog::FaceId> {
         self.face
     }
+    /// What is typed in the field, while one is open.
+    pub(super) fn naming_text(&self) -> Option<&str> {
+        self.face.map(|_| self.name.as_str())
+    }
 }
 
 /// Whether faces found in an image of `found` pixels can be placed on a photo shown in
@@ -280,7 +284,9 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                 }
                 continue;
             }
-            let galley = painter.layout_no_wrap(
+            // Measured first, so it is moved in whole where it fits, and shortened
+            // only when it is wider than the area.
+            let mut job = egui::text::LayoutJob::simple_singleline(
                 said.clone(),
                 egui::FontId::proportional(text::SMALL),
                 if confirmed {
@@ -289,7 +295,15 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                     palette.tone(Tone::SOFT)
                 },
             );
-            let chip = Rect::from_min_size(at.min, galley.size() + Vec2::new(10., 6.));
+            job.wrap = egui::text::TextWrapping::truncate_at_width((area.width() - 10.).max(0.));
+            let galley = painter.layout_job(job);
+            let chip = within(
+                Rect::from_min_size(
+                    rect.left_bottom() + Vec2::new(0., 4.),
+                    galley.size() + Vec2::new(10., 6.),
+                ),
+                area,
+            );
             painter.rect_filled(chip, 4., Color32::from_black_alpha(160));
             painter.galley(chip.min + Vec2::new(5., 3.), galley, Color32::WHITE);
             let response = ui

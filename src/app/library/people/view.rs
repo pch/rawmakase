@@ -42,8 +42,10 @@ pub(in crate::app::library) struct State {
     show_hidden: bool,
     /// The person whose page is open.
     pub(super) person: Option<PersonId>,
-    /// The unnamed group being named, and the name typed.
-    naming: Option<(i64, String)>,
+    /// The unnamed group being named, the name typed, and the group's faces when
+    /// the field was first drawn: the name goes to those still in it, not to a face
+    /// grouping put in it meanwhile.
+    naming: Option<(i64, String, Option<Vec<FaceId>>)>,
     /// The person being renamed, and the name typed.
     renaming: Option<(PersonId, String)>,
     /// The field naming or renaming was just opened: it takes the focus, its text
@@ -51,15 +53,16 @@ pub(in crate::app::library) struct State {
     fresh: bool,
     /// Faces chosen on a person's page, or unnamed groups in the overview.
     selection: Selection,
-    /// The name typed for the groups chosen, while its field is open.
-    naming_chosen: Option<String>,
+    /// The name typed for the groups chosen, while its field is open, and their faces
+    /// when it was first drawn, as for [`Self::naming`].
+    naming_chosen: Option<(String, Option<Vec<FaceId>>)>,
 }
 
 #[cfg(test)]
 impl State {
     /// Group `group` being named, `typed` so far.
     pub(super) fn naming_for_shot(&mut self, group: i64, typed: &str) {
-        self.naming = Some((group, typed.to_string()));
+        self.naming = Some((group, typed.to_string(), None));
     }
     /// Person `person` being renamed, `typed` so far.
     pub(super) fn renaming_for_shot(&mut self, person: PersonId, typed: &str) {
@@ -78,11 +81,11 @@ impl State {
     /// Groups `ids` chosen, and `typed` in their name field.
     pub(super) fn choose_groups_for_shot(&mut self, ids: &[i64], typed: &str) {
         self.selection.all(Section::Groups, ids);
-        self.naming_chosen = Some(typed.to_string());
+        self.naming_chosen = Some((typed.to_string(), None));
     }
     /// What is typed in a group's name field, while one is open.
     pub(super) fn naming_text(&self) -> Option<&str> {
-        self.naming.as_ref().map(|(_, n)| n.as_str())
+        self.naming.as_ref().map(|(_, n, _)| n.as_str())
     }
     /// What is typed in a person's name field on their page, while it is open.
     pub(super) fn renaming_text(&self) -> Option<&str> {
@@ -199,11 +202,19 @@ pub(super) struct Tile {
     pub(super) faces: Vec<FaceId>,
 }
 
-/// Something dragged in the view.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Something dragged in the view: an unnamed group with its faces when the drag
+/// started, as for [`State::naming`], or a person.
+#[derive(Clone, Debug, PartialEq)]
 enum Dragged {
-    Group(i64),
+    Group(i64, Vec<FaceId>),
     Person(PersonId),
+}
+
+/// The faces of `seen` that are still in `now`: what a name typed or a group dragged
+/// goes to.
+fn still_in(seen: &[FaceId], now: &[FaceId]) -> Vec<FaceId> {
+    let now: std::collections::HashSet<&FaceId> = now.iter().collect();
+    seen.iter().filter(|f| now.contains(f)).copied().collect()
 }
 
 /// What a click in the view asks for, carried out once it is drawn.
@@ -481,10 +492,16 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         if tiles.is_empty() {
             if on {
                 ui.label(
-                    egui::RichText::new(if search.trim().is_empty() {
-                        "No faces found yet."
-                    } else {
+                    egui::RichText::new(if !search.trim().is_empty() {
                         "No one of that name."
+                    } else if faces.is_empty() {
+                        "No faces found yet."
+                    } else if faces.values().all(|f| f.state == FaceState::Confirmed) {
+                        "Everyone found is hidden. Show them with … › Show Hidden People."
+                    } else {
+                        // A face alone, or among few like it, is in no group; the
+                        // Loupe still shows it.
+                        "No groups yet. Faces are grouped once a few of one person are found."
                     })
                     .color(palette.tone(Tone::SECONDARY)),
                 );
@@ -534,7 +551,7 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
             ui.set_width(TILE);
             let dragged = match (tile.person, tile.group) {
                 (Some(p), _) => Dragged::Person(p),
-                (None, Some(g)) => Dragged::Group(g),
+                (None, Some(g)) => Dragged::Group(g, tile.faces.clone()),
                 _ => return,
             };
             // The face takes clicks, drags and the focus: one widget, so a click is
@@ -547,7 +564,7 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                 tile.hidden,
                 Sense::click_and_drag(),
             );
-            face.dnd_set_drag_payload(dragged);
+            face.dnd_set_drag_payload(dragged.clone());
             // While dragged, a smaller face follows the pointer above everything.
             if face.dragged()
                 && let Some(at) = ui.ctx().pointer_interact_pos()
@@ -591,12 +608,17 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                     );
                 }
                 if let Some(payload) = response.dnd_release_payload::<Dragged>() {
-                    match *payload {
-                        Dragged::Group(g) if Some(g) != tile.group => todo.push(Do::Edit(
-                            PeopleEdit::Confirm(self.group_faces(g), person),
-                            format!("Name {}", tile.name),
-                        )),
-                        Dragged::Person(from) if from != person => todo.push(Do::Edit(
+                    match &*payload {
+                        Dragged::Group(g, seen) if Some(*g) != tile.group => {
+                            let faces = still_in(seen, &self.group_faces(*g));
+                            if !faces.is_empty() {
+                                todo.push(Do::Edit(
+                                    PeopleEdit::Confirm(faces, person),
+                                    format!("Name {}", tile.name),
+                                ));
+                            }
+                        }
+                        &Dragged::Person(from) if from != person => todo.push(Do::Edit(
                             PeopleEdit::Merge { from, into: person },
                             format!("Merge into {}", tile.name),
                         )),
@@ -664,13 +686,17 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                     let clicked = (clicked && !modifiers.shift && !modifiers.command) || name_it;
                     if clicked {
                         self.ui.people.view.selection = Selection::default();
-                        self.ui.people.view.naming = Some((group, String::new()));
+                        self.ui.people.view.naming = Some((group, String::new(), None));
                         self.ui.people.view.fresh = true;
                     }
                     let view = &mut self.ui.people.view;
-                    let naming = view.naming.as_mut().filter(|(g, _)| *g == group);
+                    let naming = view.naming.as_mut().filter(|(g, _, _)| *g == group);
                     match naming {
-                        Some((_, name)) => {
+                        Some((_, name, seen)) => {
+                            let faces = still_in(
+                                seen.get_or_insert_with(|| tile.faces.clone()),
+                                &tile.faces,
+                            );
                             let field = ui.add(
                                 egui::TextEdit::singleline(name)
                                     .id(egui::Id::new(("people-name", group)))
@@ -702,10 +728,12 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                                 }
                             }
                             if let Some((person, known)) = chosen {
-                                todo.push(Do::Edit(
-                                    PeopleEdit::Confirm(tile.faces.clone(), person),
-                                    format!("Name {known}"),
-                                ));
+                                if !faces.is_empty() {
+                                    todo.push(Do::Edit(
+                                        PeopleEdit::Confirm(faces, person),
+                                        format!("Name {known}"),
+                                    ));
+                                }
                                 view.naming = None;
                                 return;
                             }
@@ -714,9 +742,9 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                             if field.lost_focus() {
                                 let entered = ui.input(|i| i.key_pressed(egui::Key::Enter));
                                 let name = name.trim().to_string();
-                                if entered && !name.is_empty() {
+                                if entered && !name.is_empty() && !faces.is_empty() {
                                     todo.push(Do::Edit(
-                                        PeopleEdit::Name(tile.faces.clone(), name.clone()),
+                                        PeopleEdit::Name(faces, name.clone()),
                                         format!("Name {name}"),
                                     ));
                                 }
@@ -762,7 +790,8 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
             );
             let view = &mut self.ui.people.view;
             match &mut view.naming_chosen {
-                Some(name) => {
+                Some((name, seen)) => {
+                    let faces = still_in(seen.get_or_insert_with(|| faces.clone()), &faces);
                     let field = ui.add(
                         egui::TextEdit::singleline(name)
                             .id(egui::Id::new("people-name-chosen"))
@@ -779,7 +808,7 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                             && !faces.is_empty()
                         {
                             todo.push(Do::Edit(
-                                PeopleEdit::Name(faces.clone(), typed.clone()),
+                                PeopleEdit::Name(faces, typed.clone()),
                                 format!("Name {typed}"),
                             ));
                         }
@@ -788,7 +817,7 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                 }
                 None => {
                     if ui.button("Name…").on_hover_text("Return").clicked() {
-                        view.naming_chosen = Some(String::new());
+                        view.naming_chosen = Some((String::new(), Some(faces.clone())));
                         view.fresh = true;
                     }
                 }
@@ -869,7 +898,7 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                     ));
                 }
                 (None, Some(Section::Groups)) if !selection.ids.is_empty() => {
-                    self.ui.people.view.naming_chosen = Some(String::new());
+                    self.ui.people.view.naming_chosen = Some((String::new(), None));
                     self.ui.people.view.fresh = true;
                 }
                 _ => {}

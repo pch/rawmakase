@@ -881,8 +881,11 @@ fn a_face_found_again_stays_rejected_for_grouping() -> Result<()> {
     assert!(group.is_some(), "the faces rejected are a group: {faces:?}");
     // The last one's file changed, and the face is found again where it was.
     let was = faces[7].clone();
-    let mut identity = library.session.catalog().face_scans(&FACES.key())?[&ids[7]].clone();
-    identity.size += 1;
+    let file = library.photo(ids[7]).expect("a photo").path.clone();
+    let mut bytes = std::fs::read(&file)?;
+    bytes.push(0);
+    std::fs::write(&file, bytes)?;
+    let identity = crate::storage::Identity::read(&file)?;
     library
         .session
         .catalog_mut_for_tests()
@@ -996,6 +999,216 @@ fn the_photos_to_scan_are_read_only_when_something_changed() -> Result<()> {
         !library.people.scanning_for_tests(),
         "held off while suspended"
     );
+    Ok(())
+}
+
+/// A failed read of which photos were scanned isn't kept as nothing to scan: the
+/// photos are worked out again after a while, though nothing else changed.
+#[test]
+fn photos_to_scan_that_could_not_be_read_are_read_again() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(3, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.core.library.as_mut().unwrap();
+    library.session.catalog_mut_for_tests().delete_face_data()?;
+    library.set_finds_people(true)?;
+    library.people.fail_scan_reads = true;
+    assert!(library.people_todo_for_tests().is_empty());
+    // The window is told when to draw again for the retry, idle or not.
+    let due = library.poll_people(None, false, false);
+    assert!(
+        due.is_some_and(|at| at > std::time::Instant::now()),
+        "{due:?}"
+    );
+    library.people.fail_scan_reads = false;
+    library.people.scan_reads_wait_over_for_tests();
+    // A retry time passed but not yet acted on (no models, so no scan) asks for no
+    // frame: asking for one at a time passed would ask for one every frame.
+    assert_eq!(library.poll_people(None, false, false), None);
+    assert_eq!(
+        library.people_todo_for_tests().len(),
+        3,
+        "the failed read was kept"
+    );
+    Ok(())
+}
+
+/// A scan whose file changed after it was read (saved late, the file changed again) is
+/// of a version the photo no longer has: it isn't saved, and the photo is scanned again.
+/// One of the file as it is now is saved.
+#[test]
+fn a_scan_of_a_file_changed_since_it_was_read_is_not_saved() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(1, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.core.library.as_mut().unwrap();
+    library.session.catalog_mut_for_tests().delete_face_data()?;
+    library.set_finds_people(true)?;
+    let photo = library.people_todo_for_tests()[0].0;
+    let file = library.photo(photo).expect("a photo").path.clone();
+    let now = crate::storage::Identity::read(&file)?;
+    let deletions = library.session.catalog().face_data_deletions()?;
+    let scan_of = |identity| FaceScan {
+        photo,
+        model: FACES.key(),
+        identity,
+        size: (800, 600),
+        orientation: Some(1),
+        faces: vec![],
+    };
+    let older = crate::storage::Identity {
+        size: now.size + 1,
+        ..now.clone()
+    };
+    let generation = library.session.generation();
+    library
+        .people
+        .scan_found_since_for_tests(vec![scan_of(older)], generation, deletions);
+    library.poll_people(None, false, false);
+    assert!(
+        library
+            .session
+            .catalog()
+            .face_scans(&FACES.key())?
+            .is_empty()
+    );
+    assert_eq!(
+        library.people_todo_for_tests().len(),
+        1,
+        "not scanned again"
+    );
+    library
+        .people
+        .scan_found_since_for_tests(vec![scan_of(now.clone())], generation, deletions);
+    library.poll_people(None, false, false);
+    assert_eq!(
+        library.session.catalog().face_scans(&FACES.key())?[&photo],
+        now
+    );
+    Ok(())
+}
+
+/// A scan's save refused because another window deleted all face data meanwhile (and
+/// turned finding people on again) lets every photo be tried again, not only the batch it
+/// was saving: the photos saved before may have lost their faces too.
+#[test]
+fn photos_tried_before_a_save_found_finding_people_off_are_tried_again() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(3, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.core.library.as_mut().unwrap();
+    library.session.catalog_mut_for_tests().delete_face_data()?;
+    library.set_finds_people(true)?;
+    let photos: Vec<PhotoId> = library
+        .people_todo_for_tests()
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(photos.len(), 3);
+    library.people.tried_for_tests(photos[..2].iter().copied());
+    let last = library.photo(photos[2]).expect("a photo").path.clone();
+    let deletions = library.session.catalog().face_data_deletions()?;
+    // Another window deletes all face data and turns finding people on again.
+    let mut other = crate::catalog::Catalog::open(path.as_path())?;
+    other.delete_face_data()?;
+    other.set_finds_people(true)?;
+    let generation = library.session.generation();
+    library.people.scan_found_since_for_tests(
+        vec![FaceScan {
+            photo: photos[2],
+            model: FACES.key(),
+            identity: crate::storage::Identity::read(&last)?,
+            size: (800, 600),
+            orientation: Some(1),
+            faces: vec![],
+        }],
+        generation,
+        deletions,
+    );
+    library.poll_people(None, false, false);
+    assert!(library.finds_people());
+    assert_eq!(
+        library.people_todo_for_tests().len(),
+        3,
+        "photos left as tried"
+    );
+    Ok(())
+}
+
+/// When how many times face data was deleted can't be read, no scan starts (it could
+/// not tell a scan from before a deletion), and the window is told when to try again.
+#[test]
+fn a_scan_waits_when_face_data_deletions_cant_be_read() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, _) = catalog_of_faces(3, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.core.library.as_mut().unwrap();
+    library.session.catalog_mut_for_tests().delete_face_data()?;
+    library.set_finds_people(true)?;
+    let models = d.path().join("models");
+    std::fs::create_dir(&models)?;
+    library.people.fail_deletion_reads = true;
+    let due = library.poll_people(models_in(&models), false, false);
+    assert!(!library.people.scanning_for_tests(), "a scan started");
+    assert!(
+        due.is_some_and(|at| at > std::time::Instant::now()),
+        "{due:?}"
+    );
+    Ok(())
+}
+
+/// A rescan that loses the face named Ann takes her keyword off the photo, and the
+/// Library shows it at once. Its fields are read again as after a change of people,
+/// so a field being typed in is saved first rather than cleared.
+#[test]
+fn a_rescan_that_takes_a_keyword_away_keeps_a_field_being_typed() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(3, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.core.library.as_mut().unwrap();
+    let face = library
+        .session
+        .catalog()
+        .faces(&FACES.key())?
+        .into_iter()
+        .find(|f| f.photo == ids[0])
+        .expect("a face")
+        .id;
+    library.change_people(PeopleEdit::Name(vec![face], "Ann".into()), "Name Ann");
+    assert_eq!(keywords(&e, ids[0]), ["Ann < People"]);
+    let library = e.core.library.as_mut().unwrap();
+    library.ui_signals = Default::default();
+    // The file changed, and nothing is found in it now.
+    let file = library.photo(ids[0]).expect("a photo").path.clone();
+    let mut bytes = std::fs::read(&file)?;
+    bytes.push(0);
+    std::fs::write(&file, bytes)?;
+    let identity = crate::storage::Identity::read(&file)?;
+    library
+        .session
+        .catalog_mut_for_tests()
+        .db_for_tests()
+        .execute("DELETE FROM photo_checksums WHERE photo=?", [ids[0].0])?;
+    let generation = library.session.generation();
+    library.people.scan_found_for_tests(
+        vec![FaceScan {
+            photo: ids[0],
+            model: FACES.key(),
+            identity,
+            size: (800, 600),
+            orientation: Some(1),
+            faces: vec![],
+        }],
+        generation,
+    );
+    library.poll_people(None, false, false);
+    let library = e.core.library.as_ref().unwrap();
+    assert!(library.ui_signals.fields_reload, "fields not read again");
+    assert!(
+        !library.ui_signals.fields_clear,
+        "a field being typed is dropped"
+    );
+    assert!(keywords(&e, ids[0]).is_empty());
     Ok(())
 }
 
@@ -1232,6 +1445,37 @@ fn grouping_that_finds_people_off_when_it_writes_starts_no_other() -> Result<()>
         "grouping started again while off"
     );
     assert!(!library.people.scanning_for_tests(), "scanning while off");
+    Ok(())
+}
+
+/// A failed read of whether finding people is on isn't kept as off: the window is told
+/// when to read it again, and then finds it on.
+#[test]
+fn a_failed_read_of_the_people_setting_is_read_again() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(1, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.core.library.as_mut().unwrap();
+    library.set_finds_people(true)?;
+    library.people = Default::default();
+    library.people.fail_setting_reads = true;
+    assert!(!library.finds_people());
+    let due = library.poll_people(None, false, false);
+    assert!(
+        due.is_some_and(|at| at > std::time::Instant::now()),
+        "{due:?}"
+    );
+    library.people.fail_setting_reads = false;
+    // Not read again before its time.
+    assert!(!library.finds_people());
+    library.people.scan_reads_wait_over_for_tests();
+    assert!(library.finds_people());
+    // Turned on or off meanwhile, nothing is left to read again.
+    library.people = Default::default();
+    library.people.fail_setting_reads = true;
+    assert!(!library.finds_people());
+    library.set_finds_people(false)?;
+    assert_eq!(library.poll_people(None, false, false), None);
     Ok(())
 }
 
@@ -1879,6 +2123,8 @@ fn keys_right_after_the_click_go_to_the_name_field() -> Result<()> {
             assert_eq!(naming, None, "{case}: the field stays open");
         } else {
             assert_eq!(naming, Some(other.id), "{case}: the field closed");
+            let typed = e.library_ui.as_ref().unwrap().people.boxes.naming_text();
+            assert_eq!(typed, Some("P"), "{case}: the P went elsewhere");
         }
     }
     Ok(())
@@ -2985,6 +3231,227 @@ fn faces_a_change_cannot_read_back_have_grouping_read_every_face() -> Result<()>
         library.people.grouping_loads_for_tests().expect("grouping"),
         loads + 1,
         "grouping went on without the faces it couldn't read back"
+    );
+    Ok(())
+}
+
+/// The sidebar's Export… button leaves the photos the People view hides, as the menu
+/// bar's Export… and its key do: it is off, and a click on it opens no window.
+#[test]
+fn the_sidebars_export_leaves_the_photos_the_people_view_hides() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    e.onboarding.visible = false;
+    let library = e.core.library.as_mut().unwrap();
+    library.select_all();
+    assert!(!library.selected_ids().is_empty());
+    let tree = window(&mut e, vec![]);
+    let export = labelled(&tree, "Export…").expect("the sidebar's Export…");
+    assert!(export.is_disabled(), "Export… is on");
+    click_on(&mut e, "Export…");
+    assert!(!e.workspace_modal(), "Export… opened its window");
+    Ok(())
+}
+
+/// One face of the 3-photo group and the group, as grouping wrote them.
+fn face_of_smaller_group(e: &mut Editor) -> (FaceId, i64) {
+    let library = e.core.library.as_mut().unwrap();
+    let faces = &library.people_data().faces;
+    let mut sizes = BTreeMap::new();
+    for f in faces.iter().filter(|f| f.person.is_none()) {
+        if let Some(g) = f.cluster {
+            *sizes.entry(g).or_insert(0) += 1;
+        }
+    }
+    let group = *sizes
+        .iter()
+        .find(|(_, n)| **n == 3)
+        .expect("a group of 3")
+        .0;
+    let face = faces.iter().find(|f| f.cluster == Some(group)).unwrap().id;
+    (face, group)
+}
+
+/// Grouping, in the background, puts `face` in `group` (none: in no group).
+fn regroup(e: &mut Editor, face: FaceId, group: Option<i64>) -> Result<()> {
+    grouping_idle(e);
+    let library = e.core.library.as_mut().unwrap();
+    library.session.catalog_mut_for_tests().save_face_grouping(
+        &FACES.key(),
+        &[face].into_iter().collect(),
+        &group.map(|g| (face, g)).into_iter().collect(),
+        &BTreeMap::new(),
+    )?;
+    library.people.forget_data_for_tests();
+    window(e, vec![]);
+    Ok(())
+}
+
+/// Whether `face` is confirmed as someone.
+fn confirmed(e: &mut Editor, face: FaceId) -> bool {
+    let library = e.core.library.as_mut().unwrap();
+    library
+        .people_data()
+        .faces
+        .iter()
+        .any(|f| f.id == face && f.state == FaceState::Confirmed)
+}
+
+/// A face grouping puts in a group while its name is typed isn't named with it: the
+/// name goes to the faces the field was opened for.
+#[test]
+fn a_face_that_joins_a_group_being_named_is_not_named() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    let (face, group) = face_of_smaller_group(&mut e);
+    regroup(&mut e, face, None)?;
+    click_on(&mut e, "Unnamed group, 2 Photos");
+    window(&mut e, vec![egui::Event::Text("Ann".into())]);
+    regroup(&mut e, face, Some(group))?;
+    window(&mut e, pressed(egui::Key::Enter, egui::Modifiers::NONE));
+    window(&mut e, vec![]);
+    assert_eq!(photos_of(&mut e, "Ann"), 2);
+    assert!(!confirmed(&mut e, face), "the face that joined was named");
+    Ok(())
+}
+
+/// The groups chosen are named with the faces they had when their field was opened.
+#[test]
+fn a_face_that_joins_groups_being_named_together_is_not_named() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    let (face, group) = face_of_smaller_group(&mut e);
+    regroup(&mut e, face, None)?;
+    click_with(&mut e, "Unnamed group, 5 Photos", egui::Modifiers::COMMAND);
+    click_with(&mut e, "Unnamed group, 2 Photos", egui::Modifiers::COMMAND);
+    press_key(&mut e, egui::Key::Enter, egui::Modifiers::NONE);
+    window(&mut e, vec![egui::Event::Text("Ann".into())]);
+    regroup(&mut e, face, Some(group))?;
+    window(&mut e, pressed(egui::Key::Enter, egui::Modifiers::NONE));
+    window(&mut e, vec![]);
+    assert_eq!(photos_of(&mut e, "Ann"), 7);
+    assert!(!confirmed(&mut e, face), "the face that joined was named");
+    Ok(())
+}
+
+/// Opened with Name…, the field for the groups chosen names the faces they had when the
+/// button was clicked: one grouping adds before the field is first drawn stays unnamed.
+#[test]
+fn a_face_that_joins_groups_after_name_is_clicked_is_not_named() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    let (face, group) = face_of_smaller_group(&mut e);
+    regroup(&mut e, face, None)?;
+    click_with(&mut e, "Unnamed group, 5 Photos", egui::Modifiers::COMMAND);
+    click_with(&mut e, "Unnamed group, 2 Photos", egui::Modifiers::COMMAND);
+    let tree = window(&mut e, vec![]);
+    let [down, up] = press_and_release(centre(labelled(&tree, "Name…").expect("Name…")));
+    window(&mut e, down);
+    // Clicked, and grouping answers before the field is first drawn.
+    window(&mut e, up);
+    regroup(&mut e, face, Some(group))?;
+    window(&mut e, typed("Ann", egui::Key::Enter));
+    window(&mut e, vec![]);
+    assert_eq!(photos_of(&mut e, "Ann"), 7);
+    assert!(!confirmed(&mut e, face), "the face that joined was named");
+    Ok(())
+}
+
+/// Opened with Return, the field names the faces the groups chosen had when it was
+/// pressed.
+#[test]
+fn a_face_that_joins_groups_after_return_opens_their_field_is_not_named() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    let (face, group) = face_of_smaller_group(&mut e);
+    regroup(&mut e, face, None)?;
+    click_with(&mut e, "Unnamed group, 5 Photos", egui::Modifiers::COMMAND);
+    click_with(&mut e, "Unnamed group, 2 Photos", egui::Modifiers::COMMAND);
+    window(&mut e, pressed(egui::Key::Enter, egui::Modifiers::NONE));
+    regroup(&mut e, face, Some(group))?;
+    window(&mut e, typed("Ann", egui::Key::Enter));
+    window(&mut e, vec![]);
+    assert_eq!(photos_of(&mut e, "Ann"), 7);
+    assert!(!confirmed(&mut e, face), "the face that joined was named");
+    Ok(())
+}
+
+/// A group dropped on a person gives them the faces it had when the drag started: one
+/// grouping put in it meanwhile stays unnamed.
+#[test]
+fn a_face_that_joins_a_group_being_dragged_is_not_given() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    click_on(&mut e, "Unnamed group, 5 Photos");
+    window(&mut e, typed("Ann", egui::Key::Enter));
+    let (face, group) = face_of_smaller_group(&mut e);
+    regroup(&mut e, face, None)?;
+    let tree = window(&mut e, vec![]);
+    let from = centre(labelled(&tree, "Unnamed group, 2 Photos").expect("group"));
+    let to = centre(labelled(&tree, "Ann, 5 Photos").expect("Ann"));
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    window(
+        &mut e,
+        vec![egui::Event::PointerMoved(from), button(from, true)],
+    );
+    for step in 1..=5 {
+        let at = from + (to - from) * (step as f32 / 10.);
+        window(&mut e, vec![egui::Event::PointerMoved(at)]);
+    }
+    regroup(&mut e, face, Some(group))?;
+    for step in 6..=10 {
+        let at = from + (to - from) * (step as f32 / 10.);
+        window(&mut e, vec![egui::Event::PointerMoved(at)]);
+    }
+    window(&mut e, vec![button(to, false)]);
+    window(&mut e, vec![]);
+    assert_eq!(photos_of(&mut e, "Ann"), 7);
+    assert!(!confirmed(&mut e, face), "the face that joined was given");
+    Ok(())
+}
+
+/// Faces found that make no group yet aren't said to be no faces at all: the Loupe
+/// shows them.
+#[test]
+fn faces_in_no_group_are_not_said_to_be_none() -> Result<()> {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let (_d, path, _) = catalog_of_faces(1, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    grouping_idle(&mut e);
+    e.library_host().unwrap().open_people();
+    let tree = window(&mut e, vec![]);
+    assert!(labelled(&tree, "No faces found yet.").is_none());
+    assert!(
+        labelled(
+            &tree,
+            "No groups yet. Faces are grouped once a few of one person are found."
+        )
+        .is_some()
+    );
+    Ok(())
+}
+
+/// A name under a face in the Loupe is placed whole where it fits, and shortened only
+/// when it is wider than the Loupe: it isn't cut off at the window's edge.
+#[test]
+fn a_long_name_in_the_loupe_stays_in_it() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    let (_, face, photo) = ann_named(&mut e);
+    let long = ["Annabelle"; 24].join(" ");
+    let library = e.core.library.as_mut().unwrap();
+    library
+        .session
+        .catalog_mut_for_tests()
+        .name_faces(&[face], &long)?;
+    library.people.forget_data_for_tests();
+    e.library_host().unwrap().close_people_view();
+    loupe_on(&mut e, photo, &long);
+    let tree = window(&mut e, vec![]);
+    let chip = labelled(&tree, &long).unwrap().bounds().expect("placed");
+    assert!(
+        chip.x0 >= 0. && chip.x1 <= 1400.,
+        "the name runs off: {chip:?}"
     );
     Ok(())
 }
