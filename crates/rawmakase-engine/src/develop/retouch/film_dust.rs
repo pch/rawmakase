@@ -103,19 +103,18 @@ struct Cleaned {
     found: Arc<Found>,
 }
 
-/// Cache key when `dust` applies to `image` (enabled, has a persisted asset, and
-/// `image` is full-resolution matching the asset's size); else `None`.
+/// The cache key of what `dust` makes of `image`, when it is asked to heal it:
+/// enabled, with a saved dust map, and `image` not a reduced draft
+/// (`image.fast`); else `None`.
+///
+/// This says whether healing is attempted, not that the map fits: a map of
+/// another frame size still has a key, so that [`cleaned`] records
+/// [`Refusal::SizeMismatch`] for the Remove drawer to show. A caller that needs
+/// the sizes to match compares them itself.
 pub fn applies(image: &CameraImage, dust: &FilmDust) -> Option<ApplyKey> {
     if image.fast {
         return None;
     }
-    let asset = dust.asset.as_ref()?;
-    if !dust.enabled {
-        return None;
-    }
-    // Still return a key on size mismatch so `cleaned` can record `Refusal::SizeMismatch`
-    // cleanly when invoked; reduced drafts (`image.fast`) skip healing.
-    let _ = asset;
     ApplyKey::from_setting(dust)
 }
 
@@ -139,6 +138,9 @@ pub(crate) fn cleaned(
         .and_then(|s| s.downcast_ref::<Cleaned>())
         .filter(|c| c.key == key && c.ir_key == ir_key)
     {
+        // A cancelled caller is told so, as when the heal runs: callers promise
+        // an error once `cancel` is set, whether or not the result was kept.
+        cancel.check("Render superseded")?;
         return Ok(cached.image.clone().unwrap_or_else(|| source.clone()));
     }
     let map = mask_assets::resolve_dust_map(&key.asset_id)?;
@@ -413,7 +415,7 @@ fn heal(
     )?;
     let mut pixels: crate::camera_data::Pixels = pixels.into();
     pixels.share();
-    let image = CameraImage {
+    let mut image = CameraImage {
         width: recovered.width,
         height: recovered.height,
         recovered: Default::default(),
@@ -425,6 +427,10 @@ fn heal(
         hdr: Default::default(),
         infrared: Default::default(),
     };
+    // Healed from recovered pixels, so it is its own recovered image (a twin
+    // sharing its buffer): a render or a sample handed the healed image must not
+    // rebuild a RAW's highlights a second time.
+    image.recovered = std::sync::OnceLock::from(Arc::new(image.clone()));
     let healed_px = repair_regions.iter().map(|r| r.pixels.len()).sum::<usize>() - counts.unhealed;
     Ok(Cleaned {
         key,
@@ -786,6 +792,92 @@ mod tests {
         let f = found(&img, &on_hair, None).unwrap();
         assert_eq!(f.regions.len(), 2);
         assert!(f.regions[0].excluded && !f.regions[1].excluded);
+    }
+
+    /// AI Denoise's blend takes its pixels from the AI source, all of them at
+    /// Amount 100: the source is healed as the plain image is, or the dust it
+    /// kept comes back.
+    #[test]
+    fn the_ai_denoise_source_is_healed_with_the_photo() {
+        use crate::develop::AiSource;
+        use crate::model::recipe::Recipe;
+        let (w, h) = (96u32, 80u32);
+        let (img, dust) = specks(w, h, &[[40, 30]]);
+        let ai = AiSource::recover(
+            CameraImage {
+                pixels: img.pixels.iter().map(|p| p.map(|v| v * 1.1)).collect(),
+                recovered: Default::default(),
+                infrared: Default::default(),
+                ..(*img).clone()
+            },
+            Cancel::NEVER,
+        )
+        .unwrap();
+        let speck = (30 * w + 40) as usize;
+        assert!(
+            ai.image().pixels[speck][0] < 0.1,
+            "the source keeps the speck"
+        );
+
+        let mut r = Recipe {
+            film_dust: dust,
+            ..Default::default()
+        };
+        r.ai_denoise.enabled = true;
+        for amount in [1., 0.5] {
+            r.ai_denoise.amount = amount;
+            let out = crate::develop::quality::retouched(&img, &r, Some(&ai), Cancel::NEVER, None)
+                .unwrap()
+                .image;
+            assert!(
+                out.pixels[speck][0] > 0.4,
+                "Amount {amount}: {:?}",
+                out.pixels[speck]
+            );
+        }
+
+        // The healed source is kept: asking again gives the same one, so what is
+        // cached by it stays, and the source handed over is left as it was.
+        let healed = ai.healed(&img, &r, Cancel::NEVER).unwrap();
+        assert!(healed != ai && healed == ai.healed(&img, &r, Cancel::NEVER).unwrap());
+        assert!(ai.image().pixels[speck][0] < 0.1);
+        r.film_dust.enabled = false;
+        assert!(ai.healed(&img, &r, Cancel::NEVER).unwrap() == ai);
+        let out = crate::develop::quality::retouched(&img, &r, Some(&ai), Cancel::NEVER, None)
+            .unwrap()
+            .image;
+        assert!(out.pixels[speck][0] < 0.1, "removal off leaves the speck");
+    }
+
+    /// The healed image is made of recovered pixels, so it is its own recovered
+    /// image, and a kept result still fails for a cancelled caller.
+    #[test]
+    fn a_healed_image_is_recovered_and_a_cancelled_caller_is_refused() {
+        let (img, dust) = specks(96, 80, &[[40, 30]]);
+        let healed = cleaned(&img, &img, &dust, None, Cancel::NEVER).unwrap();
+        assert!(!Arc::ptr_eq(&healed, &img));
+        let recovered = healed.recovered.get().expect("recovered already");
+        assert_eq!(recovered.pixels[..], healed.pixels[..]);
+
+        let flag = std::sync::atomic::AtomicBool::new(true);
+        assert!(cleaned(&img, &img, &dust, None, Cancel::new(&flag)).is_err());
+        assert!(
+            found(&img, &dust, None).is_some(),
+            "the result is still kept"
+        );
+    }
+
+    /// A map of another frame size still has a key: healing is attempted, and
+    /// refused where the Remove drawer can say why.
+    #[test]
+    fn a_map_of_another_size_applies_and_is_refused() {
+        let (_, dust) = specks(96, 80, &[[40, 30]]);
+        let other = synthetic_image(128, 96);
+        assert!(applies(&other, &dust).is_some());
+        let same = cleaned(&other, &other, &dust, None, Cancel::NEVER).unwrap();
+        assert!(Arc::ptr_eq(&same, &other));
+        let f = found(&other, &dust, None).unwrap();
+        assert_eq!(f.refused, Some(Refusal::SizeMismatch));
     }
 
     #[test]

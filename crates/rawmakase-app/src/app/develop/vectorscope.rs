@@ -599,7 +599,12 @@ fn keep<'k>(
         *kept = None;
         let reduce = EDGE * 2;
         let mut renderer = crate::develop::PreviewRenderer::default();
-        renderer.set_ai(ai.map(|a| a.reduced(reduce)));
+        // Healed of film dust at full size, as the photo is, before it is reduced.
+        let healed_ai = match ai {
+            Some(a) => Some(a.healed(&job.image, &job.key.recipe, cancel)?),
+            None => None,
+        };
+        renderer.set_ai(healed_ai.map(|a| a.reduced(reduce)));
         *kept = Some(Kept {
             photo: Arc::downgrade(&job.image),
             ai: ai.cloned(),

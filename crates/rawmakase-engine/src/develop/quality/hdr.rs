@@ -89,6 +89,7 @@ fn preview_master(
         recipe
     });
     let healed;
+    let r_full = r;
     let (reduced, r) = match &without {
         Some(recipe) => {
             healed = recipe.checked()?;
@@ -96,7 +97,12 @@ fn preview_master(
         }
         None => (crate::develop::preview(im, reduce), r),
     };
-    let ai = ai.filter(|a| a.fits(im)).map(|a| a.reduced(reduce));
+    // The AI Denoise source is healed at full size too, before it is reduced.
+    let ai = match &without {
+        Some(_) => ai_source(im, r_full, ai, cancel)?,
+        None => ai.filter(|a| a.fits(im)).cloned(),
+    }
+    .map(|a| a.reduced(reduce));
     master(
         &reduced,
         r,

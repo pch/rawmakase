@@ -95,6 +95,7 @@ mod dng {
     const PHOTOMETRIC: u16 = 262;
     const SAMPLES: u16 = 277;
     const STRIP_OFFSETS: u16 = 273;
+    const ROWS_PER_STRIP: u16 = 278;
     const STRIP_BYTES: u16 = 279;
     const PLANAR: u16 = 284;
     const TILE_WIDTH: u16 = 322;
@@ -296,6 +297,24 @@ mod dng {
         if total != expected_u64 {
             return Ok(None);
         }
+        // Each strip holds its own whole rows, the last one what is left of the
+        // height. The photo's decoder places a strip's samples at the strip's
+        // rows, so strips of other sizes with the same total would be read here
+        // onto other pixels than the decoded photo's.
+        let rows_per_strip = match number(&mut tiff, ROWS_PER_STRIP) {
+            Some(rows) if rows >= 1. => (rows as u64).min(height as u64),
+            Some(_) => return Ok(None),
+            None => height as u64,
+        };
+        let row_bytes = (width as u64) * (channels as u64) * 2;
+        if counts.len() as u64 != (height as u64).div_ceil(rows_per_strip)
+            || counts.iter().enumerate().any(|(i, &count)| {
+                let rows = rows_per_strip.min(height as u64 - i as u64 * rows_per_strip);
+                count != rows * row_bytes
+            })
+        {
+            return Ok(None);
+        }
         // Validate every strip lies within the file before allocating the sample buffer.
         if !offsets
             .iter()
@@ -483,6 +502,97 @@ mod dng {
                 dir(0, LINEAR, 12, &[]),
             ];
             assert_eq!(located(&mosaic), None);
+        }
+
+        /// A 4 × 4 one-channel LinearRaw DNG, its sample `i` holding `i`, in strips
+        /// of `counts` bytes with `rows_per_strip` when given.
+        fn linear_dng(rows_per_strip: Option<u32>, counts: &[u32]) -> tempfile::NamedTempFile {
+            // (tag, type, count, inline value or the bytes kept after the directory)
+            let mut entries: Vec<(u16, u16, u32, Vec<u8>)> = vec![
+                (254, 4, 1, 0u32.to_le_bytes().to_vec()),
+                (256, 4, 1, 4u32.to_le_bytes().to_vec()),
+                (257, 4, 1, 4u32.to_le_bytes().to_vec()),
+                (258, 3, 1, 16u16.to_le_bytes().to_vec()),
+                (259, 3, 1, 1u16.to_le_bytes().to_vec()),
+                (262, 3, 1, 34892u16.to_le_bytes().to_vec()),
+                (273, 4, counts.len() as u32, Vec::new()),
+                (277, 3, 1, 1u16.to_le_bytes().to_vec()),
+                (279, 4, counts.len() as u32, Vec::new()),
+                (50706, 1, 4, vec![1, 4, 0, 0]),
+            ];
+            if let Some(rows) = rows_per_strip {
+                entries.push((278, 4, 1, rows.to_le_bytes().to_vec()));
+            }
+            entries.sort_by_key(|e| e.0);
+            let directory = 2 + 12 * entries.len() + 4;
+            // The samples follow the directory, then the values too long to be inline.
+            let samples_at = (8 + directory) as u32;
+            let mut offsets = Vec::new();
+            let mut at = samples_at;
+            for count in counts {
+                offsets.extend(at.to_le_bytes());
+                at += count;
+            }
+            let byte_counts: Vec<u8> = counts.iter().flat_map(|c| c.to_le_bytes()).collect();
+            for e in &mut entries {
+                match e.0 {
+                    273 => e.3 = offsets.clone(),
+                    279 => e.3 = byte_counts.clone(),
+                    _ => {}
+                }
+            }
+            let mut tail_at = samples_at + 32;
+            let mut tail = Vec::new();
+            let mut bytes = b"II\x2a\0\x08\0\0\0".to_vec();
+            bytes.extend((entries.len() as u16).to_le_bytes());
+            for (tag, kind, count, value) in &entries {
+                bytes.extend(tag.to_le_bytes());
+                bytes.extend(kind.to_le_bytes());
+                bytes.extend(count.to_le_bytes());
+                if value.len() <= 4 {
+                    let mut inline = value.clone();
+                    inline.resize(4, 0);
+                    bytes.extend(inline);
+                } else {
+                    bytes.extend(tail_at.to_le_bytes());
+                    tail_at += value.len() as u32 + value.len() as u32 % 2;
+                    tail.extend(value);
+                    if value.len() % 2 == 1 {
+                        tail.push(0);
+                    }
+                }
+            }
+            bytes.extend(0u32.to_le_bytes());
+            bytes.extend((0..16u16).flat_map(|i| i.to_le_bytes()));
+            bytes.extend(tail);
+            let file = tempfile::Builder::new().suffix(".dng").tempfile().unwrap();
+            std::fs::write(file.path(), bytes).unwrap();
+            file
+        }
+
+        /// The photo's decoder places each strip's samples at the strip's rows, so
+        /// strips that don't hold whole rows would be read onto other pixels here.
+        #[test]
+        fn strips_must_hold_their_own_rows() {
+            let read = |rows, counts: &[u32]| {
+                let file = linear_dng(rows, counts);
+                let Located::Raw(raw) = locate(file.path()).unwrap() else {
+                    panic!("the file's raw image is LinearRaw");
+                };
+                read(file.path(), raw, String::new(), Cancel::NEVER)
+                    .unwrap()
+                    .map(|scan| scan.samples)
+            };
+            let all: Vec<u16> = (0..16).collect();
+            assert_eq!(read(None, &[32]), Some(all.clone()));
+            assert_eq!(read(Some(2), &[16, 16]), Some(all.clone()));
+            // A last strip cut short by the image's height.
+            assert_eq!(read(Some(3), &[24, 8]), Some(all));
+            // The same total in strips of other sizes than their rows.
+            assert_eq!(read(Some(2), &[24, 8]), None);
+            assert_eq!(read(Some(2), &[32]), None);
+            assert_eq!(read(None, &[16, 16]), None);
+            assert_eq!(read(Some(0), &[32]), None);
         }
 
         /// IFD0's SubIFDs are A and B, and A's is C: the RAW reader visits IFD0,

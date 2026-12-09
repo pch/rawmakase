@@ -37,6 +37,31 @@ impl AiSource {
             false => Self(Arc::new(reduced)),
         }
     }
+    /// This source with AI-detected film dust healed as `recipe` asks of `photo`,
+    /// the photo it belongs to: what a render blends in place of it. The blend
+    /// takes its pixels from the source (all of them at Amount 100), so a speck
+    /// healed on the plain image alone would come back with it. The dust map
+    /// names the same pixels in both, and the source is healed from its own
+    /// surroundings, as the plain image is from its own.
+    ///
+    /// The healed source is kept with this one for the last setting asked, as the
+    /// plain image's is, so asking again returns the same source and what is
+    /// cached by it stays. This source itself when `recipe` heals nothing, the
+    /// map doesn't fit, or it isn't `photo`'s. Stops with an error once `cancel`
+    /// is set.
+    pub fn healed(
+        &self,
+        photo: &CameraImage,
+        recipe: &crate::model::recipe::Recipe,
+        cancel: Cancel<'_>,
+    ) -> Result<Self> {
+        use super::retouch::{film_dust, infrared};
+        if !self.fits(photo) || film_dust::applies(photo, &recipe.film_dust).is_none() {
+            return Ok(self.clone());
+        }
+        let ir_key = infrared::applies(photo, &recipe.infrared_dust);
+        film_dust::cleaned(&self.0, &self.0, &recipe.film_dust, ir_key, cancel).map(Self)
+    }
     /// Whether this source belongs to `plain`'s frame: a result for another photo, or
     /// for a draft, is never rendered.
     pub fn fits(&self, plain: &CameraImage) -> bool {

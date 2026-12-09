@@ -241,7 +241,7 @@ impl PreviewRenderer {
     ) -> Result<()> {
         use super::recipe::RenderedRecipe;
         let recovered = quality::source_recovered(image, recipe, cancel)?;
-        let d = recipe.denoise_with(ai.filter(|a| a.fits(image)));
+        let d = recipe.denoise_with(quality::ai_source(image, recipe, ai, cancel)?.as_ref());
         if let Some(old) = self.retouch.replaced_by(&recovered, d.as_ref()) {
             let old_key = super::stage_cache::ImageKey::cpu(&old);
             if self
@@ -295,11 +295,8 @@ impl PreviewRenderer {
         {
             return Ok(None);
         }
-        let ai = self.ai.clone();
-        let Some(d) = resolved
-            .recipe
-            .denoise_with(ai.as_ref().filter(|a| a.fits(image)))
-        else {
+        let ai = quality::ai_source(image, &resolved.recipe, self.ai.as_ref(), cancel)?;
+        let Some(d) = resolved.recipe.denoise_with(ai.as_ref()) else {
             return Ok(None);
         };
         if d.chroma.is_none() && d.luminance.is_none() {

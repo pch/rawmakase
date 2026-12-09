@@ -1,7 +1,7 @@
-# Workspace crates a crate must never depend on, directly or through others, rawmakase-dust
+# Workspace crates a crate must never depend on, directly or through others,
 # checked by scripts/deps.py from `cargo metadata` (normal and build
 # dependencies on every platform; dev-dependencies are the tests' own). One rule
-# per line: `crate never other...`. These name the edges that would point up or rawmakase-dust
+# per line: `crate never other...`. These name the edges that would point up or
 # sideways; edges down the layering need no line. scripts/crate-closures.sh checks
 # the crates outside the workspace (GPU, GUI, native libraries) with cargo tree.
 
@@ -42,16 +42,16 @@ rawmakase-catalog never rawmakase-raw rawmakase-engine rawmakase-decode rawmakas
 # catalog. Applying settings that ask for Auto reaches it through the model's
 # `PhotoMeasures`.
 rawmakase-engine never rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-decode rawmakase-export rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing rawmakase-pano rawmakase-pack rawmakase-cli rawmakase-s3 rawmakase-app rawmakase-dust
-# Decoding feeds rendering and export, never the other way, and keeps out of the catalog. rawmakase-dust
+# Decoding feeds rendering and export, never the other way, and keeps out of the catalog.
 rawmakase-decode never rawmakase-catalog rawmakase-export rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing rawmakase-pano rawmakase-pack rawmakase-cli rawmakase-s3 rawmakase-app rawmakase-dust
 # Export takes each photo's stored edit from its caller and resolves it with
 # `interop::edits`; it opens no catalog. Saved masks render without any inference
 # installed.
 rawmakase-export never rawmakase-catalog rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing rawmakase-pano rawmakase-pack rawmakase-cli rawmakase-s3 rawmakase-app rawmakase-dust
 # Inference runs the ONNX Runtime and AI Denoise's model; the selection models and
-# the remote worker sit on it, never the other way. rawmakase-dust
+# the remote worker sit on it, never the other way.
 # The library (rawmakase-core) is what an app outside the workspace depends
-# on: the crates under it never reach it, which every rule here says, and it rawmakase-dust
+# on: the crates under it never reach it, which every rule here says, and it
 # brings no selection model, remote worker, extension, control client or tool.
 # Its parts that are chosen by feature (the catalog, AI Denoise, the
 # installer) are optional dependencies, so they are not ruled out here.
@@ -59,7 +59,7 @@ rawmakase-core never rawmakase-selection rawmakase-remote rawmakase-ai-masks raw
 # The standalone headless CLI (rawmakase-cli) works on files only: no catalog
 # (SQLite), no extensions, no selection models, no remote worker, no control
 # client, and no desktop merge tools. `scripts/crate-closures.sh` also proves
-# its Cargo dependency tree never reaches `rawmakase`, `rawmakase-editing`, rawmakase-dust
+# its Cargo dependency tree never reaches `rawmakase`, `rawmakase-editing`,
 # SQLite, or any GUI/windowing crate.
 rawmakase-cli never rawmakase-catalog rawmakase-selection rawmakase-remote rawmakase-ai-masks rawmakase-extension-protocol rawmakase-extension rawmakase-extensions rawmakase-mcp rawmakase-midi rawmakase-ctl cargo-rawmakase rawmakase-example rawmakase-hdr-merge rawmakase-pano rawmakase-app rawmakase-dust
 # S3 storage is a policy-free client of an HTTP API: it knows the cancel
@@ -67,7 +67,7 @@ rawmakase-cli never rawmakase-catalog rawmakase-selection rawmakase-remote rawma
 # headless CLI is its only user, and its profiles and policy live there.
 rawmakase-s3 never rawmakase-tiff rawmakase-model rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-protocol rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-ctl rawmakase-fs rawmakase-mcp rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing rawmakase-pano rawmakase-pack rawmakase-cli rawmakase rawmakase-app rawmakase-dust
 # The app runs Select Subject, Sky and Background only through the bundled AI
-# masks extension's program: it never links the selection models, the remote rawmakase-dust
+# masks extension's program: it never links the selection models, the remote
 # worker's client or that program's crate, so saved masks render, and the app
 # builds, without them.
 rawmakase never rawmakase-selection rawmakase-remote rawmakase-ai-masks
@@ -86,7 +86,7 @@ rawmakase-install never rawmakase-inference rawmakase-raw rawmakase-interop rawm
 rawmakase-denoise never rawmakase-install rawmakase-catalog rawmakase-export rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-ctl rawmakase-mcp rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-example rawmakase-midi rawmakase-ai-masks rawmakase-hdr-merge rawmakase-core rawmakase-editing rawmakase-pano rawmakase-cli rawmakase-s3 rawmakase-app rawmakase-dust
 # Merge to HDR reads RAWs through decoding and writes a DNG file: it knows no
 # catalog, export, inference, extension or file operation, so the command line
-# and the app share it, and it never decides where a merge is stored in a rawmakase-dust
+# and the app share it, and it never decides where a merge is stored in a
 # catalog.
 rawmakase-hdr-merge never rawmakase-catalog rawmakase-export rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-ctl rawmakase-mcp rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-example rawmakase-install rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-core rawmakase-editing rawmakase-pano rawmakase-pack rawmakase-cli rawmakase-s3 rawmakase-app rawmakase-dust
 # Photo Merge > Panorama reads RAWs through decoding and solves their
@@ -120,7 +120,7 @@ rawmakase-midi never rawmakase-cancel rawmakase-fs rawmakase-tiff rawmakase-mode
 # decoder or extension host, as a third party's program wouldn't.
 rawmakase-ai-masks never rawmakase-fs rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-ctl rawmakase-mcp rawmakase-extensions cargo-rawmakase rawmakase-example rawmakase-midi rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing rawmakase-pano rawmakase-cli rawmakase-s3 rawmakase-app rawmakase-dust
 # Headless desktop application core, catalog session, workers and window-free
-# OS services: never depends on the root binary/UI crate, the bundled rawmakase-dust
+# OS services: never depends on the root binary/UI crate, the bundled
 # extension programs, the selection models, the remote worker, or the SDK
 # and extension author tools. (It depends on `rawmakase-cli` for shared
 # `environment`, `preferences` and `thumbnail`, which pulls `rawmakase-core`
@@ -129,7 +129,7 @@ rawmakase-ai-masks never rawmakase-fs rawmakase-raw rawmakase-interop rawmakase-
 # `rawmakase_cli::commands`.)
 rawmakase-app never rawmakase rawmakase-selection rawmakase-remote rawmakase-ai-masks rawmakase-mcp rawmakase-midi rawmakase-ctl cargo-rawmakase rawmakase-example rawmakase-extension
 # Browser WebAssembly bindings: sits on decoding, rendering, interop and the
-# model alone — never the desktop app, catalog, SQLite, extensions, inference, rawmakase-dust
+# model alone — never the desktop app, catalog, SQLite, extensions, inference,
 # HTTP clients, or native GUI crates.
 rawmakase-wasm never rawmakase rawmakase-app rawmakase-catalog rawmakase-cli rawmakase-core rawmakase-export rawmakase-fs rawmakase-hdr-merge rawmakase-pano rawmakase-denoise rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-install rawmakase-pack rawmakase-s3 rawmakase-protocol rawmakase-ctl rawmakase-mcp rawmakase-midi rawmakase-ai-masks rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-example rawmakase-dust
 # AI film dust detection takes linear intensity and returns confidence and sparse

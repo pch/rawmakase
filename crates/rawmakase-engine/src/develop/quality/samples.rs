@@ -36,6 +36,20 @@ pub(crate) fn source_recovered(
     let ir_key = develop::retouch::infrared::applies(im, &r.infrared_dust);
     develop::retouch::film_dust::cleaned(&recovered, &after_ir, &r.film_dust, ir_key, cancel)
 }
+/// The AI Denoise source a render of `r` blends with `im`: `ai` when it is `im`'s
+/// ([`develop::AiSource::fits`]), with AI-detected film dust healed on it as on
+/// the plain image ([`develop::AiSource::healed`]). Stops with an error once
+/// `cancel` is set.
+pub(crate) fn ai_source(
+    im: &CameraImage,
+    r: &Recipe,
+    ai: Option<&develop::AiSource>,
+    cancel: Cancel<'_>,
+) -> Result<Option<develop::AiSource>> {
+    ai.filter(|a| a.fits(im))
+        .map(|a| a.healed(im, r, cancel))
+        .transpose()
+}
 /// Makes the image a render of `r` starts from and keeps it with `im`'s recovered
 /// image ([`source_recovered`]), healing a scan's dust as `r` asks, so that
 /// [`develop::retouch::infrared::source_now`] finds it: for work off the interface's
@@ -152,7 +166,7 @@ pub(crate) fn retouched_with_backend(
 ) -> Result<Retouched> {
     let recovered = source_recovered(im, r, cancel)?;
     let ops = develop::retouch::Retouching::of(r);
-    let denoise = r.denoise_with(ai.filter(|a| a.fits(im)));
+    let denoise = r.denoise_with(ai_source(im, r, ai, cancel)?.as_ref());
     let (base, image) = match cache {
         Some(cache) => {
             let base = cache.denoised_with(
@@ -364,7 +378,7 @@ pub fn curve_input_histogram(
 ) -> Result<crate::rendered::Histogram> {
     let reduce = max_edge.saturating_mul(2);
     let reduced = healed_preview(im, r, reduce, cancel)?;
-    let ai = ai.filter(|a| a.fits(im)).map(|a| a.reduced(reduce));
+    let ai = ai_source(im, r, ai, cancel)?.map(|a| a.reduced(reduce));
     // `healed_preview` already healed any active film dust on `im`; leaving it
     // enabled here would double-heal small photos (<= `reduce`) or redundantly
     // decode the dust map on large ones.
