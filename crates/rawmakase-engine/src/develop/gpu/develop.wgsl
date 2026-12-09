@@ -200,6 +200,11 @@ fn table_lookup(t: Table, h: f32, s: f32, v: f32) -> vec3<f32> {
     return out;
 }
 fn table_apply(t: Table, rgb_in: vec3<f32>, other: i32, weight: f32) -> vec3<f32> {
+    return table_apply_faded(t, rgb_in, other, weight, false);
+}
+// `Table::apply_faded`: with `fade`, as an ordinary profile's look table renders in HDR,
+// its effect fading out over HDR_TABLE_FADE stops above scene value 1.
+fn table_apply_faded(t: Table, rgb_in: vec3<f32>, other: i32, weight: f32, fade: bool) -> vec3<f32> {
     let rgb = max(rgb_in, vec3(0.0));
     let max_v = max(max(rgb.x, rgb.y), rgb.z);
     let min_v = min(min(rgb.x, rgb.y), rgb.z);
@@ -212,6 +217,10 @@ fn table_apply(t: Table, rgb_in: vec3<f32>, other: i32, weight: f32) -> vec3<f32
     if other >= 0 {
         let b = table_lookup(Table(other, t.dims, t.srgb), h, sat, v);
         delta = delta * (1.0 - weight) + b * weight;
+    }
+    if fade {
+        let keep = 1.0 - smoothstep(0.0, HDR_TABLE_FADE, log2(max(max_v, 1e-12)));
+        delta = vec3(delta.x * keep, 1.0 + (delta.y - 1.0) * keep, 1.0 + (delta.z - 1.0) * keep);
     }
     let h2 = rem_euclid(h + delta.x / 360.0, 1.0) * 6.0;
     let s = clamp(sat * delta.y, 0.0, 1.0);
@@ -671,7 +680,8 @@ fn hdr_curve(x: f32) -> f32 {
 // CameraProfile::finish_hdr, then `HdrFinish::finish` without what follows the
 // profile: the profile's look table (on overrange-encoded values for an HDR profile),
 // a look's table (always so), the HDR tone curve DNG RGBTone fashion (an HDR profile's
-// own on encoded values, else the measured extension), then the look's curve; linear
+// own on encoded values, else the measured extension, channel by channel above white),
+// then the look's curve; linear
 // ProPhoto in and out, not negative.
 fn hdr_finish(pro: vec3<f32>) -> vec3<f32> {
     let hdr_profile = p(P_HDR_PROFILE) != 0.0;
@@ -680,7 +690,7 @@ fn hdr_finish(pro: vec3<f32>) -> vec3<f32> {
         if hdr_profile {
             q = table_apply_overrange(table_at(P_LOOK), q, -1, 0.0);
         } else {
-            q = table_apply(table_at(P_LOOK), q, -1, 0.0);
+            q = table_apply_faded(table_at(P_LOOK), q, -1, 0.0, true);
         }
     }
     if offset(P_ENH) >= 0 {
@@ -707,6 +717,14 @@ fn hdr_finish(pro: vec3<f32>) -> vec3<f32> {
     }
     if hdr_profile {
         out = vec3(overrange_decode(out.x), overrange_decode(out.y), overrange_decode(out.z));
+    } else {
+        // Each channel through the curve from half white to white of RGBTone's largest
+        // (`hdr_tone::channels_above_white`).
+        let top = max(max(max(out.x, out.y), out.z), 1e-12);
+        let t = smoothstep(HDR_PER_CHANNEL.x, HDR_PER_CHANNEL.y, log2(top));
+        if t > 0.0 {
+            out = mix(out, vec3(hdr_curve(q.x), hdr_curve(q.y), hdr_curve(q.z)), t);
+        }
     }
     if p(P_HDR_LOOK) != 0.0 {
         out = look_apply(out);

@@ -954,3 +954,42 @@ fn open_profiles_preserve_hue_for_out_of_gamut_samples() {
         }
     }
 }
+
+/// An ordinary profile's look table renders in HDR as in SDR up to scene value 1, and
+/// above it fades out over `HDR_TABLE_FADE` stops in place of holding its top slice
+/// (docs/records/hdr-stage1-results.md#hue-above-white).
+#[test]
+fn look_tables_fade_out_above_scene_value_one_in_hdr() {
+    // Every hue shifted 10° and its saturation halved, at every value.
+    let table = Table {
+        dims: [4, 2, 2],
+        data: vec![[10., 0.5, 1.]; 16],
+        srgb: false,
+    };
+    let warm = [0.8, 0.4, 0.1];
+    assert_eq!(table.apply_hdr(warm), table.apply(warm, None, 0.));
+    // Past the fade the light is untouched.
+    let far = warm.map(|v| v * 1.25 * HDR_TABLE_FADE.exp2());
+    let got = table.apply_hdr(far);
+    assert!(
+        got.iter()
+            .zip(far)
+            .all(|(a, b)| (a - b).abs() <= 1e-4 * b.max(1.)),
+        "{got:?} {far:?}"
+    );
+    // Half way, half the saturation scale.
+    let half = warm.map(|v| v * 1.25 * (HDR_TABLE_FADE / 2.).exp2());
+    let sat = |p: [f32; 3]| {
+        let (hi, lo) = (
+            p.into_iter().fold(0f32, f32::max),
+            p.into_iter().fold(f32::MAX, f32::min),
+        );
+        (hi - lo) / hi
+    };
+    let expected = sat(half) * 0.75;
+    assert!(
+        (sat(table.apply_hdr(half)) - expected).abs() < 1e-4,
+        "{}",
+        sat(table.apply_hdr(half))
+    );
+}

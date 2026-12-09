@@ -768,6 +768,68 @@ did with the refusal lifted. It meets the [acceptance rule](#decisions) on both 
 camera-matching HDR profiles for Nikon (Camera Standard, Flat and Monochrome HDR) and
 Panasonic (Standard, Flat and Monochrome HDR v2) bodies, and render by the same rule.
 
+### Hue above white
+
+Measured 2026-12-09 on the Highlights captures (Lightroom Classic 16.0.1, Camera Raw
+19.0.1, Adobe Standard, HDR limit 4, 1/8 size): 13 public photos and 50 private ones
+at Exposure 0, and the exposure sweep's 16 at −2 and +2. Hue is the ICtCp hue
+angle (BT.2100, graphics white at 203 cd/m²), RAWmakase's minus Camera Raw's, positive
+toward yellow, on saturated warm light (red the largest P3 channel, saturation above
+0.25) that Camera Raw renders above white; medians over photos of each photo's median.
+
+RAWmakase rendered bright warm light yellower than Camera Raw (orange toward yellow, red
+toward orange), more the brighter it was: +1.5° at 1–1.5 times white, +2.7° at 1.5–2.5,
++4.2° at 2.5–4 and +5.8° above 4 at Highlights 0, the same at −100 and +100 (where SWG
+puts more of the frame up there). It was neither Highlights nor the sensor's clipping:
+the same pixels at Exposure −2, 0 and +2 (Exposure is a gain on the same raw values)
+were +0.2°, +1.2° and +7.5° off where Camera Raw renders them at 0.5–1 times white at
+Exposure 0, so it followed the rendered brightness. Two stages bend it, both found by
+undoing them on RAWmakase's renders and re-applying them other ways (Adobe Standard's
+curve is the measured ACR3 extension alone and its table is read from the DCP, so both
+undo exactly, to 10^-16):
+
+- **The profile's curve.** RAWmakase applied the ordinary curve's HDR extension DNG
+  RGBTone fashion, as SDR does: the largest and smallest channel through the curve, the
+  middle one keeping its place between them. Above white the extension rises faster
+  than the scene (scene 1 renders at 2.7, 4 at 21), and there RGBTone puts the middle
+  channel (green, in warm light) above where the curve takes it. Camera Raw takes each
+  channel through the curve above white: RGBTone below half white, each channel's own
+  value at white and above, blended between by RGBTone's largest channel
+  (`hdr_tone::channels_above_white`), halves the error. Doing so in BT.2020 or P3 in
+  place of ProPhoto helps warm light a little more but costs luminance and other hues.
+- **The look table.** Above scene value 1, past the table's last value slice, RAWmakase
+  held the top slice. With the curve fixed, pixels whose largest channel is at most 1
+  were +0.3° off and those above it +3.0°. Fading the table's effect out over two stops
+  above 1 (`HDR_TABLE_FADE`) removes it; over one stop the brightest light is closer
+  still (−0.1° above 2.5 times white at Highlights 0) but +100's luminance above white
+  is 0.02 stop further off, over three stops less of the hue is fixed. Fading the hue
+  shift alone scores the same: Adobe Standard's top slices only shift hue.
+
+On the renders themselves (Highlights 0; +100 with SWG; −100 today's rule):
+
+| Highlights | Rendering | Warm hue | Above 2.5× white | \|Hue\|, every saturated color | Luminance above white | Below white |
+| --- | --- | --- | --- | --- | --- | --- |
+| −100 | RGBTone, top slice held | +2.33° | +4.37° | 3.83° | 0.199 | 0.104 |
+| −100 | channels above white, table faded | +0.87° | +2.33° | 1.80° | 0.181 | 0.104 |
+| 0 | RGBTone, top slice held | +2.56° | +5.08° | 3.37° | 0.034 | 0.054 |
+| 0 | channels above white, table faded | +0.57° | +1.50° | 1.64° | 0.025 | 0.054 |
+| +100 | RGBTone, top slice held | +1.76° | +3.18° | 3.40° | 0.168 | 0.115 |
+| +100 | channels above white, table faded | +0.16° | −0.03° | 2.15° | 0.177 | 0.115 |
+
+Luminance is the median absolute log2 difference (stops). Below white nothing changes.
+At +100 RAWmakase stays darker than Camera Raw above white (median −0.13 stop before,
+−0.16 after): the colors keep more saturation for the same largest channel.
+
+Rendered with the change (79 photos at −100, 0 and +100, and the sweep at −2): warm
+light above 4 times white is +1.0° off at Highlights 0 (+5.8° before) and +0.1° at +100
+(+3.3°); the brightest 1% of each photo's warm light +0.6° (+5.0°) and −0.6° (+2.2°).
+The same pixels at Exposure −2, 0 and +2 are +0.2°, +1.2° and +1.2° off (+7.5° at +2
+before). At Highlights 0 the luminance error above white is 0.026 stop (0.035 before).
+At +100 the sweep's scores hold on the public photos (validation 0.121 / 0.273 against
+0.118 / 0.259 at Exposure 0, holdout 0.090 / 0.192 against 0.090 / 0.172) and the
+private photos lose 0.02 stop at the median (0.167 / 0.387 against 0.148 / 0.339 on
+their 42 renders with light above white), the darker saturated light above.
+
 ### Red Eye
 
 Camera Raw 18.7 rendered a synthetic eye probe (red pupils and glowing pet pupils on
