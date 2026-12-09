@@ -1270,7 +1270,14 @@ impl Processor {
         if let Some(buffer) = &judged {
             presenter.judged = Some(buffer.clone());
         }
-        let scratch_bytes = if dual { n * 8 } else { n * 4 };
+        let sharpen = recipe.sharpening != 0.;
+        let scratch_bytes = if !sharpen {
+            4
+        } else if dual {
+            n * 8
+        } else {
+            n * 4
+        };
         if presenter
             .scratch
             .as_ref()
@@ -1284,7 +1291,6 @@ impl Processor {
                 mapped_at_creation: false,
             }));
         }
-        let sharpen = recipe.sharpening != 0.;
         let sharpener = crate::develop::sharpening::Sharpener::new(recipe);
         let (radius, weights) = if sharpen {
             quality::gaussian(finish.sigma)
@@ -1744,7 +1750,8 @@ impl Processor {
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
-        let scratch_bytes = n * 4;
+        let sharpen = recipe.sharpening != 0.;
+        let scratch_bytes = if sharpen { n * 4 } else { 4 };
         if presenter
             .scratch
             .as_ref()
@@ -1758,7 +1765,6 @@ impl Processor {
                 mapped_at_creation: false,
             }));
         }
-        let sharpen = recipe.sharpening != 0.;
         let sharpener = crate::develop::sharpening::Sharpener::new(recipe);
         let (radius, weights) = if sharpen {
             quality::gaussian(finish.sigma)

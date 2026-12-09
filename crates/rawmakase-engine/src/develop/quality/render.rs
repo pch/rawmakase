@@ -111,6 +111,9 @@ fn render_resident(
         .gpu
         .as_ref()
         .is_some_and(|gpu| gpu.fits_resident(meta))
+        || !stages
+            .backend
+            .fits_display_extent(region[2], region[3], finish, stages.judge_only)
         || stages.backend.resident_fallback.is_some()
     {
         return Ok(None);
