@@ -728,7 +728,7 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     p.set(slot::HDR_PROFILE, &[profile.is_hdr() as u8 as f32]);
     p.set(
         slot::OPEN_GAMUT_CLAMP,
-        &[profile.uses_open_gamut_clamp() as u8 as f32],
+        &[camera.open_gamut_clamp as u8 as f32],
     );
     p.set(slot::HDR_LOOK, &[0., 0., 0.]);
     p.set(slot::HDR_LOOK_CHANNELS, &[0.; 9]);

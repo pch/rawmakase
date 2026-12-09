@@ -660,16 +660,28 @@ impl CameraProfile {
     /// `None`, preserving their measured patch fits.
     pub fn uses_open_gamut_clamp(&self) -> bool {
         self.hue1.is_none()
-            && self.color_matrix_tint().is_some()
             && (self.name == open::STANDARD
                 || self
                     .enhanced
                     .as_ref()
                     .is_some_and(|e| e.base_name == open::STANDARD))
+            && self.color_matrix_tint().is_some()
     }
     pub fn camera_color(&self, p: [f32; 3], matrix: Matrix, t: f32) -> [f32; 3] {
+        self.camera_color_with_clamp(p, matrix, t, self.uses_open_gamut_clamp())
+    }
+    /// [`Self::camera_color`] with [`Self::uses_open_gamut_clamp`] precomputed by
+    /// the caller so hot pixel loops do not re-evaluate the profile's matrices per
+    /// pixel.
+    pub fn camera_color_with_clamp(
+        &self,
+        p: [f32; 3],
+        matrix: Matrix,
+        t: f32,
+        open_gamut_clamp: bool,
+    ) -> [f32; 3] {
         let mut rgb = mul(matrix, p);
-        if self.uses_open_gamut_clamp() {
+        if open_gamut_clamp {
             rgb = clamp_gamut_hue_preserving(rgb);
         }
         if let Some(table) = &self.hue1 {

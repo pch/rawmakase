@@ -80,6 +80,9 @@ pub(crate) struct Camera {
     pub(crate) clip: [f32; 3],
     /// The film negative conversion, prepared for this photo (`develop::negative`).
     pub(crate) negative: Option<crate::develop::negative::Inversion>,
+    /// Whether the recipe's profile applies the hue-preserving gamut clamp
+    /// (`CameraProfile::uses_open_gamut_clamp`), computed once per render.
+    pub(crate) open_gamut_clamp: bool,
 }
 /// No clip: `Camera::clip` for samples kept as they are.
 pub(crate) const UNCLIPPED: f32 = f32::MAX;
@@ -89,11 +92,16 @@ pub(crate) const UNCLIPPED: f32 = f32::MAX;
 pub(crate) fn camera_stage(m: &Metadata, r: &Recipe) -> Camera {
     let matrix = profile_matrix(m, r);
     let negative = crate::develop::negative::Inversion::of(r, m);
+    let open_gamut_clamp = r
+        .profile
+        .as_deref()
+        .is_some_and(crate::camera_profiles::CameraProfile::uses_open_gamut_clamp);
     if !m.is_rendered() {
         return Camera {
             matrix,
             clip: [UNCLIPPED; 3],
             negative,
+            open_gamut_clamp,
         };
     }
     let wb = crate::model::white_balance::rendered_white_balance(
@@ -112,6 +120,7 @@ pub(crate) fn camera_stage(m: &Metadata, r: &Recipe) -> Camera {
             wb.clip.map(|c| c.min(UNCLIPPED))
         },
         negative,
+        open_gamut_clamp,
     }
 }
 fn profile_matrix(m: &Metadata, r: &Recipe) -> [[f32; 3]; 3] {

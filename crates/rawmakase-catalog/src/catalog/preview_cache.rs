@@ -165,7 +165,9 @@ impl Previews {
 //     imported Adobe profile, as `GENERATION` 18.
 // 17: the framing of Sony's tables standing in for an Adobe profile, as `GENERATION`
 //     19.
-const SIZED_GENERATION: i64 = 17;
+// 18: RAWmakase Standard, RAWmakase Color and looks over RAWmakase Standard's
+//     hue-preserving gamut clamp, as `GENERATION` 20.
+const SIZED_GENERATION: i64 = 18;
 const SIZED_QUALITY: u8 = 85;
 /// Tables added after version 1, created on open so older builds, which ignore
 /// them, keep opening the file.
