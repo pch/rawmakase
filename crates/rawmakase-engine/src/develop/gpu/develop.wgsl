@@ -203,7 +203,8 @@ fn table_apply(t: Table, rgb_in: vec3<f32>, other: i32, weight: f32) -> vec3<f32
     return table_apply_faded(t, rgb_in, other, weight, false);
 }
 // `Table::apply_faded`: with `fade`, as an ordinary profile's look table renders in HDR,
-// its effect fading out over HDR_TABLE_FADE stops above scene value 1.
+// its hue shift and saturation scale fading out over HDR_TABLE_FADE stops above scene
+// value 1, its value scale kept so brightness keeps its order.
 fn table_apply_faded(t: Table, rgb_in: vec3<f32>, other: i32, weight: f32, fade: bool) -> vec3<f32> {
     let rgb = max(rgb_in, vec3(0.0));
     let max_v = max(max(rgb.x, rgb.y), rgb.z);
@@ -220,7 +221,7 @@ fn table_apply_faded(t: Table, rgb_in: vec3<f32>, other: i32, weight: f32, fade:
     }
     if fade {
         let keep = 1.0 - smoothstep(0.0, HDR_TABLE_FADE, log2(max(max_v, 1e-12)));
-        delta = vec3(delta.x * keep, 1.0 + (delta.y - 1.0) * keep, 1.0 + (delta.z - 1.0) * keep);
+        delta = vec3(delta.x * keep, 1.0 + (delta.y - 1.0) * keep, delta.z);
     }
     let h2 = rem_euclid(h + delta.x / 360.0, 1.0) * 6.0;
     let s = clamp(sat * delta.y, 0.0, 1.0);

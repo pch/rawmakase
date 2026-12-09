@@ -12,8 +12,8 @@ pub(crate) const XYZ_TO_PRO: Matrix = [
     [-0.544599, 1.508167, 0.020535],
     [0., 0., 1.211813],
 ];
-/// Stops above scene value 1 over which an ordinary profile's look table fades out in
-/// HDR ([`Table::apply_hdr`]).
+/// Stops above scene value 1 over which an ordinary profile's look table's hue shift
+/// and saturation scale fade out in HDR ([`Table::apply_hdr`]).
 pub const HDR_TABLE_FADE: f32 = 2.;
 pub const PRO_TO_RGB: Matrix = [
     [2.034075, -0.727334, -0.306742],
@@ -358,10 +358,11 @@ impl Table {
         self.apply_faded(rgb, other, weight, false)
     }
     /// [`Self::apply`] as an ordinary profile's table renders in HDR: above scene value
-    /// 1, past the table's last value slice, its effect fades out over
-    /// [`HDR_TABLE_FADE`] stops in place of holding the top slice's. Held, the top
-    /// slice's hue shift and saturation scale moved bright warm light toward yellow,
-    /// up to 4° of ICtCp hue where Camera Raw 19.0.1 keeps it
+    /// 1, past the table's last value slice, its hue shift and saturation scale fade
+    /// out over [`HDR_TABLE_FADE`] stops in place of holding the top slice's, and its
+    /// value scale stays the top slice's, so brighter light stays brighter. Held, the
+    /// top slice's hue shift moved bright warm light toward yellow, up to 4° of ICtCp
+    /// hue where Camera Raw 19.0.1 keeps it
     /// (docs/records/hdr-stage1-results.md#hue-above-white).
     fn apply_hdr(&self, rgb: [f32; 3]) -> [f32; 3] {
         self.apply_faded(rgb, None, 0., true)
@@ -397,11 +398,14 @@ impl Table {
             }
         }
         if fade {
+            // Hue and saturation only: a value scale fading toward 1 would undo itself
+            // faster than the value grows where it brightens, so brighter light could
+            // come out darker.
             let w = hdr_tone::smoothstep(0., HDR_TABLE_FADE, max.max(1e-12).log2());
             delta = [
                 delta[0] * (1. - w),
                 1. + (delta[1] - 1.) * (1. - w),
-                1. + (delta[2] - 1.) * (1. - w),
+                delta[2],
             ];
         }
         let h = (h + delta[0] / 360.).rem_euclid(1.) * 6.;
@@ -822,8 +826,9 @@ impl CameraProfile {
     /// [`Self::finish`] for an HDR render with `tone` (from [`Self::hdr_tone`]): nothing
     /// is clipped at white. An HDR profile's look table works on overrange-encoded
     /// values and its curve maps them, as the DNG SDK renders it; an ordinary
-    /// profile's table keeps the values above white it scales, fading out above scene
-    /// value 1 ([`Table::apply_hdr`]), and its curve is the
+    /// profile's table keeps the values above white it scales, its hue shift and
+    /// saturation scale fading out above scene value 1 ([`Table::apply_hdr`]), and its
+    /// curve is the
     /// measured extension. An HDR profile's curve applies DNG RGBTone fashion; an
     /// ordinary one's so below white and channel by channel above it
     /// ([`hdr_tone::channels_above_white`]).

@@ -956,8 +956,8 @@ fn open_profiles_preserve_hue_for_out_of_gamut_samples() {
 }
 
 /// An ordinary profile's look table renders in HDR as in SDR up to scene value 1, and
-/// above it fades out over `HDR_TABLE_FADE` stops in place of holding its top slice
-/// (docs/records/hdr-stage1-results.md#hue-above-white).
+/// above it its hue shift and saturation scale fade out over `HDR_TABLE_FADE` stops in
+/// place of holding its top slice's (docs/records/hdr-stage1-results.md#hue-above-white).
 #[test]
 fn look_tables_fade_out_above_scene_value_one_in_hdr() {
     // Every hue shifted 10° and its saturation halved, at every value.
@@ -992,4 +992,28 @@ fn look_tables_fade_out_above_scene_value_one_in_hdr() {
         "{}",
         sat(table.apply_hdr(half))
     );
+}
+
+/// Through the HDR fade the table's value scale stays the top slice's, so brighter
+/// light never comes out darker however much the table brightens: a value scale of 10,
+/// the most a DCP may hold, on a linear and an sRGB-encoded table.
+#[test]
+fn look_tables_keep_brightness_in_order_through_the_hdr_fade() {
+    for srgb in [false, true] {
+        let table = Table {
+            dims: [4, 2, 2],
+            data: vec![[10., 0.5, 10.]; 16],
+            srgb,
+        };
+        let mut last = 0f32;
+        for i in 0..=2000 {
+            let v = 0.5 * (i as f32 / 2000. * 5.).exp2();
+            let out = table
+                .apply_hdr([v, 0.9 * v, 0.8 * v])
+                .into_iter()
+                .fold(0f32, f32::max);
+            assert!(out > last, "sRGB {srgb}: {v} renders {out} after {last}");
+            last = out;
+        }
+    }
 }
