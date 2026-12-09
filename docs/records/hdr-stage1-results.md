@@ -1225,10 +1225,58 @@ range at every Exposure, as the rule does, and is off by the same factor per pho
 each: no reshaping by level helped it (a pull saturating above a floor, fixed or from
 the sensor's white: validation −100 0.098 → 0.124–0.138 at Exposure 0).
 
+The rule's colour check, measured the same day with the [hue fix above
+white](#hue-above-white) in place: the mean ΔE_ITP (BT.2124, white at 203 cd/m²) of
+each +100 render against Camera Raw's, less the default render's, its median over
+photos, HDR against SDR (the rule allows HDR 1 more). The private photos are 50 at
+Exposure 0 and 7 in the sweep:
+
+| Exposure | Validation | Holdout | Private |
+| --- | --- | --- | --- |
+| −2 | 2.02 against 2.70 | 1.46 against 1.44 | 4.34 against 4.68 |
+| 0 | 2.75 against 0.65 | 1.55 against 0.52 | 1.97 against 1.48 |
+| +2 | 2.78 against 0.31 | 0.62 against 0.20 | 7.46 against 3.23 |
+
+At Exposure 0 that misses by 1.10 on validation and barely (0.02) on holdout, and
+holds on the private photos; at −2 it holds, at +2 it misses but on holdout. The
+luminance checks with the hue fix, at Exposure 0: above white validation 0.121 / 0.273
+against SDR's 0.030 / 0.085 below white, holdout 0.090 / 0.192 against 0.033 / 0.102,
+private 0.167 / 0.387 against 0.075 / 0.202 (2 to 4 times); below white within 0.005
+stop of SDR, and within 0.01 at every Exposure but the private photos' +2 (0.017).
+
 **Decision, 2026-12-09: positive Highlights renders in HDR with the saturating lift,
 faded in under the sensor's white; negative Highlights stays refused**
 ([Decisions](#decisions)). Both need the rule's gain at and above white fitted to HDR
 targets.
+
+Negative Highlights, scored the same day with the hue fix (the SDR rule's pull
+unchanged, as every candidate above was worse): above white against SDR below white
+(stops, median / p95), and the color it adds (mean ΔE_ITP, HDR against SDR):
+
+| Exposure, photos | −100 above white | SDR below white | Color added |
+| --- | --- | --- | --- |
+| −2, validation (2 with light above white) | 0.219 / 0.285 | 0.061 / 0.232 | 0.89 against 1.00 |
+| −2, private (3) | 1.156 / 1.202 | 0.097 / 0.585 | 2.30 against 1.84 |
+| 0, validation | 0.097 / 0.269 | 0.038 / 0.136 | 0.50 against 0.53 |
+| 0, holdout | 0.155 / 0.231 | 0.023 / 0.114 | 0.52 against 0.53 |
+| 0, private (42) | 0.249 / 0.495 | 0.067 / 0.250 | 1.40 against 1.42 |
+| +2, validation | 0.107 / 0.347 | 0.039 / 0.070 | 1.73 against 0.38 |
+| +2, holdout | 0.170 / 0.352 | 0.018 / 0.040 | 1.10 against 0.29 |
+| +2, private | 0.275 / 0.611 | 0.094 / 0.289 | 1.83 against 2.31 |
+
+At −50 (Exposure 0) above white is validation 0.049 / 0.155 against 0.018 / 0.062,
+holdout 0.083 / 0.121 against 0.012 / 0.052 and private (14) 0.117 / 0.224 against
+0.025 / 0.095, its color within 0.05 of SDR's. Below white it is within 0.01 stop of
+SDR at every Exposure but the private photos' ±2 (−0.023 and +0.027). Above white it
+has no bias on the public and private photos (at −100 it pulls harder than Camera Raw
+on half and softer on half, the median off by +0.012 and −0.020 stop) and is softer
+on the night scenes (+0.137): the miss is each photo's own strength, as for positive
+Highlights.
+
+**Decision, 2026-12-09 (later): negative Highlights renders too, as an exception to the
+rule** ([Decisions](#decisions)). Its color passes at the photo's own exposure, below
+white it is SDR's, and above white it is 2 to 7 times SDR's error, as positive
+Highlights is.
 
 ### Validation
 
@@ -2393,10 +2441,18 @@ stay refused.
   render's, within 1 ([Presence](#presence)). Controls rendered before this decision are not
   re-scored by it.
 - **Positive Highlights renders though it misses that rule** (2026-12-09). Above white
-  it is 3 to 6 times SDR's error below white, but the saturating lift more than halves
-  the SDR rule's p95 there at +50 and +100 and changes nothing below white
+  it is 2 to 5 times SDR's error below white on the public photos, and at +100 the
+  colour it adds misses SDR's by 1.10 ΔE_ITP on the validation photos (0.02 on
+  holdout, within on private ones), but the saturating lift more than halves the SDR
+  rule's p95 there at +50 and +100 and changes nothing below white
   ([Highlights and Shadows](#highlights-and-shadows)). A master refused for it loses
   more than it renders wrong.
+- **Negative Highlights renders though it misses that rule** (2026-12-09). It is the
+  SDR rule's pull, unchanged: above white 2 to 7 times SDR's error below white at
+  −50 and −100, without a bias on average, while the color it adds is within SDR's at
+  the photo's own exposure and below white it is SDR's
+  ([Highlights and Shadows](#highlights-and-shadows)). As for positive Highlights, a
+  master refused for it loses more than it renders wrong.
 - **The SDR rendition is the edit with HDR off.** Camera Raw's own is a local tone
   map of the HDR master ([SDR rendition](#sdr-rendition)); the SDR rendition sliders
   never change the master, which renders with them; the SDR rendition doesn't render

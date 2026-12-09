@@ -478,7 +478,7 @@ HDR reference family):
 | Defringe | After the color stage, before sharpening: SDR's operator weighted by the luminance range around each pixel and the color's chroma, and a band of bright, saturated blues losing chroma above white ([Defringe](#defringe)). |
 | Calibration | As in SDR: a matrix on scene color before Exposure, and Shadows tint, which only reaches values below white. |
 | Shadows | The SDR local tone operator (`develop::local_tone`) on scene values, unclipped: its gain at a pixel's base level as in SDR, before S3. |
-| Highlights | Positive only: the SDR operator's lift as for Shadows up to the stop under 1.5 stops below the sensor's white (log2 scene luminance at the recipe's Exposure: near graphics white at the photo's own exposure, under it when Exposure darkens the photo). Over that stop the lift `s·G` fades into `room·tanh(s^0.8·1.1·G / room)`, `room` being the distance to 0.1 stop under the sensor's white (`develop::hdr_highlights`), as Camera Raw's converges under a ceiling that moves with Exposure whatever the slider. At +100, above white, it is 0.118 / 0.259 stop from Camera Raw (median / p95) on the validation photos and 0.090 / 0.172 on the holdout (the rule alone 0.190 / 0.700 and 0.116 / 0.351), and 0.055 / 0.065 with the photos 2 stops darker (2.330 / 2.499): at their own exposure still 2 to 4 times SDR's error below white ([record](records/hdr-stage1-results.md#highlights-and-shadows)). Negative Highlights is refused. |
+| Highlights | Positive: the SDR operator's lift as for Shadows up to the stop under 1.5 stops below the sensor's white (log2 scene luminance at the recipe's Exposure: near graphics white at the photo's own exposure, under it when Exposure darkens the photo). Over that stop the lift `s·G` fades into `room·tanh(s^0.8·1.1·G / room)`, `room` being the distance to 0.1 stop under the sensor's white (`develop::hdr_highlights`), as Camera Raw's converges under a ceiling that moves with Exposure whatever the slider. At +100, above white, it is 0.118 / 0.259 stop from Camera Raw (median / p95) on the validation photos and 0.090 / 0.172 on the holdout (the rule alone 0.190 / 0.700 and 0.116 / 0.351), and 0.055 / 0.065 with the photos 2 stops darker (2.330 / 2.499): at their own exposure still 2 to 4 times SDR's error below white ([record](records/hdr-stage1-results.md#highlights-and-shadows)). Negative: the SDR rule's pull unchanged. At −100, above white, it is 0.097 / 0.269 stop from Camera Raw on the validation photos and 0.155 / 0.231 on the holdout, at −50 0.049 / 0.155 and 0.083 / 0.121: 2 to 7 times SDR's error below white, with no bias on average (each photo's own strength; softer than Camera Raw's on night scenes), and its color within SDR's at the photo's own exposure. Both signs render though they miss the rule for refused controls ([decisions](records/hdr-stage1-results.md#decisions)). |
 | Clarity | −50 to +50: the SDR operators in the local tone map on scene values, unclipped. Negative Clarity (`develop::clarity`) scales its gain 1.5 times within 1.6% of the long edge of light above scene level −1 (`local_tone::HDR_CLARITY_NEAR_GAIN`), as Camera Raw's negative HDR Clarity is stronger beside light above white; positive Clarity (`develop::clarity_rule`) renders without that near-white boost. Beyond ±50 it is refused (+75 and +100 are still further from Camera Raw than SDR on the holdout photos). |
 | Dehaze | −50 to +100: the SDR operator, with the photo's haze, unclipped, as in SDR. Below −50 it is refused (at −70 and −100 it is further from Camera Raw below white than in SDR). |
 | Post-crop vignette | After sharpening, on linear values, unclipped ([Vignette and grain](#vignette-and-grain)): darkening a gain (of the scene through the profile's HDR curve for Highlight Priority); lightening a blend towards graphics white (Paint Overlay, Color Priority) or the scene towards 14.4 (Highlight Priority). |
@@ -693,8 +693,8 @@ than its SDR one. SDR's mask Saturation brightens saturated colors (×1.11 in va
 +50, Camera Raw's ×1.004), which white's clip hides in SDR; the master's own operator
 misses above white at +75 and +100 on six photos. Hue is SDR's Oklab
 rotation, further from Camera Raw above white than the SDR rendition is below it. A mask's
-Highlights is refused too: the global slider's HDR rendering, positive only, was measured
-without masks. A mask's Clarity renders where, with the photo's own and a look's, every
+Highlights is refused too: the global slider's HDR rendering was measured without
+masks. A mask's Clarity renders where, with the photo's own and a look's, every
 pixel stays from 0 to +50, the global slider's range: it adds to the photo's in the
 global slider's stage. The check is conservative, taking each mask's Clarity at its
 Amount as reaching every pixel. A mask's Dehaze renders from 0 up to +100 with the
@@ -710,12 +710,12 @@ master renders on the CPU.
 
 `model::hdr::check_recipe` refuses the master, not the edit, when the edit uses
 something without a measured HDR rendering: a negative conversion (its positive is a
-print, [negative conversion](negative-conversion.md#limits)), negative Highlights, Whites above
+print, [negative conversion](negative-conversion.md#limits)), Whites above
 +50, Refine Saturation below 50%, a point curve (the master's or a
 channel's) whose last point is left of white and which, continued from it, passes 1.06
 at white in the curve's encoding (`hdr_curve::LEFT_END_MEASURED`), Clarity beyond ±50, Dehaze below −50, a darkening vignette's Highlights,
-a mask's Blacks, Hue or Highlights, a mask's Saturation above +50, a mask's Clarity outside 0 to +50 with the photo's own, a mask's negative Dehaze or Dehaze above +100 with the photo's own, a look that sets any of these (Adobe Landscape sets Highlights −12: "Negative
-Highlights, which the look sets, …"; Adobe Vivid's Clarity +10 renders), and ordinary tone curves unlike the measured family. The edit stays valid and keeps HDR on, so nothing is downgraded:
+a mask's Blacks, Hue or Highlights, a mask's Saturation above +50, a mask's Clarity outside 0 to +50 with the photo's own, a mask's negative Dehaze or Dehaze above +100 with the photo's own, a look that sets any of these ("Clarity beyond ±50, which the look sets, …"; Adobe
+Vivid's Clarity +10 and Adobe Landscape's Highlights −12 render), and ordinary tone curves unlike the measured family. The edit stays valid and keeps HDR on, so nothing is downgraded:
 its SDR rendition renders all of it, and the reason is shown where the master is
 asked for.
 

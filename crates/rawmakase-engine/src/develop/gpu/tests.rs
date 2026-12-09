@@ -2866,6 +2866,16 @@ fn hdr_recipes(image: &crate::camera_data::CameraImage) -> Vec<Recipe> {
             exposure: -0.5,
             ..base.clone()
         },
+        // Negative Highlights, the rule's pull as in SDR, alone and with Exposure.
+        Recipe {
+            highlights: -1.,
+            ..base.clone()
+        },
+        Recipe {
+            highlights: -0.5,
+            exposure: 0.8,
+            ..base.clone()
+        },
     ];
     // Contrast, positive and negative, Levels, the point and parametric curves, and all
     // of them together, after the profile's finish.

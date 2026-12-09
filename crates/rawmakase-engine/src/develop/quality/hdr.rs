@@ -1770,7 +1770,7 @@ mod tests {
     /// leaves light above white nearly alone, as Camera Raw's does. Highlights, whose
     /// HDR rendering above white is not the SDR rule's, still refuses it.
     #[test]
-    fn shadows_render_the_hdr_master_and_highlights_do_not() -> anyhow::Result<()> {
+    fn shadows_and_highlights_render_the_hdr_master() -> anyhow::Result<()> {
         let im = grays(&[0.01, 0.05, 4., 8.]);
         let mut r = hdr_recipe(&im);
         let plain = render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
@@ -1783,12 +1783,12 @@ mod tests {
                 "{i}"
             );
         }
+        // Negative Highlights pulls the light above white and leaves the shadows.
         r.shadows = 0.;
         r.highlights = -0.5;
-        let error = render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("Highlights"), "{error}");
+        let pulled = render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
+        assert!(centre(&pulled, 3) < centre(&plain, 3) * 0.95);
+        assert!((centre(&pulled, 0) / centre(&plain, 0)).log2().abs() < 0.1);
         Ok(())
     }
 
@@ -1838,12 +1838,12 @@ mod tests {
             set(&mut edited);
             assert!(supported_hdr(&edited, &im.metadata), "GPU case {i}");
         }
-        r.highlights = -0.4;
+        r.effects.clarity = 0.6;
         assert!(
             !supported_hdr(&r, &im.metadata),
             "a master that doesn't render"
         );
-        r.highlights = 0.;
+        r.effects.clarity = 0.;
         // A look's Clarity is in the resolved recipe's own, and counted once: +10 with
         // the user's +35 is +45, which renders on the GPU too.
         let mut look = r.clone();
