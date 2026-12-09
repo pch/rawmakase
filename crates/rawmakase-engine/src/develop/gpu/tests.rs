@@ -6773,3 +6773,74 @@ fn an_hdr_threshold_view_on_the_gpu_marks_the_corners_on_its_grid() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn gpu_matches_cpu_for_open_profile_out_of_gamut_clamp() -> Result<()> {
+    use crate::camera_data::{CameraImage, Metadata};
+    use crate::camera_profiles::open;
+    use crate::develop::PreviewRenderer;
+    use std::sync::Arc;
+    let metadata = Metadata {
+        make: "Canon".into(),
+        model: "EOS R50".into(),
+        cam_xyz: [
+            [0.9269, -0.2012, -0.1107],
+            [-0.3990, 1.1762, 0.2527],
+            [-0.0569, 0.2093, 0.4913],
+        ],
+        wb: [1.7265625, 1.0, 1.6953125],
+        width: 32,
+        height: 32,
+        crop_width: 32,
+        crop_height: 32,
+        ..Metadata::default()
+    };
+    let pixels: Vec<[f32; 3]> = (0..32 * 32)
+        .map(|i| {
+            let x = (i % 32) as f32 / 31.;
+            let y = (i / 32) as f32 / 31.;
+            // Span from narrowband purple/blue LEDs (negative ProPhoto G) to neutral grey.
+            [0.03 + 0.2 * x, 0.01 + 0.18 * y, 0.25 + 0.3 * (1. - y)]
+        })
+        .collect();
+    let image = CameraImage {
+        width: 32,
+        height: 32,
+        pixels: pixels.into(),
+        metadata: metadata.clone(),
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    let mut cpu = PreviewRenderer::default();
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
+    for profile in [
+        open::standard(&metadata).unwrap(),
+        open::color(&metadata).unwrap(),
+    ] {
+        let recipe = Recipe {
+            sharpening: 0.,
+            profile: Some(Arc::new(profile)),
+            ..Recipe::default()
+        };
+        let cpu_out = cpu.render(&image, &recipe, 0, None, Cancel::NEVER)?;
+        let gpu_out = gpu.render(&image, &recipe, 0, None, Cancel::NEVER)?;
+        assert!(gpu.used_gpu(), "{:?}", gpu.fallback_reason());
+        let max_diff = cpu_out
+            .pixels
+            .iter()
+            .zip(&gpu_out.pixels)
+            .flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs()))
+            .fold(0f32, f32::max);
+        assert!(
+            max_diff < 1e-3,
+            "{}: CPU/GPU max_diff={max_diff}",
+            recipe.profile.as_ref().unwrap().name
+        );
+    }
+    Ok(())
+}
