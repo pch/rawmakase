@@ -898,6 +898,9 @@ fn open_profiles_preserve_hue_for_out_of_gamut_samples() {
     );
     // Fuji-ish film looks keep both illuminants' color2 set and stay unclamped.
     assert!(!fuji_base.uses_open_gamut_clamp());
+    let fuji_looks = film_looks::listed(&m);
+    assert!(!fuji_looks.is_empty());
+    assert!(fuji_looks.iter().all(|p| !p.uses_open_gamut_clamp()));
 
     for profile in [&standard, &color, &custom_look] {
         assert!(
