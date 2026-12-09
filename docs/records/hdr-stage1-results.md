@@ -1135,9 +1135,38 @@ within 0.002 stop of the SDR one. What it leaves:
   errors are the SDR rule's own on dark scenes, where Camera Raw pulls 1.3 to 2 times as
   hard from 4 stops under white, in SDR too.
 
-**Decision, 2026-12-09: positive Highlights renders in HDR with the saturating lift;
-negative Highlights stays refused** ([Decisions](#decisions)). Both need the rule's gain
-at and above white fitted to HDR targets.
+The same day, 9 of these photos (the 6 validation scenes but the HDRMerge one, and the
+Nikon Z50 II, Fujifilm X100V and Sony A7R IV of the holdout) were captured again at
+Exposure −2 and +2 (default and Highlights ±100, HDR and SDR). Camera Raw's +100 lift
+stops under a ceiling that moves with Exposure, as the sensor's white does: at −2 it
+lifts what lies a stop and a half under white to about white and no further (+1.15 a
+stop and a half under, +0.48 half a stop under, +0.09 at white; the rule lifts +1.7 to
++2.8), at the photo's own exposure it converges 2.5 to 3.3 stops above white, and at +2
+nothing is held back under the HDR limit (the rule is within 0.15 stop at every level).
+Faded in over the stop above white, the saturating lift does almost nothing at −2,
+where the rule's overshoot starts under white; faded in over the stop under 1.5 stops
+below the sensor's white instead, it moves with the ceiling (−1.2 and −1.8 score within
+0.006 stop of −1.5). At the capture's reduced size, +100, above white:
+
+| Exposure, photos | The rule | Faded in above white | Faded in under the sensor's white | SDR below white |
+| --- | --- | --- | --- | --- |
+| −2, validation (2 with light above white) | 2.330 / 2.499 | 2.027 / 2.187 | 0.055 / 0.065 | 0.048 / 0.248 |
+| 0, validation | 0.190 / 0.700 | 0.122 / 0.270 | 0.118 / 0.259 | 0.030 / 0.085 |
+| 0, holdout | 0.116 / 0.351 | 0.107 / 0.188 | 0.090 / 0.172 | 0.033 / 0.102 |
+| +2, validation | 0.081 / 0.332 | 0.076 / 0.344 | 0.081 / 0.329 | 0.016 / 0.063 |
+| +2, holdout | 0.058 / 0.157 | 0.058 / 0.191 | 0.058 / 0.157 | 0.032 / 0.095 |
+
+At +50 (Exposure 0) validation goes from 0.072 / 0.189 to 0.067 / 0.185 and holdout from
+0.079 / 0.265 to 0.088 / 0.168. HDR below white stays within 0.006 stop of SDR below
+white at every Exposure. Camera Raw's −100, on the other hand, follows the photo's own
+range at every Exposure, as the rule does, and is off by the same factor per photo at
+each: no reshaping by level helped it (a pull saturating above a floor, fixed or from
+the sensor's white: validation −100 0.098 → 0.124–0.138 at Exposure 0).
+
+**Decision, 2026-12-09: positive Highlights renders in HDR with the saturating lift,
+faded in under the sensor's white; negative Highlights stays refused**
+([Decisions](#decisions)). Both need the rule's gain at and above white fitted to HDR
+targets.
 
 ### Validation
 

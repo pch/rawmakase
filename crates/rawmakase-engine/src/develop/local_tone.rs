@@ -73,8 +73,8 @@ pub(crate) struct LocalToneMap {
     /// when both sliders are set or masks may set them; `shadows` and `highlights`
     /// already carry it for the recipe's own values.
     pub(crate) pair: Option<super::local_tone_rule::Pair>,
-    /// An HDR master's positive Highlights above white (`hdr_highlights`), when the
-    /// rule's Highlights +100 curve is built.
+    /// An HDR master's positive Highlights near and above white (`hdr_highlights`), when
+    /// the rule's Highlights +100 curve is built.
     pub(crate) hdr_highlights: Option<HdrHighlights>,
     /// The recipe's Highlights, which [`Self::gain`] renders.
     highlights_slider: f32,
@@ -1161,14 +1161,12 @@ impl LocalToneMap {
             total
         }
     }
-    /// What an HDR master's positive Highlights changes above white in the rule's lift at
-    /// the recipe's Highlights, at a pixel of base level `base` and own level `own`.
+    /// What an HDR master's positive Highlights changes near and above white in the rule's
+    /// lift at the recipe's Highlights, at a pixel of base level `base` and own level `own`.
     fn hdr_change(&self, base: f32, own: f32) -> f32 {
         let up = RuleCurve::HighlightsUp as usize;
         match (&self.hdr_highlights, &self.rule[up]) {
-            (Some(h), Some(unit))
-                if self.highlights_slider > 0. && own > super::hdr_highlights::WHITE =>
-            {
+            (Some(h), Some(unit)) if self.highlights_slider > 0. && own > h.start() => {
                 let pix = self.rule_pix[up].as_ref().map_or(0., |p| p.eval(own));
                 h.change(own, self.highlights_slider, unit.eval(base) + pix)
             }
@@ -1821,20 +1819,21 @@ mod tests {
     #[test]
     fn an_hdr_masters_positive_highlights_saturate_under_the_sensor_white() {
         let lum = ramp();
-        let ceiling = 2.5 + super::super::hdr_highlights::CEILING;
         for h in [0.25, 0.5, 1.] {
             let sdr = highlights_map(&lum, h, false, false);
             let hdr = highlights_map(&lum, h, true, false);
             assert!(sdr.hdr_highlights.is_none());
+            let shape = hdr.hdr_highlights.unwrap();
+            let ceiling = shape.ceiling;
             let mut above = 0;
             for i in (0..lum.len()).step_by(7) {
                 let (x, y, l) = ((i % 240) as f32, (i / 240) as f32, lum[i]);
                 let (own, a, b) = (level(l), sdr.gain(x, y, l).log2(), hdr.gain(x, y, l).log2());
-                if own <= super::super::hdr_highlights::WHITE {
-                    // Below white the rule renders as in SDR, bit for bit.
+                if own <= shape.start() {
+                    // Under the reshaping the rule renders as in SDR, bit for bit.
                     assert_eq!(a, b, "{h} at {x}, {y}");
-                } else if own >= super::super::hdr_highlights::WHITE + 1. {
-                    // From a stop above white nothing is lifted past the ceiling.
+                } else if own >= shape.knee {
+                    // Where it applies in full nothing is lifted past the ceiling.
                     assert!(
                         own + b < ceiling.max(own) + 1e-4,
                         "{h} at {x}, {y}: {own} + {b}"
