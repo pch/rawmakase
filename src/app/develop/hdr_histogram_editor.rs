@@ -110,7 +110,7 @@ mod tests {
             e.view.readout.values
         );
         // Refused in HDR: the SDR histogram, with why, and the master is dropped.
-        e.core.document.edit.setup_mut().highlights = 20.;
+        e.core.document.edit.setup_mut().effects.clarity = 0.6;
         assert!(matches!(
             e.histogram_source(),
             Source::Sdr(Some(why)) if why == "this edit doesn't render in HDR yet"

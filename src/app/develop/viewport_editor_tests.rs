@@ -486,9 +486,9 @@ fn the_hdr_overlay_is_due_wherever_the_master_renders() {
     ));
     assert!(e.hdr_overlay_due().is_err(), "a Sharpening view");
     e.view.alt_view = None;
-    e.core.document.edit.setup_mut().highlights = 20.;
+    e.core.document.edit.setup_mut().effects.clarity = 0.6;
     assert!(e.hdr_overlay_due().is_err(), "refused in HDR");
-    e.core.document.edit.setup_mut().highlights = 0.;
+    e.core.document.edit.setup_mut().effects.clarity = 0.;
     e.core.document.edit.setup_mut().hdr.enabled = false;
     assert_eq!(e.hdr_overlay_due().unwrap_err(), "HDR is off");
 }
@@ -589,11 +589,11 @@ fn the_clipping_warning_of_an_hdr_edit_judges_its_master() {
     assert_eq!(e.sdr_clipping(), highlights);
     assert!(e.hdr_overlay_due().is_err());
     e.view.sdr_preview = false;
-    e.core.document.edit.setup_mut().highlights = 20.;
+    e.core.document.edit.setup_mut().effects.clarity = 0.6;
     assert_eq!(e.sdr_clipping(), highlights);
     assert!(e.hdr_overlay_due().is_err());
     assert!(e.hdr_preview_due().is_err(), "drawn into the SDR rendition");
-    e.core.document.edit.setup_mut().highlights = 0.;
+    e.core.document.edit.setup_mut().effects.clarity = 0.;
     e.core.document.edit.setup_mut().hdr.enabled = false;
     assert_eq!(e.sdr_clipping(), highlights);
     assert!(e.hdr_overlay_due().is_err());
@@ -1205,9 +1205,9 @@ fn the_hdr_master_is_due_in_every_view_of_an_hdr_edit() {
     e.core.document.edit.setup_mut().contrast = 20.;
     assert!(e.hdr_preview_due().is_ok(), "Contrast");
     e.core.document.edit.setup_mut().contrast = 0.;
-    e.core.document.edit.setup_mut().highlights = 20.;
+    e.core.document.edit.setup_mut().effects.clarity = 0.6;
     assert!(e.hdr_preview_due().is_err(), "refused in HDR");
-    e.core.document.edit.setup_mut().highlights = 0.;
+    e.core.document.edit.setup_mut().effects.clarity = 0.;
     assert!(e.hdr_preview_due().is_ok());
 }
 
@@ -2423,9 +2423,9 @@ fn a_threshold_view_of_an_hdr_edit_judges_its_master() {
     e.view.sdr_preview = true;
     assert_eq!(judged(&e), None, "Preview for SDR display");
     e.view.sdr_preview = false;
-    e.core.document.edit.setup_mut().highlights = 20.;
+    e.core.document.edit.setup_mut().effects.clarity = 0.6;
     assert_eq!(judged(&e), None, "refused in HDR");
-    e.core.document.edit.setup_mut().highlights = 0.;
+    e.core.document.edit.setup_mut().effects.clarity = 0.;
     // A photo without a camera matrix has no profile to render its master with.
     let blue = e.core.document.full().unwrap().clone();
     let mut bare = (*blue).clone();
