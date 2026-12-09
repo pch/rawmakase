@@ -70,6 +70,23 @@ fn linear_gradient_fades_from_start_to_end() {
     assert!((50..150).all(|x| at(x + 1) <= at(x)));
     assert!(at(55) > 0.98 && at(145) < 0.02);
 }
+/// LRTimelapse carries its deflicker and Holy Grail exposure in a linear
+/// gradient that lies wholly above the frame ("#LRT internal use", full at
+/// y = -0.3, zero at y = -0.31), so that it covers every pixel at full
+/// strength. Turned the other way it covers none.
+#[test]
+fn linear_gradient_outside_the_frame_covers_all_of_it_or_none() {
+    let im = image(200, 100);
+    let covers = |from: [f32; 2], to: [f32; 2]| {
+        weights(
+            &im,
+            group(vec![MaskComponent::new(MaskShape::Linear { from, to })]),
+            None,
+        )
+    };
+    assert!(covers([0.5, -0.3], [0.5, -0.31]).iter().all(|w| *w == 1.));
+    assert!(covers([0.5, -0.31], [0.5, -0.3]).iter().all(|w| *w == 0.));
+}
 #[test]
 fn radial_gradient_feathers_within_its_edge_and_rotates() {
     let im = image(200, 200);
