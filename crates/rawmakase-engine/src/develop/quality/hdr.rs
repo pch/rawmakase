@@ -1767,8 +1767,9 @@ mod tests {
     }
 
     /// Shadows renders the master as in SDR: positive Shadows lifts the dark end and
-    /// leaves light above white nearly alone, as Camera Raw's does. Highlights, whose
-    /// HDR rendering above white is not the SDR rule's, still refuses it.
+    /// leaves light above white nearly alone, as Camera Raw's does. Negative Highlights
+    /// renders the SDR rule's pull: it brings light above white down and leaves the
+    /// shadows.
     #[test]
     fn shadows_and_highlights_render_the_hdr_master() -> anyhow::Result<()> {
         let im = grays(&[0.01, 0.05, 4., 8.]);

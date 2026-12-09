@@ -333,8 +333,9 @@ fn unmeasured(r: &super::recipe::Recipe) -> Option<&'static str> {
 /// Exposure, Contrast, Shadows, Texture, Color, Sharpness and Noise. Camera Raw 18.7's
 /// HDR Whites and Blacks in a mask follow neither the SDR mask's curves nor the global
 /// sliders' (docs/records/hdr-stage1-results.md#masks); SDR's Hue rotation is further
-/// from Camera Raw's above white than the SDR rendition is below it; Highlights has no
-/// HDR rendering globally. A mask's Saturation, Clarity and Dehaze are bounded
+/// from Camera Raw's above white than the SDR rendition is below it; the global
+/// Highlights' HDR rendering was measured without masks. A mask's Saturation, Clarity
+/// and Dehaze are bounded
 /// ([`masked_saturation_measured`], [`masked_clarity_measured`],
 /// [`masked_dehaze_measured`]).
 fn unrendered_mask_slider(a: &crate::model::masks::LocalAdjust) -> Option<&'static str> {
