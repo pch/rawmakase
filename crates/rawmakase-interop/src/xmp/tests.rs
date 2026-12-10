@@ -4406,6 +4406,47 @@ fn lrtimelapse_lens_profile_ca_scale_is_inert_while_profile_corrections_are_off(
     Ok(())
 }
 
+/// The app converts a photo's Lightroom settings key by key: the lens
+/// profile's chromatic aberration scale is tried with the photo's
+/// `LensProfileEnable`, so LRTimelapse's 100 beside 0 brings no warning, in an
+/// XMP sidecar and in a Lightroom catalog record alike.
+#[test]
+fn lightroom_settings_with_the_lens_profile_ca_scale_convert_with_their_enable_flag() -> Result<()>
+{
+    let scale = |w: &Vec<String>| {
+        w.iter()
+            .any(|w| w.contains("LensProfileChromaticAberrationScale"))
+    };
+    for (on, sidecar, record) in [
+        (
+            false,
+            xml(
+                r#"c:Exposure2012="+0.50" c:LensProfileEnable="0" c:LensProfileChromaticAberrationScale="100""#,
+                "",
+            ),
+            r#"s = { Exposure2012 = 0.5, LensProfileEnable = 0, LensProfileChromaticAberrationScale = 100 }"#,
+        ),
+        (
+            true,
+            xml(
+                r#"c:Exposure2012="+0.50" c:LensProfileEnable="1" c:LensProfileChromaticAberrationScale="100""#,
+                "",
+            ),
+            r#"s = { Exposure2012 = 0.5, LensProfileEnable = 1, LensProfileChromaticAberrationScale = 100 }"#,
+        ),
+    ] {
+        for text in [sidecar.as_str(), record] {
+            let (r, warnings) =
+                crate::lr_develop::convert_develop(text, &Metadata::default(), &[], None)?;
+            assert_eq!(r.exposure, 0.5, "{text}");
+            assert_eq!(r.lens_profile, on, "{text}");
+            // Profile corrections on: the scale is unsupported, as before.
+            assert_eq!(scale(&warnings), on, "{text}: {warnings:?}");
+        }
+    }
+    Ok(())
+}
+
 /// `extract_develop_xmp` picks up unapplied Camera Raw develop settings (even
 /// without `photoshop:SidecarForExtension`), ignores descriptive-only packets,
 /// `HasSettings="False"`, metadata-only `crs:` blocks and `AlreadyApplied="True"`

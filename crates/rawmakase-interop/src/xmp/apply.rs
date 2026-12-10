@@ -291,8 +291,7 @@ impl Preset {
             self.apply_hdr(&mut settings.borrow_mut(), r)
         });
         stage(&mut recipe, &|r| {
-            let applied = r.clone();
-            self.validate_remaining(&mut settings.borrow_mut(), m, &applied)
+            self.validate_remaining(&mut settings.borrow_mut(), m, r)
         });
         // Spots and masks that convert apply; the rest are reported.
         let skipped = self.apply_local(&mut recipe, m);
