@@ -33,6 +33,10 @@ pub struct Reread {
     /// is dropped once the catalog was read again meanwhile, as a photo's
     /// id may name another by then.
     generation: u64,
+    /// How many times all face data had been deleted when it started
+    /// ([`crate::catalog::Catalog::face_data_deletions`]): deleted since, the files'
+    /// face regions are left out.
+    deletions: i64,
     /// All background file reads have arrived and are waiting to commit.
     done: bool,
 }
@@ -217,6 +221,7 @@ impl LibraryCore {
                 .warn("Still reading metadata from files; try again when it's done");
             return Ok(());
         }
+        let deletions = self.session.catalog().face_data_deletions()?;
         // Pause SidecarWriter immediately (non-blocking) and wait for at most
         // one in-flight sidecar write off the UI thread before reading files.
         self.sidecar_writer.set_paused(true);
@@ -237,7 +242,7 @@ impl LibraryCore {
                         report.unreadable.push((path.to_path_buf(), (*why).into()));
                         return ((None, report), None);
                     }
-                    let read = crate::catalog_session::read_file_metadata(path);
+                    let read = crate::catalog_session::reread_file_metadata(path);
                     // The file is opened again only when the camera's counts.
                     let location =
                         crate::catalog_session::camera_location(read.0.as_ref(), &read.1, || {
@@ -251,6 +256,7 @@ impl LibraryCore {
             report: Default::default(),
             place: self.place(),
             generation: self.session.generation(),
+            deletions,
             done: false,
         });
         Ok(())
@@ -386,8 +392,13 @@ impl LibraryCore {
             .filter(|(id, _)| self.photo(*id).is_some_and(|p| p.master.is_none()))
             .collect();
         let mut report = reread.report;
-        let written = self.session.apply_file_metadata(&ids, &read, &locations)?;
+        let people = self.people_before();
+        let written =
+            self.session
+                .apply_file_metadata(&ids, &read, &locations, reread.deletions)?;
         report.unreadable.extend(written.unreadable);
+        // The files' face regions may have changed the names suggested for faces.
+        self.people_names_changed(people);
         let all_edits_after = self.session.catalog().edit_row_snapshots(&ids)?;
         let mut edits_before = Vec::new();
         let mut edits_after = Vec::new();

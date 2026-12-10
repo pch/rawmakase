@@ -255,6 +255,30 @@ const WORK: &[Row] = &[
     core_row(Kind::LibraryPreviews),
     // Background XMP sidecar writing and manual Save Metadata to Files.
     core_row(Kind::SidecarWrite),
+    // Finding people: its own progress in the top bar, with Stop. Closing doesn't
+    // wait: a photo not scanned is scanned next time. Its threads end after the step
+    // they are on, dropping what is still asked of them: the scan after its photo,
+    // grouping after its step, the People view's faces after the one being cut out;
+    // the face models' download is cancelled, to resume next time.
+    Row {
+        kind: Kind::FindPeople,
+        core: false,
+        running: Some(|e| e.core.library.as_ref().is_some_and(|l| l.finding_people())),
+        closing: None,
+        status: None,
+        slows_previews: false,
+        pauses_checksums: false,
+        has_stop: true,
+        stop: Some(|e, _| {
+            let mut stopping = e.core.faces_model.stop();
+            stopping.extend(
+                e.library_host()
+                    .map(|mut library| library.close_people())
+                    .unwrap_or_default(),
+            );
+            stopping
+        }),
+    },
     // Map tiles are fetched only while the map shows; no status or spinner.
     Row {
         kind: Kind::MapTiles,

@@ -1565,30 +1565,41 @@ fn smooth_local_contrast_sdr(q: vec3<f32>) -> vec3<f32> {
 }
 fn reference_curves(rgb: vec3<f32>) -> vec3<f32> {
     let pro = RGB_TO_PRO * rgb;
+    let basic = offset(P_BASIC);
+    let mask_contrast = (V_MASKS && masked) && delta[L_CONTRAST] != 0.0;
+    let has_levels = p(P_LEVELS) != 0.0 || p(P_LEVELS + 1u) != 1.0 || p(P_LEVELS + 2u) != 1.0;
+    let parametric = offset(P_PARAMETRIC_LUT);
+    let master = offset(P_MASTER);
+    let ch0 = offset(P_CHANNELS);
+    let ch1 = offset(P_CHANNELS + 1u);
+    let ch2 = offset(P_CHANNELS + 2u);
+    if basic < 0 && !mask_contrast && !has_levels && parametric < 0 && master < 0
+        && ch0 < 0 && ch1 < 0 && ch2 < 0 {
+        return PRO_TO_RGB * clamp(pro, vec3(0.0), vec3(1.0));
+    }
     var q = vec3(
         srgb_encode(clamp(pro.x, 0.0, 1.0)),
         srgb_encode(clamp(pro.y, 0.0, 1.0)),
         srgb_encode(clamp(pro.z, 0.0, 1.0)),
     );
-    let basic = offset(P_BASIC);
     if basic >= 0 {
         q = smooth_curve_sdr(clamp(q, vec3(0.0), vec3(1.0)), basic, 1024u);
     }
-    if (V_MASKS && masked) && delta[L_CONTRAST] != 0.0 {
+    if mask_contrast {
         q = smooth_local_contrast_sdr(clamp(q, vec3(0.0), vec3(1.0)));
     }
-    q = vec3(level(q.x), level(q.y), level(q.z));
-    let parametric = offset(P_PARAMETRIC_LUT);
+    if has_levels {
+        q = vec3(level(q.x), level(q.y), level(q.z));
+    }
     if parametric >= 0 {
         let lo = min(min(q.x, q.y), q.z);
         let hi = max(max(max(q.x, q.y), q.z), 0.0);
         q = rgb_tone_values(q, lut(parametric, 1024u, lo), lut(parametric, 1024u, hi), lo, hi);
     }
     var m = q;
-    if offset(P_MASTER) >= 0 {
-        m = smooth_curve_sdr(q, offset(P_MASTER), 4096u);
+    if master >= 0 {
+        m = smooth_curve_sdr(q, master, 4096u);
         if p(P_REFINE_SATURATION) < 1.0 {
-            let master = offset(P_MASTER);
             let per = vec3(
                 clamp(lut(master, 4096u, q.x), 0.0, 1.0),
                 clamp(lut(master, 4096u, q.y), 0.0, 1.0),
@@ -1597,11 +1608,19 @@ fn reference_curves(rgb: vec3<f32>) -> vec3<f32> {
             m = refine_saturation(q, m, per);
         }
     }
-    let channels = vec3(
-        srgb_decode(lut(offset(P_CHANNELS), 4096u, m.x)),
-        srgb_decode(lut(offset(P_CHANNELS + 1u), 4096u, m.y)),
-        srgb_decode(lut(offset(P_CHANNELS + 2u), 4096u, m.z)),
-    );
+    var c0 = m.x;
+    if ch0 >= 0 {
+        c0 = lut(ch0, 4096u, m.x);
+    }
+    var c1 = m.y;
+    if ch1 >= 0 {
+        c1 = lut(ch1, 4096u, m.y);
+    }
+    var c2 = m.z;
+    if ch2 >= 0 {
+        c2 = lut(ch2, 4096u, m.z);
+    }
+    let channels = vec3(srgb_decode(c0), srgb_decode(c1), srgb_decode(c2));
     return PRO_TO_RGB * channels;
 }
 // color_mixer::ColorMixer (36 hues × 6 saturations × 6 values).
@@ -2014,6 +2033,21 @@ fn negative(sample: vec3<f32>) -> vec3<f32> {
     let x = clamp((d - black) * stretch, vec3(-30.0), white + vec3(16.0));
     return max(exp2(x - white) - exp2(-white), vec3(0.0)) * scale;
 }
+// Projects linear ProPhoto RGB colors with a negative channel back along the ray
+// toward achromatic (`max(R, G, B)`) until the smallest channel reaches 0, matching
+// `camera_profiles::clamp_gamut_hue_preserving`.
+fn clamp_gamut_hue_preserving(rgb: vec3<f32>) -> vec3<f32> {
+    let ach = max(rgb.x, max(rgb.y, rgb.z));
+    let mn = min(rgb.x, min(rgb.y, rgb.z));
+    if mn < 0.0 && ach > 0.0 {
+        let denom = ach - mn;
+        if denom > 0.0 {
+            let scale = ach / denom;
+            return max(vec3(ach) - (vec3(ach) - rgb) * scale, vec3(0.0));
+        }
+    }
+    return rgb;
+}
 // S1: scene_color.
 fn scene_color(sample_in: vec3<f32>, apply_local: bool) -> vec3<f32> {
     var sample = sample_in;
@@ -2032,6 +2066,9 @@ fn scene_color(sample_in: vec3<f32>, apply_local: bool) -> vec3<f32> {
     let held = select(sample, clip, sample > clip);
     let c = held * vec3(p(P_WB), p(P_WB + 1u), p(P_WB + 2u)) * wb;
     var pro = matrix(P_CAMERA) * c;
+    if p(P_OPEN_GAMUT_CLAMP) != 0.0 {
+        pro = clamp_gamut_hue_preserving(pro);
+    }
     let hue = offset(P_HUE);
     if hue >= 0 {
         // An HDR profile's tables look up overrange-encoded values (`camera_color`).
@@ -2138,25 +2175,48 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
     if !black_white {
         rgb = toning(rgb);
     }
-    var lab = srgb_to_lab(rgb);
-    if (V_MASKS && masked) && (delta[L_HUE] != 0.0 || delta[L_SATURATION] != 0.0) {
-        let angle = radians(delta[L_HUE]);
-        let k = max(1.0 + delta[L_SATURATION], 0.0);
-        let a = lab.y;
-        let b = lab.z;
-        lab.y = (a * cos(angle) - b * sin(angle)) * k;
-        lab.z = (a * sin(angle) + b * cos(angle)) * k;
-    }
-    if V_COLOR && p(P_ADJUST) != 0.0 {
-        lab = adjust(lab);
-    } else {
-        lab.x = clamp(lab.x, 0.0, 1.0);
-    }
-    rgb = lab_to_srgb(lab);
-    if black_white && (offset(P_GRADE) >= 0 || (offset(P_RGB) >= 0 && p(P_RGB + 5u) != 0.0)) {
-        lab = srgb_to_lab(toning(rgb));
-        lab.x = clamp(lab.x, 0.0, 1.0);
+    let needs_lab = ((V_MASKS && masked) && (delta[L_HUE] != 0.0 || delta[L_SATURATION] != 0.0))
+        || (V_COLOR && p(P_ADJUST) != 0.0)
+        || black_white;
+    // When no Oklab adjustment runs and `rgb` lies strictly inside `[0.0001, 0.985]^3`,
+    // Oklab `L` is mathematically guaranteed inside `(0.04, 0.999) ⊂ [0, 1]`, so
+    // `lab_to_srgb(clamp_L(srgb_to_lab(rgb))) == rgb`.
+    if needs_lab || any(rgb < vec3(0.0001)) || any(rgb > vec3(0.985)) {
+        var lab = srgb_to_lab(rgb);
+        if (V_MASKS && masked) && (delta[L_HUE] != 0.0 || delta[L_SATURATION] != 0.0) {
+            let angle = radians(delta[L_HUE]);
+            let k = max(1.0 + delta[L_SATURATION], 0.0);
+            let a = lab.y;
+            let b = lab.z;
+            lab.y = (a * cos(angle) - b * sin(angle)) * k;
+            lab.z = (a * sin(angle) + b * cos(angle)) * k;
+        }
+        if V_COLOR && p(P_ADJUST) != 0.0 {
+            lab = adjust(lab);
+        } else {
+            lab.x = clamp(lab.x, 0.0, 1.0);
+        }
         rgb = lab_to_srgb(lab);
+        if black_white && (offset(P_GRADE) >= 0 || (offset(P_RGB) >= 0 && p(P_RGB + 5u) != 0.0)) {
+            lab = srgb_to_lab(toning(rgb));
+            lab.x = clamp(lab.x, 0.0, 1.0);
+            rgb = lab_to_srgb(lab);
+        }
+    }
+    // Single-pass dual output: write ProPhoto judged values into the second half of `output`
+    // before Visualize Range (which only grays the shown sRGB frame).
+    if V_JUDGED {
+        let linear = SRGB_TO_PROPHOTO * rgb;
+        var pro_out: vec3<f32>;
+        for (var k = 0; k < 3; k++) {
+            let v = clamp(linear[k], 0.0, 1.0);
+            let encoded = select(powf(v, 1.0 / 1.8), 16.0 * v, v < ROMM_LINEAR);
+            pro_out[k] = clamp(encoded, 0.0, 1.0);
+        }
+        let j = (size.x + i) * 3u;
+        output[j] = pro_out.x;
+        output[j + 1u] = pro_out.y;
+        output[j + 2u] = pro_out.z;
     }
     // Each channel clipped on its own, as Camera Raw does (`OutputSpace::from_srgb_linear`).
     var out: vec3<f32>;
@@ -2197,6 +2257,11 @@ fn develop(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
     if pos.x > OUTSIDE {
         load_delta(i);
         out = process_pixel(i, pos);
+    } else if V_JUDGED {
+        let j = (size.x + i) * 3u;
+        output[j] = 1.0;
+        output[j + 1u] = 1.0;
+        output[j + 2u] = 1.0;
     }
     output[i * 3u] = out.x;
     output[i * 3u + 1u] = out.y;

@@ -1,8 +1,10 @@
-//! Installing and removing AI Denoise's model pack on its own thread, only on
-//! the user's choice. What an install does is [`crate::model_install::install`]'s,
-//! and which files the pack holds [`crate::ai_denoise::pack`]'s. The
-//! [`Installer`] is kept on the editor beside the AI Denoise service. Subject's
-//! and Sky's models are the AI masks extension's to install.
+//! Installing and removing the app's model packs on their own thread, only on
+//! the user's choice: AI Denoise's ([`DENOISE`], whose files are
+//! [`crate::ai_denoise::pack`]'s) and finding people's ([`FACES`],
+//! `rawmakase_faces::pack`'s). What an install does is
+//! [`crate::model_install::install`]'s. Each [`Installer`] is kept on the editor
+//! beside the service that runs its models. Subject's and Sky's models are the AI
+//! masks extension's to install.
 use crate::app::shell::host::Wake;
 use crate::app::task::lifecycle::Stopping;
 use crate::app::worker::Event;
@@ -11,10 +13,39 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc::Sender};
 use std::time::Duration;
 
+/// A model pack the app installs: its files, its size, whether a folder holds it,
+/// and the event that says an install ended.
+#[derive(Clone, Copy)]
+pub(crate) struct Pack {
+    files: fn() -> Vec<rawmakase_pack::PinnedFile>,
+    bytes: fn() -> u64,
+    is_installed_in: fn(&std::path::Path) -> bool,
+    finished: fn(Result<(), InstallError>) -> Event,
+}
+
+/// AI Denoise's model.
+pub(crate) const DENOISE: Pack = Pack {
+    files: crate::ai_denoise::pack::files,
+    bytes: crate::ai_denoise::pack::bytes,
+    is_installed_in: crate::ai_denoise::pack::is_installed_in,
+    finished: Event::ModelInstalled,
+};
+
+/// The face models finding people runs.
+pub(crate) const FACES: Pack = Pack {
+    files: rawmakase_faces::pack::files,
+    bytes: rawmakase_faces::pack::bytes,
+    is_installed_in: rawmakase_faces::pack::is_installed_in,
+    finished: Event::FaceModelInstalled,
+};
+
 /// The pack on disk and the install in progress, if any.
 pub struct Installer {
-    /// The pack's folder: [`crate::environment::ai_denoise_model`] in the app. A test passes
-    /// one of its own, so it never sees or changes this computer's installed model.
+    pack: Pack,
+    /// The pack's folder: [`crate::environment::ai_denoise_model`] in the app for AI
+    /// Denoise, [`crate::app::library::people::models_dir`] for finding people. A
+    /// test passes one of its own, so it never sees or changes this computer's
+    /// installed model.
     dir: PathBuf,
     /// What the folder held when last looked at, and when: the files on disk decide
     /// whether the models are installed (a copy made, or deleted, by hand counts), not
@@ -28,8 +59,17 @@ pub struct Installer {
 }
 
 impl Installer {
+    /// AI Denoise's pack in `dir`.
     pub fn new(dir: PathBuf) -> Self {
+        Self::of(DENOISE, dir)
+    }
+    /// The face models' pack in `dir`.
+    pub fn faces(dir: PathBuf) -> Self {
+        Self::of(FACES, dir)
+    }
+    fn of(pack: Pack, dir: PathBuf) -> Self {
         Self {
+            pack,
             dir,
             seen: Default::default(),
             progress: None,
@@ -46,7 +86,7 @@ impl Installer {
         match self.seen.get() {
             Some((at, installed)) if at.elapsed() < Duration::from_secs(1) => installed,
             _ => {
-                let installed = crate::ai_denoise::pack::is_installed_in(&self.dir);
+                let installed = (self.pack.is_installed_in)(&self.dir);
                 self.seen.set(Some((std::time::Instant::now(), installed)));
                 installed
             }
@@ -66,7 +106,7 @@ impl Installer {
     pub fn progress(&self) -> Option<(u64, u64)> {
         self.progress
             .as_ref()
-            .map(|p| (p.fetched(), crate::ai_denoise::pack::bytes()))
+            .map(|p| (p.fetched(), (self.pack.bytes)()))
     }
     pub fn cancel(&mut self) {
         if let Some(p) = &self.progress {
@@ -96,13 +136,14 @@ impl Installer {
         self.progress = Some(progress.clone());
         self.failed = None;
         let dir = self.dir.clone();
+        let pack = self.pack;
         let spawned = std::thread::Builder::new()
             .name("model-install".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     crate::model_install::install(
                         &dir,
-                        &crate::ai_denoise::pack::files(),
+                        &(pack.files)(),
                         import.as_deref(),
                         &progress,
                     )
@@ -112,7 +153,7 @@ impl Installer {
                         "the install stopped unexpectedly".into(),
                     ))
                 });
-                let _ = tx.send(Event::ModelInstalled(result));
+                let _ = tx.send((pack.finished)(result));
                 wake();
             });
         match spawned {

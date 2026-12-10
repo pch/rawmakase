@@ -70,6 +70,12 @@ const TABLES: &[(&str, Carried)] = &[
     ("stack_photos", Carried::Copied),
     ("photo_uuids", Carried::Copied),
     ("sidecar_pending", Carried::Left),
+    ("people", Carried::Matched),
+    ("person_keywords", Carried::Matched),
+    ("faces", Carried::Copied),
+    ("face_rejections", Carried::Copied),
+    ("face_scans", Carried::Copied),
+    ("face_keywords", Carried::Copied),
 ];
 
 #[test]

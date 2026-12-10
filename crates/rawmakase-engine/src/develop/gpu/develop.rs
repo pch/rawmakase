@@ -43,6 +43,10 @@ pub(crate) struct Variant {
     /// preview's threshold view; sRGB (0) compiles out the matrix and the other
     /// transfer curves.
     pub(crate) output_space: OutputSpace,
+    /// When true (with `output_space == Srgb` and `!hdr`), writes the ProPhoto judged
+    /// output alongside sRGB in the second half of `output` (`output[3*n..6*n]`) in a
+    /// single pass.
+    pub(crate) judged: bool,
 }
 impl Variant {
     /// Everything.
@@ -54,6 +58,7 @@ impl Variant {
         dehaze: true,
         hdr: false,
         output_space: OutputSpace::Srgb,
+        judged: false,
     };
     /// An HDR master's: what an HDR edit uses (`model::hdr::check_recipe`).
     #[cfg(test)]
@@ -64,6 +69,7 @@ impl Variant {
         dehaze: false,
         hdr: true,
         output_space: OutputSpace::Srgb,
+        judged: false,
     };
     /// Numeric code for `OutputSpace` matching `develop.wgsl` and `export_finish.wgsl`.
     pub(crate) const fn output_space_code(space: OutputSpace) -> u32 {
@@ -76,13 +82,14 @@ impl Variant {
     /// The WGSL constants `develop.wgsl` reads.
     pub(crate) fn constants(self) -> String {
         format!(
-            "const V_MASKS: bool = {};\nconst V_COLOR: bool = {};\nconst V_LOCAL: bool = {};\nconst V_DEHAZE: bool = {};\nconst V_HDR: bool = {};\nconst V_OUTPUT_SPACE: u32 = {}u;\n",
+            "const V_MASKS: bool = {};\nconst V_COLOR: bool = {};\nconst V_LOCAL: bool = {};\nconst V_DEHAZE: bool = {};\nconst V_HDR: bool = {};\nconst V_OUTPUT_SPACE: u32 = {}u;\nconst V_JUDGED: bool = {};\n",
             self.masks,
             self.color,
             self.local,
             self.dehaze,
             self.hdr,
             Self::output_space_code(self.output_space),
+            self.judged,
         )
     }
     /// What a pass with `params` needs in `output_space`.
@@ -102,6 +109,7 @@ impl Variant {
             dehaze: set(slot::DEHAZE) || masks,
             hdr: at(slot::HDR),
             output_space,
+            judged: false,
         }
     }
 }
@@ -383,9 +391,12 @@ impl Developer {
         buffer
     }
     /// The device's copy of `grid`, uploaded unless kept; without one, an empty buffer.
+    /// Reuses an evicted grid buffer of sufficient size via `queue.write_buffer` so
+    /// Exposure drags do not allocate and destroy a multi-megabyte GPU buffer per tick.
     pub(super) fn grid(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         grid: Option<&crate::develop::local_tone::MapGrid>,
     ) -> wgpu::Buffer {
         let Some(grid) = grid else {
@@ -393,11 +404,25 @@ impl Developer {
         };
         let buffer = match self.grids.iter().position(|(g, _)| g.same(grid)) {
             Some(i) => self.grids.remove(i).1,
-            None => device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Shadows/Highlights map"),
-                contents: bytemuck::cast_slice(&grid.values()),
-                usage: wgpu::BufferUsages::STORAGE,
-            }),
+            None => {
+                let values = grid.values();
+                let bytes: &[u8] = bytemuck::cast_slice(&values);
+                let reused = (self.grids.len() >= GRIDS)
+                    .then(|| self.grids.pop().map(|(_, b)| b))
+                    .flatten()
+                    .filter(|b| b.size() >= bytes.len() as u64);
+                match reused {
+                    Some(buf) => {
+                        queue.write_buffer(&buf, 0, bytes);
+                        buf
+                    }
+                    None => device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("Shadows/Highlights map"),
+                        contents: bytes,
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    }),
+                }
+            }
         };
         self.grids.insert(0, (grid.clone(), buffer.clone()));
         self.grids.truncate(GRIDS);
@@ -505,7 +530,26 @@ impl Processor {
         params: &PixelParams,
         encoder: &mut wgpu::CommandEncoder,
     ) -> (wgpu::Buffer, wgpu::Buffer) {
-        self.record_develop_in(input, params, params.space, None, encoder)
+        self.record_develop_with(input, params, params.space, None, false, false, encoder)
+    }
+    /// Single-pass dual-output develop: writes sRGB into `into[0..3*n]` and ProPhoto
+    /// (for histogram / clipping judgment) into `into[3*n..6*n]` in one compute dispatch.
+    pub(super) fn record_develop_dual(
+        &mut self,
+        input: Input,
+        params: &PixelParams,
+        into: &wgpu::Buffer,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> (wgpu::Buffer, wgpu::Buffer) {
+        self.record_develop_with(
+            input,
+            params,
+            crate::color::OutputSpace::Srgb,
+            Some(into),
+            false,
+            true,
+            encoder,
+        )
     }
     /// As [`Self::record_develop`], encoded in `space`, and into `into` when given
     /// rather than the samples' own output: a second render of the same samples, such
@@ -516,6 +560,19 @@ impl Processor {
         params: &PixelParams,
         space: crate::color::OutputSpace,
         into: Option<&wgpu::Buffer>,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> (wgpu::Buffer, wgpu::Buffer) {
+        self.record_develop_with(input, params, space, into, into.is_some(), false, encoder)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn record_develop_with(
+        &mut self,
+        input: Input,
+        params: &PixelParams,
+        space: crate::color::OutputSpace,
+        into: Option<&wgpu::Buffer>,
+        paired: bool,
+        judged: bool,
         encoder: &mut wgpu::CommandEncoder,
     ) -> (wgpu::Buffer, wgpu::Buffer) {
         let device = &self.device;
@@ -530,9 +587,6 @@ impl Processor {
                 (u.pixels.clone(), u.positions.clone(), u.output.clone())
             }
         };
-        // A second pass over the same samples, recorded right after the first: it reads
-        // what the first keeps, and leaves the entry as the first left it.
-        let paired = into.is_some();
         // A pass recorded before this one and still pending was never submitted (a
         // cancelled render): it wrote nothing, so submitting this one does not mark it.
         if !paired {
@@ -586,12 +640,14 @@ impl Processor {
         };
         let color = color.unwrap_or_else(|| developer.input_buffer(device, 4));
         let output = into.cloned().unwrap_or(output);
-        let pipeline = developer.pipeline(device, Variant::of_in(params, space));
+        let mut variant = Variant::of_in(params, space);
+        variant.judged = judged && space == crate::color::OutputSpace::Srgb && !variant.hdr;
+        let pipeline = developer.pipeline(device, variant);
         let queue = &self.queue;
         let params_buffer = developer.input(device, queue, 0, bytemuck::cast_slice(&params.params));
         let tables = developer.input(device, queue, 1, bytemuck::cast_slice(&params.tables));
         let weights = developer.input(device, queue, 2, bytemuck::cast_slice(&params.weights));
-        let grid = developer.grid(device, params.grid.as_ref());
+        let grid = developer.grid(device, queue, params.grid.as_ref());
         let groups = (n as u32).div_ceil(GROUP);
         let max = device.limits().max_compute_workgroups_per_dimension;
         let (gx, gy) = (groups.min(max), groups.div_ceil(groups.min(max)));
@@ -660,16 +716,22 @@ impl Processor {
         );
         Ok(())
     }
-    /// Whether a `w` × `h` region with `params` is within the device's buffer limits
-    /// and the develop memory budget. A region outside them renders on the CPU; it
-    /// says nothing about the device, which stays in use for the next region.
-    pub(crate) fn fits_develop(&self, w: u32, h: u32, params: &PixelParams) -> bool {
+    /// Whether `w × h` fits the dimension-only GPU develop buffer and memory limits,
+    /// checked before packing per-pixel tables or mask weights.
+    pub(crate) fn fits_develop_extent(&self, w: u32, h: u32) -> bool {
         let n = w as u64 * h as u64;
         let limits = self.device.limits();
         n * 12 <= limits.max_storage_buffer_binding_size
             && n * 12 <= limits.max_buffer_size
-            && (params.tables.len() as u64 * 4) <= limits.max_storage_buffer_binding_size
             && n * 44 <= 1024 * 1024 * 1024
+    }
+    /// Whether a `w` × `h` region with `params` is within the device's buffer limits
+    /// and the develop memory budget. A region outside them renders on the CPU; it
+    /// says nothing about the device, which stays in use for the next region.
+    pub(crate) fn fits_develop(&self, w: u32, h: u32, params: &PixelParams) -> bool {
+        self.fits_develop_extent(w, h)
+            && (params.tables.len() as u64 * 4)
+                <= self.device.limits().max_storage_buffer_binding_size
     }
     /// Runs `work` inside validation, internal and memory error scopes; a device error
     /// releases the uploaded samples and resident buffers and fails.

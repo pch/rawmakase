@@ -21,12 +21,22 @@ impl<T: Send + 'static> Latest<T> {
     }
     /// A mailbox with `lanes` lanes, which `submit_to` addresses.
     pub fn with_lanes(lanes: usize, mut run: impl FnMut(T) + Send + 'static) -> Self {
+        Self::with_lanes_and_pending(lanes, move |job, _| run(job))
+    }
+    /// As [`Self::with_lanes`], also passing a [`Pending`] handle to `run` so a worker
+    /// can skip deferrable tail work (like a whole-photo histogram after a 100% region
+    /// render) when a newer job is already queued.
+    pub(crate) fn with_lanes_and_pending(
+        lanes: usize,
+        mut run: impl FnMut(T, &Pending<T>) + Send + 'static,
+    ) -> Self {
         let slot = Arc::new(Slot {
             jobs: Mutex::new((0..lanes.max(1)).map(|_| None).collect()),
             wake: Condvar::new(),
             stopped: AtomicBool::new(false),
         });
         let worker = slot.clone();
+        let pending = Pending(slot.clone());
         let thread = std::thread::spawn(move || {
             loop {
                 let mut lock = worker.jobs.lock().unwrap();
@@ -40,7 +50,8 @@ impl<T: Send + 'static> Latest<T> {
                 drop(lock);
                 // A panic must not end the thread, or later jobs would wait forever.
                 // Workers with state catch their own panics to report and rebuild it.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(job)));
+                let _ =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(job, &pending)));
             }
         });
         Self {
@@ -65,6 +76,18 @@ impl<T: Send + 'static> Latest<T> {
     /// Where another worker submits jobs to this one, which stays owned here.
     pub fn mailbox(&self) -> Mailbox<T> {
         Mailbox(self.slot.clone())
+    }
+}
+/// Lets a [`Latest`] worker check whether a newer job is already waiting in a lane.
+pub(crate) struct Pending<T>(Arc<Slot<T>>);
+impl<T> Pending<T> {
+    /// Whether `lane` currently holds a pending job or the worker is stopping.
+    pub(crate) fn has_pending(&self, lane: usize) -> bool {
+        if self.0.stopped.load(Ordering::Relaxed) {
+            return true;
+        }
+        let jobs = self.0.jobs.lock().unwrap();
+        jobs.get(lane).is_some_and(Option::is_some)
     }
 }
 /// Submits jobs to a [`Latest`] worker without owning it: stopping and waiting
@@ -190,5 +213,39 @@ mod tests {
         assert_eq!(next(), 1);
         worker.submit(2);
         assert_eq!(next(), 2);
+    }
+    #[test]
+    fn pending_reports_queued_lane_jobs() {
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+        let worker = Latest::with_lanes_and_pending(2, move |i: u32, pending| {
+            if i == 1 {
+                let before = pending.has_pending(0);
+                started_tx.send(i).unwrap();
+                release_rx.recv().unwrap();
+                let after = pending.has_pending(0);
+                let other = pending.has_pending(1);
+                seen_tx.send((before, after, other)).unwrap();
+            } else {
+                started_tx.send(i).unwrap();
+            }
+        });
+        worker.submit_to(0, 1);
+        assert_eq!(started_rx.recv().unwrap(), 1);
+        worker.submit_to(0, 2);
+        release_tx.send(()).unwrap();
+        assert_eq!(
+            seen_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap(),
+            (false, true, false)
+        );
+        assert_eq!(
+            started_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap(),
+            2
+        );
     }
 }

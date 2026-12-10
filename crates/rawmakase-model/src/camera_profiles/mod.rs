@@ -649,8 +649,41 @@ impl CameraProfile {
     pub fn exposure(&self) -> f32 {
         self.exposure
     }
+    /// Whether this profile is RAWmakase's own matrix-only base
+    /// ([`open::STANDARD`]) or a look layered on it (such as [`open::COLOR`] or a
+    /// creative/LUT look), without measured forward matrices or a HueSatMap, where
+    /// inverting the 3×3 ColorMatrix can drive narrowband LED colors negative in
+    /// linear ProPhoto RGB.
+    ///
+    /// Fuji-ish film looks ([`film_looks::base`]) are excluded on purpose: they
+    /// keep both illuminants' `color2` set so [`Self::color_matrix_tint`] returns
+    /// `None`, preserving their measured patch fits.
+    pub fn uses_open_gamut_clamp(&self) -> bool {
+        self.hue1.is_none()
+            && (self.name == open::STANDARD
+                || self
+                    .enhanced
+                    .as_ref()
+                    .is_some_and(|e| e.base_name == open::STANDARD))
+            && self.color_matrix_tint().is_some()
+    }
     pub fn camera_color(&self, p: [f32; 3], matrix: Matrix, t: f32) -> [f32; 3] {
+        self.camera_color_with_clamp(p, matrix, t, self.uses_open_gamut_clamp())
+    }
+    /// [`Self::camera_color`] with [`Self::uses_open_gamut_clamp`] precomputed by
+    /// the caller so hot pixel loops do not re-evaluate the profile's matrices per
+    /// pixel.
+    pub fn camera_color_with_clamp(
+        &self,
+        p: [f32; 3],
+        matrix: Matrix,
+        t: f32,
+        open_gamut_clamp: bool,
+    ) -> [f32; 3] {
         let mut rgb = mul(matrix, p);
+        if open_gamut_clamp {
+            rgb = clamp_gamut_hue_preserving(rgb);
+        }
         if let Some(table) = &self.hue1 {
             rgb = if self.is_hdr() {
                 table.apply_overrange(rgb, self.hue2.as_ref(), self.weight(t))
@@ -813,6 +846,23 @@ impl CameraProfile {
         let curve = self.enhanced.as_ref()?.curve();
         (!curve.is_identity()).then(|| hdr_look::LookTone::of(curve))
     }
+}
+/// Projects linear ProPhoto RGB colors with a negative channel back along the ray
+/// toward achromatic (`max(R, G, B)`) until the smallest channel reaches 0.
+/// In-gamut colors (`min >= 0`) are returned unchanged, and out-of-gamut colors
+/// keep their ProPhoto hue angle and exposure linearity instead of rotating
+/// toward cyan/blue when clamped per channel.
+fn clamp_gamut_hue_preserving(rgb: [f32; 3]) -> [f32; 3] {
+    let ach = rgb[0].max(rgb[1]).max(rgb[2]);
+    let mn = rgb[0].min(rgb[1]).min(rgb[2]);
+    if mn < 0. && ach > 0. {
+        let denom = ach - mn;
+        if denom > 0. && denom.is_finite() {
+            let scale = ach / denom;
+            return rgb.map(|c| (ach - (ach - c) * scale).max(0.));
+        }
+    }
+    rgb
 }
 /// DNG RGBTone: `curve` maps the brightest and darkest channel; the middle one keeps
 /// its relative place between them.

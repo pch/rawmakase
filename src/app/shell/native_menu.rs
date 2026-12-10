@@ -134,6 +134,8 @@ impl Editor {
             .and_then(|l| l.selected())
             .is_some();
         let workspace = free && library && !self.onboarding.visible;
+        // Over the People view, the photos the selection holds are hidden.
+        let photos = workspace && !self.people_hides_photos();
         let enabled = match action {
             Action::Close | Action::Fullscreen => true,
             // Like the sidebar's button, while a background task runs too.
@@ -147,13 +149,13 @@ impl Editor {
                 free
             }
             Action::AddFolder | Action::ImportPhotos => free && library,
-            Action::Export => workspace && selected,
-            Action::EditIn => workspace && selected,
+            Action::Export => photos && selected,
+            Action::EditIn => photos && selected,
             Action::Develop => workspace && selected,
             Action::SelectAll => workspace,
             // As the thumbnail menu's: a selection, never a photo alone.
             Action::MergeHdr | Action::MergePano => {
-                workspace
+                photos
                     && self
                         .core
                         .library
@@ -162,7 +164,7 @@ impl Editor {
             }
             // As the thumbnail menu's: in the Library, where stacks show.
             Action::AutoStack => {
-                workspace
+                photos
                     && self.core.module == Module::Library
                     && self.core.library.as_ref().is_some_and(|l| l.shows_stacks())
             }
@@ -217,7 +219,10 @@ impl Editor {
         if !self.menu_state(action, ctx).0 {
             return;
         }
-        if ctx.text_edit_focused()
+        // Select All over the People view chooses what it shows, through its own
+        // key (Cmd+A, as the item's), as for a text field.
+        let people = action == Action::SelectAll && self.people_hides_photos();
+        if (ctx.text_edit_focused() || people)
             && matches!(action, Action::Undo | Action::Redo | Action::SelectAll)
         {
             let key = if action == Action::SelectAll {

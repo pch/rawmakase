@@ -1,6 +1,6 @@
 //! Window-free 4-lane preview render worker and UI-agnostic [`PreviewSurface`] seam.
 use crate::app::task::lifecycle::Stopping;
-use crate::app::worker::latest::{Latest, panic_message};
+use crate::app::worker::latest::{Latest, Pending, panic_message};
 use crate::camera_data::CameraImage;
 use crate::develop::draft::{Drafts, draft_edge};
 use crate::model::recipe::Recipe;
@@ -520,24 +520,27 @@ pub fn holding(
 /// Starts the 4-lane render worker emitting UI-agnostic [`RenderEvent`]s.
 pub fn start(emit: impl Fn(RenderEvent) + Send + 'static, backend: RenderBackend) -> Renderer {
     let mut state = RendererState::default();
-    Renderer(Latest::with_lanes(LANES, move |job: RenderJob| {
-        let pane = job.pane;
-        let id = job.id;
-        let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            render(&mut state, &backend, &emit, job)
-        }));
-        if let Err(panic) = rendered {
-            // Whatever the panic interrupted is suspect: drop the processor and start
-            // over cleanly. Any TextureLeases already held by the frontend keep their
-            // wgpu::Texture alive safely until dropped.
-            state = RendererState::default();
-            emit(RenderEvent::Failed {
-                id,
-                pane,
-                error: format!("Rendering failed: {}", panic_message(&*panic)),
-            });
-        }
-    }))
+    Renderer(Latest::with_lanes_and_pending(
+        LANES,
+        move |job: RenderJob, pending: &Pending<RenderJob>| {
+            let pane = job.pane;
+            let id = job.id;
+            let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                render(&mut state, &backend, &emit, job, pending)
+            }));
+            if let Err(panic) = rendered {
+                // Whatever the panic interrupted is suspect: drop the processor and start
+                // over cleanly. Any TextureLeases already held by the frontend keep their
+                // wgpu::Texture alive safely until dropped.
+                state = RendererState::default();
+                emit(RenderEvent::Failed {
+                    id,
+                    pane,
+                    error: format!("Rendering failed: {}", panic_message(&*panic)),
+                });
+            }
+        },
+    ))
 }
 
 /// Everything the renderer keeps between jobs, replaced as a whole after a panic.
@@ -579,6 +582,7 @@ fn render(
     backend: &RenderBackend,
     emit: &impl Fn(RenderEvent),
     mut job: RenderJob,
+    pending: &Pending<RenderJob>,
 ) {
     // A sharpening view is drawn from the photo before sharpening, grain and
     // the post-crop vignette, with the edit's own Sharpening settings. The
@@ -1052,8 +1056,10 @@ fn render(
                 *zoomed = publish(out, hdr, RenderStage::Region, true, gpu)
                     .map(|out| Shown::new(&job, out));
                 *showing_region = true;
-                // Only the edit's histogram is shown.
-                if measures && job.pane == Pane::After {
+                // Only the edit's histogram is shown. Skip if a newer edit is already
+                // queued on lane 0 so rapid 100% slider drags are not stalled by a
+                // superseded whole-photo histogram pass.
+                if measures && job.pane == Pane::After && !pending.has_pending(0) {
                     whole_histogram(&job, processor, fit, whole_shown, emit)?;
                 }
                 return Ok(());
@@ -1205,14 +1211,15 @@ fn whole_histogram(
             } => (histogram.clone(), scope.clone()),
         }
     } else if !job.scope {
-        // The histogram alone: the photo judged, with no sRGB render for a vectorscope.
-        let judged = processor.judge(
+        // The histogram alone: the photo judged on the GPU (reading back 3 KB) or CPU,
+        // with no sRGB render for a vectorscope.
+        let histogram = processor.judge_histogram(
             &job.image,
             &job.recipe,
             job.max_edge,
             Cancel::new(&job.cancel),
         )?;
-        (judged.histogram, None)
+        (histogram, None)
     } else {
         processor.set_judged(true);
         let Output::Pixels(out, judged) = processor.render_to(

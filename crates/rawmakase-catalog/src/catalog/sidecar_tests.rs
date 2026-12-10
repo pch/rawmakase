@@ -189,6 +189,7 @@ fn a_photo_whose_values_cant_be_written_is_reported_and_the_rest_imported() -> R
         ],
         &[],
         crate::catalog::Merge::FillEmpty,
+        None,
     )?;
     assert_eq!(report.unreadable.len(), 1);
     assert_eq!(title(&cat, a)?, None);
@@ -214,6 +215,7 @@ fn read_metadata_from_files_keeps_the_note() -> Result<()> {
         &[(a, folder.join("A.NEF.xmp"), read.into())],
         &[],
         crate::catalog::Merge::Overwrite,
+        None,
     )?;
     assert_eq!(title(&cat, a)?, set("From the file"));
     assert_eq!(cat.note(a)?, "Client asked for a warmer version");
@@ -1080,6 +1082,7 @@ fn fill_empty_does_not_write_sidecar_develop_underneath_existing_recipe() -> Res
         &[(id, folder.join("Merged.DNG"), meta)],
         &[],
         crate::catalog::Merge::FillEmpty,
+        None,
     )?;
     assert_eq!(report, SidecarReport::default());
     assert_eq!(title(&cat, id)?, set("Merged HDR"));

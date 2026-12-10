@@ -54,7 +54,7 @@ impl Page {
 /// The group of the enabled extensions' commands, after the card's.
 const EXTENSIONS: &str = "Extensions";
 /// The groups, in the reference card's order, then the extensions'.
-const GROUPS: [&str; 11] = [
+const GROUPS: [&str; 12] = [
     "Everywhere",
     "Rating, flags and labels",
     "Quick Collection",
@@ -63,6 +63,7 @@ const GROUPS: [&str; 11] = [
     "Loupe",
     "Compare",
     "Survey",
+    "People",
     "Develop",
     "Develop tools",
     EXTENSIONS,
@@ -88,6 +89,7 @@ fn group_of(command: &Command, bindings: &[&Binding]) -> &'static str {
         Some(Context::Loupe | Context::LoupeZoom) => "Loupe",
         Some(Context::Compare) => "Compare",
         Some(Context::Survey) => "Survey",
+        Some(Context::People) => "People",
         Some(Context::Develop | Context::SliderKeys) => "Develop",
         Some(Context::Tool(_)) => "Develop tools",
         Some(Context::Everywhere | Context::ShortcutSheet) | None => "Everywhere",
@@ -103,6 +105,7 @@ fn place(context: Context) -> &'static str {
         Context::Loupe => "the Loupe",
         Context::Compare => "Compare",
         Context::Survey => "Survey",
+        Context::People => "the People view",
         Context::LoupeZoom => "the Loupe and Develop",
         Context::Develop => "Develop",
         Context::SliderKeys => "Slider Keys",

@@ -59,6 +59,9 @@ pub enum Command {
     Keywords(Box<KeywordCommand>),
     /// A smart collection's rules changed; undone in the Library.
     SmartRules(Box<SmartRulesCommand>),
+    /// Faces named, confirmed, rejected or unnamed, or people merged or removed;
+    /// undone in the Library.
+    People(Box<crate::app::library::people::PeopleCommand>),
 }
 
 impl Command {
@@ -135,6 +138,11 @@ impl Command {
             Command::Sync(sync) => {
                 sync.edits.retain(|e| e.id != id);
                 !sync.edits.is_empty()
+            }
+            // The faces and people change whichever photos are left.
+            Command::People(change) => {
+                change.forget_photo(id);
+                true
             }
         }
     }
@@ -225,6 +233,12 @@ impl UndoLog {
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+    }
+    /// Lets go of every change to faces and people, once all face data is deleted:
+    /// none of them can be undone or done again.
+    pub(crate) fn forget_people(&mut self) {
+        self.undo.retain(|c| !matches!(c, Command::People(_)));
+        self.redo.retain(|c| !matches!(c, Command::People(_)));
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()

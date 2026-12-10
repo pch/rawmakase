@@ -69,6 +69,9 @@ struct Prepared {
     decoder: Box<dyn ImageDecoder>,
     kind: Kind,
     orientation: image::metadata::Orientation,
+    /// The EXIF orientation the decoder turns the image upright by itself
+    /// ([`Decoder::rendered`]); 1 when `orientation` says it.
+    rendered: u8,
     profile: Option<ColorProfile>,
     /// A scan whose samples are linear light though it has no profile
     /// ([`linear_scan`]): decoded by [`linear_scan_decoding`], not as sRGB.
@@ -390,6 +393,9 @@ struct Decoder {
     kind: Kind,
     /// A JPEG XL whose codestream turns or mirrors it.
     turned: bool,
+    /// The EXIF orientation the decoder turns the image upright by itself, without
+    /// saying it (a JPEG XL's codestream's); 1 for the others, which say it.
+    rendered: u8,
     /// For a HEIC, whether its HDR light decodes exactly
     /// ([`heic::HeicFile::hdr_decodes`]).
     heic_hdr: bool,
@@ -441,6 +447,7 @@ fn open_decoder_reaching(path: &Path, reaching: Option<u32>) -> Result<Decoder> 
         refused,
         kind,
         turned,
+        rendered: 1,
         heic_hdr: false,
         heic_map: Ok(None),
         jxl_hdr: None,
@@ -456,6 +463,7 @@ fn open_decoder_reaching(path: &Path, reaching: Option<u32>) -> Result<Decoder> 
             let (refused, turned, jxl_hdr) = (file.refusal(), file.turned(), file.hdr_decoding());
             Decoder {
                 jxl_hdr,
+                rendered: file.orientation(),
                 ..opened(Box::new(file), refused, turned)
             }
         }
@@ -502,9 +510,11 @@ fn prepare_reaching(path: &Path, reaching: Option<u32>) -> Result<Prepared> {
         refused,
         kind,
         turned,
+        rendered,
         heic_hdr,
         heic_map,
         jxl_hdr,
+        ..
     } = open_decoder_reaching(path, reaching)?;
     // The `image` crate's decoders, whose float samples are linear light (a 32-bit
     // TIFF); JPEG XL, AVIF and HEIC have readers of their own.
@@ -614,6 +624,7 @@ fn prepare_reaching(path: &Path, reaching: Option<u32>) -> Result<Prepared> {
         decoder,
         kind,
         orientation,
+        rendered,
         profile,
         linear_scan,
         refused,
@@ -798,6 +809,17 @@ pub fn decode(path: &Path) -> Result<RgbImage> {
 /// [`decode`] decodes it. A thumbnail's decode: it is not for editing.
 pub fn decode_reaching(path: &Path, edge: u32) -> Result<RgbImage> {
     decode_from(prepare_reaching(path, Some(edge))?, path)
+}
+
+/// [`decode_reaching`], with the EXIF orientation (1 to 8) it turned the image
+/// upright by: the whole image's, read in the same opening of the file.
+pub fn decode_reaching_upright(path: &Path, edge: u32) -> Result<(RgbImage, u8)> {
+    let prepared = prepare_reaching(path, Some(edge))?;
+    let orientation = match prepared.rendered {
+        1 => prepared.orientation.to_exif(),
+        own => own,
+    };
+    Ok((decode_from(prepared, path)?, orientation))
 }
 
 fn decode_from(prepared: Prepared, path: &Path) -> Result<RgbImage> {
@@ -1655,6 +1677,15 @@ mod tests {
             decoded.dimensions(),
             (reference.width(), reference.height())
         );
+        // The orientation it was turned upright by is the codestream's.
+        let (upright, orientation) = super::decode_reaching_upright(&path, 4096).unwrap();
+        assert_eq!((upright, orientation), (decoded, 6));
+        assert_eq!(
+            super::decode_reaching_upright(&fixture("metadata.jxl"), 4096)
+                .unwrap()
+                .1,
+            1
+        );
     }
 
     #[test]
@@ -2106,6 +2137,37 @@ mod tests {
         assert_eq!((im.metadata.width, im.metadata.height), (1, 2));
         assert_eq!(im.metadata.flip, 0);
         assert_eq!(im.pixels.len(), 2);
+        Ok(())
+    }
+
+    /// A thumbnail's decode says the orientation it turned the image by, the whole
+    /// image's, the same whether the JPEG decodes small or whole.
+    #[test]
+    fn a_thumbnail_s_decode_says_its_orientation() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("rotated.jpg");
+        rotated_jpeg(&path);
+        let (image, orientation) = super::decode_reaching_upright(&path, 256)?;
+        assert_eq!((image.dimensions(), orientation), ((1, 2), 6));
+        // Large enough to decode at an eighth where the system decodes JPEGs small.
+        let large = dir.path().join("large.jpg");
+        let mut jpeg = std::fs::read(&path)?;
+        let mut pixels = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut pixels, 90).write_image(
+            &vec![128; 2048 * 1024 * 3],
+            2048,
+            1024,
+            ExtendedColorType::Rgb8,
+        )?;
+        // The rotated JPEG's EXIF segment, on the large one's pixels.
+        let app1 = 2 + u16::from_be_bytes([jpeg[4], jpeg[5]]) as usize + 2;
+        jpeg.truncate(app1);
+        jpeg.extend_from_slice(&pixels[2..]);
+        std::fs::write(&large, jpeg)?;
+        let (small, orientation) = super::decode_reaching_upright(&large, 256)?;
+        assert_eq!(orientation, 6);
+        assert_eq!(small, super::decode_reaching(&large, 256)?);
+        assert_eq!(small.height(), small.width() * 2);
         Ok(())
     }
 

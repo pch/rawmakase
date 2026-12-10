@@ -122,6 +122,13 @@ impl<K: PartialEq, V> Lru<K, V> {
         self.entries.insert(0, entry);
         Some(value)
     }
+    /// The most recently used value whose key satisfies `pred`, without changing LRU order.
+    pub(crate) fn find_value(&self, pred: impl Fn(&K) -> bool) -> Option<Arc<V>> {
+        self.entries
+            .iter()
+            .find(|(k, ..)| pred(k))
+            .map(|(_, v, _)| v.clone())
+    }
     pub(crate) fn insert(&mut self, key: K, value: Arc<V>, size: usize) {
         if size <= BUDGET {
             self.entries.retain(|(k, ..)| *k != key);
@@ -486,6 +493,22 @@ impl MeasuresKey {
             clip: camera.clip.map(f32::to_bits),
             recipe: stage_recipes(r).measures,
         }
+    }
+    /// Whether `other` shares the same copy and every non-white-balance setting read by
+    /// `as_shot_stage` (valid when the profile supplies an as-shot white balance).
+    pub(crate) fn as_shot_same(&self, other: &Self) -> bool {
+        if self.copy != other.copy {
+            return false;
+        }
+        let strip_wb = |r: &Recipe| Recipe {
+            wb: [1.; 3],
+            temperature: 0.,
+            tint: 0.,
+            incremental_temperature: 0.,
+            incremental_tint: 0.,
+            ..r.clone()
+        };
+        strip_wb(&self.recipe) == strip_wb(&other.recipe)
     }
 }
 

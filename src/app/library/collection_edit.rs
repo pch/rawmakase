@@ -42,13 +42,18 @@ pub(super) enum CollectionDialog {
 
 impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> LibraryHost<C, U> {
     /// Opens Create Collection… or Create Collection Set… for a new one in
-    /// `parent`. A collection is offered the selected photos.
+    /// `parent`. A collection is offered the selected photos, but not while the
+    /// People view hides them.
     pub(in crate::app) fn ask_create_collection(
         &mut self,
         set: bool,
         parent: Option<CollectionId>,
     ) {
-        let photos = if set { Vec::new() } else { self.selected_ids() };
+        let photos = if set || self.people_open() {
+            Vec::new()
+        } else {
+            self.selected_ids()
+        };
         self.ui.collection_dialog = Some(CollectionDialog::Create {
             set,
             name: String::new(),

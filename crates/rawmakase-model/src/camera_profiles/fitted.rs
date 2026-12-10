@@ -104,6 +104,18 @@ pub fn with_look(base: &CameraProfile, look: &FittedLook) -> Result<CameraProfil
     Ok(p)
 }
 
+/// The base profile a look such as [`with_look`]'s is layered on: `p` without its
+/// look, under the base's name again, so that what depends on the base's name (such
+/// as [`CameraProfile::uses_open_gamut_clamp`]) still applies. A profile without a
+/// look is its own base.
+pub fn base_of(p: &CameraProfile) -> CameraProfile {
+    let mut base = p.clone();
+    if let Some(look) = base.enhanced.take() {
+        base.name = look.base_name;
+    }
+    base
+}
+
 /// `base` with its neutrals tinted by `gains` on linear ProPhoto: a look's table can't
 /// move grey, which has no hue, so a camera's grey is the base's to match.
 pub fn with_grey_gains(base: &CameraProfile, gains: [f32; 3]) -> CameraProfile {
@@ -399,6 +411,21 @@ mod tests {
         );
         let back = from_carried(&carried(&named), &m).unwrap();
         assert_eq!(title(&back), title(&named));
+    }
+
+    /// `rawmakase fit-look --dump` renders a look's scene input through its base;
+    /// that base must keep RAWmakase Standard's gamut clamp, as the look does.
+    #[test]
+    fn a_look_s_base_is_its_base_profile_again() {
+        let standard = standard_base(&camera()).expect("a matrix");
+        let look = with_look(&standard, &FittedLook::identity()).unwrap();
+        assert!(look.uses_open_gamut_clamp());
+        let back = base_of(&look);
+        assert_eq!(back.name, standard.name);
+        assert!(back.enhanced.is_none());
+        assert!(back.uses_open_gamut_clamp());
+        // A profile without a look is its own base.
+        assert_eq!(base_of(&standard), standard);
     }
 
     fn camera() -> Metadata {

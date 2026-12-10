@@ -137,6 +137,9 @@ pub(crate) mod slot {
         // 1 for an HDR profile (`ProfileDynamicRange` 1), whose tables look up and whose
         // curve maps overrange-encoded values (`camera_profiles::overrange`), else 0.
         HDR_PROFILE: 1,
+        // 1 when `CameraProfile::uses_open_gamut_clamp` projects negative linear
+        // ProPhoto channels back toward achromatic before the tone stage, else 0.
+        OPEN_GAMUT_CLAMP: 1,
         // An HDR master's look curve (`hdr_look::LookTone`): 0 without a look, 1 Lifted
         // (until, lift), 2 Extended (slope, 0).
         HDR_LOOK: 3,
@@ -680,10 +683,10 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     };
     p.set(slot::MASTER, &[master]);
     p.set(slot::REFINE_SATURATION, &[r.curve_saturation.clamp(0., 1.)]);
-    let channels = lut
-        .channels
-        .each_ref()
-        .map(|c| p.push(c.values().iter().copied()));
+    let channels = lut.channels.each_ref().map(|c| match c {
+        Some(curve) => p.push(curve.values().iter().copied()),
+        None => -1.,
+    });
     p.set(slot::CHANNELS, &channels);
     let mixer = match &lut.mixer {
         Some(m) => p.push(m.delta.iter().flatten().copied()),
@@ -723,6 +726,10 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     p.set(slot::DEFRINGE_RANGES, e.defringe_ranges.as_flattened());
     p.set(slot::HDR, &[-1., -1.]);
     p.set(slot::HDR_PROFILE, &[profile.is_hdr() as u8 as f32]);
+    p.set(
+        slot::OPEN_GAMUT_CLAMP,
+        &[camera.open_gamut_clamp as u8 as f32],
+    );
     p.set(slot::HDR_LOOK, &[0., 0., 0.]);
     p.set(slot::HDR_LOOK_CHANNELS, &[0.; 9]);
     p.set(slot::HDR_CONTRAST, &[-1., 0., 0.]);

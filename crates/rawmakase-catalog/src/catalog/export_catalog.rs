@@ -409,7 +409,12 @@ fn known_tables() -> BTreeSet<&'static str> {
 /// with their synonyms, collections (but a used one's sets, and smart
 /// collections with their sets: their rules are kept as text and see what
 /// the exported catalog has), stacks, import batches (and every
-/// batch's bursts still to stack), the Lightroom
+/// batch's bursts still to stack), people no face kept is (nor was said not
+/// to be: a face kept that is confirmed as someone, or a rejection kept, keeps
+/// that person and their keyword, though no photo kept has it; a suggestion
+/// alone keeps neither) or whose keyword went (their faces then nobody's), the
+/// marks of person keywords that went,
+/// the Lightroom
 /// catalog it was imported from (every other photo's too), and the journal of
 /// file operations, all finished.
 pub(super) fn prune_unreferenced(w: &mut Write<'_>) -> Result<()> {
@@ -417,6 +422,9 @@ pub(super) fn prune_unreferenced(w: &mut Write<'_>) -> Result<()> {
         sql!(
             "WITH RECURSIVE used(id) AS (
                  SELECT keyword FROM photo_keywords
+                 UNION SELECT keyword FROM people
+                 WHERE id IN (SELECT person FROM face_rejections)
+                    OR id IN (SELECT person FROM faces WHERE state='confirmed')
                  UNION SELECT k.parent FROM keywords k JOIN used u ON k.id=u.id
                  WHERE k.parent IS NOT NULL)
              DELETE FROM keyword_export WHERE keyword NOT IN (SELECT id FROM used)"
@@ -424,6 +432,9 @@ pub(super) fn prune_unreferenced(w: &mut Write<'_>) -> Result<()> {
         sql!(
             "WITH RECURSIVE used(id) AS (
                  SELECT keyword FROM photo_keywords
+                 UNION SELECT keyword FROM people
+                 WHERE id IN (SELECT person FROM face_rejections)
+                    OR id IN (SELECT person FROM faces WHERE state='confirmed')
                  UNION SELECT k.parent FROM keywords k JOIN used u ON k.id=u.id
                  WHERE k.parent IS NOT NULL)
              DELETE FROM keyword_applied WHERE keyword NOT IN (SELECT id FROM used)"
@@ -431,6 +442,9 @@ pub(super) fn prune_unreferenced(w: &mut Write<'_>) -> Result<()> {
         sql!(
             "WITH RECURSIVE used(id) AS (
                  SELECT keyword FROM photo_keywords
+                 UNION SELECT keyword FROM people
+                 WHERE id IN (SELECT person FROM face_rejections)
+                    OR id IN (SELECT person FROM faces WHERE state='confirmed')
                  UNION SELECT k.parent FROM keywords k JOIN used u ON k.id=u.id
                  WHERE k.parent IS NOT NULL)
              DELETE FROM keyword_synonyms WHERE keyword NOT IN (SELECT id FROM used)"
@@ -438,6 +452,9 @@ pub(super) fn prune_unreferenced(w: &mut Write<'_>) -> Result<()> {
         sql!(
             "WITH RECURSIVE used(id) AS (
                  SELECT keyword FROM photo_keywords
+                 UNION SELECT keyword FROM people
+                 WHERE id IN (SELECT person FROM face_rejections)
+                    OR id IN (SELECT person FROM faces WHERE state='confirmed')
                  UNION SELECT k.parent FROM keywords k JOIN used u ON k.id=u.id
                  WHERE k.parent IS NOT NULL)
              DELETE FROM keywords WHERE id NOT IN (SELECT id FROM used)"
@@ -465,6 +482,17 @@ pub(super) fn prune_unreferenced(w: &mut Write<'_>) -> Result<()> {
              WHERE collection NOT IN (SELECT id FROM collections)"
         ),
         sql!("DELETE FROM stacks WHERE id NOT IN (SELECT stack FROM stack_photos)"),
+        sql!(
+            "UPDATE faces SET person=NULL, state='unnamed'
+             WHERE person IN (SELECT id FROM people WHERE keyword NOT IN (SELECT id FROM keywords))"
+        ),
+        sql!(
+            "DELETE FROM people WHERE keyword NOT IN (SELECT id FROM keywords)
+             OR (id NOT IN (SELECT person FROM faces WHERE person IS NOT NULL)
+                 AND id NOT IN (SELECT person FROM face_rejections))"
+        ),
+        // A keyword deleted here is no person's: its id may be given to another.
+        sql!("DELETE FROM person_keywords WHERE keyword NOT IN (SELECT id FROM keywords)"),
         // Bursts still to stack are this catalog's to stack, not the copy's.
         sql!("DELETE FROM import_burst_stacks"),
         sql!("DELETE FROM import_batches WHERE id NOT IN (SELECT batch FROM photo_imports)"),

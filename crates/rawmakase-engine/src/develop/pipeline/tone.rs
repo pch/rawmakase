@@ -40,8 +40,9 @@ pub(super) struct CurveSet {
     pub(super) parametric: Option<crate::develop::tone_lut::ToneLut>,
     /// The master point curve, when it is not the identity.
     pub(super) master: Option<CurveLut>,
-    /// Each channel's curve: the user's, then in SDR the look's ([`channel_curves`]).
-    pub(super) channels: [CurveLut; 3],
+    /// Each channel's curve: the user's, then in SDR the look's ([`channel_curves`]);
+    /// `None` when the channel is the identity.
+    pub(super) channels: [Option<CurveLut>; 3],
     /// What the scene tone stage measured of the photo.
     pub(crate) measures: crate::develop::scene_tone::PhotoMeasures,
     /// The scene tone stage (S3) for these measures.
@@ -478,113 +479,190 @@ impl CurveSet {
         if (shift_dark || shift_white)
             && let (Some(map), Some(base)) = (&lut.local, &base)
         {
-            let copy = copy.get_or_insert_with(|| MeasuredCopy::for_recipe(im, &mr));
-            let small = &copy.image;
-            let map_crop = copy.combined_crop(crate::develop::local_tone::active_crop_rect(small));
-            let levels = base.lum();
-            let sw = small.width as usize;
-            let mut adjusted = lut.measures;
-            let mut mask_keys = None;
-            if shift_dark {
-                // Camera Raw keys its default black on the photo's 0.1th percentile as
-                // Shadows leaves it, not as it finds it, so the per-channel black response
-                // follows the post-Shadows dark level for both positive and negative
-                // Shadows. Masks select this response locally; an unmasked pixel keeps
-                // the global key.
-                let active: Vec<usize> = match (map_crop, copy.mask.as_deref()) {
-                    (Some([x0, y0, x1, y1]), Some(mask)) => (y0..y1)
-                        .flat_map(|y| (x0..x1).map(move |x| y * sw + x).filter(|&i| mask[i]))
-                        .collect(),
-                    (Some([x0, y0, x1, y1]), None) => (y0..y1)
-                        .flat_map(|y| (x0..x1).map(move |x| y * sw + x))
-                        .collect(),
-                    (None, Some(mask)) => (0..levels.len()).filter(|&i| mask[i]).collect(),
-                    (None, None) => (0..levels.len()).collect(),
-                };
-                let q001 = |mut vals: Vec<f32>| {
-                    if vals.is_empty() {
-                        return 0.;
-                    }
-                    let k = ((vals.len() - 1) as f32 * 0.001) as usize;
-                    vals.select_nth_unstable_by(k, f32::total_cmp);
-                    vals[k]
-                };
-                let pre: Vec<f32> = active
-                    .iter()
-                    .map(|&i| crate::develop::local_tone::level(levels[i]))
-                    .collect();
-                let q_pre = q001(pre.clone());
-                let shift = |shadows: f32, highlights: f32| {
-                    if shadows == 0. {
-                        return 0.;
-                    }
-                    let post: Vec<f32> = active
-                        .par_iter()
-                        .zip(&pre)
-                        .map(|(&i, &l_pre)| {
-                            let y = levels[i];
-                            let x = ((i % sw) as f32 + 0.5) / map.scale[0] - 0.5;
-                            let yy = ((i / sw) as f32 + 0.5) / map.scale[1] - 0.5;
+            let has_crop_mask = im.measure_crop.is_some();
+            let cache_key = crate::develop::local_tone::ShiftCacheKey {
+                shadows: r.shadows.to_bits(),
+                highlights: r.highlights.to_bits(),
+                local_tone,
+                shift_dark,
+                shift_white,
+                hdr: r.hdr.is_active(),
+                has_crop_mask,
+            };
+            let res = base.shift_result(cache_key, || {
+                let logs = base.logs();
+                let (sw, sh) = base.size();
+                // Prime `cell_base` once before parallel loops.
+                let _ = base.cell_base();
+                let mut dark_shift = 0f32;
+                let mut mask_keys = None;
+                if shift_dark {
+                    // Camera Raw keys its default black on the photo's 0.1th percentile as
+                    // Shadows leaves it, not as it finds it, so the per-channel black response
+                    // follows the post-Shadows dark level for both positive and negative
+                    // Shadows. Masks select this response locally; an unmasked pixel keeps
+                    // the global key.
+                    let needs_copy = im.measure_crop.is_some() || r.negative.is_some();
+                    let (map_crop, mask_ref): (Option<[usize; 4]>, Option<&[bool]>) = if needs_copy
+                    {
+                        let copy = copy.get_or_insert_with(|| MeasuredCopy::for_recipe(im, &mr));
+                        let mc = copy.combined_crop(crate::develop::local_tone::active_crop_rect(
+                            &copy.image,
+                        ));
+                        (mc, copy.mask.as_deref())
+                    } else {
+                        (base.crop(), None)
+                    };
+                    let [ax0, ay0, ax1, ay1] = map_crop.unwrap_or([0, 0, sw, sh]);
+                    let active_vec: Option<Vec<usize>> = mask_ref.map(|mask| {
+                        (ay0..ay1)
+                            .flat_map(|y| (ax0..ax1).map(move |x| y * sw + x).filter(|&i| mask[i]))
+                            .collect()
+                    });
+                    let active_len = match &active_vec {
+                        Some(v) => v.len(),
+                        None => (ax1 - ax0) * (ay1 - ay0),
+                    };
+                    let q_pre = if active_len == 0 {
+                        0.
+                    } else {
+                        let k = ((active_len - 1) as f32 * 0.001) as usize;
+                        match &active_vec {
+                            Some(active) => kth_smallest_par(active.len(), k, |j| logs[active[j]]),
+                            None => base.q_pre(|| {
+                                let cw = ax1 - ax0;
+                                kth_smallest_par(active_len, k, |j| {
+                                    let y = ay0 + j / cw;
+                                    let x = ax0 + j % cw;
+                                    logs[y * sw + x]
+                                })
+                            }),
+                        }
+                    };
+                    let shift = |shadows: f32, highlights: f32| {
+                        if shadows == 0. || active_len == 0 {
+                            return 0.;
+                        }
+                        let k = ((active_len - 1) as f32 * 0.001) as usize;
+                        let eval_sh = map.cell_sh_eval(shadows, highlights);
+                        let eval_h = (highlights != 0.).then(|| map.cell_sh_eval(0., highlights));
+                        let post_at = |i: usize| {
                             // Divide out the highlights-only gain so the shift vanishes
                             // continuously as shadows -> 0 while capturing both Shadows and
                             // any Shadows+Highlights pair interaction when shadows != 0.
-                            let g = (map.gain_with(x, yy, y, [shadows, highlights, 0.])
-                                / map.gain_with(x, yy, y, [0., highlights, 0.]))
-                            .log2();
-                            l_pre + g
-                        })
-                        .collect();
-                    q001(post) - q_pre
-                };
-                adjusted.dark += shift(r.shadows, r.highlights);
-                // One row for each tenth of a mask's total Shadows, −100 to +100.
-                mask_keys = local_tone.then(|| {
-                    std::array::from_fn(|i| {
-                        lut.measures.dark_key(r.exposure)
-                            + shift((i as f32 - 10.) / 10., r.highlights)
-                    })
-                });
-            }
-            if shift_white {
-                // Camera Raw keys `GlobalTone`'s white point W* (and white3 top) on the
-                // photo's 128 px maximum as global Highlights leaves it, not as it finds
-                // it. Masked Highlights leaves the global white point untouched.
-                let make_camera = || as_shot_camera(small, r);
-                let camera = match &measured {
-                    Some(m) => m.as_shot(make_camera),
-                    None => Arc::new(make_camera()),
-                };
-                let divide_base =
-                    r.shadows != 0. || map.clarity.is_some() || map.clarity_pos.is_some();
-                let post_camera: Vec<[f32; 3]> = camera
-                    .par_iter()
-                    .enumerate()
-                    .map(|(i, c)| {
-                        let y = levels[i];
-                        let x = ((i % sw) as f32 + 0.5) / map.scale[0] - 0.5;
-                        let yy = ((i / sw) as f32 + 0.5) / map.scale[1] - 0.5;
-                        // Divide out the Shadows-only (and Clarity) gain so post-Highlights
-                        // max stays continuous as highlights -> 0 while capturing any pair
-                        // interaction when both sliders are set.
-                        let g = if divide_base {
-                            map.gain_with(x, yy, y, [r.shadows, r.highlights, 0.])
-                                / map.gain_with(x, yy, y, [r.shadows, 0., 0.])
-                        } else {
-                            map.gain_with(x, yy, y, [0., r.highlights, 0.])
+                            let g = eval_sh(i) - eval_h.as_ref().map_or(0., |f| f(i));
+                            logs[i] + g
                         };
-                        [c[0] * g, c[1] * g, c[2] * g]
-                    })
-                    .collect();
-                let post_max = copy
-                    .box_reduce_active(&post_camera, crate::develop::scene_tone::MAX_EDGE)
-                    .into_iter()
-                    .flatten()
-                    .fold(f32::MIN_POSITIVE, f32::max);
-                adjusted.max = post_max.log2().min(adjusted.sensor_white);
+                        let q_post = match &active_vec {
+                            Some(active) => {
+                                kth_smallest_par(active.len(), k, |j| post_at(active[j]))
+                            }
+                            None => {
+                                let cw = ax1 - ax0;
+                                kth_smallest_par(active_len, k, |j| {
+                                    let y = ay0 + j / cw;
+                                    let x = ax0 + j % cw;
+                                    post_at(y * sw + x)
+                                })
+                            }
+                        };
+                        q_post - q_pre
+                    };
+                    dark_shift = shift(r.shadows, r.highlights);
+                    // One row for each tenth of a mask's total Shadows, −100 to +100.
+                    mask_keys = local_tone.then(|| {
+                        std::array::from_fn(|i| {
+                            lut.measures.dark_key(r.exposure)
+                                + shift((i as f32 - 10.) / 10., r.highlights)
+                        })
+                    });
+                }
+                let post_max = if shift_white {
+                    // Camera Raw keys `GlobalTone`'s white point W* (and white3 top) on the
+                    // photo's 128 px maximum as global Highlights leaves it, not as it finds
+                    // it. Masked Highlights leaves the global white point untouched.
+                    let (camera, bounds): (Arc<Vec<[f32; 3]>>, Option<[usize; 4]>) =
+                        if let Some(m) = &measured {
+                            let need_bounds = im.measure_crop.is_some() || r.negative.is_some();
+                            let bounds = if need_bounds {
+                                copy.get_or_insert_with(|| MeasuredCopy::for_recipe(im, &mr))
+                                    .bounds
+                            } else {
+                                None
+                            };
+                            let cam = m.as_shot(|| {
+                                let copy =
+                                    copy.get_or_insert_with(|| MeasuredCopy::for_recipe(im, &mr));
+                                as_shot_camera(&copy.image, r)
+                            });
+                            (cam, bounds)
+                        } else {
+                            let copy =
+                                copy.get_or_insert_with(|| MeasuredCopy::for_recipe(im, &mr));
+                            (Arc::new(as_shot_camera(&copy.image, r)), copy.bounds)
+                        };
+                    let divide_base = r.shadows != 0.;
+                    let eval_sh = map.cell_sh_eval(r.shadows, r.highlights);
+                    let eval_s = divide_base.then(|| map.cell_sh_eval(r.shadows, 0.));
+                    let [bx0, by0, bx1, by1] = bounds.unwrap_or([0, 0, sw, sh]);
+                    let (cw, ch) = ((bx1 - bx0) as u32, (by1 - by0) as u32);
+                    let edge = crate::develop::scene_tone::MAX_EDGE;
+                    let scale = (edge as f32 / cw.max(ch) as f32).min(1.);
+                    let (bw, bh) = (
+                        ((cw as f32 * scale).round() as u32).max(1),
+                        ((ch as f32 * scale).round() as u32).max(1),
+                    );
+                    let pm = (0..bh)
+                        .into_par_iter()
+                        .map(|by| {
+                            let y0 = by * ch / bh;
+                            let y1 = ((by + 1) * ch / bh).max(y0 + 1);
+                            let mut row_max = f32::MIN_POSITIVE;
+                            for bx in 0..bw {
+                                let x0 = bx * cw / bw;
+                                let x1 = ((bx + 1) * cw / bw).max(x0 + 1);
+                                let mut sum = [0f32; 3];
+                                for yy in y0..y1 {
+                                    let row = (by0 + yy as usize) * sw + bx0;
+                                    for xx in x0..x1 {
+                                        let i = row + xx as usize;
+                                        let dg = eval_sh(i) - eval_s.as_ref().map_or(0., |f| f(i));
+                                        let g = dg.exp2();
+                                        let c = camera[i];
+                                        sum[0] += c[0] * g;
+                                        sum[1] += c[1] * g;
+                                        sum[2] += c[2] * g;
+                                    }
+                                }
+                                let inv = 1. / ((x1 - x0) * (y1 - y0)) as f32;
+                                row_max = row_max
+                                    .max(sum[0] * inv)
+                                    .max(sum[1] * inv)
+                                    .max(sum[2] * inv);
+                            }
+                            row_max
+                        })
+                        .reduce(|| f32::MIN_POSITIVE, f32::max);
+                    Some(pm.log2())
+                } else {
+                    None
+                };
+                crate::develop::local_tone::ShiftResult {
+                    dark_shift,
+                    mask_keys,
+                    post_max,
+                }
+            });
+            let mut adjusted = lut.measures;
+            if shift_dark {
+                adjusted.dark += res.dark_shift;
+            }
+            if let Some(pm) = res.post_max {
+                adjusted.max = pm.min(adjusted.sensor_white);
             }
             let haze = lut.scene.haze.take();
             lut.scene = crate::develop::scene_tone::SceneTone::new(r, &adjusted, haze);
-            if let Some(keys) = mask_keys {
+            if let Some(keys) = res.mask_keys {
                 lut.scene.global.set_shadow_black(r.shadows, &keys);
             }
         }
@@ -628,7 +706,8 @@ impl CurveSet {
         r: &Recipe,
         camera: Camera,
     ) -> (Self, Option<Arc<crate::develop::scene_tone::Measured>>) {
-        let mut lut = Self::new_for(r, im.metadata.is_rendered());
+        let measures_pivot = measures_contrast_pivot(r);
+        let mut lut = Self::new_inner(r, im.metadata.is_rendered(), !measures_pivot);
         let (measures, haze, measured) = cached_photo_measures(im, r, camera);
         let dehazing = haze.as_ref().map(|haze| {
             crate::develop::scene_tone::Dehazing::new(
@@ -638,7 +717,7 @@ impl CurveSet {
             )
         });
         lut.measure(measures, dehazing, r);
-        if measures_contrast_pivot(r) {
+        if measures_pivot {
             lut.photo.contrast_pivot = if im.metadata.is_rendered() {
                 // Rendered files keep their Lightroom-calibrated post-profile pivot,
                 // which reads what the measures read, and Dehaze.
@@ -668,10 +747,51 @@ impl CurveSet {
         self.measures = measures;
         self.scene = crate::develop::scene_tone::SceneTone::new(r, &measures, haze);
     }
+    #[cfg(test)]
     pub(super) fn new(r: &Recipe) -> Self {
         Self::new_for(r, false)
     }
+    /// Lightweight `CurveSet` carrying only `exposure_gain` and `calibration`, for
+    /// `photo_measures` and `as_shot_stage` which only evaluate `scene_color` and
+    /// `exposure_stage`.
+    fn scene_only(r: &Recipe) -> Self {
+        let photo = crate::develop::basic_tone::PhotoTone {
+            contrast_pivot: crate::develop::basic_tone::TYPICAL_PIVOT,
+        };
+        Self {
+            output: PixelOutput::Display,
+            space: crate::color::OutputSpace::Srgb,
+            exposure_gain: 2f32.powf(r.exposure + r.camera_exposure),
+            basic: None,
+            local: None,
+            photo,
+            mixer: None,
+            raw_saturation: 0.,
+            raw_vibrance: None,
+            gray_grid: None,
+            point_colors: None,
+            grade: None,
+            rgb_table: None,
+            color_adjustments: false,
+            calibration: crate::develop::calibration::Calibration::new(
+                r.effects.calibration,
+                r.effects.shadow_tint,
+            ),
+            parametric: None,
+            master: None,
+            channels: [None, None, None],
+            measures: Default::default(),
+            scene: crate::develop::scene_tone::SceneTone::new(r, &Default::default(), None),
+            hdr: None,
+            sdr_rendition: None,
+            rendered_tone: false,
+            print: false,
+        }
+    }
     pub(super) fn new_for(r: &Recipe, is_rendered: bool) -> Self {
+        Self::new_inner(r, is_rendered, true)
+    }
+    fn new_inner(r: &Recipe, is_rendered: bool, build_basic: bool) -> Self {
         let photo = crate::develop::basic_tone::PhotoTone {
             contrast_pivot: crate::develop::basic_tone::TYPICAL_PIVOT,
         };
@@ -682,7 +802,11 @@ impl CurveSet {
             output: PixelOutput::Display,
             space: crate::color::OutputSpace::Srgb,
             exposure_gain: 2f32.powf(r.exposure + r.camera_exposure),
-            basic: basic_tone(r, &photo),
+            basic: if build_basic {
+                basic_tone(r, &photo)
+            } else {
+                None
+            },
             local: None,
             photo,
             mixer: crate::develop::color_mixer::ColorMixer::for_source(r, is_rendered),
@@ -703,11 +827,9 @@ impl CurveSet {
                 .profile
                 .as_ref()
                 .and_then(|p| p.enhanced.as_ref()?.rgb().cloned()),
-            color_adjustments: r.vibrance != 0.
-                || r.saturation != 0.
-                || r.hsl != [[0.; 3]; 8]
-                || r.effects.defringe != [0.; 2]
-                || r.effects.monochrome,
+            // Only Defringe and Monochrome run in Oklab (`adjust_color`); Vibrance,
+            // Saturation and HSL are applied in the measured color mixer before Oklab.
+            color_adjustments: r.effects.defringe != [0.; 2] || r.effects.monochrome,
             calibration: crate::develop::calibration::Calibration::new(
                 r.effects.calibration,
                 r.effects.shadow_tint,
@@ -732,19 +854,28 @@ impl CurveSet {
 /// Raw 18.7 applies after the user's, as one table on sRGB-encoded ProPhoto RGB. An
 /// HDR master keeps the user's alone, which its curves extend above white, and applies
 /// the look's after them by their own rule ([`LookChannels`]).
-fn channel_curves(r: &Recipe, sdr: bool) -> [CurveLut; 3] {
-    let user = std::array::from_fn(|c| CurveLut::new(&r.effects.channels[c]));
+fn channel_curves(r: &Recipe, sdr: bool) -> [Option<CurveLut>; 3] {
     let look = r
         .profile
         .as_ref()
         .and_then(|p| p.enhanced.as_ref()?.channels())
         .filter(|_| sdr);
-    match look {
-        Some(look) => std::array::from_fn(|c: usize| {
-            CurveLut::from_fn(|i| look[c].evaluate_as_look(user[c].values()[i]))
-        }),
-        None => user,
-    }
+    std::array::from_fn(|c| {
+        let user_id = r.effects.channels[c].is_identity();
+        match look {
+            Some(look) => {
+                if user_id && look[c].is_identity() {
+                    None
+                } else {
+                    let user = CurveLut::new(&r.effects.channels[c]);
+                    Some(CurveLut::from_fn(|i| {
+                        look[c].evaluate_as_look(user.values()[i])
+                    }))
+                }
+            }
+            None => (!user_id).then(|| CurveLut::new(&r.effects.channels[c])),
+        }
+    })
 }
 /// The curve after the profile: Contrast. Whites, Blacks and Dehaze are the scene tone
 /// stage's.
@@ -790,13 +921,31 @@ fn cached_photo_measures(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
-    let cached = cache().get(&key);
+    let (cached, reused_as_shot) = {
+        let mut guard = cache();
+        let hit = guard.get(&key);
+        let reused = if hit.is_none()
+            && r.profile
+                .as_ref()
+                .and_then(|p| p.as_shot_white_balance(&copy.metadata))
+                .is_some()
+        {
+            guard
+                .find_value(|k| k.as_shot_same(&key))
+                .and_then(|m| m.as_shot_measures.clone())
+        } else {
+            None
+        };
+        (hit, reused)
+    };
     let measured = match cached {
         Some(measured) => measured,
         None => {
-            let measured = Arc::new(crate::develop::scene_tone::Measured::new(photo_measures(
-                im, r, camera,
-            )));
+            let (pm, as_shot_measures) = photo_measures_with(im, r, camera, reused_as_shot);
+            let measured = Arc::new(crate::develop::scene_tone::Measured::new(
+                pm,
+                as_shot_measures,
+            ));
             cache().insert(
                 key,
                 measured.clone(),
@@ -825,6 +974,17 @@ pub(super) fn photo_measures(
     r: &Recipe,
     camera: Camera,
 ) -> crate::develop::scene_tone::PhotoMeasures {
+    photo_measures_with(im, r, camera, None).0
+}
+fn photo_measures_with(
+    im: Source,
+    r: &Recipe,
+    camera: Camera,
+    reused_as_shot: Option<Arc<crate::develop::scene_tone::AsShotMeasures>>,
+) -> (
+    crate::develop::scene_tone::PhotoMeasures,
+    Option<Arc<crate::develop::scene_tone::AsShotMeasures>>,
+) {
     let mr = measure_recipe(im, r);
     let copy = MeasuredCopy::for_recipe(im, &mr);
     let small = &copy.image;
@@ -832,80 +992,8 @@ pub(super) fn photo_measures(
         exposure: 0.,
         ..r.clone()
     };
-    let lut = CurveSet::new(&base);
-    let scene = measured_scene(small, &base, &lut, camera);
-    // The copy without retouching, when it differs, for the darkest level so a local
-    // repair (red eye, spot removal) does not move the whole photo's black. `measured_scene`
-    // is strictly per-pixel and `masked_lum` skips out-of-crop indices, so `plain` does
-    // not need a second crop-clamp pass.
-    let unretouched_scene: Option<Vec<[f32; 3]>> = match (im.measured, im.unretouched) {
-        (Some(mcopy), Some(plain)) if !Arc::ptr_eq(mcopy, plain) => {
-            Some(measured_scene(plain, &base, &lut, camera))
-        }
-        _ => None,
-    };
-    // The white point and the photo's maximum are the camera's: measured at the as-shot
-    // white balance, so a white balance change keeps them (the synthetic chart's). A
-    // profile's matrices follow the white (Temp, and Tint for a profile without forward
-    // matrices: `CameraProfile::camera_matrix_at`), so its as-shot one is used too.
-    let metadata = &small.metadata;
-    let (as_shot, shot_camera, base_lut) = as_shot_stage(metadata, r);
-    let camera_as_shot: Vec<[f32; 3]> = small
-        .pixels
-        .par_iter()
-        .map(|p| {
-            exposure_stage(
-                scene_color(*p, &as_shot, &base_lut, shot_camera, None),
-                &base_lut,
-                None,
-            )
-        })
-        .collect();
+    let lut = CurveSet::scene_only(&base);
     let edge = crate::develop::scene_tone::MAX_EDGE;
-    let max = copy
-        .box_reduce_active(&camera_as_shot, edge)
-        .into_iter()
-        .flatten()
-        .fold(f32::MIN_POSITIVE, f32::max);
-    // A neutral whose last channel just clips (highlight recovery rebuilds the others
-    // up to it): the sensor clips at 1 in camera values divided by the as-shot white
-    // balance, before the recipe's. Measured on the synthetic chart, whose white
-    // balance is not neutral. A converted negative has no such clip: the sensor's is
-    // the film base, the scene's darkest end, and the film holds highlights as far as
-    // it was exposed. Its white is its own brightest (the maximum above, at the
-    // as-shot white balance), but no lower than the conversion's `dmax` at 1 in every
-    // channel. Highlights Auto leaves above 1, metering the midtones, then roll off
-    // into the white point as a photo's below its sensor's clip do.
-    let (white, white_camera) = match shot_camera.negative {
-        Some(_) => (
-            crate::develop::negative::WHITE,
-            Camera {
-                negative: None,
-                ..shot_camera
-            },
-        ),
-        None => (
-            (0..3)
-                .map(|c| metadata.wb[c].max(1e-3))
-                .fold(0f32, f32::max),
-            shot_camera,
-        ),
-    };
-    let white = crate::develop::scene_tone::luminance(exposure_stage(
-        scene_color([white; 3], &as_shot, &base_lut, white_camera, None),
-        &base_lut,
-        None,
-    ));
-    let white = match shot_camera.negative {
-        Some(_) => white.max(max),
-        None => white,
-    };
-    // A rendered file's white curve is Camera Raw's default rendering at keys 0, which
-    // its pseudo-scene was made with (`develop::rendered`), whatever the scene measures:
-    // so the file renders back as it is at default settings. Not a converted scan's:
-    // its light is the conversion's, a positive of the film, which is measured as a
-    // RAW's is, its white following its highlights.
-    let rendered = metadata.is_rendered() && shot_camera.negative.is_none();
     let sensor_crop =
         crate::develop::local_tone::active_crop_rect(small).filter(|&[x0, y0, x1, y1]| {
             // Tiny sub-percent sensor margins are already clamped at raw resolution by
@@ -916,73 +1004,211 @@ pub(super) fn photo_measures(
     let crop = copy.combined_crop(sensor_crop);
     let [cx0, cy0, cx1, cy1] = crop.unwrap_or([0, 0, small.width as usize, small.height as usize]);
     let (cw, ch) = (cx1 - cx0, cy1 - cy0);
-    let crop_lum = |pixels: &[[f32; 3]]| -> Vec<f32> {
-        match crop {
-            Some([x0, y0, x1, y1]) => {
-                let w = small.width as usize;
-                let mut out = Vec::with_capacity(cw * ch);
-                for y in y0..y1 {
-                    out.extend(
-                        pixels[y * w + x0..y * w + x1]
-                            .iter()
-                            .map(|p| crate::develop::scene_tone::luminance(*p)),
-                    );
-                }
-                out
-            }
-            None => pixels
-                .iter()
-                .map(|p| crate::develop::scene_tone::luminance(*p))
-                .collect(),
-        }
+    let sw = small.width as usize;
+    let lum_of = |p: [f32; 3]| {
+        crate::develop::scene_tone::luminance(exposure_stage(
+            scene_color(p, &base, &lut, camera, None),
+            &lut,
+            None,
+        ))
     };
-    let masked_lum = |pixels: &[[f32; 3]], mask: &[bool]| -> Vec<f32> {
-        let w = small.width as usize;
-        let mut out = Vec::with_capacity(cw * ch);
-        for y in cy0..cy1 {
-            let row = y * w;
-            for x in cx0..cx1 {
-                let idx = row + x;
-                if mask[idx] {
-                    out.push(crate::develop::scene_tone::luminance(pixels[idx]));
-                }
-            }
-        }
-        out
-    };
-    let mut grid_lum = crop_lum(&scene);
-    let mut active_lum = copy
+    let grid_lum: Vec<f32> = (0..cw * ch)
+        .into_par_iter()
+        .map(|i| {
+            let y = cy0 + i / cw;
+            let x = cx0 + i % cw;
+            lum_of(small.pixels[y * sw + x])
+        })
+        .collect();
+    let active_lum: Option<Vec<f32>> = copy
         .mask
         .as_deref()
-        .map(|mask| masked_lum(&scene, mask))
+        .map(|mask| {
+            let mut out = Vec::with_capacity(cw * ch);
+            for y in cy0..cy1 {
+                let row = y * sw;
+                let grow = (y - cy0) * cw;
+                for x in cx0..cx1 {
+                    if mask[row + x] {
+                        out.push(grid_lum[grow + (x - cx0)]);
+                    }
+                }
+            }
+            out
+        })
         .filter(|v| !v.is_empty());
+    // The copy without retouching, when it differs, for the darkest level so a local
+    // repair (red eye, spot removal) does not move the whole photo's black.
+    let unretouched_lum: Option<Vec<f32>> = match (im.measured, im.unretouched) {
+        (Some(mcopy), Some(plain)) if !Arc::ptr_eq(mcopy, plain) => {
+            let pw = plain.width as usize;
+            let out: Vec<f32> = match copy.mask.as_deref() {
+                Some(mask) => (cy0..cy1)
+                    .into_par_iter()
+                    .flat_map_iter(|y| {
+                        let row = y * pw;
+                        let mrow = y * sw;
+                        (cx0..cx1)
+                            .filter(move |&x| mask[mrow + x])
+                            .map(move |x| lum_of(plain.pixels[row + x]))
+                    })
+                    .collect(),
+                None => (0..cw * ch)
+                    .into_par_iter()
+                    .map(|i| {
+                        let y = cy0 + i / cw;
+                        let x = cx0 + i % cw;
+                        lum_of(plain.pixels[y * pw + x])
+                    })
+                    .collect(),
+            };
+            (!out.is_empty()).then_some(out)
+        }
+        _ => None,
+    };
+    // The white point, photo maximum, and flat-cell mask are measured at the as-shot
+    // white balance, so a Temp/Tint change reuses them when the profile supplies one.
+    let as_shot_measures = match reused_as_shot {
+        Some(reused) => reused,
+        None => {
+            let metadata = &small.metadata;
+            let (as_shot, shot_camera, base_lut) = as_shot_stage(metadata, r);
+            let camera_as_shot: Vec<[f32; 3]> = small
+                .pixels
+                .par_iter()
+                .map(|p| {
+                    exposure_stage(
+                        scene_color(*p, &as_shot, &base_lut, shot_camera, None),
+                        &base_lut,
+                        None,
+                    )
+                })
+                .collect();
+            let max = copy
+                .box_reduce_active(&camera_as_shot, edge)
+                .into_iter()
+                .flatten()
+                .fold(f32::MIN_POSITIVE, f32::max);
+            let (white, white_camera) = match shot_camera.negative {
+                Some(_) => (
+                    crate::develop::negative::WHITE,
+                    Camera {
+                        negative: None,
+                        ..shot_camera
+                    },
+                ),
+                None => (
+                    (0..3)
+                        .map(|c| metadata.wb[c].max(1e-3))
+                        .fold(0f32, f32::max),
+                    shot_camera,
+                ),
+            };
+            let white = crate::develop::scene_tone::luminance(exposure_stage(
+                scene_color([white; 3], &as_shot, &base_lut, white_camera, None),
+                &base_lut,
+                None,
+            ));
+            let white = match shot_camera.negative {
+                Some(_) => white.max(max),
+                None => white,
+            };
+            let rendered = metadata.is_rendered() && shot_camera.negative.is_none();
+            let (flat, bw, bh) = if !grid_lum.is_empty() && !rendered && white > 1e-6 {
+                let as_shot_lum: Vec<f32> = match crop {
+                    Some([x0, y0, x1, y1]) => (y0..y1)
+                        .into_par_iter()
+                        .flat_map_iter(|y| {
+                            camera_as_shot[y * sw + x0..y * sw + x1]
+                                .iter()
+                                .map(|p| crate::develop::scene_tone::luminance(*p))
+                        })
+                        .collect(),
+                    None => camera_as_shot
+                        .par_iter()
+                        .map(|p| crate::develop::scene_tone::luminance(*p))
+                        .collect(),
+                };
+                let scale = (edge as f32 / cw.max(ch) as f32).min(1.);
+                let (bw, bh) = (
+                    ((cw as f32 * scale).round() as usize).max(1),
+                    ((ch as f32 * scale).round() as usize).max(1),
+                );
+                let med_a = (cw.max(ch) > edge as usize && cw >= 3 && ch >= 3)
+                    .then(|| median_3x3(&as_shot_lum, cw, ch));
+                let src_a = med_a.as_deref().unwrap_or(&as_shot_lum);
+                let mut flat = Vec::with_capacity(bw * bh);
+                for by in 0..bh {
+                    let y0 = by * ch / bh;
+                    let y1 = ((by + 1) * ch / bh).max(y0 + 1);
+                    for bx in 0..bw {
+                        let x0 = bx * cw / bw;
+                        let x1 = ((bx + 1) * cw / bw).max(x0 + 1);
+                        let count = (x1 - x0) * (y1 - y0);
+                        let is_flat = if count > 1 {
+                            let mut sum_a = 0f32;
+                            let mut lo_a = f32::INFINITY;
+                            let mut hi_a = f32::NEG_INFINITY;
+                            for yy in y0..y1 {
+                                let row = yy * cw;
+                                for xx in x0..x1 {
+                                    let av = src_a[row + xx];
+                                    sum_a += av;
+                                    lo_a = lo_a.min(av);
+                                    hi_a = hi_a.max(av);
+                                }
+                            }
+                            let mean_a = sum_a / count as f32;
+                            hi_a - lo_a <= 1e-4 * mean_a.max(1e-6)
+                        } else {
+                            let idx = y0 * cw + x0;
+                            let av = src_a[idx];
+                            let mut diff = 0f32;
+                            if y0 > 0 {
+                                diff = diff.max((av - src_a[idx - cw]).abs());
+                            }
+                            if y0 + 1 < ch {
+                                diff = diff.max((av - src_a[idx + cw]).abs());
+                            }
+                            if x0 > 0 {
+                                diff = diff.max((av - src_a[idx - 1]).abs());
+                            }
+                            if x0 + 1 < cw {
+                                diff = diff.max((av - src_a[idx + 1]).abs());
+                            }
+                            diff <= 1e-4 * av.max(1e-6)
+                        };
+                        flat.push(is_flat);
+                    }
+                }
+                (flat, bw, bh)
+            } else {
+                (Vec::new(), 0, 0)
+            };
+            Arc::new(crate::develop::scene_tone::AsShotMeasures {
+                max,
+                white,
+                rendered,
+                flat,
+                bw,
+                bh,
+                camera: Arc::new(camera_as_shot),
+            })
+        }
+    };
+    let (max, white, rendered) = (
+        as_shot_measures.max,
+        as_shot_measures.white,
+        as_shot_measures.rendered,
+    );
     // For SDR positive Whites (`whites_p99` and `whites_p01`), remove single-pixel
     // point sources via a 3×3 median on the reduced copy, box-reduce to `MAX_EDGE`
-    // (128 px), and exclude flat cells (e.g. blown-out skies or uniform synthetic
-    // backgrounds, tested at as-shot white balance so Temp/Tint drags never flip a
-    // region in or out). Point sources (like night streetlamps) do not smear across
-    // `MAX_EDGE` boxes while textured highlights and dark pixels stay intact. Plain
-    // `p99` is kept untouched for HDR positive Whites (`PhotoMeasures::hdr_whites_level`).
+    // (128 px), and exclude flat cells (tested at as-shot white balance).
     let (whites_p99, whites_p01) = if !grid_lum.is_empty() && !rendered && white > 1e-6 {
-        let as_shot_lum = crop_lum(&camera_as_shot);
-        let scale = (edge as f32 / cw.max(ch) as f32).min(1.);
-        let (bw, bh) = (
-            ((cw as f32 * scale).round() as usize).max(1),
-            ((ch as f32 * scale).round() as usize).max(1),
-        );
-        // Apply 3×3 median before box-reduction when downsampling (so 1–2 px bright
-        // point sources do not inflate 4×4 linear box averages, matching Camera Raw's
-        // speckle and night-lamp response).
-        let (med_s, med_a) = if cw.max(ch) > edge as usize && cw >= 3 && ch >= 3 {
-            (
-                Some(median_3x3(&grid_lum, cw, ch)),
-                Some(median_3x3(&as_shot_lum, cw, ch)),
-            )
-        } else {
-            (None, None)
-        };
+        let (bw, bh) = (as_shot_measures.bw, as_shot_measures.bh);
+        let med_s = (cw.max(ch) > edge as usize && cw >= 3 && ch >= 3)
+            .then(|| median_3x3(&grid_lum, cw, ch));
         let src_s = med_s.as_deref().unwrap_or(&grid_lum);
-        let src_a = med_a.as_deref().unwrap_or(&as_shot_lum);
         let total_cells = bw * bh;
         let mut all_cells = Vec::with_capacity(total_cells);
         let mut kept = Vec::with_capacity(total_cells);
@@ -994,44 +1220,15 @@ pub(super) fn photo_measures(
                 let x1 = ((bx + 1) * cw / bw).max(x0 + 1);
                 let count = (x1 - x0) * (y1 - y0);
                 let mut sum_s = 0f32;
-                let mut sum_a = 0f32;
-                let mut lo_a = f32::INFINITY;
-                let mut hi_a = f32::NEG_INFINITY;
                 for yy in y0..y1 {
                     let row = yy * cw;
                     for xx in x0..x1 {
-                        let idx = row + xx;
-                        sum_s += src_s[idx];
-                        let av = src_a[idx];
-                        sum_a += av;
-                        lo_a = lo_a.min(av);
-                        hi_a = hi_a.max(av);
+                        sum_s += src_s[row + xx];
                     }
                 }
                 let mean_s = sum_s / count as f32;
                 all_cells.push(mean_s);
-                let flat = if count > 1 {
-                    let mean_a = sum_a / count as f32;
-                    hi_a - lo_a <= 1e-4 * mean_a.max(1e-6)
-                } else {
-                    let idx = y0 * cw + x0;
-                    let av = src_a[idx];
-                    let mut diff = 0f32;
-                    if y0 > 0 {
-                        diff = diff.max((av - src_a[idx - cw]).abs());
-                    }
-                    if y0 + 1 < ch {
-                        diff = diff.max((av - src_a[idx + cw]).abs());
-                    }
-                    if x0 > 0 {
-                        diff = diff.max((av - src_a[idx - 1]).abs());
-                    }
-                    if x0 + 1 < cw {
-                        diff = diff.max((av - src_a[idx + 1]).abs());
-                    }
-                    diff <= 1e-4 * av.max(1e-6)
-                };
-                if !flat {
+                if !as_shot_measures.flat[by * bw + bx] {
                     kept.push(mean_s);
                 }
             }
@@ -1049,33 +1246,22 @@ pub(super) fn photo_measures(
     } else {
         (None, None)
     };
-    let lum = active_lum.as_mut().unwrap_or(&mut grid_lum);
-    let min = lum.iter().copied().fold(f32::INFINITY, f32::min);
+    let lum: &[f32] = active_lum.as_deref().unwrap_or(&grid_lum);
+    let min = lum.par_iter().copied().reduce(|| f32::INFINITY, f32::min);
     let p99 = if lum.is_empty() {
         1.
     } else {
         let k = (lum.len() - 1) * 99 / 100;
-        *lum.select_nth_unstable_by(k, f32::total_cmp).1
+        kth_largest_par(lum.len(), lum.len() - 1 - k, |i| lum[i])
     };
     let whites_p99 = whites_p99.unwrap_or(p99);
     let whites_p01 = whites_p01.unwrap_or(min);
-    let mut dark_lum = match unretouched_scene {
-        Some(ref plain) => match copy.mask.as_deref() {
-            Some(mask) => masked_lum(plain, mask),
-            None => crop_lum(plain),
-        },
-        None => Vec::new(),
-    };
-    let dark_slice = if dark_lum.is_empty() {
-        lum
-    } else {
-        &mut dark_lum
-    };
+    let dark_slice = unretouched_lum.as_deref().unwrap_or(lum);
     let dark = if dark_slice.is_empty() {
         min
     } else {
         let k_dark = (dark_slice.len() - 1) / 1000;
-        *dark_slice.select_nth_unstable_by(k_dark, f32::total_cmp).1
+        kth_smallest_par(dark_slice.len(), k_dark, |i| dark_slice[i])
     };
     let contrast_pivot = if rendered {
         crate::develop::basic_tone::TYPICAL_PIVOT
@@ -1114,7 +1300,7 @@ pub(super) fn photo_measures(
         }
         crate::develop::basic_tone::scene_pivot(&lums)
     };
-    crate::develop::scene_tone::PhotoMeasures {
+    let pm = crate::develop::scene_tone::PhotoMeasures {
         sensor_white: if rendered { 0. } else { white.max(1e-6).log2() },
         // Highlights rebuilt above the sensor's clip do not raise it.
         max: if rendered { 0. } else { max.min(white).log2() },
@@ -1125,7 +1311,116 @@ pub(super) fn photo_measures(
         whites_p01: crate::develop::local_tone::level(whites_p01),
         rendered,
         contrast_pivot,
+    };
+    // Ordinary rendered files never reuse `as_shot_measures` (no as-shot WB profile
+    // reuse or RAW flat-cell pass), so release the `camera_as_shot` buffer here.
+    (pm, (!rendered).then_some(as_shot_measures))
+}
+#[derive(Clone, Copy)]
+struct OrdF32(f32);
+impl PartialEq for OrdF32 {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
     }
+}
+impl Eq for OrdF32 {}
+impl PartialOrd for OrdF32 {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for OrdF32 {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+/// Exact `k`-th smallest value (0-indexed, by `f32::total_cmp`) of `f(0..len)`,
+/// computed in parallel using a per-thread bounded max-heap of `k + 1` elements so
+/// extreme low quantiles (such as the 0.1th percentile) avoid allocating or sorting
+/// the full slice.
+fn kth_smallest_par(len: usize, k: usize, f: impl Fn(usize) -> f32 + Sync) -> f32 {
+    use std::collections::BinaryHeap;
+    if len == 0 {
+        return 0.;
+    }
+    let cap = k.min(len - 1) + 1;
+    let heap = (0..len)
+        .into_par_iter()
+        .with_min_len(16_384)
+        .fold(
+            || BinaryHeap::<OrdF32>::with_capacity(cap),
+            |mut heap, i| {
+                let v = OrdF32(f(i));
+                if heap.len() < cap {
+                    heap.push(v);
+                } else if let Some(mut top) = heap.peek_mut()
+                    && v < *top
+                {
+                    *top = v;
+                }
+                heap
+            },
+        )
+        .reduce(
+            || BinaryHeap::<OrdF32>::with_capacity(cap),
+            |mut a, b| {
+                for v in b {
+                    if a.len() < cap {
+                        a.push(v);
+                    } else if let Some(mut top) = a.peek_mut()
+                        && v < *top
+                    {
+                        *top = v;
+                    }
+                }
+                a
+            },
+        );
+    heap.peek().map_or(0., |v| v.0)
+}
+/// Exact `k`-th largest value (0-indexed from the maximum, by `f32::total_cmp`) of
+/// `f(0..len)`, computed in parallel using a per-thread bounded min-heap of `k + 1`
+/// elements for extreme high quantiles (such as the 99th percentile).
+fn kth_largest_par(len: usize, k: usize, f: impl Fn(usize) -> f32 + Sync) -> f32 {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    if len == 0 {
+        return 0.;
+    }
+    let cap = k.min(len - 1) + 1;
+    let heap = (0..len)
+        .into_par_iter()
+        .with_min_len(16_384)
+        .fold(
+            || BinaryHeap::<Reverse<OrdF32>>::with_capacity(cap),
+            |mut heap, i| {
+                let v = Reverse(OrdF32(f(i)));
+                if heap.len() < cap {
+                    heap.push(v);
+                } else if let Some(mut top) = heap.peek_mut()
+                    && v < *top
+                {
+                    *top = v;
+                }
+                heap
+            },
+        )
+        .reduce(
+            || BinaryHeap::<Reverse<OrdF32>>::with_capacity(cap),
+            |mut a, b| {
+                for v in b {
+                    if a.len() < cap {
+                        a.push(v);
+                    } else if let Some(mut top) = a.peek_mut()
+                        && v < *top
+                    {
+                        *top = v;
+                    }
+                }
+                a
+            },
+        );
+    heap.peek().map_or(0., |v| v.0.0)
 }
 /// The haze Dehaze uses (`scene_tone::Haze`), on the scene values `photo_measures`
 /// reads: the measurement copy at the stage's input, Exposure 0. Airlight candidates
@@ -1143,7 +1438,7 @@ pub(super) fn photo_haze(
         exposure: 0.,
         ..r.clone()
     };
-    let scene = measured_scene(small, &base, &CurveSet::new(&base), camera);
+    let scene = measured_scene(small, &base, &CurveSet::scene_only(&base), camera);
     let ranked: Vec<[f32; 3]> = small
         .pixels
         .par_iter()
@@ -1184,7 +1479,7 @@ fn as_shot_stage(metadata: &Metadata, r: &Recipe) -> (Recipe, Camera, CurveSet) 
         exposure: 0.,
         ..r.clone()
     };
-    let lut = CurveSet::new(&base);
+    let lut = CurveSet::scene_only(&base);
     let [temperature, tint] = r
         .profile
         .as_ref()
@@ -1231,30 +1526,73 @@ fn measured_scene(
         .map(|p| exposure_stage(scene_color(*p, base, lut, camera, None), lut, None))
         .collect()
 }
-/// 3×3 median filter on a `w × h` single-channel plane (edge pixels clamped).
+/// 3×3 median filter on a `w × h` single-channel plane (edge pixels clamped),
+/// using a branchless 19-compare median-of-9 sorting network in parallel across rows.
 fn median_3x3(src: &[f32], w: usize, h: usize) -> Vec<f32> {
-    let mut out = vec![0f32; w * h];
-    for y in 0..h {
-        let ym = y.saturating_sub(1);
-        let yp = (y + 1).min(h - 1);
-        for x in 0..w {
-            let xm = x.saturating_sub(1);
-            let xp = (x + 1).min(w - 1);
-            let mut win = [
-                src[ym * w + xm],
-                src[ym * w + x],
-                src[ym * w + xp],
-                src[y * w + xm],
-                src[y * w + x],
-                src[y * w + xp],
-                src[yp * w + xm],
-                src[yp * w + x],
-                src[yp * w + xp],
-            ];
-            win.select_nth_unstable_by(4, f32::total_cmp);
-            out[y * w + x] = win[4];
-        }
+    #[inline(always)]
+    fn cmp_swap(a: &mut f32, b: &mut f32) {
+        let (lo, hi) = (a.min(*b), a.max(*b));
+        *a = lo;
+        *b = hi;
     }
+    #[inline(always)]
+    fn median9(v: [f32; 9]) -> f32 {
+        let [
+            mut v0,
+            mut v1,
+            mut v2,
+            mut v3,
+            mut v4,
+            mut v5,
+            mut v6,
+            mut v7,
+            mut v8,
+        ] = v;
+        // Optimal 19-compare sorting network for the median of 9 elements (Knuth).
+        cmp_swap(&mut v1, &mut v2);
+        cmp_swap(&mut v4, &mut v5);
+        cmp_swap(&mut v7, &mut v8);
+        cmp_swap(&mut v0, &mut v1);
+        cmp_swap(&mut v3, &mut v4);
+        cmp_swap(&mut v6, &mut v7);
+        cmp_swap(&mut v1, &mut v2);
+        cmp_swap(&mut v4, &mut v5);
+        cmp_swap(&mut v7, &mut v8);
+        cmp_swap(&mut v0, &mut v3);
+        cmp_swap(&mut v5, &mut v8);
+        cmp_swap(&mut v4, &mut v7);
+        cmp_swap(&mut v3, &mut v6);
+        cmp_swap(&mut v1, &mut v4);
+        cmp_swap(&mut v2, &mut v5);
+        cmp_swap(&mut v4, &mut v7);
+        cmp_swap(&mut v4, &mut v2);
+        cmp_swap(&mut v6, &mut v4);
+        cmp_swap(&mut v4, &mut v2);
+        v4
+    }
+    let mut out = vec![0f32; w * h];
+    out.par_chunks_exact_mut(w)
+        .enumerate()
+        .for_each(|(y, dst)| {
+            let ym = y.saturating_sub(1) * w;
+            let y0 = y * w;
+            let yp = (y + 1).min(h - 1) * w;
+            for x in 0..w {
+                let xm = x.saturating_sub(1);
+                let xp = (x + 1).min(w - 1);
+                dst[x] = median9([
+                    src[ym + xm],
+                    src[ym + x],
+                    src[ym + xp],
+                    src[y0 + xm],
+                    src[y0 + x],
+                    src[y0 + xp],
+                    src[yp + xm],
+                    src[yp + x],
+                    src[yp + xp],
+                ]);
+            }
+        });
     out
 }
 /// `pixels` (`width` × `height`) averaged into boxes so the long edge is `edge`.
@@ -1559,7 +1897,13 @@ pub(super) fn apply_reference_curves(
     let master = lut.master.as_ref().map_or(p, |curve| {
         apply_master(p, |x| curve.evaluate(x), r.curve_saturation)
     });
-    let channels = std::array::from_fn(|c| srgb_decode(lut.channels[c].evaluate(master[c])));
+    let channels = std::array::from_fn(|c| {
+        let v = match &lut.channels[c] {
+            Some(curve) => curve.evaluate(master[c]),
+            None => master[c],
+        };
+        srgb_decode(v)
+    });
     mul(crate::camera_profiles::PRO_TO_RGB, channels)
 }
 
@@ -2136,5 +2480,246 @@ mod tests {
             rawmakase_model::camera_data::Source::Rendered,
         ));
         assert!(m_ren.rendered && m_ren.sensor_white == 0. && m_ren.max == 0.);
+    }
+
+    #[test]
+    fn kth_par_matches_select_nth() {
+        let vals: Vec<f32> = (0..50_000)
+            .map(|i| {
+                let x = ((i as u32).wrapping_mul(2_654_435_761) >> 8) as f32 / 16_777_216.0;
+                (x - 0.3) * 10.0
+            })
+            .collect();
+        for &k in &[0usize, 1, 49, 500, 1234] {
+            let mut copy = vals.clone();
+            let expected_lo = *copy.select_nth_unstable_by(k, f32::total_cmp).1;
+            let actual_lo = kth_smallest_par(vals.len(), k, |i| vals[i]);
+            assert_eq!(actual_lo.to_bits(), expected_lo.to_bits(), "k={k}");
+
+            let hi_idx = vals.len() - 1 - k;
+            let mut copy_hi = vals.clone();
+            let expected_hi = *copy_hi.select_nth_unstable_by(hi_idx, f32::total_cmp).1;
+            let actual_hi = kth_largest_par(vals.len(), k, |i| vals[i]);
+            assert_eq!(actual_hi.to_bits(), expected_hi.to_bits(), "k_hi={k}");
+        }
+    }
+
+    #[test]
+    fn shift_cache_separates_sdr_and_hdr_on_shared_map_base() {
+        let mut pixels = Vec::with_capacity(64 * 64);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let u = x as f32 / 63.;
+                let v = y as f32 / 63.;
+                let val = 0.01 + 0.85 * (u * 0.6 + v * 0.4);
+                pixels.push([val, val * 0.95, val * 0.9]);
+            }
+        }
+        let metadata = Metadata {
+            width: 64,
+            height: 64,
+            source: rawmakase_model::camera_data::Source::Rendered,
+            wb: [1., 1., 1.],
+            matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            ..Default::default()
+        };
+        let image = Arc::new(CameraImage {
+            width: 64,
+            height: 64,
+            pixels: pixels.into(),
+            metadata,
+            recovered: Default::default(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        });
+        let measures = Arc::new(crate::develop::stage_cache::MeasuresCache::default());
+        let mut sdr = Recipe {
+            shadows: 0.8,
+            highlights: -0.8,
+            ..Recipe::default()
+        };
+        let mut hdr = sdr.clone();
+        hdr.hdr.enabled = true;
+        sdr.blacks = 0.2;
+        hdr.blacks = 0.2;
+
+        let cached_source = Source {
+            measured: Some(&image),
+            measures: Some(&measures),
+            ..Source::new(&image)
+        };
+        let sdr_cam = camera_stage(&image.metadata, &sdr);
+        let hdr_cam = camera_stage(&image.metadata, &hdr);
+        // Prime cache with SDR, then compute HDR on the shared MapBase.
+        let sdr_cached = CurveSet::for_image(cached_source, &sdr, sdr_cam, false);
+        let sdr_key = crate::develop::stage_cache::MeasuresKey::new(
+            &image,
+            cached_source.unretouched,
+            cached_source.signed_measured,
+            &measure_recipe(cached_source, &sdr),
+            sdr_cam,
+        );
+        let hdr_key = crate::develop::stage_cache::MeasuresKey::new(
+            &image,
+            cached_source.unretouched,
+            cached_source.signed_measured,
+            &measure_recipe(cached_source, &hdr),
+            hdr_cam,
+        );
+        assert!(
+            sdr_key == hdr_key,
+            "SDR and HDR renders must share the same MeasuresKey and MapBase"
+        );
+        let sdr_measured = measures
+            .lock()
+            .unwrap()
+            .get(&sdr_key)
+            .expect("SDR render must populate MeasuresCache");
+        assert!(
+            sdr_measured.as_shot_measures.is_none(),
+            "ordinary rendered files must not retain the as-shot camera buffer"
+        );
+        let sdr_map =
+            sdr_measured.map_base(sdr.exposure, || unreachable!("MapBase already cached"));
+        let hdr_cached = CurveSet::for_image(cached_source, &hdr, hdr_cam, false);
+        let hdr_measured = measures
+            .lock()
+            .unwrap()
+            .get(&hdr_key)
+            .expect("HDR render must hit the same MeasuresCache entry");
+        let hdr_map =
+            hdr_measured.map_base(hdr.exposure, || unreachable!("MapBase already cached"));
+        assert!(
+            Arc::ptr_eq(&sdr_map, &hdr_map),
+            "SDR and HDR renders must share the same MapBase instance"
+        );
+        let hdr_fresh = CurveSet::for_image(Source::new(&image), &hdr, hdr_cam, false);
+        assert_ne!(
+            sdr_cached.scene.global, hdr_fresh.scene.global,
+            "fixture must produce distinct SDR and HDR global curves so a cache collision would fail"
+        );
+        assert_eq!(
+            hdr_cached.scene.global, hdr_fresh.scene.global,
+            "HDR shift_result must not reuse cached SDR pair-blended dark_shift"
+        );
+    }
+
+    #[test]
+    fn as_shot_measures_reuse_matches_fresh_across_white_balance() {
+        let mut pixels = Vec::with_capacity(64 * 64);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let u = x as f32 / 63.;
+                let v = y as f32 / 63.;
+                let r = 0.02 + 0.75 * u;
+                let g = 0.02 + 0.65 * (0.5 * u + 0.5 * v);
+                let b = 0.02 + 0.55 * v;
+                pixels.push([r, g, b]);
+            }
+        }
+        let metadata = Metadata {
+            width: 64,
+            height: 64,
+            source: rawmakase_model::camera_data::Source::Raw,
+            wb: [2.0, 1.0, 1.6],
+            matrix: [[0.7, -0.1, -0.05], [-0.2, 1.1, 0.05], [0.02, -0.1, 0.85]],
+            cam_xyz: [[0.7, -0.1, -0.05], [-0.2, 1.1, 0.05], [0.02, -0.1, 0.85]],
+            ..Default::default()
+        };
+        let profile = Arc::new(
+            crate::camera_profiles::CameraProfile::camera_matrix_default(&metadata)
+                .expect("default camera profile"),
+        );
+        assert!(
+            profile.as_shot_white_balance(&metadata).is_some(),
+            "test profile must provide an as-shot white balance to exercise reuse"
+        );
+        let image = Arc::new(CameraImage {
+            width: 64,
+            height: 64,
+            pixels: pixels.into(),
+            metadata,
+            recovered: Default::default(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        });
+        let measures = Arc::new(crate::develop::stage_cache::MeasuresCache::default());
+        let cached_source = Source {
+            measured: Some(&image),
+            measures: Some(&measures),
+            ..Source::new(&image)
+        };
+
+        let base = Recipe {
+            profile: Some(profile),
+            highlights: -0.6,
+            shadows: 0.4,
+            temperature: 5200.,
+            tint: 0.,
+            ..Recipe::default()
+        };
+        let warm = Recipe {
+            temperature: 7400.,
+            tint: 25.,
+            ..base.clone()
+        };
+        let cool = Recipe {
+            temperature: 3400.,
+            tint: -20.,
+            ..base.clone()
+        };
+
+        let base_cam = camera_stage(&image.metadata, &base);
+        let warm_cam = camera_stage(&image.metadata, &warm);
+        let cool_cam = camera_stage(&image.metadata, &cool);
+
+        // Prime cache with base WB, then render shifted Temp/Tint through the same cache.
+        let _base_curves = CurveSet::for_image(cached_source, &base, base_cam, false);
+        let warm_cached = CurveSet::for_image(cached_source, &warm, warm_cam, false);
+        let cool_cached = CurveSet::for_image(cached_source, &cool, cool_cam, false);
+
+        // Fresh uncached renders must match the cached as-shot reuse path identically.
+        let warm_fresh = CurveSet::for_image(Source::new(&image), &warm, warm_cam, false);
+        let cool_fresh = CurveSet::for_image(Source::new(&image), &cool, cool_cam, false);
+        assert_eq!(warm_cached.scene.global, warm_fresh.scene.global);
+        assert_eq!(cool_cached.scene.global, cool_fresh.scene.global);
+
+        // Verify the cached entries actually shared the same Arc<Vec<[f32; 3]>> camera buffer.
+        let base_mr = measure_recipe(cached_source, &base);
+        let warm_mr = measure_recipe(cached_source, &warm);
+        let base_key = crate::develop::stage_cache::MeasuresKey::new(
+            &image,
+            cached_source.unretouched,
+            cached_source.signed_measured,
+            &base_mr,
+            base_cam,
+        );
+        let warm_key = crate::develop::stage_cache::MeasuresKey::new(
+            &image,
+            cached_source.unretouched,
+            cached_source.signed_measured,
+            &warm_mr,
+            warm_cam,
+        );
+        assert!(base_key.as_shot_same(&warm_key));
+        let mut guard = measures.lock().unwrap();
+        let base_as_shot = guard
+            .get(&base_key)
+            .and_then(|m| m.as_shot_measures.clone())
+            .expect("base entry must retain as-shot measures");
+        let warm_as_shot = guard
+            .get(&warm_key)
+            .and_then(|m| m.as_shot_measures.clone())
+            .expect("warm entry must retain as-shot measures");
+        assert!(
+            Arc::ptr_eq(&base_as_shot.camera, &warm_as_shot.camera),
+            "Temp/Tint edit must reuse the cached as-shot camera buffer"
+        );
     }
 }

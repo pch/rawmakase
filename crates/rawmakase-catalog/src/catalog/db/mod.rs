@@ -161,6 +161,21 @@ impl Db {
         })
     }
 
+    /// A second connection to the catalog at `location` that only reads, for a
+    /// thread of its own: it writes nothing and takes no write lock.
+    pub(in crate::catalog) fn open_read_only(location: &CatalogLocation) -> Result<Self> {
+        let CatalogLocation::File(path) = location;
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        ensure!(
+            db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == APPLICATION_ID,
+            "Not a RAWmakase catalog"
+        );
+        db.busy_timeout(Duration::from_secs(5))?;
+        Ok(Self {
+            backend: Backend::Sqlite(db),
+        })
+    }
+
     /// The catalog's format version.
     pub(in crate::catalog) fn version(&self) -> Result<i64> {
         Ok(self

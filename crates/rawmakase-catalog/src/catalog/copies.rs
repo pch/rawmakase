@@ -57,6 +57,15 @@ impl Catalog {
                 ),
                 &[&copy, &id],
             )?;
+            // As naming gave them: once Set Copy as Master moves the faces here,
+            // unnaming takes them back.
+            w.execute(
+                sql!(
+                    "INSERT INTO face_keywords(photo,keyword)
+                     SELECT ?,keyword FROM face_keywords WHERE photo=?"
+                ),
+                &[&copy, &id],
+            )?;
             super::descriptive::copy_rows(w, id, copy)?;
             super::stacks::stack_copy(w, id, copy)?;
             super::collections::copy_memberships(w, id, copy, viewing)?;
@@ -133,6 +142,19 @@ impl Catalog {
                 sql!("UPDATE photo_sequences SET photo=? WHERE photo=?"),
                 &[&id, &master],
             )?;
+            // And the faces found in its file, with the scans that found them.
+            w.execute(sql!("DELETE FROM face_scans WHERE photo=?"), &[&id])?;
+            w.execute(
+                sql!("UPDATE face_scans SET photo=? WHERE photo=?"),
+                &[&id, &master],
+            )?;
+            w.execute(sql!("DELETE FROM faces WHERE photo=?"), &[&id])?;
+            w.execute(
+                sql!("UPDATE faces SET photo=? WHERE photo=?"),
+                &[&id, &master],
+            )?;
+            // The people named in them go with them as keywords.
+            super::people::follow_master(w, id, master)?;
             w.execute(
                 sql!("UPDATE photos SET master_id=NULL, copy_name='' WHERE id=?"),
                 &[&id],
@@ -206,6 +228,8 @@ pub(super) fn delete_photo(w: &mut Write<'_>, id: PhotoId) -> Result<()> {
         sql!("DELETE FROM photo_info WHERE photo=?"),
         sql!("DELETE FROM photo_checksums WHERE photo=?"),
         sql!("DELETE FROM photo_sequences WHERE photo=?"),
+        sql!("DELETE FROM faces WHERE photo=?"),
+        sql!("DELETE FROM face_scans WHERE photo=?"),
         sql!("DELETE FROM photo_import_facts WHERE photo=?"),
         sql!("DELETE FROM photo_imports WHERE photo=?"),
         sql!("DELETE FROM stack_photos WHERE photo=?"),

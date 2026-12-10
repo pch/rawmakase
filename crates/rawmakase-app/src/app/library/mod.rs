@@ -19,6 +19,7 @@ pub mod keyword_entry;
 pub mod map;
 pub mod metadata;
 pub mod outbox;
+pub mod people;
 pub mod photo_info_core;
 pub mod place;
 pub mod preview_build_worker;

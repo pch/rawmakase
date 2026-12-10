@@ -11,7 +11,7 @@ pub(crate) use global::{
     U_STEP, Y_FIRST, Y_SAMPLES, Y_STEP, gpu_mask_table, rgb_tone,
 };
 pub(crate) use haze::{Dehazing, Haze};
-pub(crate) use measures::{MAX_EDGE, Measured, PhotoMeasures};
+pub(crate) use measures::{AsShotMeasures, MAX_EDGE, Measured, PhotoMeasures};
 
 use crate::develop::masks::{
     LocalDelta,

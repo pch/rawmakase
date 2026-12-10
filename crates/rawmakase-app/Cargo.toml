@@ -26,6 +26,7 @@ rawmakase-denoise = { path = "../rawmakase-denoise", version = "0.1.0" }
 rawmakase-editing = { path = "../rawmakase-editing", version = "0.1.0" }
 rawmakase-engine = { path = "../rawmakase-engine", version = "0.1.0", features = ["metal", "vulkan", "dx12"] }
 rawmakase-export = { path = "../rawmakase-export", version = "0.1.0" }
+rawmakase-faces = { path = "../rawmakase-faces", version = "0.1.0" }
 rawmakase-extensions = { path = "../rawmakase-extensions", version = "0.1.0" }
 rawmakase-fs = { path = "../rawmakase-fs", version = "0.1.0" }
 rawmakase-hdr-merge = { path = "../rawmakase-hdr-merge", version = "0.1.0" }
@@ -33,6 +34,8 @@ rawmakase-inference = { path = "../rawmakase-inference", version = "0.1.0" }
 rawmakase-install = { path = "../rawmakase-install", version = "0.1.0" }
 rawmakase-interop = { path = "../rawmakase-interop", version = "0.1.0" }
 rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
+# The pinned files' record, which names the packs the app installs.
+rawmakase-pack = { path = "../rawmakase-pack", version = "0.1.0" }
 rawmakase-pano = { path = "../rawmakase-pano", version = "0.1.0" }
 rawmakase-protocol = { path = "../rawmakase-protocol", version = "0.1.0" }
 
@@ -84,7 +87,6 @@ rawmakase-engine = { path = "../rawmakase-engine", version = "0.1.0", features =
 rawmakase-export = { path = "../rawmakase-export", version = "0.1.0", features = ["test-support"] }
 rawmakase-interop = { path = "../rawmakase-interop", version = "0.1.0", features = ["test-support"] }
 rawmakase-model = { path = "../rawmakase-model", version = "0.1.0", features = ["test-support"] }
-rawmakase-pack = { path = "../rawmakase-pack", version = "0.1.0" }
 rawmakase-pano = { path = "../rawmakase-pano", version = "0.1.0", features = ["test-support"] }
 rawmakase-extension = { path = "../rawmakase-extension", version = "0.1.0" }
 rawmakase-example = { path = "../../extensions/example", version = "0.1.0" }

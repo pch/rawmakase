@@ -861,8 +861,12 @@ pub fn thumbnail(raw: &mut Raw) -> anyhow::Result<image::RgbImage> {
 /// by the pixel. Turning an EOS R5's 8192 × 5464 JPEG took 200 ms, three
 /// times its decoding, against 4 ms once it was shrunk to 2560 (M4 Pro).
 pub fn thumbnail_within(raw: &mut Raw, edge: u32) -> anyhow::Result<image::RgbImage> {
+    Ok(thumbnail_within_upright(raw, edge)?.0)
+}
+/// [`thumbnail_within`], with the EXIF orientation (1 to 8) it was turned upright by.
+pub fn thumbnail_within_upright(raw: &mut Raw, edge: u32) -> anyhow::Result<(image::RgbImage, u8)> {
     let bytes = raw.thumbnail()?;
-    preview_image_within(bytes, raw.metadata.flip, Some(edge))
+    upright_within(bytes, raw.metadata.flip, Some(edge))
 }
 /// A smaller preview than [`thumbnail_within`]'s, for Develop's placeholder to
 /// show first: the smallest that reaches `reaching` pixels on its long side,
@@ -876,7 +880,7 @@ pub fn smaller_thumbnail_within(
     edge: u32,
 ) -> Option<anyhow::Result<image::RgbImage>> {
     let bytes = raw.smaller_thumbnail_reaching(reaching)?;
-    Some(preview_image_within(bytes, raw.metadata.flip, Some(edge)))
+    Some(upright_within(bytes, raw.metadata.flip, Some(edge)).map(|(im, _)| im))
 }
 /// A camera JPEG's color space as its maker notes, or the writer of its file,
 /// give it ([`rawmakase_raw::PreviewSpace`]).
@@ -895,8 +899,15 @@ pub fn is_jpeg_xl(bytes: &[u8]) -> bool {
 /// [`Raw::thumbnail_reaching`]), so a full-size JPEG is decoded only when
 /// nothing smaller will do, and shrunk before it is turned.
 pub fn thumbnail_reaching(raw: &mut Raw, edge: u32) -> anyhow::Result<image::RgbImage> {
+    Ok(thumbnail_reaching_upright(raw, edge)?.0)
+}
+/// [`thumbnail_reaching`], with the EXIF orientation (1 to 8) it was turned upright by.
+pub fn thumbnail_reaching_upright(
+    raw: &mut Raw,
+    edge: u32,
+) -> anyhow::Result<(image::RgbImage, u8)> {
     let bytes = raw.thumbnail_reaching(edge)?;
-    preview_image_within(bytes, raw.metadata.flip, Some(edge))
+    upright_within(bytes, raw.metadata.flip, Some(edge))
 }
 /// The name of the variant of the RAW at `path`, as its header read in pieces
 /// gives it; `None` when it isn't read that way. For tests that tally by
@@ -912,18 +923,26 @@ pub(crate) fn header_variant(path: &Path) -> Option<String> {
 /// An error when the file can't be read that way; the caller then opens it
 /// whole.
 pub fn thumbnail_reaching_from_file(path: &Path, edge: u32) -> anyhow::Result<image::RgbImage> {
+    Ok(thumbnail_reaching_upright_from_file(path, edge)?.0)
+}
+/// [`thumbnail_reaching_from_file`], with the EXIF orientation (1 to 8) it was turned
+/// upright by.
+pub fn thumbnail_reaching_upright_from_file(
+    path: &Path,
+    edge: u32,
+) -> anyhow::Result<(image::RgbImage, u8)> {
     // Unbuffered: each piece is read whole, and a buffer would read past it.
     let mut file = std::fs::File::open(path)?;
     let partial = rawmakase_raw::preview_from_file(&mut file, edge).ok_or_else(|| {
         anyhow::anyhow!("No embedded preview found without reading the whole file")
     })?;
-    preview_image_within(partial.preview, partial.info.flip, Some(edge))
+    upright_within(partial.preview, partial.info.flip, Some(edge))
 }
 /// [`thumbnail`]'s preview of the RAW at `path`, its largest, read without
 /// its sensor data (see [`rawmakase_raw::largest_preview_from_file`]). An
 /// error when the file can't be read that way.
 pub fn largest_thumbnail_from_file(path: &Path) -> anyhow::Result<image::RgbImage> {
-    largest_from_file(path, None)
+    Ok(largest_from_file(path, None)?.0)
 }
 /// [`largest_thumbnail_from_file`]'s preview within `edge` pixels, shrunk
 /// before it is turned as [`thumbnail_within`]'s: for a thumbnail no smaller
@@ -932,15 +951,23 @@ pub fn largest_thumbnail_within_from_file(
     path: &Path,
     edge: u32,
 ) -> anyhow::Result<image::RgbImage> {
+    Ok(largest_thumbnail_within_upright_from_file(path, edge)?.0)
+}
+/// [`largest_thumbnail_within_from_file`], with the EXIF orientation (1 to 8) it was
+/// turned upright by.
+pub fn largest_thumbnail_within_upright_from_file(
+    path: &Path,
+    edge: u32,
+) -> anyhow::Result<(image::RgbImage, u8)> {
     largest_from_file(path, Some(edge))
 }
-fn largest_from_file(path: &Path, edge: Option<u32>) -> anyhow::Result<image::RgbImage> {
+fn largest_from_file(path: &Path, edge: Option<u32>) -> anyhow::Result<(image::RgbImage, u8)> {
     // Unbuffered: each piece is read whole, and a buffer would read past it.
     let mut file = std::fs::File::open(path)?;
     let partial = rawmakase_raw::largest_preview_from_file(&mut file).ok_or_else(|| {
         anyhow::anyhow!("No embedded preview found without reading the whole file")
     })?;
-    preview_image_within(partial.preview, partial.info.flip, edge)
+    upright_within(partial.preview, partial.info.flip, edge)
 }
 /// Develop's placeholder previews of the RAW at `path` on a network volume,
 /// read without its sensor data and from one read of its header (see
@@ -966,7 +993,7 @@ impl PlaceholderPreviews {
         edge: u32,
     ) -> Option<anyhow::Result<image::RgbImage>> {
         let bytes = self.0.smaller(reaching)?;
-        Some(preview_image_within(bytes, self.0.info.flip, Some(edge)))
+        Some(upright_within(bytes, self.0.info.flip, Some(edge)).map(|(im, _)| im))
     }
     /// [`thumbnail_within`]'s preview, the largest; an error when it can't be
     /// read this way. Last: the file and its buffer, the file's size, are let
@@ -975,7 +1002,7 @@ impl PlaceholderPreviews {
         let largest = self.0.largest().ok_or_else(|| {
             anyhow::anyhow!("No embedded preview found without reading the whole file")
         })?;
-        preview_image_within(largest.preview, largest.info.flip, Some(edge))
+        Ok(upright_within(largest.preview, largest.info.flip, Some(edge))?.0)
     }
 }
 /// The most pixels a JPEG XL preview may claim: a 100-megapixel camera's.
@@ -985,15 +1012,20 @@ const PREVIEW_PIXELS: u64 = 120_000_000;
 /// An embedded preview's `bytes` decoded upright (see [`thumbnail`]); `flip`
 /// is the RAW's orientation.
 fn preview_image(bytes: Vec<u8>, flip: i32) -> anyhow::Result<image::RgbImage> {
-    preview_image_within(bytes, flip, None)
+    Ok(preview_upright(bytes, flip)?.0)
 }
-/// As [`preview_image`], shrunk within `edge` pixels on its long side when
+/// [`preview_image`], with the EXIF orientation (1 to 8) it applied: the preview's
+/// own, else the RAW's.
+fn preview_upright(bytes: Vec<u8>, flip: i32) -> anyhow::Result<(image::RgbImage, u8)> {
+    upright_within(bytes, flip, None)
+}
+/// As [`preview_upright`], shrunk within `edge` pixels on its long side when
 /// given, before it is turned (see [`thumbnail_within`]).
-fn preview_image_within(
+fn upright_within(
     bytes: Vec<u8>,
     flip: i32,
     edge: Option<u32>,
-) -> anyhow::Result<image::RgbImage> {
+) -> anyhow::Result<(image::RgbImage, u8)> {
     use image::{ImageDecoder, metadata::Orientation};
     let by_raw = match flip {
         3 => Orientation::Rotate180,
@@ -1001,7 +1033,7 @@ fn preview_image_within(
         6 => Orientation::Rotate90,
         _ => Orientation::NoTransforms,
     };
-    let (im, orientation) = if rawmakase_raw::is_jpeg_xl(&bytes, 0) {
+    let (im, orientation, applied) = if rawmakase_raw::is_jpeg_xl(&bytes, 0) {
         // jxl-oxide renders the codestream's own orientation; the RAW's only
         // applies to one without.
         let header = jxl_oxide::JxlImage::builder()
@@ -1014,19 +1046,28 @@ fn preview_image_within(
         );
         let own = header.image_header().metadata.orientation;
         let decoder = jxl_oxide::integration::JxlDecoder::new(std::io::Cursor::new(bytes))?;
-        let orientation = if own == 1 {
-            by_raw
+        // Rendered by jxl-oxide when it has its own: none is applied after.
+        let (orientation, applied) = if own == 1 {
+            (by_raw, by_raw.to_exif())
         } else {
-            Orientation::NoTransforms
+            (Orientation::NoTransforms, u8::try_from(own).unwrap_or(1))
         };
-        (image::DynamicImage::from_decoder(decoder)?, orientation)
+        (
+            image::DynamicImage::from_decoder(decoder)?,
+            orientation,
+            applied,
+        )
     } else {
         let mut decoder = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(bytes))?;
         let orientation = match decoder.orientation()? {
             Orientation::NoTransforms => by_raw,
             exif => exif,
         };
-        (image::DynamicImage::from_decoder(decoder)?, orientation)
+        (
+            image::DynamicImage::from_decoder(decoder)?,
+            orientation,
+            orientation.to_exif(),
+        )
     };
     let im = match edge {
         Some(edge) => shrunk(im.into_rgb8(), edge),
@@ -1034,7 +1075,7 @@ fn preview_image_within(
     };
     let mut im = image::DynamicImage::ImageRgb8(im);
     im.apply_orientation(orientation);
-    Ok(im.into_rgb8())
+    Ok((im.into_rgb8(), applied))
 }
 /// `im` within `edge` pixels on its long side; never enlarged. Rounded, so
 /// the long side is `edge`: truncated, a 7952 × 5304 preview asked for 256
@@ -1194,7 +1235,21 @@ mod tests {
             let want = [x * 8191 + y * 3, y * 16000 + x, 65535 - x * 7000].map(level);
             assert_eq!(im.get_pixel(x, y).0, want, "({x}, {y})");
         }
-        // Orientation 6: turned a quarter clockwise, so 4 × 8.
+        // Orientation 6: turned a quarter clockwise, so 4 × 8, and said so; the RAW's
+        // flip 5 is EXIF's 8.
+        assert_eq!(super::preview_upright(jxl.to_vec(), 6).unwrap().1, 6);
+        assert_eq!(super::preview_upright(jxl.to_vec(), 5).unwrap().1, 8);
+        assert_eq!(super::preview_upright(jxl.to_vec(), 0).unwrap().1, 1);
+        // A preview turned by its own codestream (6) is turned by that, whatever the
+        // RAW says.
+        let own = include_bytes!("../../../../tests/data/formats/exif-rotated.jxl");
+        for flip in [0, 3, 5] {
+            assert_eq!(
+                super::preview_upright(own.to_vec(), flip).unwrap().1,
+                6,
+                "{flip}"
+            );
+        }
         let turned = super::preview_image(jxl.to_vec(), 6).unwrap();
         assert_eq!(turned.dimensions(), (4, 8));
         assert_eq!(turned.get_pixel(3, 0), im.get_pixel(0, 0));
@@ -1213,7 +1268,7 @@ mod tests {
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
             .encode_image(&source)
             .unwrap();
-        let shrunk = super::preview_image_within(jpeg.clone(), 6, Some(16)).unwrap();
+        let shrunk = super::upright_within(jpeg.clone(), 6, Some(16)).unwrap().0;
         let turned_first = super::shrunk(super::preview_image(jpeg.clone(), 6).unwrap(), 16);
         assert_eq!(shrunk.dimensions(), (8, 16));
         assert_eq!(shrunk.dimensions(), turned_first.dimensions());
@@ -1233,7 +1288,7 @@ mod tests {
         );
         // A preview within the edge already is only turned.
         assert_eq!(
-            super::preview_image_within(jpeg.clone(), 6, Some(64)).unwrap(),
+            super::upright_within(jpeg.clone(), 6, Some(64)).unwrap().0,
             super::preview_image(jpeg, 6).unwrap()
         );
     }

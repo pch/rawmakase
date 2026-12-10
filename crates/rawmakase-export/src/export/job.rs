@@ -380,10 +380,15 @@ pub fn prepare_with_backend(
         .is_none()
         .then(|| stand_in(&photo.source, &image.metadata));
     let assembled = assemble(policy, file.as_ref(), libraw, &photo.values);
-    let xmp = assembled
-        .xmp
-        .as_ref()
-        .map(|fields| xmp(photo, &image, settings, fields));
+    let xmp = assembled.xmp.as_ref().map(|fields| {
+        xmp(
+            photo,
+            &image,
+            settings,
+            fields,
+            (rendered.width(), rendered.height()),
+        )
+    });
     Ok(Prepared {
         rendered,
         metadata: image.metadata.clone(),
@@ -478,12 +483,80 @@ fn full_size(
     )?))
 }
 
+/// How many stretches each edge of a face's box is sampled in, corners included: at
+/// the strongest manual distortion the region then reaches to within a thousandth of
+/// the frame of the bowed edge.
+const EDGE_POINTS: usize = 16;
+
+/// The face regions `faces` (upright, as fractions of the photo) of the image an export
+/// renders, `to_view` placing a point of the photo in it, or `None` behind the camera:
+/// faces cut off by the crop (or all but a sliver of them), and faces with a point of
+/// their outline behind the camera, are left out, the others cut to it. None when the photo's
+/// frame isn't the shape (`aspect`, width over height) of the preview the faces were
+/// found in.
+fn regions(
+    faces: &[super::assemble::NamedFace],
+    aspect: f32,
+    to_view: impl Fn([f32; 2]) -> Option<[f32; 2]>,
+) -> Vec<crate::xmp::regions::Region> {
+    faces
+        .iter()
+        .filter(|f| {
+            f.found
+                .is_none_or(|(w, h)| h > 0 && ((w as f32 / h as f32) / aspect - 1.).abs() < 0.02)
+        })
+        .filter_map(|f| {
+            let [x, y, w, h] = f.bbox;
+            // The outline, not only the corners: distortion bows the edges, so an
+            // edge can reach further out between its corners than at them.
+            let mut outline = Vec::with_capacity(4 * (EDGE_POINTS + 1));
+            for i in 0..=EDGE_POINTS {
+                let t = i as f32 / EDGE_POINTS as f32;
+                outline.extend([
+                    [x + t * w, y],
+                    [x + t * w, y + h],
+                    [x, y + t * h],
+                    [x + w, y + t * h],
+                ]);
+            }
+            // Placed mirrored, a point behind the camera would stretch the region over
+            // the frame.
+            let points = outline
+                .into_iter()
+                .map(&to_view)
+                .collect::<Option<Vec<[f32; 2]>>>()?;
+            let left = points.iter().map(|c| c[0]).fold(f32::MAX, f32::min).max(0.);
+            let right = points.iter().map(|c| c[0]).fold(f32::MIN, f32::max).min(1.);
+            let top = points.iter().map(|c| c[1]).fold(f32::MAX, f32::min).max(0.);
+            let bottom = points.iter().map(|c| c[1]).fold(f32::MIN, f32::max).min(1.);
+            // At least the packet's last decimal across and down: narrower reads as 0.
+            const LEAST: f32 = 1e-6;
+            (right - left >= LEAST && bottom - top >= LEAST).then(|| crate::xmp::regions::Region {
+                name: f.name.clone(),
+                area: [
+                    (left + right) / 2.,
+                    (top + bottom) / 2.,
+                    right - left,
+                    bottom - top,
+                ],
+            })
+        })
+        .collect()
+}
+
 fn xmp(
     photo: &Photo,
     image: &CameraImage,
     settings: &ExportSettings,
     fields: &super::assemble::XmpFields,
+    size: (u32, u32),
 ) -> String {
+    // Through the geometry the export renders: a switched-off panel moves nothing.
+    let rendered = photo.recipe.as_rendered();
+    let map = crate::develop::ViewMapping::new(image, &rendered);
+    let regions = regions(&fields.faces, map.frame().aspect(), |p| {
+        map.to_view_in_front(p)
+    });
     crate::xmp::write::packet(
         &photo.recipe,
         &image.metadata,
@@ -501,6 +574,8 @@ fn xmp(
             rating: fields.rating,
             label: fields.label.clone(),
             keywords: fields.keywords.clone(),
+            regions,
+            size,
             title: fields.title.clone(),
             caption: fields.caption.clone(),
             rights: fields.rights.clone(),
@@ -519,6 +594,223 @@ fn xmp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Named faces become regions of the image exported: moved by its crop, cut to
+    /// it, left out where the crop cuts them off or the frame isn't theirs.
+    #[test]
+    fn named_faces_are_regions_of_the_image_exported() {
+        use super::super::assemble::NamedFace;
+        let face = |name: &str, bbox| NamedFace {
+            name: name.into(),
+            bbox,
+            found: Some((1500, 1000)),
+        };
+        let faces = [
+            face("Ann", [0.3, 0.3, 0.1, 0.1]),
+            face("Bo", [0.65, 0.3, 0.2, 0.2]),
+            face("Cy", [0.0, 0.0, 0.1, 0.1]),
+        ];
+        // Cropped to the middle half across and down.
+        let crop = |[x, y]: [f32; 2]| Some([(x - 0.25) * 2., (y - 0.25) * 2.]);
+        let regions = regions(&faces, 1.5, crop);
+        let named: Vec<(&str, [f32; 4])> =
+            regions.iter().map(|r| (r.name.as_str(), r.area)).collect();
+        assert_eq!(named.len(), 2, "{named:?}");
+        assert_eq!(named[0].0, "Ann");
+        for (a, b) in named[0].1.iter().zip([0.2, 0.2, 0.2, 0.2]) {
+            assert!((a - b).abs() < 1e-5, "{named:?}");
+        }
+        // Bo cut at the crop's right edge.
+        assert_eq!(named[1].0, "Bo");
+        for (a, b) in named[1].1.iter().zip([0.9, 0.3, 0.2, 0.4]) {
+            assert!((a - b).abs() < 1e-5, "{named:?}");
+        }
+        // Another frame's shape: none.
+        assert!(regions_in(&faces, 1.0).is_empty());
+    }
+
+    /// A 300 × 200 image, its frame the whole of it, as Develop has it decoded.
+    fn plain_image() -> CameraImage {
+        CameraImage {
+            width: 300,
+            height: 200,
+            pixels: vec![[0.2; 3]; 300 * 200].into(),
+            metadata: crate::camera_data::Metadata {
+                width: 300,
+                height: 200,
+                crop_width: 300,
+                crop_height: 200,
+                wb: [1.; 3],
+                matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            recovered: Default::default(),
+            infrared: Default::default(),
+        }
+    }
+
+    /// The face regions of an export follow the geometry it renders: with the Transform
+    /// panel switched off, its sliders' values don't move them, as they don't move the
+    /// pixels.
+    #[test]
+    fn face_regions_follow_a_switched_off_transform_as_rendered() {
+        use crate::model::panels::{Panel, PanelState};
+        let image = plain_image();
+        let fields = super::super::assemble::XmpFields {
+            faces: vec![super::super::assemble::NamedFace {
+                name: "Ann".into(),
+                bbox: [0.4, 0.4, 0.1, 0.1],
+                found: Some((1500, 1000)),
+            }],
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let area = |recipe: Recipe| -> String {
+            let mut photo = photo(&dir.path().join("a.dng"), &dir.path().join("cache"));
+            photo.recipe = recipe;
+            let packet = xmp(
+                &photo,
+                &image,
+                &ExportSettings::default(),
+                &fields,
+                (300, 200),
+            );
+            let start = packet.find("<mwg-rs:Area ").expect("a face region");
+            packet[start..][..packet[start..].find("/>").unwrap()].to_string()
+        };
+        let moved = Recipe {
+            transform: crate::model::transform::Transform {
+                offset_x: 0.2,
+                scale: 0.8,
+                ..Default::default()
+            },
+            ..Recipe::default()
+        };
+        let mut off = moved.clone();
+        off.panels.set(Panel::Transform, PanelState::Off);
+        let plain = area(Recipe::default());
+        assert_ne!(area(moved), plain, "the transform moves the region");
+        assert_eq!(area(off), plain);
+    }
+
+    /// Under manual distortion a box's edges bow, so an edge can reach further out
+    /// between its corners than at them: the region covers the whole face as the
+    /// export renders it. Measured on a 300 × 200 frame, Distortion −100, a face at
+    /// [0.7, 0.3, 0.1, 0.4]: the corners reach 0.895 across, the right edge's middle
+    /// 0.910.
+    #[test]
+    fn a_region_covers_the_face_where_distortion_bows_its_edges() {
+        let image = plain_image();
+        let recipe = Recipe {
+            lens_manual_distortion: -1.,
+            ..Recipe::default()
+        };
+        let rendered = recipe.as_rendered();
+        let map = crate::develop::ViewMapping::new(&image, &rendered);
+        let to_view = |p| map.to_view_in_front(p);
+        let bbox = [0.7f32, 0.3, 0.1, 0.4];
+        let face = super::super::assemble::NamedFace {
+            name: "Ann".into(),
+            bbox,
+            found: None,
+        };
+        let written = regions(std::slice::from_ref(&face), map.frame().aspect(), to_view);
+        let [x, y, w, h] = written[0].area;
+        let (left, right, top, bottom) = (x - w / 2., x + w / 2., y - h / 2., y + h / 2.);
+        // The box's outline, finely sampled, as the export renders it.
+        let mut reach = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
+        for i in 0..=200 {
+            let t = i as f32 / 200.;
+            for p in [
+                [bbox[0] + t * bbox[2], bbox[1]],
+                [bbox[0] + t * bbox[2], bbox[1] + bbox[3]],
+                [bbox[0], bbox[1] + t * bbox[3]],
+                [bbox[0] + bbox[2], bbox[1] + t * bbox[3]],
+            ] {
+                let [vx, vy] = to_view(p).expect("in front");
+                reach = [
+                    reach[0].min(vx),
+                    reach[1].max(vx),
+                    reach[2].min(vy),
+                    reach[3].max(vy),
+                ];
+            }
+        }
+        let tolerance = 1e-3;
+        assert!(left <= reach[0] + tolerance, "{left} > {}", reach[0]);
+        assert!(right >= reach[1] - tolerance, "{right} < {}", reach[1]);
+        assert!(top <= reach[2] + tolerance, "{top} > {}", reach[2]);
+        assert!(bottom >= reach[3] - tolerance, "{bottom} < {}", reach[3]);
+    }
+
+    /// Every region an export writes reads back: a face the crop leaves a sliver of,
+    /// narrower than the packet's six decimals, is left out rather than written as an
+    /// area of width 0, which readers refuse.
+    #[test]
+    fn a_face_the_crop_leaves_a_sliver_of_is_left_out() -> Result<()> {
+        let face = |name: &str, bbox| super::super::assemble::NamedFace {
+            name: name.into(),
+            bbox,
+            found: Some((1500, 1000)),
+        };
+        let fields = super::super::assemble::XmpFields {
+            faces: vec![
+                face("Ann", [0.4, 0.4, 0.1, 0.1]),
+                face("Bo", [0.9999998, 0.4, 0.1, 0.1]),
+            ],
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir()?;
+        let photo = photo(&dir.path().join("a.dng"), &dir.path().join("cache"));
+        let packet = xmp(
+            &photo,
+            &plain_image(),
+            &ExportSettings::default(),
+            &fields,
+            (300, 200),
+        );
+        let written = packet.matches("<mwg-rs:Area ").count();
+        let read = crate::xmp::descriptive::read(&packet)?
+            .faces
+            .unwrap_or_default();
+        assert_eq!(read.len(), written, "{packet}");
+        assert_eq!(
+            read.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["Ann"]
+        );
+        Ok(())
+    }
+
+    fn regions_in(
+        faces: &[super::super::assemble::NamedFace],
+        aspect: f32,
+    ) -> Vec<crate::xmp::regions::Region> {
+        regions(faces, aspect, Some)
+    }
+
+    /// A face with a corner Upright's perspective puts behind the camera is left out:
+    /// placed mirrored, its corners would span the whole frame and name the region
+    /// someone who isn't there.
+    #[test]
+    fn a_face_behind_the_camera_is_left_out() {
+        let face = |name: &str, x: f32| super::super::assemble::NamedFace {
+            name: name.into(),
+            bbox: [x, 0.4, 0.1, 0.1],
+            found: None,
+        };
+        // Behind the camera right of the middle.
+        let written = regions(&[face("Ann", 0.2), face("Bo", 0.45)], 1.5, |p| {
+            (p[0] < 0.5).then_some(p)
+        });
+        assert_eq!(
+            written.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["Ann"]
+        );
+    }
     use crate::exif::{CameraExif, Field, tag};
     use std::sync::atomic::{AtomicBool, Ordering};
 

@@ -1189,9 +1189,10 @@ impl PhotoWriter {
         let mut report = photo.report;
         let mut readable = report.unreadable.is_empty();
         if let Some(read) = &photo.metadata
-            && let Err(e) = refused(
-                w.savepoint(|w| super::sidecar::apply(w, id, read, super::Merge::FillEmpty)),
-            )?
+            && let Err(e) =
+                refused(w.savepoint(|w| {
+                    super::sidecar::apply(w, id, read, super::Merge::FillEmpty, true)
+                }))?
         {
             report.unreadable.push((file.clone(), format!("{e:#}")));
             readable = false;

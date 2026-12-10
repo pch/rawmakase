@@ -87,6 +87,9 @@ impl<
         self.capture_time_window(ui.ctx());
         self.keyword_set_window(ui.ctx());
         self.keyword_list_window(ui.ctx());
+        if self.people_open() {
+            return self.people_view(ui, chrome);
+        }
         if self.compare_open() {
             return self.compare(ui, chrome);
         }

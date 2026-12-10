@@ -92,7 +92,9 @@ uniform! {
         view: u32,
         /// [`crate::rendered::ClipSide::romm_cutoff`] of that view's side.
         view_cutoff: f32,
-        pad5: u32,
+        /// 1 writes the clean sRGB photo (before the monitor profile and clipping overlay)
+        /// into `plain_out` during the same `present` pass.
+        write_plain: u32,
         pad6: u32,
         pad7: u32,
         /// 1 when `judged` holds the photo's ProPhoto render, which the histogram and

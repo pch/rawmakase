@@ -34,8 +34,9 @@ use super::local_tone_rule_data::{
 };
 use super::local_tone_rule_ext_data as ext;
 use super::local_tone_rule_pair_data as pair;
+use rayon::prelude::*;
 
-/// Number of histogram-relative features produced by [`RuleStats::features`].
+/// Number of histogram-relative features produced by [`RuleStats::features_with_tex`].
 const HIST_FEATURES: usize = 28;
 
 /// The controls the rule has a curve for, in the order of [`RuleStats`]' gains.
@@ -183,12 +184,31 @@ impl RuleStats {
             }
             let _ = std::fs::write(format!("{path}.map"), bytes);
         }
-        let mut order: Vec<u32> = (0..base.len() as u32).collect();
-        order.sort_by(|&a, &b| base[a as usize].total_cmp(&base[b as usize]));
-        let sorted: Vec<f32> = order.iter().map(|&i| base[i as usize]).collect();
+        let mut keyed: Vec<(f32, u32)> = base
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| (v, i as u32))
+            .collect();
+        let ((), (levels, (smooth, coarse))) = rayon::join(
+            || keyed.par_sort_unstable_by(|a, b| a.0.total_cmp(&b.0)),
+            || {
+                rayon::join(
+                    || {
+                        let mut levels = blur(logs, w, h, STAT_BLUR);
+                        levels.par_sort_unstable_by(f32::total_cmp);
+                        levels
+                    },
+                    || {
+                        rayon::join(
+                            || blur(logs, w, h, TEXTURE_RADIUS),
+                            || blur(logs, w, h, COARSE_RADIUS),
+                        )
+                    },
+                )
+            },
+        );
+        let sorted: Vec<f32> = keyed.iter().map(|&(v, _)| v).collect();
         let n = sorted.len();
-        let mut levels = blur(logs, w, h, STAT_BLUR);
-        levels.sort_by(f32::total_cmp);
         let q = |p: f32| levels[((p * (n - 1) as f32) as usize).min(n - 1)];
         let mean = (levels.iter().map(|v| *v as f64).sum::<f64>() / n as f64) as f32;
         let lin_mean =
@@ -198,7 +218,6 @@ impl RuleStats {
         let stat_top = levels[n - 1];
         // The band the top's texture is read in is the base's.
         let top = sorted[n - 1];
-        let smooth = blur(logs, w, h, TEXTURE_RADIUS);
         let (mut sum, mut sum_top, mut count_top) = (0f64, 0f64, 0usize);
         for ((l, s), b) in logs.iter().zip(&smooth).zip(base) {
             let d = f64::from(l - s) * f64::from(l - s);
@@ -214,17 +233,22 @@ impl RuleStats {
         } else {
             tex
         };
-        let coarse = blur(logs, w, h, COARSE_RADIUS);
-        let fine_by_level: Vec<f32> = order
-            .iter()
-            .map(|&i| (logs[i as usize] - smooth[i as usize]).abs())
-            .collect();
-        let coarse_by_level: Vec<f32> = order
-            .iter()
-            .map(|&i| (logs[i as usize] - coarse[i as usize]).abs())
-            .collect();
-        let fine_median = median(&fine_by_level);
-        let coarse_median = median(&coarse_by_level);
+        let (fine_by_level, coarse_by_level) = rayon::join(
+            || {
+                keyed
+                    .iter()
+                    .map(|&(_, i)| (logs[i as usize] - smooth[i as usize]).abs())
+                    .collect::<Vec<f32>>()
+            },
+            || {
+                keyed
+                    .iter()
+                    .map(|&(_, i)| (logs[i as usize] - coarse[i as usize]).abs())
+                    .collect::<Vec<f32>>()
+            },
+        );
+        let (fine_median, coarse_median) =
+            rayon::join(|| median(&fine_by_level), || median(&coarse_by_level));
         let (base_lo, base_hi) = (sorted[0], top);
         let top = stat_top;
         let mut stats = Self {
@@ -264,16 +288,28 @@ impl RuleStats {
         stats.lo = stats.bot.min(base_lo) - 1.;
         stats.hi = stats.top.max(base_hi) + 1.;
         let step = (stats.hi - stats.lo) / LEVELS as f32;
-        stats.gains = std::array::from_fn(|i| stats.gain(stats.lo + (i as f32 + 0.5) * step));
         stats.pix_lo = stats.bot;
         stats.pix_hi = stats.top.max(stats.bot + 1e-3);
         let pix_step = (stats.pix_hi - stats.pix_lo) / LEVELS as f32;
-        stats.pix_gains =
-            std::array::from_fn(|i| stats.gain_pix(stats.pix_lo + (i as f32 + 0.5) * pix_step));
+        let mut all = [[0f32; 4]; LEVELS * 2];
+        all.par_iter_mut()
+            .enumerate()
+            .for_each_init(Vec::new, |scratch, (idx, out)| {
+                if idx < LEVELS {
+                    let x = stats.lo + (idx as f32 + 0.5) * step;
+                    *out = stats.gain_with_scratch(x, scratch);
+                } else {
+                    let i = idx - LEVELS;
+                    let x = stats.pix_lo + (i as f32 + 0.5) * pix_step;
+                    *out = stats.gain_pix_with_scratch(x, scratch);
+                }
+            });
+        stats.gains.copy_from_slice(&all[..LEVELS]);
+        stats.pix_gains.copy_from_slice(&all[LEVELS..]);
         stats
     }
     /// Fine and coarse texture of the pixels within [`LEVEL_WINDOW`] of base level `x`.
-    fn texture_at(&self, x: f32) -> (f32, f32) {
+    fn texture_at(&self, x: f32, scratch: &mut Vec<f32>) -> (f32, f32) {
         let lo = self.sorted.partition_point(|v| *v < x - LEVEL_WINDOW);
         let hi = self.sorted.partition_point(|v| *v <= x + LEVEL_WINDOW);
         if hi - lo < LEVEL_MIN {
@@ -283,8 +319,8 @@ impl RuleStats {
             );
         }
         (
-            median(&self.fine_by_level[lo..hi]).min(TEX_AT_CLAMP),
-            median(&self.coarse_by_level[lo..hi]).min(TEX_AT_CLAMP),
+            median_into(&self.fine_by_level[lo..hi], scratch).min(TEX_AT_CLAMP),
+            median_into(&self.coarse_by_level[lo..hi], scratch).min(TEX_AT_CLAMP),
         )
     }
     /// Fraction of the histogram's levels at or below `x`.
@@ -293,9 +329,8 @@ impl RuleStats {
     }
     /// The network's inputs for base level `x` (`scene-tone-rule.py`'s `FEAT`, in order).
     /// The descriptors of level `x`, with the histogram's bottom at `bot`.
-    fn features(&self, x: f32, bot: f32) -> [f32; HIST_FEATURES] {
+    fn features_with_tex(&self, x: f32, bot: f32, fine: f32, coarse: f32) -> [f32; HIST_FEATURES] {
         let m = |lo: f32, hi: f32| self.cdf(x + hi) - self.cdf(x + lo);
-        let (fine, coarse) = self.texture_at(x);
         [
             self.top - x,
             x - bot,
@@ -330,39 +365,46 @@ impl RuleStats {
             self.lin_mean - self.mean,
         ]
     }
-    /// Standardised 28-feature exposure-invariant vector for the first ensemble
-    /// (`Shadows +100` and `Highlights −100`, without `BOTTOM_GAP` clamping). Keeping
-    /// absolute levels out of the first ensemble avoids extrapolating in HDR where
-    /// `top` exceeds the SDR training range.
-    fn features_first_z(&self, x: f32) -> [f32; FEATURES] {
-        let f = self.features(x, self.bot);
-        std::array::from_fn(|i| (f[i] - MU[i]) / SD[i])
-    }
-    /// Standardised 32-feature vector for the second ensemble (`[28 hist, top, q50, mean, x]`),
-    /// with the bottom held within [`BOTTOM_GAP`] of the 10th percentile.
-    fn features_ext_z(&self, x: f32) -> [f32; ext::FEATURES] {
+    /// Standardised feature vectors for both ensembles at base level `x`, reusing
+    /// [`Self::texture_at`] whenever both read the same `x`.
+    fn both_features_z(
+        &self,
+        x: f32,
+        scratch: &mut Vec<f32>,
+    ) -> ([f32; FEATURES], [f32; ext::FEATURES]) {
+        let (fine, coarse) = self.texture_at(x, scratch);
+        let f_first = self.features_with_tex(x, self.bot, fine, coarse);
+        let z_first = std::array::from_fn(|i| (f_first[i] - MU[i]) / SD[i]);
         let floor = self.bot.max(self.q10 - BOTTOM_GAP);
-        let (x, f) = if floor > self.bot {
-            let x = x.max(floor);
-            (x, self.features(x, floor))
+        let (x_ext, f_ext) = if floor > self.bot {
+            let xe = x.max(floor);
+            if xe == x {
+                let mut f = f_first;
+                f[1] = xe - floor;
+                f[9] = self.top - floor;
+                (xe, f)
+            } else {
+                let (ef, ec) = self.texture_at(xe, scratch);
+                (xe, self.features_with_tex(xe, floor, ef, ec))
+            }
         } else {
-            (x, self.features(x, self.bot))
+            (x, f_first)
         };
-        let absolute = [self.top, self.q50, self.mean, x];
-        std::array::from_fn(|i| {
+        let absolute = [self.top, self.q50, self.mean, x_ext];
+        let z_ext = std::array::from_fn(|i| {
             let v = if i < HIST_FEATURES {
-                f[i]
+                f_ext[i]
             } else {
                 absolute[i - HIST_FEATURES]
             };
             (v - ext::MU[i]) / ext::SD[i]
-        })
+        });
+        (z_first, z_ext)
     }
     /// Log2 gain at base level `x`, in [`RuleCurve::ALL`]'s order (each ensemble's mean).
-    fn gain(&self, x: f32) -> [f32; 4] {
-        let z = self.features_first_z(x);
+    fn gain_with_scratch(&self, x: f32, scratch: &mut Vec<f32>) -> [f32; 4] {
+        let (z, z_ext) = self.both_features_z(x, scratch);
         let [up, down] = ensemble(&z, &W1, &B1, &W2, &B2, &W3, &B3);
-        let z_ext = self.features_ext_z(x);
         let [shadows_down, highlights_up] = ensemble(
             &z_ext,
             &ext::W1,
@@ -375,10 +417,9 @@ impl RuleStats {
         [up, down, shadows_down, highlights_up]
     }
     /// Pixel-level contrast gain `G_pix(l)` at log2 luminance `x`, in [`RuleCurve::ALL`]'s order.
-    fn gain_pix(&self, x: f32) -> [f32; 4] {
-        let z = self.features_first_z(x);
+    fn gain_pix_with_scratch(&self, x: f32, scratch: &mut Vec<f32>) -> [f32; 4] {
+        let (z, z_ext) = self.both_features_z(x, scratch);
         let [up, down] = ensemble(&z, &PW1, &PB1, &PW2, &PB2, &PW3, &PB3);
-        let z_ext = self.features_ext_z(x);
         let [shadows_down, highlights_up] = ensemble(
             &z_ext,
             &ext::PW1,
@@ -678,18 +719,23 @@ pub(super) fn monotone(table: &mut [f32; 48], step: f32) {
 }
 /// The median of `values`: the mean of the two middle values of an even count, as
 /// `numpy.median` computes the training inputs.
-fn median(values: &[f32]) -> f32 {
+fn median_into(values: &[f32], scratch: &mut Vec<f32>) -> f32 {
     if values.is_empty() {
         return 0.;
     }
-    let mut v = values.to_vec();
-    let n = v.len();
-    let (lower, upper, _) = v.select_nth_unstable_by(n / 2, f32::total_cmp);
+    scratch.clear();
+    scratch.extend_from_slice(values);
+    let n = scratch.len();
+    let (lower, upper, _) = scratch.select_nth_unstable_by(n / 2, f32::total_cmp);
     if n % 2 == 1 {
         return *upper;
     }
     let below = lower.iter().copied().fold(f32::MIN, f32::max);
     (below + *upper) / 2.
+}
+fn median(values: &[f32]) -> f32 {
+    let mut scratch = Vec::with_capacity(values.len());
+    median_into(values, &mut scratch)
 }
 fn silu(x: f32) -> f32 {
     x / (1. + (-x).exp())

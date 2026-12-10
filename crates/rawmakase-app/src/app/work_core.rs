@@ -74,6 +74,7 @@ pub enum Kind {
     EditInWatch,
     LibraryPreviews,
     SidecarWrite,
+    FindPeople,
     MapTiles,
 }
 

@@ -523,6 +523,8 @@ fn commit(w: &mut Write<'_>, cx: &Cx<'_>, item: &Item) -> Result<Option<String>>
             super::super::edit_rows::refresh_identity(w, *row, was, now)?;
         }
         super::super::checksums::refresh_identity(w, pre.master, was, now)?;
+        // So were the faces found in it: not found again.
+        super::super::people::follow_file(w, pre.master, was, now)?;
     }
     for (m, now) in item.members.iter().zip(&copies) {
         journal::set_copy_identity(w, item.id, m.ordinal, now)?;
