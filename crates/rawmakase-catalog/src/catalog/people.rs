@@ -1396,7 +1396,7 @@ impl std::fmt::Display for FacesChanged {
 impl std::error::Error for FacesChanged {}
 
 /// How many times all face data was deleted ([`FACE_DATA_DELETIONS`]).
-fn face_data_deletions(db: &impl Reads) -> Result<i64> {
+pub(super) fn face_data_deletions(db: &impl Reads) -> Result<i64> {
     let count: Option<String> = db.read_optional(
         sql!("SELECT value FROM meta WHERE key=?"),
         &[&FACE_DATA_DELETIONS],

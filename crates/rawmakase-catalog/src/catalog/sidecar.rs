@@ -552,14 +552,16 @@ pub enum Merge {
 }
 
 /// Writes what was read (descriptive metadata and optional `crs:*` develop
-/// settings) into photo `id`'s rows, in `w`'s transaction, as `merge` says.
+/// settings) into photo `id`'s rows, in `w`'s transaction, as `merge` says. The
+/// file's face regions are left alone unless `regions`.
 pub(super) fn apply(
     w: &mut Write<'_>,
     id: PhotoId,
     read: &FileMetadata,
     merge: Merge,
+    regions: bool,
 ) -> Result<()> {
-    apply_descriptive(w, id, &read.descriptive, merge)?;
+    apply_descriptive(w, id, &read.descriptive, merge, regions)?;
     if let Some(develop) = &read.develop {
         super::edit_rows::write_sidecar_develop(w, id, develop, merge == Merge::Overwrite)?;
     }
@@ -567,8 +569,15 @@ pub(super) fn apply(
 }
 
 /// Writes descriptive metadata into photo `id`'s rows, in `w`'s transaction, as
-/// `merge` says. Rating, label and flag are set where the file has them.
-fn apply_descriptive(w: &mut Write<'_>, id: PhotoId, read: &Read, merge: Merge) -> Result<()> {
+/// `merge` says. Rating, label and flag are set where the file has them, and its face
+/// regions only if `regions`.
+fn apply_descriptive(
+    w: &mut Write<'_>,
+    id: PhotoId,
+    read: &Read,
+    merge: Merge,
+    regions: bool,
+) -> Result<()> {
     let overwrite = merge == Merge::Overwrite;
     let mut d = super::descriptive::read(w, id)?;
     fn put<T: Clone>(slot: &mut Option<T>, value: &Option<T>, overwrite: bool) {
@@ -622,6 +631,7 @@ fn apply_descriptive(w: &mut Write<'_>, id: PhotoId, read: &Read, merge: Merge) 
     // Read Metadata from Files takes the regions the file has now, none when it has
     // none: they are hints, not a field the user set.
     match &read.faces {
+        _ if !regions => {}
         Some(regions) => {
             super::people::import_regions(w, id, super::people::MWG, regions, overwrite)?;
         }
@@ -651,7 +661,7 @@ impl Catalog {
                 read.map(|r| (p.id, p.path, r))
             })
             .collect();
-        report.add(self.apply_file_metadata(&reads, &[], Merge::Overwrite)?);
+        report.add(self.apply_file_metadata(&reads, &[], Merge::Overwrite, None)?);
         Ok(report)
     }
     /// Writes what was read from files, in one transaction, as `merge`
@@ -659,19 +669,27 @@ impl Catalog {
     /// left as it was, the camera's location included, and reported with
     /// its file. `locations`, from the
     /// cameras' EXIF GPS, go only to photos the catalog then has no location
-    /// for, never over one given or removed.
+    /// for, never over one given or removed. Read when all face data had been
+    /// deleted `deletions` times ([`Catalog::face_data_deletions`]) and deleted
+    /// since, in another window say, the files' face regions are left out: they
+    /// would bring back names the user deleted.
     pub fn apply_file_metadata(
         &mut self,
         reads: &[(PhotoId, PathBuf, FileMetadata)],
         locations: &[(PhotoId, crate::metadata::Location)],
         merge: Merge,
+        deletions: Option<i64>,
     ) -> Result<SidecarReport> {
         self.db.write(|w| {
             let mut report = SidecarReport::default();
             let mut left = std::collections::HashSet::new();
+            let regions = match deletions {
+                Some(deletions) => super::people::face_data_deletions(w)? == deletions,
+                None => true,
+            };
             for (id, path, read) in reads {
                 // One photo that can't be written leaves the others saved.
-                if let Err(e) = w.savepoint(|w| apply(w, *id, read, merge)) {
+                if let Err(e) = w.savepoint(|w| apply(w, *id, read, merge, regions)) {
                     report.unreadable.push((path.clone(), format!("{e:#}")));
                     left.insert(*id);
                 }
@@ -736,7 +754,7 @@ pub(super) fn copy_lightroom_metadata(lr: &mut LightroomWrite<'_>) -> Result<usi
             faces: None,
             ..found
         };
-        apply_descriptive(lr.write(), id, &descriptive_only, Merge::FillEmpty)?;
+        apply_descriptive(lr.write(), id, &descriptive_only, Merge::FillEmpty, true)?;
         read += 1;
     }
     Ok(read)

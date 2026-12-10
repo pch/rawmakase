@@ -416,7 +416,7 @@ fn duplicate_read() -> (Fx, PhotoId, PhotoId) {
     ];
     let report = fx
         .cat
-        .apply_file_metadata(&reads, &[], crate::catalog::Merge::Overwrite)
+        .apply_file_metadata(&reads, &[], crate::catalog::Merge::Overwrite, None)
         .unwrap();
     assert!(report.unreadable.is_empty(), "{report:?}");
     for photo in [y, there] {

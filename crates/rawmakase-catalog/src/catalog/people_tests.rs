@@ -865,6 +865,35 @@ fn undoing_a_keyword_taken_off_puts_back_what_naming_gave() -> Result<()> {
     Ok(())
 }
 
+/// Read Metadata from Files started before all face data was deleted (in another
+/// window, say) writes what it read but the files' face regions: they would bring back
+/// the names deleted. Started after, it writes them.
+#[test]
+fn regions_read_before_all_face_data_was_deleted_are_left_out() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (dir, mut cat, ids) = catalog()?;
+    let started = cat.face_data_deletions()?;
+    let mut other = Catalog::open(dir.path().join("Photos.rawmakase"))?;
+    other.delete_face_data()?;
+    let path = cat.photos()?[0].path.clone();
+    let read = crate::xmp::descriptive::Read {
+        keywords: Some(vec![vec!["Trip".into()]]),
+        faces: Some(vec![Region {
+            name: "Ann".into(),
+            area: [0.5, 0.5, 0.2, 0.2],
+        }]),
+        ..Default::default()
+    };
+    let reads = [(ids[0], path, read.into())];
+    cat.apply_file_metadata(&reads, &[], Merge::Overwrite, Some(started))?;
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Trip"]);
+    assert_eq!(count(&cat, "SELECT count(*) FROM faces")?, 0);
+    let now = cat.face_data_deletions()?;
+    cat.apply_file_metadata(&reads, &[], Merge::Overwrite, Some(now))?;
+    assert_eq!(count(&cat, "SELECT count(*) FROM faces")?, 1);
+    Ok(())
+}
+
 /// A scan of an older version of a file, saved late (by another window, say), never
 /// replaces the scan of the version the photo's checksum was last read from: the
 /// faces named since keep their names.
@@ -2263,8 +2292,9 @@ fn reading_a_name_back_from_the_file_leaves_it_namings() -> Result<()> {
         ]),
         ..Default::default()
     };
-    cat.db
-        .write(|w| super::sidecar::apply(w, ids[0], &read.clone().into(), Merge::Overwrite))?;
+    cat.db.write(|w| {
+        super::sidecar::apply(w, ids[0], &read.clone().into(), Merge::Overwrite, true)
+    })?;
     let names = |cat: &Catalog| -> Result<BTreeSet<String>> {
         Ok(cat.photo_records(&ids[..1])?[0]
             .keywords

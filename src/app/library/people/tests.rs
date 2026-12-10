@@ -732,6 +732,37 @@ fn reading_metadata_from_files_reads_the_faces_again() -> Result<()> {
     Ok(())
 }
 
+/// Read Metadata from Files still reading when all face data is deleted in another
+/// window writes what the files say but their face regions, which would bring back
+/// the names deleted.
+#[test]
+fn a_reread_while_face_data_is_deleted_elsewhere_brings_back_no_regions() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, ids) = catalog_of_faces(1, |_| 0)?;
+    std::fs::write(
+        d.path().join("photos").join("face-000.jpg.xmp"),
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+ xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+ xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#">
+ <dc:subject><rdf:Bag><rdf:li>Trip</rdf:li></rdf:Bag></dc:subject>
+ <mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Name>Ann</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>
+</rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    )?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.core.library.as_mut().unwrap();
+    library.read_metadata_from_files(&ids)?;
+    crate::catalog::Catalog::open(&path)?.delete_face_data()?;
+    while library.reread.is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_reread_for_tests();
+    }
+    assert_eq!(keywords(&e, ids[0]), ["Trip"]);
+    let library = e.core.library.as_ref().unwrap();
+    assert!(library.session.catalog().faces("mwg-rs")?.is_empty());
+    Ok(())
+}
+
 /// Delete All Face Data can't be undone, nor can the namings before it: the undo log
 /// lets go of them.
 #[test]
