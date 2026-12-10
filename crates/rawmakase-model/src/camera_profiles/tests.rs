@@ -852,3 +852,105 @@ fn pv2012_tone_is_permutation_symmetric_clamps_before_mid_and_inverts_exactly() 
         "finish_rendered should differ from DNG RGBTone finish on saturated input"
     );
 }
+
+#[test]
+fn open_profiles_preserve_hue_for_out_of_gamut_samples() {
+    // Canon EOS R50 D65 ColorMatrix: inverting it into ProPhoto RGB drives green
+    // negative on narrowband purple/blue LEDs. RAWmakase Standard and Color clamp
+    // negative ProPhoto channels toward achromatic so hue is preserved instead of
+    // twisting purple into electric blue.
+    let m = Metadata {
+        make: "Canon".into(),
+        model: "EOS R50".into(),
+        cam_xyz: [
+            [0.9269, -0.2012, -0.1107],
+            [-0.3990, 1.1762, 0.2527],
+            [-0.0569, 0.2093, 0.4913],
+        ],
+        wb: [1.7265625, 1.0, 1.6953125],
+        ..Metadata::default()
+    };
+    let standard = open::standard(&m).unwrap();
+    let color = open::color(&m).unwrap();
+    let mut custom_look = color.clone();
+    custom_look.name = "Artistic 01".into();
+    let plain = CameraProfile::camera_matrix_default(&m).unwrap();
+    let fuji_base = film_looks::base(&m).unwrap();
+
+    // Narrowband purple LED sample in camera RGB.
+    let led = [0.05, 0.02, 0.25];
+    let t = 6504.;
+    let raw_pro = mul(plain.camera_matrix_at(t, 0.), led);
+    assert!(
+        raw_pro[1] < -0.05,
+        "test sample must drive ProPhoto green negative: {raw_pro:?}"
+    );
+
+    // Default (camera matrix) stays untouched for Camera Raw / DNG parity.
+    assert!(!plain.uses_open_gamut_clamp());
+    let plain_pro = mul(
+        RGB_TO_PRO,
+        plain.camera_color(led, plain.camera_matrix_at(t, 0.), t),
+    );
+    assert!(
+        (plain_pro[1] - raw_pro[1]).abs() < 1e-5,
+        "Default (camera matrix) must not be altered: {plain_pro:?} vs {raw_pro:?}"
+    );
+    // Fuji-ish film looks keep both illuminants' color2 set and stay unclamped.
+    assert!(!fuji_base.uses_open_gamut_clamp());
+    let fuji_looks = film_looks::listed(&m);
+    assert!(!fuji_looks.is_empty());
+    assert!(fuji_looks.iter().all(|p| !p.uses_open_gamut_clamp()));
+
+    for profile in [&standard, &color, &custom_look] {
+        assert!(
+            profile.uses_open_gamut_clamp(),
+            "{} should use the open gamut clamp",
+            profile.name
+        );
+        let mat = profile.camera_matrix_at(t, 0.);
+        let rgb = profile.camera_color(led, mat, t);
+        let pro = mul(RGB_TO_PRO, rgb);
+
+        // No negative ProPhoto channels survive into the tone curve.
+        assert!(
+            pro.iter().all(|&v| v >= -1e-6),
+            "{}: negative ProPhoto channel: {pro:?}",
+            profile.name
+        );
+
+        // Hue preservation: the middle channel keeps its exact fractional position
+        // between the smallest and largest channels of the unclamped ProPhoto color.
+        let ach = raw_pro[0].max(raw_pro[1]).max(raw_pro[2]);
+        let mn = raw_pro[0].min(raw_pro[1]).min(raw_pro[2]);
+        let expected_r = ach - (ach - raw_pro[0]) * (ach / (ach - mn));
+        assert!(
+            (pro[0] - expected_r).abs() < 1e-4,
+            "{}: expected hue-preserving R={expected_r}, got {pro:?}",
+            profile.name
+        );
+
+        // Exposure linearity (homogeneous of degree 1).
+        let doubled = profile.camera_color(led.map(|v| v * 2.), mat, t);
+        for c in 0..3 {
+            assert!(
+                (doubled[c] - rgb[c] * 2.).abs() < 1e-5,
+                "{}: not linear in exposure: {doubled:?} vs {:?}",
+                profile.name,
+                rgb.map(|v| v * 2.)
+            );
+        }
+
+        // In-gamut samples are untouched.
+        let in_gamut = [0.18, 0.20, 0.16];
+        let in_rgb = profile.camera_color(in_gamut, mat, t);
+        let want_rgb = plain.camera_color(in_gamut, plain.camera_matrix_at(t, 0.), t);
+        for c in 0..3 {
+            assert!(
+                (in_rgb[c] - want_rgb[c]).abs() < 1e-6,
+                "{}: in-gamut sample shifted: {in_rgb:?} vs {want_rgb:?}",
+                profile.name
+            );
+        }
+    }
+}

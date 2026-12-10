@@ -44,7 +44,9 @@ type Rgb = [f32; 3];
 
 /// The fit's version: part of a fit cache's key, raised whenever what a fit makes
 /// of a photo changes.
-pub const FIT_VERSION: u32 = 8;
+// 9: RAWmakase Standard clamps negative linear ProPhoto channels toward achromatic,
+//    which changes the scene colors a fit over it sees for out-of-gamut pixels.
+pub const FIT_VERSION: u32 = 9;
 /// The proxy's long edge, and how much larger its renders are.
 const PROXY_EDGE: u32 = 192;
 const RENDER_FACTOR: u32 = 4;
@@ -418,11 +420,9 @@ pub fn compare(
     let look = render(Some(fitted.profile.clone()))?;
     let baseline = render(fitted::standard_base(&m))?;
     let (width, height) = (look.width, look.height);
-    let mut base = fitted.profile.clone();
-    base.enhanced = None;
     let scene = develop::quality::render_stage_sized(
         &im,
-        &pairing_recipe(&m, Some(base)),
+        &pairing_recipe(&m, Some(fitted::base_of(&fitted.profile))),
         develop::quality::Stage::SceneOutput,
         edge,
         cancel,

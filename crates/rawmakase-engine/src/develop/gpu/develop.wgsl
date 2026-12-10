@@ -2033,6 +2033,21 @@ fn negative(sample: vec3<f32>) -> vec3<f32> {
     let x = clamp((d - black) * stretch, vec3(-30.0), white + vec3(16.0));
     return max(exp2(x - white) - exp2(-white), vec3(0.0)) * scale;
 }
+// Projects linear ProPhoto RGB colors with a negative channel back along the ray
+// toward achromatic (`max(R, G, B)`) until the smallest channel reaches 0, matching
+// `camera_profiles::clamp_gamut_hue_preserving`.
+fn clamp_gamut_hue_preserving(rgb: vec3<f32>) -> vec3<f32> {
+    let ach = max(rgb.x, max(rgb.y, rgb.z));
+    let mn = min(rgb.x, min(rgb.y, rgb.z));
+    if mn < 0.0 && ach > 0.0 {
+        let denom = ach - mn;
+        if denom > 0.0 {
+            let scale = ach / denom;
+            return max(vec3(ach) - (vec3(ach) - rgb) * scale, vec3(0.0));
+        }
+    }
+    return rgb;
+}
 // S1: scene_color.
 fn scene_color(sample_in: vec3<f32>, apply_local: bool) -> vec3<f32> {
     var sample = sample_in;
@@ -2051,6 +2066,9 @@ fn scene_color(sample_in: vec3<f32>, apply_local: bool) -> vec3<f32> {
     let held = select(sample, clip, sample > clip);
     let c = held * vec3(p(P_WB), p(P_WB + 1u), p(P_WB + 2u)) * wb;
     var pro = matrix(P_CAMERA) * c;
+    if p(P_OPEN_GAMUT_CLAMP) != 0.0 {
+        pro = clamp_gamut_hue_preserving(pro);
+    }
     let hue = offset(P_HUE);
     if hue >= 0 {
         // An HDR profile's tables look up overrange-encoded values (`camera_color`).

@@ -109,7 +109,14 @@ pub(super) fn scene_color(
     let p = std::array::from_fn(|c| held(c) * r.wb[c] * wb[c]);
     let color = r.profile.as_ref().map_or_else(
         || mul(camera.matrix, p),
-        |profile| profile.camera_color(p, camera.matrix, r.temperature),
+        |profile| {
+            profile.camera_color_with_clamp(
+                p,
+                camera.matrix,
+                r.temperature,
+                camera.open_gamut_clamp,
+            )
+        },
     );
     lut.calibration.apply(color)
 }

@@ -56,7 +56,10 @@ const VERSION: i64 = 1;
 // 19: Sony's tables standing in for an Adobe profile are framed as that profile is,
 //     which photos from E-mount bodies with Enable Profile Corrections on and no
 //     matching imported profile render with a different frame.
-const GENERATION: i64 = 19;
+// 20: RAWmakase Standard, RAWmakase Color and looks over RAWmakase Standard clamp
+//     negative linear ProPhoto channels toward achromatic instead of per channel,
+//     which saved edits of RAWs with out-of-gamut LED colors render differently.
+const GENERATION: i64 = 20;
 // 3: a JPEG, PNG or TIFF is converted from its embedded ICC profile.
 // 4: the one engine, as `GENERATION` 3.
 // 5: an edited JPEG, PNG or TIFF renders from the scene its rendering is of.
@@ -162,7 +165,9 @@ impl Previews {
 //     imported Adobe profile, as `GENERATION` 18.
 // 17: the framing of Sony's tables standing in for an Adobe profile, as `GENERATION`
 //     19.
-const SIZED_GENERATION: i64 = 17;
+// 18: RAWmakase Standard, RAWmakase Color and looks over RAWmakase Standard's
+//     hue-preserving gamut clamp, as `GENERATION` 20.
+const SIZED_GENERATION: i64 = 18;
 const SIZED_QUALITY: u8 = 85;
 /// Tables added after version 1, created on open so older builds, which ignore
 /// them, keep opening the file.
