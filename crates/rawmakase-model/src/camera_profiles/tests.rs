@@ -955,9 +955,27 @@ fn open_profiles_preserve_hue_for_out_of_gamut_samples() {
     }
 }
 
+/// HSV hue (0–1) and saturation of linear RGB.
+fn hue_sat(p: [f32; 3]) -> (f32, f32) {
+    let hi = p.into_iter().fold(0f32, f32::max);
+    let lo = p.into_iter().fold(f32::MAX, f32::min);
+    let d = hi - lo;
+    let h = if d < 1e-9 {
+        0.
+    } else if hi == p[0] {
+        ((p[1] - p[2]) / d).rem_euclid(6.) / 6.
+    } else if hi == p[1] {
+        ((p[2] - p[0]) / d + 2.) / 6.
+    } else {
+        ((p[0] - p[1]) / d + 4.) / 6.
+    };
+    (h, if hi > 0. { d / hi } else { 0. })
+}
+
 /// An ordinary profile's look table renders in HDR as in SDR up to scene value 1, and
-/// above it its hue shift and saturation scale fade out over `HDR_TABLE_FADE` stops in
-/// place of holding its top slice's (docs/records/hdr-stage1-results.md#hue-above-white).
+/// above it its hue shift fades out over `HDR_TABLE_FADE` stops in place of holding its
+/// top slice's, its saturation scale kept, and the light keeps the luminance the held
+/// slice gives it (docs/records/hdr-stage1-results.md#hue-above-white).
 #[test]
 fn look_tables_fade_out_above_scene_value_one_in_hdr() {
     // Every hue shifted 10° and its saturation halved, at every value.
@@ -968,30 +986,67 @@ fn look_tables_fade_out_above_scene_value_one_in_hdr() {
     };
     let warm = [0.8, 0.4, 0.1];
     assert_eq!(table.apply_hdr(warm), table.apply(warm, None, 0.));
-    // Past the fade the light is untouched.
+    // Past the fade the hue is the light's own, the saturation still halved and the
+    // luminance the held slice's.
     let far = warm.map(|v| v * 1.25 * HDR_TABLE_FADE.exp2());
-    let got = table.apply_hdr(far);
-    assert!(
-        got.iter()
-            .zip(far)
-            .all(|(a, b)| (a - b).abs() <= 1e-4 * b.max(1.)),
-        "{got:?} {far:?}"
-    );
-    // Half way, half the saturation scale.
+    let (got, held) = (table.apply_hdr(far), table.apply(far, None, 0.));
+    let ((h, s), (h0, s0)) = (hue_sat(got), hue_sat(far));
+    assert!((h - h0).abs() < 1e-4, "{h} {h0}");
+    assert!((s - s0 * 0.5).abs() < 1e-4, "{s} {s0}");
+    let (y, y0) = (luminance_pro(got), luminance_pro(held));
+    assert!((y / y0 - 1.).abs() < 1e-5, "{y} {y0}");
+    // Half way, half the hue shift.
     let half = warm.map(|v| v * 1.25 * (HDR_TABLE_FADE / 2.).exp2());
-    let sat = |p: [f32; 3]| {
-        let (hi, lo) = (
-            p.into_iter().fold(0f32, f32::max),
-            p.into_iter().fold(f32::MAX, f32::min),
-        );
-        (hi - lo) / hi
-    };
-    let expected = sat(half) * 0.75;
-    assert!(
-        (sat(table.apply_hdr(half)) - expected).abs() < 1e-4,
-        "{}",
-        sat(table.apply_hdr(half))
-    );
+    let shift = (hue_sat(table.apply_hdr(half)).0 - hue_sat(half).0) * 360.;
+    assert!((shift - 5.).abs() < 1e-2, "{shift}");
+}
+
+/// A table that takes the color out, as a camera Monochrome profile's does (its
+/// saturation scale 0 in every slice), keeps it out through the HDR fade.
+#[test]
+fn a_monochrome_look_table_stays_neutral_through_the_hdr_fade() {
+    for srgb in [false, true] {
+        let table = Table {
+            dims: [4, 2, 2],
+            data: vec![[20., 0., 1.]; 16],
+            srgb,
+        };
+        for i in 0..=400 {
+            let v = 0.5 * (i as f32 / 400. * 5.).exp2();
+            let got = table.apply_hdr([v, 0.5 * v, 0.1 * v]);
+            assert!(hue_sat(got).1 < 1e-5, "sRGB {srgb}: {v} renders {got:?}");
+        }
+    }
+}
+
+/// Through the HDR fade luminance never falls as the light brightens, whatever the
+/// hue the fade restores and however the table scales saturation: strong hue shifts
+/// with the saturation scaled down and up, on saturated colors of every hue.
+#[test]
+fn look_tables_keep_luminance_in_order_through_the_hdr_fade() {
+    for (shift, scale) in [(60., 0.3), (-90., 1.4), (150., 1.)] {
+        for srgb in [false, true] {
+            let table = Table {
+                dims: [4, 2, 2],
+                data: vec![[shift, scale, 1.]; 16],
+                srgb,
+            };
+            for k in 0..24 {
+                let hue = k as f32 / 24.;
+                let color = crate::color::hsv::hsv_to_rgb(hue * std::f32::consts::TAU, 0.95, 1.);
+                let mut last = 0f32;
+                for i in 0..=600 {
+                    let v = 0.5 * (i as f32 / 600. * 5.).exp2();
+                    let y = luminance_pro(table.apply_hdr(color.map(|c| c * v)));
+                    assert!(
+                        y >= last * (1. - 1e-6),
+                        "{shift}° ×{scale} sRGB {srgb}, hue {hue}: {v} gives {y} after {last}"
+                    );
+                    last = y;
+                }
+            }
+        }
+    }
 }
 
 /// Through the HDR fade the table's value scale stays the top slice's, so brighter

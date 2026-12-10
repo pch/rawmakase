@@ -202,9 +202,17 @@ fn table_lookup(t: Table, h: f32, s: f32, v: f32) -> vec3<f32> {
 fn table_apply(t: Table, rgb_in: vec3<f32>, other: i32, weight: f32) -> vec3<f32> {
     return table_apply_faded(t, rgb_in, other, weight, false);
 }
+// `Table::shifted`: HSV through a table's hue shift and saturation and value scales.
+fn table_shifted(h: f32, sat: f32, v: f32, delta: vec3<f32>, encoded: bool) -> vec3<f32> {
+    let h2 = rem_euclid(h + delta.x / 360.0, 1.0) * 6.0;
+    let s = clamp(sat * delta.y, 0.0, 1.0);
+    let v2 = select(v * delta.z, srgb_decode(v * delta.z), encoded);
+    let c = v2 * s;
+    return hsv_to_rgb(h2, v2, s) + (v2 - c);
+}
 // `Table::apply_faded`: with `fade`, as an ordinary profile's look table renders in HDR,
-// its hue shift and saturation scale fading out over HDR_TABLE_FADE stops above scene
-// value 1, its value scale kept so brightness keeps its order.
+// its hue shift fading out over HDR_TABLE_FADE stops above scene value 1, its saturation
+// and value scales kept, and the luminance the held slice gives kept.
 fn table_apply_faded(t: Table, rgb_in: vec3<f32>, other: i32, weight: f32, fade: bool) -> vec3<f32> {
     let rgb = max(rgb_in, vec3(0.0));
     let max_v = max(max(rgb.x, rgb.y), rgb.z);
@@ -219,15 +227,21 @@ fn table_apply_faded(t: Table, rgb_in: vec3<f32>, other: i32, weight: f32, fade:
         let b = table_lookup(Table(other, t.dims, t.srgb), h, sat, v);
         delta = delta * (1.0 - weight) + b * weight;
     }
-    if fade {
-        let keep = 1.0 - smoothstep(0.0, HDR_TABLE_FADE, log2(max(max_v, 1e-12)));
-        delta = vec3(delta.x * keep, 1.0 + (delta.y - 1.0) * keep, delta.z);
+    let held = table_shifted(h, sat, v, delta, encoded);
+    if !fade {
+        return held;
     }
-    let h2 = rem_euclid(h + delta.x / 360.0, 1.0) * 6.0;
-    let s = clamp(sat * delta.y, 0.0, 1.0);
-    let v2 = select(v * delta.z, srgb_decode(v * delta.z), encoded);
-    let c = v2 * s;
-    return hsv_to_rgb(h2, v2, s) + (v2 - c);
+    let w = smoothstep(0.0, HDR_TABLE_FADE, log2(max(max_v, 1e-12)));
+    if w <= 0.0 {
+        return held;
+    }
+    let faded = table_shifted(h, sat, v, vec3(delta.x * (1.0 - w), delta.y, delta.z), encoded);
+    let lw = vec3(0.2880402, 0.7118741, 0.0000857);
+    let y_faded = dot(faded, lw);
+    if y_faded <= 1e-12 {
+        return held;
+    }
+    return faded * (dot(held, lw) / y_faded);
 }
 /// Piecewise-linear profile tone curve: `partition_point` then interpolation.
 fn tone_eval(v: f32) -> f32 {

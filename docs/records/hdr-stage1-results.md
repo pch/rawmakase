@@ -799,16 +799,21 @@ undo exactly, to 10^-16):
   place of ProPhoto helps warm light a little more but costs luminance and other hues.
 - **The look table.** Above scene value 1, past the table's last value slice, RAWmakase
   held the top slice. With the curve fixed, pixels whose largest channel is at most 1
-  were +0.3° off and those above it +3.0°. Fading the table's hue shift and saturation
-  scale out over two stops above 1 (`HDR_TABLE_FADE`) removes it; over one stop the
-  brightest light is closer still (−0.1° above 2.5 times white at Highlights 0) but
-  +100's luminance above white is 0.02 stop further off, over three stops less of the
-  hue is fixed. Fading the hue shift alone, or the value scale too, scores the same:
-  Adobe Standard's top slices only shift hue. The value scale stays the top slice's:
-  faded toward 1 it undoes itself faster than the value grows where a top slice
-  brightens by about 2.5 or more (about 1.5 in an sRGB-encoded table), so brighter
-  light came out darker. No installed profile's does (the 8,808 ordinary ones with a
-  look table scale their top slice by at most 1.026), but a DCP may hold up to 10.
+  were +0.3° off and those above it +3.0°. Fading the table's hue shift out over two
+  stops above 1 (`HDR_TABLE_FADE`) removes it; over one stop the brightest light is
+  closer still (−0.1° above 2.5 times white at Highlights 0) but +100's luminance above
+  white is 0.02 stop further off, over three stops less of the hue is fixed. Fading the
+  saturation and value scales too scores the same on these photos (Adobe Standard's top
+  slices only shift hue) but is wrong elsewhere, as review found: the saturation fade
+  brought the color back into the 912 installed camera Monochrome profiles, which take it
+  out in their look table, and both fades move luminance at a given value, so brighter
+  light could come out darker (in 6,274 of the 8,808 installed ordinary profiles' tables,
+  on saturated colors; the value scale's where a top slice brightens by about 2.5 or
+  more). So only the hue shift fades, and the light keeps the luminance the held slice
+  gives it, which keeps luminance in order in every installed table. On these photos
+  that scores as the full fade: warm hue +0.58° against +0.57° at Highlights 0, and
+  luminance above white 0.026 against 0.025 stop at 0, 0.168 against 0.177 at +100 and
+  0.187 against 0.181 at −100.
 
 On the renders themselves (Highlights 0; +100 with SWG; −100 today's rule):
 
