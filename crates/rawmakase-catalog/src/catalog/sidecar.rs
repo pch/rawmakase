@@ -449,6 +449,19 @@ fn read_packet(
 pub fn read_file(file: &Path, raw_xmp: RawXmpReader) -> (Option<FileMetadata>, SidecarReport) {
     read_file_listed(file, raw_xmp, None)
 }
+/// [`read_file`] for Read Metadata from Files, which takes a file's metadata as it
+/// is now: a file that opens and has no XMP at all, its sidecar deleted say, reads
+/// as a packet with nothing in it, so [`apply`] with [`Merge::Overwrite`] takes the
+/// face regions read from it before away and leaves every other field alone. A file
+/// that doesn't open (offline, say), or whose XMP couldn't be read, still reads as
+/// `None`: its photo keeps what it had.
+pub fn reread_file(file: &Path, raw_xmp: RawXmpReader) -> (Option<FileMetadata>, SidecarReport) {
+    let (read, report) = read_file(file, raw_xmp);
+    if read.is_none() && report.unreadable.is_empty() && std::fs::File::open(file).is_ok() {
+        return (Some(FileMetadata::default()), report);
+    }
+    (read, report)
+}
 /// [`read_file`], with `listing` of `file`'s folder saying which sidecars
 /// exist where it can.
 pub(in crate::catalog) fn read_file_listed(
@@ -539,14 +552,16 @@ pub enum Merge {
 }
 
 /// Writes what was read (descriptive metadata and optional `crs:*` develop
-/// settings) into photo `id`'s rows, in `w`'s transaction, as `merge` says.
+/// settings) into photo `id`'s rows, in `w`'s transaction, as `merge` says. The
+/// file's face regions are left alone unless `regions`.
 pub(super) fn apply(
     w: &mut Write<'_>,
     id: PhotoId,
     read: &FileMetadata,
     merge: Merge,
+    regions: bool,
 ) -> Result<()> {
-    apply_descriptive(w, id, &read.descriptive, merge)?;
+    apply_descriptive(w, id, &read.descriptive, merge, regions)?;
     if let Some(develop) = &read.develop {
         super::edit_rows::write_sidecar_develop(w, id, develop, merge == Merge::Overwrite)?;
     }
@@ -554,8 +569,15 @@ pub(super) fn apply(
 }
 
 /// Writes descriptive metadata into photo `id`'s rows, in `w`'s transaction, as
-/// `merge` says. Rating, label and flag are set where the file has them.
-fn apply_descriptive(w: &mut Write<'_>, id: PhotoId, read: &Read, merge: Merge) -> Result<()> {
+/// `merge` says. Rating, label and flag are set where the file has them, and its face
+/// regions only if `regions`.
+fn apply_descriptive(
+    w: &mut Write<'_>,
+    id: PhotoId,
+    read: &Read,
+    merge: Merge,
+    regions: bool,
+) -> Result<()> {
     let overwrite = merge == Merge::Overwrite;
     let mut d = super::descriptive::read(w, id)?;
     fn put<T: Clone>(slot: &mut Option<T>, value: &Option<T>, overwrite: bool) {
@@ -571,11 +593,26 @@ fn apply_descriptive(w: &mut Write<'_>, id: PhotoId, read: &Read, merge: Merge) 
     put(&mut d.location, &read.location, overwrite);
     super::descriptive::write(w, id, &d)?;
     if let Some(paths) = &read.keywords {
-        if overwrite {
-            w.execute(sql!("DELETE FROM photo_keywords WHERE photo=?"), &[&id])?;
-        }
+        let mut keywords = Vec::new();
         for path in paths {
-            let keyword = super::descriptive::keyword_at(w, path)?;
+            keywords.push(super::descriptive::keyword_at(w, path)?);
+        }
+        if overwrite {
+            // Only those the file doesn't have: one that stays is still naming's to
+            // take back (`face_keywords`), as when the file says it because RAWmakase
+            // wrote its sidecar.
+            let had: Vec<i64> = w.read(
+                sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
+                &[&id],
+            )?;
+            for keyword in had.iter().filter(|k| !keywords.contains(k)) {
+                w.execute(
+                    sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
+                    &[&id, keyword],
+                )?;
+            }
+        }
+        for keyword in keywords {
             super::descriptive::tag_photo(w, id, keyword)?;
         }
     }
@@ -590,6 +627,18 @@ fn apply_descriptive(w: &mut Write<'_>, id: PhotoId, read: &Read, merge: Merge) 
     }
     if let Some(flag) = read.flag {
         w.execute(sql!("UPDATE photos SET flag=? WHERE id=?"), &[&flag, &id])?;
+    }
+    // Read Metadata from Files takes the regions the file has now, none when it has
+    // none: they are hints, not a field the user set.
+    match &read.faces {
+        _ if !regions => {}
+        Some(regions) => {
+            super::people::import_regions(w, id, super::people::MWG, regions, overwrite)?;
+        }
+        None if overwrite => {
+            super::people::import_regions(w, id, super::people::MWG, &[], true)?;
+        }
+        None => {}
     }
     Ok(())
 }
@@ -607,12 +656,12 @@ impl Catalog {
             .into_iter()
             .filter(|p| ids.contains(&p.id) && p.master.is_none())
             .filter_map(|p| {
-                let (read, found) = read_file(&p.path, |_| None);
+                let (read, found) = reread_file(&p.path, |_| None);
                 report.add(found);
                 read.map(|r| (p.id, p.path, r))
             })
             .collect();
-        report.add(self.apply_file_metadata(&reads, &[], Merge::Overwrite)?);
+        report.add(self.apply_file_metadata(&reads, &[], Merge::Overwrite, None)?);
         Ok(report)
     }
     /// Writes what was read from files, in one transaction, as `merge`
@@ -620,19 +669,27 @@ impl Catalog {
     /// left as it was, the camera's location included, and reported with
     /// its file. `locations`, from the
     /// cameras' EXIF GPS, go only to photos the catalog then has no location
-    /// for, never over one given or removed.
+    /// for, never over one given or removed. Read when all face data had been
+    /// deleted `deletions` times ([`Catalog::face_data_deletions`]) and deleted
+    /// since, in another window say, the files' face regions are left out: they
+    /// would bring back names the user deleted.
     pub fn apply_file_metadata(
         &mut self,
         reads: &[(PhotoId, PathBuf, FileMetadata)],
         locations: &[(PhotoId, crate::metadata::Location)],
         merge: Merge,
+        deletions: Option<i64>,
     ) -> Result<SidecarReport> {
         self.db.write(|w| {
             let mut report = SidecarReport::default();
             let mut left = std::collections::HashSet::new();
+            let regions = match deletions {
+                Some(deletions) => super::people::face_data_deletions(w)? == deletions,
+                None => true,
+            };
             for (id, path, read) in reads {
                 // One photo that can't be written leaves the others saved.
-                if let Err(e) = w.savepoint(|w| apply(w, *id, read, merge)) {
+                if let Err(e) = w.savepoint(|w| apply(w, *id, read, merge, regions)) {
                     report.unreadable.push((path.clone(), format!("{e:#}")));
                     left.insert(*id);
                 }
@@ -686,14 +743,18 @@ pub(super) fn copy_lightroom_metadata(lr: &mut LightroomWrite<'_>) -> Result<usi
         let Ok(found) = descriptive::read(&xmp) else {
             continue;
         };
+        // Keywords, ratings, labels and flags come from Lightroom's own tables,
+        // which its XMP only mirrors; its face regions are not brought, as the
+        // faces Lightroom keeps are in tables of its own that no import reads.
         let descriptive_only = Read {
             keywords: None,
             rating: None,
             label: None,
             flag: None,
+            faces: None,
             ..found
         };
-        apply_descriptive(lr.write(), id, &descriptive_only, Merge::FillEmpty)?;
+        apply_descriptive(lr.write(), id, &descriptive_only, Merge::FillEmpty, true)?;
         read += 1;
     }
     Ok(read)

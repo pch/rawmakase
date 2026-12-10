@@ -1,0 +1,26 @@
+[package]
+name = "rawmakase-faces"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Finding people in photos for RAWmakase: the face models' pinned contracts and pack, detection, alignment and embedding through ONNX Runtime, and grouping faces by person"
+license.workspace = true
+publish = false
+
+[dependencies]
+rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }
+# The ONNX Runtime loader, the session helpers and InferenceError.
+rawmakase-inference = { path = "../rawmakase-inference", version = "0.1.0" }
+# The pinned files' records, and whether a folder holds the pack.
+rawmakase-pack = { path = "../rawmakase-pack", version = "0.1.0" }
+# The same release as rawmakase-inference's, which opens the runtime library:
+# `load-dynamic` links none.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
+
+[dev-dependencies]
+# The real-model test reads a JPEG or PNG the developer names.
+image.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

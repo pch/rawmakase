@@ -18,6 +18,7 @@ pub(in crate::app) use collections_core::ListedCollection;
 pub(crate) use core::LibraryCore;
 pub(in crate::app) use descriptive::parse_keywords;
 pub(crate) use filmstrip::{DraggedPhoto, Module, Pick};
+pub(in crate::app) use people::FaceModels;
 pub(crate) use place::Place;
 #[cfg(test)]
 pub(in crate::app) use previews::EditSource;
@@ -93,6 +94,8 @@ pub(crate) struct LibraryUi {
     keyword_sets: keyword_sets::KeywordSetPanel,
     loupe: loupe::Loupe,
     compare: compare::Compare,
+    /// What the People view and the Loupe show of finding people.
+    people: people::PeopleUi,
     stamps: stage::Stamps,
     /// Create Collection…, Rename… or Delete's question, while open.
     collection_dialog: Option<collection_edit::CollectionDialog>,
@@ -148,6 +151,7 @@ impl LibraryUi {
             capture_time: None,
             loupe,
             compare,
+            people: Default::default(),
             stamps: Default::default(),
             loupe_info: Default::default(),
             grid_offset: 0.,
@@ -208,6 +212,8 @@ impl LibraryUi {
                 focused: false,
             });
         }
+        self.people
+            .sync(signals.people_forgotten, signals.people_crops_retry);
         core.auto_stack_modal_open = self.auto_stack.is_some();
     }
 }
@@ -550,6 +556,7 @@ mod metadata_fields;
 mod monitor_tests;
 #[cfg(test)]
 mod no_preview_tests;
+pub(in crate::app) mod people;
 pub(in crate::app) use rawmakase_app::app::library::outbox;
 #[cfg(test)]
 mod outbox_tests;

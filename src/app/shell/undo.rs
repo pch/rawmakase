@@ -27,6 +27,17 @@ enum Direction {
 }
 
 impl Editor {
+    /// Deletes all face data of the catalog (not undone), and every step of
+    /// people's from the undo log with it.
+    pub(in crate::app) fn delete_face_data(&mut self) -> anyhow::Result<()> {
+        // Auto Sync is told of the Develop steps the log takes first.
+        self.sync_undo();
+        self.core.delete_face_data()?;
+        if let Some(ui) = self.library_ui.as_deref_mut() {
+            ui.forget_face_data();
+        }
+        Ok(())
+    }
     /// Moves the changes Library and Develop made into the log, in the order
     /// they were made.
     pub(in crate::app) fn sync_undo(&mut self) {
@@ -113,6 +124,7 @@ impl Editor {
             return false;
         };
         let redo = direction == Direction::Redo;
+        let mut dropped = false;
         let applied = if AppCore::command_needs_flush_before_apply(&command) && !self.flush() {
             false
         } else {
@@ -134,9 +146,17 @@ impl Editor {
                     true
                 }
                 CoreUndoOutcome::Failed => false,
+                CoreUndoOutcome::Dropped => {
+                    dropped = true;
+                    false
+                }
                 CoreUndoOutcome::NeedsFrontend => self.apply_frontend(&command, direction),
             }
         };
+        // Never to be applied: let go of, so the older steps can be undone.
+        if dropped {
+            return false;
+        }
         let log = &mut self.core.undo_log;
         match (direction, applied) {
             (Direction::Undo, true) | (Direction::Redo, false) => log.push_redo(command),

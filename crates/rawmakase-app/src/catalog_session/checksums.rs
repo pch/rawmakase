@@ -126,9 +126,10 @@ impl CatalogSession {
     pub fn checksum_count(&self) -> (usize, usize) {
         self.backfill.checksums.count
     }
-    /// Saves the checksums read so far. One read before the catalog changed
-    /// structurally is dropped, with its reader, and reading starts again.
-    pub fn poll_checksums(&mut self) -> super::backfill::Saved<usize> {
+    /// Saves the checksums read so far, and says whose. One read before the
+    /// catalog changed structurally is dropped, with its reader, and reading
+    /// starts again.
+    pub fn poll_checksums(&mut self) -> super::backfill::Saved<Vec<PhotoId>> {
         let mut out = super::backfill::Saved::default();
         let Some(reader) = &self.backfill.checksums.reader else {
             return out;
@@ -153,7 +154,7 @@ impl CatalogSession {
         if !read.is_empty() {
             match self.catalog.save_checksums(&read) {
                 Ok(saved) => {
-                    out.saved = saved.len();
+                    out.saved = saved;
                     self.count_checksums();
                 }
                 Err(e) => out.error = Some(e),
@@ -309,7 +310,7 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(10));
             let polled = session.poll_checksums();
             assert!(polled.error.is_none());
-            saved += polled.saved;
+            saved += polled.saved.len();
             std::thread::sleep(Duration::from_millis(5));
         }
         saved
@@ -379,7 +380,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         session.reload()?;
         let polled = session.poll_checksums();
-        assert_eq!(polled.saved, 0);
+        assert!(polled.saved.is_empty());
         assert!(polled.start_again && !session.reading_checksums());
         assert_eq!(session.checksum_count(), (0, 2));
         session.start_checksums(|_| true);
@@ -393,13 +394,13 @@ mod tests {
         session.pause_checksums(true);
         session.start_checksums(|_| true);
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(session.poll_checksums().saved, 0);
+        assert!(session.poll_checksums().saved.is_empty());
         assert!(session.reading_checksums());
         // Stopping keeps the pause for the next reader.
         session.stop_backfill();
         session.start_checksums(|_| true);
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(session.poll_checksums().saved, 0);
+        assert!(session.poll_checksums().saved.is_empty());
         session.pause_checksums(false);
         assert_eq!(read_all(&mut session), 4);
         Ok(())

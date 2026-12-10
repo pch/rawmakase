@@ -683,7 +683,7 @@ impl Editor {
                 "Include",
             );
         });
-        // Four rows in every mode, so nothing below moves.
+        // Five rows in every mode, so nothing below moves.
         if s.include == Include::Custom {
             form_row(ui, "", |ui| {
                 ui.checkbox(&mut s.capture, "Camera and capture info (EXIF)");
@@ -704,6 +704,12 @@ impl Editor {
                     "Title, caption, creator, copyright, rating, label and keywords",
                 );
             });
+            form_row(ui, "", |ui| {
+                ui.checkbox(&mut s.remove_person, "Remove Person Info")
+                    .on_hover_text(
+                        "Leaves out the people named in the photo: their keywords and face regions",
+                    );
+            });
         } else {
             let forced = s.include.removes_location();
             let mut remove = s.remove_location || forced;
@@ -716,6 +722,12 @@ impl Editor {
             if !forced {
                 s.remove_location = remove;
             }
+            form_row(ui, "", |ui| {
+                ui.checkbox(&mut s.remove_person, "Remove Person Info")
+                    .on_hover_text(
+                        "Leaves out the people named in the photo: their keywords and face regions",
+                    );
+            });
             for _ in 0..3 {
                 form_row(ui, "", |_| {});
             }

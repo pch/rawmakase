@@ -477,3 +477,90 @@ CREATE TABLE IF NOT EXISTS sidecar_pending (
     seq INTEGER NOT NULL,
     fields INTEGER NOT NULL
 );
+
+-- People found in photos (see `people`, docs/people.md). New without a format
+-- change: releases before them ignore these tables, and faces and scans go
+-- with their photo through ON DELETE CASCADE whichever release removes it.
+-- Faces' boxes, landmarks and vectors are kept here only, never in XMP.
+
+-- A person, named by their keyword: `keyword` is no foreign key, so a keyword
+-- deleted (by a release without people, or by a change Undo puts back)
+-- leaves the person to come back with it; keyword ids are never given again.
+CREATE TABLE IF NOT EXISTS people (
+    id INTEGER PRIMARY KEY,
+    keyword INTEGER NOT NULL UNIQUE,
+    cover_face INTEGER,           -- a face of theirs to show; no foreign key
+    hidden INTEGER NOT NULL DEFAULT 0
+);
+
+-- Every keyword a person was ever named by, kept when the person goes (Remove
+-- Person, a merge, Delete All Face Data), so export's Remove Person Info still
+-- leaves it out. No foreign key, as `people.keyword`: keyword ids are never
+-- given again.
+CREATE TABLE IF NOT EXISTS person_keywords (
+    keyword INTEGER PRIMARY KEY
+);
+
+-- A face found in a master photo's file by `model` (the models and their
+-- version): its box (`x`, `y`, `w`, `h`) as fractions of the image's width
+-- and height, the photo's preview turned upright by its file's orientation, the detector's `score`, the box's
+-- shorter side in the pixels of the image analysed (`pixels`), the five
+-- landmarks in the same frame and the model's unit vector, both as
+-- little-endian 32-bit floats. `person` is who a person said it is
+-- ('confirmed') or grouping thinks it is ('suggested'), NULL while
+-- 'unnamed'; `cluster` is the group of unnamed faces it is in. `name` is,
+-- for a face region another application named (model 'mwg-rs', never a
+-- person's), that name; for a face found, the name such
+-- a region where it is gives it, for the user to confirm, and '' once the
+-- user decided otherwise.
+CREATE TABLE IF NOT EXISTS faces (
+    id INTEGER PRIMARY KEY,
+    photo INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    w REAL NOT NULL,
+    h REAL NOT NULL,
+    score REAL NOT NULL,
+    pixels REAL NOT NULL,
+    landmarks BLOB NOT NULL,
+    embedding BLOB NOT NULL,
+    person INTEGER REFERENCES people(id),
+    state TEXT NOT NULL CHECK(state IN ('unnamed', 'suggested', 'confirmed')),
+    cluster INTEGER,
+    name TEXT
+);
+CREATE INDEX IF NOT EXISTS faces_photo ON faces(photo, model);
+CREATE INDEX IF NOT EXISTS faces_person ON faces(person);
+
+-- A face a person said is not `person`: never suggested for them again.
+CREATE TABLE IF NOT EXISTS face_rejections (
+    face INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+    person INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    PRIMARY KEY(face, person)
+);
+
+-- Which file of a master photo `model` last scanned (`identity`, the file's
+-- Identity JSON): one that differs now is scanned again.
+CREATE TABLE IF NOT EXISTS face_scans (
+    photo INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    identity TEXT NOT NULL,
+    width INTEGER,                -- of the image the faces were found in
+    height INTEGER,
+    PRIMARY KEY(photo, model)
+);
+
+-- A person's keyword naming a face gave a photo, which unnaming it takes back:
+-- one the photo had already, or was given by hand, is never taken off.
+CREATE TABLE IF NOT EXISTS face_keywords (
+    photo INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    keyword INTEGER NOT NULL REFERENCES keywords(id) ON DELETE CASCADE,
+    PRIMARY KEY(photo, keyword)
+);
+-- Whatever takes a keyword off a photo (by hand, an Undo, Read Metadata from
+-- Files, a release without people) makes it no longer naming's to take back.
+CREATE TRIGGER IF NOT EXISTS photo_keywords_face_keywords AFTER DELETE ON photo_keywords
+BEGIN
+    DELETE FROM face_keywords WHERE photo = OLD.photo AND keyword = OLD.keyword;
+END;

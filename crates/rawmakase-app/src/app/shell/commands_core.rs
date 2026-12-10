@@ -262,6 +262,14 @@ impl AppCore {
         advance: bool,
     ) -> Result<CoreMetadataOutcome> {
         let is_library = self.module == Module::Library;
+        // A MIDI device's or a control adapter's edit names no photo; the
+        // selection it would go to is hidden behind the People view.
+        if photo.is_none() && is_library && self.library.as_ref().is_some_and(|l| l.people_open()) {
+            return Err(Error::new(
+                "people_view",
+                "The People view hides the photos: choose one in the grid",
+            ));
+        }
         let id = photo.or(if is_library {
             None
         } else {

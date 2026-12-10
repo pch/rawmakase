@@ -41,6 +41,10 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         if ctx.text_edit_focused() {
             return;
         }
+        if self.people_open() {
+            self.people_keys(&keys);
+            return;
+        }
         if self.survey_open() {
             self.survey_keys(&keys, &presses);
         } else if self.compare_open() {

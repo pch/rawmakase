@@ -643,6 +643,105 @@ fn a_photo_changed_by_another_connection_after_planning_is_left_alone() -> Resul
     Ok(())
 }
 
+/// A decision about a photo's faces made after planning (a face said not to be
+/// someone, which changes no keyword) is a change of the photo as any other the user
+/// makes: the operation leaves it alone, so a merge can't send it to the Trash with
+/// the decision. Grouping's answer is not such a change.
+#[test]
+fn a_face_decided_about_after_planning_is_left_alone() -> Result<()> {
+    let mut fx = fixture(&["a.NEF"]);
+    let a = fx.photo("a.NEF");
+    fx.cat.set_finds_people(true)?;
+    let saved = fx.cat.save_face_scans(&[crate::catalog::FaceScan {
+        photo: a,
+        model: "m".into(),
+        identity: crate::storage::Identity::read(&fx.root.join("a.NEF"))?,
+        size: (800, 600),
+        orientation: Some(1),
+        faces: vec![crate::catalog::FoundFace {
+            bbox: [0.1, 0.1, 0.2, 0.2],
+            score: 1.,
+            pixels: 100.,
+            landmarks: [[0.; 2]; 5],
+            embedding: vec![1., 0.],
+        }],
+    }])?;
+    let ann = fx.cat.person_named("Ann")?;
+    let plan = fx.plan(rename(&fx, &[("a.NEF", "b")]));
+    let mut other = Catalog::open(&fx.catalog)?;
+    let digest = |cat: &Catalog| crate::catalog::folder_sync::digest::user_state(&cat.db, a);
+    let planned = digest(&other)?;
+    let known = saved.added.iter().copied().collect();
+    other.save_face_grouping(
+        "m",
+        &known,
+        &[(saved.added[0], 3)].into(),
+        &[(saved.added[0], ann)].into(),
+    )?;
+    assert_eq!(digest(&other)?, planned);
+    other.reject_faces(&saved.added, ann)?;
+    assert_ne!(digest(&other)?, planned);
+    let outcome = execute::execute_with(
+        &mut fx.cat,
+        plan.confirm(),
+        &NoTrash,
+        Cancel::NEVER,
+        &Faulty::default(),
+    )?;
+    assert_eq!(
+        results(&outcome),
+        [ItemResult::Unchanged(Some(preconditions::CHANGED.into()))]
+    );
+    assert_eq!(listing(&fx), ["a.NEF"]);
+    Ok(())
+}
+
+/// Scanning a photo again, which writes its faces anew under new ids and carries
+/// over what the user decided about them, is no change of the photo's: a face
+/// confirmed and a face said not to be someone count the same after the rescan,
+/// for file operations and for Synchronize's review alike.
+#[test]
+fn a_rescan_of_decided_faces_is_no_change_of_the_photo() -> Result<()> {
+    let fx = fixture(&["a.NEF"]);
+    let a = fx.photo("a.NEF");
+    let mut cat = Catalog::open(&fx.catalog)?;
+    cat.set_finds_people(true)?;
+    let face = |x: f32| crate::catalog::FoundFace {
+        bbox: [x, 0.1, 0.2, 0.2],
+        score: 1.,
+        pixels: 100.,
+        landmarks: [[0.; 2]; 5],
+        embedding: vec![1., 0.],
+    };
+    let scan = |cat: &mut Catalog| {
+        cat.save_face_scans(&[crate::catalog::FaceScan {
+            photo: a,
+            model: "m".into(),
+            identity: crate::storage::Identity::read(&fx.root.join("a.NEF"))?,
+            size: (800, 600),
+            orientation: Some(1),
+            faces: vec![face(0.1), face(0.6)],
+        }])
+    };
+    let saved = scan(&mut cat)?;
+    let (ann, _) = cat.name_faces(&saved.added[..1], "Ann")?;
+    cat.reject_faces(&saved.added[1..], ann)?;
+    let user_state = |cat: &Catalog| crate::catalog::folder_sync::digest::user_state(&cat.db, a);
+    let family = |cat: &Catalog| crate::catalog::folder_sync::digest::family(&cat.db, a);
+    let (state, all) = (user_state(&cat)?, family(&cat)?);
+    // The file changed outside the app: its faces are found again.
+    std::fs::write(fx.root.join("a.NEF"), b"changed outside the app")?;
+    let again = scan(&mut cat)?;
+    assert_eq!(again.added.len(), 2);
+    assert!(
+        again.added.iter().all(|f| !saved.added.contains(f)),
+        "new ids"
+    );
+    assert_eq!(user_state(&cat)?, state);
+    assert_eq!(family(&cat)?, all);
+    Ok(())
+}
+
 #[test]
 fn a_sidecar_another_file_would_read_is_refused() -> Result<()> {
     // b.DNG would read a's sidecar, renamed b.xmp.

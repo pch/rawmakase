@@ -333,6 +333,40 @@ fn a_move_on_one_drive_still_renames() -> Result<()> {
     Ok(())
 }
 
+/// The faces found in a file moved to a volume keeping coarser times are the copy's
+/// too: they aren't found again.
+#[test]
+fn coarser_times_there_keep_the_faces_found() -> Result<()> {
+    let mut fx = files();
+    edited(&mut fx, "A.NEF")?;
+    let a = fx.photo("A.NEF");
+    let was = Identity::read(&fx.root.join("A.NEF"))?;
+    fx.cat.set_finds_people(true)?;
+    fx.cat.save_face_scans(&[crate::catalog::FaceScan {
+        photo: a,
+        model: "faces".into(),
+        identity: was.clone(),
+        size: (800, 600),
+        orientation: Some(1),
+        faces: Vec::new(),
+    }])?;
+    let mut disk = far(&fx);
+    disk.coarse = Some(2_000_000_000);
+    let trash = FakeTrash::new(&fx);
+    let op = to_far(&fx, &["A.NEF"]);
+    let outcome = run(&mut fx, op, &trash, &disk, Cancel::NEVER);
+    assert_eq!(
+        results(&outcome),
+        [ItemResult::Moved {
+            to: fx.folder("far")
+        }]
+    );
+    let now = Identity::read(&fx.root.join("far/A.NEF"))?;
+    assert_ne!(now, was, "the time was cut");
+    assert_eq!(fx.cat.face_scans("faces")?.get(&a), Some(&now));
+    Ok(())
+}
+
 #[test]
 fn coarser_times_there_rekey_the_saved_edit_and_checksum() -> Result<()> {
     let mut fx = files();

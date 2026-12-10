@@ -54,6 +54,7 @@ mod mask_assets;
 mod models;
 mod naming;
 mod opener;
+mod people;
 mod photo_ids;
 mod photo_uuids;
 mod recipe_assets;
@@ -77,6 +78,7 @@ pub use db::assert_shape as assert_sql_shape;
 pub use defaults::{CameraExifReader, ImportOptions, MetadataDefaults, NewPhotoDefaults};
 pub use descriptive::MetadataSnapshot;
 pub use develop_history::{HistoryNotRead, HistoryUpdate, SavedHistory, SavedStep, StoredHistory};
+pub use edit_records::{ExportRead, PeopleInExport};
 pub use edit_rows::EditRowSnapshot;
 pub use editable_previews::{
     EditablePreview, RAWMAKASE_DNG, file_name as editable_preview_file_name,
@@ -99,14 +101,19 @@ pub use location::CatalogLocation;
 pub use locations::{Override, Overrides, RootLocations};
 pub use models::{Collection, CollectionKind, Folder, Photo, QUICK_COLLECTION};
 pub use opener::{FileReaders, Opener};
+pub use people::{
+    FaceDataDeleted, FaceId, FaceReader, FaceScan, FaceState, FacesChanged, FoundFace,
+    GroupingInput, NamedFaces, PEOPLE_KEYWORD, PeopleChange, PeopleRows, Person, PersonId,
+    Restored, SavedScans, StoredFace,
+};
 pub use rule_inputs::{KeywordNode, RuleTexts};
 pub use sequences::SavedSequence;
 pub use sidecar::FileMetadata;
 pub use sidecar::{
     RawXmpReader, SidecarAcquire, SidecarGuard, SidecarNaming, SidecarReport, SidecarSettings,
     SidecarSnapshot, WriteOutcome as SidecarWriteOutcome, WriteTarget as SidecarWriteTarget,
-    read_file as read_file_metadata, sidecars, write_file as write_sidecar_file,
-    write_target as sidecar_write_target,
+    read_file as read_file_metadata, reread_file as reread_file_metadata, sidecars,
+    write_file as write_sidecar_file, write_target as sidecar_write_target,
 };
 pub use snapshots::{Snapshot, SnapshotSettings};
 pub use stacks::{
@@ -438,6 +445,8 @@ mod locations_tests;
 mod mask_assets_tests;
 #[cfg(test)]
 mod open_tests;
+#[cfg(test)]
+mod people_tests;
 #[cfg(test)]
 mod photo_ids_tests;
 #[cfg(test)]

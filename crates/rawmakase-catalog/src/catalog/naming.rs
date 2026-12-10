@@ -1,6 +1,8 @@
 //! What export names photos from: the catalog's part of each photo's
 //! `NameFields`, read once when Export is chosen, so the Example and the files
-//! named agree whatever changes afterwards.
+//! named agree whatever changes afterwards. The keywords without people's are read
+//! again when Export is pressed, with what it writes: a keyword that names someone
+//! by then stays out of the names, as it stays out of the files.
 use super::db::{Reads, sql};
 use super::value::row;
 use super::{Catalog, PhotoId};
@@ -32,25 +34,7 @@ pub(super) fn read(db: &impl Reads, id: PhotoId) -> Result<NameFields> {
         sql!("SELECT captured, copy_name, rating, label FROM photos WHERE id = ?"),
         &[&id],
     )?;
-    row! {
-        struct Keyword {
-            name: String,
-        }
-    }
-    let mut keywords: Vec<String> = db
-        .read::<Keyword>(
-            sql!(
-                "SELECT k.name FROM photo_keywords pk JOIN keywords k ON k.id = pk.keyword
-                 WHERE pk.photo = ?"
-            ),
-            &[&id],
-        )?
-        .into_iter()
-        .map(|k| k.name)
-        .collect();
-    // By name, as Lightroom lists them.
-    keywords.sort_by_cached_key(|k| (k.to_lowercase(), k.clone()));
-    keywords.dedup();
+    let (keywords, without_people) = keyword_names(db, id)?;
     // A virtual copy's file is its master's.
     let original_name: Option<String> = db.read_optional(
         sql!(
@@ -87,7 +71,8 @@ pub(super) fn read(db: &impl Reads, id: PhotoId) -> Result<NameFields> {
             Some(Value::Cleared) => Some(String::new()),
             None => None,
         },
-        keywords: keywords.join(", "),
+        keywords,
+        keywords_without_people: Some(without_people),
         rating: photo.rating,
         label: photo.label,
         camera: Default::default(),
@@ -95,6 +80,39 @@ pub(super) fn read(db: &impl Reads, id: PhotoId) -> Result<NameFields> {
         decimal: Default::default(),
         facts: Default::default(),
     })
+}
+
+/// Photo `id`'s keywords as the Keywords token names them: all of them, and all but
+/// people's ([`Catalog::person_keywords`]), as Remove Person Info leaves those out. Export
+/// reads the second again when it is pressed ([`Catalog::export_read`]).
+pub(super) fn keyword_names(db: &impl Reads, id: PhotoId) -> Result<(String, String)> {
+    row! {
+        struct Keyword {
+            name: String,
+            person: bool,
+        }
+    }
+    let read = db.read::<Keyword>(
+        sql!(
+            "SELECT k.name, (k.id IN (SELECT keyword FROM people)
+                     OR k.id IN (SELECT keyword FROM person_keywords))
+             FROM photo_keywords pk JOIN keywords k ON k.id = pk.keyword
+             WHERE pk.photo = ?"
+        ),
+        &[&id],
+    )?;
+    // By name, as Lightroom lists them, ", " between them.
+    let names = |keep: &dyn Fn(&Keyword) -> bool| {
+        let mut names: Vec<&str> = read
+            .iter()
+            .filter(|k| keep(k))
+            .map(|k| k.name.as_str())
+            .collect();
+        names.sort_by_cached_key(|k| (k.to_lowercase(), k.to_string()));
+        names.dedup();
+        names.join(", ")
+    };
+    Ok((names(&|_| true), names(&|k| !k.person)))
 }
 
 #[cfg(test)]
@@ -165,6 +183,7 @@ mod tests {
             fields[1],
             NameFields {
                 original_name: Some("b.ARW".into()),
+                keywords_without_people: Some(String::new()),
                 ..NameFields::default()
             }
         );

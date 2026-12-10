@@ -72,8 +72,9 @@ def item_end(code, start):
 ROOT = Path(__file__).resolve().parent.parent
 LIST = ROOT / "scripts" / "deps-ambient.txt"
 
-# The crates the library is made of, and the selection crate beside it, which
-# an app depends on as well (docs/embedding-plan.md, "The design").
+# The crates the library is made of, the selection crate beside it, which an
+# app depends on as well (docs/embedding-plan.md, "The design"), and the face
+# models' crate, which takes its pack's folder as a value as they do.
 CRATES = [
     "rawmakase-core",
     "rawmakase-cancel",
@@ -92,6 +93,7 @@ CRATES = [
     "rawmakase-install",
     "rawmakase-pack",
     "rawmakase-selection",
+    "rawmakase-faces",
 ]
 
 KINDS = {

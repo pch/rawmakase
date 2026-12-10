@@ -24,13 +24,20 @@ trait Keyed: Copy + PartialEq + Default + 'static {
     }
 }
 impl Keyed for View {
-    const ALL: &'static [Self] = &[Self::Grid, Self::Loupe, Self::Compare, Self::Survey];
+    const ALL: &'static [Self] = &[
+        Self::Grid,
+        Self::Loupe,
+        Self::Compare,
+        Self::Survey,
+        Self::People,
+    ];
     fn key(self) -> &'static str {
         match self {
             Self::Grid => "grid",
             Self::Loupe => "loupe",
             Self::Compare => "compare",
             Self::Survey => "survey",
+            Self::People => "people",
         }
     }
 }
@@ -154,14 +161,16 @@ impl<
             self.filters.folder_scope = self.folders_scope(&self.selected_folders);
         }
         self.filter();
-        // A view of one photo or more opens only on a photo still shown.
+        // A view of one photo or more opens only on a photo still shown; the People
+        // view shows people, whatever photos are shown.
         let view = View::from_key(&layout.view);
-        if view != View::Grid
-            && self.selection.active.is_some_and(|id| {
-                self.visible
-                    .iter()
-                    .any(|i| self.session.photos()[*i].id == id)
-            })
+        if view == View::People
+            || view != View::Grid
+                && self.selection.active.is_some_and(|id| {
+                    self.visible
+                        .iter()
+                        .any(|i| self.session.photos()[*i].id == id)
+                })
         {
             self.set_view(view);
         }

@@ -3981,6 +3981,7 @@ dependencies = [
  "rawmakase-export",
  "rawmakase-extension",
  "rawmakase-extensions",
+ "rawmakase-faces",
  "rawmakase-fs",
  "rawmakase-hdr-merge",
  "rawmakase-inference",
@@ -4062,6 +4063,7 @@ dependencies = [
  "rawmakase-export",
  "rawmakase-extension",
  "rawmakase-extensions",
+ "rawmakase-faces",
  "rawmakase-fs",
  "rawmakase-hdr-merge",
  "rawmakase-inference",
@@ -4329,6 +4331,18 @@ dependencies = [
  "usvg",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "rawmakase-faces"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "ort",
+ "rawmakase-cancel",
+ "rawmakase-inference",
+ "rawmakase-pack",
+ "tempfile",
 ]
 
 [[package]]

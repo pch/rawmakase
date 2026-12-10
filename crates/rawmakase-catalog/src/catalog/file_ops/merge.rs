@@ -1222,7 +1222,9 @@ fn trash_item(
 /// rating, a flag, a label, a rotation, export settings, or a row of its
 /// own in any table of what the user made of a photo
 /// ([`digest::has_user_rows`]: keywords, metadata typed in, collections, a
-/// stack…). What is read from the file in the background isn't such work,
+/// stack, a decision about its faces such as one confirmed, a person rejected
+/// or a region's name dismissed…). What is read from the file in the
+/// background isn't such work (faces found, grouped or suggested among it),
 /// nor which import added it, which every photo has.
 ///
 /// A capture time or location is work only when photo `there`, whose file

@@ -118,7 +118,7 @@ fn read_metadata_from_files_fills_the_cameras_gps_with_the_rest() -> Result<()> 
         .iter()
         .map(|id| (*id, camera_location()))
         .collect();
-    cat.apply_file_metadata(&reads, &locations, Merge::Overwrite)?;
+    cat.apply_file_metadata(&reads, &locations, Merge::Overwrite, None)?;
     assert_eq!(cat.descriptive(a)?.location, Some(camera_location()));
     assert_eq!(cat.descriptive(b)?.location, Some(Location::Cleared));
     assert_eq!(cat.descriptive(c)?.location, Some(from_xmp));
@@ -184,7 +184,7 @@ fn a_photo_from_a_lightroom_catalog_gets_no_camera_gps_in_the_background() -> Re
     assert_eq!(cat.descriptive(photo)?.location, None);
     assert!(cat.photos_to_read_exif_capture()?.is_empty());
     // Read Metadata from Files, asked for, reads it from the file.
-    cat.apply_file_metadata(&[], &[(photo, camera_location())], Merge::Overwrite)?;
+    cat.apply_file_metadata(&[], &[(photo, camera_location())], Merge::Overwrite, None)?;
     assert_eq!(cat.descriptive(photo)?.location, Some(camera_location()));
     Ok(())
 }
@@ -272,7 +272,7 @@ fn a_photo_whose_xmp_cant_be_written_gets_no_cameras_gps_either() -> Result<()> 
     };
     let reads = [(a, std::path::PathBuf::from("a.NEF.xmp"), bad.into())];
     let locations = [(a, camera_location()), (b, camera_location())];
-    let report = cat.apply_file_metadata(&reads, &locations, Merge::Overwrite)?;
+    let report = cat.apply_file_metadata(&reads, &locations, Merge::Overwrite, None)?;
     assert_eq!(report.unreadable.len(), 1);
     assert_eq!(cat.descriptive(a)?.location, None);
     assert_eq!(cat.descriptive(b)?.location, Some(camera_location()));

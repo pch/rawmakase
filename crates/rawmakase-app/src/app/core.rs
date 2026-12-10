@@ -168,6 +168,11 @@ pub struct AppCore {
     pub neighbour_prefetch: NeighbourPrefetch,
     /// AI Denoise's model pack installer.
     pub ai_denoise_model: ModelInstaller,
+    /// The face models finding people runs: installed, or being installed.
+    pub faces_model: ModelInstaller,
+    /// The ONNX Runtime libraries the face models are run on, tried in order, as
+    /// AI Denoise's service was given them.
+    pub onnx_runtime: Vec<PathBuf>,
     /// Loads finished AI Denoise results for the Library's Loupe.
     pub ai_loupe: Latest<CachedLoad>,
     /// Lensfun lens database manager.
@@ -223,6 +228,8 @@ pub struct AppCoreInit {
     pub keyword_sets: KeywordSets,
     pub ai_denoise: AiDenoiseService,
     pub ai_denoise_model: ModelInstaller,
+    pub faces_model: ModelInstaller,
+    pub onnx_runtime: Vec<PathBuf>,
     pub ai_loupe: Latest<CachedLoad>,
     pub lensfun: Lensfun,
     pub loader: Loader,
@@ -312,6 +319,8 @@ impl AppCore {
             reference_loader: init.reference_loader,
             neighbour_prefetch: NeighbourPrefetch::default(),
             ai_denoise_model: init.ai_denoise_model,
+            faces_model: init.faces_model,
+            onnx_runtime: init.onnx_runtime,
             ai_loupe: init.ai_loupe,
             lensfun: init.lensfun,
             extensions: ExtensionsHost::inert(),
@@ -642,6 +651,8 @@ mod tests {
             keyword_sets: crate::environment::keyword_sets(),
             ai_denoise,
             ai_denoise_model: ModelInstaller::new(crate::environment::ai_denoise_model()),
+            faces_model: ModelInstaller::faces(crate::app::library::people::models_dir()),
+            onnx_runtime: crate::environment::onnx_runtime(),
             ai_loupe,
             lensfun,
             loader,

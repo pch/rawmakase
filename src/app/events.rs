@@ -237,6 +237,30 @@ impl Editor {
                         self.core.messages.say(level, said);
                     }
                 }
+                Event::FaceModelInstalled(result) => {
+                    self.core.faces_model.finished(&result);
+                    match result {
+                        Ok(()) => {
+                            // Turned off while they downloaded, nothing starts.
+                            let on = self.core.library.as_mut().is_some_and(|l| l.finds_people());
+                            if let Some(library) = self.core.library.as_mut().filter(|_| on) {
+                                library.resume_finding_people();
+                                self.core
+                                    .messages
+                                    .done("Face models installed: finding people starts")
+                            } else {
+                                self.core.messages.done("Face models installed")
+                            }
+                        }
+                        Err(crate::model_install::InstallError::Cancelled) => {
+                            self.core.messages.note("Face model download cancelled")
+                        }
+                        Err(e) => self
+                            .core
+                            .messages
+                            .fail(format!("Face models not installed: {e}")),
+                    }
+                }
                 Event::ModelRemoved(result) => {
                     self.core.ai_denoise_model.removed();
                     match result {
@@ -614,9 +638,9 @@ impl Editor {
         follow: Option<crate::app::catalog::Follow>,
     ) {
         self.core.activity.finish_dialog();
-        // Folder locations may have changed with it.
         self.save_computer_name();
-        self.preferences.locations = None;
+        // Folder locations may have changed with it.
+        self.preferences_catalog_changed();
         match result {
             Ok(mut l)
                 if crate::app::catalog::keeps_open_photo(

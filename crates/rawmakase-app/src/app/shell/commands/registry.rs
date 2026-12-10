@@ -159,6 +159,14 @@ pub static COMMANDS: &[Command] = &[
     command("select_none", "Select none"),
     command("deselect_active", "Deselect the active photo"),
     command("select_flagged", "Select the flagged photos"),
+    command(
+        "people:confirm",
+        "Confirm the faces chosen, or name the groups chosen",
+    ),
+    command(
+        "people:not_them",
+        "Say the faces chosen are not this person",
+    ),
     command("info", "Cycle photo info"),
     command("compare_view:previous_candidate", "Previous candidate"),
     command("compare_view:next_candidate", "Next candidate"),
@@ -352,7 +360,8 @@ macro_rules! bindings {
 pub mod bindings {
     use super::*;
     use Context::{
-        Compare, Develop, Everywhere, Grid, Library, Loupe, LoupeZoom, ShortcutSheet, Survey,
+        Compare, Develop, Everywhere, Grid, Library, Loupe, LoupeZoom, People, ShortcutSheet,
+        Survey,
     };
 
     const NONE: Mods = Mods::NONE;
@@ -471,6 +480,11 @@ pub mod bindings {
         GRID_STACK_TOGGLE = b("stack:toggle", Grid, &[d(&[Key::S], NONE).once_per_press()]);
         GRID_STACK_TO_TOP = b("stack:to_top", Grid, &[d(&[Key::S], SHIFT).once_per_press()]);
         GRID_SELECT_ALL = b("select_all", Grid, &[d(&[Key::A], CMD)]);
+        // The People view (`Library::people_keys`): on a person's page the faces of
+        // one section, in the overview the unnamed groups.
+        PEOPLE_SELECT_ALL = b("select_all", People, &[d(&[Key::A], CMD)]);
+        PEOPLE_CONFIRM = b("people:confirm", People, &[d(&[Key::Enter], NONE).once_per_press()]);
+        PEOPLE_NOT_THEM = b("people:not_them", People, &[d(DELETE_KEYS, NONE).once_per_press()]);
         GRID_SELECT_NONE = b("select_none", Grid, &[d(&[Key::D], CMD)]);
         GRID_DESELECT_ACTIVE = b("deselect_active", Grid, &[d(&[Key::Slash], NONE)]);
         GRID_SELECT_FLAGGED = b("select_flagged", Grid, &[d(&[Key::A], CMD_ALT)]);

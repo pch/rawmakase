@@ -46,8 +46,10 @@ pub fn thumbnail(path: &std::path::Path) -> Result<image::RgbImage> {
 }
 pub use crate::thumbnail::downscale;
 // Import Photos' thumbnails of a card's photos, which no catalog has yet, are
-// made the same way at the size its tiles need.
+// made the same way at the size its tiles need, and so are the previews faces
+// are found in.
 pub use crate::thumbnail::within as thumbnail_of;
+pub(crate) use crate::thumbnail::within_upright as upright_thumbnail;
 
 #[cfg(test)]
 mod tests {

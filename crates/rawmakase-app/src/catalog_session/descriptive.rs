@@ -200,17 +200,19 @@ impl CatalogSession {
     /// Writes what was read from the files of `ids` (Read Metadata from
     /// Files), replacing the catalog's values, and the `locations` their
     /// cameras' EXIF gives where the catalog has none, in one transaction,
-    /// and lists them again.
+    /// and lists them again. The files' face regions are left out if all
+    /// face data was deleted since it had been `deletions` times.
     pub fn apply_file_metadata(
         &mut self,
         ids: &[PhotoId],
         read: &[(PhotoId, PathBuf, FileMetadata)],
         locations: &[(PhotoId, crate::metadata::Location)],
+        deletions: i64,
     ) -> Result<SidecarReport> {
         self.changed();
-        let written = self
-            .catalog
-            .apply_file_metadata(read, locations, Merge::Overwrite)?;
+        let written =
+            self.catalog
+                .apply_file_metadata(read, locations, Merge::Overwrite, Some(deletions))?;
         self.refresh_photos(ids)?;
         Ok(written)
     }

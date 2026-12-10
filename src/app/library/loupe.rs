@@ -432,6 +432,7 @@ impl<
 {
     /// E, Return or a double-click: the active photo, large.
     pub(crate) fn open_loupe(&mut self) {
+        self.close_people_view();
         if self.selection.active.is_none() {
             let first = self.visible.first().map(|i| self.session.photos()[*i].id);
             self.select(first);
@@ -751,6 +752,17 @@ impl<
                     &palette,
                     crate::app::ui::design::Tone::LABEL,
                 ),
+            );
+        }
+        // The faces found, over the photo at Fit.
+        if let Some(at) = shown.filter(|_| !zoom.on && self.loupe_places_faces(photo.id)) {
+            self.face_boxes(
+                ui,
+                photo.id,
+                rect,
+                at,
+                at.width() / at.height(),
+                |[u, v]| Some(at.min + Vec2::new(u * at.width(), v * at.height())),
             );
         }
         self.loupe_overlay(ui.painter(), rect);

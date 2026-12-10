@@ -1104,6 +1104,35 @@ fn saved_identity(fx: &Fx, id: PhotoId) -> Option<crate::storage::Identity> {
     text.map(|t| serde_json::from_str(&t).unwrap())
 }
 
+/// The faces found in the files of a folder moved to a volume keeping coarser times
+/// are the copies' too: they aren't found again.
+#[test]
+fn coarser_times_there_keep_the_folders_faces_found() -> Result<()> {
+    let mut fx = files();
+    edited(&mut fx, "day/sub", "b.NEF")?;
+    let b = fx.photo("day/sub/b.NEF");
+    let was = crate::storage::Identity::read(&fx.root.join("day/sub/b.NEF"))?;
+    fx.cat.set_finds_people(true)?;
+    fx.cat.save_face_scans(&[crate::catalog::FaceScan {
+        photo: b,
+        model: "faces".into(),
+        identity: was.clone(),
+        size: (800, 600),
+        orientation: Some(1),
+        faces: Vec::new(),
+    }])?;
+    let mut disk = far(&fx);
+    disk.coarse = Some(2_000_000_000);
+    let trash = FakeTrash::new(&fx);
+    let op = to_far(&fx);
+    let outcome = run(&mut fx, op, &trash, &disk, Cancel::NEVER);
+    assert_eq!(results(&outcome), [ItemResult::FolderMoved]);
+    let now = crate::storage::Identity::read(&fx.root.join("far/day/sub/b.NEF"))?;
+    assert_ne!(now, was, "the time was cut");
+    assert_eq!(fx.cat.face_scans("faces")?.get(&b), Some(&now));
+    Ok(())
+}
+
 #[test]
 fn coarser_times_there_rekey_the_folders_saved_edits_and_checksums() -> Result<()> {
     let mut fx = files();
