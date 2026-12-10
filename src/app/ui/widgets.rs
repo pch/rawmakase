@@ -525,15 +525,8 @@ fn section_header(
     } else {
         inset::SECTION_CONTENT
     };
-    // Space parts the panels; the first section in a panel sits at the panel's
-    // own margin below the scope card (matching tool drawers), and the
-    // catalog's sidebar lists sources closer.
-    let first = ui.min_rect().height() <= 1.;
-    ui.add_space(if first || sidebar {
-        space::M
-    } else {
-        inset::SECTION
-    });
+    // Space parts the panels; the catalog's sidebar lists sources closer.
+    ui.add_space(if sidebar { space::M } else { inset::SECTION });
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), size::HEADER),
         Sense::hover(),
@@ -1891,23 +1884,13 @@ pub(in crate::app) fn setting_slider(
     value: &mut f32,
     default: f32,
 ) -> SliderEvent {
-    keyed_setting_slider(ui, step, id, value, default, false, false)
-}
-/// [`setting_slider`] with a custom display label (for disambiguated names in
-/// the Favorites tab, such as "Vignette Amount" instead of "Amount").
-pub(in crate::app) fn labeled_setting_slider(
-    ui: &mut egui::Ui,
-    step: &mut StepName,
-    id: ParameterId,
-    label: &str,
-    value: &mut f32,
-    default: f32,
-) -> SliderEvent {
-    keyed_labeled_setting_slider(ui, step, id, label, value, default, false, false)
+    keyed_setting_slider(ui, step, id, value, default, false, false, None)
 }
 /// [`setting_slider`] for a slider the Basic panel's keys step: its label stands
 /// out while `selected`, and a click on it selects it. With `auto`, a
-/// Shift-double-click asks for its Auto value ([`SliderStyle::auto`]).
+/// Shift-double-click asks for its Auto value ([`SliderStyle::auto`]). `label`
+/// replaces the setting's own, as Favorites names a slider away from its panel.
+#[expect(clippy::too_many_arguments)]
 pub(in crate::app) fn keyed_setting_slider(
     ui: &mut egui::Ui,
     step: &mut StepName,
@@ -1916,29 +1899,7 @@ pub(in crate::app) fn keyed_setting_slider(
     default: f32,
     selected: bool,
     auto: bool,
-) -> SliderEvent {
-    keyed_labeled_setting_slider(
-        ui,
-        step,
-        id,
-        id.descriptor().label,
-        value,
-        default,
-        selected,
-        auto,
-    )
-}
-/// [`keyed_setting_slider`] with an explicit display label.
-#[allow(clippy::too_many_arguments)]
-pub(in crate::app) fn keyed_labeled_setting_slider(
-    ui: &mut egui::Ui,
-    step: &mut StepName,
-    id: ParameterId,
-    label: &str,
-    value: &mut f32,
-    default: f32,
-    selected: bool,
-    auto: bool,
+    label: Option<&str>,
 ) -> SliderEvent {
     let gradient = match id {
         ParameterId::Temperature | ParameterId::IncrementalTemperature => {
@@ -1958,7 +1919,7 @@ pub(in crate::app) fn keyed_labeled_setting_slider(
     slider_styled(
         ui,
         step,
-        label,
+        label.unwrap_or(d.label),
         value,
         d.interactive.clone(),
         default,
@@ -3284,24 +3245,29 @@ pub(in crate::app) fn context_clicked(response: &egui::Response) -> bool {
 pub(in crate::app) fn context_menu(response: &egui::Response, add: impl FnOnce(&mut egui::Ui)) {
     menu_at_pointer(response, context_clicked(response), add);
 }
-/// Opens a context menu at the pointer when the user right-clicks (or
-/// Control-clicks on macOS) anywhere inside `rect`, unless another popup is
-/// already open. Uses `Sense::hover()` so it never intercepts left-clicks,
-/// drags or child context menus inside `rect`.
-pub(in crate::app) fn context_menu_in_rect(
+/// A context menu over `rect`, a row of controls that keep their own clicks
+/// and drags: it opens on a right-click on the part of the row that shows, not
+/// scrolled out of `ui`'s view or under another window, and never while another
+/// menu or popup is open. Not on macOS's Control-click, which the row's controls
+/// take as a click too, so one would move a slider or turn the photo as the
+/// menu opened.
+pub(in crate::app) fn row_context_menu(
     ui: &mut egui::Ui,
     rect: Rect,
     id_salt: impl egui::AsIdSalt,
     add: impl FnOnce(&mut egui::Ui),
 ) {
-    let id = ui.id().with(id_salt);
-    let response = ui.interact(rect, id, Sense::hover());
+    let shown = rect.intersect(ui.clip_rect());
+    let response = ui.interact(shown, ui.id().with(id_salt), Sense::hover());
     let open = !egui::Popup::is_any_open(ui.ctx())
         && ui.input(|i| {
-            let secondary = i.pointer.secondary_clicked()
-                || (cfg!(target_os = "macos") && i.pointer.primary_clicked() && i.modifiers.ctrl);
-            secondary && i.pointer.interact_pos().is_some_and(|p| rect.contains(p))
-        });
+            i.pointer.secondary_clicked()
+                && i.pointer.interact_pos().is_some_and(|p| shown.contains(p))
+        })
+        && ui
+            .input(|i| i.pointer.interact_pos())
+            .and_then(|p| ui.ctx().layer_id_at(p))
+            == Some(ui.layer_id());
     menu_at_pointer(&response, open, add);
 }
 /// A menu at the pointer over `response`, opened when `open` and closed by any
@@ -4348,7 +4314,7 @@ pub(in crate::app) fn paint_drag_grip(painter: &egui::Painter, center: Pos2, ink
 /// as the panels' section headers do. Returns the band, for what its right
 /// end holds.
 pub(in crate::app) fn panel_caption(ui: &mut egui::Ui, name: &str) -> Rect {
-    ui.add_space(space::M);
+    ui.add_space(inset::SECTION);
     caption_band(ui, name, false)
 }
 

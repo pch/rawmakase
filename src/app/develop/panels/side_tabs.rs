@@ -32,10 +32,11 @@ enum TabClick {
     /// Show this tab, opening the panel.
     Open(DevelopTab),
     Fold,
-    /// Show the user's favorited controls, closing any open tool drawer.
-    Favorites,
-    /// Show the adjustments, closing the open tool's drawer.
-    Edit,
+    /// Show the adjustments, Favorites or Edit, closing the open tool's
+    /// drawer; on the one shown, fold them.
+    Adjustments {
+        favorites: bool,
+    },
     /// Open or close this tool, its drawer in place of the adjustments.
     Tool(Tool),
     /// Open or close this generator's tool, by its provenance.
@@ -99,39 +100,21 @@ impl Editor {
             Some(TabClick::Fold) => {
                 self.fold_develop_tabs();
             }
-            Some(TabClick::Favorites) => {
-                let showing_favorites = !has_drawer(self.view.tool())
+            Some(TabClick::Adjustments { favorites }) => {
+                // On the tab shown, folds it; from a tool or the other tab, shows it.
+                let on_it = !has_drawer(self.view.tool())
                     && self.panel_shown(WorkspacePanel::Adjustments)
-                    && self.view.favorites.active;
-                if showing_favorites {
+                    && self.view.favorites.shown() == favorites;
+                if on_it {
                     self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
                 } else {
                     if has_drawer(self.view.tool()) {
                         self.view.toggle(self.view.tool());
                     }
-                    self.view.favorites.active = true;
+                    self.view.favorites.show(favorites);
+                    self.save_favorites();
                     if !self.panel_shown(WorkspacePanel::Adjustments) {
                         self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
-                    } else {
-                        let _ = self.save_session();
-                    }
-                }
-            }
-            Some(TabClick::Edit) => {
-                let showing_edit = !has_drawer(self.view.tool())
-                    && self.panel_shown(WorkspacePanel::Adjustments)
-                    && !self.view.favorites.active;
-                if showing_edit {
-                    self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
-                } else {
-                    if has_drawer(self.view.tool()) {
-                        self.view.toggle(self.view.tool());
-                    }
-                    self.view.favorites.active = false;
-                    if !self.panel_shown(WorkspacePanel::Adjustments) {
-                        self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
-                    } else {
-                        let _ = self.save_session();
                     }
                 }
             }
@@ -312,7 +295,7 @@ impl Editor {
                         };
                         let adjustments_open =
                             !has_drawer(tool) && self.panel_shown(WorkspacePanel::Adjustments);
-                        let fav_active = adjustments_open && self.view.favorites.active;
+                        let fav_active = adjustments_open && self.view.favorites.shown();
                         let fav_tip = if fav_active {
                             "Hide Favorites"
                         } else {
@@ -327,16 +310,16 @@ impl Editor {
                             fav_tip.into(),
                             &fav_paint,
                         ) {
-                            click = Some(TabClick::Favorites);
+                            click = Some(TabClick::Adjustments { favorites: true });
                         }
                         y += 36.;
                         let edit = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
                             icons::paint_at(p, Icon::Edit, c, 16., tint)
                         };
-                        let editing = adjustments_open && !self.view.favorites.active;
+                        let editing = adjustments_open && !self.view.favorites.shown();
                         let tip = if editing { "Hide Edit" } else { "Show Edit" };
                         if button(ui, y, edit_id(), editing, true, tip.into(), &edit) {
-                            click = Some(TabClick::Edit);
+                            click = Some(TabClick::Adjustments { favorites: false });
                         }
                         y += 36.;
                         let offered = self.rail_tools();

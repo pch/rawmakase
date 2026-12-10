@@ -1,7 +1,7 @@
 //! The Negative panel: a scanned film negative turned into a positive before
 //! everything else renders (`develop::negative`). The film type, the film base
 //! picker and Auto's levels; each is one History step, named "Negative".
-use super::super::{control_row, favorites};
+use super::super::control_row;
 use super::Action;
 use crate::app::develop::negative::{STEP, refusal_text};
 use crate::app::develop::state::{Tool, ViewState};
@@ -66,30 +66,137 @@ pub(in crate::app::develop::panels::inspector) fn show(
     let mut actions = Vec::new();
     if collapsed_adjustment_section(ui, step, "Negative", |ui, step| {
         ui.add_space(space::XS);
-        let film_row = ui.scope(|ui| show_film(ui, step, r, metadata));
-        favorites::favorite_menu(
-            ui,
-            film_row.response.rect,
-            &mut view.favorites,
-            crate::session::FavoriteControl::NegativeFilm,
-        );
-        if r.negative.is_none() {
-            return;
+        let shown = Film::of(r);
+        let mut film = shown;
+        control_row(ui, "Film", |ui| {
+            let options = [Film::Off, Film::Colour, Film::BlackWhite].map(|f| (f, f.label()));
+            segmented(ui, &mut film, &options, ui.available_width())
+        });
+        if film != shown {
+            let kind = match film {
+                Film::Off => None,
+                Film::Colour => Some(FilmType::Colour),
+                Film::BlackWhite => Some(FilmType::BlackWhite),
+            };
+            // Carry an earlier-release conversion into this photo's decode before
+            // switching film, so channel averaging and levels stay in linear light.
+            if let (Some(m), Some(_), Some(n)) = (metadata, kind, r.negative.as_mut()) {
+                *n = n.for_photo(m);
+            }
+            r.set_negative_film(kind);
+            step.name(STEP.into(), film.label().into());
         }
-        let base_row = ui.scope(|ui| show_film_base(ui, step, r, view, metadata, facts, palette));
-        favorites::favorite_menu(
-            ui,
-            base_row.response.rect,
-            &mut view.favorites,
-            crate::session::FavoriteControl::NegativeFilmBase,
-        );
-        let levels_row = ui.scope(|ui| show_levels(ui, r, facts, palette, &mut actions));
-        favorites::favorite_menu(
-            ui,
-            levels_row.response.rect,
-            &mut view.favorites,
-            crate::session::FavoriteControl::NegativeLevels,
-        );
+        let Some(n) = r.negative.clone() else {
+            return;
+        };
+        let soft = |ui: &mut egui::Ui, words: &str, tone: Tone| {
+            ui.label(
+                egui::RichText::new(words)
+                    .size(text::SMALL)
+                    .color(palette.tone(tone)),
+            );
+        };
+        // The film base, which is the black point: picked, with a button beside it to
+        // clear it, or the frame's thin end as Auto measures it. The picker sits at the
+        // row's end, as White Balance's selector sits at its caption's.
+        control_row(ui, "Film base", |ui| {
+            match (n.base_picked(), n.levels_measured()) {
+                (true, _) => {
+                    soft(ui, "Picked", Tone::TEXT);
+                    let clear = icon_button(ui, Icon::Close, "Clear film base", true, None)
+                        .on_hover_text(
+                            "Clear the picked base: the frame's thinnest film is black again",
+                        );
+                    if clear.clicked() {
+                        // Carry an earlier-release conversion into this photo's decode
+                        // first, so clearing the base keeps the midtones in linear light.
+                        let current = metadata.map_or_else(|| n.clone(), |m| n.for_photo(m));
+                        r.negative =
+                            Some(current.with_base(UNPICKED_BASE, grey_before(r.camera_exposure)));
+                        step.name(STEP.into(), "Film Base".into());
+                    }
+                }
+                (false, true) => soft(ui, "From Auto", Tone::TEXT),
+                (false, false) => soft(ui, "Not picked", Tone::LABEL),
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let picking = view.is(Tool::FilmBase);
+                let picker = icon_button(
+                    ui,
+                    Icon::Eyedropper,
+                    "Film base picker",
+                    facts.decoded,
+                    Some(picking),
+                );
+                if picker
+                    .on_hover_text("Film base picker: click the clear film edge, beside the frame")
+                    .clicked()
+                {
+                    view.toggle(Tool::FilmBase);
+                }
+            });
+        });
+        if view.is(Tool::FilmBase)
+            && let Some(refusal) = view.film_base_refusal
+        {
+            note(ui, refusal_text(refusal), palette.warning());
+        }
+        // The levels Auto measures, and Auto at the row's end, as Basic's sits at its
+        // heading's. In a narrow panel, where the status doesn't fit beside Auto,
+        // it goes on a line of its own under it.
+        let (status, tone) = match n.levels_measured() {
+            false => ("Not measured", Tone::LABEL),
+            true => ("Measured", Tone::TEXT),
+        };
+        let status_below = control_row(ui, "Levels", |ui| {
+            let status_width = ui
+                .painter()
+                .layout_no_wrap(
+                    status.to_owned(),
+                    egui::FontId::proportional(text::SMALL),
+                    egui::Color32::PLACEHOLDER,
+                )
+                .size()
+                .x;
+            let status_below =
+                status_width + ui.spacing().item_spacing.x + 52. > ui.available_width();
+            if !status_below {
+                soft(ui, status, tone);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let auto = toolbar_action_sized(
+                    ui,
+                    "Auto",
+                    Vec2::new(52., size::CONTROL + 2.),
+                    false,
+                    facts.decoded && !facts.auto_running,
+                    0,
+                );
+                let auto = crate::app::ui::widgets::named(auto, "Auto levels");
+                if auto
+                    .on_hover_text(
+                        "Set the brightness from the frame's midtones inside the crop, \
+                         leaving out its border, and the black point from its thinnest film \
+                         unless a base is picked",
+                    )
+                    .clicked()
+                {
+                    actions.push(Action::Auto(AutoKind::Negative));
+                }
+            });
+            status_below
+        });
+        if status_below {
+            control_row(ui, "", |ui| soft(ui, status, tone));
+        }
+        if facts.holder_in_crop {
+            note(
+                ui,
+                "The crop holds part of the film holder, which can throw Auto off: \
+                 crop it out and press Auto again",
+                palette.warning(),
+            );
+        }
         // An HDR master renders no conversion (`model::hdr::check_for`): a raw's
         // converted positive is a print, which renders in SDR, and an HDR file's master
         // applies Exposure to its light before anything reads it. The photo shows its
@@ -124,185 +231,6 @@ pub(in crate::app::develop::panels::inspector) fn show(
         view.negative_holder = None;
     }
     actions
-}
-
-/// Draws Negative's Film selector row, shared with Favorites.
-pub(in crate::app::develop::panels::inspector) fn show_film(
-    ui: &mut egui::Ui,
-    step: &mut StepName,
-    r: &mut Recipe,
-    metadata: Option<&Metadata>,
-) {
-    let shown = Film::of(r);
-    let mut film = shown;
-    control_row(ui, "Film", |ui| {
-        let options = [Film::Off, Film::Colour, Film::BlackWhite].map(|f| (f, f.label()));
-        segmented(ui, &mut film, &options, ui.available_width())
-    });
-    if film != shown {
-        let kind = match film {
-            Film::Off => None,
-            Film::Colour => Some(FilmType::Colour),
-            Film::BlackWhite => Some(FilmType::BlackWhite),
-        };
-        if let (Some(m), Some(_), Some(n)) = (metadata, kind, r.negative.as_mut()) {
-            *n = n.for_photo(m);
-        }
-        r.set_negative_film(kind);
-        step.name(STEP.into(), film.label().into());
-    }
-}
-
-/// Draws Negative's Film base row and picker, shared with Favorites.
-pub(in crate::app::develop::panels::inspector) fn show_film_base(
-    ui: &mut egui::Ui,
-    step: &mut StepName,
-    r: &mut Recipe,
-    view: &mut ViewState,
-    metadata: Option<&Metadata>,
-    facts: &View,
-    palette: &theme::Palette,
-) {
-    let Some(n) = r.negative.clone() else {
-        ui.add_enabled_ui(false, |ui| {
-            control_row(ui, "Film base", |ui| {
-                ui.label(
-                    egui::RichText::new("Enable Film first")
-                        .size(text::SMALL)
-                        .color(palette.tone(Tone::MUTED)),
-                );
-            });
-        });
-        return;
-    };
-    let soft = |ui: &mut egui::Ui, words: &str, tone: Tone| {
-        ui.label(
-            egui::RichText::new(words)
-                .size(text::SMALL)
-                .color(palette.tone(tone)),
-        );
-    };
-    control_row(ui, "Film base", |ui| {
-        match (n.base_picked(), n.levels_measured()) {
-            (true, _) => {
-                soft(ui, "Picked", Tone::TEXT);
-                let clear = icon_button(ui, Icon::Close, "Clear film base", true, None)
-                    .on_hover_text(
-                        "Clear the picked base: the frame's thinnest film is black again",
-                    );
-                if clear.clicked() {
-                    let current = metadata.map_or_else(|| n.clone(), |m| n.for_photo(m));
-                    r.negative =
-                        Some(current.with_base(UNPICKED_BASE, grey_before(r.camera_exposure)));
-                    step.name(STEP.into(), "Film Base".into());
-                }
-            }
-            (false, true) => soft(ui, "From Auto", Tone::TEXT),
-            (false, false) => soft(ui, "Not picked", Tone::LABEL),
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let picking = view.is(Tool::FilmBase);
-            let picker = icon_button(
-                ui,
-                Icon::Eyedropper,
-                "Film base picker",
-                facts.decoded,
-                Some(picking),
-            );
-            if picker
-                .on_hover_text("Film base picker: click the clear film edge, beside the frame")
-                .clicked()
-            {
-                view.toggle(Tool::FilmBase);
-            }
-        });
-    });
-    if view.is(Tool::FilmBase)
-        && let Some(refusal) = view.film_base_refusal
-    {
-        note(ui, refusal_text(refusal), palette.warning());
-    }
-}
-
-/// Draws Negative's Levels row and Auto button, shared with Favorites.
-pub(in crate::app::develop::panels::inspector) fn show_levels(
-    ui: &mut egui::Ui,
-    r: &Recipe,
-    facts: &View,
-    palette: &theme::Palette,
-    actions: &mut Vec<Action>,
-) {
-    let Some(n) = r.negative.as_ref() else {
-        ui.add_enabled_ui(false, |ui| {
-            control_row(ui, "Levels", |ui| {
-                ui.label(
-                    egui::RichText::new("Enable Film first")
-                        .size(text::SMALL)
-                        .color(palette.tone(Tone::MUTED)),
-                );
-            });
-        });
-        return;
-    };
-    let soft = |ui: &mut egui::Ui, words: &str, tone: Tone| {
-        ui.label(
-            egui::RichText::new(words)
-                .size(text::SMALL)
-                .color(palette.tone(tone)),
-        );
-    };
-    let (status, tone) = match n.levels_measured() {
-        false => ("Not measured", Tone::LABEL),
-        true => ("Measured", Tone::TEXT),
-    };
-    let status_below = control_row(ui, "Levels", |ui| {
-        let status_width = ui
-            .painter()
-            .layout_no_wrap(
-                status.to_owned(),
-                egui::FontId::proportional(text::SMALL),
-                egui::Color32::PLACEHOLDER,
-            )
-            .size()
-            .x;
-        let status_below = status_width + ui.spacing().item_spacing.x + 52. > ui.available_width();
-        if !status_below {
-            soft(ui, status, tone);
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let auto = toolbar_action_sized(
-                ui,
-                "Auto",
-                Vec2::new(52., size::CONTROL + 2.),
-                false,
-                facts.decoded && !facts.auto_running,
-                0,
-            );
-            let auto = crate::app::ui::widgets::named(auto, "Auto levels");
-            if auto
-                .on_hover_text(
-                    "Set the brightness from the frame's midtones inside the crop, \
-                     leaving out its border, and the black point from its thinnest film \
-                     unless a base is picked",
-                )
-                .clicked()
-            {
-                actions.push(Action::Auto(AutoKind::Negative));
-            }
-        });
-        status_below
-    });
-    if status_below {
-        control_row(ui, "", |ui| soft(ui, status, tone));
-    }
-    if facts.holder_in_crop {
-        note(
-            ui,
-            "The crop holds part of the film holder, which can throw Auto off: \
-             crop it out and press Auto again",
-            palette.warning(),
-        );
-    }
 }
 
 /// A small icon button, as the film base picker is drawn: `name` to screen readers,

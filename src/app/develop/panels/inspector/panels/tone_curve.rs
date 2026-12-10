@@ -4,6 +4,7 @@ use super::super::{
     PanelSwitch, favorites, highlight_targeted, stacked_control, subheading, targeted_shortcut,
 };
 use super::Action;
+use crate::app::develop::favorites::Favorite;
 use crate::app::develop::panels::curve_menu::CurveChoice;
 use crate::app::develop::state::{Tool, ViewState};
 use crate::app::develop::step_name::StepName;
@@ -11,8 +12,8 @@ use crate::app::develop::tools::targeted_tool::target_button;
 use crate::app::ui::design::space;
 use crate::app::ui::widgets::{
     CURVE_CHANNEL_NAMES, CURVE_CHANNELS_WIDTH, CurveMenu, CurveMenuChoice, curve_channels,
-    parametric_curve_ui, segmented, segments_fit, setting_slider, slider, switched_section,
-    tone_curve_ui,
+    keyed_setting_slider, parametric_curve_ui, segmented, segments_fit, setting_slider, slider,
+    switched_section, tone_curve_ui,
 };
 use crate::color::curve::ToneCurve;
 use crate::develop::targeted::{Target, TargetWeights};
@@ -20,7 +21,6 @@ use crate::model::panels::Panel;
 use crate::model::params::ParameterId;
 use crate::model::recipe::Recipe;
 use crate::presets::curves::SavedCurve;
-use crate::session::FavoriteControl;
 use eframe::egui::{self, Sense, Vec2};
 
 /// Draws the panel over `histogram`, of what the curves take in, asked for only
@@ -38,85 +38,25 @@ pub(in crate::app::develop::panels::inspector) fn show(
     let mut actions = Vec::new();
     let mut switch = PanelSwitch::new(r, Panel::ToneCurve);
     if switched_section(ui, step, "Tone Curve", &mut switch.state, |ui, step| {
-        let mut hist = Some(histogram);
-        let curve_block = ui.scope(|ui| {
-            show_curve(
-                ui,
-                step,
-                r,
-                view,
-                || hist.take().map_or([[0; 256]; 3], |f| f()),
-                targeted,
-                saved_curves,
-                &mut actions,
-            );
-        });
-        favorites::favorite_menu(
+        actions = curves(ui, step, r, view, histogram, targeted, saved_curves);
+        subheading(ui, "Levels");
+        slider(
             ui,
-            curve_block.response.rect,
-            &mut view.favorites,
-            FavoriteControl::ToneCurve,
+            step,
+            "Black point",
+            &mut r.black_point,
+            0. ..=r.white_point - 0.01,
+            0.,
         );
-        if view.parametric_curve {
-            let moving = targeted.filter(|w| w.target == Target::ToneCurve);
-            let reg_heading = subheading(ui, "Region");
-            favorites::favorite_group_menu(
-                ui,
-                reg_heading,
-                &mut view.favorites,
-                "Region",
-                &[
-                    FavoriteControl::ParametricHighlights,
-                    FavoriteControl::ParametricLights,
-                    FavoriteControl::ParametricDarks,
-                    FavoriteControl::ParametricShadows,
-                ],
-            );
-            const PARAM_FAVS: [FavoriteControl; 4] = [
-                FavoriteControl::ParametricShadows,
-                FavoriteControl::ParametricDarks,
-                FavoriteControl::ParametricLights,
-                FavoriteControl::ParametricHighlights,
-            ];
-            // Lightroom lists them lightest first.
-            for (i, id) in ParameterId::PARAMETRIC.into_iter().enumerate().rev() {
-                let row = ui.push_id(("parametric", i), |ui| {
-                    setting_slider(ui, step, id, id.value_mut(r), 0.)
-                });
-                highlight_targeted(ui, row.response.rect, moving.map_or(0., |w| w.shares[i]));
-                favorites::favorite_menu(ui, row.response.rect, &mut view.favorites, PARAM_FAVS[i]);
-            }
-        } else {
-            // Lightroom's Refine Saturation, under the RGB point curve it acts on;
-            // the channel curves keep the same height so nothing below moves.
-            subheading(ui, "Refine");
-            // Camera Raw renders 101–200 as 100: shown there, and kept as imported
-            // until the slider is moved.
-            let mut shown = r.curve_saturation.min(1.);
-            let before = shown;
-            let row = ui.scope(|ui| {
-                ui.add_enabled_ui(view.selected_curve == 0, |ui| {
-                    setting_slider(ui, step, ParameterId::CurveSaturation, &mut shown, 1.);
-                });
-            });
-            if shown != before {
-                r.curve_saturation = shown;
-            }
-            favorites::favorite_menu(
-                ui,
-                row.response.rect,
-                &mut view.favorites,
-                FavoriteControl::CurveSaturation,
-            );
-        }
-        let levels_heading = subheading(ui, "Levels");
-        let levels_scope = ui.scope(|ui| show_levels(ui, step, r));
-        favorites::favorite_menu(
+        slider(
             ui,
-            levels_heading.union(levels_scope.response.rect),
-            &mut view.favorites,
-            FavoriteControl::Levels,
+            step,
+            "White point",
+            &mut r.white_point,
+            r.black_point + 0.01..=1.,
+            1.,
         );
+        setting_slider(ui, step, ParameterId::Midtone, &mut r.midtone, 1.);
     }) {
         r.black_point = 0.;
         r.white_point = 1.;
@@ -130,21 +70,25 @@ pub(in crate::app::develop::panels::inspector) fn show(
     actions
 }
 
-/// Draws the Tone Curve toolbar, interactive curve canvas and Point Curve menu,
-/// shared between the Tone Curve panel and Favorites.
-#[allow(clippy::too_many_arguments)]
-pub(in crate::app::develop::panels::inspector) fn show_curve(
+/// The panel's curves, all of it but Levels: the toolbar, then the Parametric
+/// curve and its Region sliders or the Point curve, its menu and Refine
+/// Saturation, over `histogram`. A right-click on the toolbar in the panel
+/// offers to pin them.
+pub(in crate::app::develop::panels::inspector) fn curves(
     ui: &mut egui::Ui,
     step: &mut StepName,
     r: &mut Recipe,
     view: &mut ViewState,
-    mut histogram: impl FnMut() -> [[u32; 256]; 3],
+    histogram: impl FnOnce() -> [[u32; 256]; 3],
     targeted: Option<TargetWeights>,
     saved_curves: &[SavedCurve],
-    actions: &mut Vec<Action>,
-) {
+) -> Vec<Action> {
+    let mut actions = Vec::new();
+    // One toolbar: the targeted tool, the curve's kind and, for the point
+    // curve, its channel as colored dots at the end (or on a second row
+    // when the panel is too narrow to fit both side by side).
     let mut channels_below = false;
-    ui.horizontal(|ui| {
+    let toolbar = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::S;
         let (button, _) = ui.allocate_exact_size(Vec2::new(22., 22.), Sense::hover());
         if target_button(
@@ -155,8 +99,13 @@ pub(in crate::app::develop::panels::inspector) fn show_curve(
         ) {
             actions.push(Action::Targeted(Target::ToneCurve));
         }
+        // The channels' room is kept first when both fit on one row; in a
+        // narrow panel they move below so the segments and dots never
+        // overflow past the scroll bar.
         let inline_channels = !view.parametric_curve && {
             let room_with_dots = (ui.available_width() - CURVE_CHANNELS_WIDTH - space::S).max(0.);
+            // A child that allocates nothing in the row, so measuring
+            // doesn't move the cursor and shrink the segments' room.
             let probe = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
                 ui.cursor().min,
                 Vec2::new(room_with_dots, button.height()),
@@ -178,11 +127,13 @@ pub(in crate::app::develop::panels::inspector) fn show_curve(
             );
         });
         if inline_channels {
+            // At the row's end, in RGB, R, G, B order.
             ui.add_space((ui.available_width() - CURVE_CHANNELS_WIDTH).max(0.));
             ui.spacing_mut().item_spacing.x = 0.;
             curve_channels(ui, &mut view.selected_curve);
         }
     });
+    favorites::offer(ui, toolbar.response.rect, Favorite::ToneCurve);
     if channels_below {
         ui.add_space(space::XS);
         ui.horizontal(|ui| {
@@ -200,6 +151,10 @@ pub(in crate::app::develop::panels::inspector) fn show_curve(
             &histogram(),
             moving.and_then(|w| (0..4).find(|i| w.shares[*i] > 0.)),
         );
+        subheading(ui, "Region");
+        for id in REGIONS {
+            region_slider(ui, step, r, id, targeted, None);
+        }
     } else {
         let menu = CurveMenu {
             any_changed: point_curves(r).iter().any(|c| **c != ToneCurve::default()),
@@ -214,6 +169,7 @@ pub(in crate::app::develop::panels::inspector) fn show_curve(
         if let Some(choice) = chosen {
             curve_menu_choice(step, r, view, choice);
         }
+        // Lightroom's Point Curve menu: the built-in curves, saved ones, Save….
         use crate::presets::curves::ShownCurve;
         let chosen = ShownCurve::of(r, saved_curves);
         let shown = chosen.name(saved_curves).to_string();
@@ -258,33 +214,67 @@ pub(in crate::app::develop::panels::inspector) fn show_curve(
                 "Point Curve",
             );
         });
+        // Lightroom's Refine Saturation, under the RGB point curve it acts on;
+        // the channel curves keep the same height so nothing below moves.
+        subheading(ui, "Refine");
+        refine_saturation(ui, step, r, view.selected_curve == 0, None);
     }
+    actions
 }
 
-/// Draws the Levels sliders (Black point, White point, Midtone), shared with
-/// Favorites.
-pub(in crate::app::develop::panels::inspector) fn show_levels(
+/// The Parametric curve's Region sliders, lightest first as Lightroom lists them.
+pub(in crate::app::develop::panels::inspector) const REGIONS: [ParameterId; 4] = [
+    ParameterId::ParametricHighlights,
+    ParameterId::ParametricLights,
+    ParameterId::ParametricDarks,
+    ParameterId::ParametricShadows,
+];
+
+/// One of the Parametric curve's [`REGIONS`], `label` naming it away from the
+/// panel, lit while a Targeted Adjustment drag (`targeted`) moves it. A
+/// right-click on it in the panel offers to pin it.
+pub(in crate::app::develop::panels::inspector) fn region_slider(
     ui: &mut egui::Ui,
     step: &mut StepName,
     r: &mut Recipe,
+    id: ParameterId,
+    targeted: Option<TargetWeights>,
+    label: Option<&str>,
 ) {
-    slider(
-        ui,
-        step,
-        "Black point",
-        &mut r.black_point,
-        0. ..=r.white_point - 0.01,
-        0.,
-    );
-    slider(
-        ui,
-        step,
-        "White point",
-        &mut r.white_point,
-        r.black_point + 0.01..=1.,
-        1.,
-    );
-    setting_slider(ui, step, ParameterId::Midtone, &mut r.midtone, 1.);
+    let i = ParameterId::PARAMETRIC
+        .iter()
+        .position(|p| *p == id)
+        .expect("a Region slider");
+    let row = ui.push_id(("parametric", i), |ui| {
+        keyed_setting_slider(ui, step, id, id.value_mut(r), 0., false, false, label)
+    });
+    let moving = targeted.filter(|w| w.target == Target::ToneCurve);
+    highlight_targeted(ui, row.response.rect, moving.map_or(0., |w| w.shares[i]));
+    favorites::offer(ui, row.response.rect, Favorite::Setting(id));
+}
+
+/// Lightroom's Refine Saturation, `label` naming it away from the panel;
+/// `enabled` while the RGB curve it acts on shows. A right-click on it in the
+/// panel offers to pin it.
+pub(in crate::app::develop::panels::inspector) fn refine_saturation(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    r: &mut Recipe,
+    enabled: bool,
+    label: Option<&str>,
+) {
+    // Camera Raw renders 101–200 as 100: shown there, and kept as imported
+    // until the slider is moved.
+    let mut shown = r.curve_saturation.min(1.);
+    let before = shown;
+    let id = ParameterId::CurveSaturation;
+    let row = ui.add_enabled_ui(enabled, |ui| {
+        keyed_setting_slider(ui, step, id, &mut shown, 1., false, false, label);
+    });
+    if shown != before {
+        r.curve_saturation = shown;
+    }
+    favorites::offer(ui, row.response.rect, Favorite::Setting(id));
 }
 
 /// The point curves, RGB first, then Red, Green and Blue.

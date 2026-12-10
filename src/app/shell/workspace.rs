@@ -2766,6 +2766,9 @@ impl Editor {
                                 });
                             });
                     }
+                } else if self.view.favorites.shown() && self.view.favorites.customizing {
+                    // Its filter and Done stay above what scrolls.
+                    self.customize_favorites(ui);
                 } else {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         ui.add_enabled_ui(enabled, |ui| self.with_peek(ui, |e, ui| e.controls(ui)));

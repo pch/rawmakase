@@ -2,10 +2,11 @@
 //! the RAW, and Lensfun's, `inspector::lens_profile` and `inspector::lensfun`),
 //! then Lightroom's Manual tab: Distortion, Defringe and Vignetting.
 use super::super::{
-    PanelSwitch, checkbox_row, control_row, defringe_pair, eyedropper_icon, favorites,
+    PanelSwitch, checkbox_row, control_row, defringe_sliders, eyedropper_icon, favorites,
     lens_profile, lensfun, setting_control, subheading, subheading_tool_rect, switch_row,
 };
 use super::Action;
+use crate::app::develop::favorites::Favorite;
 use crate::app::develop::state::{Tool, ViewState};
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, radius, text};
@@ -16,7 +17,6 @@ use crate::import::ImportKind;
 use crate::model::panels::Panel;
 use crate::model::params::ParameterId;
 use crate::model::recipe::Recipe;
-use crate::session::FavoriteControl;
 use eframe::egui::{self, Sense};
 
 /// Draws the panel for photo `metadata`; `lensfun_view` is what Lensfun's
@@ -40,52 +40,106 @@ pub(in crate::app::develop::panels::inspector) fn show(
         |ui, step| {
             let photo = metadata;
             subheading(ui, "Profile");
-            let ca = ui.scope(|ui| {
-                checkbox_row(ui, |ui| {
-                    ui.checkbox(&mut r.lens_ca, "Remove Chromatic Aberration")
-                    .on_hover_text("Remove red/cyan and blue/yellow fringes toward the edges of the frame, measured from the photo itself.");
+            checkbox_row(ui, |ui| {
+                ui.checkbox(&mut r.lens_ca, "Remove Chromatic Aberration")
+                .on_hover_text("Remove red/cyan and blue/yellow fringes toward the edges of the frame, measured from the photo itself.");
+            });
+            checkbox_row(ui, |ui| {
+                let mut on = r.lens_profile;
+                if ui
+                .checkbox(&mut on, "Enable Profile Corrections")
+                .on_hover_text("Correct distortion and vignetting with an Adobe lens profile, or the lens data the camera stored in the RAW.")
+                .changed()
+                && let Some(m) = metadata
+            {
+                let state = if on {
+                    crate::model::recipe::ProfileCorrections::On
+                } else {
+                    crate::model::recipe::ProfileCorrections::Off
+                };
+                r.set_profile_corrections(m, state);
+            }
+            });
+            let lens = metadata
+                .map(|m| m.lens_model.clone())
+                .filter(|l| !l.is_empty());
+            control_row(ui, "Lens", |ui| {
+                ui.label(
+                    egui::RichText::new(lens.as_deref().unwrap_or("Unknown"))
+                        .size(text::SMALL)
+                        .color(palette.tone(Tone::SOFT)),
+                );
+            });
+            lens_profile::profile_menus(ui, r, metadata, lensfun_view);
+            // The file's own correction, which Enable Profile Corrections doesn't turn
+            // off, has a switch of its own. While a profile or the camera's stand-in
+            // renders in its place the switch changes nothing, so it is disabled then
+            // and the note says why.
+            if let Some(m) = metadata
+                && r.file_lens_correction(m).is_some()
+            {
+                let replaced = r.as_rendered().file_lens_correction_replaced(m);
+                ui.add_enabled_ui(!replaced, |ui| {
+                    switch_row(
+                        ui,
+                        &mut r.lens_file_correction,
+                        FILE_CORRECTION_LABEL,
+                        "Correct the photo with the lens data stored in the file. Off, \
+                         the photo renders without it.",
+                    );
                 });
+            }
+            // Said here as well as on import, so a missing profile is never silent; and
+            // in the window, not only in a hover tip, what the file's own correction
+            // does, so toggling Enable Profile Corrections doesn't look broken.
+            if let Some(note) = metadata.and_then(|m| correction_note(r, m)) {
+                control_row(ui, "", |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(note)
+                                .size(text::SMALL)
+                                .color(palette.tone(Tone::SECONDARY)),
+                        )
+                        .wrap(),
+                    );
+                });
+            }
+            if let Some(m) = metadata
+                && let Some(action) = lensfun::card(ui, r, m, lensfun_view)
+            {
+                actions.push(Action::Lensfun(action));
+            }
+            if r.lens_profile {
+                subheading(ui, "Amount");
+                ui.push_id("lens-amount", |ui| {
+                    setting_control(ui, step, r, ParameterId::LensDistortion, 1., photo, None);
+                    setting_control(ui, step, r, ParameterId::LensVignetting, 1., photo, None);
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .small_button("Import Lens Profiles…")
+                    .on_hover_text("Import Adobe .lcp lens profiles, e.g. from /Library/Application Support/Adobe/CameraRaw/LensProfiles")
+                    .clicked()
+                {
+                    actions.push(Action::ImportLens);
+                }
+                if ui
+                    .small_button("Import Folder…")
+                    .on_hover_text("Import every .lcp lens profile in a folder and its subfolders")
+                    .clicked()
+                {
+                    actions.push(Action::ImportFolder(ImportKind::LensProfiles));
+                }
             });
-            favorites::favorite_menu(
-                ui,
-                ca.response.rect,
-                &mut view.favorites,
-                FavoriteControl::RemoveChromaticAberration,
-            );
-            let prof_block = ui.scope(|ui| {
-                show_profile_block(ui, step, r, metadata, lensfun_view, palette, &mut actions);
-            });
-            favorites::favorite_menu(
-                ui,
-                prof_block.response.rect,
-                &mut view.favorites,
-                FavoriteControl::LensProfile,
-            );
             // Lightroom's Manual tab: Distortion, then Defringe and Vignetting.
             subheading(ui, "Distortion");
-            let dist = ui.push_id("manual-distortion", |ui| {
-                setting_control(ui, step, r, ParameterId::ManualDistortion, 0., photo);
+            ui.push_id("manual-distortion", |ui| {
+                slider(ui, step, r, photo, SLIDERS[0], None);
             });
-            favorites::favorite_menu(
-                ui,
-                dist.response.rect,
-                &mut view.favorites,
-                FavoriteControl::ManualDistortion,
-            );
             // The Fringe Color Selector, at the heading row's far right, as White
             // Balance's sits at the right of its caption.
-            let defringe_heading = subheading(ui, "Defringe");
-            favorites::favorite_group_menu(
-                ui,
-                defringe_heading,
-                &mut view.favorites,
-                "Defringe",
-                &[
-                    FavoriteControl::DefringePurple,
-                    FavoriteControl::DefringeGreen,
-                ],
-            );
-            let rect = subheading_tool_rect(defringe_heading);
+            let rect = subheading_tool_rect(subheading(ui, "Defringe"));
             let response = ui.interact(rect, ui.id().with("fringe-selector"), Sense::click());
             let picking = view.is(Tool::Defringe);
             if picking || response.hovered() {
@@ -106,50 +160,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
             {
                 view.toggle(Tool::Defringe);
             }
-            let purple = ui.scope(|ui| defringe_pair(ui, step, &mut r.effects, 0));
-            favorites::favorite_menu(
-                ui,
-                purple.response.rect,
-                &mut view.favorites,
-                FavoriteControl::DefringePurple,
-            );
-            let green = ui.scope(|ui| defringe_pair(ui, step, &mut r.effects, 1));
-            favorites::favorite_menu(
-                ui,
-                green.response.rect,
-                &mut view.favorites,
-                FavoriteControl::DefringeGreen,
-            );
-            let vig_heading = subheading(ui, "Vignetting");
-            favorites::favorite_group_menu(
-                ui,
-                vig_heading,
-                &mut view.favorites,
-                "Lens Vignetting",
-                &[
-                    FavoriteControl::LensVignetteAmount,
-                    FavoriteControl::LensVignetteMidpoint,
-                ],
-            );
+            defringe_sliders(ui, step, &mut r.effects);
+            subheading(ui, "Vignetting");
             ui.push_id("lens-vignette", |ui| {
-                let amt = ui.scope(|ui| {
-                    setting_control(ui, step, r, ParameterId::LensVignetteAmount, 0., photo)
-                });
-                favorites::favorite_menu(
-                    ui,
-                    amt.response.rect,
-                    &mut view.favorites,
-                    FavoriteControl::LensVignetteAmount,
-                );
-                let mid = ui.scope(|ui| {
-                    setting_control(ui, step, r, ParameterId::LensVignetteMidpoint, 0.5, photo)
-                });
-                favorites::favorite_menu(
-                    ui,
-                    mid.response.rect,
-                    &mut view.favorites,
-                    FavoriteControl::LensVignetteMidpoint,
-                );
+                slider(ui, step, r, photo, SLIDERS[1], None);
+                slider(ui, step, r, photo, SLIDERS[2], None);
             });
         },
     ) {
@@ -174,99 +189,31 @@ pub(in crate::app::develop::panels::inspector) fn show(
     actions
 }
 
-/// Draws Enable Profile Corrections, the Lens info, profile menus, Lensfun
-/// card and Amount sliders, shared with Favorites.
-pub(in crate::app::develop::panels::inspector) fn show_profile_block(
+/// The panel's Manual sliders, in its order: Distortion's Amount, then
+/// Vignetting's Amount and Midpoint.
+pub(in crate::app::develop::panels::inspector) const SLIDERS: [ParameterId; 3] = [
+    ParameterId::ManualDistortion,
+    ParameterId::LensVignetteAmount,
+    ParameterId::LensVignetteMidpoint,
+];
+
+/// One of the panel's Manual [`SLIDERS`], `label` naming it away from the
+/// panel. A right-click on it in the panel offers to pin it.
+pub(in crate::app::develop::panels::inspector) fn slider(
     ui: &mut egui::Ui,
     step: &mut StepName,
     r: &mut Recipe,
     metadata: Option<&Metadata>,
-    lensfun_view: &lensfun::View,
-    palette: &theme::Palette,
-    actions: &mut Vec<Action>,
+    id: ParameterId,
+    label: Option<&str>,
 ) {
-    let photo = metadata;
-    checkbox_row(ui, |ui| {
-        let mut on = r.lens_profile;
-        if ui
-            .checkbox(&mut on, "Enable Profile Corrections")
-            .on_hover_text("Correct distortion and vignetting with an Adobe lens profile, or the lens data the camera stored in the RAW.")
-            .changed()
-            && let Some(m) = metadata
-        {
-            let state = if on {
-                crate::model::recipe::ProfileCorrections::On
-            } else {
-                crate::model::recipe::ProfileCorrections::Off
-            };
-            r.set_profile_corrections(m, state);
-        }
-    });
-    let lens = metadata
-        .map(|m| m.lens_model.clone())
-        .filter(|l| !l.is_empty());
-    control_row(ui, "Lens", |ui| {
-        ui.label(
-            egui::RichText::new(lens.as_deref().unwrap_or("Unknown"))
-                .size(text::SMALL)
-                .color(palette.tone(Tone::SOFT)),
-        );
-    });
-    lens_profile::profile_menus(ui, r, metadata, lensfun_view);
-    if let Some(m) = metadata
-        && r.file_lens_correction(m).is_some()
-    {
-        let replaced = r.as_rendered().file_lens_correction_replaced(m);
-        ui.add_enabled_ui(!replaced, |ui| {
-            switch_row(
-                ui,
-                &mut r.lens_file_correction,
-                FILE_CORRECTION_LABEL,
-                "Correct the photo with the lens data stored in the file. Off, \
-                 the photo renders without it.",
-            );
-        });
-    }
-    if let Some(note) = metadata.and_then(|m| correction_note(r, m)) {
-        control_row(ui, "", |ui| {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(note)
-                        .size(text::SMALL)
-                        .color(palette.tone(Tone::SECONDARY)),
-                )
-                .wrap(),
-            );
-        });
-    }
-    if let Some(m) = metadata
-        && let Some(action) = lensfun::card(ui, r, m, lensfun_view)
-    {
-        actions.push(Action::Lensfun(action));
-    }
-    if r.lens_profile {
-        subheading(ui, "Amount");
-        ui.push_id("lens-amount", |ui| {
-            setting_control(ui, step, r, ParameterId::LensDistortion, 1., photo);
-            setting_control(ui, step, r, ParameterId::LensVignetting, 1., photo);
-        });
-    }
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .small_button("Import Lens Profiles…")
-            .on_hover_text("Import Adobe .lcp lens profiles, e.g. from /Library/Application Support/Adobe/CameraRaw/LensProfiles")
-            .clicked()
-        {
-            actions.push(Action::ImportLens);
-        }
-        if ui
-            .small_button("Import Folder…")
-            .on_hover_text("Import every .lcp lens profile in a folder and its subfolders")
-            .clicked()
-        {
-            actions.push(Action::ImportFolder(ImportKind::LensProfiles));
-        }
-    });
+    let default = if id == ParameterId::LensVignetteMidpoint {
+        0.5
+    } else {
+        0.
+    };
+    let row = setting_control(ui, step, r, id, default, metadata, label);
+    favorites::offer(ui, row, Favorite::Setting(id));
 }
 
 /// The caption of the switch for the file's own lens correction.
