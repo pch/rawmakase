@@ -271,6 +271,162 @@ impl WorkspacePanels {
     }
 }
 
+/// A single Develop control or composite widget that can be pinned to the
+/// Favorites tab. Stored by stable `snake_case` name in `session.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FavoriteControl {
+    // Basic
+    Treatment,
+    Profile,
+    WhiteBalance,
+    Temp,
+    Tint,
+    AutoTone,
+    Exposure,
+    Contrast,
+    Highlights,
+    Shadows,
+    Whites,
+    Blacks,
+    Texture,
+    Clarity,
+    Dehaze,
+    Vibrance,
+    Saturation,
+    // Crop (recipe-level controls that work without opening the Crop overlay)
+    Orientation,
+    Straighten,
+    // Tone Curve
+    ToneCurve,
+    ParametricHighlights,
+    ParametricLights,
+    ParametricDarks,
+    ParametricShadows,
+    CurveSaturation,
+    Levels,
+    // Color Mixer / Black & White Mix
+    ColorMixer,
+    HslHue,
+    HslSaturation,
+    HslLuminance,
+    PointColor,
+    BlackWhiteMix,
+    HslRedHue,
+    HslOrangeHue,
+    HslYellowHue,
+    HslGreenHue,
+    HslAquaHue,
+    HslBlueHue,
+    HslPurpleHue,
+    HslMagentaHue,
+    HslRedSaturation,
+    HslOrangeSaturation,
+    HslYellowSaturation,
+    HslGreenSaturation,
+    HslAquaSaturation,
+    HslBlueSaturation,
+    HslPurpleSaturation,
+    HslMagentaSaturation,
+    HslRedLuminance,
+    HslOrangeLuminance,
+    HslYellowLuminance,
+    HslGreenLuminance,
+    HslAquaLuminance,
+    HslBlueLuminance,
+    HslPurpleLuminance,
+    HslMagentaLuminance,
+    BwRed,
+    BwOrange,
+    BwYellow,
+    BwGreen,
+    BwAqua,
+    BwBlue,
+    BwPurple,
+    BwMagenta,
+    // Color Grading
+    ColorGrading,
+    GradingBlending,
+    GradingBalance,
+    // Detail
+    SharpeningAmount,
+    SharpeningRadius,
+    SharpeningDetail,
+    SharpeningMasking,
+    LuminanceNoise,
+    LuminanceDetail,
+    LuminanceContrast,
+    ColorNoise,
+    ColorNoiseDetail,
+    ColorNoiseSmoothness,
+    AiDenoise,
+    // Lens Corrections
+    LensProfile,
+    RemoveChromaticAberration,
+    ManualDistortion,
+    DefringePurple,
+    DefringeGreen,
+    LensVignetteAmount,
+    LensVignetteMidpoint,
+    // Transform
+    Upright,
+    TransformVertical,
+    TransformHorizontal,
+    TransformRotate,
+    TransformAspect,
+    TransformScale,
+    TransformOffsetX,
+    TransformOffsetY,
+    ConstrainCrop,
+    // Effects
+    VignetteAmount,
+    VignetteMidpoint,
+    VignetteFeather,
+    GrainAmount,
+    GrainSize,
+    GrainRoughness,
+    // Calibration
+    ShadowTint,
+    RedPrimaryHue,
+    RedPrimarySaturation,
+    GreenPrimaryHue,
+    GreenPrimarySaturation,
+    BluePrimaryHue,
+    BluePrimarySaturation,
+    // Negative
+    NegativeFilm,
+    NegativeFilmBase,
+    NegativeLevels,
+}
+
+/// One entry in Develop's Favorites list, in the user's chosen order.
+/// Stored as a tagged object so future item kinds (such as user-defined
+/// section headings) extend `session.json` without breaking older layouts.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FavoriteItem {
+    Control { id: FavoriteControl },
+}
+
+/// Reads a list of favorite items, dropping entries this release does not
+/// recognize (such as a control or item kind from a later release) rather
+/// than losing the rest of the list.
+fn lenient_favorite_items<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<FavoriteItem>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let Some(entries) = value.as_array() else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if let Ok(item) = serde_json::from_value::<FavoriteItem>(entry.clone())
+            && !out.contains(&item)
+        {
+            out.push(item);
+        }
+    }
+    Ok(out)
+}
+
 /// The session's panels, or all shown if what was saved does not read.
 pub fn lenient_panels<'de, D: Deserializer<'de>>(d: D) -> Result<WorkspacePanels, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
@@ -699,6 +855,20 @@ pub struct Session {
         skip_serializing_if = "Option::is_none"
     )]
     pub edit_in_color_space: Option<String>,
+    /// Develop's Favorites tab: pinned controls in the user's chosen order.
+    #[serde(
+        default,
+        deserialize_with = "lenient_favorite_items",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub favorite_controls: Vec<FavoriteItem>,
+    /// Whether Develop's right rail is showing Favorites rather than Edit.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub develop_favorites: bool,
     /// Fields this release does not know, written by a later or an earlier one: kept
     /// as they were read and written back, so going back to that release keeps them.
     #[serde(flatten)]
@@ -1345,5 +1515,65 @@ mod external_editing_tests {
         let malformed: Session =
             serde_json::from_str(r#"{"external_editors":7,"auto_advance":true}"#).unwrap();
         assert!(malformed.external_editors.is_empty() && malformed.auto_advance);
+    }
+}
+
+#[cfg(test)]
+mod favorites_tests {
+    use super::{FavoriteControl, FavoriteItem, Session};
+
+    #[test]
+    fn favorite_controls_round_trip_and_drop_unknown_entries() {
+        let session = Session {
+            favorite_controls: vec![
+                FavoriteItem::Control {
+                    id: FavoriteControl::Orientation,
+                },
+                FavoriteItem::Control {
+                    id: FavoriteControl::Exposure,
+                },
+                FavoriteItem::Control {
+                    id: FavoriteControl::ToneCurve,
+                },
+            ],
+            develop_favorites: true,
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&session).unwrap();
+        let read: Session = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.favorite_controls, session.favorite_controls);
+        assert!(read.develop_favorites);
+
+        // Unknown kinds, unknown control IDs and duplicates are skipped cleanly.
+        let future: Session = serde_json::from_str(
+            r#"{
+                "favorite_controls": [
+                    {"kind": "control", "id": "orientation"},
+                    {"kind": "heading", "title": "My Tone"},
+                    {"kind": "control", "id": "future_slider"},
+                    {"kind": "control", "id": "exposure"},
+                    {"kind": "control", "id": "orientation"}
+                ],
+                "develop_favorites": true
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            future.favorite_controls,
+            vec![
+                FavoriteItem::Control {
+                    id: FavoriteControl::Orientation,
+                },
+                FavoriteItem::Control {
+                    id: FavoriteControl::Exposure,
+                },
+            ]
+        );
+        assert!(future.develop_favorites);
+
+        // Empty favorites omit the fields when serialized.
+        let empty = serde_json::to_value(Session::default()).unwrap();
+        assert!(empty.get("favorite_controls").is_none());
+        assert!(empty.get("develop_favorites").is_none());
     }
 }

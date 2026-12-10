@@ -22,6 +22,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use panels::transform::GuidedAction;
 
 mod ai_denoise;
+pub(in crate::app) mod favorites;
 mod lens_profile;
 mod lensfun;
 mod panels;
@@ -529,59 +530,24 @@ impl Editor {
             } else {
                 stacked_control(ui, "Aspect", aspect_controls);
             }
-            crate::model::edit::change_setting(r, ParameterId::Straighten, None, |r| {
-                setting_slider(ui, step, ParameterId::Straighten, &mut r.straighten, 0.)
-            });
-            control_row(ui, "Straighten", |ui| {
-                let w = (ui.available_width() - 4.) / 2.;
-                let armed = self.view.ruler == Ruler::Armed;
-                if ui
-                    .add_sized(
-                        [w, CROP_CONTROL],
-                        egui::Button::new("Ruler").selected(armed),
-                    )
-                    .on_hover_text(
-                        "Drag along a horizon or vertical to level it · or Cmd-drag on the photo",
-                    )
-                    .clicked()
-                {
-                    self.view.ruler = if armed { Ruler::Off } else { Ruler::Armed };
-                }
-                if ui
-                    .add_enabled_ui(!analysing, |ui| {
-                        ui.add_sized([w, CROP_CONTROL], egui::Button::new("Auto"))
-                    })
-                    .inner
-                    .on_hover_text("Level the photo as Upright's Level would, by its angle alone")
-                    .clicked()
-                {
+            let straighten_scope = ui.scope(|ui| {
+                if straighten_controls(ui, step, r, &mut self.view, analysing) {
                     action = Some(CropAction::AutoStraighten);
                 }
             });
-            control_row(ui, "Orientation", |ui| {
-                use crate::model::orientation::{Mirror, QuarterTurn, mirror, turn};
-                let w = (ui.available_width() - 3. * 4.) / 4.;
-                for (icon, tip, apply) in [
-                    (
-                        Icon::RotateLeft,
-                        "Rotate left",
-                        (|r| turn(r, QuarterTurn::Left)) as fn(&mut Recipe),
-                    ),
-                    (Icon::RotateRight, "Rotate right", |r| {
-                        turn(r, QuarterTurn::Right)
-                    }),
-                    (Icon::FlipHorizontal, "Flip horizontal", |r| {
-                        mirror(r, Mirror::Horizontal)
-                    }),
-                    (Icon::FlipVertical, "Flip vertical", |r| {
-                        mirror(r, Mirror::Vertical)
-                    }),
-                ] {
-                    if crop_icon_button(ui, icon, w, tip).clicked() {
-                        apply(r);
-                    }
-                }
-            });
+            favorites::favorite_menu(
+                ui,
+                straighten_scope.response.rect,
+                &mut self.view.favorites,
+                crate::session::FavoriteControl::Straighten,
+            );
+            let orient_scope = ui.scope(|ui| orientation_row(ui, r));
+            favorites::favorite_menu(
+                ui,
+                orient_scope.response.rect,
+                &mut self.view.favorites,
+                crate::session::FavoriteControl::Orientation,
+            );
             let mut show_inline = false;
             control_row(ui, "Overlay", |ui| {
                 let show = 88.;
@@ -738,13 +704,20 @@ impl Editor {
             Some(CropAction::AutoStraighten) => self.start_auto_straighten(),
             None => {}
         }
+        self.flush_favorites_session();
+    }
+    /// Saves `session.json` when a Favorites edit occurred during this frame.
+    fn flush_favorites_session(&mut self) {
+        if self.view.favorites.dirty {
+            self.view.favorites.dirty = false;
+            let _ = self.save_session();
+        }
     }
     pub(in crate::app) fn controls(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
         ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::XS);
         ui.spacing_mut().button_padding = button::COMPACT;
         ui.spacing_mut().interact_size.y = size::ROW;
-        ui.add_space(space::S);
         // Lensfun's database as the Lens Corrections panel shows it this frame.
         let lensfun_view = lensfun::View {
             db: self.core.lensfun.database(),
@@ -793,7 +766,7 @@ impl Editor {
         // The Tone Curve's histogram is of what the curves take in, rendered only
         // while its section is open; until it is, Develop's own.
         let output_histogram = self.preview.histogram.bins;
-        let curve_histogram_due = self.curve_histogram_due();
+        let mut curve_histogram_due = self.curve_histogram_due();
         // Auto needs the decoded photo, and runs one estimate at a time.
         let auto_ready =
             self.core.document.full().is_some() && !self.core.document.auto.is_running();
@@ -845,6 +818,7 @@ impl Editor {
                 )
             }),
         };
+        let straighten_analysing = self.core.document.straighten.is_running();
         let mut requests = panels::Requests::default();
         let mut draft = self.begin_draft();
         let mut step = crate::app::develop::step_name::StepName::default();
@@ -858,65 +832,91 @@ impl Editor {
             let r = &mut draft;
             let step = &mut step;
             let metadata = metadata.as_ref();
-            requests.add(panels::basic::show(
-                ui,
-                step,
-                r,
-                view,
-                &basic_view,
-                &palette,
-            ));
-            requests.add(panels::tone_curve::show(
-                ui,
-                step,
-                r,
-                view,
-                || {
+            if view.favorites.active {
+                let fav_ctx = favorites::Context {
+                    metadata,
+                    basic_view: &basic_view,
+                    negative_view: &negative_view,
+                    lensfun_view: &lensfun_view,
+                    ai_view: &ai_view,
+                    photo: &photo,
+                    targeted,
+                    saved_curves: &saved_curves,
+                    grading_document,
+                    upright_ready,
+                    straighten_analysing,
+                    palette: &palette,
+                };
+                requests.add(favorites::show_panel(ui, step, r, view, &fav_ctx, || {
                     curve_histogram_due
+                        .take()
                         .and_then(|(key, image)| {
                             curve_histogram_drawn = true;
                             curve_histograms.shown(key, image).map(|h| h.bins)
                         })
                         .unwrap_or(output_histogram)
-                },
-                targeted,
-                &saved_curves,
-            ));
-            requests.add(panels::mixer::show(
-                ui, step, r, view, &photo, targeted, &palette,
-            ));
-            panels::color_grading::show(ui, step, r, view, grading_document);
-            requests.add(panels::detail::show(ui, step, r, view, &ai_view));
-            requests.add(panels::lens_corrections::show(
-                ui,
-                step,
-                r,
-                view,
-                metadata,
-                &lensfun_view,
-                &palette,
-            ));
-            requests.add(panels::transform::show(
-                ui,
-                step,
-                r,
-                view,
-                metadata,
-                upright_ready,
-                &palette,
-            ));
-            panels::effects::show(ui, step, r, metadata);
-            panels::calibration::show(ui, step, r, metadata);
-            // Kept at the bottom (collapsed by default) so Basic stays first for regular photos.
-            requests.add(panels::negative::show(
-                ui,
-                step,
-                r,
-                view,
-                metadata,
-                &negative_view,
-                &palette,
-            ));
+                }));
+            } else {
+                requests.add(panels::basic::show(
+                    ui,
+                    step,
+                    r,
+                    view,
+                    &basic_view,
+                    &palette,
+                ));
+                requests.add(panels::tone_curve::show(
+                    ui,
+                    step,
+                    r,
+                    view,
+                    || {
+                        curve_histogram_due
+                            .and_then(|(key, image)| {
+                                curve_histogram_drawn = true;
+                                curve_histograms.shown(key, image).map(|h| h.bins)
+                            })
+                            .unwrap_or(output_histogram)
+                    },
+                    targeted,
+                    &saved_curves,
+                ));
+                requests.add(panels::mixer::show(
+                    ui, step, r, view, &photo, targeted, &palette,
+                ));
+                panels::color_grading::show(ui, step, r, view, grading_document);
+                requests.add(panels::detail::show(ui, step, r, view, &ai_view));
+                requests.add(panels::lens_corrections::show(
+                    ui,
+                    step,
+                    r,
+                    view,
+                    metadata,
+                    &lensfun_view,
+                    &palette,
+                ));
+                requests.add(panels::transform::show(
+                    ui,
+                    step,
+                    r,
+                    view,
+                    metadata,
+                    upright_ready,
+                    &palette,
+                ));
+                panels::effects::show(ui, step, r, view, metadata);
+                panels::calibration::show(ui, step, r, view, metadata);
+                // Kept at the bottom (collapsed by default) so Basic stays first for regular photos.
+                requests.add(panels::negative::show(
+                    ui,
+                    step,
+                    r,
+                    view,
+                    metadata,
+                    &negative_view,
+                    &palette,
+                ));
+            }
         }
         self.egui_views.detail = true;
         self.egui_views.curve_histogram |= curve_histogram_drawn;
@@ -946,6 +946,7 @@ impl Editor {
             );
         }
         self.carry_out(requests, profile_changed, ui, &adobe, adobe_key);
+        self.flush_favorites_session();
     }
     /// The Tone Curve histogram due for the edit shown: its key and the decoded
     /// photo, or `None` while the photo opens.
@@ -994,7 +995,11 @@ impl Editor {
             manage_profiles,
             browse_looks,
             profile_hovered,
+            auto_straighten,
         } = requests;
+        if auto_straighten {
+            self.start_auto_straighten();
+        }
         if let Some(kind) = auto_request {
             self.start_auto(kind);
         }
@@ -1376,75 +1381,162 @@ fn row_contents<R>(ui: &mut egui::Ui, rect: Rect, add: impl FnOnce(&mut egui::Ui
     )
     .inner
 }
+/// The Crop panel's Orientation row (Rotate Left/Right, Flip H/V), shared with
+/// Favorites so it works without opening the Crop overlay.
+pub(super) fn orientation_row(ui: &mut egui::Ui, r: &mut Recipe) {
+    control_row(ui, "Orientation", |ui| {
+        use crate::model::orientation::{Mirror, QuarterTurn, mirror, turn};
+        let w = (ui.available_width() - 3. * 4.) / 4.;
+        for (icon, tip, apply) in [
+            (
+                Icon::RotateLeft,
+                "Rotate left",
+                (|r| turn(r, QuarterTurn::Left)) as fn(&mut Recipe),
+            ),
+            (Icon::RotateRight, "Rotate right", |r| {
+                turn(r, QuarterTurn::Right)
+            }),
+            (Icon::FlipHorizontal, "Flip horizontal", |r| {
+                mirror(r, Mirror::Horizontal)
+            }),
+            (Icon::FlipVertical, "Flip vertical", |r| {
+                mirror(r, Mirror::Vertical)
+            }),
+        ] {
+            if crop_icon_button(ui, icon, w, tip).clicked() {
+                apply(r);
+            }
+        }
+    });
+}
+
+/// The Crop panel's Straighten slider + Ruler + Auto row, shared with
+/// Favorites. Returns true when the Auto button was clicked.
+pub(super) fn straighten_controls(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    r: &mut Recipe,
+    view: &mut crate::app::develop::state::ViewState,
+    analysing: bool,
+) -> bool {
+    let mut auto_clicked = false;
+    crate::model::edit::change_setting(r, ParameterId::Straighten, None, |r| {
+        setting_slider(ui, step, ParameterId::Straighten, &mut r.straighten, 0.)
+    });
+    control_row(ui, "Straighten", |ui| {
+        let w = (ui.available_width() - 4.) / 2.;
+        let armed = view.ruler == Ruler::Armed;
+        if ui
+            .add_sized(
+                [w, CROP_CONTROL],
+                egui::Button::new("Ruler").selected(armed),
+            )
+            .on_hover_text(
+                "Drag along a horizon or vertical to level it · or Cmd-drag on the photo",
+            )
+            .clicked()
+        {
+            view.ruler = if armed { Ruler::Off } else { Ruler::Armed };
+        }
+        if ui
+            .add_enabled_ui(!analysing, |ui| {
+                ui.add_sized([w, CROP_CONTROL], egui::Button::new("Auto"))
+            })
+            .inner
+            .on_hover_text("Level the photo as Upright's Level would, by its angle alone")
+            .clicked()
+        {
+            auto_clicked = true;
+        }
+    });
+    auto_clicked
+}
+
+/// Defringe's Amount and hue range for one color (`0` = Purple, `1` = Green).
+/// Double-clicking a hue resets it to that color's own default range.
+pub(super) fn defringe_pair(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    e: &mut crate::model::effects::Effects,
+    i: usize,
+) {
+    let (name, hue) = if i == 0 {
+        ("Purple", [0.55, 0.9])
+    } else {
+        ("Green", [0.2, 0.5])
+    };
+    ui.push_id(("defringe", i), |ui| {
+        slider_with(
+            ui,
+            step,
+            &format!("{name} Amount"),
+            &mut e.defringe[i],
+            0. ..=1.,
+            0.,
+            Some((20., 0)),
+            None,
+        );
+        let defaults = crate::model::effects::DEFRINGE_RANGES[i];
+        let [lo, hi] = &mut e.defringe_ranges[i];
+        let colors = hue.map(|h| {
+            let c = crate::develop::color::hue_rgb(h).map(|v| (v * 180.) as u8);
+            Color32::from_rgb(c[0], c[1], c[2])
+        });
+        let low = slider_with(
+            ui,
+            step,
+            &format!("{name} Hue"),
+            lo,
+            0. ..=(*hi - 0.1).max(0.),
+            defaults[0],
+            None,
+            Some((colors[0], colors[1])),
+        );
+        let upper = format!("{name} Hue upper end");
+        let high = ui
+            .push_id("hi", |ui| {
+                slider_styled(
+                    ui,
+                    step,
+                    "",
+                    hi,
+                    (*lo + 0.1).min(1.)..=1.,
+                    defaults[1],
+                    SliderStyle {
+                        name: Some(&upper),
+                        gradient: Some((colors[0], colors[1])),
+                        ..SliderStyle::default()
+                    },
+                )
+            })
+            .inner;
+        // One range, as in Lightroom: resetting either end resets both, so the
+        // other end never keeps the default out of reach.
+        let events = [low, high];
+        if events.contains(&SliderEvent::Peeked) {
+            [*lo, *hi] = defaults;
+        }
+        if events.contains(&SliderEvent::Reset) {
+            [*lo, *hi] = defaults;
+            // Named after the whole range, not the end the slider clamped.
+            step.name(
+                format!("Defringe {name} Hue"),
+                format!("{:.0} / {:.0}", defaults[0] * 100., defaults[1] * 100.),
+            );
+        }
+    });
+}
+
 /// Defringe's Amount and hue range for Purple, then Green. Double-clicking a hue
 /// resets it to that color's own default range.
+#[cfg(test)]
 pub(in crate::app) fn defringe_sliders(
     ui: &mut egui::Ui,
     step: &mut StepName,
     e: &mut crate::model::effects::Effects,
 ) {
-    for (i, name, hue) in [(0, "Purple", [0.55, 0.9]), (1, "Green", [0.2, 0.5])] {
-        ui.push_id(("defringe", i), |ui| {
-            slider_with(
-                ui,
-                step,
-                &format!("{name} Amount"),
-                &mut e.defringe[i],
-                0. ..=1.,
-                0.,
-                Some((20., 0)),
-                None,
-            );
-            let defaults = crate::model::effects::DEFRINGE_RANGES[i];
-            let [lo, hi] = &mut e.defringe_ranges[i];
-            let colors = hue.map(|h| {
-                let c = crate::develop::color::hue_rgb(h).map(|v| (v * 180.) as u8);
-                Color32::from_rgb(c[0], c[1], c[2])
-            });
-            let low = slider_with(
-                ui,
-                step,
-                &format!("{name} Hue"),
-                lo,
-                0. ..=(*hi - 0.1).max(0.),
-                defaults[0],
-                None,
-                Some((colors[0], colors[1])),
-            );
-            let upper = format!("{name} Hue upper end");
-            let high = ui
-                .push_id("hi", |ui| {
-                    slider_styled(
-                        ui,
-                        step,
-                        "",
-                        hi,
-                        (*lo + 0.1).min(1.)..=1.,
-                        defaults[1],
-                        SliderStyle {
-                            name: Some(&upper),
-                            gradient: Some((colors[0], colors[1])),
-                            ..SliderStyle::default()
-                        },
-                    )
-                })
-                .inner;
-            // One range, as in Lightroom: resetting either end resets both, so the
-            // other end never keeps the default out of reach.
-            let events = [low, high];
-            if events.contains(&SliderEvent::Peeked) {
-                [*lo, *hi] = defaults;
-            }
-            if events.contains(&SliderEvent::Reset) {
-                [*lo, *hi] = defaults;
-                // Named after the whole range, not the end the slider clamped.
-                step.name(
-                    format!("Defringe {name} Hue"),
-                    format!("{:.0} / {:.0}", defaults[0] * 100., defaults[1] * 100.),
-                );
-            }
-        });
-    }
+    defringe_pair(ui, step, e, 0);
+    defringe_pair(ui, step, e, 1);
 }
 fn eyedropper_icon(painter: &egui::Painter, c: Pos2, strong: bool) {
     let color = theme::palette(painter.ctx()).tone(if strong { Tone::STRONG } else { Tone::LABEL });

@@ -59,6 +59,8 @@ pub(super) enum Action {
     /// The pointer is on this profile (`None`: the camera matrix) in the open
     /// Profile menu. A frame without it ends the menu's preview.
     ProfileHovered(Option<Arc<CameraProfile>>),
+    /// Level the photo automatically from the Straighten controls.
+    AutoStraighten,
 }
 
 /// The actions of one frame's panels, one of each kind (the last asked), which
@@ -86,6 +88,7 @@ pub(super) struct Requests {
     pub manage_profiles: bool,
     pub browse_looks: bool,
     pub profile_hovered: Option<Option<Arc<CameraProfile>>>,
+    pub auto_straighten: bool,
 }
 
 impl Requests {
@@ -114,6 +117,7 @@ impl Requests {
                 Action::ManageProfiles => self.manage_profiles = true,
                 Action::BrowseLooks => self.browse_looks = true,
                 Action::ProfileHovered(profile) => self.profile_hovered = Some(profile),
+                Action::AutoStraighten => self.auto_straighten = true,
             }
         }
     }

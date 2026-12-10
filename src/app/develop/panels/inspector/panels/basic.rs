@@ -1,8 +1,8 @@
 //! The Basic panel: Auto, Treatment, Profile (with its imports, the community
 //! profile offer and Fit Camera Look), White Balance, Tone and Presence.
 use super::super::{
-    SWITCH, SWITCH_TRACK_INSET, basic_control, eyedropper_icon, profile_menu, profile_offer,
-    stacked_control, subheading, switch_row,
+    SWITCH, SWITCH_TRACK_INSET, basic_control, control_row, eyedropper_icon, favorites,
+    profile_menu, profile_offer, stacked_control, subheading, switch_row,
 };
 use super::Action;
 use crate::app::develop::clipping;
@@ -64,408 +64,75 @@ pub(in crate::app::develop::panels::inspector) fn show(
     facts: &View<'_>,
     palette: &theme::Palette,
 ) -> Vec<Action> {
-    let View {
-        metadata,
-        profiles,
-        profile_errors,
-        profile_groups,
-        menu_choices,
-        adobe,
-        community_profiles,
-        community_offer,
-        pending_treatment,
-        auto_ready,
-        auto_in_effect,
-        can_fit_camera_look,
-        fit_camera_look_unavailable,
-        hdr,
-        hdr_second,
-    } = *facts;
-    // A JPEG, TIFF or PNG: its Embedded profile, and relative white balance.
+    let metadata = facts.metadata;
     let rendered = metadata.is_some_and(|m| m.is_rendered());
     let mut actions = Vec::new();
     if adjustment_section(ui, step, "Basic", |ui, step| {
-        // Lightroom's Treatment, above the profile, as a Black & White switch; V
-        // turns it too. HDR's switch shares the row, as Lightroom's HDR button
-        // shares Treatment's.
-        // A conversion waiting for the photo to decode shows as made.
-        let shown = pending_treatment.unwrap_or_else(|| r.treatment());
-        let mut treatment = shown;
-        // Raws, and HDR files; an SDR JPEG, PNG or TIFF has no HDR to give. Before
-        // its metadata is read, a photo is checked as a raw, as it was before.
-        let raw = Metadata::default();
-        let hdr_photo = metadata.filter(|m| !m.is_rendered() || m.hdr_source.is_some());
-        let offers_hdr = metadata.is_none() || hdr_photo.is_some();
-        ui.add_space(space::S);
-        let (row, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), size::FIELD), Sense::hover());
-        let black_white = treatment == Treatment::BlackWhite;
-        if labelled_switch(
+        let treat_row = ui.scope(|ui| show_treatment(ui, r, view, facts, &mut actions));
+        favorites::favorite_menu(
             ui,
-            row,
-            false,
-            black_white,
-            "Black & White",
-            "Convert the photo to black and white · V",
-        ) {
-            treatment = if black_white {
-                Treatment::Color
-            } else {
-                Treatment::BlackWhite
-            };
-        }
-        if offers_hdr
-            && labelled_switch(
-                ui,
-                row,
-                true,
-                r.hdr.enabled,
-                "HDR",
-                "Edit in HDR: highlights above white are kept for HDR exports. \
-                 The photo is shown as its SDR rendition.",
-            )
-        {
-            r.hdr.enabled = !r.hdr.enabled;
-        }
-        if treatment != shown {
-            actions.push(Action::Treatment(treatment));
-        }
-        if offers_hdr {
-            let mut visualize = view.visualize_hdr;
-            hdr_options(
-                ui,
-                r,
-                &mut view.sdr_preview,
-                &mut visualize,
-                hdr_photo.unwrap_or(&raw),
-                hdr,
-                hdr_second,
-            );
-            view.set_visualize_hdr(visualize);
-        } else {
-            // Beside a reference photo in HDR, still say what it shows.
-            second_side_note(ui, false, hdr_second);
-        }
-        let old_profile = r.profile.clone();
-        // Without a profile the matrix path renders through the DNG default look.
-        let matrix = "Default (camera matrix)";
-        stacked_control(ui, "Profile", |ui| {
-            // Browse looks sits at the drop-down's right, as wide as it is tall.
-            let side = crate::app::ui::widgets::DROPDOWN_HEIGHT;
-            let browse = side + ui.spacing().item_spacing.x;
-            let menu_width = (ui.available_width() - browse).max(0.);
-            ui.allocate_ui(Vec2::new(menu_width, side), |ui| {
-                crate::app::ui::widgets::named_menu(crate::app::ui::widgets::dropdown(ui, "camera-profile")
-                    .width(menu_width)
-                    // Leave room for the import actions as well as the profiles.
-                    .height(size::MENU * 12.)
-                    .selected_text(r.profile.as_ref().map_or_else(
-                        || matrix.to_owned(),
-                        |p| profile_groups.entry(p).title,
-                    ))
-                    .show_ui(ui, |ui| {
-                    if !rendered && ui.selectable_value(&mut r.profile, None, matrix).hovered() {
-                        actions.push(Action::ProfileHovered(None));
-                    }
-                    if let Some(profile) = profile_menu::items(
-                        ui,
-                        &mut r.profile,
-                        profiles,
-                        profile_groups,
-                        menu_choices,
-                    ) {
-                        actions.push(Action::ProfileHovered(Some(profile)));
-                    }
-                    if rendered {
-                        return;
-                    }
-                    ui.separator();
-                    if community_profiles
-                        && ui
-                            .button("Show community profiles for this camera")
-                            .on_hover_text("Free camera profiles made for this camera by other projects, which you can download and apply")
-                            .clicked()
-                    {
-                        actions.push(Action::ShowCommunityProfiles);
-                        ui.close();
-                    }
-                    if !adobe.is_empty()
-                        && ui
-                            .button("Import Adobe profiles for this camera")
-                            .on_hover_text(format!(
-                                "Adds Adobe Standard and the Camera Matching profiles from Lightroom's installation ({} files), which Adobe Color and the other Adobe looks build on.",
-                                adobe.len()
-                            ))
-                            .clicked()
-                    {
-                        actions.push(Action::ImportAdobe);
-                        ui.close();
-                    }
-                    if ui
-                        .button("Import profiles…")
-                        .on_hover_text("Import DCP camera profiles and XMP look profiles. Select the matching base DCP and XMP together.")
-                        .clicked()
-                    {
-                        actions.push(Action::ImportProfiles);
-                        ui.close();
-                    }
-                    if ui
-                        .button("Import profiles from folder…")
-                        .on_hover_text("Import every DCP profile and XMP look in a folder and its subfolders")
-                        .clicked()
-                    {
-                        actions.push(Action::ImportFolder(ImportKind::CameraProfiles));
-                        ui.close();
-                    }
-                    if ui
-                        .button("Import LUTs…")
-                        .on_hover_text("Import .cube and HaldCLUT .png LUTs as looks, choosing the color space they expect first")
-                        .clicked()
-                    {
-                        actions.push(Action::ImportLuts);
-                        ui.close();
-                    }
-                    if ui
-                        .button("Manage Profiles…")
-                        .on_hover_text("Rename, regroup or remove imported profiles and LUTs, hide groups from this menu and choose favorites")
-                        .clicked()
-                    {
-                        actions.push(Action::ManageProfiles);
-                        ui.close();
-                    }
-                    ui.separator();
-                    let mut fit = ui
-                        .add_enabled(can_fit_camera_look, egui::Button::new("Fit Camera Look"))
-                        .on_hover_text("Fits a look to this photo's own JPEG preview, the camera's rendering of it, and uses it as the profile: Camera Look (fitted). It is saved with the edit; fitting again makes a new one.");
-                    if let Some(why) = fit_camera_look_unavailable {
-                        fit = fit.on_disabled_hover_text(why);
-                    }
-                    if fit.clicked() {
-                        actions.push(Action::FitCameraLook);
-                        ui.close();
-                    }
-                    }), "Profile");
-            });
-            if browse_looks_button(ui, side)
-                .on_hover_text("Browse looks: every profile and look as a thumbnail of this photo")
-                .clicked()
-            {
-                actions.push(Action::BrowseLooks);
-            }
-        });
-        if let Some(offer) = community_offer
-            && let Some(action) = profile_offer::card(ui, offer)
-        {
-            actions.push(Action::Offer(action));
-        }
-        // Lightroom's Profile Amount, under the profile. It shows only for a profile
-        // that has one; Lightroom shows it dimmed for the others instead.
-        if r.profile.as_ref().is_some_and(|p| p.supports_amount()) {
-            ui.push_id("profile-amount", |ui| {
-                slider_with(
-                    ui,
-                    step,
-                    "Amount",
-                    &mut r.profile_amount,
-                    0. ..=2.,
-                    1.,
-                    Some((100., 0)),
-                    None,
-                )
-            });
-        }
-        if !profile_errors.is_empty() {
-            // Under the controls where both the note and (when shown) the
-            // import button fit there, and from the panel's edge in a narrow
-            // panel; the note keeps to its button and wraps if even that is
-            // too narrow.
-            const IMPORT: &str = "Import Adobe base profile";
-            let note = format!("{} profiles unavailable", profile_errors.len());
-            let note_width = ui
-                .painter()
-                .layout_no_wrap(
-                    note.clone(),
-                    egui::TextStyle::Small.resolve(ui.style()),
-                    egui::Color32::PLACEHOLDER,
-                )
-                .size()
-                .x;
-            let needed = if adobe.is_empty() {
-                note_width
-            } else {
-                note_width.max(crate::app::ui::widgets::button_width(ui, IMPORT))
-            };
-            let indent = if control_left(ui) + needed <= ui.available_width() {
-                control_left(ui)
-            } else {
-                0.
-            };
-            ui.horizontal(|ui| {
-                if indent > 0. {
-                    ui.add_space(indent);
-                }
-                ui.add(egui::Label::new(egui::RichText::new(note).small()).wrap())
-                    .on_hover_text(profile_errors.join("\n"));
-            });
-            // On a line of its own, so it never widens the panel.
-            if !adobe.is_empty() {
-                ui.horizontal(|ui| {
-                    if indent > 0. {
-                        ui.add_space(indent);
-                    }
-                    if ui.add(egui::Button::new(IMPORT).small().wrap()).clicked() {
-                        actions.push(Action::ImportAdobe);
-                    }
-                });
-            }
-        }
-        if old_profile != r.profile {
-            // The menu chose into the settings; the choice is made again as every
-            // other place makes it.
-            let chosen = std::mem::replace(&mut r.profile, old_profile.clone());
-            r.choose_profile(chosen, metadata);
-            if metadata.is_some() {
-                actions.push(Action::ProfileChanged(old_profile));
-            }
-        }
+            treat_row.response.rect,
+            &mut view.favorites,
+            crate::session::FavoriteControl::Treatment,
+        );
+        let prof_row = ui.scope(|ui| show_profile(ui, step, r, facts, &mut actions));
+        favorites::favorite_menu(
+            ui,
+            prof_row.response.rect,
+            &mut view.favorites,
+            crate::session::FavoriteControl::Profile,
+        );
         // White balance is its own group below the profile, as in Lightroom.
         ui.add_space(space::L);
-        let as_shot = metadata.map(|m| {
-            let mut shot = r.clone();
-            shot.reset_white_balance(m);
-            (shot.temperature, shot.tint)
-        });
         let photo = metadata;
         // A monochrome photo has no white balance: Lightroom disables it.
         let white_balance = basic_keys::enabled(ParameterId::Temperature, photo);
         ui.add_enabled_ui(white_balance, |ui| {
-            stacked_control(ui, "White balance", |ui| {
-                // A rendered file's white balance is relative Temp and Tint, which
-                // Auto records too; As Shot is 0 and 0.
-                let (current, as_shot) = if rendered {
-                    (
-                        (r.incremental_temperature, r.incremental_tint),
-                        Some((0., 0.)),
-                    )
-                } else {
-                    ((r.temperature, r.tint), as_shot)
-                };
-                let near = |(t, n): (f32, f32)| {
-                    (t - current.0).abs() < 1. && (n - current.1).abs() < 0.5
-                };
-                let selected = if r.auto_white_balance.is_some_and(|[t, n]| near((t, n))) {
-                    "Auto"
-                } else if as_shot.is_some_and(near) {
-                    "As Shot"
-                } else if rendered {
-                    "Custom"
-                } else {
-                    NamedWhiteBalance::ALL
-                        .into_iter()
-                        .find(|w| near((w.values().temperature, w.values().tint)))
-                        .map_or("Custom", NamedWhiteBalance::name)
-                };
-                // The selector shares the caption line above the full-width menu.
-                let rect = Rect::from_center_size(
-                    Pos2::new(
-                        ui.max_rect().right() - 13.,
-                        ui.max_rect().top() - 15.,
-                    ),
-                    Vec2::new(26., 20.),
-                );
-                let response = ui.interact(rect, ui.id().with("wb-selector"), Sense::click());
-                let picking = view.is(Tool::WhiteBalance);
-                if picking || response.hovered() {
-                    ui.painter().rect_filled(
-                        rect,
-                        3.,
-                        palette.tone(if picking {
-                            Tone::PRESSED
-                        } else {
-                            Tone::OUTLINE
-                        }),
-                    );
-                }
-                eyedropper_icon(ui.painter(), rect.center(), picking || response.hovered());
-                if response
-                    .on_hover_text(
-                        "White balance selector (W): click a neutral area of the photo",
-                    )
-                    .clicked()
-                {
-                    view.toggle(Tool::WhiteBalance);
-                }
-                crate::app::ui::widgets::named_menu(crate::app::ui::widgets::dropdown(ui, "white-balance")
-                    .width(ui.available_width())
-                    .selected_text(selected)
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(selected == "As Shot", "As Shot")
-                            .clicked()
-                            && let Some(m) = metadata
-                        {
-                            r.wb = [1.; 3];
-                            r.reset_white_balance(m);
-                        }
-                        if ui
-                            .add_enabled(
-                                auto_ready,
-                                egui::Button::selectable(selected == "Auto", "Auto"),
-                            )
-                            .on_hover_text("Make the photo's near-neutral areas neutral")
-                            .clicked()
-                        {
-                            actions.push(Action::Auto(AutoKind::WhiteBalance));
-                        }
-                        // Kelvin presets are for RAW files, as in Lightroom.
-                        let named = if rendered {
-                            &[][..]
-                        } else {
-                            &NamedWhiteBalance::ALL[..]
-                        };
-                        // A fitted matrix base reads As Shot as D65 whatever the
-                        // light: its temperatures are relative, so named whites
-                        // would be wrong (imported XMP keeps them as written).
-                        let uncalibrated = r
-                            .profile
-                            .as_ref()
-                            .is_some_and(|p| crate::camera_profiles::fitted::is_uncalibrated_base(p));
-                        for &named in named {
-                            if ui
-                                .add_enabled(
-                                    !uncalibrated,
-                                    egui::Button::selectable(selected == named.name(), named.name()),
-                                )
-                                .on_disabled_hover_text("This photo has no color data of its own: its Camera Look (fitted) knows the white as shot, not the light's temperature. As Shot, Auto, the selector and Temp and Tint still work.")
-                                .clicked()
-                                && let Some(m) = metadata
-                            {
-                                let values = named.values();
-                                r.temperature = values.temperature;
-                                r.tint = values.tint;
-                                r.update_wb(m);
-                                r.auto_white_balance = None;
-                            }
-                        }
-                        ui.add_enabled(
-                            false,
-                            egui::Button::selectable(selected == "Custom", "Custom"),
-                        );
-                    }), "White balance");
+            let wb_row = ui.scope(|ui| {
+                show_white_balance_picker(ui, r, view, facts, palette, &mut actions);
             });
-            let moved = view.slider_keys.moved();
-            let selected = &mut view.selected_setting;
-            if rendered {
-                let (temp, tint) = (
+            favorites::favorite_menu(
+                ui,
+                wb_row.response.rect,
+                &mut view.favorites,
+                crate::session::FavoriteControl::WhiteBalance,
+            );
+            let (temp_id, temp_default, tint_id) = if rendered {
+                (
                     ParameterId::IncrementalTemperature,
+                    0.,
                     ParameterId::IncrementalTint,
-                );
-                basic_control(ui, step, r, temp, 0., photo, selected, moved);
-                basic_control(ui, step, r, tint, 0., photo, selected, moved);
+                )
             } else {
-                basic_control(ui, step, r, ParameterId::Temperature, 6500., photo, selected, moved);
-                basic_control(ui, step, r, ParameterId::Tint, 0., photo, selected, moved);
-            }
+                (ParameterId::Temperature, 6500., ParameterId::Tint)
+            };
+            let temp_row = ui.scope(|ui| {
+                show_basic_slider(
+                    ui,
+                    step,
+                    r,
+                    view,
+                    temp_id,
+                    temp_default,
+                    photo,
+                    &mut actions,
+                );
+            });
+            favorites::favorite_menu(
+                ui,
+                temp_row.response.rect,
+                &mut view.favorites,
+                crate::session::FavoriteControl::Temp,
+            );
+            let tint_row = ui.scope(|ui| {
+                show_basic_slider(ui, step, r, view, tint_id, 0., photo, &mut actions);
+            });
+            favorites::favorite_menu(
+                ui,
+                tint_row.response.rect,
+                &mut view.favorites,
+                crate::session::FavoriteControl::Tint,
+            );
         });
         // Auto at the Tone heading's end, as in Lightroom, styled as the
         // toolbar's Before and Clipping.
@@ -480,7 +147,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 .max_rect(heading)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
             |ui| {
-                let tip = if auto_in_effect {
+                let tip = if facts.auto_in_effect {
                     "Auto settings are applied".to_owned()
                 } else {
                     format!("Set the tone sliders automatically · {shortcut}")
@@ -490,13 +157,27 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     "Auto",
                     Vec2::new(52., size::CONTROL + 2.),
                     false,
-                    auto_ready && !auto_in_effect,
+                    facts.auto_ready && !facts.auto_in_effect,
                     0,
                 );
                 if auto.on_hover_text(tip).clicked() {
                     actions.push(Action::Auto(AutoKind::Settings));
                 }
             },
+        );
+        favorites::favorite_group_menu(
+            ui,
+            heading,
+            &mut view.favorites,
+            "Tone",
+            &[
+                crate::session::FavoriteControl::Exposure,
+                crate::session::FavoriteControl::Contrast,
+                crate::session::FavoriteControl::Highlights,
+                crate::session::FavoriteControl::Shadows,
+                crate::session::FavoriteControl::Whites,
+                crate::session::FavoriteControl::Blacks,
+            ],
         );
         for id in [
             ParameterId::Exposure,
@@ -506,30 +187,32 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ParameterId::Whites,
             ParameterId::Blacks,
         ] {
-            let moved = view.slider_keys.moved();
-            let (auto, event) = basic_control(
-                ui,
-                step,
-                r,
-                id,
-                0.,
-                photo,
-                &mut view.selected_setting,
-                moved,
-            );
-            if let Some(slider) = auto {
-                actions.push(Action::Auto(AutoKind::Slider(slider)));
-            }
-            // Lightroom's threshold view while the slider is held with Alt; when
-            // Develop's detail pass stops drawing it, `Editor::draw` clears
-            // `view.alt_view` (`src/app/shell/workspace.rs`).
-            if event == SliderEvent::AltHeld
-                && let Some(side) = clipping::threshold_side(id)
-            {
-                view.alt_view = Some(AltView::Threshold(side));
+            let row = ui.scope(|ui| {
+                let event = show_basic_slider(ui, step, r, view, id, 0., photo, &mut actions);
+                if event == SliderEvent::AltHeld
+                    && let Some(side) = clipping::threshold_side(id)
+                {
+                    view.alt_view = Some(AltView::Threshold(side));
+                }
+            });
+            if let Some(fav) = favorites::basic_favorite(id) {
+                favorites::favorite_menu(ui, row.response.rect, &mut view.favorites, fav);
             }
         }
-        subheading(ui, "Presence");
+        let pres_heading = subheading(ui, "Presence");
+        favorites::favorite_group_menu(
+            ui,
+            pres_heading,
+            &mut view.favorites,
+            "Presence",
+            &[
+                crate::session::FavoriteControl::Texture,
+                crate::session::FavoriteControl::Clarity,
+                crate::session::FavoriteControl::Dehaze,
+                crate::session::FavoriteControl::Vibrance,
+                crate::session::FavoriteControl::Saturation,
+            ],
+        );
         for id in [
             ParameterId::Texture,
             ParameterId::Clarity,
@@ -537,18 +220,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ParameterId::Vibrance,
             ParameterId::Saturation,
         ] {
-            let moved = view.slider_keys.moved();
-            if let (Some(slider), _) = basic_control(
-                ui,
-                step,
-                r,
-                id,
-                0.,
-                photo,
-                &mut view.selected_setting,
-                moved,
-            ) {
-                actions.push(Action::Auto(AutoKind::Slider(slider)));
+            let row = ui.scope(|ui| {
+                show_basic_slider(ui, step, r, view, id, 0., photo, &mut actions);
+            });
+            if let Some(fav) = favorites::basic_favorite(id) {
+                favorites::favorite_menu(ui, row.response.rect, &mut view.favorites, fav);
             }
         }
     }) {
@@ -577,6 +253,469 @@ pub(in crate::app::develop::panels::inspector) fn show(
         r.blacks = 0.;
     }
     actions
+}
+
+/// Draws Basic's Treatment (Black & White + HDR) switches and HDR options,
+/// shared with Favorites.
+pub(in crate::app::develop::panels::inspector) fn show_treatment(
+    ui: &mut egui::Ui,
+    r: &mut Recipe,
+    view: &mut ViewState,
+    facts: &View<'_>,
+    actions: &mut Vec<Action>,
+) {
+    let View {
+        metadata,
+        pending_treatment,
+        hdr,
+        hdr_second,
+        ..
+    } = *facts;
+    let shown = pending_treatment.unwrap_or_else(|| r.treatment());
+    let mut treatment = shown;
+    let raw = Metadata::default();
+    let hdr_photo = metadata.filter(|m| !m.is_rendered() || m.hdr_source.is_some());
+    let offers_hdr = metadata.is_none() || hdr_photo.is_some();
+    ui.add_space(space::S);
+    let (row, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), size::FIELD), Sense::hover());
+    let black_white = treatment == Treatment::BlackWhite;
+    if labelled_switch(
+        ui,
+        row,
+        false,
+        black_white,
+        "Black & White",
+        "Convert the photo to black and white · V",
+    ) {
+        treatment = if black_white {
+            Treatment::Color
+        } else {
+            Treatment::BlackWhite
+        };
+    }
+    if offers_hdr
+        && labelled_switch(
+            ui,
+            row,
+            true,
+            r.hdr.enabled,
+            "HDR",
+            "Edit in HDR: highlights above white are kept for HDR exports. \
+             The photo is shown as its SDR rendition.",
+        )
+    {
+        r.hdr.enabled = !r.hdr.enabled;
+    }
+    if treatment != shown {
+        actions.push(Action::Treatment(treatment));
+    }
+    if offers_hdr {
+        let mut visualize = view.visualize_hdr;
+        hdr_options(
+            ui,
+            r,
+            &mut view.sdr_preview,
+            &mut visualize,
+            hdr_photo.unwrap_or(&raw),
+            hdr,
+            hdr_second,
+        );
+        view.set_visualize_hdr(visualize);
+    } else {
+        second_side_note(ui, false, hdr_second);
+    }
+}
+
+/// Draws Basic's Profile dropdown, Browse Looks button, Profile Amount slider
+/// and community/import offers, shared with Favorites.
+pub(in crate::app::develop::panels::inspector) fn show_profile(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    r: &mut Recipe,
+    facts: &View<'_>,
+    actions: &mut Vec<Action>,
+) {
+    let View {
+        metadata,
+        profiles,
+        profile_errors,
+        profile_groups,
+        menu_choices,
+        adobe,
+        community_profiles,
+        community_offer,
+        can_fit_camera_look,
+        fit_camera_look_unavailable,
+        ..
+    } = *facts;
+    let rendered = metadata.is_some_and(|m| m.is_rendered());
+    let old_profile = r.profile.clone();
+    let matrix = "Default (camera matrix)";
+    stacked_control(ui, "Profile", |ui| {
+        let side = crate::app::ui::widgets::DROPDOWN_HEIGHT;
+        let browse = side + ui.spacing().item_spacing.x;
+        let menu_width = (ui.available_width() - browse).max(0.);
+        ui.allocate_ui(Vec2::new(menu_width, side), |ui| {
+            crate::app::ui::widgets::named_menu(
+                crate::app::ui::widgets::dropdown(ui, "camera-profile")
+                    .width(menu_width)
+                    .height(size::MENU * 12.)
+                    .selected_text(r.profile.as_ref().map_or_else(
+                        || matrix.to_owned(),
+                        |p| profile_groups.entry(p).title,
+                    ))
+                    .show_ui(ui, |ui| {
+                        if !rendered
+                            && ui.selectable_value(&mut r.profile, None, matrix).hovered()
+                        {
+                            actions.push(Action::ProfileHovered(None));
+                        }
+                        if let Some(profile) = profile_menu::items(
+                            ui,
+                            &mut r.profile,
+                            profiles,
+                            profile_groups,
+                            menu_choices,
+                        ) {
+                            actions.push(Action::ProfileHovered(Some(profile)));
+                        }
+                        if rendered {
+                            return;
+                        }
+                        ui.separator();
+                        if community_profiles
+                            && ui
+                                .button("Show community profiles for this camera")
+                                .on_hover_text("Free camera profiles made for this camera by other projects, which you can download and apply")
+                                .clicked()
+                        {
+                            actions.push(Action::ShowCommunityProfiles);
+                            ui.close();
+                        }
+                        if !adobe.is_empty()
+                            && ui
+                                .button("Import Adobe profiles for this camera")
+                                .on_hover_text(format!(
+                                    "Adds Adobe Standard and the Camera Matching profiles from Lightroom's installation ({} files), which Adobe Color and the other Adobe looks build on.",
+                                    adobe.len()
+                                ))
+                                .clicked()
+                        {
+                            actions.push(Action::ImportAdobe);
+                            ui.close();
+                        }
+                        if ui
+                            .button("Import profiles…")
+                            .on_hover_text("Import DCP camera profiles and XMP look profiles. Select the matching base DCP and XMP together.")
+                            .clicked()
+                        {
+                            actions.push(Action::ImportProfiles);
+                            ui.close();
+                        }
+                        if ui
+                            .button("Import profiles from folder…")
+                            .on_hover_text("Import every DCP profile and XMP look in a folder and its subfolders")
+                            .clicked()
+                        {
+                            actions.push(Action::ImportFolder(ImportKind::CameraProfiles));
+                            ui.close();
+                        }
+                        if ui
+                            .button("Import LUTs…")
+                            .on_hover_text("Import .cube and HaldCLUT .png LUTs as looks, choosing the color space they expect first")
+                            .clicked()
+                        {
+                            actions.push(Action::ImportLuts);
+                            ui.close();
+                        }
+                        if ui
+                            .button("Manage Profiles…")
+                            .on_hover_text("Rename, regroup or remove imported profiles and LUTs, hide groups from this menu and choose favorites")
+                            .clicked()
+                        {
+                            actions.push(Action::ManageProfiles);
+                            ui.close();
+                        }
+                        ui.separator();
+                        let mut fit = ui
+                            .add_enabled(can_fit_camera_look, egui::Button::new("Fit Camera Look"))
+                            .on_hover_text("Fits a look to this photo's own JPEG preview, the camera's rendering of it, and uses it as the profile: Camera Look (fitted). It is saved with the edit; fitting again makes a new one.");
+                        if let Some(why) = fit_camera_look_unavailable {
+                            fit = fit.on_disabled_hover_text(why);
+                        }
+                        if fit.clicked() {
+                            actions.push(Action::FitCameraLook);
+                            ui.close();
+                        }
+                    }),
+                "Profile",
+            );
+        });
+        if browse_looks_button(ui, side)
+            .on_hover_text("Browse looks: every profile and look as a thumbnail of this photo")
+            .clicked()
+        {
+            actions.push(Action::BrowseLooks);
+        }
+    });
+    if let Some(offer) = community_offer
+        && let Some(action) = profile_offer::card(ui, offer)
+    {
+        actions.push(Action::Offer(action));
+    }
+    if r.profile.as_ref().is_some_and(|p| p.supports_amount()) {
+        ui.push_id("profile-amount", |ui| {
+            slider_with(
+                ui,
+                step,
+                "Amount",
+                &mut r.profile_amount,
+                0. ..=2.,
+                1.,
+                Some((100., 0)),
+                None,
+            )
+        });
+    }
+    if !profile_errors.is_empty() {
+        const IMPORT: &str = "Import Adobe base profile";
+        let note = format!("{} profiles unavailable", profile_errors.len());
+        let note_width = ui
+            .painter()
+            .layout_no_wrap(
+                note.clone(),
+                egui::TextStyle::Small.resolve(ui.style()),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x;
+        let needed = if adobe.is_empty() {
+            note_width
+        } else {
+            note_width.max(crate::app::ui::widgets::button_width(ui, IMPORT))
+        };
+        let indent = if control_left(ui) + needed <= ui.available_width() {
+            control_left(ui)
+        } else {
+            0.
+        };
+        ui.horizontal(|ui| {
+            if indent > 0. {
+                ui.add_space(indent);
+            }
+            ui.add(egui::Label::new(egui::RichText::new(note).small()).wrap())
+                .on_hover_text(profile_errors.join("\n"));
+        });
+        if !adobe.is_empty() {
+            ui.horizontal(|ui| {
+                if indent > 0. {
+                    ui.add_space(indent);
+                }
+                if ui.add(egui::Button::new(IMPORT).small().wrap()).clicked() {
+                    actions.push(Action::ImportAdobe);
+                }
+            });
+        }
+    }
+    if old_profile != r.profile {
+        let chosen = std::mem::replace(&mut r.profile, old_profile.clone());
+        r.choose_profile(chosen, metadata);
+        if metadata.is_some() {
+            actions.push(Action::ProfileChanged(old_profile));
+        }
+    }
+}
+
+/// Draws Basic's White balance preset menu and eyedropper, shared with Favorites.
+pub(in crate::app::develop::panels::inspector) fn show_white_balance_picker(
+    ui: &mut egui::Ui,
+    r: &mut Recipe,
+    view: &mut ViewState,
+    facts: &View<'_>,
+    palette: &theme::Palette,
+    actions: &mut Vec<Action>,
+) {
+    let metadata = facts.metadata;
+    let rendered = metadata.is_some_and(|m| m.is_rendered());
+    let as_shot = metadata.map(|m| {
+        let mut shot = r.clone();
+        shot.reset_white_balance(m);
+        (shot.temperature, shot.tint)
+    });
+    let white_balance = basic_keys::enabled(ParameterId::Temperature, metadata);
+    ui.add_enabled_ui(white_balance, |ui| {
+        stacked_control(ui, "White balance", |ui| {
+            let (current, as_shot) = if rendered {
+                (
+                    (r.incremental_temperature, r.incremental_tint),
+                    Some((0., 0.)),
+                )
+            } else {
+                ((r.temperature, r.tint), as_shot)
+            };
+            let near = |(t, n): (f32, f32)| {
+                (t - current.0).abs() < 1. && (n - current.1).abs() < 0.5
+            };
+            let selected = if r.auto_white_balance.is_some_and(|[t, n]| near((t, n))) {
+                "Auto"
+            } else if as_shot.is_some_and(near) {
+                "As Shot"
+            } else if rendered {
+                "Custom"
+            } else {
+                NamedWhiteBalance::ALL
+                    .into_iter()
+                    .find(|w| near((w.values().temperature, w.values().tint)))
+                    .map_or("Custom", NamedWhiteBalance::name)
+            };
+            let rect = Rect::from_center_size(
+                Pos2::new(ui.max_rect().right() - 13., ui.max_rect().top() - 15.),
+                Vec2::new(26., 20.),
+            );
+            let response = ui.interact(rect, ui.id().with("wb-selector"), Sense::click());
+            let picking = view.is(Tool::WhiteBalance);
+            if picking || response.hovered() {
+                ui.painter().rect_filled(
+                    rect,
+                    3.,
+                    palette.tone(if picking {
+                        Tone::PRESSED
+                    } else {
+                        Tone::OUTLINE
+                    }),
+                );
+            }
+            eyedropper_icon(ui.painter(), rect.center(), picking || response.hovered());
+            if response
+                .on_hover_text("White balance selector (W): click a neutral area of the photo")
+                .clicked()
+            {
+                view.toggle(Tool::WhiteBalance);
+            }
+            crate::app::ui::widgets::named_menu(
+                crate::app::ui::widgets::dropdown(ui, "white-balance")
+                    .width(ui.available_width())
+                    .selected_text(selected)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(selected == "As Shot", "As Shot")
+                            .clicked()
+                            && let Some(m) = metadata
+                        {
+                            r.wb = [1.; 3];
+                            r.reset_white_balance(m);
+                        }
+                        if ui
+                            .add_enabled(
+                                facts.auto_ready,
+                                egui::Button::selectable(selected == "Auto", "Auto"),
+                            )
+                            .on_hover_text("Make the photo's near-neutral areas neutral")
+                            .clicked()
+                        {
+                            actions.push(Action::Auto(AutoKind::WhiteBalance));
+                        }
+                        let named = if rendered {
+                            &[][..]
+                        } else {
+                            &NamedWhiteBalance::ALL[..]
+                        };
+                        let uncalibrated = r.profile.as_ref().is_some_and(|p| {
+                            crate::camera_profiles::fitted::is_uncalibrated_base(p)
+                        });
+                        for &named in named {
+                            if ui
+                                .add_enabled(
+                                    !uncalibrated,
+                                    egui::Button::selectable(
+                                        selected == named.name(),
+                                        named.name(),
+                                    ),
+                                )
+                                .on_disabled_hover_text("This photo has no color data of its own: its Camera Look (fitted) knows the white as shot, not the light's temperature. As Shot, Auto, the selector and Temp and Tint still work.")
+                                .clicked()
+                                && let Some(m) = metadata
+                            {
+                                let values = named.values();
+                                r.temperature = values.temperature;
+                                r.tint = values.tint;
+                                r.update_wb(m);
+                                r.auto_white_balance = None;
+                            }
+                        }
+                        ui.add_enabled(
+                            false,
+                            egui::Button::selectable(selected == "Custom", "Custom"),
+                        );
+                    }),
+                "White balance",
+            );
+        });
+    });
+}
+
+/// Draws a standalone Auto Tone row for Favorites.
+pub(in crate::app::develop::panels::inspector) fn show_auto_tone_row(
+    ui: &mut egui::Ui,
+    facts: &View<'_>,
+    actions: &mut Vec<Action>,
+) {
+    let shortcut = if cfg!(target_os = "macos") {
+        "⌘⇧U"
+    } else {
+        "Ctrl+Shift+U"
+    };
+    let tip = if facts.auto_in_effect {
+        "Auto settings are applied".to_owned()
+    } else {
+        format!("Set the tone sliders automatically · {shortcut}")
+    };
+    control_row(ui, "Tone", |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let auto = toolbar_action_sized(
+                ui,
+                "Auto",
+                Vec2::new(52., size::CONTROL + 2.),
+                false,
+                facts.auto_ready && !facts.auto_in_effect,
+                0,
+            );
+            if auto.on_hover_text(tip).clicked() {
+                actions.push(Action::Auto(AutoKind::Settings));
+            }
+        });
+    });
+}
+
+/// Draws a Basic slider with keyboard selection and Shift-double-click Auto,
+/// shared between Basic and Favorites.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app::develop::panels::inspector) fn show_basic_slider(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    r: &mut Recipe,
+    view: &mut ViewState,
+    id: ParameterId,
+    default: f32,
+    photo: Option<&Metadata>,
+    actions: &mut Vec<Action>,
+) -> SliderEvent {
+    let moved = view.slider_keys.moved();
+    let (auto, event) = basic_control(
+        ui,
+        step,
+        r,
+        id,
+        default,
+        photo,
+        &mut view.selected_setting,
+        moved,
+    );
+    if let Some(slider) = auto {
+        actions.push(Action::Auto(AutoKind::Slider(slider)));
+    }
+    event
 }
 
 /// What High Dynamic Range shows once the edit's HDR switch beside Treatment

@@ -1,6 +1,6 @@
 //! The Detail panel: Sharpening, Noise Reduction and AI Denoise
 //! (`inspector::ai_denoise`).
-use super::super::{PanelSwitch, ai_denoise, subheading};
+use super::super::{PanelSwitch, ai_denoise, favorites, subheading};
 use super::Action;
 use crate::app::develop::state::ViewState;
 use crate::app::develop::step_name::StepName;
@@ -10,6 +10,7 @@ use crate::model::operators::SharpeningSliders;
 use crate::model::panels::Panel;
 use crate::model::params::ParameterId;
 use crate::model::recipe::Recipe;
+use crate::session::FavoriteControl;
 use eframe::egui;
 
 /// Draws the panel; `ai_view` is what AI Denoise's controls show. A Sharpening
@@ -28,52 +29,141 @@ pub(in crate::app::develop::panels::inspector) fn show(
     if switched_section(ui, step, "Detail", &mut switch.state, |ui, step| {
         // Lightroom's Color noise reduction default for raw files.
         let color_default = 0.25;
-        let mut control = |ui: &mut egui::Ui, id: ParameterId, default: f32| {
-            setting_slider(ui, step, id, id.value_mut(r), default)
-        };
-        subheading(ui, "Sharpening");
-        for (id, default, preview) in [
+        let sharp_heading = subheading(ui, "Sharpening");
+        favorites::favorite_group_menu(
+            ui,
+            sharp_heading,
+            &mut view.favorites,
+            "Sharpening",
+            &[
+                FavoriteControl::SharpeningAmount,
+                FavoriteControl::SharpeningRadius,
+                FavoriteControl::SharpeningDetail,
+                FavoriteControl::SharpeningMasking,
+            ],
+        );
+        for (id, default, preview, fav) in [
             (
                 ParameterId::SharpeningAmount,
                 sharpening.amount,
                 SharpeningPreview::Amount,
+                FavoriteControl::SharpeningAmount,
             ),
             (
                 ParameterId::SharpeningRadius,
                 sharpening.radius,
                 SharpeningPreview::Radius,
+                FavoriteControl::SharpeningRadius,
             ),
             (
                 ParameterId::SharpeningDetail,
                 sharpening.detail,
                 SharpeningPreview::Detail,
+                FavoriteControl::SharpeningDetail,
             ),
             (
                 ParameterId::SharpeningMasking,
                 sharpening.masking,
                 SharpeningPreview::Masking,
+                FavoriteControl::SharpeningMasking,
             ),
         ] {
-            if control(ui, id, default) == SliderEvent::AltHeld {
+            let row = ui.scope(|ui| setting_slider(ui, step, id, id.value_mut(r), default));
+            if row.inner == SliderEvent::AltHeld {
                 sharpening_preview = Some(preview);
             }
+            favorites::favorite_menu(ui, row.response.rect, &mut view.favorites, fav);
         }
-        subheading(ui, "Noise Reduction");
-        control(ui, ParameterId::LuminanceNoise, 0.);
+        let nr_heading = subheading(ui, "Noise Reduction");
+        favorites::favorite_group_menu(
+            ui,
+            nr_heading,
+            &mut view.favorites,
+            "Noise Reduction",
+            &[
+                FavoriteControl::LuminanceNoise,
+                FavoriteControl::LuminanceDetail,
+                FavoriteControl::LuminanceContrast,
+                FavoriteControl::ColorNoise,
+                FavoriteControl::ColorNoiseDetail,
+                FavoriteControl::ColorNoiseSmoothness,
+            ],
+        );
+        let row = ui.scope(|ui| {
+            setting_slider(
+                ui,
+                step,
+                ParameterId::LuminanceNoise,
+                ParameterId::LuminanceNoise.value_mut(r),
+                0.,
+            )
+        });
+        favorites::favorite_menu(
+            ui,
+            row.response.rect,
+            &mut view.favorites,
+            FavoriteControl::LuminanceNoise,
+        );
         ui.push_id("luma-nr", |ui| {
-            control(ui, ParameterId::LuminanceDetail, 0.5);
-            control(ui, ParameterId::LuminanceContrast, 0.);
+            for (id, default, fav) in [
+                (
+                    ParameterId::LuminanceDetail,
+                    0.5,
+                    FavoriteControl::LuminanceDetail,
+                ),
+                (
+                    ParameterId::LuminanceContrast,
+                    0.,
+                    FavoriteControl::LuminanceContrast,
+                ),
+            ] {
+                let row = ui.scope(|ui| setting_slider(ui, step, id, id.value_mut(r), default));
+                favorites::favorite_menu(ui, row.response.rect, &mut view.favorites, fav);
+            }
         });
-        control(ui, ParameterId::ColorNoise, color_default);
+        let row = ui.scope(|ui| {
+            setting_slider(
+                ui,
+                step,
+                ParameterId::ColorNoise,
+                ParameterId::ColorNoise.value_mut(r),
+                color_default,
+            )
+        });
+        favorites::favorite_menu(
+            ui,
+            row.response.rect,
+            &mut view.favorites,
+            FavoriteControl::ColorNoise,
+        );
         ui.push_id("color-nr", |ui| {
-            control(ui, ParameterId::ColorNoiseDetail, 0.5);
-            control(ui, ParameterId::ColorNoiseSmoothness, 0.5);
+            for (id, default, fav) in [
+                (
+                    ParameterId::ColorNoiseDetail,
+                    0.5,
+                    FavoriteControl::ColorNoiseDetail,
+                ),
+                (
+                    ParameterId::ColorNoiseSmoothness,
+                    0.5,
+                    FavoriteControl::ColorNoiseSmoothness,
+                ),
+            ] {
+                let row = ui.scope(|ui| setting_slider(ui, step, id, id.value_mut(r), default));
+                favorites::favorite_menu(ui, row.response.rect, &mut view.favorites, fav);
+            }
         });
-        ui.push_id("ai-denoise", |ui| {
+        let ai_row = ui.push_id("ai-denoise", |ui| {
             if let Some(action) = ai_denoise::controls(ui, step, r, ai_view) {
                 actions.push(Action::AiDenoise(action));
             }
         });
+        favorites::favorite_menu(
+            ui,
+            ai_row.response.rect,
+            &mut view.favorites,
+            FavoriteControl::AiDenoise,
+        );
     }) {
         r.ai_denoise = Default::default();
         let d = Recipe::default().effects;

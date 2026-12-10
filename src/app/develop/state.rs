@@ -516,6 +516,60 @@ pub(in crate::app) struct ViewState {
     /// Whether a Develop side tab was explicitly opened while the window had no
     /// room for it beside the photo.
     pub(in crate::app) develop_tabs_peek: bool,
+    /// Develop's Favorites tab: pinned controls, whether it is active on the
+    /// rail, and transient Customize-mode state.
+    pub(in crate::app) favorites: FavoritesView,
+}
+
+/// State for Develop's Favorites tab.
+#[derive(Default)]
+pub(in crate::app) struct FavoritesView {
+    pub(in crate::app) items: Vec<crate::session::FavoriteItem>,
+    pub(in crate::app) active: bool,
+    pub(in crate::app) customizing: bool,
+    pub(in crate::app) search: String,
+    /// Index of the row currently being dragged to reorder in Customize mode.
+    pub(in crate::app) drag_from: Option<usize>,
+    /// Set when `items` changes during UI drawing so the editor writes `session.json`.
+    pub(in crate::app) dirty: bool,
+}
+
+impl FavoritesView {
+    pub(in crate::app) fn contains(&self, control: crate::session::FavoriteControl) -> bool {
+        self.items.iter().any(
+            |item| matches!(item, crate::session::FavoriteItem::Control { id } if *id == control),
+        )
+    }
+    pub(in crate::app) fn add(&mut self, control: crate::session::FavoriteControl) {
+        if !self.contains(control) {
+            self.items
+                .push(crate::session::FavoriteItem::Control { id: control });
+            self.dirty = true;
+        }
+    }
+    pub(in crate::app) fn remove(&mut self, control: crate::session::FavoriteControl) {
+        let before = self.items.len();
+        self.items.retain(
+            |item| !matches!(item, crate::session::FavoriteItem::Control { id } if *id == control),
+        );
+        if self.items.len() != before {
+            self.dirty = true;
+        }
+    }
+    pub(in crate::app) fn toggle(&mut self, control: crate::session::FavoriteControl) {
+        if self.contains(control) {
+            self.remove(control);
+        } else {
+            self.add(control);
+        }
+    }
+    pub(in crate::app) fn move_item(&mut self, from: usize, to: usize) {
+        if from < self.items.len() && to < self.items.len() && from != to {
+            let item = self.items.remove(from);
+            self.items.insert(to, item);
+            self.dirty = true;
+        }
+    }
 }
 impl Default for ViewState {
     fn default() -> Self {
@@ -581,6 +635,7 @@ impl Default for ViewState {
             last_scheduled_view: Default::default(),
             develop_tabs_room: true,
             develop_tabs_peek: false,
+            favorites: Default::default(),
         }
     }
 }

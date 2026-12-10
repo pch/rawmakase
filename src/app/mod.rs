@@ -546,6 +546,11 @@ impl Editor {
                 chosen_aspect: crate::edit_session::crop::aspect_from_key(&session.crop_aspect)
                     .unwrap_or(crate::edit_session::crop::ORIGINAL),
                 remember_aspect: session.crop_remember_aspect,
+                favorites: crate::app::develop::state::FavoritesView {
+                    items: session.favorite_controls,
+                    active: session.develop_favorites,
+                    ..Default::default()
+                },
                 ..Default::default()
             }),
             preview: Default::default(),
@@ -706,6 +711,8 @@ impl Editor {
                 external_editors: self.edit_in.editors().to_vec(),
                 edit_in_color_space: Some(self.edit_in.space_name()),
                 ai_denoise_neural_engine: self.core.ai_denoise().neural_engine(),
+                favorite_controls: self.view.favorites.items.clone(),
+                develop_favorites: self.view.favorites.active,
                 ..Default::default()
             },
             self.session_path(),

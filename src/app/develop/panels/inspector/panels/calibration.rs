@@ -1,6 +1,7 @@
 //! The Calibration panel: the process version, the camera's exposure baseline,
 //! Shadows tint and the red, green and blue primaries.
-use super::super::{PanelSwitch, control_row, rail_button, subheading};
+use super::super::{PanelSwitch, control_row, favorites, rail_button, subheading};
+use crate::app::develop::state::ViewState;
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::theme;
@@ -9,6 +10,7 @@ use crate::camera_data::Metadata;
 use crate::model::panels::Panel;
 use crate::model::params::ParameterId;
 use crate::model::recipe::Recipe;
+use crate::session::FavoriteControl;
 use eframe::egui;
 
 /// Draws the panel for photo `metadata`.
@@ -16,6 +18,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
     ui: &mut egui::Ui,
     step: &mut StepName,
     r: &mut Recipe,
+    view: &mut ViewState,
     metadata: Option<&Metadata>,
 ) {
     let mut switch = PanelSwitch::new(r, Panel::Calibration);
@@ -44,7 +47,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             }
         }
         subheading(ui, "Shadows");
-        ui.push_id("calibration-shadows", |ui| {
+        let row = ui.push_id("calibration-shadows", |ui| {
             setting_slider(
                 ui,
                 step,
@@ -53,15 +56,48 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 0.,
             );
         });
+        favorites::favorite_menu(
+            ui,
+            row.response.rect,
+            &mut view.favorites,
+            FavoriteControl::ShadowTint,
+        );
+        const PRIMARY_FAVS: [[FavoriteControl; 2]; 3] = [
+            [
+                FavoriteControl::RedPrimaryHue,
+                FavoriteControl::RedPrimarySaturation,
+            ],
+            [
+                FavoriteControl::GreenPrimaryHue,
+                FavoriteControl::GreenPrimarySaturation,
+            ],
+            [
+                FavoriteControl::BluePrimaryHue,
+                FavoriteControl::BluePrimarySaturation,
+            ],
+        ];
         for (i, name) in ["Red Primary", "Green Primary", "Blue Primary"]
             .iter()
             .enumerate()
         {
-            subheading(ui, name);
+            let heading = subheading(ui, name);
+            favorites::favorite_group_menu(
+                ui,
+                heading,
+                &mut view.favorites,
+                name,
+                &PRIMARY_FAVS[i],
+            );
             ui.push_id(("calibration", i), |ui| {
                 let primary = ParameterId::PRIMARIES[i];
-                for id in primary {
-                    setting_slider(ui, step, id, id.value_mut(r), 0.);
+                for (j, id) in primary.into_iter().enumerate() {
+                    let row = ui.scope(|ui| setting_slider(ui, step, id, id.value_mut(r), 0.));
+                    favorites::favorite_menu(
+                        ui,
+                        row.response.rect,
+                        &mut view.favorites,
+                        PRIMARY_FAVS[i][j],
+                    );
                 }
             });
         }
