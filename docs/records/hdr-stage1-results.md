@@ -1310,7 +1310,9 @@ white:
 | Private (42) | 0.167 / 0.387 | 0.241 / 0.411 | 0.150 / 0.287 |
 
 +50 and Exposure −2 and +2 are unchanged (within 0.002 stop), below white too, and the
-color it adds is within 0.02 ΔE_ITP of before.
+color it adds is within 0.02 ΔE_ITP of before. Rebased on main of 2026-12-10 and with
+the look table's hue-only fade ([hue above white](#hue-above-white)), +100 at Exposure 0
+is validation 0.110 / 0.271, holdout 0.105 / 0.203 and private 0.144 / 0.310.
 
 ### Validation
 
