@@ -955,6 +955,11 @@ fn open_profiles_preserve_hue_for_out_of_gamut_samples() {
     }
 }
 
+/// Luminance of linear ProPhoto RGB (D50).
+fn luminance_pro(p: [f32; 3]) -> f32 {
+    0.2880402 * p[0] + 0.7118741 * p[1] + 0.0000857 * p[2]
+}
+
 /// HSV hue (0–1) and saturation of linear RGB.
 fn hue_sat(p: [f32; 3]) -> (f32, f32) {
     let hi = p.into_iter().fold(0f32, f32::max);
@@ -972,10 +977,10 @@ fn hue_sat(p: [f32; 3]) -> (f32, f32) {
     (h, if hi > 0. { d / hi } else { 0. })
 }
 
-/// An ordinary profile's look table renders in HDR as in SDR up to scene value 1, and
-/// above it its hue shift fades out over `HDR_TABLE_FADE` stops in place of holding its
-/// top slice's, its saturation scale kept, and the light keeps the luminance the held
-/// slice gives it (docs/records/hdr-stage1-results.md#hue-above-white).
+/// An ordinary profile's linear look table renders in HDR as in SDR up to scene value
+/// 1, and above it its hue shift fades out over `HDR_TABLE_FADE` stops in place of
+/// holding its top slice's, its saturation scale kept
+/// (docs/records/hdr-stage1-results.md#hue-above-white).
 #[test]
 fn look_tables_fade_out_above_scene_value_one_in_hdr() {
     // Every hue shifted 10° and its saturation halved, at every value.
@@ -986,19 +991,67 @@ fn look_tables_fade_out_above_scene_value_one_in_hdr() {
     };
     let warm = [0.8, 0.4, 0.1];
     assert_eq!(table.apply_hdr(warm), table.apply(warm, None, 0.));
-    // Past the fade the hue is the light's own, the saturation still halved and the
-    // luminance the held slice's.
+    // Past the fade the hue is the light's own and the saturation still halved.
     let far = warm.map(|v| v * 1.25 * HDR_TABLE_FADE.exp2());
-    let (got, held) = (table.apply_hdr(far), table.apply(far, None, 0.));
-    let ((h, s), (h0, s0)) = (hue_sat(got), hue_sat(far));
+    let ((h, s), (h0, s0)) = (hue_sat(table.apply_hdr(far)), hue_sat(far));
     assert!((h - h0).abs() < 1e-4, "{h} {h0}");
     assert!((s - s0 * 0.5).abs() < 1e-4, "{s} {s0}");
-    let (y, y0) = (luminance_pro(got), luminance_pro(held));
-    assert!((y / y0 - 1.).abs() < 1e-5, "{y} {y0}");
-    // Half way, half the hue shift.
+    // Half way, about half the hue shift.
     let half = warm.map(|v| v * 1.25 * (HDR_TABLE_FADE / 2.).exp2());
     let shift = (hue_sat(table.apply_hdr(half)).0 - hue_sat(half).0) * 360.;
-    assert!((shift - 5.).abs() < 1e-2, "{shift}");
+    assert!((4. ..6.).contains(&shift), "{shift}");
+}
+
+/// An sRGB-encoded look table (a camera-matching profile's) holds its top slice above
+/// scene value 1, as measured (docs/records/hdr-stage1-results.md#srgb-encoded-tables).
+#[test]
+fn an_srgb_encoded_look_table_holds_its_top_slice_in_hdr() {
+    let table = Table {
+        dims: [4, 2, 2],
+        data: vec![[10., 0.5, 1.]; 16],
+        srgb: true,
+    };
+    for v in [0.5f32, 1.5, 3., 8.] {
+        let p = [0.8, 0.4, 0.1].map(|c| c * v);
+        assert_eq!(table.apply_hdr(p), table.apply(p, None, 0.), "{v}");
+    }
+}
+
+/// Through the whole HDR finish, the look table's fade and then the profile's curve
+/// channel by channel above white, brighter light stays brighter: every channel and the
+/// luminance rise with it, even where a table shifts hue far near blue (a review's
+/// example, which a fade keeping luminance before the curve reversed by 3.8 stops).
+#[test]
+fn brightness_keeps_its_order_through_the_hdr_finish() {
+    let mut profile = CameraProfile::camera_matrix_default(&x100f()).unwrap();
+    profile.look = Some(Table {
+        dims: [4, 2, 2],
+        data: vec![[60., 1.4, 1.]; 16],
+        srgb: false,
+    });
+    let tone = profile.hdr_tone().unwrap();
+    let finish = |p: [f32; 3]| mul(RGB_TO_PRO, profile.finish_hdr(p, &tone, None));
+    let (dim, bright) = (finish([0.099, 1.0395, 1.98]), finish([0.1, 1.05, 2.]));
+    assert!(
+        luminance_pro(bright) >= luminance_pro(dim),
+        "{dim:?} {bright:?}"
+    );
+    for k in 0..24 {
+        let color = crate::color::hsv::hsv_to_rgb(k as f32 / 24. * std::f32::consts::TAU, 0.95, 1.);
+        let mut last = finish(color.map(|c| c * 0.5));
+        for i in 1..=600 {
+            let v = 0.5 * (i as f32 / 600. * 5.).exp2();
+            let out = finish(color.map(|c| c * v));
+            // To float precision of the brightest channel: the matrices round a
+            // channel near 0.
+            let tol = 1e-5 * last.into_iter().fold(1e-3f32, f32::max);
+            assert!(
+                (0..3).all(|c| out[c] >= last[c] - tol),
+                "hue {k}/24 at {v}: {out:?} after {last:?}"
+            );
+            last = out;
+        }
+    }
 }
 
 /// A table that takes the color out, as a camera Monochrome profile's does (its

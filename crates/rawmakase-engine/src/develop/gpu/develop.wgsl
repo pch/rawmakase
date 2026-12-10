@@ -210,9 +210,10 @@ fn table_shifted(h: f32, sat: f32, v: f32, delta: vec3<f32>, encoded: bool) -> v
     let c = v2 * s;
     return hsv_to_rgb(h2, v2, s) + (v2 - c);
 }
-// `Table::apply_faded`: with `fade`, as an ordinary profile's look table renders in HDR,
-// its hue shift fading out over HDR_TABLE_FADE stops above scene value 1, its saturation
-// and value scales kept, and the luminance the held slice gives kept.
+// `Table::apply_faded`: with `fade`, as an ordinary profile's linear look table renders
+// in HDR: above scene value 1, channel by channel from the held result to the
+// hue-unshifted one over HDR_TABLE_FADE stops, each channel at least HDR_TABLE_FLOOR of
+// the held one. An sRGB-encoded table holds its top slice.
 fn table_apply_faded(t: Table, rgb_in: vec3<f32>, other: i32, weight: f32, fade: bool) -> vec3<f32> {
     let rgb = max(rgb_in, vec3(0.0));
     let max_v = max(max(rgb.x, rgb.y), rgb.z);
@@ -228,20 +229,15 @@ fn table_apply_faded(t: Table, rgb_in: vec3<f32>, other: i32, weight: f32, fade:
         delta = delta * (1.0 - weight) + b * weight;
     }
     let held = table_shifted(h, sat, v, delta, encoded);
-    if !fade {
+    if !fade || t.srgb {
         return held;
     }
     let w = smoothstep(0.0, HDR_TABLE_FADE, log2(max(max_v, 1e-12)));
     if w <= 0.0 {
         return held;
     }
-    let faded = table_shifted(h, sat, v, vec3(delta.x * (1.0 - w), delta.y, delta.z), encoded);
-    let lw = vec3(0.2880402, 0.7118741, 0.0000857);
-    let y_faded = dot(faded, lw);
-    if y_faded <= 1e-12 {
-        return held;
-    }
-    return faded * (dot(held, lw) / y_faded);
+    let unshifted = table_shifted(h, sat, v, vec3(0.0, delta.y, delta.z), encoded);
+    return mix(held, max(unshifted, HDR_TABLE_FLOOR * held), w);
 }
 /// Piecewise-linear profile tone curve: `partition_point` then interpolation.
 fn tone_eval(v: f32) -> f32 {

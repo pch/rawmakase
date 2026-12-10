@@ -3023,6 +3023,8 @@ fn hdr_recipes(image: &crate::camera_data::CameraImage) -> Vec<Recipe> {
         // An ordinary profile's sRGB-encoded 3D look table, as camera-matching
         // profiles have.
         with(profile.clone().with_test_srgb_look()),
+        // A linear one, as Adobe Standard's: its hue shift fades above scene value 1.
+        with(profile.clone().with_test_linear_look()),
         // An HDR profile's, as Nikon's Camera Standard HDR has: on the overrange
         // encoding.
         with(profile.clone().with_test_srgb_look().as_hdr_for_test()),

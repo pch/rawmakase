@@ -809,11 +809,22 @@ undo exactly, to 10^-16):
   out in their look table, and both fades move luminance at a given value, so brighter
   light could come out darker (in 6,274 of the 8,808 installed ordinary profiles' tables,
   on saturated colors; the value scale's where a top slice brightens by about 2.5 or
-  more). So only the hue shift fades, and the light keeps the luminance the held slice
-  gives it, which keeps luminance in order in every installed table. On these photos
-  that scores as the full fade: warm hue +0.58° against +0.57° at Highlights 0, and
-  luminance above white 0.026 against 0.025 stop at 0, 0.168 against 0.177 at +100 and
-  0.187 against 0.181 at −100.
+  more). Fading the hue shift alone and keeping the held slice's luminance wasn't
+  enough either: near blue, whose ProPhoto luminance weight is 0.00009, keeping it
+  multiplied a channel up to 13.5 times (over 1.5 times in 7,478 tables), and the
+  profile's curve after reversed brightness (by up to 0.11 stop on installed tables,
+  3.8 stops on a review's table shifting hue 60°). So channel by channel the result
+  goes from the held one to the hue-unshifted one (`HDR_TABLE_FLOOR`), each channel at
+  least 0.45 of the held one: with the two-stop fade no channel then falls as the light
+  brightens (0.40 would let one), and brightness keeps its order through any curve
+  applied channel by channel. Only linear tables fade, Adobe Standard's, which were
+  measured; an sRGB-encoded table, a camera-matching profile's, holds its top slice as
+  before ([sRGB-encoded tables](#srgb-encoded-tables)). Through the fade and the curve
+  final luminance then falls in no installed table (the per-channel fade on
+  sRGB-encoded tables still fell by up to 0.03 stop on two Monochrome filter profiles,
+  where the curve is still RGBTone's). On these photos it scores as the full fade: warm
+  hue +0.57° at Highlights 0 and luminance above white within 0.01 stop at −100, 0 and
+  +100.
 
 On the renders themselves (Highlights 0; +100 with SWG; −100 today's rule):
 
@@ -1311,8 +1322,9 @@ white:
 
 +50 and Exposure −2 and +2 are unchanged (within 0.002 stop), below white too, and the
 color it adds is within 0.02 ΔE_ITP of before. Rebased on main of 2026-12-10 and with
-the look table's hue-only fade ([hue above white](#hue-above-white)), +100 at Exposure 0
-is validation 0.110 / 0.271, holdout 0.105 / 0.203 and private 0.144 / 0.310.
+the look table's per-channel fade ([hue above white](#hue-above-white)), +100 at
+Exposure 0 is the same: validation 0.119 / 0.273, holdout 0.102 / 0.199 and private
+0.150 / 0.287.
 
 ### Validation
 

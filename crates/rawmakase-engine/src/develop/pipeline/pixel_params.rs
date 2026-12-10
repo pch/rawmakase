@@ -213,7 +213,7 @@ pub(crate) fn wgsl_prelude() -> String {
                 "const SCENE_H: vec3<f32> = vec3({first:?}, {step:?}, {SAMPLES}.0);\n\
                  const HDR_IDENTITY_FROM: f32 = {IDENTITY_FROM:?};\n\
                  const HDR_TONE: vec3<f32> = vec3({:?}, {:?}, {}.0);\n\
-                 const HDR_PER_CHANNEL: vec2<f32> = vec2({:?}, {:?});\nconst HDR_TABLE_FADE: f32 = {:?};\n\
+                 const HDR_PER_CHANNEL: vec2<f32> = vec2({:?}, {:?});\nconst HDR_TABLE_FADE: f32 = {:?};\nconst HDR_TABLE_FLOOR: f32 = {:?};\n\
                  const LOOK_SLOPE: f32 = {:?};\nconst LOOK_BEND: f32 = {:?};\nconst LOOK_PEAK: f32 = {:?};\n\
                  const HDR_CONTRAST_SAMPLES: f32 = {}.0;\nconst HDR_CONTRAST_TOP: f32 = {:?};\nconst HDR_CURVE_CEILING: f32 = {:?};\nconst HDR_CURVE_HOLD: f32 = {:?};\n\
                  const HDR_MIX_VALUE: f32 = {:?};\nconst HDR_MIX_FADE: f32 = {:?};\nconst HDR_LUMINANCE_FADE: f32 = {:?};\nconst HDR_LUMINANCE_VALUE: f32 = {:?};\n\
@@ -225,6 +225,7 @@ pub(crate) fn wgsl_prelude() -> String {
                 crate::camera_profiles::hdr_tone::CHANNELS[0],
                 crate::camera_profiles::hdr_tone::CHANNELS[1],
                 crate::camera_profiles::HDR_TABLE_FADE,
+                crate::camera_profiles::HDR_TABLE_FLOOR,
                 crate::camera_profiles::hdr_look::SLOPE,
                 crate::camera_profiles::hdr_look::BEND,
                 crate::camera_profiles::hdr_look::PEAK,
