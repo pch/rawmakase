@@ -1271,7 +1271,8 @@ fn render_treats_beside_raw_xmp_without_sidecar_attr_as_photo_settings() {
                 crs:ChromaticAberrationB="0"
                 crs:ChromaticAberrationR="0"
                 crs:Defringe="0"
-                crs:LensProfileChromaticAberrationScale="0"
+                crs:LensProfileEnable="0"
+                crs:LensProfileChromaticAberrationScale="100"
                 crs:ToneMapStrength="0"
                 crs:HasSettings="True"/>
         </rdf:RDF>

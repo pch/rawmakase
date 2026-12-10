@@ -4340,6 +4340,113 @@ fn lrtimelapse_zero_legacy_keys_are_accepted_and_nonzero_refused() -> Result<()>
     Ok(())
 }
 
+/// LRTimelapse writes the lens profile's chromatic aberration scale at its
+/// default, 100, beside `LensProfileEnable="0"` (5,037 of 5,037 sidecars of
+/// one LRTimelapse 7 project). With profile corrections off the scale scales
+/// nothing, so it blocks neither the strict path (the CLI) nor the lenient
+/// one; with them on, or unstated, a value other than 0 is still refused.
+#[test]
+fn lrtimelapse_lens_profile_ca_scale_is_inert_while_profile_corrections_are_off() -> Result<()> {
+    let none = crate::lens::lensfun::installed::Handle::none();
+    let apply = |attrs: &str| {
+        parse(Path::new("lrt.xmp"), &xml(attrs, ""))?.apply(
+            &Recipe::default(),
+            &Metadata::default(),
+            &[],
+            None,
+            &none,
+        )
+    };
+    let off = apply(
+        r#"c:Exposure2012="+0.50" c:LensProfileEnable="0"
+           c:LensProfileChromaticAberrationScale="100""#,
+    )?;
+    assert_eq!(off.exposure, 0.5);
+    for attrs in [
+        r#"c:Exposure2012="+0.50" c:LensProfileEnable="1"
+           c:LensProfileChromaticAberrationScale="100""#,
+        r#"c:Exposure2012="+0.50" c:LensProfileChromaticAberrationScale="100""#,
+    ] {
+        let err = apply(attrs).unwrap_err().to_string();
+        assert!(
+            err.contains("LensProfileChromaticAberrationScale"),
+            "{attrs}: {err}"
+        );
+    }
+    // Leniently, geometry that fails to apply leaves the photo's profile
+    // corrections on: the scale is then reported with the rest.
+    let on = Recipe {
+        lens_profile: true,
+        ..Default::default()
+    };
+    let lenient = |attrs: &str| {
+        parse(Path::new("lrt.xmp"), &xml(attrs, ""))?.apply_lenient(
+            &on,
+            &Metadata::default(),
+            &[],
+            None,
+            &none,
+        )
+    };
+    let (r, warnings) =
+        lenient(r#"c:LensProfileEnable="0" c:LensProfileChromaticAberrationScale="100""#)?;
+    assert!(!r.lens_profile);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (r, warnings) = lenient(
+        r#"c:LensProfileEnable="0" c:LensProfileChromaticAberrationScale="100"
+           c:LensManualDistortionAmount="oops""#,
+    )?;
+    assert!(r.lens_profile);
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("LensProfileChromaticAberrationScale")),
+        "{warnings:?}"
+    );
+    Ok(())
+}
+
+/// The app converts a photo's Lightroom settings key by key: the lens
+/// profile's chromatic aberration scale is tried with the photo's
+/// `LensProfileEnable`, so LRTimelapse's 100 beside 0 brings no warning, in an
+/// XMP sidecar and in a Lightroom catalog record alike.
+#[test]
+fn lightroom_settings_with_the_lens_profile_ca_scale_convert_with_their_enable_flag() -> Result<()>
+{
+    let scale = |w: &Vec<String>| {
+        w.iter()
+            .any(|w| w.contains("LensProfileChromaticAberrationScale"))
+    };
+    for (on, sidecar, record) in [
+        (
+            false,
+            xml(
+                r#"c:Exposure2012="+0.50" c:LensProfileEnable="0" c:LensProfileChromaticAberrationScale="100""#,
+                "",
+            ),
+            r#"s = { Exposure2012 = 0.5, LensProfileEnable = 0, LensProfileChromaticAberrationScale = 100 }"#,
+        ),
+        (
+            true,
+            xml(
+                r#"c:Exposure2012="+0.50" c:LensProfileEnable="1" c:LensProfileChromaticAberrationScale="100""#,
+                "",
+            ),
+            r#"s = { Exposure2012 = 0.5, LensProfileEnable = 1, LensProfileChromaticAberrationScale = 100 }"#,
+        ),
+    ] {
+        for text in [sidecar.as_str(), record] {
+            let (r, warnings) =
+                crate::lr_develop::convert_develop(text, &Metadata::default(), &[], None)?;
+            assert_eq!(r.exposure, 0.5, "{text}");
+            assert_eq!(r.lens_profile, on, "{text}");
+            // Profile corrections on: the scale is unsupported, as before.
+            assert_eq!(scale(&warnings), on, "{text}: {warnings:?}");
+        }
+    }
+    Ok(())
+}
+
 /// `extract_develop_xmp` picks up unapplied Camera Raw develop settings (even
 /// without `photoshop:SidecarForExtension`), ignores descriptive-only packets,
 /// `HasSettings="False"`, metadata-only `crs:` blocks and `AlreadyApplied="True"`

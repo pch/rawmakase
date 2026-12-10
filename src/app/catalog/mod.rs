@@ -1252,7 +1252,8 @@ impl Editor {
         self.view.clear_document();
     }
     /// Asks before Read Metadata from Files, as Lightroom does: it replaces
-    /// the catalog's values, edits included.
+    /// the catalog's values, edits included, and a photo's Develop edit where
+    /// its file has develop settings.
     pub(in crate::app) fn read_metadata_window(&mut self, ctx: &egui::Context) {
         let Some(crate::app::Modal::ReadMetadata(ids)) = &self.modal else {
             return;
@@ -1270,7 +1271,9 @@ impl Editor {
             &title,
             "Replaces title, caption, keywords and other metadata in the \
              catalog with the values in the files, including your edits. \
-             Fields the files don't have are kept. Virtual copies are not read.",
+             Develop settings in a file replace the photo's edit, with its \
+             masks and History. Fields the files don't have are kept. \
+             Virtual copies are not read.",
             false,
             &[("Cancel", false), ("Read", true)],
             false,

@@ -589,6 +589,17 @@ fn convert_preset(
         {
             p.settings.insert("AutoTone".into(), auto.clone());
         }
+        // The lens profile's chromatic aberration scale is inert while profile
+        // corrections are off (`validate_remaining`), which only its photo's
+        // `LensProfileEnable` tells. Not grouped with it: `LensProfileEnable`
+        // 1 would then fail the scale and the switch together.
+        if key == "LensProfileChromaticAberrationScale"
+            && let Some(enable) = preset.settings.get("LensProfileEnable")
+            && enable.trim().parse::<f32>().ok() == Some(0.)
+        {
+            p.settings
+                .insert("LensProfileEnable".into(), enable.clone());
+        }
         match p.apply(
             &Recipe::with_profiles(m, profiles),
             m,

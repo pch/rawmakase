@@ -750,6 +750,101 @@ fn add_folder_and_read_metadata_from_files_import_sidecar_develop_settings() -> 
     Ok(())
 }
 
+/// Read Metadata from Files replaces every row of an edit made in RAWmakase
+/// (its recipe, its masks in `local_edits` and its History), also when the
+/// sidecar has not changed since it was first read, and Undo and Redo put
+/// each row back as it was, the sidecar's settings included.
+#[test]
+fn read_metadata_from_files_replaces_and_restores_every_edit_row() -> Result<()> {
+    use crate::catalog::{HistoryUpdate, SavedHistory, SavedStep, StoredHistory};
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("sequence");
+    std::fs::create_dir(&folder)?;
+    let nef = folder.join("DSC_0001.NEF");
+    std::fs::write(&nef, b"synthetic nef")?;
+    std::fs::write(
+        folder.join("DSC_0001.xmp"),
+        lrt_sidecar(4, "+0.75", "4034", "+20"),
+    )?;
+    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
+    cat.add_folder(&folder)?;
+    let id = id_of(&cat, "DSC_0001.NEF")?;
+    let read = cat.edit_row_snapshots(&[id])?;
+    assert!(read[0].lightroom_develop.is_some());
+
+    // An edit made in RAWmakase on top: the sidecar's mask, another exposure
+    // and a History step.
+    let m = crate::camera_data::Metadata {
+        make: "NIKON CORPORATION".into(),
+        model: "NIKON D750".into(),
+        width: 6000,
+        height: 4000,
+        wb: [2., 1., 1.5],
+        ..Default::default()
+    };
+    let defaults = crate::raw_defaults::DevelopDefaults::default();
+    let mut own = crate::edits::resolve(&cat.edit_record(id)?, &nef, &m, &[], &defaults)?.recipe;
+    assert_eq!(own.masks.len(), 1);
+    own.exposure = -0.5;
+    let history = SavedHistory {
+        origin: crate::model::recipe::Recipe::default(),
+        steps: vec![SavedStep {
+            name: "Exposure".into(),
+            value: "-0.50".into(),
+            recipe: own.clone(),
+        }],
+        applied: 1,
+    };
+    cat.save_edit(
+        id,
+        &nef,
+        &crate::storage::Identity::read(&nef)?,
+        &own,
+        &Default::default(),
+        HistoryUpdate::Replace(&history),
+    )?;
+    let before = cat.edit_row_snapshots(&[id])?;
+    assert!(before[0].recipe.is_some());
+    assert!(before[0].local_edits.is_some());
+    assert!(before[0].develop_history.is_some());
+    let meta = cat.metadata_snapshot(&[id])?;
+
+    // The sidecar is as it was when the folder was added.
+    cat.read_metadata_from_files(&[id])?;
+    let after = cat.edit_row_snapshots(&[id])?;
+    assert_eq!(after, read);
+    assert!(cat.load_edit(id, &nef)?.is_none());
+    assert!(matches!(cat.load_history(id), StoredHistory::None));
+    let resolved = crate::edits::resolve(&cat.edit_record(id)?, &nef, &m, &[], &defaults)?;
+    assert_eq!(resolved.origin, crate::edits::Origin::Lightroom);
+    assert_eq!(resolved.recipe.exposure, 0.75);
+    assert_eq!(resolved.recipe.masks.len(), 1);
+
+    // Undo, then Redo.
+    cat.restore_metadata_with_edits(&meta, &meta, &before)?;
+    assert_eq!(cat.edit_row_snapshots(&[id])?, before);
+    assert_eq!(cat.load_edit(id, &nef)?.unwrap().recipe.exposure, -0.5);
+    assert_eq!(cat.load_history(id).readable().unwrap(), Some(history));
+    cat.restore_metadata_with_edits(&meta, &meta, &after)?;
+    assert_eq!(cat.edit_row_snapshots(&[id])?, read);
+
+    // The sidecar changes: another packet is read, and Undo and Redo put
+    // each packet back, not only the rows beside it.
+    std::fs::write(
+        folder.join("DSC_0001.xmp"),
+        lrt_sidecar(4, "+1.25", "4034", "+20"),
+    )?;
+    cat.read_metadata_from_files(&[id])?;
+    let changed = cat.edit_row_snapshots(&[id])?;
+    assert!(changed[0].lightroom_develop.is_some());
+    assert_ne!(changed[0].lightroom_develop, read[0].lightroom_develop);
+    cat.restore_metadata_with_edits(&meta, &meta, &read)?;
+    assert_eq!(cat.edit_row_snapshots(&[id])?, read);
+    cat.restore_metadata_with_edits(&meta, &meta, &changed)?;
+    assert_eq!(cat.edit_row_snapshots(&[id])?, changed);
+    Ok(())
+}
+
 /// Descriptive-only sidecars, `crs:HasSettings="False"`, and Lightroom-exported
 /// JPEGs with `crs:AlreadyApplied="True"` never overwrite or synthesize develop edits.
 #[test]
