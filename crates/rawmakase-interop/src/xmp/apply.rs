@@ -211,7 +211,7 @@ impl Preset {
         self.apply_hdr(&mut settings, &mut recipe)?;
         let skipped = self.apply_local(&mut recipe, m);
         ensure!(skipped.is_empty(), "{}", skipped.join("; "));
-        self.validate_remaining(&mut settings, m)?;
+        self.validate_remaining(&mut settings, m, &recipe)?;
         self.keep_upright_fitting(base, &mut recipe);
         recipe.preset_name = self.name.clone();
         recipe.validate()?;
@@ -290,8 +290,9 @@ impl Preset {
         stage(&mut recipe, &|r| {
             self.apply_hdr(&mut settings.borrow_mut(), r)
         });
-        stage(&mut recipe, &|_| {
-            self.validate_remaining(&mut settings.borrow_mut(), m)
+        stage(&mut recipe, &|r| {
+            let applied = r.clone();
+            self.validate_remaining(&mut settings.borrow_mut(), m, &applied)
         });
         // Spots and masks that convert apply; the rest are reported.
         let skipped = self.apply_local(&mut recipe, m);
@@ -1315,7 +1316,12 @@ impl Preset {
         }
         Ok(())
     }
-    fn validate_remaining(&self, settings: &mut Settings<'_>, m: &Metadata) -> Result<()> {
+    fn validate_remaining(
+        &self,
+        settings: &mut Settings<'_>,
+        m: &Metadata,
+        applied: &Recipe,
+    ) -> Result<()> {
         let v = settings.values;
         // No-op geometry/default flags are safe; active unsupported operations are explicit blockers.
         for (key, default) in [
@@ -1339,8 +1345,11 @@ impl Preset {
             settings.seen.insert(key.into());
             // The scale of a lens profile's chromatic aberration correction scales
             // nothing while profile corrections are off. LRTimelapse writes its
-            // default, 100, beside LensProfileEnable 0 into every sidecar.
+            // default, 100, beside LensProfileEnable 0 into every sidecar. Off
+            // must have applied: settings whose geometry failed leniently leave
+            // the photo's corrections as they were.
             if key == "LensProfileChromaticAberrationScale"
+                && !applied.lens_profile
                 && v.get("LensProfileEnable")
                     .and_then(|on| on.trim().parse::<f32>().ok())
                     == Some(0.)

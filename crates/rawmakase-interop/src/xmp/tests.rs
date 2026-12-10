@@ -4373,6 +4373,36 @@ fn lrtimelapse_lens_profile_ca_scale_is_inert_while_profile_corrections_are_off(
             "{attrs}: {err}"
         );
     }
+    // Leniently, geometry that fails to apply leaves the photo's profile
+    // corrections on: the scale is then reported with the rest.
+    let on = Recipe {
+        lens_profile: true,
+        ..Default::default()
+    };
+    let lenient = |attrs: &str| {
+        parse(Path::new("lrt.xmp"), &xml(attrs, ""))?.apply_lenient(
+            &on,
+            &Metadata::default(),
+            &[],
+            None,
+            &none,
+        )
+    };
+    let (r, warnings) =
+        lenient(r#"c:LensProfileEnable="0" c:LensProfileChromaticAberrationScale="100""#)?;
+    assert!(!r.lens_profile);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (r, warnings) = lenient(
+        r#"c:LensProfileEnable="0" c:LensProfileChromaticAberrationScale="100"
+           c:LensManualDistortionAmount="oops""#,
+    )?;
+    assert!(r.lens_profile);
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("LensProfileChromaticAberrationScale")),
+        "{warnings:?}"
+    );
     Ok(())
 }
 
