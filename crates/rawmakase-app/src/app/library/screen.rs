@@ -36,6 +36,11 @@ const THREADS: usize = 2;
 /// texel to one screen pixel: shrunk by the GPU's linear filtering, it would
 /// look soft.
 pub type Key = (PhotoId, PathBuf, [u32; 2], u64);
+/// A [`Key`] without the view's size.
+type Failure = (PhotoId, PathBuf, u64);
+fn failure(key: &Key) -> Failure {
+    (key.0, key.1.clone(), key.3)
+}
 /// Renders a preview fitted in a view of the size given, giving up once the
 /// flag is set.
 type Render = fn(
@@ -127,7 +132,10 @@ pub struct ScreenPreviews {
     pending: HashMap<Key, u64>,
     next_ticket: u64,
     /// Failed previews, each with why until it is shown and that is said.
-    failed: HashMap<Key, Option<String>>,
+    /// Kept by photo, file and edit stamp, whatever the view's size: a
+    /// window resized over a photo that can't be rendered neither renders it
+    /// again at each size nor keeps a failure for each.
+    failed: HashMap<Failure, Option<String>>,
     /// Why previews shown since the Library last asked failed, for the top
     /// bar.
     to_say: Vec<String>,
@@ -209,7 +217,7 @@ impl ScreenPreviews {
         // skips it.
         self.wanted.lock().unwrap().insert(key.clone());
         if !self.images.contains_key(&key)
-            && !self.failed.contains_key(&key)
+            && !self.failed.contains_key(&failure(&key))
             && !self.pending.contains_key(&key)
         {
             self.next_ticket += 1;
@@ -227,7 +235,7 @@ impl ScreenPreviews {
             self.order.retain(|k| *k != key);
             self.order.push_back(key.clone());
             false
-        } else if let Some(why) = self.failed.get_mut(&key) {
+        } else if let Some(why) = self.failed.get_mut(&failure(&key)) {
             // Said when shown, so a photo no longer in view says nothing.
             self.to_say.extend(why.take());
             true
@@ -297,7 +305,8 @@ impl ScreenPreviews {
                     self.revision += 1;
                 }
                 Outcome::Failed(error) => {
-                    self.failed.insert(key, Some(error));
+                    // Another size of it may have failed first and been said.
+                    self.failed.entry(failure(&key)).or_insert(Some(error));
                 }
                 Outcome::Skipped => {}
             }
@@ -1038,6 +1047,84 @@ mod tests {
             screen.get(&a, [100, 100], 0, || None),
             Shown::Loading
         ));
+    }
+
+    /// A photo that can't be rendered, shown in a window being resized, is
+    /// not rendered again at each size, nor its failure said again: it is
+    /// tried again once retried, or once its edit changes.
+    #[test]
+    fn a_failed_preview_is_not_rendered_again_at_another_size() {
+        static RENDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn render(
+            _: &Path,
+            _: &crate::libraries::Libraries,
+            _: [u32; 2],
+            _: Option<&EditSource>,
+            _: Cancel<'_>,
+        ) -> anyhow::Result<image::RgbImage> {
+            RENDERS.fetch_add(1, Ordering::Relaxed);
+            anyhow::bail!("damaged")
+        }
+        let mut screen = ScreenPreviews::with(crate::app::shell::host::noop_wake(), render);
+        let a = photo(PhotoId(1), Path::new("a"));
+        let _ = screen.get(&a, [100, 100], 0, || None);
+        screen.wait();
+        for width in 100..110 {
+            assert!(matches!(
+                screen.get(&a, [width, 100], 0, || None),
+                Shown::Failed
+            ));
+        }
+        assert_eq!(RENDERS.load(Ordering::Relaxed), 1);
+        assert_eq!(screen.failed.len(), 1);
+        assert_eq!(screen.take_failures(), ["damaged"]);
+        // Edited, it is tried again.
+        let _ = screen.get(&a, [110, 100], 1, || None);
+        screen.wait();
+        assert_eq!(RENDERS.load(Ordering::Relaxed), 2);
+    }
+
+    /// Two sizes of a photo rendered at once, during a resize, both fail: the
+    /// failure said for the first is not said again when the second comes.
+    #[test]
+    fn a_failure_said_is_not_said_again_by_another_size_failing_later() {
+        static RELEASE: AtomicBool = AtomicBool::new(false);
+        fn render(
+            _: &Path,
+            _: &crate::libraries::Libraries,
+            view: [u32; 2],
+            _: Option<&EditSource>,
+            _: Cancel<'_>,
+        ) -> anyhow::Result<image::RgbImage> {
+            while view[0] == 120 && !RELEASE.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            anyhow::bail!("damaged")
+        }
+        let mut screen = ScreenPreviews::with(crate::app::shell::host::noop_wake(), render);
+        let a = photo(PhotoId(1), Path::new("a"));
+        screen.begin_slot(ScreenSlot::Compare);
+        let _ = screen.get_in(ScreenSlot::Compare, &a, [100, 100], 0, || None);
+        let _ = screen.get_in(ScreenSlot::Compare, &a, [120, 100], 0, || None);
+        screen.commit_slot(ScreenSlot::Compare);
+        let started = std::time::Instant::now();
+        while screen.failed.is_empty() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            screen.poll();
+        }
+        assert!(matches!(
+            screen.get(&a, [120, 100], 0, || None),
+            Shown::Failed
+        ));
+        assert_eq!(screen.take_failures(), ["damaged"]);
+        RELEASE.store(true, Ordering::Relaxed);
+        screen.wait();
+        assert!(matches!(
+            screen.get(&a, [120, 100], 0, || None),
+            Shown::Failed
+        ));
+        assert!(screen.take_failures().is_empty());
     }
 
     /// A preview that fails once its photo is out of view says nothing:
