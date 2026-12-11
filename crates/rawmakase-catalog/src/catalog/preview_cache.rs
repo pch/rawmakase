@@ -59,12 +59,16 @@ const VERSION: i64 = 1;
 // 20: RAWmakase Standard, RAWmakase Color and looks over RAWmakase Standard clamp
 //     negative linear ProPhoto channels toward achromatic instead of per channel,
 //     which saved edits of RAWs with out-of-gamut LED colors render differently.
-const GENERATION: i64 = 20;
+// 21: a mask's Shadows and Highlights go through Camera Raw's mask curve (a mask's +50
+//     is the global +59), which saved edits with such masks render differently.
+const GENERATION: i64 = 21;
 // 3: a JPEG, PNG or TIFF is converted from its embedded ICC profile.
 // 4: the one engine, as `GENERATION` 3.
 // 5: an edited JPEG, PNG or TIFF renders from the scene its rendering is of.
 // 6: Highlights, as `GENERATION` 6.
-const RASTER_GENERATION: i64 = 6;
+// 7: a mask's Shadows and Highlights through Camera Raw's mask curve, as `GENERATION`
+//    21.
+const RASTER_GENERATION: i64 = 7;
 /// A TIFF's thumbnails and previews: a generation ahead of the other rendered
 /// formats', since a scan SilverFast declares linear decodes as linear light rather
 /// than as sRGB (`raster::linear_scan`), which its thumbnails and edited previews show
@@ -167,7 +171,9 @@ impl Previews {
 //     19.
 // 18: RAWmakase Standard, RAWmakase Color and looks over RAWmakase Standard's
 //     hue-preserving gamut clamp, as `GENERATION` 20.
-const SIZED_GENERATION: i64 = 18;
+// 19: a mask's Shadows and Highlights through Camera Raw's mask curve, as `GENERATION`
+//     21.
+const SIZED_GENERATION: i64 = 19;
 const SIZED_QUALITY: u8 = 85;
 /// Tables added after version 1, created on open so older builds, which ignore
 /// them, keep opening the file.

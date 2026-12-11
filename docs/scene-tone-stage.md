@@ -263,11 +263,14 @@ near `W* ≈ 8` while its pseudo-scene rises above 1 near white; see
   not move the key: moving it by Highlights' gain on the darkest levels changed Highlights
   +100 on the training photos by 0.0002 (0.0118 against 0.0120 in the measure of
   [the global rule](#the-global-rule)).
-  A mask selects the response at its combined Shadows value locally, from −100 to
-  +100, interpolating prepared curves at steps of 0.1; pixels outside it keep the
-  global response.
-  Full-frame masked Shadows matches the global adjustment in Camera Raw probes
-  with both Auto and None default-black rendering. Blacks retains its separate
+  A mask's Shadows goes through Camera Raw's mask curve first (`masks::local::mask_tone`:
+  a mask's ±50 is the global ±59). A mask selects the response at its combined Shadows
+  value locally, from −100 to +100, interpolating prepared curves at steps of 0.1;
+  pixels outside it keep the global response.
+  Full-frame masked Shadows matched the global adjustment in Camera Raw probes
+  with both Auto and None default-black rendering; Lightroom Classic 16's renders show
+  a partial value matching the global slider at the mask curve's value
+  ([record](records/hdr-stage1-results.md#mask-highlights)). Blacks retains its separate
   minimum-based key. On photos that key is almost always below `BLACK_KEYS`'s first
   row (−8 stops), so Blacks renders photos through that row; keying it on the 0.1th
   percentile changes nothing, and a key relative to the median gains under 0.1 ΔE00
@@ -1010,7 +1013,11 @@ Positive Clarity (`clarity > 0`) runs on a lazily built full-depth (`1×1`) symm
 A full-frame mask's Shadows, Highlights, Dehaze, Clarity and Contrast render like the
 global sliders in Camera Raw (within 0.006–0.012 encoded, against effects of
 0.03–0.12); its Whites and Blacks do not (Blacks +50 differs by 0.07 for an effect of
-0.013). Lightroom stores a mask's Exposure normalised: `LocalExposure2012` 1 is +4 EV
+0.013). Lightroom Classic 16's renders (2026-12-11) refine Shadows and Highlights:
+Camera Raw takes a mask's value through a curve of its own before the global operator
+(a mask's ±25, ±50 and ±75 are the global ±32, ±59 and ±81, `masks::local::mask_tone`),
+the same at ±100 but for a mask's Shadows −100, 0.108 stop from the global −100
+([record](records/hdr-stage1-results.md#mask-highlights)). Lightroom stores a mask's Exposure normalised: `LocalExposure2012` 1 is +4 EV
 (0.8 rendered as +3.2 EV).
 
 ## Testing
