@@ -212,7 +212,8 @@ fn build_filter_wasm(dir: &Path, m: &Manifest, extra: &[String]) -> Result<()> {
             ])
             .args(extra)
             .current_dir(dir)
-            .stdout(std::process::Stdio::piped());
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::inherit());
             if std::env::var_os("RUSTFLAGS").is_none() {
                 cmd.env("RUSTFLAGS", "-C target-feature=+simd128");
             }

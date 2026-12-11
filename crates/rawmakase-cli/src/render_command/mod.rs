@@ -22,7 +22,7 @@
 //! balance and Auto. [`render_batch`] develops one photo once and renders each job
 //! with its own XMP over the photo's Adobe Default, skipping jobs whose output
 //! exists.
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use rawmakase_cancel::Cancel;
 use rawmakase_core::{
     self as library, AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings,
@@ -433,8 +433,9 @@ pub fn render(
         check_output(output, o.color_space)?;
     }
     let t = Instant::now();
-    let opened_identity = storage::Identity::read(input)?;
     let photo = ctx.open(input, cancel)?;
+    let opened_identity =
+        storage::Identity::read(input).with_context(|| input.display().to_string())?;
     let mut edit = match &o.recipe {
         Some(path) => ctx.recipe_from_preset(path)?,
         None => match stored_edit(o, desktop, cancel, console.err)? {
@@ -758,7 +759,16 @@ fn developer_output(
                 None => raw.develop(decode, cancel)?,
             }
         }
-        photo::Opened::Rendered(im) => im,
+        photo::Opened::Rendered(im) => {
+            if o.fast {
+                writeln!(
+                    console.err,
+                    "{}: --fast only applies to RAW files; rendering full image",
+                    input.display()
+                )?;
+            }
+            im
+        }
     };
     // What the edit has yet to measure is measured on the full decode, as the
     // library's export measures it; `--fast`'s half-size image would give

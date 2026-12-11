@@ -573,7 +573,17 @@ fn malicious_wasm_trap_oom_nan_fuel_and_fast_cancel() {
         Err(KernelFault::TrapOrFuel(_))
     ));
 
-    // 5. Infinite loop cancels in < 15 ms via epoch interruption
+    // 5. Infinite loop cancels in < 15 ms via epoch interruption.
+    // Give the tile a large fuel budget (256x256 neighbourhood reach=8 -> ~7.8B fuel)
+    // so fast ARM64 CPUs cannot exhaust fuel before the 3 ms cancellation timer fires.
+    let cancel_src = vec![0.5f32; 256 * 256 * 4];
+    let cancel_passes = vec![KernelPass {
+        kind: FilterPassKind::Neighbourhood,
+        reach: 8,
+        scale_div: 1,
+        inputs: vec![0],
+        output: usize::MAX,
+    }];
     let cancel_fast = Arc::new(AtomicBool::new(false));
     let flag_clone = cancel_fast.clone();
     let t_cancel = std::thread::spawn(move || {
@@ -581,7 +591,26 @@ fn malicious_wasm_trap_oom_nan_fuel_and_fast_cancel() {
         flag_clone.store(true, Ordering::Relaxed);
         Instant::now()
     });
-    let res = k_loop.apply_tiled(make_args(&cancel_fast));
+    let res = k_loop.apply_tiled(TiledApplyArgs {
+        passes: &cancel_passes,
+        num_buffers: 0,
+        params_bytes: &params,
+        src: &cancel_src,
+        mask: None,
+        width: 256,
+        height: 256,
+        origin: [0, 0],
+        full_size: [256, 256],
+        photo_size: [256, 256],
+        render_scale: 1.0,
+        seed: 1,
+        is_hdr: false,
+        mask_amount: 1.0,
+        mask_blend: MaskBlend::Auto,
+        filter_index: 0,
+        tile_size: 256,
+        cancel: cancel_fast,
+    });
     let flipped_at = t_cancel.join().unwrap();
     let latency = flipped_at.elapsed();
     assert_eq!(res, Err(KernelFault::Cancelled));
@@ -642,16 +671,22 @@ fn concurrent_cancel_is_isolated_per_render_and_huge_table_is_rejected() {
 
     let cancel_a_t = cancel_a.clone();
     let h_a = std::thread::spawn(move || {
-        let src = vec![0.25f32; 16 * 16 * 4];
-        let passes = point_pass();
+        let src = vec![0.25f32; 256 * 256 * 4];
+        let passes = vec![KernelPass {
+            kind: FilterPassKind::Neighbourhood,
+            reach: 8,
+            scale_div: 1,
+            inputs: vec![0],
+            output: usize::MAX,
+        }];
         k_loop.apply_tiled(TiledApplyArgs {
             src: &src,
             mask: None,
-            width: 16,
-            height: 16,
+            width: 256,
+            height: 256,
             origin: [0, 0],
-            full_size: [16, 16],
-            photo_size: [16, 16],
+            full_size: [256, 256],
+            photo_size: [256, 256],
             render_scale: 1.0,
             seed: 1,
             is_hdr: false,
@@ -661,7 +696,7 @@ fn concurrent_cancel_is_isolated_per_render_and_huge_table_is_rejected() {
             num_buffers: 0,
             passes: &passes,
             params_bytes: &1.0f32.to_le_bytes(),
-            tile_size: 64,
+            tile_size: 256,
             cancel: cancel_a_t,
         })
     });

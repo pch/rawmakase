@@ -523,9 +523,10 @@ impl Editor {
                                 .as_ref()
                                 .filter(|(rid, _, _)| *rid == id)
                                 .map(|(_, fgen, f)| (*fgen, f.clone()));
-                            let filters_current = captured.as_ref().is_none_or(|(fgen, _)| {
-                                *fgen == self.core.extensions.filters.generation()
-                            });
+                            let filters_current = !self.core.document.edit.recipe().has_filters()
+                                || captured.as_ref().is_none_or(|(fgen, _)| {
+                                    *fgen == self.core.extensions.filters.generation()
+                                });
                             if filters_current {
                                 let rendered_filters = captured.map(|(_, f)| f);
                                 match thumbnail {
