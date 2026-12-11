@@ -24,21 +24,24 @@ use std::{
     thread::JoinHandle,
 };
 
-/// Previews are rendered in steps of this many pixels, so resizing the
-/// window a little does not render them again.
-const EDGE_STEP: u32 = 512;
 /// Textures kept besides the ones shown: two comparisons' worth.
 const KEPT: usize = 4;
 const THREADS: usize = 2;
 
-/// A preview as asked for: photo, file (photo ids can be reused), edge and
-/// the edit's stamp, so an edit saved anywhere renders it again.
-pub type Key = (PhotoId, PathBuf, u32, u64);
-/// Renders a preview, giving up once the flag is set.
+/// A preview as asked for: photo, file (photo ids can be reused), the size in
+/// pixels of the place it is fitted in, and the edit's stamp, so an edit saved
+/// anywhere renders it again.
+///
+/// The preview is made at exactly the size it is drawn at, so it is drawn one
+/// texel to one screen pixel: shrunk by the GPU's linear filtering, it would
+/// look soft.
+pub type Key = (PhotoId, PathBuf, [u32; 2], u64);
+/// Renders a preview fitted in a view of the size given, giving up once the
+/// flag is set.
 type Render = fn(
     &Path,
     &crate::libraries::Libraries,
-    u32,
+    [u32; 2],
     Option<&EditSource>,
     Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage>;
@@ -181,24 +184,20 @@ impl ScreenPreviews {
             .get(key)
             .is_some_and(|b| b.generation() == generation)
     }
-    /// `photo` at `edge` pixels with the edit `stamp` identifies (see
-    /// `Catalog::edit_stamp`), asked for under consumer `slot` unless it is
-    /// ready, failed or on its way; `edit` is looked up only when it is asked
-    /// for.
+    /// `photo` fitted in a view `view` pixels in size, with the edit `stamp`
+    /// identifies (see `Catalog::edit_stamp`), asked for under consumer `slot`
+    /// unless it is ready, failed or on its way; `edit` is looked up only when
+    /// it is asked for. Until it is ready, one of the same edit made for a view
+    /// of another size, as before the window was resized, stands in.
     pub fn get_in(
         &mut self,
         slot: ScreenSlot,
         photo: &Photo,
-        edge: u32,
+        view: [u32; 2],
         stamp: u64,
         edit: impl FnOnce() -> Option<EditSource>,
     ) -> Shown<'_> {
-        let key = (
-            photo.id,
-            photo.path.clone(),
-            edge.div_ceil(EDGE_STEP).max(1) * EDGE_STEP,
-            stamp,
-        );
+        let key = (photo.id, photo.path.clone(), view, stamp);
         let idx = slot.index();
         if let Some(staging) = &mut self.staging[idx] {
             staging.insert(key.clone());
@@ -223,17 +222,28 @@ impl ScreenPreviews {
             });
             self.shared.ready.notify_one();
         }
-        if let Some(image) = self.images.get_mut(&key) {
+        if self.images.contains_key(&key) {
             // Kept longest: the previews in use.
             self.order.retain(|k| *k != key);
             self.order.push_back(key.clone());
-            Shown::Ready(key, image)
         } else if let Some(why) = self.failed.get_mut(&key) {
             // Said when shown, so a photo no longer in view says nothing.
             self.to_say.extend(why.take());
-            Shown::Failed
+            return Shown::Failed;
+        }
+        // The newest of this edit made for another size stands in.
+        let shown = if self.images.contains_key(&key) {
+            Some(key)
         } else {
-            Shown::Loading
+            self.order
+                .iter()
+                .rev()
+                .find(|k| k.0 == key.0 && k.1 == key.1 && k.3 == key.3)
+                .cloned()
+        };
+        match shown.and_then(|k| self.images.get_mut(&k).map(|image| (k, image))) {
+            Some((k, image)) => Shown::Ready(k, image),
+            None => Shown::Loading,
         }
     }
     /// Why the previews shown since last asked failed, each once, for the
@@ -369,11 +379,16 @@ impl ScreenPreviews {
     fn get(
         &mut self,
         photo: &Photo,
-        edge: u32,
+        view: [u32; 2],
         stamp: u64,
         edit: impl FnOnce() -> Option<EditSource>,
     ) -> Shown<'_> {
-        self.get_in(ScreenSlot::Compare, photo, edge, stamp, edit)
+        self.get_in(ScreenSlot::Compare, photo, view, stamp, edit)
+    }
+    /// Whether any preview asked for is still on its way.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn wait(&mut self) {
@@ -444,11 +459,11 @@ fn work(
                         &key.1,
                         &libraries,
                         source,
-                        key.2,
+                        key.2[0].max(key.2[1]),
                         ai.as_ref(),
                         Cancel::new(&shared.cancel),
                     )
-                    .map(|(image, _)| image),
+                    .map(|(image, _)| fitted(image, key.2)),
                     _ => render(
                         &key.1,
                         &libraries,
@@ -479,16 +494,28 @@ fn work(
     }
 }
 
-/// `path` within `edge` pixels: developed with its edit (or, for a RAW, the
-/// defaults Develop opens it with), as `previews::develop_quickly` does; a JPEG,
-/// TIFF or PNG without an edit as it is, which its defaults reproduce, decoded
-/// small where its format allows, as its thumbnail is
+/// `image` shrunk, where it is larger, to fit a view `view` pixels in size, as
+/// a Fit render is sized ([`crate::develop::quality::fit_edge`]).
+fn fitted(image: image::RgbImage, view: [u32; 2]) -> image::RgbImage {
+    let (width, height) = image.dimensions();
+    let edge = crate::develop::quality::fit_edge(width, height, view);
+    if width.max(height) <= edge {
+        return image;
+    }
+    thumbnails::downscale(&image, edge)
+}
+
+/// `path` fitted in a view `view` pixels in size: developed with its edit (or,
+/// for a RAW, the defaults Develop opens it with), as
+/// `previews::develop_quickly` does, at the size its crop fits the view at; a
+/// JPEG, TIFF or PNG without an edit as it is, which its defaults reproduce,
+/// decoded small where its format allows, as its thumbnail is
 /// ([`crate::raster::decode_reaching`]). An edit with AI Denoise renders from a
 /// finished result instead (see `work`).
 fn render(
     path: &Path,
     libraries: &crate::libraries::Libraries,
-    edge: u32,
+    view: [u32; 2],
     edit: Option<&EditSource>,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
@@ -497,12 +524,14 @@ fn render(
         Some(EditSource::Recipe(_) | EditSource::Unreadable(_) | EditSource::Lightroom(_))
     );
     if !edited && !crate::storage::is_raw(path) {
-        return Ok(thumbnails::downscale(
-            &crate::raster::decode_reaching(path, edge)?,
-            edge,
-        ));
+        let image = crate::raster::decode_reaching(path, view[0].max(view[1]))?;
+        return Ok(fitted(image, view));
     }
-    super::previews::render::develop_quickly(path, libraries, edit, edge, cancel)
+    let (image, recipe) = super::previews::render::open_quickly(path, libraries, edit, cancel)?;
+    // The photo's size once cropped decides which side of the view it fills.
+    let (width, height) = crate::develop::quality::rendered_size(&image, &recipe, 0)?;
+    let edge = crate::develop::quality::fit_edge(width, height, view);
+    super::previews::render::finish_quickly(&image, &recipe, edge, cancel)
 }
 
 #[cfg(test)]
@@ -531,7 +560,7 @@ mod tests {
         let edited = render(
             &path,
             &crate::libraries::Libraries::default(),
-            64,
+            [64, 64],
             Some(&edit),
             Cancel::new(&cancel),
         )?;
@@ -543,7 +572,7 @@ mod tests {
         let unedited = render(
             &path,
             &crate::libraries::Libraries::default(),
-            64,
+            [64, 64],
             None,
             Cancel::new(&cancel),
         )?;
@@ -565,7 +594,7 @@ mod tests {
         let shown = render(
             &path,
             &crate::libraries::Libraries::default(),
-            240,
+            [240, 240],
             None,
             Cancel::new(&cancel),
         )?;
@@ -588,17 +617,77 @@ mod tests {
         image::RgbImage::new(3000, 2000).save(&path)?;
         let mut screen = ScreenPreviews::new(crate::app::shell::host::noop_wake());
         let a = photo(PhotoId(1), &path);
-        assert!(matches!(screen.get(&a, 900, 0, || None), Shown::Loading));
+        assert!(matches!(
+            screen.get(&a, [900, 500], 0, || None),
+            Shown::Loading
+        ));
         screen.wait();
-        // Rendered at the next step up from the size asked for.
-        match screen.get(&a, 900, 0, || None) {
-            Shown::Ready(_, buffer) => assert_eq!(buffer.usize_size(), [1024, 683]),
+        // Fitted in the view exactly, as a Fit render is: its height fills it.
+        match screen.get(&a, [900, 500], 0, || None) {
+            Shown::Ready(_, buffer) => assert_eq!(buffer.usize_size(), [750, 500]),
             _ => panic!("not rendered"),
         }
         // Forgetting the photo renders it again.
         screen.forget(PhotoId(1));
-        assert!(matches!(screen.get(&a, 900, 0, || None), Shown::Loading));
+        assert!(matches!(
+            screen.get(&a, [900, 500], 0, || None),
+            Shown::Loading
+        ));
         Ok(())
+    }
+
+    /// A RAW or an edited photo is fitted by its crop, which may be of
+    /// another shape than the photo: a square crop of a 3:2 photo fills a
+    /// wide view's height.
+    #[test]
+    fn an_edited_photo_is_fitted_by_its_crop() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("photo.jpg");
+        image::RgbImage::from_pixel(1200, 800, image::Rgb([60, 60, 60])).save(&path)?;
+        let m = crate::camera_data::Metadata {
+            source: crate::camera_data::Source::Rendered,
+            ..Default::default()
+        };
+        let mut recipe = crate::model::recipe::Recipe::for_rendered(&m);
+        // The middle 800 × 800 pixels.
+        recipe.crop = [1. / 6., 0., 5. / 6., 1.];
+        let cancel = AtomicBool::new(false);
+        let shown = render(
+            &path,
+            &crate::libraries::Libraries::default(),
+            [700, 300],
+            Some(&EditSource::saved(recipe)),
+            Cancel::new(&cancel),
+        )?;
+        assert_eq!(shown.dimensions(), (300, 300));
+        Ok(())
+    }
+
+    /// A view resized asks for a preview of its new size; the one made for
+    /// the old size stands in until it is ready, rather than the grid's.
+    #[test]
+    fn a_preview_for_another_size_stands_in_until_its_own_is_ready() {
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, view, _, _| {
+                Ok(image::RgbImage::new(view[0], view[1]))
+            });
+        let a = photo(PhotoId(1), Path::new("a"));
+        let _ = screen.get(&a, [100, 100], 0, || None);
+        screen.wait();
+        let Shown::Ready(key, _) = screen.get(&a, [120, 100], 0, || None) else {
+            panic!("the old size stands in");
+        };
+        assert_eq!(key.2, [100, 100]);
+        screen.wait();
+        let Shown::Ready(key, _) = screen.get(&a, [120, 100], 0, || None) else {
+            panic!("ready");
+        };
+        assert_eq!(key.2, [120, 100]);
+        // Another edit has nothing to stand in for it.
+        assert!(matches!(
+            screen.get(&a, [120, 100], 1, || None),
+            Shown::Loading
+        ));
     }
 
     #[test]
@@ -606,7 +695,7 @@ mod tests {
         fn render(
             path: &Path,
             _: &crate::libraries::Libraries,
-            _: u32,
+            _: [u32; 2],
             _: Option<&EditSource>,
             _: Cancel<'_>,
         ) -> anyhow::Result<image::RgbImage> {
@@ -624,15 +713,15 @@ mod tests {
         ]
         .map(|(id, path)| photo(id, Path::new(path)));
         for p in &photos {
-            let _ = screen.get(p, 100, 0, || None);
+            let _ = screen.get(p, [100, 100], 0, || None);
         }
         screen.wait();
         assert!(matches!(
-            screen.get(&photos[0], 100, 0, || None),
+            screen.get(&photos[0], [100, 100], 0, || None),
             Shown::Failed
         ));
         assert!(matches!(
-            screen.get(&photos[1], 100, 0, || None),
+            screen.get(&photos[1], [100, 100], 0, || None),
             Shown::Failed
         ));
         let mut failures = screen.take_failures();
@@ -642,7 +731,7 @@ mod tests {
             ["The preview could not be rendered", "no such photo"]
         );
         assert!(matches!(
-            screen.get(&photos[2], 100, 0, || None),
+            screen.get(&photos[2], [100, 100], 0, || None),
             Shown::Ready(_, _)
         ));
     }
@@ -655,7 +744,7 @@ mod tests {
             });
         let a = photo(PhotoId(1), Path::new("a"));
         // Queued, then not shown for a frame before a worker takes it.
-        let key = (PhotoId(1), PathBuf::from("a"), EDGE_STEP, 0);
+        let key = (PhotoId(1), PathBuf::from("a"), [100, 100], 0);
         screen.pending.insert(key.clone(), 0);
         screen.shared.queue.lock().unwrap().jobs.push(Job {
             key,
@@ -666,10 +755,13 @@ mod tests {
         screen.shared.ready.notify_one();
         screen.wait();
         assert!(screen.images.is_empty());
-        assert!(matches!(screen.get(&a, 100, 0, || None), Shown::Loading));
+        assert!(matches!(
+            screen.get(&a, [100, 100], 0, || None),
+            Shown::Loading
+        ));
         screen.wait();
         assert!(matches!(
-            screen.get(&a, 100, 0, || None),
+            screen.get(&a, [100, 100], 0, || None),
             Shown::Ready(_, _)
         ));
     }
@@ -680,7 +772,7 @@ mod tests {
             ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, _, _, _| {
                 Ok(image::RgbImage::new(4, 4))
             });
-        let key = (PhotoId(1), PathBuf::from("a"), EDGE_STEP, 0);
+        let key = (PhotoId(1), PathBuf::from("a"), [100, 100], 0);
         // The photo was asked for again (ticket 2) after the edit changed,
         // and the render asked for before it (ticket 1) comes in first.
         screen.pending.insert(key.clone(), 2);
@@ -708,16 +800,22 @@ mod tests {
                 anyhow::bail!("offline")
             });
         let a = photo(PhotoId(1), Path::new("a"));
-        let _ = screen.get(&a, 100, 0, || None);
+        let _ = screen.get(&a, [100, 100], 0, || None);
         screen.wait();
-        assert!(matches!(screen.get(&a, 100, 0, || None), Shown::Failed));
+        assert!(matches!(
+            screen.get(&a, [100, 100], 0, || None),
+            Shown::Failed
+        ));
         // Its failure is for the top bar once, however often it is shown.
         assert_eq!(screen.take_failures(), ["offline"]);
-        let _ = screen.get(&a, 100, 0, || None);
+        let _ = screen.get(&a, [100, 100], 0, || None);
         screen.poll();
         assert!(screen.take_failures().is_empty());
         screen.retry_failed();
-        assert!(matches!(screen.get(&a, 100, 0, || None), Shown::Loading));
+        assert!(matches!(
+            screen.get(&a, [100, 100], 0, || None),
+            Shown::Loading
+        ));
     }
 
     /// A preview that fails once its photo is out of view says nothing:
@@ -729,10 +827,13 @@ mod tests {
                 anyhow::bail!("offline")
             });
         let a = photo(PhotoId(1), Path::new("a"));
-        let _ = screen.get(&a, 100, 0, || None);
+        let _ = screen.get(&a, [100, 100], 0, || None);
         screen.wait();
         assert!(screen.take_failures().is_empty());
-        assert!(matches!(screen.get(&a, 100, 0, || None), Shown::Failed));
+        assert!(matches!(
+            screen.get(&a, [100, 100], 0, || None),
+            Shown::Failed
+        ));
         assert_eq!(screen.take_failures(), ["offline"]);
     }
 
@@ -747,13 +848,13 @@ mod tests {
             .collect();
         // One frame shows them all, as a survey of seven does.
         for p in &photos {
-            let _ = screen.get(p, 100, 0, || None);
+            let _ = screen.get(p, [100, 100], 0, || None);
         }
         screen.wait();
         assert!(
             photos
                 .iter()
-                .all(|p| matches!(screen.get(p, 100, 0, || None), Shown::Ready(_, _)))
+                .all(|p| matches!(screen.get(p, [100, 100], 0, || None), Shown::Ready(_, _)))
         );
     }
 
@@ -763,7 +864,7 @@ mod tests {
         fn render(
             _: &Path,
             _: &crate::libraries::Libraries,
-            _: u32,
+            _: [u32; 2],
             _: Option<&EditSource>,
             cancel: Cancel<'_>,
         ) -> anyhow::Result<image::RgbImage> {
@@ -775,7 +876,7 @@ mod tests {
             anyhow::bail!("Cancelled")
         }
         let mut screen = ScreenPreviews::with(crate::app::shell::host::noop_wake(), render);
-        let _ = screen.get(&photo(PhotoId(1), Path::new("a")), 100, 0, || None);
+        let _ = screen.get(&photo(PhotoId(1), Path::new("a")), [100, 100], 0, || None);
         let started = std::time::Instant::now();
         while !STARTED.load(Ordering::Relaxed) {
             assert!(started.elapsed() < std::time::Duration::from_secs(20));
@@ -805,12 +906,15 @@ mod tests {
         let mut expected = image::RgbImage::from_pixel(1, 1, image::Rgb(RED));
         p3.convert(&mut expected);
         let a = photo(PhotoId(1), Path::new("a"));
-        let key = (PhotoId(1), PathBuf::from("a"), EDGE_STEP, 0);
+        let key = (PhotoId(1), PathBuf::from("a"), [100, 100], 0);
         screen.wanted.lock().unwrap().insert(key);
         let first_pixel = |screen: &mut ScreenPreviews| {
-            assert!(!matches!(screen.get(&a, 100, 0, || None), Shown::Failed));
+            assert!(!matches!(
+                screen.get(&a, [100, 100], 0, || None),
+                Shown::Failed
+            ));
             screen.wait();
-            let Shown::Ready(_, buffer) = screen.get(&a, 100, 0, || None) else {
+            let Shown::Ready(_, buffer) = screen.get(&a, [100, 100], 0, || None) else {
                 panic!("ready");
             };
             let px = buffer.pixels();
@@ -822,7 +926,7 @@ mod tests {
         screen.set_display(DisplayProfile::default());
         assert!(screen.images.is_empty());
         screen.set_display(p3);
-        let _ = screen.get(&a, 100, 0, || None);
+        let _ = screen.get(&a, [100, 100], 0, || None);
         screen.set_display(DisplayProfile::default());
         assert_eq!(first_pixel(&mut screen), RED);
     }
@@ -835,15 +939,15 @@ mod tests {
             });
         let a = photo(PhotoId(1), Path::new("a.png"));
         let b = photo(PhotoId(2), Path::new("b.png"));
-        let key_a = (PhotoId(1), PathBuf::from("a.png"), EDGE_STEP, 0);
-        let key_b = (PhotoId(2), PathBuf::from("b.png"), EDGE_STEP, 0);
+        let key_a = (PhotoId(1), PathBuf::from("a.png"), [100, 100], 0);
+        let key_b = (PhotoId(2), PathBuf::from("b.png"), [100, 100], 0);
 
         screen.begin_slot(ScreenSlot::Compare);
-        let _ = screen.get_in(ScreenSlot::Compare, &a, 100, 0, || None);
+        let _ = screen.get_in(ScreenSlot::Compare, &a, [100, 100], 0, || None);
         screen.commit_slot(ScreenSlot::Compare);
 
         screen.begin_slot(ScreenSlot::Survey);
-        let _ = screen.get_in(ScreenSlot::Survey, &b, 100, 0, || None);
+        let _ = screen.get_in(ScreenSlot::Survey, &b, [100, 100], 0, || None);
         // Even before Survey commits, one-frame-lag compensation keeps both live.
         {
             let wanted = screen.wanted.lock().unwrap();

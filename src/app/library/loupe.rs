@@ -575,24 +575,9 @@ impl<
             .clone()
             .filter(|_| own)
             .or_else(|| self.texture(&photo).cloned());
-        let fit = texture.as_ref().map(|t| {
-            let size = t.size_vec2();
-            let scale = (inset.width() / size.x).min(inset.height() / size.y);
-            // A preview that fits the view, filling it to within a pixel on one
-            // side, is the one made for it: drawn one texel to one screen pixel,
-            // on whole pixels, as a fraction of a pixel off in size or place,
-            // linear filtering would soften it. Each side is measured on its own;
-            // the view's fraction of a pixel on its short side is no reason to
-            // scale. A stand-in of another size (the grid's preview, or one from
-            // before the window was resized) is scaled to fit.
-            let view = inset.size() * ppp;
-            let fits = size.x <= view.x + 1. && size.y <= view.y + 1.;
-            let fills = size.x >= view.x - 1. || size.y >= view.y - 1.;
-            let scale = if fits && fills { 1. / ppp } else { scale };
-            let fit = egui::Rect::from_center_size(inset.center(), size * scale);
-            let snap = |v: f32| (v * ppp).round() / ppp;
-            fit.translate(egui::pos2(snap(fit.min.x), snap(fit.min.y)) - fit.min)
-        });
+        let fit = texture
+            .as_ref()
+            .map(|t| super::stage::fitted_rect(inset, t.size_vec2(), ppp));
         // A click zooms in at the point clicked, and back; a drag pans. The
         // second click of a double-click is not another toggle, and zooming
         // in starts on the photo, not in the margin around it.

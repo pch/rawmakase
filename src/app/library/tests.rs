@@ -3310,6 +3310,124 @@ fn loupe_draws_a_jpeg_texel_for_pixel_on_whole_screen_pixels() -> Result<()> {
     Ok(())
 }
 
+/// Compare and Survey draw each photo's preview one texel to one screen pixel,
+/// on whole pixels, at any display scale, as the Loupe does. Made at the next
+/// step of 512 pixels up and shrunk by linear filtering, it would look soft.
+#[test]
+fn compare_and_survey_draw_jpegs_texel_for_pixel_on_whole_screen_pixels() -> Result<()> {
+    for survey in [false, true] {
+        for ppp in [1., 1.5] {
+            for screen in [[1800., 1000.], [1801., 999.]] {
+                let directory = tempfile::tempdir()?;
+                let folder = directory.path().join("photos");
+                std::fs::create_dir(&folder)?;
+                for (name, size) in [("a.jpg", [3000, 2000]), ("b.jpg", [2000, 3000])] {
+                    image::RgbImage::from_pixel(size[0], size[1], image::Rgb([200, 120, 40]))
+                        .save(folder.join(name))?;
+                }
+                let path = directory.path().join("library.rawmakase");
+                Catalog::create(&path)?.add_folder(&folder)?;
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(ppp);
+                let mut library = Library::load(&path, ctx.clone())?;
+                library.wait_for_availability();
+                let ids = ids_of(&library);
+                library.click(ids[0], egui::Modifiers::NONE);
+                library.click(ids[1], egui::Modifiers::COMMAND);
+                library.click(ids[0], egui::Modifiers::NONE);
+                if survey {
+                    library.open_survey();
+                } else {
+                    library.open_compare();
+                }
+                let case = format!("survey {survey}, {ppp}x in {screen:?}");
+                let frame = |library: &mut Library| {
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                screen.into(),
+                            )),
+                            max_texture_side: Some(8192),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            library.grid(
+                                ui,
+                                &mut Default::default(),
+                                true,
+                                None,
+                                Default::default(),
+                            );
+                        },
+                    );
+                    output.textures_delta.clear();
+                    output.shapes
+                };
+                // Each screen preview drawn: its size in texels, and where it
+                // is drawn and how large, in screen pixels.
+                let drawn = |shapes: Vec<egui::epaint::ClippedShape>| {
+                    let textures = ctx.tex_manager();
+                    let textures = textures.read();
+                    shapes
+                        .into_iter()
+                        .filter_map(|s| match s.shape {
+                            egui::Shape::Mesh(m) => Some(m),
+                            _ => None,
+                        })
+                        .filter_map(|m| {
+                            let meta = textures.meta(m.texture_id)?;
+                            (meta.name == "library-screen-preview").then_some((meta.size, m))
+                        })
+                        .map(|(size, m)| {
+                            let min = m
+                                .vertices
+                                .iter()
+                                .fold(egui::pos2(f32::INFINITY, f32::INFINITY), |a, v| {
+                                    a.min(v.pos)
+                                });
+                            let max =
+                                m.vertices.iter().fold(
+                                    egui::pos2(f32::NEG_INFINITY, f32::NEG_INFINITY),
+                                    |a, v| a.max(v.pos),
+                                );
+                            (size, min * ppp, (max - min) * ppp)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                frame(&mut library);
+                let started = std::time::Instant::now();
+                let shown = loop {
+                    library.poll_previews();
+                    let shown = drawn(frame(&mut library));
+                    let pending = library.screen.has_pending();
+                    if shown.len() == 2 && !pending {
+                        break shown;
+                    }
+                    assert!(
+                        started.elapsed() < std::time::Duration::from_secs(20),
+                        "{case}: {} previews drawn",
+                        shown.len()
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                };
+                for (size, at, drawn) in shown {
+                    assert!(
+                        (at.x - at.x.round()).abs() < 1e-3 && (at.y - at.y.round()).abs() < 1e-3,
+                        "{case}: drawn at {at:?} pixels"
+                    );
+                    assert!(
+                        (drawn.x - size[0] as f32).abs() < 1e-3
+                            && (drawn.y - size[1] as f32).abs() < 1e-3,
+                        "{case}: a {size:?} preview drawn {drawn:?} pixels"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn loupe_shows_a_jpeg_at_the_size_of_the_view() -> Result<()> {
     let directory = tempfile::tempdir()?;
