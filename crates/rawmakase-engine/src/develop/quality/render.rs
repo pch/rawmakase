@@ -250,7 +250,7 @@ fn render_resident(
     sampling.extend(tables);
     let backend = &mut *stages.backend;
     let filter_in =
-        develop::gpu::FilterInput::new(filters, weights.as_deref(), [full.dims().0, full.dims().1]);
+        develop::gpu::FilterInput::new(filters, weights.as_deref(), full.photo_dimensions());
     // A region too large for the device renders on the CPU, without turning the GPU off.
     if !backend.gpu.as_ref().is_some_and(|gpu| {
         gpu.fits_develop(w, h, &params)
@@ -420,13 +420,14 @@ pub(crate) fn render_level_for(
         return Ok(None);
     };
     toned.measure_crop = stages.measure_crop;
+    let photo_size = full.photo_dimensions();
     let frame = develop::pipeline::render_display(
         &toned,
         &tonal_recipe,
         r,
         &g,
         base,
-        [full_w, full_h],
+        photo_size,
         spread,
         &finish,
         cancel,
@@ -446,7 +447,7 @@ pub(crate) fn render_level_for(
         &tonal_recipe,
         &g,
         base,
-        [full_w, full_h],
+        photo_size,
         spread,
         scale,
         filters,
@@ -476,7 +477,7 @@ pub(crate) fn render_level_for(
             out.height as usize,
             [left, top],
             [size.0, size.1],
-            [full_w, full_h],
+            photo_size,
             scale,
             space,
             weights.as_deref(),
@@ -862,6 +863,7 @@ pub(crate) fn render_preview(
         None => local_stage(&source.image, &source, r, scale, cancel, None, None)?,
     };
     toned.measure_crop = stages.as_ref().and_then(|s| s.measure_crop);
+    let photo_size = develop::filters::photo_dimensions(im);
     if unresized && let Some(stages) = stages.as_mut() {
         let finish = develop::gpu::Finish {
             sigma,
@@ -876,7 +878,7 @@ pub(crate) fn render_preview(
             r,
             &g,
             base,
-            [im.width, im.height],
+            photo_size,
             0.,
             &finish,
             cancel,
@@ -894,7 +896,7 @@ pub(crate) fn render_preview(
         &tonal_recipe,
         &g,
         base,
-        [im.width, im.height],
+        photo_size,
         0.,
         scale,
         filters,
@@ -948,7 +950,7 @@ pub(crate) fn render_preview(
             out.height as usize,
             [left, top],
             [g.width, g.height],
-            [im.width, im.height],
+            photo_size,
             scale,
             space,
             weights.as_deref(),

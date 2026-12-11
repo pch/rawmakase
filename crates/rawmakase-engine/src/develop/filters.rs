@@ -14,6 +14,21 @@ use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// Original full-resolution photo dimensions in the orientation of `im`'s pixels,
+/// mirroring [`crate::camera_data::CameraImage::photo_scale`] so reduced (`fast`)
+/// decodes (Library thumbnails, editable previews) report the full photo's size.
+pub(crate) fn photo_dimensions(im: &crate::camera_data::CameraImage) -> [u32; 2] {
+    let scale = im.photo_scale();
+    if scale > 0. && scale < 1. {
+        [
+            ((im.width as f32) / scale).round().max(1.) as u32,
+            ((im.height as f32) / scale).round().max(1.) as u32,
+        ]
+    } else {
+        [im.width, im.height]
+    }
+}
+
 /// How a masked filter blends its output with `"src"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MaskBlend {

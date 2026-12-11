@@ -531,18 +531,33 @@ impl WasmFilterKernel {
         // flips until all tiles exit, so late-entering tiles cannot miss a one-shot tick;
         // each store's `epoch_deadline_callback` inspects only its own cancel flag so
         // unrelated concurrent renders on the same `Engine` are never disturbed.
+        struct WatcherGuard {
+            done: Arc<AtomicBool>,
+            handle: Option<thread::JoinHandle<()>>,
+        }
+        impl Drop for WatcherGuard {
+            fn drop(&mut self) {
+                self.done.store(true, Ordering::Release);
+                if let Some(handle) = self.handle.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
         let done = Arc::new(AtomicBool::new(false));
         let done_bg = done.clone();
         let cancel_bg = args.cancel.clone();
         let engine_bg = self.engine.clone();
-        let watcher = thread::spawn(move || {
-            while !done_bg.load(Ordering::Relaxed) {
-                if cancel_bg.load(Ordering::Relaxed) {
-                    engine_bg.increment_epoch();
+        let _watcher = WatcherGuard {
+            done,
+            handle: Some(thread::spawn(move || {
+                while !done_bg.load(Ordering::Acquire) {
+                    if cancel_bg.load(Ordering::Relaxed) {
+                        engine_bg.increment_epoch();
+                    }
+                    thread::sleep(Duration::from_millis(1));
                 }
-                thread::sleep(Duration::from_millis(1));
-            }
-        });
+            })),
+        };
 
         let row_floats = w * 4;
         let strip_floats = tile_size * row_floats;
@@ -606,8 +621,7 @@ impl WasmFilterKernel {
                 });
             });
 
-        done.store(true, Ordering::Relaxed);
-        let _ = watcher.join();
+        drop(_watcher);
 
         if let Some(f) = first_fault.into_inner().unwrap_or_else(|e| e.into_inner()) {
             return Err(f);

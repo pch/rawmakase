@@ -3797,7 +3797,8 @@ fn run_banded_pass(
                     true,
                 ),
             };
-            ctx.filters
+            if let Err(e) = ctx
+                .filters
                 .get_or_insert_with(|| GpuFilterRunner::new(&ctx.device))
                 .record_stage(
                     &ctx.device,
@@ -3814,7 +3815,7 @@ fn run_banded_pass(
                         height: comp_h,
                         origin: [0, band.y_comp0],
                         full_size: [full_w, full_h],
-                        photo_size: [source_img.width, source_img.height],
+                        photo_size: crate::develop::filters::photo_dimensions(source_img),
                         render_scale: plan.scale,
                         is_hdr,
                         in_mode,
@@ -3825,9 +3826,13 @@ fn run_banded_pass(
                     },
                     &mut band_filter_sub,
                 )
-                .map_err(|e| {
-                    GpuFailure::PerPhoto(ExportFallbackKind::DriverError, e.to_string())
-                })?;
+            {
+                abort_pending_band(ctx, &mut pending);
+                return Err(GpuFailure::PerPhoto(
+                    ExportFallbackKind::DriverError,
+                    e.to_string(),
+                ));
+            }
         }
         let finish_pipelines = &ctx.finish_pipelines;
         let dispatch_finish = |encoder: &mut wgpu::CommandEncoder,
@@ -3886,7 +3891,8 @@ fn run_banded_pass(
                 // 4b. Finish-stage extension filters (after sharpening/vignette/grain, before resize)
                 if plan.filters.has_finish() {
                     let space_mode = ColorBridgeMode::from_output_space(space);
-                    ctx.filters
+                    if let Err(e) = ctx
+                        .filters
                         .get_or_insert_with(|| GpuFilterRunner::new(&ctx.device))
                         .record_stage(
                             &ctx.device,
@@ -3903,7 +3909,7 @@ fn run_banded_pass(
                                 height: comp_h,
                                 origin: [0, band.y_comp0],
                                 full_size: [full_w, full_h],
-                                photo_size: [source_img.width, source_img.height],
+                                photo_size: crate::develop::filters::photo_dimensions(source_img),
                                 render_scale: plan.scale,
                                 is_hdr: false,
                                 in_mode: space_mode,
@@ -3914,9 +3920,13 @@ fn run_banded_pass(
                             },
                             &mut band_filter_sub,
                         )
-                        .map_err(|e| {
-                            GpuFailure::PerPhoto(ExportFallbackKind::DriverError, e.to_string())
-                        })?;
+                    {
+                        abort_pending_band(ctx, &mut pending);
+                        return Err(GpuFailure::PerPhoto(
+                            ExportFallbackKind::DriverError,
+                            e.to_string(),
+                        ));
+                    }
                 }
                 // 5. Separable Lanczos3 resize (full-res -> target band)
                 if resize {
@@ -4008,8 +4018,9 @@ fn run_banded_pass(
                     );
                 }
                 // 4b. Finish-stage HDR extension filters (linear Rec.2020 D65, unclipped).
-                if plan.filters.has_finish() {
-                    ctx.filters
+                if plan.filters.has_finish()
+                    && let Err(e) = ctx
+                        .filters
                         .get_or_insert_with(|| GpuFilterRunner::new(&ctx.device))
                         .record_stage(
                             &ctx.device,
@@ -4026,7 +4037,7 @@ fn run_banded_pass(
                                 height: comp_h,
                                 origin: [0, band.y_comp0],
                                 full_size: [full_w, full_h],
-                                photo_size: [source_img.width, source_img.height],
+                                photo_size: crate::develop::filters::photo_dimensions(source_img),
                                 render_scale: plan.scale,
                                 is_hdr: true,
                                 in_mode: if plan.sharpen {
@@ -4045,9 +4056,12 @@ fn run_banded_pass(
                             },
                             &mut band_filter_sub,
                         )
-                        .map_err(|e| {
-                            GpuFailure::PerPhoto(ExportFallbackKind::DriverError, e.to_string())
-                        })?;
+                {
+                    abort_pending_band(ctx, &mut pending);
+                    return Err(GpuFailure::PerPhoto(
+                        ExportFallbackKind::DriverError,
+                        e.to_string(),
+                    ));
                 }
                 // 5. Unbounded separable Lanczos3 resize (clamped at 0, unclipped above white).
                 if resize {

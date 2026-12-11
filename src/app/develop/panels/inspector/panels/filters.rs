@@ -948,11 +948,12 @@ fn draw_filter_params(
                     style,
                 );
                 if (val - before).abs() > 1e-6 {
+                    let stored = f64::from(val).clamp(*lo, *hi);
                     commit_param(
                         instance,
                         &mut migrated_view,
                         param.id.clone(),
-                        serde_json::json!(f64::from(val)),
+                        serde_json::json!(stored),
                     );
                     step.name(format!("{filter_title}: {}", param.name), String::new());
                 }
@@ -982,11 +983,12 @@ fn draw_filter_params(
                     },
                 );
                 if (val - before).abs() > 1e-6 {
+                    let stored = f64::from(val).clamp(*lo, *hi);
                     commit_param(
                         instance,
                         &mut migrated_view,
                         param.id.clone(),
-                        serde_json::json!(f64::from(val)),
+                        serde_json::json!(stored),
                     );
                     step.name(format!("{filter_title}: {}", param.name), String::new());
                 }
@@ -1016,11 +1018,12 @@ fn draw_filter_params(
                     },
                 );
                 if (val - before).abs() > 1e-6 {
+                    let stored = f64::from(val).clamp(-180.0, 180.0);
                     commit_param(
                         instance,
                         &mut migrated_view,
                         param.id.clone(),
-                        serde_json::json!(f64::from(val)),
+                        serde_json::json!(stored),
                     );
                     step.name(format!("{filter_title}: {}", param.name), String::new());
                 }
@@ -1301,8 +1304,8 @@ fn draw_curve_control(
             })
             .filter(|(_, p)| to_screen(**p).distance(pos) <= 10.0)
             .map(|(i, _)| i);
-        let idx = if let Some(i) = hit {
-            i
+        let idx: Option<usize> = if let Some(i) = hit {
+            Some(i)
         } else {
             let np = from_screen(pos);
             let near_x = pts
@@ -1312,18 +1315,24 @@ fn draw_curve_control(
                 .filter(|(_, p)| (p[0] - np[0]).abs() < 0.01)
                 .map(|(i, _)| i);
             if let Some(i) = near_x {
-                i
+                Some(i)
             } else if pts.len() < 16 {
                 pts.push(np);
                 pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
                 pts.iter()
                     .position(|p| (p[0] - np[0]).abs() < 1e-6 && (p[1] - np[1]).abs() < 1e-6)
-                    .unwrap_or(0)
             } else {
-                0
+                None
             }
         };
-        ui.data_mut(|d| d.insert_temp(drag_id, idx));
+        ui.data_mut(|d| match idx {
+            Some(i) => {
+                d.insert_temp(drag_id, i);
+            }
+            None => {
+                d.remove_temp::<usize>(drag_id);
+            }
+        });
     }
     if resp.dragged()
         && let Some(pos) = resp.interact_pointer_pos()

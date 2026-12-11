@@ -130,7 +130,7 @@ pub fn validate_migrated_params(filter: &Filter, migrated: &BTreeMap<String, Val
 
     for (k, v) in migrated {
         ensure!(
-            !k.is_empty() && k.len() <= 128 && !k.chars().any(char::is_control),
+            !k.is_empty() && k.len() <= 64 && !k.chars().any(char::is_control),
             "migrated parameter key {k:?} is invalid"
         );
         check_value(v, 0)?;

@@ -620,6 +620,11 @@ fn migrate_params_sandbox_validates_and_rejects_invalid_output_atomically() {
     let broken_wasm = build_test_wasm(ApplyBody::ScaleByFirstParam, false, Some("not json"));
     let k_broken = WasmFilterKernel::compile(&broken_wasm).unwrap();
     assert!(k_broken.run_migrate_params(1, &old).is_err());
+
+    // Extra migrated key longer than FilterInstance::validate's 64-byte limit must be rejected.
+    let long_key = "k".repeat(65);
+    let long_map = BTreeMap::from([(long_key, json!(1.0))]);
+    assert!(validate_migrated_params(&spec, &long_map).is_err());
 }
 
 #[test]

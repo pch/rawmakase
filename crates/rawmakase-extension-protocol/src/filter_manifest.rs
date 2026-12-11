@@ -143,9 +143,12 @@ impl FilterParamControl {
     /// Whether `value` is a valid JSON value for this parameter control.
     pub fn accepts(&self, value: &Value) -> bool {
         match self {
-            Self::Slider([min, max]) | Self::Number([min, max]) => value
-                .as_f64()
-                .is_some_and(|v| v.is_finite() && (v as f32).is_finite() && *min <= v && v <= *max),
+            Self::Slider([min, max]) | Self::Number([min, max]) => {
+                value.as_f64().is_some_and(|v| {
+                    let vf = v as f32;
+                    v.is_finite() && vf.is_finite() && (*min as f32) <= vf && vf <= (*max as f32)
+                })
+            }
             Self::Angle => value
                 .as_f64()
                 .is_some_and(|v| v.is_finite() && (v as f32).is_finite()),
@@ -828,5 +831,20 @@ default = 1.0
             base_header()
         );
         assert!(Manifest::parse(&toml).is_err());
+    }
+
+    #[test]
+    fn accepts_f32_rounded_slider_endpoints_like_0_3() {
+        use super::FilterParamControl;
+        use serde_json::json;
+
+        let ctrl = FilterParamControl::Slider([0.0, 0.3]);
+        // `0.3_f32 as f64` is `0.30000001192092896`, which must still be accepted
+        // because the slider UI and binary ABI operate in f32.
+        assert!(ctrl.accepts(&json!(f64::from(0.3_f32))));
+        let sym = FilterParamControl::Slider([-0.1, 0.1]);
+        assert!(sym.accepts(&json!(f64::from(-0.1_f32))));
+        assert!(sym.accepts(&json!(f64::from(0.1_f32))));
+        assert!(!ctrl.accepts(&json!(0.31)));
     }
 }

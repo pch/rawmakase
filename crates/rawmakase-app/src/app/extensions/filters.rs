@@ -702,15 +702,15 @@ pub fn load_host_from_data_dir(data_dir: &Path) -> FilterHost {
             continue;
         }
         let ext_name = manifest.extension.name.clone();
-        let status = match rawmakase_extensions::check_compatible(&manifest, &app_ver) {
-            Err(e) => ExtensionStatus::Incompatible {
+        let status = match developer_extension_problem(&manifest, &dev.path, false) {
+            Some(reason) => ExtensionStatus::Incompatible {
                 extension_name: ext_name.clone(),
-                reason: e.to_string(),
+                reason,
             },
-            Ok(()) if dev.enabled => ExtensionStatus::Enabled {
+            None if dev.enabled => ExtensionStatus::Enabled {
                 extension_name: ext_name.clone(),
             },
-            Ok(()) => ExtensionStatus::Disabled {
+            None => ExtensionStatus::Disabled {
                 extension_name: ext_name.clone(),
             },
         };
@@ -734,4 +734,20 @@ pub fn load_host_from_data_dir(data_dir: &Path) -> FilterHost {
     }
     drop(guard);
     host
+}
+
+/// Shared compatibility/readiness check for developer-mode extensions used by
+/// both desktop [`super::host::Host::reload`] and CLI [`load_host_from_data_dir`]
+/// so both agree identically on whether a developer extension's filters run.
+pub(crate) fn developer_extension_problem(
+    manifest: &rawmakase_extensions::protocol::manifest::Manifest,
+    dir: &Path,
+    overridden: bool,
+) -> Option<String> {
+    manifest
+        .program
+        .as_ref()
+        .map(|p| rawmakase_extensions::program_file(dir, p))
+        .filter(|p| !p.is_file() && !overridden)
+        .map(|p| format!("{} isn't built yet", p.display()))
 }

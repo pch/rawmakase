@@ -42,7 +42,7 @@ pub fn render_hdr(
     let mut notices = Vec::new();
     master(
         im,
-        [im.width, im.height],
+        develop::filters::photo_dimensions(im),
         r,
         ai,
         Part::Whole(max_edge),
@@ -69,7 +69,7 @@ pub fn render_hdr_with_filters(
     let mut notices = Vec::new();
     let out = master(
         im,
-        [im.width, im.height],
+        develop::filters::photo_dimensions(im),
         r,
         ai,
         Part::Whole(max_edge),
@@ -95,7 +95,7 @@ pub fn render_hdr_region(
     let mut notices = Vec::new();
     master(
         im,
-        [im.width, im.height],
+        develop::filters::photo_dimensions(im),
         r,
         ai,
         Part::Region(region),
@@ -121,7 +121,7 @@ pub fn render_hdr_region_with_filters(
     let mut notices = Vec::new();
     let out = master(
         im,
-        [im.width, im.height],
+        develop::filters::photo_dimensions(im),
         r,
         ai,
         Part::Region(region),
@@ -183,7 +183,7 @@ fn preview_master(
     let ai = ai.filter(|a| a.fits(im)).map(|a| a.reduced(reduce));
     master(
         &reduced,
-        [im.width, im.height],
+        develop::filters::photo_dimensions(im),
         r,
         ai.as_ref(),
         Part::Whole(max_edge),
@@ -228,7 +228,7 @@ pub fn threshold_master_with_filters(
     let img = match part {
         Ok(region) => master(
             im,
-            [im.width, im.height],
+            develop::filters::photo_dimensions(im),
             r,
             ai,
             Part::Region(region),
@@ -239,7 +239,7 @@ pub fn threshold_master_with_filters(
         )?,
         Err(0) => master(
             im,
-            [im.width, im.height],
+            develop::filters::photo_dimensions(im),
             r,
             ai,
             Part::Whole(0),

@@ -776,10 +776,16 @@ impl CpuFilterKernel for WasmEngineAdapter {
         };
 
         let result = thread::scope(|scope| {
+            struct DoneGuard<'a>(&'a AtomicBool);
+            impl Drop for DoneGuard<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
             let cf = cancel_flag.clone();
             let dn = done.clone();
             scope.spawn(move || {
-                while !dn.load(Ordering::Relaxed) {
+                while !dn.load(Ordering::Acquire) {
                     if cancel.is_cancelled() {
                         cf.store(true, Ordering::Relaxed);
                         break;
@@ -787,8 +793,9 @@ impl CpuFilterKernel for WasmEngineAdapter {
                     thread::sleep(Duration::from_millis(1));
                 }
             });
+            let _done_guard = DoneGuard(&done);
 
-            let res = self.wasm.apply_tiled(TiledApplyArgs {
+            self.wasm.apply_tiled(TiledApplyArgs {
                 passes: &kernel_passes,
                 num_buffers: args.num_buffers,
                 params_bytes: args.params_bytes,
@@ -807,9 +814,7 @@ impl CpuFilterKernel for WasmEngineAdapter {
                 filter_index: args.filter_index,
                 tile_size: DEFAULT_TILE_SIZE,
                 cancel: cancel_flag,
-            });
-            done.store(true, Ordering::Relaxed);
-            res
+            })
         });
 
         result.map_err(|f| match f {

@@ -379,6 +379,7 @@ fn compile_and_harden_pass_inner(
     let mut total_stmts = 0usize;
     let mut total_exprs = 0usize;
     let fn_handles: Vec<Handle<Function>> = module.functions.iter().map(|(h, _)| h).collect();
+    let mut author_fn_handles = Vec::new();
     let mut expanded_cost: std::collections::HashMap<Handle<Function>, usize> =
         std::collections::HashMap::new();
 
@@ -392,6 +393,7 @@ fn compile_and_harden_pass_inner(
             expanded_cost.insert(fh, 1);
             continue;
         }
+        author_fn_handles.push(fh);
         let func = &mut module.functions[fh];
         total_exprs += func.expressions.len();
         ensure!(
@@ -403,12 +405,22 @@ fn compile_and_harden_pass_inner(
             total_stmts <= MAX_AST_STATEMENTS,
             "author WGSL exceeds statement AST budget ({MAX_AST_STATEMENTS})"
         );
-        let cost = expanded_block_cost(&func.body, &expanded_cost)?;
+    }
+
+    // Order-independent memoized call-graph cost check across every author function
+    // so exponential helper DAGs ("billion laughs") are rejected regardless of naga
+    // function ordering.
+    let mut visiting = std::collections::HashSet::new();
+    for &fh in &author_fn_handles {
+        let cost = expanded_fn_cost(&module, fh, &mut expanded_cost, &mut visiting)?;
         ensure!(
             cost <= MAX_EXPANDED_CALL_COST,
             "author WGSL helper call graph exceeds expanded execution budget ({MAX_EXPANDED_CALL_COST})"
         );
-        expanded_cost.insert(fh, cost);
+    }
+
+    for &fh in &author_fn_handles {
+        let func = &mut module.functions[fh];
         instrument_function_loops(func, iters_gv, aborted_gv, max_iters);
     }
 
@@ -422,34 +434,59 @@ fn compile_and_harden_pass_inner(
     Ok(wgsl_text)
 }
 
+fn expanded_fn_cost(
+    module: &naga::Module,
+    fh: Handle<Function>,
+    fn_costs: &mut std::collections::HashMap<Handle<Function>, usize>,
+    visiting: &mut std::collections::HashSet<Handle<Function>>,
+) -> Result<usize> {
+    if let Some(&cached) = fn_costs.get(&fh) {
+        return Ok(cached);
+    }
+    ensure!(
+        visiting.insert(fh),
+        "author WGSL may not contain recursive function calls"
+    );
+    let cost = expanded_block_cost(module, &module.functions[fh].body, fn_costs, visiting)?;
+    visiting.remove(&fh);
+    fn_costs.insert(fh, cost);
+    Ok(cost)
+}
+
 fn expanded_block_cost(
+    module: &naga::Module,
     block: &Block,
-    fn_costs: &std::collections::HashMap<Handle<Function>, usize>,
+    fn_costs: &mut std::collections::HashMap<Handle<Function>, usize>,
+    visiting: &mut std::collections::HashSet<Handle<Function>>,
 ) -> Result<usize> {
     let mut cost = 1usize;
     for stmt in block.iter() {
         cost = cost.saturating_add(1);
         match stmt {
             Statement::Block(b) => {
-                cost = cost.saturating_add(expanded_block_cost(b, fn_costs)?);
+                cost = cost.saturating_add(expanded_block_cost(module, b, fn_costs, visiting)?);
             }
             Statement::If { accept, reject, .. } => {
-                cost = cost.saturating_add(expanded_block_cost(accept, fn_costs)?);
-                cost = cost.saturating_add(expanded_block_cost(reject, fn_costs)?);
+                cost =
+                    cost.saturating_add(expanded_block_cost(module, accept, fn_costs, visiting)?);
+                cost =
+                    cost.saturating_add(expanded_block_cost(module, reject, fn_costs, visiting)?);
             }
             Statement::Switch { cases, .. } => {
                 for c in cases {
-                    cost = cost.saturating_add(expanded_block_cost(&c.body, fn_costs)?);
+                    cost = cost
+                        .saturating_add(expanded_block_cost(module, &c.body, fn_costs, visiting)?);
                 }
             }
             Statement::Loop {
                 body, continuing, ..
             } => {
-                cost = cost.saturating_add(expanded_block_cost(body, fn_costs)?);
-                cost = cost.saturating_add(expanded_block_cost(continuing, fn_costs)?);
+                cost = cost.saturating_add(expanded_block_cost(module, body, fn_costs, visiting)?);
+                cost = cost
+                    .saturating_add(expanded_block_cost(module, continuing, fn_costs, visiting)?);
             }
             Statement::Call { function, .. } => {
-                let callee = fn_costs.get(function).copied().unwrap_or(1);
+                let callee = expanded_fn_cost(module, *function, fn_costs, visiting)?;
                 cost = cost.saturating_add(callee);
             }
             _ => {}

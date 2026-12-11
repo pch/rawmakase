@@ -1151,3 +1151,86 @@ fn sharpen_plus_div8_finish_region_seam_matches_full_render() {
         }
     }
 }
+
+#[test]
+fn fast_reduced_decode_reports_full_photo_dimensions_in_filter_ctx() {
+    use std::sync::Mutex;
+
+    struct RecordPhotoSize(Arc<Mutex<Vec<[u32; 2]>>>);
+    impl CpuFilterKernel for RecordPhotoSize {
+        fn apply_tiled(
+            &self,
+            args: CpuApplyArgs<'_>,
+            _cancel: Cancel<'_>,
+        ) -> Result<Vec<f32>, FilterFault> {
+            self.0.lock().unwrap().push(args.photo_size);
+            Ok(args.src.to_vec())
+        }
+    }
+
+    let full = synthetic_photo(200, 100);
+    let mut reduced = crate::develop::preview(&full, 100);
+    reduced.fast = true;
+    assert_eq!((reduced.width, reduced.height), (100, 50));
+
+    let seen_full = Arc::new(Mutex::new(Vec::new()));
+    let seen_fast = Arc::new(Mutex::new(Vec::new()));
+    let make_filters = |sink: Arc<Mutex<Vec<[u32; 2]>>>| ResolvedFilters {
+        is_hdr_edit: false,
+        display: vec![ResolvedFilter {
+            instance_id: "rec-1".into(),
+            extension_id: "dev.test.ext".into(),
+            filter_id: "record".into(),
+            filter_name: "Record".into(),
+            stage: FilterStage::Display,
+            mask_group: None,
+            mask_amount: 1.0,
+            mask_blend: MaskBlend::Auto,
+            seed: 1,
+            hdr: true,
+            content_digest: [0x51; 32],
+            num_buffers: 0,
+            passes: vec![ResolvedPass {
+                kind: FilterPassKind::Point,
+                reach: 0,
+                scale_div: 1,
+                inputs: vec![0],
+                output: usize::MAX,
+            }],
+            params_bytes: Arc::from([]),
+            cpu: Arc::new(RecordPhotoSize(sink)),
+            gpu: empty_gpu(),
+            gpu_disabled: false,
+        }],
+        finish: Vec::new(),
+        notices: Vec::new(),
+        cache_key: [0x51; 32],
+        gpu_disabler: None,
+    };
+
+    let r = Recipe::default();
+    let valid = r.checked().unwrap();
+    let _ = render_with_filters(
+        &full,
+        &valid,
+        None,
+        0,
+        None,
+        &make_filters(seen_full.clone()),
+        Cancel::NEVER,
+    )
+    .unwrap();
+    let _ = render_with_filters(
+        &reduced,
+        &valid,
+        None,
+        0,
+        None,
+        &make_filters(seen_fast.clone()),
+        Cancel::NEVER,
+    )
+    .unwrap();
+
+    assert_eq!(seen_full.lock().unwrap().as_slice(), &[[200, 100]]);
+    assert_eq!(seen_fast.lock().unwrap().as_slice(), &[[200, 100]]);
+}

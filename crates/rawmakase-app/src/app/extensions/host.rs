@@ -945,10 +945,11 @@ impl Host {
                         .program
                         .as_ref()
                         .map(|p| rawmakase_extensions::program_file(&developer.path, p));
-                    let problem = program
-                        .as_ref()
-                        .filter(|p| !p.is_file() && !self.overridden())
-                        .map(|p| format!("{} isn't built yet", p.display()));
+                    let problem = super::filters::developer_extension_problem(
+                        &manifest,
+                        &developer.path,
+                        self.overridden(),
+                    );
                     found.push((
                         manifest,
                         Origin::Developer,
