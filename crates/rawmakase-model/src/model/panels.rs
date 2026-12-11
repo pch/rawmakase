@@ -24,6 +24,7 @@ pub enum Panel {
     SpotRemoval,
     RedEye,
     Masks,
+    ExtensionFilters,
 }
 
 /// Whether a panel's settings are applied.
@@ -34,7 +35,7 @@ pub enum PanelState {
 }
 
 impl Panel {
-    pub const ALL: [Panel; 12] = [
+    pub const ALL: [Panel; 13] = [
         Panel::ToneCurve,
         Panel::ColorMixer,
         Panel::BlackWhiteMix,
@@ -47,6 +48,7 @@ impl Panel {
         Panel::SpotRemoval,
         Panel::RedEye,
         Panel::Masks,
+        Panel::ExtensionFilters,
     ];
     /// Lightroom's develop-settings keys for this switch; the first is the one written.
     /// Masks have one switch since Lightroom 11 and three for the older local tools,
@@ -70,6 +72,8 @@ impl Panel {
                 "EnableGradientBasedCorrections",
                 "EnableCircularGradientBasedCorrections",
             ],
+            // RAWmakase's own extension filters: never written to XMP.
+            Panel::ExtensionFilters => &[],
         }
     }
     /// Whether `after` differs from `before` only in this panel's settings, as an
@@ -149,6 +153,7 @@ impl Panel {
             Panel::SpotRemoval => r.retouch.clear(),
             Panel::RedEye => r.red_eye.clear(),
             Panel::Masks => r.masks.clear(),
+            Panel::ExtensionFilters => r.filters.clear(),
         }
     }
 }

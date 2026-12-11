@@ -450,4 +450,57 @@ mod tests {
         std::fs::write(&path, value.to_string()).unwrap();
         assert!(load_preset(&path).is_err());
     }
+    #[test]
+    fn native_preset_carries_global_and_parametric_masked_filters_at_schema_18() {
+        use crate::model::filters::{FilterInstance, FilterStage};
+        use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+        let global_filter = FilterInstance {
+            instance_id: "g-1".into(),
+            extension_id: "dev.jane.optics".into(),
+            filter_id: "film-grain".into(),
+            enabled: true,
+            stage: FilterStage::Finish,
+            params_version: 1,
+            seed: 101,
+            params: std::collections::BTreeMap::from([("amount".into(), serde_json::json!(30.0))]),
+        };
+        let mask_filter = FilterInstance {
+            instance_id: "m-1".into(),
+            extension_id: "dev.jane.optics".into(),
+            filter_id: "even-tone".into(),
+            enabled: true,
+            stage: FilterStage::Display,
+            params_version: 1,
+            seed: 202,
+            params: std::collections::BTreeMap::from([(
+                "strength".into(),
+                serde_json::json!(45.0),
+            )]),
+        };
+        let r = Recipe {
+            filters: vec![global_filter.clone()],
+            masks: vec![MaskGroup {
+                name: "Linear".into(),
+                components: vec![MaskComponent::new(MaskShape::Linear {
+                    from: [0.0, 0.0],
+                    to: [1.0, 1.0],
+                })],
+                filters: vec![mask_filter.clone()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("filters.json");
+        save_preset(&path, &r, &Metadata::default()).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            raw["schema"],
+            serde_json::json!(crate::model::saved_format::EXTENSION_FILTERS_SCHEMA)
+        );
+        let loaded = load_preset(&path).unwrap();
+        assert_eq!(loaded.recipe.filters, vec![global_filter]);
+        assert_eq!(loaded.recipe.masks[0].filters, vec![mask_filter]);
+    }
 }

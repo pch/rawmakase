@@ -134,6 +134,16 @@ fn everything_changed() -> Recipe {
         ..crate::model::negative::NegativeConversion::new(crate::model::negative::FilmType::Colour)
     });
     r.infrared_dust = crate::model::infrared_dust::InfraredDust::new(true, 70.);
+    r.filters.push(crate::model::filters::FilterInstance {
+        instance_id: "f-test".into(),
+        extension_id: "dev.jane.optics".into(),
+        filter_id: "film-grain".into(),
+        enabled: true,
+        stage: crate::model::filters::FilterStage::Finish,
+        params_version: 1,
+        seed: 7,
+        params: BTreeMap::from([("amount".into(), Value::from(25.0))]),
+    });
     r.unknown
         .insert("from_a_newer_release".into(), Value::Bool(true));
     let e = &mut r.effects;

@@ -135,6 +135,7 @@ fn fixed_change(a: &Recipe, b: &Recipe) -> Option<SettingGroup> {
         (a.hdr != b.hdr, HighDynamicRange),
         (a.negative != b.negative, NegativeConversion),
         (a.infrared_dust != b.infrared_dust, InfraredDustRemoval),
+        (a.filters != b.filters, ExtensionFilters),
         (!same_swatches(a, b), ColorAdjustments),
         // Settings from a newer release: their kind is unknown.
         (a.unknown != b.unknown, ProcessVersion),
@@ -401,6 +402,7 @@ fn blend(a: &Recipe, b: &Recipe, t: f32, m: &Metadata) -> Recipe {
         retouch,
         red_eye,
         masks,
+        filters,
         panels,
         unknown,
     } = b;
@@ -514,6 +516,7 @@ fn blend(a: &Recipe, b: &Recipe, t: f32, m: &Metadata) -> Recipe {
         retouch: retouch.clone(),
         red_eye: red_eye.clone(),
         masks: masks.clone(),
+        filters: filters.clone(),
         panels: panels.clone(),
         unknown: unknown.clone(),
     };

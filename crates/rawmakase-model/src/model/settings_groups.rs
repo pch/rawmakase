@@ -59,6 +59,9 @@ pub enum SettingGroup {
     /// them, where it doesn't share spots, so it is a group apart from Spot Removal;
     /// each photo's mask is worked out from its own infrared plane.
     InfraredDustRemoval,
+    /// Global extension filters (`Recipe::filters`), paired with
+    /// [`Panel::ExtensionFilters`]. Never written to XMP.
+    ExtensionFilters,
 }
 
 /// A heading in Copy Settings, with the groups under it.
@@ -69,7 +72,7 @@ pub struct Section {
 }
 
 impl SettingGroup {
-    pub const ALL: [SettingGroup; 37] = [
+    pub const ALL: [SettingGroup; 38] = [
         SettingGroup::WhiteBalance,
         SettingGroup::Exposure,
         SettingGroup::Contrast,
@@ -107,6 +110,7 @@ impl SettingGroup {
         SettingGroup::Masking,
         SettingGroup::NegativeConversion,
         SettingGroup::InfraredDustRemoval,
+        SettingGroup::ExtensionFilters,
     ];
     /// Whether this group's settings scale with a preset's Amount, so a preset
     /// holding it may offer one. Adobe's own presets with lens or chromatic
@@ -128,11 +132,12 @@ impl SettingGroup {
                 | HighDynamicRange
                 | NegativeConversion
                 | InfraredDustRemoval
+                | ExtensionFilters
         )
     }
     /// Copy Settings' sections: Negative Conversion, which Lightroom lacks and which
     /// renders before everything else, then Lightroom's, in its order.
-    pub const SECTIONS: [Section; 15] = {
+    pub const SECTIONS: [Section; 16] = {
         use SettingGroup::*;
         [
             Section {
@@ -189,6 +194,10 @@ impl SettingGroup {
                 groups: &[PostCropVignetting, Grain],
             },
             Section {
+                title: "Filters",
+                groups: &[ExtensionFilters],
+            },
+            Section {
                 title: "Process & Calibration",
                 groups: &[ProcessVersion, Calibration],
             },
@@ -243,6 +252,7 @@ impl SettingGroup {
             Masking => "Masking",
             NegativeConversion => "Negative Conversion",
             InfraredDustRemoval => "Infrared Dust Removal",
+            ExtensionFilters => "Filters",
         }
     }
     /// The panel whose switch travels with this group: every group of a panel with a
@@ -261,6 +271,7 @@ impl SettingGroup {
             Calibration => Panel::Calibration,
             SpotRemoval => Panel::SpotRemoval,
             Masking => Panel::Masks,
+            ExtensionFilters => Panel::ExtensionFilters,
             _ => return None,
         })
     }
@@ -414,6 +425,7 @@ impl SettingGroup {
             }
             NegativeConversion => to.negative = from.negative.clone(),
             InfraredDustRemoval => to.infrared_dust = from.infrared_dust.clone(),
+            ExtensionFilters => to.filters = from.filters.clone(),
         }
         if let Some(panel) = self.panel() {
             to.panels.set(panel, from.panels.state(panel));
@@ -832,6 +844,7 @@ pub(crate) fn every_setting(r: &Recipe) -> Vec<(&'static str, Kind)> {
         retouch: _,
         red_eye: _,
         masks: _,
+        filters: _,
         panels: _,
         unknown: _,
     } = r;
@@ -879,6 +892,7 @@ pub(crate) fn every_setting(r: &Recipe) -> Vec<(&'static str, Kind)> {
         ("lens_ca", Group(ChromaticAberration)),
         ("negative", Group(NegativeConversion)),
         ("infrared_dust", Group(InfraredDustRemoval)),
+        ("filters", Group(ExtensionFilters)),
         ("preset_name", PhotosOwn),
         ("profile", Group(TreatmentAndProfile)),
         ("profile_amount", Group(TreatmentAndProfile)),

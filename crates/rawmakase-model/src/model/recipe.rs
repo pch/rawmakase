@@ -195,6 +195,10 @@ pub struct Recipe {
     /// Masks with local adjustments; saved apart, as `retouch`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub masks: Vec<crate::model::masks::MaskGroup>,
+    /// Global extension filter instances, ordered within their declared stage.
+    /// Omitted when empty so filterless recipes save identically to earlier schemas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<crate::model::filters::FilterInstance>,
     /// Lightroom's panel switches; omitted while every panel is on.
     #[serde(default, skip_serializing_if = "PanelSwitches::all_on")]
     pub panels: PanelSwitches,
@@ -294,6 +298,7 @@ impl Default for Recipe {
             retouch: Vec::new(),
             red_eye: Default::default(),
             masks: Vec::new(),
+            filters: Vec::new(),
             panels: PanelSwitches::default(),
             unknown: Default::default(),
         }
@@ -655,6 +660,10 @@ impl Recipe {
         crate::model::retouch::validate(&self.retouch)?;
         crate::model::red_eye::validate(&self.red_eye)?;
         crate::model::masks::validate(&self.masks)?;
+        crate::model::filters::validate_list(
+            &self.filters,
+            crate::model::filters::MAX_GLOBAL_FILTERS,
+        )?;
         Ok(())
     }
     /// The content IDs of the stored rasters this recipe refers to: its masks'
@@ -721,6 +730,51 @@ impl Recipe {
             return Default::default();
         }
         self.lens_profile_choice.resolve(&m.lens_profiles, m)
+    }
+    /// Whether this recipe holds any saved global or masked extension filters.
+    pub fn has_filters(&self) -> bool {
+        !self.filters.is_empty()
+            || self
+                .masks
+                .iter()
+                .any(crate::model::masks::MaskGroup::has_saved_filters)
+    }
+    /// Whether this recipe has any enabled global or masked extension filter
+    /// whose owning panel and mask are active.
+    pub fn has_active_filters(&self) -> bool {
+        use crate::model::panels::{Panel, PanelState};
+        let global = self.panels.state(Panel::ExtensionFilters) == PanelState::On
+            && self.filters.iter().any(|f| f.enabled);
+        let masked = self.panels.state(Panel::Masks) == PanelState::On
+            && self.masks.iter().any(|m| {
+                !m.hidden && !m.components.is_empty() && m.amount > 0. && m.has_enabled_filters()
+            });
+        global || masked
+    }
+    /// Whether this recipe requires [`crate::model::saved_format::EXTENSION_FILTERS_SCHEMA`]
+    /// (global filters, masked filters, or the Filters panel switched off).
+    pub fn uses_extension_filters(&self) -> bool {
+        use crate::model::panels::{Panel, PanelState};
+        self.has_filters() || self.panels.state(Panel::ExtensionFilters) == PanelState::Off
+    }
+    /// Removes the global extension filter at `index`, resetting
+    /// [`crate::model::panels::Panel::ExtensionFilters`] to `On` when the last
+    /// global filter is removed.
+    pub fn remove_global_filter(
+        &mut self,
+        index: usize,
+    ) -> Option<crate::model::filters::FilterInstance> {
+        if index >= self.filters.len() {
+            return None;
+        }
+        let removed = self.filters.remove(index);
+        if self.filters.is_empty() {
+            self.panels.set(
+                crate::model::panels::Panel::ExtensionFilters,
+                crate::model::panels::PanelState::On,
+            );
+        }
+        Some(removed)
     }
     /// Whether a mask holds a mid-stack inversion (`invert_after`): it is saved
     /// in a format releases before it refuse (`saved_format::schema_for`).
