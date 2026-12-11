@@ -275,7 +275,10 @@ pub(super) fn color_stage(
     match lut.output {
         PixelOutput::PointColor => return mul(crate::camera_profiles::RGB_TO_PRO, rgb),
         PixelOutput::CurveInput | PixelOutput::MixerInput => return rgb,
-        PixelOutput::Display | PixelOutput::ColorInput | PixelOutput::AutoBasis => {}
+        PixelOutput::Display
+        | PixelOutput::DisplayLinearRec2020
+        | PixelOutput::ColorInput
+        | PixelOutput::AutoBasis => {}
         PixelOutput::SceneInput | PixelOutput::SceneOutput => {
             unreachable!("process_pixel returns the scene stage's taps")
         }
@@ -296,6 +299,9 @@ pub(super) fn color_stage(
     } else {
         // Identity color controls need no hue angle or trigonometry.
         lab[0] = lab[0].clamp(0., 1.);
+    }
+    if lut.output == PixelOutput::DisplayLinearRec2020 {
+        return crate::color::rec2020::srgb_to_rec2020(lab_to_srgb(lab));
     }
     let out = finish_color_in(lab, lut.space);
     // Visualize Range grays what the swatch leaves out after every color control, so
@@ -357,6 +363,9 @@ fn black_white_stage(
         lab[0] = lab[0].clamp(0., 1.);
         lab
     };
+    if lut.output == PixelOutput::DisplayLinearRec2020 {
+        return crate::color::rec2020::srgb_to_rec2020(lab_to_srgb(lab));
+    }
     let out = finish_color_in(lab, lut.space);
     selection.map_or(out, |w| crate::develop::point_color::visualize(out, w))
 }
@@ -382,6 +391,9 @@ pub(crate) enum PixelOutput {
     /// The finished, encoded color.
     #[default]
     Display,
+    /// Unclipped linear Rec. 2020 D65 right before output encoding: the common input
+    /// for `display`-stage extension filters across sRGB, Adobe RGB, and ProPhoto exports.
+    DisplayLinearRec2020,
     /// Linear ProPhoto RGB after the swatches already there: what Point Color's
     /// dropper samples.
     PointColor,

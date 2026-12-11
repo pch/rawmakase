@@ -197,6 +197,7 @@ mod tests {
                     raw_defaults: &|| raw_defaults.clone(),
                     catalog_edit: Some(&catalog_edit),
                     legacy_sidecar: Some(&legacy_sidecar),
+                    filter_resolver: None,
                 },
                 Cancel::NEVER,
                 &mut Console {

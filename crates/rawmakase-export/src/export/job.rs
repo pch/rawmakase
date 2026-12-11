@@ -46,6 +46,8 @@ pub struct Photo {
     /// changed since fails the export rather than mixing two files, and so does one
     /// whose identity could not be read (`None`).
     pub file: Option<crate::storage::Identity>,
+    /// Captured resolved extension filters for this export job.
+    pub filters: Arc<crate::develop::filters::ResolvedFilters>,
 }
 
 /// Pixel format to request from the export renderer for an SDR export written in
@@ -79,13 +81,16 @@ pub struct Noted {
     pub size: (u32, u32),
     /// An HDR export's highest level, 1 being graphics white.
     pub hdr_peak: Option<f32>,
+    /// Extension filter notices (missing, incompatible, HDR-skipped, or runtime faults).
+    pub filters: Vec<crate::develop::filters::FilterNotice>,
 }
 
 impl Noted {
-    /// Both, as the export reports them: the watermark's first.
+    /// All notes as the export reports them: watermark, size limit, then filter notices.
     pub fn text(&self) -> Option<String> {
         let notes: Vec<String> = (self.watermark.iter().cloned())
             .chain(self.over_limit.map(|n| n.to_string()))
+            .chain(self.filters.iter().map(|n| n.message.clone()))
             .collect();
         (!notes.is_empty()).then(|| notes.join("; "))
     }
@@ -162,6 +167,7 @@ pub fn run_with_backend(
         over_limit,
         size: prepared.rendered.size(),
         hdr_peak: prepared.hdr_peak,
+        filters: prepared.filter_notices,
     })
 }
 
@@ -219,6 +225,8 @@ pub struct Prepared {
     pub notice: Option<String>,
     /// An HDR master's highest level, 1 being graphics white.
     pub hdr_peak: Option<f32>,
+    /// Extension filter notices captured at resolution time or raised during rendering.
+    pub filter_notices: Vec<crate::develop::filters::FilterNotice>,
 }
 
 /// Renders `photo` for an export with `settings` on the CPU reference backend in
@@ -316,19 +324,22 @@ pub fn prepare_with_backend(
     cancelled()?;
     let recipe = photo.recipe.checked()?;
     let mut hdr_peak = None;
+    let mut filter_notices = photo.filters.notices.clone();
     let rendered = match hdr {
         Some(output) => {
             if output.gain_map {
                 // Render the HDR master and sRGB base together so the GPU shares photo
                 // upload, noise reduction, and Texture between both renditions, then
                 // watermark both before computing the ISO 21496-1 gain map.
-                let (mut master, mut base) = backend.render_hdr_and_sdr(
+                let (mut master, mut base, rt_notices) = backend.render_hdr_and_sdr_with_filters(
                     &image,
                     &recipe,
                     ai.as_ref(),
                     options.max_edge,
+                    &photo.filters,
                     cancel,
                 )?;
+                filter_notices.extend(rt_notices);
                 hdr_peak = Some(master.peak);
                 if let Some(w) = &watermark {
                     if !w.apply_hdr(&mut master) {
@@ -339,8 +350,15 @@ pub fn prepare_with_backend(
                 }
                 super::Pixels::GainMap(super::GainMapPixels::new(base, &master)?)
             } else {
-                let mut master =
-                    backend.render_hdr(&image, &recipe, ai.as_ref(), options.max_edge, cancel)?;
+                let (mut master, rt_notices) = backend.render_hdr_with_filters(
+                    &image,
+                    &recipe,
+                    ai.as_ref(),
+                    options.max_edge,
+                    &photo.filters,
+                    cancel,
+                )?;
+                filter_notices.extend(rt_notices);
                 hdr_peak = Some(master.peak);
                 if let Some(w) = &watermark
                     && !w.apply_hdr(&mut master)
@@ -356,15 +374,17 @@ pub fn prepare_with_backend(
                 Some(fmt) => pixel_format_for(fmt, watermark.is_some()),
                 None => crate::develop::ExportFormat::F32,
             };
-            let mut rendered = backend.render_export(
+            let (mut rendered, rt_notices) = backend.render_export_with_filters(
                 &image,
                 &recipe,
                 ai.as_ref(),
                 options.max_edge,
                 settings.output_space()?,
                 pixel_format,
+                &photo.filters,
                 cancel,
             )?;
+            filter_notices.extend(rt_notices);
             if let Some(w) = &watermark
                 && !w.apply(&mut rendered)
             {
@@ -401,6 +421,7 @@ pub fn prepare_with_backend(
         },
         notice,
         hdr_peak,
+        filter_notices,
     })
 }
 
@@ -848,6 +869,7 @@ mod tests {
             lenses: crate::photo::LensProfiles::none(),
             ai: crate::ai_denoise::AiService::refusing("no AI Denoise here"),
             file: None,
+            filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
         }
     }
 

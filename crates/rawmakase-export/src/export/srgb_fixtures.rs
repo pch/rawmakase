@@ -210,6 +210,7 @@ pub(super) fn photo(image: CameraImage, source: &Path, cache: &Path, recipe: Rec
         lenses: crate::photo::LensProfiles::none(),
         ai: crate::ai_denoise::AiService::refusing("no AI Denoise here"),
         file: None,
+        filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
     }
 }
 

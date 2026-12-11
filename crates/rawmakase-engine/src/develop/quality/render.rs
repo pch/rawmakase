@@ -3,8 +3,8 @@ use super::*;
 use rawmakase_cancel::Cancel;
 
 /// Whether any active mask needs CPU sampling (range masks or per-mask detail/finish).
-fn mask_needs_cpu_samples(r: &Recipe) -> bool {
-    r.masks.iter().filter(|m| m.is_active()).any(|m| {
+fn mask_needs_cpu_samples(r: &Recipe, filters: &crate::develop::filters::ResolvedFilters) -> bool {
+    crate::develop::masks::active_masks(&r.masks, filters).any(|(_, m)| {
         let a = &m.adjust;
         m.components.iter().any(|c| c.shape.is_range())
             || [a.texture, a.clarity, a.sharpness, a.noise]
@@ -15,8 +15,8 @@ fn mask_needs_cpu_samples(r: &Recipe) -> bool {
 
 /// Whether any active brush mask uses Auto Mask, which samples CPU camera pixels along
 /// its strokes (`masks::brush::Guide`).
-fn mask_has_auto_mask(r: &Recipe) -> bool {
-    r.masks.iter().filter(|m| m.is_active()).any(|m| {
+fn mask_has_auto_mask(r: &Recipe, filters: &crate::develop::filters::ResolvedFilters) -> bool {
+    crate::develop::masks::active_masks(&r.masks, filters).any(|(_, m)| {
         m.components.iter().any(|c| {
             matches!(
                 &c.shape,
@@ -29,8 +29,13 @@ fn mask_has_auto_mask(r: &Recipe) -> bool {
 
 /// Whether `r` on `meta` is eligible for untextured resident GPU sampling on the
 /// unretouched full-resolution photo (before distinguishing GPU-only vs Auto Mask).
-pub(crate) fn resident_untextured_supported(r: &Recipe, meta: &CameraImage, hdr: bool) -> bool {
-    if !develop::retouch::Retouching::of(r).is_empty() {
+pub(crate) fn resident_untextured_supported(
+    r: &Recipe,
+    meta: &CameraImage,
+    hdr: bool,
+    filters: &crate::develop::filters::ResolvedFilters,
+) -> bool {
+    if filters.has_any() || !develop::retouch::Retouching::of(r).is_empty() {
         return false;
     }
     let mut base = r.clone();
@@ -39,10 +44,10 @@ pub(crate) fn resident_untextured_supported(r: &Recipe, meta: &CameraImage, hdr:
         return false;
     }
     let supported = match hdr {
-        true => develop::pipeline::pixel_params::supported_hdr(&base, &meta.metadata),
+        true => develop::pipeline::pixel_params::supported_hdr(&base, &meta.metadata, filters),
         false => develop::pipeline::pixel_params::supported(&base),
     };
-    supported && develop::texture::measured(&base) == 0. && !mask_needs_cpu_samples(&base)
+    supported && develop::texture::measured(&base) == 0. && !mask_needs_cpu_samples(&base, filters)
 }
 
 /// Whether `readback_denoised` should re-key the GPU-only denoised buffer into `Resident`
@@ -58,14 +63,23 @@ pub(crate) fn keep_resident_on_readback(
     hdr: bool,
     display: bool,
     unresized: bool,
+    filters: &crate::develop::filters::ResolvedFilters,
 ) -> bool {
-    display && unresized && mask_has_auto_mask(r) && resident_untextured_supported(r, meta, hdr)
+    display
+        && unresized
+        && mask_has_auto_mask(r, filters)
+        && resident_untextured_supported(r, meta, hdr, filters)
 }
 
 /// Whether `r` on `meta` can render straight from a GPU-only denoised photo buffer
 /// without materializing a full-resolution CPU denoised copy.
-pub(crate) fn resident_gpu_eligible(r: &Recipe, meta: &CameraImage, hdr: bool) -> bool {
-    !mask_has_auto_mask(r) && resident_untextured_supported(r, meta, hdr)
+pub(crate) fn resident_gpu_eligible(
+    r: &Recipe,
+    meta: &CameraImage,
+    hdr: bool,
+    filters: &crate::develop::filters::ResolvedFilters,
+) -> bool {
+    !mask_has_auto_mask(r, filters) && resident_untextured_supported(r, meta, hdr, filters)
 }
 
 /// Input to [`render_resident`]: either a CPU image (uploaded on demand, and eligible
@@ -98,10 +112,15 @@ fn render_resident(
     cancel: Cancel<'_>,
     stages: &mut Stages,
 ) -> Result<Option<Rendering>> {
+    if stages.filters.has_any() {
+        // Phase 2 executes filters on the CPU reference path; Phase 3 adds GPU split passes.
+        return Ok(None);
+    }
     let display = stages.display;
     if display.is_none() && !stages.judge_only {
         return Ok(None);
     }
+    let filters = stages.filters;
     let meta = match &source {
         ResidentInput::Cpu(im) => *im,
         ResidentInput::Gpu { meta, .. } => *meta,
@@ -122,7 +141,7 @@ fn render_resident(
     base.sharpening = 0.;
     base.validate()?;
     let supported = match stages.hdr {
-        Some(_) => develop::pipeline::pixel_params::supported_hdr(&base, &meta.metadata),
+        Some(_) => develop::pipeline::pixel_params::supported_hdr(&base, &meta.metadata, filters),
         None => develop::pipeline::pixel_params::supported(&base),
     };
     if !supported {
@@ -130,7 +149,7 @@ fn render_resident(
     }
     // Masks whose ranges need developed colors, whose detail changes the samples or
     // whose finish runs on the CPU take the CPU sampling path.
-    if mask_needs_cpu_samples(&base) {
+    if mask_needs_cpu_samples(&base, filters) {
         return Ok(None);
     }
     // Measured Texture computes its detail via the shared GPU pyramid runner (when available)
@@ -157,7 +176,7 @@ fn render_resident(
             (sampled, untextured, None, key)
         }
         ResidentInput::Gpu { meta, key, buffer } => {
-            if texture != 0. || mask_has_auto_mask(&base) {
+            if texture != 0. || mask_has_auto_mask(&base, filters) {
                 return Ok(None);
             }
             (meta.clone(), None, Some(buffer), key)
@@ -184,7 +203,9 @@ fn render_resident(
         measure_crop: stages.measure_crop,
     };
     let params = match stages.hdr {
-        Some(_) => develop::pipeline::pixel_params::pixel_params_hdr(toned.source(), &base),
+        Some(_) => {
+            develop::pipeline::pixel_params::pixel_params_hdr(toned.source(), &base, filters)
+        }
         None => develop::pipeline::pixel_params::pixel_params(toned.source(), &base),
     };
     let Some(mut params) = params else {
@@ -197,6 +218,7 @@ fn render_resident(
         image_key.clone(),
         &toned,
         &base,
+        filters,
         g,
         region,
         spread,
@@ -340,16 +362,11 @@ pub(crate) fn render_level_for(
             && y.checked_add(h).is_some_and(|v| v <= size.1),
         "Invalid viewport region"
     );
-    let halo = if r.sharpening > 0. {
-        gaussian(sigma).0 as u32
-    } else {
-        0
-    };
-    let (left, top) = (x.saturating_sub(halo), y.saturating_sub(halo));
-    let right = (x + w + halo).min(size.0);
-    let bottom = (y + h + halo).min(size.1);
+    let filters = stages.filters;
+    let (halo_x, halo_y, align) = pipeline_halo(r, filters, sigma, scale, 0);
+    let base = expand_region(region, [size.0, size.1], halo_x, halo_y, align);
+    let [left, top, _, _] = base;
     check_cancel(cancel)?;
-    let base = [left, top, right - left, bottom - top];
     let spread = develop::pipeline::footprint_spread(footprint);
     let finish = develop::gpu::Finish {
         sigma,
@@ -405,12 +422,16 @@ pub(crate) fn render_level_for(
     }
     let space = stages.space();
     let threshold = stages.judged();
+    let mut notices = Vec::new();
     let (mut out, weights) = develop::render_base(
         &toned,
         &tonal_recipe,
         &g,
         base,
         spread,
+        scale,
+        filters,
+        &mut notices,
         cancel,
         Some(stages),
         space,
@@ -425,6 +446,26 @@ pub(crate) fn render_level_for(
         scale,
         space,
     );
+    let visualize_range = r
+        .point_colors
+        .iter()
+        .any(|p| p.view != crate::model::point_color::SwatchView::Adjust);
+    if !visualize_range && filters.has_finish() {
+        filters.apply_cpu_finish_sdr(
+            &mut out.pixels,
+            out.width as usize,
+            out.height as usize,
+            [left, top],
+            [size.0, size.1],
+            [full_w, full_h],
+            scale,
+            space,
+            weights.as_deref(),
+            cancel,
+            &mut notices,
+        )?;
+    }
+    stages.filter_notices.extend(notices);
     check_cancel(cancel)?;
     let mut out = crop(out, [x - left, y - top, w, h]);
     if threshold {
@@ -460,16 +501,11 @@ pub(crate) fn render_resident_gpu_level(
             && y.checked_add(h).is_some_and(|v| v <= size.1),
         "Invalid viewport region"
     );
-    let halo = if r.sharpening > 0. {
-        gaussian(sigma).0 as u32
-    } else {
-        0
-    };
-    let (left, top) = (x.saturating_sub(halo), y.saturating_sub(halo));
-    let right = (x + w + halo).min(size.0);
-    let bottom = (y + h + halo).min(size.1);
+    let filters = stages.filters;
+    let (halo_x, halo_y, align) = pipeline_halo(r, filters, sigma, scale, 0);
+    let base = expand_region(region, [size.0, size.1], halo_x, halo_y, align);
+    let [left, top, _, _] = base;
     check_cancel(cancel)?;
-    let base = [left, top, right - left, bottom - top];
     let spread = develop::pipeline::footprint_spread(footprint);
     let finish = develop::gpu::Finish {
         sigma,
@@ -527,16 +563,10 @@ pub(crate) fn render_resident_gpu_preview(
     if !unresized {
         return Ok(None);
     }
-    let halo = if r.sharpening > 0. {
-        (3. * sigma).ceil() as u32
-    } else {
-        0
-    };
-    let left = x.saturating_sub(halo);
-    let top = y.saturating_sub(halo);
-    let right = (x + w + halo).min(g.width);
-    let bottom = (y + h + halo).min(g.height);
-    let base = [left, top, right - left, bottom - top];
+    let filters = stages.filters;
+    let (halo_x, halo_y, align) = pipeline_halo(r, filters, sigma, scale, 0);
+    let base = expand_region([x, y, w, h], [g.width, g.height], halo_x, halo_y, align);
+    let [left, top, _, _] = base;
     let finish = develop::gpu::Finish {
         sigma,
         origin: [left, top],
@@ -585,6 +615,8 @@ pub fn render(
     cancel: Cancel<'_>,
 ) -> Result<Rendered> {
     let srgb = crate::color::OutputSpace::Srgb;
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let mut notices = Vec::new();
     render_preview(
         im,
         &resolve(im, r),
@@ -592,6 +624,8 @@ pub fn render(
         max_edge,
         region,
         srgb,
+        &empty,
+        &mut notices,
         cancel,
         None,
     )
@@ -606,8 +640,49 @@ pub fn render_with_ai(
     cancel: Cancel<'_>,
 ) -> Result<Rendered> {
     let srgb = crate::color::OutputSpace::Srgb;
-    render_preview(im, &resolve(im, r), ai, max_edge, None, srgb, cancel, None)
-        .and_then(Rendering::into_pixels)
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let mut notices = Vec::new();
+    render_preview(
+        im,
+        &resolve(im, r),
+        ai,
+        max_edge,
+        None,
+        srgb,
+        &empty,
+        &mut notices,
+        cancel,
+        None,
+    )
+    .and_then(Rendering::into_pixels)
+}
+/// [`render_with_ai`] with resolved extension filters, returning both the rendered
+/// image and any runtime filter notices.
+pub fn render_with_filters(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    region: Option<[u32; 4]>,
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<(Rendered, Vec<crate::develop::filters::FilterNotice>)> {
+    let srgb = crate::color::OutputSpace::Srgb;
+    let mut notices = Vec::new();
+    let out = render_preview(
+        im,
+        &resolve(im, r),
+        ai,
+        max_edge,
+        region,
+        srgb,
+        filters,
+        &mut notices,
+        cancel,
+        None,
+    )
+    .and_then(Rendering::into_pixels)?;
+    Ok((out, notices))
 }
 /// [`render_with_ai`] for an export in `space`: on the CPU, with no stage cache or GPU.
 /// Point Color's Visualize Range, a preview's view that grays encoded sRGB, is never
@@ -620,6 +695,24 @@ pub fn render_export(
     space: crate::color::OutputSpace,
     cancel: Cancel<'_>,
 ) -> Result<crate::develop::ExportImage> {
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let (img, _) = render_export_with_filters(im, r, ai, max_edge, space, &empty, cancel)?;
+    Ok(img)
+}
+/// [`render_export`] with resolved extension filters, returning both the exported
+/// image and any runtime filter notices.
+pub fn render_export_with_filters(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    space: crate::color::OutputSpace,
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<(
+    crate::develop::ExportImage,
+    Vec<crate::develop::filters::FilterNotice>,
+)> {
     use crate::model::point_color::{SwatchView, without_visualization};
     let (stripped, checked);
     let r = if r.point_colors.iter().any(|p| p.view != SwatchView::Adjust) {
@@ -631,10 +724,22 @@ pub fn render_export(
     } else {
         r
     };
-    let out = render_preview(im, &resolve(im, r), ai, max_edge, None, space, cancel, None)?;
-    Ok(crate::develop::ExportImage::rendered_in(
-        out.into_pixels()?,
+    let mut notices = Vec::new();
+    let out = render_preview(
+        im,
+        &resolve(im, r),
+        ai,
+        max_edge,
+        None,
         space,
+        filters,
+        &mut notices,
+        cancel,
+        None,
+    )?;
+    Ok((
+        crate::develop::ExportImage::rendered_in(out.into_pixels()?, space),
+        notices,
     ))
 }
 /// `im` rendered with `resolved` (from [`resolve`] of `im`): the whole photo within
@@ -648,6 +753,8 @@ pub(crate) fn render_preview(
     max_edge: u32,
     region: Option<[u32; 4]>,
     space: crate::color::OutputSpace,
+    filters: &crate::develop::filters::ResolvedFilters,
+    runtime_notices: &mut Vec<crate::develop::filters::FilterNotice>,
     cancel: Cancel<'_>,
     mut stages: Option<&mut Stages>,
 ) -> Result<Rendering> {
@@ -670,6 +777,7 @@ pub(crate) fn render_preview(
                 s.hdr.is_some(),
                 s.display.is_some() || s.judge_only,
                 unresized,
+                filters,
             );
             resolved.source_with_backend(
                 im,
@@ -693,18 +801,11 @@ pub(crate) fn render_preview(
             && y.checked_add(h).is_some_and(|v| v <= g.height),
         "Invalid viewport region"
     );
-    let halo = if r.sharpening > 0. {
-        (3. * sigma).ceil() as u32
-    } else {
-        0
-    };
-    let left = x.saturating_sub(halo);
-    let top = y.saturating_sub(halo);
-    let right = (x + w + halo).min(g.width);
-    let bottom = (y + h + halo).min(g.height);
+    let (halo_x, halo_y, align) = pipeline_halo(r, filters, sigma, scale, 0);
+    let base = expand_region([x, y, w, h], [g.width, g.height], halo_x, halo_y, align);
+    let [left, top, _, _] = base;
     // Highlight recovery is prepared once per decoded image by the caller; see CameraImage.
     cancel.check("Render superseded")?;
-    let base = [left, top, right - left, bottom - top];
     if unresized && let Some(stages) = stages.as_mut() {
         let finish = develop::gpu::Finish {
             sigma,
@@ -774,6 +875,9 @@ pub(crate) fn render_preview(
         &g,
         base,
         0.,
+        scale,
+        filters,
+        runtime_notices,
         cancel,
         stages.as_deref_mut(),
         space,
@@ -781,7 +885,8 @@ pub(crate) fn render_preview(
     let local_finish = weights
         .as_ref()
         .is_some_and(|w| w.uses(&[slot::SHARPNESS, slot::NOISE]));
-    let spatial = r.effects.grain != 0. || r.effects.vignette != 0. || local_finish;
+    let spatial =
+        r.effects.grain != 0. || r.effects.vignette != 0. || local_finish || filters.has_finish();
     let mut gpu_sharpened = false;
     let edge = if region.is_some() { 0 } else { max_edge };
     // The GPU's finish sharpens sRGB luminance; another space finishes on the CPU.
@@ -811,6 +916,25 @@ pub(crate) fn render_preview(
         scale,
         space,
     );
+    let visualize_range = r
+        .point_colors
+        .iter()
+        .any(|p| p.view != crate::model::point_color::SwatchView::Adjust);
+    if !visualize_range && filters.has_finish() {
+        filters.apply_cpu_finish_sdr(
+            &mut out.pixels,
+            out.width as usize,
+            out.height as usize,
+            [left, top],
+            [g.width, g.height],
+            [im.width, im.height],
+            scale,
+            space,
+            weights.as_deref(),
+            cancel,
+            runtime_notices,
+        )?;
+    }
     cancel.check("Render superseded")?;
     // A judged render (a threshold view's) is marked on the grid it sampled, which needs it
     // unresized: a Fit smaller than the photo comes from the pyramid
@@ -881,8 +1005,11 @@ mod tests {
         // A plain GPU-eligible recipe only reaches `readback_denoised` after `render_resident`
         // already declined (e.g. region > 24.4 MP `fits_develop`), so keeping its buffer would
         // pin an unused full-size GPU allocation.
-        assert!(resident_gpu_eligible(&plain, &im, false));
-        assert!(!keep_resident_on_readback(&plain, &im, false, true, true));
+        let empty = crate::develop::filters::ResolvedFilters::none();
+        assert!(resident_gpu_eligible(&plain, &im, false, &empty));
+        assert!(!keep_resident_on_readback(
+            &plain, &im, false, true, true, &empty
+        ));
 
         let mut auto_mask = plain;
         auto_mask.masks.push(MaskGroup {
@@ -903,15 +1030,15 @@ mod tests {
             },
             ..Default::default()
         });
-        assert!(!resident_gpu_eligible(&auto_mask, &im, false));
+        assert!(!resident_gpu_eligible(&auto_mask, &im, false, &empty));
         assert!(keep_resident_on_readback(
-            &auto_mask, &im, false, true, true
+            &auto_mask, &im, false, true, true, &empty
         ));
         assert!(!keep_resident_on_readback(
-            &auto_mask, &im, false, false, true
+            &auto_mask, &im, false, false, true, &empty
         ));
         assert!(!keep_resident_on_readback(
-            &auto_mask, &im, false, true, false
+            &auto_mask, &im, false, true, false, &empty
         ));
 
         // Adding Texture or mask Clarity disqualifies keeping the unretouched buffer.
@@ -922,7 +1049,8 @@ mod tests {
             &im,
             false,
             true,
-            true
+            true,
+            &empty
         ));
         let mut with_clarity = auto_mask;
         with_clarity.masks[0].adjust.clarity = 0.2;
@@ -931,7 +1059,8 @@ mod tests {
             &im,
             false,
             true,
-            true
+            true,
+            &empty
         ));
     }
 }

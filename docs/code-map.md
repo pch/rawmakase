@@ -45,7 +45,12 @@ have four crates of their own, none of which knows the editor:
 and its mock host; its `shm` module receives and maps the buffers the app
 passes), [`crates/rawmakase-extensions`](../crates/rawmakase-extensions/src/lib.rs)
 (the host: packages, installation, `extensions.json`, programs and sessions;
-its `shm` module allocates the buffers, leases them and passes their handles) and
+its `shm` module allocates the buffers, leases them and passes their handles),
+[`crates/rawmakase-filter-kernel`](../crates/rawmakase-filter-kernel/src/lib.rs)
+(zero-import `wasmtime` CPU filter sandbox, std430 param packing, canonical content
+digest), [`crates/rawmakase-filter-runtime`](../crates/rawmakase-filter-runtime/src/lib.rs)
+(`naga` WGSL AST validator & loop-termination instrumenter, `FilterRegistry`, and
+translation into `rawmakase-engine::develop::filters` types), and
 [`tools/cargo-rawmakase`](../tools/cargo-rawmakase/src/main.rs) (the author's
 tool); see [extensions](extensions/overview.md).
 [`extensions/example`](../extensions/example/src/lib.rs) is a test-only

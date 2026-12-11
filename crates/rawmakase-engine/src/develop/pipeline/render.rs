@@ -24,6 +24,19 @@ pub fn render_with_ai(
 ) -> Result<Rendered> {
     crate::develop::quality::render_with_ai(im, r, ai, max_edge, cancel)
 }
+/// [`render_with_ai`] with resolved extension filters, returning both the rendered
+/// image and any runtime filter notices.
+pub fn render_with_filters(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    region: Option<[u32; 4]>,
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<(Rendered, Vec<crate::develop::filters::FilterNotice>)> {
+    crate::develop::quality::render_with_filters(im, r, ai, max_edge, region, filters, cancel)
+}
 /// [`render_with_ai`] for an export in `space`, on the CPU: the color stage ends in
 /// `space` and every finishing stage works on its values.
 pub fn render_export(
@@ -35,6 +48,22 @@ pub fn render_export(
     cancel: Cancel<'_>,
 ) -> Result<crate::develop::ExportImage> {
     crate::develop::quality::render_export(im, r, ai, max_edge, space, cancel)
+}
+/// [`render_export`] with resolved extension filters, returning both the exported
+/// image and any runtime filter notices.
+pub fn render_export_with_filters(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    space: crate::color::OutputSpace,
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<(
+    crate::develop::ExportImage,
+    Vec<crate::develop::filters::FilterNotice>,
+)> {
+    crate::develop::quality::render_export_with_filters(im, r, ai, max_edge, space, filters, cancel)
 }
 pub fn render_region(im: &CameraImage, r: &ValidRecipe, region: [u32; 4]) -> Result<Rendered> {
     crate::develop::quality::render(im, r, 0, Some(region), Cancel::NEVER)
@@ -57,6 +86,9 @@ pub(crate) fn render_base(
     g: &Geometry,
     region: [u32; 4],
     spread: f32,
+    render_scale: f32,
+    filters: &crate::develop::filters::ResolvedFilters,
+    runtime_notices: &mut Vec<crate::develop::filters::FilterNotice>,
     cancel: Cancel<'_>,
     stages: Option<&mut crate::develop::preview_renderer::Stages>,
     space: crate::color::OutputSpace,
@@ -68,12 +100,22 @@ pub(crate) fn render_base(
     let mut base = r.clone();
     base.sharpening = 0.;
     let im = toned.source();
-    let masked = base
-        .masks
+    let visualize_range = base
+        .point_colors
         .iter()
-        .any(crate::model::masks::MaskGroup::is_active);
+        .any(|p| p.view != crate::model::point_color::SwatchView::Adjust);
+    let run_sdr_display_filters =
+        !base.hdr.is_active() && filters.has_display() && !visualize_range;
+    let output_kind = if run_sdr_display_filters {
+        PixelOutput::DisplayLinearRec2020
+    } else {
+        PixelOutput::Display
+    };
+    let masked = crate::develop::masks::active_masks(&base.masks, filters)
+        .next()
+        .is_some();
     let Some(stages) = stages else {
-        if !masked {
+        if !masked && !run_sdr_display_filters {
             return Ok((
                 render_region_inner(im, &base, g, region, spread, cancel, space)?,
                 None,
@@ -84,6 +126,7 @@ pub(crate) fn render_base(
         let weights = mask_weights(
             toned,
             &base,
+            filters,
             g,
             region,
             spread,
@@ -100,7 +143,30 @@ pub(crate) fn render_base(
             None,
             cancel,
         )?;
-        let out = develop_samples_in(im, &base, &samples, cancel, weights.as_deref(), space)?;
+        let mut out = develop_samples_to(
+            im,
+            &base,
+            &samples,
+            cancel,
+            weights.as_deref(),
+            output_kind,
+            space,
+        )?;
+        if run_sdr_display_filters {
+            filters.apply_cpu_display_sdr(
+                &mut out.pixels,
+                out.width as usize,
+                out.height as usize,
+                [region[0], region[1]],
+                [g.width, g.height],
+                [im.width, im.height],
+                render_scale,
+                space,
+                weights.as_deref(),
+                cancel,
+                runtime_notices,
+            )?;
+        }
         return Ok((out, weights));
     };
     base.validate()?;
@@ -111,6 +177,7 @@ pub(crate) fn render_base(
     let weights = mask_weights(
         toned,
         &base,
+        filters,
         g,
         region,
         spread,
@@ -128,7 +195,8 @@ pub(crate) fn render_base(
         cancel,
     )?;
     let backend = &mut *stages.backend;
-    if backend.has_gpu()
+    if !run_sdr_display_filters
+        && backend.has_gpu()
         && let Some(mut params) = pixel_params::pixel_params(im, &base).map(|mut p| {
             p.space = space;
             p
@@ -138,7 +206,30 @@ pub(crate) fn render_base(
     {
         return Ok((out, weights));
     }
-    let out = develop_samples_in(im, &base, &samples, cancel, weights.as_deref(), space)?;
+    let mut out = develop_samples_to(
+        im,
+        &base,
+        &samples,
+        cancel,
+        weights.as_deref(),
+        output_kind,
+        space,
+    )?;
+    if run_sdr_display_filters {
+        filters.apply_cpu_display_sdr(
+            &mut out.pixels,
+            out.width as usize,
+            out.height as usize,
+            [region[0], region[1]],
+            [g.width, g.height],
+            [im.width, im.height],
+            render_scale,
+            space,
+            weights.as_deref(),
+            cancel,
+            runtime_notices,
+        )?;
+    }
     Ok((out, weights))
 }
 /// As [`render_base`] followed by sharpening, spatial effects and display, all on the
@@ -157,6 +248,10 @@ pub(crate) fn render_display(
     stages: &mut crate::develop::preview_renderer::Stages,
 ) -> Result<Option<crate::develop::quality::Rendering>> {
     use crate::develop::quality::Rendering;
+    if stages.filters.has_any() {
+        // Phase 2 executes filters on the CPU reference path; Phase 3 adds GPU split passes.
+        return Ok(None);
+    }
     let display = stages.display;
     if display.is_none() && !stages.judge_only {
         return Ok(None);
@@ -172,7 +267,7 @@ pub(crate) fn render_display(
     base.validate()?;
     let im = toned.source();
     let params = match stages.hdr {
-        Some(_) => pixel_params::pixel_params_hdr(im, &base),
+        Some(_) => pixel_params::pixel_params_hdr(im, &base, stages.filters),
         None => pixel_params::pixel_params(im, &base),
     };
     let Some(mut params) = params else {
@@ -186,6 +281,7 @@ pub(crate) fn render_display(
     let weights = mask_weights(
         toned,
         &base,
+        stages.filters,
         g,
         region,
         spread,
@@ -267,6 +363,7 @@ pub(crate) fn render_display(
 pub(crate) fn mask_weights(
     toned: &Toned,
     r: &Recipe,
+    filters: &crate::develop::filters::ResolvedFilters,
     g: &Geometry,
     region: [u32; 4],
     spread: f32,
@@ -278,6 +375,7 @@ pub(crate) fn mask_weights(
         crate::develop::stage_cache::ImageKey::cpu(&toned.image),
         toned,
         r,
+        filters,
         g,
         region,
         spread,
@@ -293,6 +391,7 @@ pub(crate) fn mask_weights_for_key(
     image_key: crate::develop::stage_cache::ImageKey,
     toned: &Toned,
     r: &Recipe,
+    filters: &crate::develop::filters::ResolvedFilters,
     g: &Geometry,
     region: [u32; 4],
     spread: f32,
@@ -300,38 +399,33 @@ pub(crate) fn mask_weights_for_key(
     stages: Option<&mut crate::develop::preview_renderer::Stages>,
     cancel: Cancel<'_>,
 ) -> Result<Option<Arc<MaskWeights>>> {
-    use crate::develop::masks::{Selection, Weigher};
-    if !r
-        .masks
-        .iter()
-        .any(crate::model::masks::MaskGroup::is_active)
-    {
+    use crate::develop::masks::{Selection, Weigher, active_masks};
+    if active_masks(&r.masks, filters).next().is_none() {
         return Ok(None);
     }
     // A mask whose raster cannot be provided is an error, never a mask that selects
     // nothing: the edit would otherwise be shown or exported without it.
-    for m in r.masks.iter().filter(|m| m.is_active()) {
+    for (_, m) in active_masks(&r.masks, filters) {
         rawmakase_model::storage::mask_assets::ensure_shaped(crate::model::masks::bitmap_refs(
             std::slice::from_ref(m),
         ))?;
     }
-    let ranges = r
-        .masks
-        .iter()
-        .any(|m| m.is_active() && m.components.iter().any(|c| c.shape.is_range()));
+    let ranges = active_masks(&r.masks, filters)
+        .any(|(_, m)| m.components.iter().any(|c| c.shape.is_range()));
     let key = crate::develop::stage_cache::MaskKey::for_image(
-        image_key, toned, r, g, region, spread, ranges,
+        image_key, toned, r, filters, g, region, spread, ranges,
     );
     let mut stages = stages;
     if let Some(s) = stages.as_deref_mut()
         && let Some(hit) = s.cache.masks.get(&key)
+        && let Some(updated) = hit.with_deltas(&r.masks, filters)
     {
-        return Ok(Some(Arc::new(hit.with_deltas(&r.masks))));
+        return Ok(Some(Arc::new(updated)));
     }
     let weigher = Weigher::cached(
         &toned.image,
         &r.masks,
-        Selection::Active,
+        Selection::Active(filters),
         stages.as_deref_mut().map(|s| &mut s.cache.rasters),
     );
     let global = if weigher.needs_range() {
@@ -340,6 +434,7 @@ pub(crate) fn mask_weights_for_key(
         };
         let mut plain = r.clone();
         plain.masks.clear();
+        plain.filters.clear();
         // Range masks select from the photo as it renders, never as Visualize Range
         // grays it, and always in sRGB, whatever space an export is in: a mask
         // selects the same pixels in every space.
@@ -573,7 +668,17 @@ pub(crate) fn stage_samples(
 ) -> Result<Rendered> {
     let im = toned.source();
     let samples = Arc::new(sample_region(im, r, g, region, 0., cancel)?);
-    let weights = mask_weights(toned, r, g, region, 0., Some(&samples), None, cancel)?;
+    let weights = mask_weights(
+        toned,
+        r,
+        &crate::develop::filters::ResolvedFilters::none(),
+        g,
+        region,
+        0.,
+        Some(&samples),
+        None,
+        cancel,
+    )?;
     let samples = detail(toned, r, samples, weights.as_deref(), None, None, cancel)?;
     develop_samples_to(
         im,
@@ -701,7 +806,7 @@ fn develop_samples_to(
 }
 /// One sample per output pixel of `region`, without the stage cache: the per-pixel
 /// stage over the lens-warped or noise-reduced samples, encoded in `space`.
-pub(super) fn render_region_inner(
+pub(crate) fn render_region_inner(
     im: Source,
     r: &Recipe,
     g: &Geometry,

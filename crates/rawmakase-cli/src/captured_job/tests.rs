@@ -140,6 +140,37 @@ fn the_asset_snapshot_ignores_profiles_imported_after_capture() {
 }
 
 #[test]
+fn captures_refuse_recipes_with_active_extension_filters() {
+    let s = Setup::new();
+    let mut r = rawmakase_model::model::recipe::Recipe::default();
+    r.filters
+        .push(rawmakase_model::model::filters::FilterInstance {
+            instance_id: "f1".into(),
+            extension_id: "dev.test.ext".into(),
+            filter_id: "grain".into(),
+            enabled: true,
+            stage: rawmakase_model::model::filters::FilterStage::Finish,
+            params_version: 1,
+            seed: 1,
+            params: Default::default(),
+        });
+    let recipe_path = s.dir.path().join("in/with-filter.json");
+    std::fs::write(
+        &recipe_path,
+        rawmakase_model::model::saved_format::to_text(&r),
+    )
+    .unwrap();
+    let mut req = request("out.png", None);
+    req["recipe"] = serde_json::json!({"kind": "local", "path": "with-filter.json"});
+    let err = s
+        .capture(req)
+        .err()
+        .expect("active extension filters must be refused before queueing");
+    assert_eq!(err.http_status(), 422);
+    assert_eq!(err.code(), "uncarried_extension_filters");
+}
+
+#[test]
 fn execution_renders_what_was_captured_even_if_the_file_changes() {
     let s = Setup::new();
     let job = s.capture(request("a.png", None)).unwrap();

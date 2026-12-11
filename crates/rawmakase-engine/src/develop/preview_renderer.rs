@@ -51,6 +51,10 @@ pub struct PreviewRenderer {
     /// An HDR file's master on the GPU ([`HdrFileScenes`]), apart from the stages and
     /// caches its SDR rendition renders with, so the two don't replace each other's.
     hdr_files: HdrFileScenes,
+    /// Captured resolved extension filters for the next render ([`Self::set_filters`]).
+    filters: Arc<super::filters::ResolvedFilters>,
+    /// Runtime notices produced by extension filters during the most recent render.
+    last_filter_notices: Vec<super::filters::FilterNotice>,
 }
 /// The pseudo-scenes of an HDR file's light the GPU renders its master from
 /// (`quality::hdr_file_scene`), with their own stage and retouch caches. A scene
@@ -179,6 +183,10 @@ pub(crate) struct Stages<'a> {
     /// Whether a presented frame of the whole photo counts its histogram, which a
     /// caller with none to show turns off ([`PreviewRenderer::set_judged`]).
     pub(crate) histogram: bool,
+    /// Immutable resolved extension filters captured for this render.
+    pub(crate) filters: &'a super::filters::ResolvedFilters,
+    /// Runtime notices accumulated by extension filters during this render.
+    pub(crate) filter_notices: &'a mut Vec<super::filters::FilterNotice>,
 }
 impl Stages<'_> {
     /// Whether the render is judged in Melissa RGB: a threshold view's, or the
@@ -210,6 +218,21 @@ pub fn render_fitted(
     cancel: Cancel<'_>,
 ) -> Result<Rendered> {
     PreviewRenderer::default().render(image, recipe, max_edge, None, cancel)
+}
+/// [`render_fitted`] with resolved extension filters, returning both the rendered
+/// image and any runtime filter notices.
+pub fn render_fitted_with_filters(
+    image: &CameraImage,
+    recipe: &Recipe,
+    max_edge: u32,
+    filters: Arc<super::filters::ResolvedFilters>,
+    cancel: Cancel<'_>,
+) -> Result<(Rendered, Vec<super::filters::FilterNotice>)> {
+    let mut renderer = PreviewRenderer::default();
+    renderer.set_filters(filters);
+    let rendered = renderer.render(image, recipe, max_edge, None, cancel)?;
+    let notices = renderer.take_filter_notices();
+    Ok((rendered, notices))
 }
 impl PreviewRenderer {
     /// With a device of its own, opened as `options` say. A hardware device is
@@ -356,7 +379,12 @@ impl PreviewRenderer {
         let out = if k == 0 {
             if gpu_target
                 && self.backend.resident_fallback.is_none()
-                && quality::resident_gpu_eligible(&resolved.recipe, &recovered, hdr.is_some())
+                && quality::resident_gpu_eligible(
+                    &resolved.recipe,
+                    &recovered,
+                    hdr.is_some(),
+                    &self.filters,
+                )
                 && let Some(buf) = self
                     .backend
                     .gpu
@@ -390,6 +418,7 @@ impl PreviewRenderer {
                         &resolved.recipe,
                         &recovered,
                         hdr.is_some(),
+                        &self.filters,
                     )))
                 && self.backend.resident_fallback.is_none();
             let pyramid = self.pyramid.as_mut().unwrap();
@@ -435,6 +464,14 @@ impl PreviewRenderer {
     /// another size than the photo is ignored.
     pub fn set_ai(&mut self, ai: Option<super::AiSource>) {
         self.ai = ai;
+    }
+    /// Sets the resolved extension filters used by subsequent preview renders.
+    pub fn set_filters(&mut self, filters: Arc<super::filters::ResolvedFilters>) {
+        self.filters = filters;
+    }
+    /// Takes any runtime notices emitted by extension filters during the last render.
+    pub fn take_filter_notices(&mut self) -> Vec<super::filters::FilterNotice> {
+        std::mem::take(&mut self.last_filter_notices)
     }
     /// Lightroom's threshold view of `side` in place of the photo, while a Basic tone
     /// slider is held with Alt; `None` renders the photo. The view renders in ProPhoto
@@ -845,7 +882,7 @@ impl PreviewRenderer {
     /// (at full size for 0), its corners marked ([`quality::threshold_master`]). A
     /// render superseded by then starts none.
     fn or_cpu_master(
-        &self,
+        &mut self,
         out: Result<Rendering>,
         image: &CameraImage,
         recipe: &Recipe,
@@ -857,7 +894,15 @@ impl PreviewRenderer {
                 cancel.check("Render superseded")?;
                 let recipe = recipe.checked()?;
                 let ai = self.ai.as_ref();
-                let master = quality::threshold_master(image, &recipe, ai, part, cancel)?;
+                let (master, notices) = quality::threshold_master_with_filters(
+                    image,
+                    &recipe,
+                    ai,
+                    part,
+                    &self.filters,
+                    cancel,
+                )?;
+                self.last_filter_notices.extend(notices);
                 Ok(Rendering::Master(Rendered {
                     width: master.width,
                     height: master.height,
@@ -926,7 +971,7 @@ impl PreviewRenderer {
             Some(_) => quality::resolve_hdr(image, recipe),
             None => quality::resolve(image, recipe),
         };
-        if hdr.is_some() && !gpu_renders_hdr(image, recipe, &resolved.recipe) {
+        if hdr.is_some() && !gpu_renders_hdr(image, recipe, &resolved.recipe, &self.filters) {
             return Err(quality::HdrNotOnGpu.into());
         }
         if region.is_none()
@@ -941,7 +986,7 @@ impl PreviewRenderer {
         if unresized
             && (display.is_some() || self.judge_only)
             && self.backend.resident_fallback.is_none()
-            && quality::resident_gpu_eligible(&resolved.recipe, image, hdr.is_some())
+            && quality::resident_gpu_eligible(&resolved.recipe, image, hdr.is_some(), &self.filters)
             && let Some((recovered, tag)) = self.try_gpu_denoised(image, &resolved, cancel)?
             && let Some(buf) = self
                 .backend
@@ -967,18 +1012,26 @@ impl PreviewRenderer {
         }
         let ai = self.ai.clone();
         self.release_replaced(image, &resolved.recipe, ai.as_ref(), cancel)?;
-        let mut stages = self.stages(display);
-        stages.hdr = hdr;
-        quality::render_preview(
-            image,
-            &resolved,
-            ai.as_ref(),
-            max_edge,
-            region,
-            stages.space(),
-            cancel,
-            Some(&mut stages),
-        )
+        let filters = self.filters.clone();
+        let mut notices = Vec::new();
+        let out = {
+            let mut stages = self.stages(display);
+            stages.hdr = hdr;
+            quality::render_preview(
+                image,
+                &resolved,
+                ai.as_ref(),
+                max_edge,
+                region,
+                stages.space(),
+                &filters,
+                &mut notices,
+                cancel,
+                Some(&mut stages),
+            )
+        };
+        self.last_filter_notices.extend(notices);
+        out
     }
     fn stages<'a>(&'a mut self, display: Option<&'a gpu::Display>) -> Stages<'a> {
         Stages {
@@ -994,6 +1047,8 @@ impl PreviewRenderer {
             judging: self.judging,
             judge_only: self.judge_only,
             histogram: !self.unjudged,
+            filters: &self.filters,
+            filter_notices: &mut self.last_filter_notices,
         }
     }
     /// Fit and zoomed-out views from the smallest pyramid level with at least one
@@ -1027,6 +1082,7 @@ impl PreviewRenderer {
             hdr.is_some(),
             display.is_some() || self.judge_only,
             k == 0,
+            &self.filters,
         );
         let (level, source) = self.level(image, resolved, needed, keep_resident, cancel)?;
         let mut stages = self.stages(display);
@@ -1130,7 +1186,7 @@ impl PreviewRenderer {
             Some(_) => quality::resolve_hdr(image, recipe),
             None => quality::resolve(image, recipe),
         };
-        if hdr.is_some() && !gpu_renders_hdr(image, recipe, &resolved.recipe) {
+        if hdr.is_some() && !gpu_renders_hdr(image, recipe, &resolved.recipe, &self.filters) {
             return Err(quality::HdrNotOnGpu.into());
         }
         let full = resolved.geometry;
@@ -1165,6 +1221,7 @@ impl PreviewRenderer {
             hdr.is_some(),
             display.is_some(),
             level_k == 0,
+            &self.filters,
         );
         let (level, source) = self.level(image, &resolved, needed, keep_resident, cancel)?;
         let mut stages = self.stages(display);
@@ -1191,7 +1248,12 @@ impl PreviewRenderer {
         let mut resolved = recipe.resolved_hdr(&image.metadata);
         let gain = quality::hdr_file_recipe(resolved.to_mut(), &image.metadata);
         if crate::model::hdr::check_for(recipe, &image.metadata).is_err()
-            || !super::pipeline::pixel_params::supported_hdr(&resolved, &image.metadata)
+            || !super::pipeline::pixel_params::supported_hdr(
+                &resolved,
+                &image.metadata,
+                &self.filters,
+            )
+            || self.filters.has_any()
         {
             return Err(quality::HdrNotOnGpu.into());
         }
@@ -1245,6 +1307,8 @@ impl PreviewRenderer {
             judging: false,
             judge_only: false,
             histogram: true,
+            filters: &self.filters,
+            filter_notices: &mut self.last_filter_notices,
         };
         quality::render_level(
             &scene,
@@ -1600,9 +1664,15 @@ impl Backend {
 /// master renders (`model::hdr::check_for`, on the recipe as edited, as the CPU's master
 /// checks it), and the GPU port covers it (`supported_hdr`, on the resolved recipe,
 /// whose look settings are its own).
-fn gpu_renders_hdr(image: &CameraImage, recipe: &Recipe, resolved: &Recipe) -> bool {
-    crate::model::hdr::check_for(recipe, &image.metadata).is_ok()
-        && super::pipeline::pixel_params::supported_hdr(resolved, &image.metadata)
+fn gpu_renders_hdr(
+    image: &CameraImage,
+    recipe: &Recipe,
+    resolved: &Recipe,
+    filters: &super::filters::ResolvedFilters,
+) -> bool {
+    !filters.has_any()
+        && crate::model::hdr::check_for(recipe, &image.metadata).is_ok()
+        && super::pipeline::pixel_params::supported_hdr(resolved, &image.metadata, filters)
 }
 
 #[cfg(test)]
@@ -1652,7 +1722,12 @@ mod tests {
         let gpu = |r: &Recipe| {
             let checked = r.checked().unwrap();
             let resolved = quality::resolve_hdr(&im, &checked);
-            gpu_renders_hdr(&im, r, &resolved.recipe)
+            gpu_renders_hdr(
+                &im,
+                r,
+                &resolved.recipe,
+                &crate::develop::filters::ResolvedFilters::none(),
+            )
         };
         r.effects.clarity = 0.35;
         assert!(crate::model::hdr::check_for(&r, &im.metadata).is_ok());
@@ -1730,14 +1805,20 @@ mod tests {
             headroom: 2.,
             visualize: false,
         }));
-        let master = |p: &PreviewRenderer, cancelled: bool| {
+        let master = |p: &mut PreviewRenderer, cancelled: bool| {
             let flag = AtomicBool::new(cancelled);
             let left = Err(quality::HdrNotOnGpu.into());
             let out = p.or_cpu_master(left, &file, &r, Err(4), Cancel::new(&flag));
             out.err().expect("no master").to_string()
         };
-        assert_eq!(master(&p, false), "This HDR file's light was not decoded");
-        assert_ne!(master(&p, true), "This HDR file's light was not decoded");
+        assert_eq!(
+            master(&mut p, false),
+            "This HDR file's light was not decoded"
+        );
+        assert_ne!(
+            master(&mut p, true),
+            "This HDR file's light was not decoded"
+        );
     }
     /// Without a GPU, an HDR threshold view goes straight to the CPU master without
     /// first building a Fit pyramid or sampling the photo on the GPU path.
@@ -2209,6 +2290,8 @@ mod tests {
         let recipe = Recipe::default();
         let r = recipe.checked().unwrap();
         let resolved = quality::resolve(&im, &r);
+        let empty = crate::develop::filters::ResolvedFilters::none();
+        let mut notices = Vec::new();
         for space in [
             crate::color::OutputSpace::AdobeRgb,
             crate::color::OutputSpace::ProPhoto,
@@ -2220,6 +2303,8 @@ mod tests {
                 0,
                 None,
                 space,
+                &empty,
+                &mut notices,
                 Cancel::NEVER,
                 Some(&mut p.stages(None)),
             );
@@ -2232,6 +2317,8 @@ mod tests {
             0,
             None,
             crate::color::OutputSpace::Srgb,
+            &empty,
+            &mut notices,
             Cancel::NEVER,
             Some(&mut p.stages(None)),
         );
@@ -2248,6 +2335,8 @@ mod tests {
                 0,
                 None,
                 space,
+                &empty,
+                &mut notices,
                 Cancel::NEVER,
                 Some(&mut p.stages(None)),
             );

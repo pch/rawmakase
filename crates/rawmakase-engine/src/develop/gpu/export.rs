@@ -567,6 +567,97 @@ impl ExportBackend {
         }
     }
 
+    /// [`Self::render_export`] with resolved extension filters, returning both the exported
+    /// image and any runtime filter notices.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_export_with_filters(
+        &self,
+        image: &CameraImage,
+        recipe: &ValidRecipe,
+        ai: Option<&AiSource>,
+        max_edge: u32,
+        space: OutputSpace,
+        format: ExportFormat,
+        filters: &crate::develop::filters::ResolvedFilters,
+        cancel: Cancel<'_>,
+    ) -> Result<(ExportImage, Vec<crate::develop::filters::FilterNotice>)> {
+        if filters.has_any() {
+            // Phase 2 runs filter exports on the CPU reference path; Phase 3 adds GPU export passes.
+            let (out, notices) = crate::develop::render_export_with_filters(
+                image, recipe, ai, max_edge, space, filters, cancel,
+            )?;
+            let mut meta = self.lock_meta();
+            meta.cpu_renders += 1;
+            meta.record_fallback(ExportFallbackKind::UnsupportedRecipe);
+            return Ok((out.into_format(format), notices));
+        }
+        let img = self.render_export(image, recipe, ai, max_edge, space, format, cancel)?;
+        Ok((img, Vec::new()))
+    }
+
+    /// [`Self::render_hdr`] with resolved extension filters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_hdr_with_filters(
+        &self,
+        image: &CameraImage,
+        recipe: &ValidRecipe,
+        ai: Option<&AiSource>,
+        max_edge: u32,
+        filters: &crate::develop::filters::ResolvedFilters,
+        cancel: Cancel<'_>,
+    ) -> Result<(
+        crate::rendered::HdrImage,
+        Vec<crate::develop::filters::FilterNotice>,
+    )> {
+        if filters.has_any() {
+            let (out, notices) = crate::develop::render_hdr_with_filters(
+                image, recipe, ai, max_edge, filters, cancel,
+            )?;
+            let mut meta = self.lock_meta();
+            meta.cpu_renders += 1;
+            meta.record_fallback(ExportFallbackKind::UnsupportedRecipe);
+            return Ok((out, notices));
+        }
+        let img = self.render_hdr(image, recipe, ai, max_edge, cancel)?;
+        Ok((img, Vec::new()))
+    }
+
+    /// [`Self::render_hdr_and_sdr`] with resolved extension filters. Both paths receive
+    /// the same `filters` (which already skipped `hdr = false` filters when HDR is active).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_hdr_and_sdr_with_filters(
+        &self,
+        image: &CameraImage,
+        recipe: &ValidRecipe,
+        ai: Option<&AiSource>,
+        max_edge: u32,
+        filters: &crate::develop::filters::ResolvedFilters,
+        cancel: Cancel<'_>,
+    ) -> Result<(
+        crate::rendered::HdrImage,
+        ExportImage,
+        Vec<crate::develop::filters::FilterNotice>,
+    )> {
+        if filters.has_any() {
+            let (master, mut notices) =
+                self.render_hdr_with_filters(image, recipe, ai, max_edge, filters, cancel)?;
+            let (base, sdr_notices) = self.render_export_with_filters(
+                image,
+                recipe,
+                ai,
+                max_edge,
+                OutputSpace::Srgb,
+                ExportFormat::F32,
+                filters,
+                cancel,
+            )?;
+            notices.extend(sdr_notices);
+            return Ok((master, base, notices));
+        }
+        let (master, base) = self.render_hdr_and_sdr(image, recipe, ai, max_edge, cancel)?;
+        Ok((master, base, Vec::new()))
+    }
+
     /// Renders an SDR export of `image` with `recipe` in `space`, returning pixels in
     /// the requested `format` (`F32`, `Rgb8`, or `Rgb16`).
     ///
@@ -642,7 +733,8 @@ impl ExportBackend {
         if r.lens_ca {
             crate::lens::auto_ca::prime(image);
         }
-        for m in r.masks.iter().filter(|m| m.is_active()) {
+        let empty_filters = crate::develop::filters::ResolvedFilters::none();
+        for (_, m) in crate::develop::masks::active_masks(&r.masks, &empty_filters) {
             rawmakase_model::storage::mask_assets::ensure_shaped(
                 crate::model::masks::bitmap_refs(std::slice::from_ref(m)),
             )?;
@@ -798,7 +890,8 @@ impl ExportBackend {
         );
 
         let r = resolved.as_ref();
-        if !pixel_params::supported_hdr(r, &scene_img.metadata) {
+        let empty_filters = crate::develop::filters::ResolvedFilters::none();
+        if !pixel_params::supported_hdr(r, &scene_img.metadata, &empty_filters) {
             let out = crate::develop::render_hdr(image, recipe, ai, max_edge, cancel)?;
             let mut meta = self.lock_meta();
             meta.cpu_renders += 1;
@@ -965,7 +1058,8 @@ impl ExportBackend {
         let g_sdr = resolved_sdr.geometry;
         let hdr_denoise = r_hdr.denoise_with(ai.filter(|a| a.fits(image)));
         let sdr_denoise = r_sdr.denoise_with(ai.filter(|a| a.fits(image)));
-        let can_share = pixel_params::supported_hdr(r_hdr, &image.metadata)
+        let empty_filters = crate::develop::filters::ResolvedFilters::none();
+        let can_share = pixel_params::supported_hdr(r_hdr, &image.metadata, &empty_filters)
             && unsupported_recipe_reason(r_sdr).is_none()
             && g_hdr == g_sdr
             && hdr_denoise == sdr_denoise
@@ -996,7 +1090,7 @@ impl ExportBackend {
         if r_hdr.lens_ca || r_sdr.lens_ca {
             crate::lens::auto_ca::prime(image);
         }
-        for m in r_sdr.masks.iter().filter(|m| m.is_active()) {
+        for (_, m) in crate::develop::masks::active_masks(&r_sdr.masks, &empty_filters) {
             rawmakase_model::storage::mask_assets::ensure_shaped(
                 crate::model::masks::bitmap_refs(std::slice::from_ref(m)),
             )?;
@@ -1113,11 +1207,13 @@ fn unsupported_recipe_reason(r: &Recipe) -> Option<&'static str> {
     if !pixel_params::supported(r) {
         return Some("Recipe is not supported by GPU develop");
     }
-    let active_masks: Vec<_> = r.masks.iter().filter(|m| m.is_active()).collect();
+    let empty_filters = crate::develop::filters::ResolvedFilters::none();
+    let active_masks: Vec<_> =
+        crate::develop::masks::active_masks(&r.masks, &empty_filters).collect();
     if active_masks.len() > crate::model::masks::MAX_GROUPS {
         return Some("Too many active masks for GPU develop");
     }
-    for m in active_masks {
+    for (_, m) in active_masks {
         let a = &m.adjust;
         if m.components.iter().any(|c| c.shape.is_range()) {
             return Some("Range masks fall back to CPU");
@@ -1254,7 +1350,8 @@ pub(crate) fn source_strip_bounds(
 }
 
 fn has_auto_mask_brush(r: &Recipe) -> bool {
-    r.masks.iter().filter(|m| m.is_active()).any(|m| {
+    let empty_filters = crate::develop::filters::ResolvedFilters::none();
+    crate::develop::masks::active_masks(&r.masks, &empty_filters).any(|(_, m)| {
         m.components.iter().any(|c| match &c.shape {
             MaskShape::Brush { strokes } => strokes.iter().any(|s| s.auto_mask),
             _ => false,
@@ -1509,8 +1606,7 @@ fn band_for_rows(
         }
         None => (oy0, oy1),
     };
-    let y_comp0 = sy_min.saturating_sub(h_sharp);
-    let y_comp1 = sy_max.saturating_add(h_sharp).min(full_h);
+    let (y_comp0, y_comp1) = quality::expand_band(sy_min, sy_max, full_h, h_sharp, 1);
     Band {
         oy0,
         oy1,
@@ -2348,8 +2444,13 @@ fn build_pass_plan<'a>(
     };
     let vignette = PostCropVignette::new(&recipe.effects, [full_w, full_h]);
     let grain = GrainField::new(&recipe.effects, full_w.max(full_h) as f32 / scale);
+    let empty_filters = crate::develop::filters::ResolvedFilters::none();
     let has_masks = match target {
-        ExportTarget::Sdr { .. } => base.masks.iter().any(|m| m.is_active()),
+        ExportTarget::Sdr { .. } => {
+            crate::develop::masks::active_masks(&base.masks, &empty_filters)
+                .next()
+                .is_some()
+        }
         ExportTarget::Hdr { .. } => false,
     };
 
@@ -2924,9 +3025,12 @@ fn run_banded_pass(
     param_source.measured = Some(&prepared.measured);
     param_source.unretouched = Some(&prepared.unretouched_measured);
     param_source.signed_measured = prepared.signed_measured.as_ref();
+    let empty_filters = crate::develop::filters::ResolvedFilters::none();
     let maybe_params = match plan.target {
         ExportTarget::Sdr { .. } => pixel_params::pixel_params(param_source, &plan.base_no_tex),
-        ExportTarget::Hdr { .. } => pixel_params::pixel_params_hdr(param_source, &plan.base_no_tex),
+        ExportTarget::Hdr { .. } => {
+            pixel_params::pixel_params_hdr(param_source, &plan.base_no_tex, &empty_filters)
+        }
     };
     let Some(mut params) = maybe_params else {
         return Err(GpuFailure::PerPhoto(
@@ -2953,9 +3057,13 @@ fn run_banded_pass(
         .mask_guide
         .as_deref()
         .unwrap_or(source_img.as_ref());
-    let weigher = plan
-        .has_masks
-        .then(|| Weigher::new(mask_guide_img, &plan.base_no_tex.masks, Selection::Active));
+    let weigher = plan.has_masks.then(|| {
+        Weigher::new(
+            mask_guide_img,
+            &plan.base_no_tex.masks,
+            Selection::Active(&empty_filters),
+        )
+    });
 
     // Prebuild static sampling parameter template (per-band REGION, COUNT, PHOTO_Y0 updated in loop).
     let mut sampling_template = vec![0f32; sample_slot::HEADER];

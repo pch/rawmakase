@@ -713,6 +713,7 @@ impl Editor {
             lenses: self.core.libraries.lenses.clone(),
             ai: self.ai_service(),
             file: self.core.document.image_file.clone(),
+            filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
         })
     }
 
@@ -944,6 +945,7 @@ impl Editor {
             watermarks: self.watermarks(),
             ai: self.ai_service(),
             in_flight: self.exports.in_flight.clone(),
+            filter_resolver: None,
         };
         let ticket = self.export_queue().submit(batch);
         self.exports.queued.insert(

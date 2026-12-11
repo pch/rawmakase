@@ -1863,3 +1863,40 @@ fn profile_and_style_raw_defaults_round_trip_and_match_set_profile() {
         assert_eq!(started.recipe, via_set, "profile {}", p.name());
     }
 }
+
+#[test]
+fn active_extension_filters_are_refused_as_unsupported() {
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let image = photo.decode(Decode::Half, Cancel::NEVER).unwrap();
+    let mut raw_recipe = rawmakase_model::model::recipe::Recipe::default();
+    raw_recipe
+        .filters
+        .push(rawmakase_model::model::filters::FilterInstance {
+            instance_id: "f1".into(),
+            extension_id: "dev.test.ext".into(),
+            filter_id: "grain".into(),
+            enabled: true,
+            stage: rawmakase_model::model::filters::FilterStage::Finish,
+            params_version: 1,
+            seed: 1,
+            params: Default::default(),
+        });
+    let recipe =
+        Recipe::from_json(&rawmakase_model::model::saved_format::to_text(&raw_recipe)).unwrap();
+    let err = ctx
+        .render(&image, &recipe, View::Fit(64), Cancel::NEVER)
+        .err()
+        .expect("active extension filters must be refused by rawmakase-core");
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    #[cfg(feature = "export")]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let req = ExportRequest::new(dir.path().join("out.jpg"));
+        let err = photo
+            .export(&recipe, &req, Cancel::NEVER, |_| {})
+            .err()
+            .expect("export with active extension filters must be refused by rawmakase-core");
+        assert_eq!(err.kind(), ErrorKind::Unsupported);
+    }
+}

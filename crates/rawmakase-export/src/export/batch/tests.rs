@@ -261,6 +261,7 @@ impl Fixture {
             fits: Default::default(),
             ai: crate::ai_denoise::AiService::refusing("no AI Denoise in tests"),
             in_flight: Default::default(),
+            filter_resolver: None,
         }
     }
 }
@@ -857,6 +858,7 @@ fn exporting_a_jpeg_never_replaces_it() -> Result<()> {
             fits: Default::default(),
             ai: crate::ai_denoise::AiService::refusing("no AI Denoise in tests"),
             in_flight: Default::default(),
+            filter_resolver: None,
         };
         run_all(&batch)
     };
@@ -919,6 +921,7 @@ fn exporting_never_replaces_another_photos_original() -> Result<()> {
         fits: Default::default(),
         ai: crate::ai_denoise::AiService::refusing("no AI Denoise in tests"),
         in_flight: Default::default(),
+        filter_resolver: None,
     };
     assert_eq!(batch.plan.entries[0].target, jpeg);
     let outcomes = run_all(&batch);

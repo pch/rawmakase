@@ -38,7 +38,45 @@ pub fn render_hdr(
     max_edge: u32,
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
-    master(im, r, ai, Part::Whole(max_edge), false, cancel)
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let mut notices = Vec::new();
+    master(
+        im,
+        r,
+        ai,
+        Part::Whole(max_edge),
+        false,
+        &empty,
+        &mut notices,
+        cancel,
+    )
+}
+
+/// [`render_hdr`] with resolved extension filters, returning both the HDR master and
+/// any runtime filter notices.
+pub fn render_hdr_with_filters(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<(
+    crate::rendered::HdrImage,
+    Vec<crate::develop::filters::FilterNotice>,
+)> {
+    let mut notices = Vec::new();
+    let out = master(
+        im,
+        r,
+        ai,
+        Part::Whole(max_edge),
+        false,
+        filters,
+        &mut notices,
+        cancel,
+    )?;
+    Ok((out, notices))
 }
 
 /// The part `[x, y, w, h]` of the HDR master at 100%, in the pixels of the photo as
@@ -51,7 +89,44 @@ pub fn render_hdr_region(
     region: [u32; 4],
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
-    master(im, r, ai, Part::Region(region), false, cancel)
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let mut notices = Vec::new();
+    master(
+        im,
+        r,
+        ai,
+        Part::Region(region),
+        false,
+        &empty,
+        &mut notices,
+        cancel,
+    )
+}
+
+/// [`render_hdr_region`] with resolved extension filters.
+pub fn render_hdr_region_with_filters(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    region: [u32; 4],
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<(
+    crate::rendered::HdrImage,
+    Vec<crate::develop::filters::FilterNotice>,
+)> {
+    let mut notices = Vec::new();
+    let out = master(
+        im,
+        r,
+        ai,
+        Part::Region(region),
+        false,
+        filters,
+        &mut notices,
+        cancel,
+    )?;
+    Ok((out, notices))
 }
 
 /// A preview of the whole HDR master within `max_edge`, as Develop shows it before
@@ -65,16 +140,38 @@ pub fn render_hdr_preview(
     max_edge: u32,
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
-    preview_master(im, r, ai, max_edge, false, cancel)
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let mut notices = Vec::new();
+    preview_master(im, r, ai, max_edge, false, &empty, &mut notices, cancel)
+}
+
+/// [`render_hdr_preview`] with resolved extension filters.
+pub fn render_hdr_preview_with_filters(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<(
+    crate::rendered::HdrImage,
+    Vec<crate::develop::filters::FilterNotice>,
+)> {
+    let mut notices = Vec::new();
+    let out = preview_master(im, r, ai, max_edge, false, filters, &mut notices, cancel)?;
+    Ok((out, notices))
 }
 
 /// [`render_hdr_preview`], marking the pixels outside the photo when `mark`.
+#[allow(clippy::too_many_arguments)]
 fn preview_master(
     im: &CameraImage,
     r: &ValidRecipe,
     ai: Option<&crate::develop::AiSource>,
     max_edge: u32,
     mark: bool,
+    filters: &crate::develop::filters::ResolvedFilters,
+    runtime_notices: &mut Vec<crate::develop::filters::FilterNotice>,
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
     let reduce = max_edge.saturating_mul(2);
@@ -86,6 +183,8 @@ fn preview_master(
         ai.as_ref(),
         Part::Whole(max_edge),
         mark,
+        filters,
+        runtime_notices,
         cancel,
     )
 }
@@ -103,11 +202,48 @@ pub fn threshold_master(
     part: std::result::Result<[u32; 4], u32>,
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
-    match part {
-        Ok(region) => master(im, r, ai, Part::Region(region), true, cancel),
-        Err(0) => master(im, r, ai, Part::Whole(0), true, cancel),
-        Err(edge) => preview_master(im, r, ai, edge, true, cancel),
-    }
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let (img, _) = threshold_master_with_filters(im, r, ai, part, &empty, cancel)?;
+    Ok(img)
+}
+
+/// [`threshold_master`] with resolved extension filters.
+pub fn threshold_master_with_filters(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    part: std::result::Result<[u32; 4], u32>,
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<(
+    crate::rendered::HdrImage,
+    Vec<crate::develop::filters::FilterNotice>,
+)> {
+    let mut notices = Vec::new();
+    let img = match part {
+        Ok(region) => master(
+            im,
+            r,
+            ai,
+            Part::Region(region),
+            true,
+            filters,
+            &mut notices,
+            cancel,
+        )?,
+        Err(0) => master(
+            im,
+            r,
+            ai,
+            Part::Whole(0),
+            true,
+            filters,
+            &mut notices,
+            cancel,
+        )?,
+        Err(edge) => preview_master(im, r, ai, edge, true, filters, &mut notices, cancel)?,
+    };
+    Ok((img, notices))
 }
 
 /// Which part of the master to render: the whole photo within a long edge (0 for
@@ -143,12 +279,15 @@ impl Part {
 
 /// The master of `part` of `im`; with `mark`, its pixels outside the photo are NaN,
 /// marked on the grid it rendered (the region, or the whole photo at its output size).
+#[allow(clippy::too_many_arguments)]
 fn master(
     im: &CameraImage,
     r: &ValidRecipe,
     ai: Option<&crate::develop::AiSource>,
     part: Part,
     mark: bool,
+    filters: &crate::develop::filters::ResolvedFilters,
+    runtime_notices: &mut Vec<crate::develop::filters::FilterNotice>,
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
     use crate::color::{srgb_decode, srgb_encode};
@@ -179,41 +318,45 @@ fn master(
     // its photo scale, as SDR renders do.
     let scale = im.photo_scale();
     let sigma = Sharpener::new(r).sigma * scale;
-    // An active mask's Sharpness reads as far as sharpening does, and its Noise two
-    // pixels further (`local_noise`'s 5×5 average, after sharpening), so a region
-    // reads the neighbours the whole master does.
-    let masks = || r.masks.iter().filter(|m| m.is_active());
-    let sharpens = r.sharpening > 0. || masks().any(|m| m.adjust.sharpness != 0.);
-    let halo = if sharpens {
-        ((3. * sigma).ceil() as u32).max(1)
-    } else {
-        0
-    } + if masks().any(|m| m.adjust.noise > 0.) {
-        2
+    let defringe_radius = super::hdr_defringe::radius(im);
+    let defringe_halo = if r.effects.defringe != [0.; 2] {
+        defringe_radius
     } else {
         0
     };
-    // Defringe weighs each pixel by the luminance range around it, read as far as its
-    // window reaches beyond what sharpening reads.
-    let defringe_radius = super::hdr_defringe::radius(im);
-    let halo = halo
-        + if r.effects.defringe != [0.; 2] {
-            defringe_radius
-        } else {
-            0
-        };
-    let left = x.saturating_sub(halo);
-    let top = y.saturating_sub(halo);
-    let base = [
-        left,
-        top,
-        (x + w + halo).min(g.width) - left,
-        (y + h + halo).min(g.height) - top,
-    ];
+    let (halo_x, halo_y, align) = pipeline_halo(r, filters, sigma, scale, defringe_halo);
+    let base = expand_region([x, y, w, h], [g.width, g.height], halo_x, halo_y, align);
+    let [left, top, _, _] = base;
     let (toned, tonal_recipe) = local_stage(&source.image, &source, r, scale, cancel, None, None)?;
     let srgb = crate::color::OutputSpace::Srgb;
-    let (mut out, weights) =
-        develop::render_base(&toned, &tonal_recipe, &g, base, 0., cancel, None, srgb)?;
+    let (mut out, weights) = develop::render_base(
+        &toned,
+        &tonal_recipe,
+        &g,
+        base,
+        0.,
+        scale,
+        filters,
+        runtime_notices,
+        cancel,
+        None,
+        srgb,
+    )?;
+    if filters.has_display() {
+        filters.apply_cpu_hdr_prophoto(
+            crate::model::filters::FilterStage::Display,
+            &mut out.pixels,
+            out.width as usize,
+            out.height as usize,
+            [left, top],
+            [g.width, g.height],
+            [im.width, im.height],
+            scale,
+            weights.as_deref(),
+            cancel,
+            runtime_notices,
+        )?;
+    }
     super::hdr_defringe::apply(&mut out.pixels, out.width as usize, r, defringe_radius);
     // A mask's Sharpness and Noise finish the master as they finish SDR renders, on
     // its encoded values: they change detail, not tone.
@@ -249,9 +392,26 @@ fn master(
         let prophoto = crate::color::OutputSpace::ProPhoto;
         sharpen_unbounded(&mut out, r, sigma, weights.as_deref(), prophoto, cancel)?;
         local_noise(&mut out, weights.as_deref(), prophoto);
-        if effects {
+        if effects || filters.has_finish() {
             out.pixels.par_iter_mut().for_each(decode);
-            finish_effects(&mut out)?;
+            if effects {
+                finish_effects(&mut out)?;
+            }
+            if filters.has_finish() {
+                filters.apply_cpu_hdr_prophoto(
+                    crate::model::filters::FilterStage::Finish,
+                    &mut out.pixels,
+                    out.width as usize,
+                    out.height as usize,
+                    [left, top],
+                    [g.width, g.height],
+                    [im.width, im.height],
+                    scale,
+                    weights.as_deref(),
+                    cancel,
+                    runtime_notices,
+                )?;
+            }
             out.pixels.par_iter_mut().for_each(encode);
         }
         let out = super::render::crop(out, [x - left, y - top, w, h]);
@@ -263,6 +423,21 @@ fn master(
     } else {
         if effects {
             finish_effects(&mut out)?;
+        }
+        if filters.has_finish() {
+            filters.apply_cpu_hdr_prophoto(
+                crate::model::filters::FilterStage::Finish,
+                &mut out.pixels,
+                out.width as usize,
+                out.height as usize,
+                [left, top],
+                [g.width, g.height],
+                [im.width, im.height],
+                scale,
+                weights.as_deref(),
+                cancel,
+                runtime_notices,
+            )?;
         }
         super::render::crop(out, [x - left, y - top, w, h])
     };
@@ -1236,7 +1411,11 @@ mod tests {
             v.effects.vignette = -0.6;
             v.effects.vignette_style = style;
             assert!(
-                !supported_hdr(&v, &im.metadata),
+                !supported_hdr(
+                    &v,
+                    &im.metadata,
+                    &crate::develop::filters::ResolvedFilters::none()
+                ),
                 "the GPU leaves it to the CPU"
             );
             let v = v.checked()?;
@@ -1385,7 +1564,11 @@ mod tests {
         ] {
             let mask = everywhere(adjust);
             assert!(
-                !supported_hdr(&mask, &im.metadata),
+                !supported_hdr(
+                    &mask,
+                    &im.metadata,
+                    &crate::develop::filters::ResolvedFilters::none()
+                ),
                 "the GPU leaves it to the CPU"
             );
             close(&render(&mask)?, &render(&global)?, &format!("{adjust:?}"));
@@ -1662,7 +1845,11 @@ mod tests {
         swatch.shift = [0., 0., 0.5];
         r.point_colors = vec![swatch];
         assert!(
-            !supported_hdr(&r, &im.metadata),
+            !supported_hdr(
+                &r,
+                &im.metadata,
+                &crate::develop::filters::ResolvedFilters::none()
+            ),
             "the GPU leaves it to the CPU"
         );
         let out = render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
@@ -1817,10 +2004,11 @@ mod tests {
     #[test]
     fn the_gpu_port_renders_masters_of_ordinary_profiles_only() {
         use crate::develop::pipeline::pixel_params::{supported, supported_hdr};
+        let empty = crate::develop::filters::ResolvedFilters::none();
         let im = grays(&[0.5]);
         let mut r = hdr_recipe(&im);
         assert!(!supported(&r), "the SDR rendition's port has HDR off");
-        assert!(supported_hdr(&r, &im.metadata));
+        assert!(supported_hdr(&r, &im.metadata, &empty));
         // Contrast, the tone curves, the color stage, color grading and Texture
         // render on the GPU.
         let on_the_gpu: [fn(&mut Recipe); 9] = [
@@ -1837,11 +2025,11 @@ mod tests {
         for (i, set) in on_the_gpu.iter().enumerate() {
             let mut edited = r.clone();
             set(&mut edited);
-            assert!(supported_hdr(&edited, &im.metadata), "GPU case {i}");
+            assert!(supported_hdr(&edited, &im.metadata, &empty), "GPU case {i}");
         }
         r.effects.clarity = 0.6;
         assert!(
-            !supported_hdr(&r, &im.metadata),
+            !supported_hdr(&r, &im.metadata, &empty),
             "a master that doesn't render"
         );
         r.effects.clarity = 0.;
@@ -1857,9 +2045,9 @@ mod tests {
             .unwrap()
             .resolved_hdr(&im.metadata)
             .into_owned();
-        assert!(supported_hdr(&resolved, &im.metadata));
+        assert!(supported_hdr(&resolved, &im.metadata, &empty));
         r.hdr.enabled = false;
-        assert!(supported(&r) && !supported_hdr(&r, &im.metadata));
+        assert!(supported(&r) && !supported_hdr(&r, &im.metadata, &empty));
         let hdr = r.profile.as_deref().unwrap().clone().as_hdr_for_test();
         r.profile = Some(std::sync::Arc::new(hdr));
         assert!(
@@ -1868,7 +2056,7 @@ mod tests {
         );
         r.hdr.enabled = true;
         assert!(
-            supported_hdr(&r, &im.metadata),
+            supported_hdr(&r, &im.metadata, &empty),
             "an HDR profile's master renders on the GPU"
         );
         let mut looked = hdr_recipe(&im);
@@ -1879,13 +2067,13 @@ mod tests {
             &[[0., 0.], [1., 1.]],
         )));
         assert!(
-            supported_hdr(&looked, &im.metadata),
+            supported_hdr(&looked, &im.metadata, &empty),
             "a look's master renders on the GPU"
         );
         // Defringe reads the luminance around each pixel: the CPU renders it.
         let mut defringed = hdr_recipe(&im);
         defringed.effects.defringe = [0.4, 0.];
-        assert!(!supported_hdr(&defringed, &im.metadata), "Defringe");
+        assert!(!supported_hdr(&defringed, &im.metadata, &empty), "Defringe");
         // An HDR file's master renders on the GPU from its pseudo-scene, with the
         // recipe the scene renders with; an SDR rendered file has no master.
         let file = hdr_file(2, 2, |_, _| [2.; 3]);
@@ -1893,12 +2081,15 @@ mod tests {
         assert!(r.hdr.is_active());
         hdr_file_recipe(&mut r, &file.metadata);
         assert!(
-            supported_hdr(&r, &file.metadata),
+            supported_hdr(&r, &file.metadata, &empty),
             "an HDR file's master renders on the GPU"
         );
         let mut sdr_file = file.metadata.clone();
         sdr_file.hdr_source = None;
-        assert!(!supported_hdr(&r, &sdr_file), "an SDR file has no master");
+        assert!(
+            !supported_hdr(&r, &sdr_file, &empty),
+            "an SDR file has no master"
+        );
     }
 
     /// A switched-off panel's adjustments don't refuse the master.

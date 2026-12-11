@@ -608,10 +608,17 @@ without the filters it controls.
   (SHA-256 of its WGSL and WASM). This is the same pattern as AI Denoise's
   `AiSource`: the engine receives an immutable resolved value
   ([architecture](architecture.md#boundaries-to-preserve)).
-- The engine defines what a resolved filter is; a separate crate,
-  `rawmakase-filter-runtime`, builds one (naga, wasmtime), and the app, export
-  and the command line use it. No value, catalog or engine crate depends on
-  wasmtime.
+- The engine defines what a resolved filter is (`rawmakase-engine::develop::filters`,
+  zero dependency on `rawmakase-extension-protocol`, `wasmtime`, or `naga`).
+  `rawmakase-filter-kernel` owns the pure CPU WASM sandbox (`wasmtime`), std430
+  parameter packing, and canonical content digest (shared by `cargo-rawmakase`
+  without pulling in `naga`, `wgpu`, `rawmakase-cancel`, or `rawmakase-engine`).
+  `rawmakase-filter-runtime` owns `naga` WGSL validation/hardening and resolves
+  manifest filters into engine `ResolvedFilters`. Neither `rawmakase-export` nor
+  `rawmakase-cli` depends on `rawmakase-filter-runtime`: `rawmakase-app` supplies
+  `ResolvedFilters` to `rawmakase-export`, and the root desktop `rawmakase` binary
+  supplies the `FilterResolver` callback to `rawmakase-cli::render_command`. No
+  value, catalog, engine, export, core, CLI, or WASM crate depends on `wasmtime`.
 - On the GPU, each filter is a pass of its own at its stage's boundary in the
   split passes ([Stages](#stages)); several filters of a stage run one after
   another on the same linear f32 buffers. On the CPU, the same boundaries call
@@ -796,7 +803,8 @@ New crates, all below the app:
 | `rawmakase-extension-protocol` | Messages, buffer descriptors, versions, the manifest's types and schema | Nothing of the workspace (like `rawmakase-protocol`) |
 | `rawmakase-extension` (SDK) | The author's side | The protocol crate only |
 | `rawmakase-extensions` | The host: reading manifests, packages, installation, the catalogue, `extensions.json`, starting and supervising programs | Protocol, `rawmakase-fs`; no egui, engine or catalog |
-| `rawmakase-filter-runtime` (with filters, [not scheduled](#designed-not-scheduled)) | Compiling WGSL with naga, running WASM with wasmtime, building resolved filters | Engine (for its types), protocol |
+| `rawmakase-filter-kernel` | Pure CPU WASM filter sandbox (`wasmtime`), std430 param packing, deterministic resampling, canonical content digest | Protocol only (no `naga`, `wgpu`, `rawmakase-cancel`, `rawmakase-model`, or `rawmakase-engine`) |
+| `rawmakase-filter-runtime` | `naga` WGSL AST validation & loop hardening, `FilterRegistry`, translating manifest filters into engine `ResolvedFilters` | Filter kernel, engine, model, cancel, protocol |
 
 In the app: `app::extensions` (the Preferences tab, panels, viewer input, the
 proposals' application through existing owners), and the command registry in

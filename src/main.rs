@@ -590,6 +590,7 @@ fn main() -> Result<()> {
                     raw_defaults: &command_line_raw_defaults,
                     catalog_edit: Some(&rawmakase::catalog_command::catalog_edit),
                     legacy_sidecar: Some(&rawmakase::catalog_command::legacy_sidecar),
+                    filter_resolver: None,
                 },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
@@ -610,6 +611,7 @@ fn main() -> Result<()> {
                     raw_defaults: &command_line_raw_defaults,
                     catalog_edit: Some(&rawmakase::catalog_command::catalog_edit),
                     legacy_sidecar: Some(&rawmakase::catalog_command::legacy_sidecar),
+                    filter_resolver: None,
                 },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
