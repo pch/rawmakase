@@ -36,6 +36,7 @@ fn stale_preview_results_are_discarded() {
             scope: None,
             stage: worker::RenderStage::Fit,
             status: "stale".into(),
+            filter_notices: Vec::new(),
         })
         .unwrap();
     e.events(&ctx);
@@ -96,6 +97,7 @@ fn a_render_overtaken_by_an_edit_still_shows_with_its_own_settings() {
         scope: None,
         stage: worker::RenderStage::Fit,
         status: status.into(),
+        filter_notices: Vec::new(),
     };
     e.core.tx.send(rendered(first, "first")).unwrap();
     e.events(&ctx);
@@ -189,6 +191,7 @@ fn only_the_latest_render_becomes_the_library_thumbnail() -> anyhow::Result<()> 
         scope: None,
         stage: worker::RenderStage::Fit,
         status: status.into(),
+        filter_notices: Vec::new(),
     };
     let cached = |e: &Editor| e.core.library.as_ref().unwrap().has_edited_thumbnail(photo);
     e.core.tx.send(rendered(first, "first")).unwrap();
@@ -260,6 +263,7 @@ fn develop_renders_with_ai_denoise_are_kept_apart_from_plain_previews() -> anyho
                 scope: None,
                 stage: worker::RenderStage::Fit,
                 status: "rendered".into(),
+                filter_notices: Vec::new(),
             })
             .unwrap();
         e.events(&ctx);
@@ -327,6 +331,7 @@ fn before_and_after_renders_go_to_their_own_side() {
         scope: None,
         stage: worker::RenderStage::Fit,
         status: "rendered".into(),
+        filter_notices: Vec::new(),
     };
     e.core.tx.send(rendered(Pane::Before, 10)).unwrap();
     e.events(&ctx);
@@ -597,6 +602,7 @@ fn worker_failures_are_scoped_and_render_stages_do_not_depend_on_status_text() {
                 scope: None,
                 stage,
                 status: status.into(),
+                filter_notices: Vec::new(),
             })
             .unwrap();
         editor.events(&ctx);
@@ -783,6 +789,7 @@ fn a_region_overtaken_by_a_pan_still_shows_where_it_was_rendered() {
         scope: None,
         stage: worker::RenderStage::Region,
         status: status.into(),
+        filter_notices: Vec::new(),
     };
     e.core.tx.send(rendered(first, "first")).unwrap();
     e.events(&ctx);
@@ -852,6 +859,7 @@ fn after_render(id: u64, stage: worker::RenderStage) -> Event {
         scope: None,
         stage,
         status: String::new(),
+        filter_notices: Vec::new(),
     }
 }
 
@@ -1043,6 +1051,7 @@ fn a_turned_photo_shows_its_last_render_turned_until_the_new_one_lands() {
             scope: None,
             stage: worker::RenderStage::Fit,
             status: "landscape".into(),
+            filter_notices: Vec::new(),
         })
         .unwrap();
     e.events(&ctx);
@@ -1119,6 +1128,7 @@ fn a_region_rendered_after_a_turn_shows_at_once() {
         scope: None,
         stage: worker::RenderStage::Fit,
         status: String::new(),
+        filter_notices: Vec::new(),
     };
     e.view.viewport = Vec2::new(400., 400.);
     e.schedule();
@@ -1230,6 +1240,7 @@ fn a_region_alone_is_drawn_turned_until_the_one_for_the_turn_lands() {
             scope: None,
             stage: worker::RenderStage::Fit,
             status: String::new(),
+            filter_notices: Vec::new(),
         })
         .unwrap();
     e.events(&ctx);
@@ -1298,6 +1309,7 @@ fn the_minimap_turns_its_picture_from_before_a_turn() {
             scope: None,
             stage: worker::RenderStage::Fit,
             status: String::new(),
+            filter_notices: Vec::new(),
         })
         .unwrap();
     e.events(&ctx);
@@ -1345,6 +1357,7 @@ fn a_flip_leaves_the_region_drawn() {
         scope: None,
         stage: worker::RenderStage::Fit,
         status: String::new(),
+        filter_notices: Vec::new(),
     };
     e.view.viewport = Vec2::new(400., 400.);
     e.schedule();
@@ -1463,6 +1476,7 @@ fn the_minimap_thumbnail_counts_turns_from_the_edit_opened() {
             scope: None,
             stage: worker::RenderStage::Fit,
             status: String::new(),
+            filter_notices: Vec::new(),
         })
         .unwrap();
     e.events(&ctx);
@@ -1530,6 +1544,7 @@ fn a_turn_with_the_crop_tool_open_renders_the_library_thumbnail() -> anyhow::Res
                 scope: None,
                 stage: worker::RenderStage::Fit,
                 status: "rendered".into(),
+                filter_notices: Vec::new(),
             })
             .unwrap();
         e.events(&ctx);
@@ -1599,6 +1614,7 @@ fn the_vectorscope_follows_the_previews_frames() {
         scope,
         stage: worker::RenderStage::Draft,
         status: String::new(),
+        filter_notices: Vec::new(),
     };
     e.core.tx.send(rendered(id, Some(frame(0.2)))).unwrap();
     e.events(&ctx);
@@ -1799,6 +1815,7 @@ fn an_alt_views_whole_frame_goes_under_the_photos_first_region() {
         scope: None,
         stage,
         status: String::new(),
+        filter_notices: Vec::new(),
     };
     let land = |e: &mut Editor, stage| {
         e.core
@@ -1919,6 +1936,7 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
                 scope: None,
                 stage,
                 status: String::new(),
+                filter_notices: Vec::new(),
             })
             .unwrap();
         e.events(&ctx);

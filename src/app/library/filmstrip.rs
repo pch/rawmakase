@@ -439,6 +439,15 @@ impl<
                 })
                 .clicked();
         }
+        if let Some(notice) = self.core.filter_badge_for(photo.id) {
+            let badge = cell::filter_badge_paint(ui.painter(), &palette, image.right_top(), &notice);
+            ui.interact(
+                badge,
+                egui::Id::new(("strip-filter-badge", photo.id)),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(&notice.message);
+        }
         if module == Module::Develop {
             self.drag_source(ui, &response, photo);
         }

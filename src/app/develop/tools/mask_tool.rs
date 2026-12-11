@@ -3783,6 +3783,28 @@ impl Editor {
                 }
             }
         }
+        let filter_host = self.core.extensions.filters.clone();
+        let filter_notices = self.core.filter_notices.clone();
+        let palette = theme::palette(ui.ctx());
+        let mut enable_ext = None;
+        if filter_host.has_any_enabled_for(rawmakase_extensions::protocol::manifest::FilterScope::Mask)
+            || draft.masks.get(m).is_some_and(|mask| !mask.filters.is_empty())
+        {
+            ui.add_space(if prev_open { space::M } else { space::XS });
+            if let Some(crate::app::develop::panels::inspector::FilterUiAction::EnableExtension(
+                ext_id,
+            )) = crate::app::develop::panels::inspector::show_mask_filters(
+                ui,
+                &mut step,
+                m,
+                &mut draft,
+                &filter_host,
+                &filter_notices,
+                &palette,
+            ) {
+                enable_ext = Some(ext_id);
+            }
+        }
         let dragging_slider = !drag_before && crate::app::ui::widgets::slider_drag_active(ui.ctx());
         self.view.masking.set_dragging_slider(dragging_slider);
         let peeked = crate::app::ui::widgets::take_peeked(ui);
@@ -3800,6 +3822,13 @@ impl Editor {
                 step.take(),
                 draft,
             );
+        }
+        if let Some(ext_id) = enable_ext {
+            if let Err(e) = self.core.extensions.set_enabled(&ext_id, true) {
+                self.core
+                    .messages
+                    .fail(format!("Couldn't enable {ext_id}: {e:#}"));
+            }
         }
     }
 }

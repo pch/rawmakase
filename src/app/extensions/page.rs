@@ -1116,6 +1116,39 @@ impl Editor {
                 hint(ui, &format!("Control adapter {id}/{}{started}", a.id));
             });
         }
+        if !m.filters.is_empty() {
+            gap(ui);
+            group(ui, "Filters");
+            let descriptors = self.core.extensions.filters.filters_of_extension(id);
+            for f in &m.filters {
+                let stage = match f.stage {
+                    rawmakase_extensions::protocol::manifest::FilterStage::Display => "Display",
+                    rawmakase_extensions::protocol::manifest::FilterStage::Finish => "Finish",
+                };
+                let scope = match f.scope {
+                    rawmakase_extensions::protocol::manifest::FilterScope::Global => "Global",
+                    rawmakase_extensions::protocol::manifest::FilterScope::Mask => "Mask",
+                    rawmakase_extensions::protocol::manifest::FilterScope::Both => "Global & Mask",
+                };
+                let err = descriptors
+                    .iter()
+                    .find(|d| d.spec.id == f.id)
+                    .and_then(|d| d.compile_error.as_deref());
+                form_row(ui, &f.name, |ui| match err {
+                    Some(why) => hint(ui, &format!("{stage} · {scope} · failed: {why}")),
+                    None => hint(ui, &format!("{stage} · {scope} · {id}/{}", f.id)),
+                });
+            }
+            if let Some(library) = &self.core.library {
+                let used = library.extension_filter_photo_count(id);
+                let label = if used == 1 {
+                    "Used by 1 photo in this catalog".to_owned()
+                } else {
+                    format!("Used by {used} photos in this catalog")
+                };
+                form_row(ui, "Catalog usage", |ui| hint(ui, &label));
+            }
+        }
         if let Some(log) = &log {
             form_row(ui, "Log", |ui| {
                 if ui

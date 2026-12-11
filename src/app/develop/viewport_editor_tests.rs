@@ -1736,6 +1736,7 @@ fn a_draft_region_stays_in_place_when_the_full_size_image_arrives() -> anyhow::R
             scope: None,
             stage: crate::app::worker::RenderStage::Fit,
             status: "draft".into(),
+            filter_notices: Vec::new(),
         })
         .unwrap();
     e.events(&ctx);
@@ -2531,6 +2532,7 @@ fn the_basic_note_names_the_hdr_threshold_view_shown() {
                 scope: None,
                 stage: crate::app::worker::RenderStage::Fit,
                 status: String::new(),
+                filter_notices: Vec::new(),
             })
             .unwrap();
         e.events(&ctx);

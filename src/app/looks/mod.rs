@@ -191,6 +191,7 @@ impl Editor {
                     &self.core.document,
                     &self.core.libraries.lensfun,
                     self.view.display_profile(),
+                    Some(&self.core.extensions.filters),
                 )
             })
             .flatten();
@@ -612,6 +613,7 @@ fn look_inputs<'a>(
     document: &'a crate::app::develop::state::Document,
     lensfun: &'a crate::lens::lensfun::installed::Handle,
     monitor: Option<std::path::PathBuf>,
+    filter_host: Option<&'a crate::app::extensions::filters::FilterHost>,
 ) -> Option<Inputs<'a>> {
     Some(Inputs {
         image: document.full()?,
@@ -621,6 +623,7 @@ fn look_inputs<'a>(
         lensfun,
         monitor,
         library: None,
+        filter_host,
         photo: (document.path.clone(), document.catalog_photo),
     })
 }

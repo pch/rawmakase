@@ -423,11 +423,15 @@ impl Editor {
                     scope,
                     stage,
                     status,
+                    filter_notices,
                 } => {
                     let Some(request) = self.preview.request(id) else {
                         continue;
                     };
                     self.preview.showing(id);
+                    if id == self.preview.task.id() {
+                        self.core.filter_notices = filter_notices;
+                    }
                     if let Some(recipe) = &request.recipe {
                         self.view.masking.render_shown(recipe);
                     }
@@ -611,6 +615,20 @@ impl Editor {
                 } => self.photo_exported(ticket, index, &outcome),
                 Event::BatchExported { ticket, outcomes } => self.batch_exported(ticket, outcomes),
                 _ => {}
+            }
+        }
+        // Sync extension filter changes (install, enable/disable, dev reload, GPU disable)
+        // to Library previews and Develop renders even when `Recipe` is unchanged.
+        if let Some(library) = &mut self.core.library {
+            library.sync_extension_filters();
+        }
+        let filters_gen = self.core.extensions.filters.generation();
+        if filters_gen != self.core.filters_render_gen {
+            self.core.filters_render_gen = filters_gen;
+            if self.core.document.full().is_some()
+                && self.core.document.edit.recipe().has_filters()
+            {
+                self.schedule();
             }
         }
     }

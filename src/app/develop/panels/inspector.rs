@@ -25,6 +25,7 @@ mod ai_denoise;
 mod lens_profile;
 mod lensfun;
 mod panels;
+pub(in crate::app) use panels::filters::{FilterUiAction, show_mask_filters};
 mod profile_offer;
 /// What the community profile offer says when a profile can be downloaded, for tests.
 #[cfg(test)]
@@ -817,6 +818,8 @@ impl Editor {
         let saved_curves = self.saved_curves();
         // The Targeted Adjustment Tool: the sliders a drag is moving, and a target
         // button's click.
+        let filter_host = self.core.extensions.filters.clone();
+        let filter_notices = self.core.filter_notices.clone();
         let targeted = self.targeted_weights();
         let basic_view = panels::basic::View {
             metadata: metadata.as_ref(),
@@ -907,6 +910,11 @@ impl Editor {
             ));
             panels::effects::show(ui, step, r, metadata);
             panels::calibration::show(ui, step, r, metadata);
+            if let Some(panels::filters::FilterUiAction::EnableExtension(ext_id)) =
+                panels::filters::show(ui, step, r, &filter_host, &filter_notices, &palette)
+            {
+                requests.enable_filter_extension = Some(ext_id);
+            }
             // Kept at the bottom (collapsed by default) so Basic stays first for regular photos.
             requests.add(panels::negative::show(
                 ui,
@@ -994,6 +1002,7 @@ impl Editor {
             manage_profiles,
             browse_looks,
             profile_hovered,
+            enable_filter_extension,
         } = requests;
         if let Some(kind) = auto_request {
             self.start_auto(kind);
@@ -1076,6 +1085,13 @@ impl Editor {
         }
         if browse_looks {
             self.toggle_browse_looks();
+        }
+        if let Some(ext_id) = enable_filter_extension {
+            if let Err(e) = self.core.extensions.set_enabled(&ext_id, true) {
+                self.core
+                    .messages
+                    .fail(format!("Couldn't enable {ext_id}: {e:#}"));
+            }
         }
         self.egui_views.look_menu = true;
         if profile_changed {

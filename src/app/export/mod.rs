@@ -73,6 +73,8 @@ struct Pending {
     watermark: Option<crate::watermark::Watermark>,
     left_out: Vec<(String, String)>,
     conflicts: Vec<PathBuf>,
+    /// Preflight extension-filter issues waiting for user confirmation before queueing.
+    filter_preflight: Option<crate::app::extensions::filters::ExportFilterPreflight>,
 }
 
 /// What a queued batch's outcomes are reported against.
@@ -701,10 +703,12 @@ impl Editor {
                 return None;
             }
         };
+        let recipe = self.core.document.edit.recipe().clone();
+        let filters = self.core.extensions.filters.resolve(&recipe);
         Some(Photo {
             image: self.core.document.full()?.clone(),
             source: self.core.document.path.clone()?,
-            recipe: self.core.document.edit.recipe().clone(),
+            recipe,
             values,
             watermark: None,
             watermarks: self.watermarks(),
@@ -713,7 +717,7 @@ impl Editor {
             lenses: self.core.libraries.lenses.clone(),
             ai: self.ai_service(),
             file: self.core.document.image_file.clone(),
-            filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
+            filters,
         })
     }
 
@@ -761,16 +765,63 @@ impl Editor {
                 return;
             }
         };
-        self.plan_export(
-            Pending {
-                batch,
-                settings,
-                watermark,
-                left_out: scope.left_out,
-                conflicts: Vec::new(),
-            },
-            None,
-        );
+        let preflight = self.preflight_batch_filters(&batch);
+        let pending = Pending {
+            batch,
+            settings,
+            watermark,
+            left_out: scope.left_out,
+            conflicts: Vec::new(),
+            filter_preflight: (!preflight.is_empty()).then_some(preflight),
+        };
+        if pending.filter_preflight.is_some() {
+            self.exports.pending = Some(pending);
+        } else {
+            self.plan_export(pending, None);
+        }
+    }
+
+    /// Scans `batch`'s captured edits for missing, incompatible, failed-migration, or
+    /// HDR-skipped active extension filters before queueing the export.
+    fn preflight_batch_filters(
+        &self,
+        batch: &[BatchPhoto],
+    ) -> crate::app::extensions::filters::ExportFilterPreflight {
+        let mut owned = Vec::new();
+        for photo in batch {
+            match &photo.edit {
+                Edit::Shown { recipe, .. } => {
+                    if recipe.has_filters() {
+                        owned.push((**recipe).clone());
+                    }
+                }
+                Edit::Catalog(record) => {
+                    if let Ok(Some(saved)) = record.saved(&photo.source)
+                        && saved.recipe.has_filters()
+                    {
+                        owned.push(saved.recipe);
+                    }
+                }
+            }
+        }
+        let refs: Vec<&crate::model::recipe::Recipe> = owned.iter().collect();
+        self.core.extensions.filters.preflight_export(&refs)
+    }
+
+    /// Sets up an Export filter preflight warning modal directly, for UI `shots_` tests.
+    #[cfg(test)]
+    pub(in crate::app) fn open_filter_preflight_for_test(
+        &mut self,
+        preflight: crate::app::extensions::filters::ExportFilterPreflight,
+    ) {
+        self.exports.pending = Some(Pending {
+            batch: Vec::new(),
+            settings: ExportSettings::default(),
+            watermark: None,
+            left_out: Vec::new(),
+            conflicts: Vec::new(),
+            filter_preflight: Some(preflight),
+        });
     }
 
     /// The scope's photos as the catalog has them now, read in one transaction.
@@ -931,6 +982,7 @@ impl Editor {
             }
             Some(_) => None,
         };
+        let filter_host = self.core.extensions.filters.clone();
         let batch = batch::Batch {
             photos: pending.batch,
             plan,
@@ -945,7 +997,9 @@ impl Editor {
             watermarks: self.watermarks(),
             ai: self.ai_service(),
             in_flight: self.exports.in_flight.clone(),
-            filter_resolver: None,
+            filter_resolver: Some(rawmakase_export::export::batch::FilterResolver(
+                std::sync::Arc::new(move |r| (*filter_host.resolve(r)).clone()),
+            )),
         };
         let ticket = self.export_queue().submit(batch);
         self.exports.queued.insert(
@@ -1001,6 +1055,7 @@ impl Editor {
                     watermark: None,
                     left_out: scope.left_out,
                     conflicts: Vec::new(),
+                    filter_preflight: None,
                 };
                 self.queue_batch(pending, plan, Some(editing));
             }

@@ -148,15 +148,24 @@ impl Editor {
                 skipped += 1;
                 continue;
             }
+            let filters = record
+                .edit
+                .saved(&path)
+                .ok()
+                .flatten()
+                .filter(|s| s.recipe.has_filters())
+                .map(|s| self.core.extensions.filters.resolve(&s.recipe));
+            let filter_tag = filters.as_ref().map(|f| f.cache_key());
             items.push(Item {
                 catalog: catalog.clone(),
                 photo,
                 name,
-                identity: identity(
+                identity: crate::app::library::preview_build_worker::identity_with_filter_tag(
                     &record.edit,
                     self.core.raw_defaults(),
                     self.core.profile_library(),
                     self.core.session.demosaic,
+                    filter_tag,
                 ),
                 ticket: edited.then(|| library.edited_ticket(photo)).flatten(),
                 record: record.edit,
@@ -167,6 +176,7 @@ impl Editor {
                 libraries: libraries.clone(),
                 kind,
                 edge,
+                filters,
             });
         }
         Ok((items, skipped))

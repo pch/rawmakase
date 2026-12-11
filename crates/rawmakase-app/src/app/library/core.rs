@@ -197,6 +197,14 @@ pub struct LibraryCore {
     pub ui_signals: LibraryUiSignals,
     /// Finding people: the scan and grouping.
     pub people: super::people::People,
+    /// Shared extension filter host for Library edited previews, badges, and usage counts.
+    pub extension_filters: crate::app::extensions::filters::FilterHost,
+    extension_filters_gen: u64,
+    /// Cached per-photo extension filter badge (`(generation, photo_id -> Option<FilterNotice>)`).
+    filter_badges_cache: std::cell::RefCell<(
+        u64,
+        HashMap<PhotoId, Option<crate::develop::filters::FilterNotice>>,
+    )>,
 }
 
 impl LibraryCore {
@@ -274,6 +282,9 @@ impl LibraryCore {
             sidecar_writer,
             ui_signals: Default::default(),
             people: Default::default(),
+            extension_filters: crate::app::extensions::filters::FilterHost::new(),
+            extension_filters_gen: 0,
+            filter_badges_cache: std::cell::RefCell::new((0, HashMap::new())),
         };
         s.reloaded();
         if let Some(available) = prechecked_availability {
@@ -754,7 +765,10 @@ impl LibraryCore {
             return Some(Err(refusal));
         }
         let edit = match self.session.catalog().load_edit(id, &photo.path) {
-            Ok(Some(saved)) => Some(EditSource::saved(saved.recipe)),
+            Ok(Some(saved)) => Some(EditSource::saved_with_filters(
+                saved.recipe,
+                Some(&self.extension_filters),
+            )),
             Ok(None) => match self.session.catalog().preview_edit(id) {
                 Ok(crate::catalog::PreviewEdit::Lightroom(text)) => {
                     Some(EditSource::Lightroom(text))
@@ -1686,11 +1700,12 @@ impl LibraryCore {
     /// grid's visible range.
     pub fn request_ahead(&mut self) {
         let catalog = self.session.catalog();
+        let filters = &self.extension_filters;
         self.cache.request_ahead(
             self.session.photos(),
             (self.shown_version, &self.visible),
             self.grid_shown.end,
-            |id| edit_source(catalog, id),
+            |id| edit_source_with_filters(catalog, id, Some(filters)),
         );
     }
     /// How fast edited previews are rendered from now on: at full pace while
@@ -1702,11 +1717,12 @@ impl LibraryCore {
     /// comes from the catalog, and without one, should its file have no
     /// embedded preview to show, it is developed with the defaults.
     pub fn request_previews_in(&mut self, slot: PreviewSlot, photo: &Photo) {
-        let (catalog, defaults) = (self.session.catalog(), &self.defaults);
+        let (catalog, defaults, filters) =
+            (self.session.catalog(), &self.defaults, &self.extension_filters);
         self.cache.request_in(
             slot,
             photo,
-            || edit_source(catalog, photo.id),
+            || edit_source_with_filters(catalog, photo.id, Some(filters)),
             || EditSource::Defaults(defaults.clone()),
         );
     }
@@ -1740,8 +1756,9 @@ impl LibraryCore {
             Some(RenderedFrom::Original(file)) => (original, Some(file.stamp())),
             Some(RenderedFrom::Copy(copy, file)) => (copy.to_path_buf(), Some(file.stamp())),
         };
-        let source = EditSource::saved(recipe.clone());
+        let source = EditSource::saved_with_filters(recipe.clone(), Some(&self.extension_filters));
         self.cache.store_edited(id, path, stamp, &source, ai, image);
+        self.filter_badges_cache.borrow_mut().1.remove(&id);
     }
     /// Renders photo `id` with the edit `recipe` as its thumbnail, the one shown
     /// staying until it comes: for an edit Develop shows but renders no
@@ -1751,8 +1768,89 @@ impl LibraryCore {
         let Some(photo) = self.photo(id).cloned() else {
             return;
         };
-        self.cache
-            .render_edited(&photo, EditSource::saved(recipe.clone()));
+        self.cache.render_edited(
+            &photo,
+            EditSource::saved_with_filters(recipe.clone(), Some(&self.extension_filters)),
+        );
+        self.filter_badges_cache.borrow_mut().1.remove(&id);
+    }
+    /// Attaches the app's shared extension filter host and refreshes affected previews
+    /// whenever the filter host generation changes (install, enable/disable, dev reload).
+    pub fn set_extension_filters(
+        &mut self,
+        filters: crate::app::extensions::filters::FilterHost,
+    ) {
+        self.extension_filters = filters;
+        self.extension_filters_gen = self.extension_filters.generation();
+        self.filter_badges_cache.borrow_mut().1.clear();
+    }
+    /// Refreshes edited Library previews and badges for photos using extension filters
+    /// whenever the extension filter host generation advances.
+    pub fn sync_extension_filters(&mut self) {
+        let current = self.extension_filters.generation();
+        if current == self.extension_filters_gen {
+            return;
+        }
+        self.extension_filters_gen = current;
+        self.filter_badges_cache.borrow_mut().1.clear();
+        let affected: Vec<PhotoId> = self
+            .session
+            .photos()
+            .iter()
+            .filter_map(|p| {
+                let edit = self.session.catalog().preview_edit(p.id).ok()?;
+                match edit {
+                    crate::catalog::PreviewEdit::Saved(Ok(recipe)) if recipe.has_filters() => {
+                        Some(p.id)
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        for id in affected {
+            self.cache.ask_again(id);
+            self.screen.forget(id);
+        }
+    }
+    /// Returns the cached highest-severity extension filter badge for `id`, if any.
+    pub fn filter_badge_for(
+        &self,
+        id: PhotoId,
+    ) -> Option<crate::develop::filters::FilterNotice> {
+        let generation = self.extension_filters.generation();
+        let mut cache = self.filter_badges_cache.borrow_mut();
+        if cache.0 != generation {
+            cache.0 = generation;
+            cache.1.clear();
+        }
+        if let Some(cached) = cache.1.get(&id) {
+            return cached.clone();
+        }
+        let badge = match self.session.catalog().preview_edit(id) {
+            Ok(crate::catalog::PreviewEdit::Saved(Ok(recipe))) if recipe.has_filters() => {
+                self.extension_filters.badge_for_recipe(&recipe)
+            }
+            _ => None,
+        };
+        cache.1.insert(id, badge.clone());
+        badge
+    }
+    /// Counts how many photos in the open catalog reference any filter from `extension_id`.
+    pub fn extension_filter_photo_count(&self, extension_id: &str) -> usize {
+        self.session
+            .photos()
+            .iter()
+            .filter(|p| {
+                matches!(
+                    self.session.catalog().preview_edit(p.id),
+                    Ok(crate::catalog::PreviewEdit::Saved(Ok(recipe)))
+                        if recipe.filters.iter().any(|f| f.extension_id == extension_id)
+                            || recipe.masks.iter().any(|m| {
+                                m.filters.iter().any(|f| f.extension_id == extension_id)
+                            })
+                )
+            })
+            .count()
     }
     /// An AI Denoise result was stored for the file at `path`: its photos' edited
     /// previews are asked for again, so one shown plain shows the result. What is
@@ -1864,4 +1962,12 @@ fn upgrade_note(upgraded: &crate::catalog::Upgraded) -> String {
 /// else its Lightroom settings.
 pub fn edit_source(catalog: &Catalog, id: PhotoId) -> Option<EditSource> {
     EditSource::of(catalog.preview_edit(id).ok()?)
+}
+/// Like [`edit_source`], capturing resolved extension filters when present.
+pub fn edit_source_with_filters(
+    catalog: &Catalog,
+    id: PhotoId,
+    filters: Option<&crate::app::extensions::filters::FilterHost>,
+) -> Option<EditSource> {
+    EditSource::of_with_filters(catalog.preview_edit(id).ok()?, filters)
 }

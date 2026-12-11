@@ -68,6 +68,8 @@ pub(super) struct Shown {
     pub remove_from: Option<&'static str>,
     /// The external editors' names, for Edit In.
     pub editors: std::sync::Arc<[String]>,
+    /// Extension filter status badge (warning or disabled-extension info), if any.
+    pub filter_badge: Option<crate::develop::filters::FilterNotice>,
 }
 pub(super) fn photo_cell(
     ui: &mut egui::Ui,
@@ -91,6 +93,7 @@ pub(super) fn photo_cell(
         in_collections,
         remove_from,
         editors,
+        filter_badge,
     } = shown;
     let stack = photo.stack.filter(|_| stacks);
     use crate::app::library::photo_metadata::label_color;
@@ -223,6 +226,15 @@ pub(super) fn photo_cell(
         );
         if photo.master.is_some() {
             copy_badge(painter, &palette, image, fill);
+        }
+        if let Some(notice) = &filter_badge {
+            let badge = filter_badge_paint(painter, &palette, image.right_top(), notice);
+            ui.interact(
+                badge,
+                egui::Id::new(("catalog-filter-badge", photo.id)),
+                Sense::hover(),
+            )
+            .on_hover_text(&notice.message);
         }
     }
     // Lightroom's stack badge, on the photo's upper left corner: a click
@@ -515,6 +527,40 @@ pub(in crate::app) fn stack_badge(
         badge.min + Vec2::new(4. + lines, 1.),
         galley,
         palette.tone(Tone::STRONG),
+    );
+    badge
+}
+/// Extension filter status badge at a thumbnail's upper-right corner:
+/// amber warning badge for missing/incompatible/HDR/failed filters, or a
+/// muted info dot for disabled extensions whose kernels still render.
+pub(in crate::app) fn filter_badge_paint(
+    painter: &egui::Painter,
+    palette: &theme::Palette,
+    top_right: egui::Pos2,
+    notice: &crate::develop::filters::FilterNotice,
+) -> egui::Rect {
+    let is_info = notice.kind == crate::develop::filters::FilterNoticeKind::DisabledExtension;
+    let size = Vec2::splat(16.);
+    let badge = egui::Rect::from_min_size(
+        egui::Pos2::new(top_right.x - size.x - 3., top_right.y + 3.),
+        size,
+    );
+    let (bg, fg, glyph) = if is_info {
+        (
+            Color32::from_black_alpha(165),
+            palette.tone(Tone::SOFT),
+            "i",
+        )
+    } else {
+        (Color32::from_rgb(196, 134, 34), Color32::WHITE, "!")
+    };
+    painter.rect_filled(badge, radius::SMALL, bg);
+    painter.text(
+        badge.center(),
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        egui::FontId::proportional(text::MICRO),
+        fg,
     );
     badge
 }

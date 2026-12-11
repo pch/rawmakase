@@ -34,10 +34,20 @@ const _: () = assert!(SOURCE_EDGE >= super::local_tone::MAP_EDGE);
 
 /// Renders small views of whatever photo it is handed, from a reduced copy kept
 /// for the latest photo. One per worker: it is not shared between threads.
-#[derive(Default)]
 pub struct ThumbnailRenderer {
     source: Option<Source>,
     renderer: PreviewRenderer,
+    filters: Arc<super::filters::ResolvedFilters>,
+}
+
+impl Default for ThumbnailRenderer {
+    fn default() -> Self {
+        Self {
+            source: None,
+            renderer: PreviewRenderer::default(),
+            filters: Arc::new(super::filters::ResolvedFilters::none()),
+        }
+    }
 }
 
 /// The reduced copy and the photo it was made from, by its allocation, held
@@ -50,6 +60,11 @@ struct Source {
 }
 
 impl ThumbnailRenderer {
+    /// Sets the resolved extension filters applied to subsequent thumbnail renders.
+    pub fn set_filters(&mut self, filters: Arc<super::filters::ResolvedFilters>) {
+        self.filters = filters;
+    }
+
     /// Measures `photo`'s Auto CA when `recipe` asks for it, so a render of the
     /// reduced copy uses the photo's measurement. Idempotent and quick once
     /// measured; [`Self::render`] does it too. A caller that renders on a slow
@@ -82,6 +97,7 @@ impl ThumbnailRenderer {
         );
         let edge = (u64::from(cover.max(1)) * u64::from(long)).div_ceil(u64::from(short));
         let edge = (edge.min(u64::from(long))) as u32;
+        self.renderer.set_filters(self.filters.clone());
         self.renderer.render(&copy, recipe, edge, None, cancel)
     }
 

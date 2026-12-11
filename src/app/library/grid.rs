@@ -210,6 +210,7 @@ impl<
                                         in_collections: self.photo_collections(p.id),
                                         remove_from,
                                         editors: self.external_editors.clone(),
+                                        filter_badge: self.core.filter_badge_for(p.id),
                                     };
                                     let (response, edit) =
                                         photo_cell(ui, &p, self.texture(&p), shown, width);

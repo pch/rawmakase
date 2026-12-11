@@ -249,6 +249,7 @@ fn a_sharpening_view_render_keeps_histogram_scope_and_samples() {
             scope: None,
             stage: crate::app::worker::RenderStage::Fit,
             status: String::new(),
+            filter_notices: Vec::new(),
         })
         .unwrap();
     e.events(&ctx);
@@ -320,6 +321,7 @@ fn a_threshold_view_render_keeps_the_histogram_live() {
             scope: None,
             stage: crate::app::worker::RenderStage::Fit,
             status: String::new(),
+            filter_notices: Vec::new(),
         })
         .unwrap();
     e.events(&ctx);

@@ -22,7 +22,11 @@ impl Editor {
         let recipe = self.effective_recipe();
         crate::app::develop::viewport::hdr_master_refused(&recipe, image)?;
         let ai = self.shown_ai_source(image, &recipe.ai_denoise);
-        Ok((Key::new(image, &recipe, ai.as_ref()), image.clone()))
+        let filters = self.core.extensions.filters.resolve(&recipe);
+        Ok((
+            Key::new(image, &recipe, ai.as_ref()).with_filters(filters),
+            image.clone(),
+        ))
     }
     /// What Develop's histogram shows, asking for the HDR histogram it is due.
     pub(in crate::app) fn histogram_source(&mut self) -> Source<'_> {

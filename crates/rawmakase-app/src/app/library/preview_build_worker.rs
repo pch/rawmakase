@@ -62,6 +62,17 @@ pub fn identity(
     library: &str,
     demosaic: Demosaic,
 ) -> String {
+    identity_with_filter_tag(record, defaults, library, demosaic, None)
+}
+/// Like [`identity`], mixing in an optional resolved extension-filter tag when
+/// the edit uses filters (`None` leaves filterless identities bit-identical).
+pub fn identity_with_filter_tag(
+    record: &EditRecord,
+    defaults: &DevelopDefaults,
+    library: &str,
+    demosaic: Demosaic,
+    filter_tag: Option<[u8; 32]>,
+) -> String {
     let mut h = DefaultHasher::new();
     "preview-identity-1".hash(&mut h);
     record.recipe.hash(&mut h);
@@ -84,6 +95,9 @@ pub fn identity(
     // Likewise an edit with Infrared Dust Removal on follows how it renders.
     if record.recipe.as_deref().is_some_and(removes_infrared_dust) {
         crate::develop::retouch::infrared::rendered().hash(&mut h);
+    }
+    if let Some(tag) = filter_tag {
+        ("extension filters", tag).hash(&mut h);
     }
     format!("{:016x}", h.finish())
 }
@@ -140,6 +154,8 @@ pub struct Item {
     /// photo the grid shows with its edit; the grid takes the result only while it
     /// is unchanged.
     pub ticket: Option<u64>,
+    /// Captured resolved extension filters for the photo's edit, when present.
+    pub filters: Option<Arc<crate::develop::filters::ResolvedFilters>>,
 }
 
 /// How building one photo ended.
@@ -270,7 +286,14 @@ pub fn render(
         Opened::Rendered(image) => image,
     };
     ensure!(!cancel.is_cancelled(), "Cancelled");
-    develop(&mut recipe, &image, item.edge, backend, cancel)
+    develop_with_filters(
+        &mut recipe,
+        &image,
+        item.edge,
+        item.filters.as_deref(),
+        backend,
+        cancel,
+    )
 }
 
 /// The edit `item` captured, worked out for the photo as export does.
@@ -293,14 +316,28 @@ pub fn develop(
     backend: &ExportBackend,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
+    develop_with_filters(recipe, image, edge, None, backend, cancel)
+}
+/// Like [`develop`], applying captured resolved extension filters when present.
+pub fn develop_with_filters(
+    recipe: &mut Recipe,
+    image: &crate::camera_data::CameraImage,
+    edge: u32,
+    filters: Option<&crate::develop::filters::ResolvedFilters>,
+    backend: &ExportBackend,
+    cancel: Cancel<'_>,
+) -> anyhow::Result<image::RgbImage> {
     crate::develop::upright::complete(recipe, image);
-    let out = backend.render_export(
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let filters = filters.unwrap_or(&empty);
+    let (out, _notices) = backend.render_export_with_filters(
         image,
         &recipe.checked()?,
         None,
         edge,
         crate::color::OutputSpace::Srgb,
         crate::develop::ExportFormat::Rgb8,
+        filters,
         cancel,
     )?;
     let (width, height) = (out.width(), out.height());

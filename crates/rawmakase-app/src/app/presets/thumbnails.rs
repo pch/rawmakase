@@ -55,6 +55,9 @@ pub struct Inputs<'a> {
     /// The presets the tiles apply; none for the Looks tab, whose tiles choose
     /// profiles.
     pub library: Option<&'a Arc<crate::presets::Library>>,
+    /// Installed extension filter host, so presets carrying extension filters
+    /// render accurately in thumbnail tiles.
+    pub filter_host: Option<&'a crate::app::extensions::filters::FilterHost>,
     /// The photo, by its file and catalog entry: another photo's tiles are let go.
     pub photo: (Option<PathBuf>, Option<PhotoId>),
 }
@@ -77,6 +80,7 @@ struct Seen {
     profiles: Vec<Weak<CameraProfile>>,
     monitor: Option<PathBuf>,
     library: Option<Weak<crate::presets::Library>>,
+    filters_gen: u64,
 }
 impl Seen {
     fn of(inputs: &Inputs) -> Self {
@@ -86,6 +90,7 @@ impl Seen {
             profiles: inputs.profiles.iter().map(Arc::downgrade).collect(),
             monitor: inputs.monitor.clone(),
             library: inputs.library.map(Arc::downgrade),
+            filters_gen: inputs.filter_host.map_or(0, |h| h.generation()),
         }
     }
     /// Whether `inputs` renders every tile as these did.
@@ -99,6 +104,7 @@ impl Seen {
             && (self.profiles.iter().zip(inputs.profiles))
                 .all(|(a, b)| std::ptr::eq(a.as_ptr(), Arc::as_ptr(b)))
             && self.monitor == inputs.monitor
+            && self.filters_gen == inputs.filter_host.map_or(0, |h| h.generation())
             && self.recipe == *inputs.recipe
     }
 }
@@ -161,6 +167,7 @@ struct Job {
     lensfun: crate::lens::lensfun::installed::Handle,
     monitor: Option<PathBuf>,
     library: Option<Arc<crate::presets::Library>>,
+    filter_host: Option<crate::app::extensions::filters::FilterHost>,
     /// What each tile applies and its id, in display order.
     tiles: Vec<(Source, String)>,
 }
@@ -197,6 +204,7 @@ pub struct JobView<'a> {
     /// Lensfun's database, which a preset's Lensfun lens resolves against.
     pub lensfun: &'a crate::lens::lensfun::installed::Handle,
     pub monitor: Option<&'a std::path::Path>,
+    pub filter_host: Option<&'a crate::app::extensions::filters::FilterHost>,
     pub edge: u32,
 }
 
@@ -442,6 +450,7 @@ impl Thumbnails {
             lensfun: inputs.lensfun.clone(),
             monitor: inputs.monitor.clone(),
             library: inputs.library.cloned(),
+            filter_host: inputs.filter_host.cloned(),
             tiles: due,
         })));
         None
@@ -604,6 +613,7 @@ fn run(
         profiles: &job.profiles,
         lensfun: &job.lensfun,
         monitor: job.monitor.as_deref(),
+        filter_host: job.filter_host.as_ref(),
         edge: job.edge,
     };
     for (source, id) in &job.tiles {
@@ -698,6 +708,11 @@ impl Render for Renderer {
         // Auto CA is measured here, at normal priority, before the slow pool.
         ThumbnailRenderer::prime(job.image, &recipe);
         let thumbnails = self.thumbnails.get_or_insert_default();
+        let filters = job
+            .filter_host
+            .map(|h| h.resolve(&recipe))
+            .unwrap_or_else(|| Arc::new(crate::develop::filters::ResolvedFilters::none()));
+        thumbnails.set_filters(filters);
         let cancel = rawmakase_cancel::Cancel::new(cancel);
         let mut render = || thumbnails.render(job.image, &recipe, job.edge, cancel);
         let pool_name = self.kind.pool_name();

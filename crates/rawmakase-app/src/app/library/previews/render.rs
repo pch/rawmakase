@@ -16,7 +16,13 @@ pub fn render_edited(
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
     let (image, recipe) = open_quickly(path, libraries, Some(source), cancel)?;
-    rgb(crate::develop::render_fitted(&image, &recipe, 640, cancel)?)
+    let filters = source
+        .resolved_filters()
+        .cloned()
+        .unwrap_or_else(|| std::sync::Arc::new(crate::develop::filters::ResolvedFilters::none()));
+    let (rendered, _notices) =
+        crate::develop::render_fitted_with_filters(&image, &recipe, 640, filters, cancel)?;
+    rgb(rendered)
 }
 /// [`develop_with_ai`] at the Library's preview size.
 pub fn render_edited_with_ai(
@@ -125,6 +131,9 @@ fn develop_with_ai(
     let ai = crate::develop::AiSource::recover(denoised, cancel)?;
     let mut renderer = crate::develop::PreviewRenderer::default();
     renderer.set_ai(Some(ai));
+    if let Some(filters) = source.resolved_filters() {
+        renderer.set_filters(filters.clone());
+    }
     let rendered = renderer.render(&plain, &recipe, edge, None, cancel)?;
     anyhow::ensure!(
         crate::storage::Identity::read(path)? == *file,
@@ -142,7 +151,8 @@ pub fn develop_quickly(
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
     let (image, recipe) = open_quickly(path, libraries, edit, cancel)?;
-    finish_quickly(&image, &recipe, edge, cancel)
+    let filters = edit.and_then(EditSource::resolved_filters);
+    finish_quickly_with_filters(&image, &recipe, filters.map(|f| f.as_ref()), edge, cancel)
 }
 /// `path` opened for a quick render, with the recipe `edit` gives it: a RAW from
 /// the fast half-size decode, a JPEG, PNG or TIFF from the file.
@@ -174,10 +184,26 @@ pub fn finish_quickly(
     edge: u32,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
-    rgb(crate::develop::render(
+    finish_quickly_with_filters(image, recipe, None, edge, cancel)
+}
+/// Like [`finish_quickly`], applying resolved extension filters when present.
+pub fn finish_quickly_with_filters(
+    image: &crate::camera_data::CameraImage,
+    recipe: &Recipe,
+    filters: Option<&crate::develop::filters::ResolvedFilters>,
+    edge: u32,
+    cancel: Cancel<'_>,
+) -> anyhow::Result<image::RgbImage> {
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let filters = filters.unwrap_or(&empty);
+    let (rendered, _notices) = crate::develop::render_with_filters(
         image,
         &recipe.checked()?,
+        None,
         edge,
+        None,
+        filters,
         cancel,
-    )?)
+    )?;
+    rgb(rendered)
 }

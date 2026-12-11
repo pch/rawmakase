@@ -89,9 +89,14 @@ pub(in crate::catalog) const HDR: i64 = 6;
 /// a snapshot leaves that snapshot out of the list; either way its rows stay as
 /// stored, never dropped.
 pub(in crate::catalog) const PROFILE_ASSETS: i64 = 7;
+/// The first version that may hold extension filter instances (`Recipe::filters`
+/// and `MaskGroup::filters`), which version-7 releases would swallow into
+/// `Recipe::unknown` and render without them. Upgrading from version 7 is
+/// metadata-only (verified backup + `user_version = 8`).
+pub(in crate::catalog) const EXTENSION_FILTERS: i64 = 8;
 /// The newest version this release opens, and the one it creates and upgrades
 /// catalogs to.
-pub(in crate::catalog) const NEWEST: i64 = PROFILE_ASSETS;
+pub(in crate::catalog) const NEWEST: i64 = EXTENSION_FILTERS;
 
 /// Whether a release that opens versions up to `newest` opens a catalog of
 /// `version`: this one with [`NEWEST`], an earlier one with its own (the check is

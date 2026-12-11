@@ -18,7 +18,7 @@
 //! same transaction to check they still give the same recipes, through the
 //! transaction alone (never the values this process holds). A row this release
 //! cannot read is left as it is and counted.
-use super::db::{APPLICATION_ID, NEWEST, Write};
+use super::db::{APPLICATION_ID, NEWEST, PROFILE_ASSETS, Write};
 use super::recipe_assets::ReadsSource;
 use super::{Catalog, CatalogLocation};
 use crate::camera_profiles::CameraProfile;
@@ -144,11 +144,15 @@ impl Catalog {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let migrated = self.db.upgrade(NEWEST, &backup, |w, _| {
-            let mut u = Upgrade::new(w, progress)?;
-            migrate(w, &mut u)?;
+        let migrated = self.db.upgrade(NEWEST, &backup, |w, found| {
+            if found < PROFILE_ASSETS {
+                let mut u = Upgrade::new(w, progress)?;
+                migrate(w, &mut u)?;
+                upgrade = Some(u.unreadable);
+            } else {
+                upgrade = Some(0);
+            }
             super::set_meta(w, NEWEST_BACKUP, &backup_name)?;
-            upgrade = Some(u.unreadable);
             Ok(())
         })?;
         if !migrated {

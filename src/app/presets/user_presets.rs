@@ -102,11 +102,20 @@ impl Editor {
             return;
         }
         let groups = &groups;
-        match user.create(self.core.document.edit.recipe(), &shown, &info, groups) {
+        let recipe = self.core.document.edit.recipe();
+        let omits_filters = crate::xmp::preset_write::omits_extension_filters(recipe, groups);
+        match user.create(recipe, &shown, &info, groups) {
             Ok(_) => {
-                self.core
-                    .messages
-                    .done(format!("Preset {} created in {}", info.name, info.group));
+                if omits_filters {
+                    self.core.messages.note(format!(
+                        "Preset {} created in {} (extension filters aren't stored in XMP presets)",
+                        info.name, info.group
+                    ));
+                } else {
+                    self.core
+                        .messages
+                        .done(format!("Preset {} created in {}", info.name, info.group));
+                }
                 self.reload_presets(&self.context.clone());
             }
             Err(e) => self

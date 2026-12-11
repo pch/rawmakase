@@ -16,11 +16,9 @@ const UNIDENTIFIED: &str = "the photo's file could not be read when it was opene
 impl AppCore {
     /// Builds a headless [`LibraryCore`] from a catalog opened on a worker.
     pub fn install_ready_catalog(&self, ready: ReadyCatalog) -> Box<LibraryCore> {
-        Box::new(LibraryCore::from_ready(
-            ready,
-            self.wake.clone(),
-            &self.libraries,
-        ))
+        let mut library = LibraryCore::from_ready(ready, self.wake.clone(), &self.libraries);
+        library.set_extension_filters(self.extensions.filters.clone());
+        Box::new(library)
     }
 
     /// Closes the open Develop document's core state (messages, gestures,
