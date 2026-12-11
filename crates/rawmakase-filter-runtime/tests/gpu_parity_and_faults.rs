@@ -59,10 +59,12 @@ fn synthetic_profiled_photo(w: u32, h: u32, peak: f32) -> (CameraImage, Recipe) 
         hdr: Default::default(),
         infrared: Default::default(),
     };
-    let mut recipe = Recipe::default();
-    recipe.profile = Some(Arc::new(
-        rawmakase_model::camera_profiles::CameraProfile::embedded(&image.metadata),
-    ));
+    let recipe = Recipe {
+        profile: Some(Arc::new(
+            rawmakase_model::camera_profiles::CameraProfile::embedded(&image.metadata),
+        )),
+        ..Default::default()
+    };
     (image, recipe)
 }
 
@@ -228,9 +230,7 @@ impl CpuFilterKernel for SeparableBlurCpu {
                         h_buf[o + c] = acc[c] / wsum;
                     }
                 } else {
-                    for c in 0..3 {
-                        h_buf[o + c] = ds_src[o + c];
-                    }
+                    h_buf[o..(o + 3)].copy_from_slice(&ds_src[o..(o + 3)]);
                 }
                 h_buf[o + 3] = 1.0;
             }
@@ -256,9 +256,7 @@ impl CpuFilterKernel for SeparableBlurCpu {
                         v_buf[o + c] = acc[c] / wsum;
                     }
                 } else {
-                    for c in 0..3 {
-                        v_buf[o + c] = h_buf[o + c];
-                    }
+                    v_buf[o..(o + 3)].copy_from_slice(&h_buf[o..(o + 3)]);
                 }
                 v_buf[o + 3] = 1.0;
             }

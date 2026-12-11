@@ -140,12 +140,15 @@ pub struct TiledApplyArgs<'a> {
     pub cancel: Arc<AtomicBool>,
 }
 
+type ApplyPassFn = TypedFunc<(u32, u32, u32, u32, u32, u32, u32, u32), i32>;
+type PassBuf = (Vec<f32>, usize, usize, u32);
+
 struct WorkerSlot {
     store: Store<StoreLimits>,
     memory: Memory,
     alloc: TypedFunc<(u32, u32), u32>,
     dealloc: TypedFunc<(u32, u32, u32), ()>,
-    apply_pass: TypedFunc<(u32, u32, u32, u32, u32, u32, u32, u32), i32>,
+    apply_pass: ApplyPassFn,
     ctx_ptr: u32,
     params_ptr: u32,
     params_cap: u32,
@@ -385,7 +388,7 @@ impl WasmFilterKernel {
         let _: TypedFunc<(u32, u32, u32), ()> = inst
             .get_typed_func(&mut store, "dealloc")
             .map_err(|e| anyhow::anyhow!("missing `dealloc`: {e}"))?;
-        let _: TypedFunc<(u32, u32, u32, u32, u32, u32, u32, u32), i32> = inst
+        let _: ApplyPassFn = inst
             .get_typed_func(&mut store, "apply_pass")
             .map_err(|e| anyhow::anyhow!("missing `apply_pass`: {e}"))?;
         let has_migrate_params = inst
@@ -615,8 +618,7 @@ impl WasmFilterKernel {
             tm
         });
 
-        let mut bufs: Vec<Option<(Vec<f32>, usize, usize, u32)>> =
-            vec![None; args.num_buffers.max(4) + 1];
+        let mut bufs: Vec<Option<PassBuf>> = vec![None; args.num_buffers.max(4) + 1];
         bufs[0] = Some((tile_src, tw, th, 1));
 
         let mut slot = self

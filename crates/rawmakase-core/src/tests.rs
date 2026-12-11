@@ -1886,8 +1886,7 @@ fn active_extension_filters_are_refused_as_unsupported() {
         Recipe::from_json(&rawmakase_model::model::saved_format::to_text(&raw_recipe)).unwrap();
     let err = ctx
         .render(&image, &recipe, View::Fit(64), Cancel::NEVER)
-        .err()
-        .expect("active extension filters must be refused by rawmakase-core");
+        .expect_err("active extension filters must be refused by rawmakase-core");
     assert_eq!(err.kind(), ErrorKind::Unsupported);
     #[cfg(feature = "export")]
     {
@@ -1895,8 +1894,7 @@ fn active_extension_filters_are_refused_as_unsupported() {
         let req = ExportRequest::new(dir.path().join("out.jpg"));
         let err = photo
             .export(&recipe, &req, Cancel::NEVER, |_| {})
-            .err()
-            .expect("export with active extension filters must be refused by rawmakase-core");
+            .expect_err("export with active extension filters must be refused by rawmakase-core");
         assert_eq!(err.kind(), ErrorKind::Unsupported);
     }
 }

@@ -82,7 +82,7 @@ pub fn run(
     let image = synthetic_odd_image(197, 131);
     let region = [19, 13, 97, 71];
     let ext_id = manifest.extension.id.clone();
-    let ext_name = manifest.extension.name.clone();
+    let ext_name = manifest.extension.name;
 
     let has_gpu = if options.cpu_only {
         false
@@ -202,7 +202,7 @@ pub fn run(
         if !options.cpu_only {
             let proc = gpu::Processor::new(crate::environment::gpu_options())?;
             let mut gpu_r = PreviewRenderer::with_processor(Ok(proc));
-            gpu_r.set_filters(resolved.clone());
+            gpu_r.set_filters(resolved);
             let full_gpu = gpu_r.render(&image, &recipe, 0, None, Cancel::NEVER)?;
             let gpu_notices = gpu_r.take_filter_notices();
             check_notice_list(&gpu_notices, &spec.id, "GPU whole render")?;

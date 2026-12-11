@@ -67,19 +67,21 @@ struct CachedEntry {
     compiled: Result<CompiledFilter, String>,
 }
 
+type ExtensionSignature = (
+    String,
+    bool,
+    Option<String>,
+    String,
+    Vec<Option<SystemTime>>,
+);
+
 struct Inner {
     registry: FilterRegistry,
     statuses: HashMap<String, ExtensionStatus>,
     descriptors: BTreeMap<(String, String), FilterDescriptor>,
     cache: HashMap<CacheKey, CachedEntry>,
     /// Last synced snapshot fingerprint so redundant reloads don't bump `generation`.
-    last_signature: Vec<(
-        String,
-        bool,
-        Option<String>,
-        String,
-        Vec<Option<SystemTime>>,
-    )>,
+    last_signature: Vec<ExtensionSignature>,
 }
 
 /// Thread-safe host owner of compiled extension filters, shared across Develop,

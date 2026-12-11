@@ -490,11 +490,11 @@ fn resolve_one(
     };
 
     // Scope check (e.g., global-only filter saved in mask or vice versa).
-    let scope_ok = match (mask_group.is_some(), compiled.manifest.scope) {
-        (false, FilterScope::Global | FilterScope::Both) => true,
-        (true, FilterScope::Mask | FilterScope::Both) => true,
-        _ => false,
-    };
+    let scope_ok = matches!(
+        (mask_group.is_some(), compiled.manifest.scope),
+        (false, FilterScope::Global | FilterScope::Both)
+            | (true, FilterScope::Mask | FilterScope::Both)
+    );
     if !scope_ok {
         notices.push(FilterNotice {
             instance_id: inst.instance_id.clone(),

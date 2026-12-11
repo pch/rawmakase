@@ -66,7 +66,9 @@ impl EditSource {
         })
     }
     /// Captured resolved extension filters for this edit, if any.
-    pub(crate) fn resolved_filters(&self) -> Option<&Arc<crate::develop::filters::ResolvedFilters>> {
+    pub(crate) fn resolved_filters(
+        &self,
+    ) -> Option<&Arc<crate::develop::filters::ResolvedFilters>> {
         match self {
             Self::Recipe(saved) => saved.filters.as_ref(),
             _ => None,

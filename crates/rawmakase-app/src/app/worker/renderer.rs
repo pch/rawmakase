@@ -195,6 +195,7 @@ pub struct RenderJob {
 
 /// Output emitted by the preview render worker, independent of the app's outer
 /// event enum.
+#[allow(clippy::large_enum_variant)]
 pub enum RenderEvent {
     Rendered {
         id: u64,
@@ -2917,7 +2918,7 @@ mod tests {
                 _cancel: rawmakase_cancel::Cancel<'_>,
             ) -> Result<Vec<f32>, develop::filters::FilterFault> {
                 let mut out = args.src.to_vec();
-                for px in out.chunks_exact_mut(4) {
+                for px in out.as_chunks_mut::<4>().0 {
                     px[0] += self.0;
                     px[1] += self.0;
                     px[2] += self.0;

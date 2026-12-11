@@ -561,6 +561,7 @@ impl SampleKey {
     ) -> Self {
         Self::for_image(ImageKey::cpu(&toned.image), r, g, region, spread)
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn for_image(
         image: ImageKey,
         r: &Recipe,
@@ -595,6 +596,7 @@ impl Keyed for MaskKey {
     }
 }
 impl MaskKey {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn for_image(
         image: ImageKey,
         toned: &Toned,

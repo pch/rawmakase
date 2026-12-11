@@ -297,6 +297,10 @@ impl SessionState {
                     self.copy_groups
                         .contains(crate::model::settings_groups::SettingGroup::InfraredDustRemoval),
                 ),
+                copy_extension_filters: Some(
+                    self.copy_groups
+                        .contains(crate::model::settings_groups::SettingGroup::ExtensionFilters),
+                ),
                 zoom_level: self.zoom_level,
                 unknown: self.unknown.clone(),
                 ..owned

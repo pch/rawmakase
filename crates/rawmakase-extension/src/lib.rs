@@ -62,7 +62,7 @@ mod handlers {
 
     /// A `[[command]]`'s implementation.
     ///
-    /// Serving API 2 ([`ServeOptions::api`]), the SDK checks a request's viewer
+    /// Serving API 2 ([`super::ServeOptions::api`]), the SDK checks a request's viewer
     /// input ([`CommandRun::viewer_input`]) before calling [`Command::run`], and
     /// refuses input that doesn't read or validate with
     /// [`ErrorCode::InvalidRequest`]. Serving API 1 it hands the input over as it
@@ -133,7 +133,7 @@ mod handlers {
         /// Writes the coverage of the mask the request asks for and names the
         /// model that made it. A generator whose model isn't installed answers
         /// [`ErrorCode::NeedsSetup`] with a
-        /// [`NeedsSetup`](protocol::message::NeedsSetup) message; one whose
+        /// [`NeedsSetup`](super::protocol::message::NeedsSetup) message; one whose
         /// runtime or worker is missing answers [`ErrorCode::Unavailable`]. One
         /// that sees [`Context::is_cancelled`] returns [`ErrorCode::Cancelled`].
         fn generate(

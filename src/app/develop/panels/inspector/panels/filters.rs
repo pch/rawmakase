@@ -85,9 +85,7 @@ pub(in crate::app) fn show_mask_filters(
     notices: &[FilterNotice],
     palette: &Palette,
 ) -> Option<FilterUiAction> {
-    let Some(mask) = r.masks.get(mask_index) else {
-        return None;
-    };
+    let mask = r.masks.get(mask_index)?;
     let has_available = host.has_any_enabled_for(FilterScope::Mask);
     if !has_available && mask.filters.is_empty() {
         return None;

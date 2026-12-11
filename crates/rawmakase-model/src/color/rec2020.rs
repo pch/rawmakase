@@ -39,7 +39,7 @@ pub const REC2020_TO_ADOBE: [[f32; 3]; 3] = [
 ];
 
 /// Linear ProPhoto RGB (D50) to linear Rec. 2020 (D65), matching
-/// [`super::hdr_output::HdrGamut::Rec2020::prophoto_to_rgb`].
+/// [`super::hdr_output::HdrGamut::prophoto_to_rgb`].
 pub const PROPHOTO_TO_REC2020: [[f32; 3]; 3] = [
     [1.200_676_491, -0.057_464_141, -0.143_130_578],
     [-0.069_923_905, 1.080_593_300, -0.010_682_293],

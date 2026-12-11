@@ -2,7 +2,7 @@
 //! and [`super::export::ExportBackend`] (banded SDR/HDR export).
 //!
 //! Compiles hardened WGSL passes lazily by `(content_digest, pass_index, packed_u8_mask)`,
-//! enforces adapter storage-buffer / VRAM / work limits via [`fits_filters`], records
+//! enforces adapter storage-buffer / VRAM / work limits via [`fits_filters_for_limits`], records
 //! bridge conversions, deterministic resampling, mask extraction, and auto-blending,
 //! and reads back a 4-byte `fault` atomic word per submission to catch loop-budget aborts
 //! or NaN/Inf outputs without ever displaying or caching a faulted GPU frame.
@@ -126,6 +126,7 @@ impl FilterSubmission {
 
 /// Pure limit/VRAM/work check usable both with a live [`wgpu::Device`] and in unit tests
 /// with synthetic [`wgpu::Limits`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn fits_filters_for_limits(
     limits: &wgpu::Limits,
     width: u32,

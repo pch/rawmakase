@@ -164,8 +164,7 @@ fn captures_refuse_recipes_with_active_extension_filters() {
     req["recipe"] = serde_json::json!({"kind": "local", "path": "with-filter.json"});
     let err = s
         .capture(req)
-        .err()
-        .expect("active extension filters must be refused before queueing");
+        .expect_err("active extension filters must be refused before queueing");
     assert_eq!(err.http_status(), 422);
     assert_eq!(err.code(), "uncarried_extension_filters");
 }

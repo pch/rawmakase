@@ -103,6 +103,7 @@ fn cbrt_signed(x: f32) -> f32 {
 
 /// Converts linear Rec. 2020 D65 RGB to Oklab `[L, a, b]`, matching WGSL `rec2020_to_oklab`.
 #[inline]
+#[allow(clippy::excessive_precision)]
 pub fn rec2020_to_oklab(c: [f32; 3]) -> [f32; 3] {
     let l = 0.61675970 * c[0] + 0.36018802 * c[1] + 0.02305228 * c[2];
     let m = 0.26513168 * c[0] + 0.63585156 * c[1] + 0.09901676 * c[2];
@@ -119,6 +120,7 @@ pub fn rec2020_to_oklab(c: [f32; 3]) -> [f32; 3] {
 
 /// Converts Oklab `[L, a, b]` to linear Rec. 2020 D65 RGB, matching WGSL `oklab_to_rec2020`.
 #[inline]
+#[allow(clippy::excessive_precision)]
 pub fn oklab_to_rec2020(lab: [f32; 3]) -> [f32; 3] {
     let l_ = lab[0] + 0.39633778 * lab[1] + 0.21580376 * lab[2];
     let m_ = lab[0] - 0.105561346 * lab[1] - 0.06385417 * lab[2];
@@ -135,6 +137,7 @@ pub fn oklab_to_rec2020(lab: [f32; 3]) -> [f32; 3] {
 
 /// Converts linear Rec. 2020 D65 RGB to linear sRGB, matching WGSL `rec2020_to_srgb`.
 #[inline]
+#[allow(clippy::excessive_precision)]
 pub fn rec2020_to_srgb(c: [f32; 3]) -> [f32; 3] {
     [
         1.660491002 * c[0] - 0.587641139 * c[1] - 0.072849863 * c[2],
@@ -145,6 +148,7 @@ pub fn rec2020_to_srgb(c: [f32; 3]) -> [f32; 3] {
 
 /// Converts linear sRGB to linear Rec. 2020 D65 RGB, matching WGSL `srgb_to_rec2020`.
 #[inline]
+#[allow(clippy::excessive_precision)]
 pub fn srgb_to_rec2020(c: [f32; 3]) -> [f32; 3] {
     [
         0.627403896 * c[0] + 0.329283038 * c[1] + 0.043313066 * c[2],
@@ -155,6 +159,7 @@ pub fn srgb_to_rec2020(c: [f32; 3]) -> [f32; 3] {
 
 /// Relative luminance of linear Rec. 2020 D65 RGB, matching WGSL `rec2020_luminance`.
 #[inline]
+#[allow(clippy::excessive_precision)]
 pub fn rec2020_luminance(c: [f32; 3]) -> f32 {
     0.262700212 * c[0] + 0.677998072 * c[1] + 0.059301716 * c[2]
 }

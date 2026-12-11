@@ -192,7 +192,7 @@ fn apply(pos: vec2<u32>) -> vec4<f32> {
     let digest = compiled.content_digest;
 
     let reg = FilterRegistry::new();
-    reg.insert(compiled.clone());
+    reg.insert(compiled);
 
     let mut recipe = Recipe::default();
     recipe.filters.push(FilterInstance {

@@ -7,7 +7,7 @@
 //! loses the settings earlier releases chose an engine or operator with
 //! (`saved_format::OBSOLETE_SETTINGS`). Versions 4 to 6 only marked what releases
 //! before them could not render (Lensfun choices, AI Denoise, HDR). Version 7
-//! ([`PROFILE_ASSETS`](super::db::PROFILE_ASSETS)) stores each camera profile and
+//! ([`PROFILE_ASSETS`]) stores each camera profile and
 //! Lensfun calibration once, in `recipe_assets`, and every stored recipe, History
 //! state and snapshot names them by content id instead of holding a copy;
 //! `preset_settings`, a copy of an applied XMP preset's settings that nothing read,

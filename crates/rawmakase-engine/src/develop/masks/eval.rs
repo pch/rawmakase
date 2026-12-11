@@ -43,8 +43,8 @@ impl MaskWeights {
             return None;
         }
         let mut out = vec![0.0f32; pixels];
-        for i in 0..pixels {
-            out[i] = self.data[i * n + slot] as f32 / 255.0;
+        for (i, dst) in out.iter_mut().enumerate() {
+            *dst = self.data[i * n + slot] as f32 / 255.0;
         }
         Some(out)
     }

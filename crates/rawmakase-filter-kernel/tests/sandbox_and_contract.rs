@@ -504,7 +504,12 @@ fn wasm_apply_tiled_matches_expected_and_is_thread_deterministic() {
     let a = run();
     let b = run();
     assert_eq!(a, b, "parallel tiled WASM must be bit-deterministic");
-    for (out, inp) in a.chunks_exact(4).zip(src.chunks_exact(4)) {
+    for (out, inp) in a
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(src.as_chunks::<4>().0.iter())
+    {
         for c in 0..3 {
             assert!((out[c] - inp[c] * 1.75).abs() < 1e-6);
         }

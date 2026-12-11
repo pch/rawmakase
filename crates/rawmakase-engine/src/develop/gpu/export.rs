@@ -2947,6 +2947,12 @@ fn prepare_source_on_gpu(
     })
 }
 
+type ExportFaultCheck = (
+    wgpu::Buffer,
+    mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+    FilterSubmission,
+);
+
 /// An in-flight band submission whose readback staging buffer is waiting to map while the
 /// next band computes on the GPU.
 struct PendingBand {
@@ -2954,11 +2960,7 @@ struct PendingBand {
     staging_buf: wgpu::Buffer,
     submission: wgpu::SubmissionIndex,
     rx: mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
-    fault_check: Option<(
-        wgpu::Buffer,
-        mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
-        FilterSubmission,
-    )>,
+    fault_check: Option<ExportFaultCheck>,
     oy0: u32,
     band_out_n: u64,
     readback_bytes: u64,

@@ -402,8 +402,10 @@ fn sdr_region_matches_full_under_mask_noise_and_sharpness_with_zero_global_sharp
             },
         ),
     ] {
-        let mut r = Recipe::default();
-        r.sharpening = 0.0;
+        let mut r = Recipe {
+            sharpening: 0.0,
+            ..Default::default()
+        };
         r.masks.push(MaskGroup {
             components: vec![MaskComponent::new(MaskShape::Linear {
                 from: [0.0, 0.5],
@@ -439,8 +441,10 @@ fn sdr_region_matches_full_under_mask_noise_and_sharpness_with_zero_global_sharp
 #[test]
 fn odd_size_chained_display_sharpen_noise_and_scale_div_8_finish_matches_full_render() {
     let im = synthetic_photo(197, 131);
-    let mut r = Recipe::default();
-    r.sharpening = 0.6;
+    let mut r = Recipe {
+        sharpening: 0.6,
+        ..Default::default()
+    };
     r.masks.push(MaskGroup {
         components: vec![MaskComponent::new(MaskShape::Linear {
             from: [0.0, 0.5],
@@ -569,7 +573,7 @@ fn missing_filter_mask_before_adjusted_mask_and_hide_delete_cache_hit_stay_align
     // (b) Mask C before filter-only mask F; warm PreviewRenderer StageCache; hide C -> delete C -> render again.
     let mut r = Recipe::default();
     r.masks.push(MaskGroup {
-        components: vec![left_mask.clone()],
+        components: vec![left_mask],
         adjust: LocalAdjust {
             exposure: 0.5,
             ..Default::default()
@@ -577,7 +581,7 @@ fn missing_filter_mask_before_adjusted_mask_and_hide_delete_cache_hit_stay_align
         ..Default::default()
     });
     r.masks.push(MaskGroup {
-        components: vec![right_mask.clone()],
+        components: vec![right_mask],
         ..Default::default()
     });
 
@@ -596,7 +600,7 @@ fn missing_filter_mask_before_adjusted_mask_and_hide_delete_cache_hit_stay_align
         cache_key: [10; 32],
         gpu_disabler: None,
     });
-    renderer.set_filters(filters_idx1.clone());
+    renderer.set_filters(filters_idx1);
     let _warm = renderer.render(&im, &r, 0, None, Cancel::NEVER).unwrap();
 
     // Hide mask C (now only mask F is active, at group_index = 1)
@@ -638,8 +642,10 @@ fn kernel_mask_blend_prevents_cross_boundary_bleed() {
     }
     im.pixels = pixels.into();
 
-    let mut r = Recipe::default();
-    r.sharpening = 0.0;
+    let mut r = Recipe {
+        sharpening: 0.0,
+        ..Default::default()
+    };
     // Sharp step mask selecting x >= 32
     r.masks.push(MaskGroup {
         components: vec![MaskComponent::new(MaskShape::Linear {
@@ -690,9 +696,11 @@ fn export_spaces_share_identical_unclipped_rec2020_display_filter_input() {
     // Saturated red that goes out of sRGB gamut before the display filter
     let pixels = vec![[0.6, 0.01, 0.01]; 32 * 24];
     im.pixels = pixels.into();
-    let mut r = Recipe::default();
-    r.sharpening = 0.0;
-    r.saturation = 0.8;
+    let r = Recipe {
+        sharpening: 0.0,
+        saturation: 0.8,
+        ..Default::default()
+    };
     // Display filter desaturates & scales into sRGB gamut so all 3 output spaces represent
     // the post-filter color without clipping. If sRGB had clipped BEFORE the display filter,
     // sRGB would disagree with Adobe RGB and ProPhoto.
@@ -784,14 +792,16 @@ fn export_spaces_share_identical_unclipped_rec2020_display_filter_input() {
 fn hdr_master_runs_display_and_finish_filters_and_preserves_values_above_white() {
     let mut im = synthetic_photo(32, 24);
     im.pixels = vec![[1.2, 1.0, 0.8]; 32 * 24].into();
-    let mut r = Recipe::default();
-    r.profile = Some(Arc::new(
-        CameraProfile::camera_matrix_default(&im.metadata).unwrap(),
-    ));
+    let mut r = Recipe {
+        profile: Some(Arc::new(
+            CameraProfile::camera_matrix_default(&im.metadata).unwrap(),
+        )),
+        exposure: 1.0,
+        sharpening: 0.0,
+        ..Default::default()
+    };
     r.hdr.enabled = true;
     r.hdr.limit = 4.0;
-    r.exposure = 1.0;
-    r.sharpening = 0.0;
     let valid = r.checked().unwrap();
 
     let empty = ResolvedFilters::none();
@@ -905,17 +915,19 @@ fn fits_filters_rejects_low_storage_limit_excess_vram_work_cap_and_gpu_disabled(
     ];
     let resolved = ResolvedFilters {
         is_hdr_edit: false,
-        display: vec![f.clone()],
+        display: vec![f],
         finish: Vec::new(),
         notices: Vec::new(),
         cache_key: [1; 32],
         gpu_disabler: None,
     };
 
-    let mut ok_limits = wgpu::Limits::default();
-    ok_limits.max_storage_buffers_per_shader_stage = REQUIRED_STORAGE_BUFFERS;
-    ok_limits.max_storage_buffer_binding_size = 512 << 20;
-    ok_limits.max_buffer_size = 512 << 20;
+    let ok_limits = wgpu::Limits {
+        max_storage_buffers_per_shader_stage: REQUIRED_STORAGE_BUFFERS,
+        max_storage_buffer_binding_size: 512 << 20,
+        max_buffer_size: 512 << 20,
+        ..Default::default()
+    };
 
     // Normal 1920x1080 preview fits comfortably.
     assert!(fits_filters_for_limits(
@@ -968,7 +980,7 @@ fn fits_filters_rejects_low_storage_limit_excess_vram_work_cap_and_gpu_disabled(
     ));
 
     // Session-disabled filter on GPU must also decline.
-    let mut disabled = resolved.clone();
+    let mut disabled = resolved;
     disabled.display[0].gpu_disabled = true;
     assert!(!fits_filters_for_limits(
         &ok_limits,
