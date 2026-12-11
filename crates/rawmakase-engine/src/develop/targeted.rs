@@ -141,8 +141,11 @@ pub struct PointCurveDrag {
 
 impl PointCurveDrag {
     /// Resolves which point on `channel` a drag at `sample` moves, starting from
-    /// `start`.
-    pub fn new(channel: usize, sample: &TargetSample, start: &Recipe) -> Self {
+    /// `start`: the nearest point within [`POINT_SNAP_DISTANCE`], or a new one.
+    /// None when there is no point that near and the curve already holds
+    /// [`MAX_POINTS`](crate::color::curve::MAX_POINTS), so a point elsewhere on
+    /// the curve doesn't move instead.
+    pub fn new(channel: usize, sample: &TargetSample, start: &Recipe) -> Option<Self> {
         let channel = channel.min(3);
         let raw_x = curve_input_value(sample.curve_input, CurveMode::Point(channel), start);
         let start_curve = point_curve(start, channel);
@@ -162,31 +165,32 @@ impl PointCurveDrag {
             .filter(|(_, p)| (p[0] - x).abs() <= POINT_SNAP_DISTANCE)
             .min_by(|(_, a), (_, b)| (a[0] - x).abs().total_cmp(&(b[0] - x).abs()))
         {
-            return Self {
+            return Some(Self {
                 channel,
                 input: pt[0],
                 start_output: pt[1],
                 point_index: i,
                 added: false,
-            };
+            });
         }
         let start_output = snap(CurveLut::new(start_curve).evaluate(x));
         let mut probe = start_curve.clone();
         match probe.insert([x, start_output]) {
-            Inserted::Added(i) => Self {
+            Inserted::Added(i) => Some(Self {
                 channel,
                 input: x,
                 start_output,
                 point_index: i,
                 added: true,
-            },
-            Inserted::Existing(i) | Inserted::Full(i) => Self {
+            }),
+            Inserted::Existing(i) => Some(Self {
                 channel,
                 input: start_curve.points[i][0],
                 start_output: start_curve.points[i][1],
                 point_index: i,
                 added: false,
-            },
+            }),
+            Inserted::Full(_) => None,
         }
     }
 
@@ -247,6 +251,8 @@ pub enum TargetAction {
     Sliders(TargetWeights),
     /// A single control point on a point curve (RGB, Red, Green or Blue).
     PointCurve(PointCurveDrag),
+    /// Nothing: the point curve is full and no point is near the sample.
+    CurveFull,
 }
 
 impl TargetAction {
@@ -255,7 +261,7 @@ impl TargetAction {
     pub fn new(target: Target, curve_mode: CurveMode, sample: &TargetSample, r: &Recipe) -> Self {
         match (target, curve_mode) {
             (Target::ToneCurve, CurveMode::Point(channel)) => {
-                Self::PointCurve(PointCurveDrag::new(channel, sample, r))
+                PointCurveDrag::new(channel, sample, r).map_or(Self::CurveFull, Self::PointCurve)
             }
             _ => Self::Sliders(TargetWeights::new(target, sample, r)),
         }
@@ -266,6 +272,7 @@ impl TargetAction {
         match self {
             Self::Sliders(w) => w.is_empty(),
             Self::PointCurve(_) => false,
+            Self::CurveFull => true,
         }
     }
 
@@ -274,6 +281,7 @@ impl TargetAction {
         match self {
             Self::Sliders(w) => w.apply(start, amount, r),
             Self::PointCurve(p) => p.apply(start, amount, r),
+            Self::CurveFull => {}
         }
     }
 
@@ -282,6 +290,7 @@ impl TargetAction {
         match self {
             Self::Sliders(w) => w.step(r),
             Self::PointCurve(p) => p.step(r),
+            Self::CurveFull => (String::new(), String::new()),
         }
     }
 
@@ -297,7 +306,7 @@ impl TargetAction {
     pub fn point_curve(&self) -> Option<PointCurveDrag> {
         match self {
             Self::PointCurve(p) => Some(*p),
-            Self::Sliders(_) => None,
+            Self::Sliders(_) | Self::CurveFull => None,
         }
     }
 }
@@ -431,6 +440,7 @@ fn normalized(weights: [f32; 8]) -> [f32; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::color::curve::MAX_POINTS;
 
     /// An Oklab color of `hue` (turns) and `chroma` at lightness 0.6.
     fn oklab(hue: f32, chroma: f32) -> [f32; 3] {
@@ -575,7 +585,7 @@ mod tests {
             curve_input: [0.6, 0.4, 0.2],
             ..sample([0.6, 0., 0.])
         };
-        let drag = PointCurveDrag::new(0, &s, &r);
+        let drag = PointCurveDrag::new(0, &s, &r).unwrap();
         assert!(drag.added);
         assert_eq!(drag.point_index, 1);
 
@@ -601,13 +611,43 @@ mod tests {
             curve_input: [0.605, 0.405, 0.205],
             ..s
         };
-        let second = PointCurveDrag::new(0, &nearby, &lifted);
+        let second = PointCurveDrag::new(0, &nearby, &lifted).unwrap();
         assert!(!second.added);
         assert_eq!(second.point_index, 1);
         let mut lowered = lifted.clone();
         second.apply(&lifted, -0.1, &mut lowered);
         assert_eq!(lowered.curve.points.len(), 3);
         assert!(lowered.curve.points[1][1] < lifted.curve.points[1][1]);
+    }
+
+    /// A full curve with no point near the sample moves nothing, rather than the
+    /// point nearest where a new one would have gone. A point near the sample
+    /// still moves.
+    #[test]
+    fn a_full_curve_moves_only_a_point_near_the_sample() {
+        let mut r = Recipe::default();
+        r.curve.points = (0..MAX_POINTS - 1)
+            .map(|i| i as f32 / 255.)
+            .chain([1.])
+            .map(|x| [x, x])
+            .collect();
+        r.curve.validate().unwrap();
+        let at = |x: f32| TargetSample {
+            curve_input: [x; 3],
+            ..sample([0.6, 0., 0.])
+        };
+        let action = TargetAction::new(Target::ToneCurve, CurveMode::Point(0), &at(0.5), &r);
+        assert_eq!(action, TargetAction::CurveFull);
+        assert!(action.is_empty());
+        assert_eq!(action.point_curve(), None);
+
+        let near = PointCurveDrag::new(0, &at(10. / 255.), &r).expect("a point is near");
+        assert!(!near.added);
+        assert_eq!(near.point_index, 10);
+        let mut lowered = r.clone();
+        near.apply(&r, -0.02, &mut lowered);
+        assert!(lowered.curve.points[10][1] < r.curve.points[10][1]);
+        assert_eq!(lowered.curve.points[MAX_POINTS - 1], [1., 1.]);
     }
 
     /// A drag that comes back to where it started leaves the edit as it was: the
@@ -630,13 +670,13 @@ mod tests {
             curve_input: [at; 3],
             ..sample([0.6, 0., 0.])
         };
-        let existing = PointCurveDrag::new(0, &s, &r);
+        let existing = PointCurveDrag::new(0, &s, &r).unwrap();
         assert!(!existing.added);
         let elsewhere = TargetSample {
             curve_input: [0.3; 3],
             ..s
         };
-        let added = PointCurveDrag::new(0, &elsewhere, &r);
+        let added = PointCurveDrag::new(0, &elsewhere, &r).unwrap();
         assert!(added.added);
         for drag in [existing, added] {
             let mut moved = r.clone();

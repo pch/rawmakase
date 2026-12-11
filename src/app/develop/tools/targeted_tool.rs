@@ -8,6 +8,7 @@ use crate::app::Module;
 use crate::app::develop::state::Tool;
 use crate::app::ui::design::{Tone, radius};
 use crate::app::{Editor, history::Step, ui::theme};
+use crate::color::curve::MAX_POINTS;
 use crate::develop::targeted::{
     CurveMode, DRAG_RATE, HslChannel, Target, TargetAction, TargetSample, TargetWeights,
     curve_input_value,
@@ -318,10 +319,15 @@ impl Editor {
             }
         };
         let action = TargetAction::new(drag.target, drag.curve_mode, &sample, sampled);
-        if action.is_empty() {
-            self.core
+        match action {
+            TargetAction::CurveFull => self.core.messages.warn(format!(
+                "The curve already has {MAX_POINTS} points: drag on a tone near one to move it"
+            )),
+            _ if action.is_empty() => self
+                .core
                 .messages
-                .warn("Nothing to adjust there: drag over a colored area");
+                .warn("Nothing to adjust there: drag over a colored area"),
+            _ => {}
         }
         drag.action = Some(action);
         drag.grabbed = (drag.target == Target::ToneCurve)
@@ -773,6 +779,31 @@ mod tests {
         assert_eq!(e.targeted_curve_grab().map(|g| g.input), Some(grab.input));
         e.release_targeted();
         assert_eq!(e.targeted_curve_grab(), None);
+    }
+
+    /// A full point curve with no point near the photo's tone says so and moves
+    /// nothing, not the point nearest where a new one would go.
+    #[test]
+    fn a_full_point_curve_moves_nothing_far_from_its_points() {
+        let ctx = egui::Context::default();
+        let mut e = editor(&ctx);
+        e.core.document.edit.setup_mut().curve.points = (0..MAX_POINTS - 1)
+            .map(|i| i as f32 / 255.)
+            .chain([1.])
+            .map(|x| [x, x])
+            .collect();
+        let before = e.core.document.edit.recipe().clone();
+        e.toggle_targeted(Target::ToneCurve);
+        e.start_targeted_drag(Target::ToneCurve, [0.75, 0.5]);
+        wait_for_sample(&ctx, &mut e);
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.drag_targeted(-40.));
+        e.release_targeted();
+        assert_eq!(*e.core.document.edit.recipe(), before);
+        assert!(
+            e.core.messages.line().contains("already has 32 points"),
+            "{}",
+            e.core.messages.line()
+        );
     }
 
     #[test]
