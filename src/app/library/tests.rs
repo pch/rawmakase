@@ -3722,6 +3722,63 @@ fn loupe_prepares_the_next_photo_once_a_resize_is_shown() -> Result<()> {
     assert_eq!(library.ui.loupe.ahead_view(), Some(after));
     Ok(())
 }
+/// An offline photo resized keeps its own preview on screen when reading
+/// its stored preview again for the new size fails: it does not drop back to
+/// the grid's smaller preview, or to nothing.
+#[test]
+fn loupe_keeps_an_offline_photo_shown_when_a_resize_fails() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    image::RgbImage::from_pixel(3000, 2000, image::Rgb([200, 120, 40]))
+        .save(folder.join("a.jpg"))?;
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let id = library.session.photos()[0].id;
+    library.select(Some(id));
+    library.open_loupe();
+    // The textures drawn in a frame of the given width.
+    let frame = |library: &mut Library, width: f32| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(ui, &mut Default::default(), true, None, Default::default());
+            },
+        );
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .map(|clipped| clipped.shape.texture_id())
+            .collect::<Vec<_>>()
+    };
+    frame(&mut library, 1200.);
+    library.ui.loupe.wait(&ctx);
+    assert_eq!(library.ui.loupe.state, loupe::State::Ready);
+    let own = library.ui.loupe.texture().expect("shown").id();
+    assert!(frame(&mut library, 1200.).contains(&own));
+    // Offline, with a stored preview that can no longer be read.
+    library.availability.set_available(Default::default());
+    library.set_loupe_stored(Some((id, "gone".into())));
+    frame(&mut library, 1250.);
+    let started = std::time::Instant::now();
+    while !matches!(library.ui.loupe.state, loupe::State::Failed(_)) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.ui.loupe.poll_now(&ctx);
+    }
+    assert!(frame(&mut library, 1250.).contains(&own));
+    Ok(())
+}
 #[test]
 fn loupe_zooms_at_the_navigator_levels_and_prepares_the_next_photo() -> Result<()> {
     let directory = tempfile::tempdir()?;

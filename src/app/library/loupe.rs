@@ -220,6 +220,11 @@ impl Loupe {
     fn shows_as_asked(&self) -> bool {
         self.state == State::Ready && self.shown == self.requested
     }
+    /// Whether the texture held shows photo `id`. It stays on screen while a
+    /// resize of the photo is made, and also if that resize fails.
+    fn holds(&self, id: PhotoId) -> bool {
+        self.texture.is_some() && self.shown.as_ref().is_some_and(|shown| shown.0 == id)
+    }
     /// Prepares `photo`, the next one along, unless it is ready or on its way.
     fn prepare_ahead(&mut self, photo: &Photo, view: [u32; 2]) {
         let wanted = key(photo, view, &self.display);
@@ -576,16 +581,10 @@ impl<
         self.commit_preview_slot(super::PreviewSlot::Loupe, 0);
         self.sync_textures(ui.ctx());
         let inset = rect.shrink(crate::app::shell::workspace::PHOTO_MARGIN);
-        // Until its own preview is in, the grid's stands in, enlarged.
-        let own = available
-            || stored.is_some()
-                && self.ui.loupe.state == State::Ready
-                && self
-                    .ui
-                    .loupe
-                    .requested
-                    .as_ref()
-                    .is_some_and(|r| r.0 == photo.id);
+        // Until its own preview is in, the grid's stands in, enlarged. An
+        // offline RAW's stored preview read for an earlier size stays, even if
+        // reading it again for this one failed.
+        let own = available || stored.is_some() && self.ui.loupe.holds(photo.id);
         let texture = self
             .ui
             .loupe
