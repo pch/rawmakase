@@ -248,18 +248,19 @@ pub(crate) fn render_display(
     stages: &mut crate::develop::preview_renderer::Stages,
 ) -> Result<Option<crate::develop::quality::Rendering>> {
     use crate::develop::quality::Rendering;
-    if stages.filters.has_any() {
-        // Phase 2 executes filters on the CPU reference path; Phase 3 adds GPU split passes.
-        return Ok(None);
-    }
     let display = stages.display;
     if display.is_none() && !stages.judge_only {
         return Ok(None);
     }
-    if !stages
-        .backend
-        .fits_display_extent(region[2], region[3], finish, stages.judge_only)
-    {
+    let mask_groups = crate::develop::masks::active_masks(&r.masks, stages.filters).count();
+    if !stages.backend.fits_display_extent(
+        region[2],
+        region[3],
+        finish,
+        stages.judge_only,
+        stages.filters,
+        mask_groups,
+    ) {
         return Ok(None);
     }
     let mut base = r.clone();
@@ -306,11 +307,16 @@ pub(crate) fn render_display(
         Some(&mut *stages.backend),
         cancel,
     )?;
+    let filter_in = crate::develop::gpu::FilterInput::new(
+        stages.filters,
+        weights.as_deref(),
+        [im.width, im.height],
+    );
     use crate::develop::preview_renderer::MasterView;
     if stages.judge_only {
         return Ok(stages
             .backend
-            .judge_histogram(&samples, &params, finished, finish, cancel)
+            .judge_histogram(&samples, &params, finished, finish, filter_in, cancel)
             .map(Rendering::Histogram));
     }
     let display = display.expect("present requires a display");
@@ -318,12 +324,12 @@ pub(crate) fn render_display(
         Some(_) if let Some(view) = stages.backend.master => match view {
             MasterView::ReadBack => stages
                 .backend
-                .master_hdr(&samples, &params, finished, finish, cancel)
+                .master_hdr(&samples, &params, finished, finish, filter_in, cancel)
                 .map(Rendering::Master),
             MasterView::Presented(side, judge) => stages
                 .backend
                 .present_hdr_view(
-                    &samples, &params, finished, finish, display, side, judge, cancel,
+                    &samples, &params, finished, finish, display, side, judge, filter_in, cancel,
                 )
                 .map(|f| Rendering::Frame(Box::new(f))),
         },
@@ -337,6 +343,7 @@ pub(crate) fn render_display(
                 display,
                 headroom,
                 stages.hdr_marks,
+                filter_in,
                 cancel,
             )
             .map(|f| Rendering::Hdr(Box::new(f))),
@@ -350,6 +357,7 @@ pub(crate) fn render_display(
                 display,
                 stages.threshold,
                 stages.histogram,
+                filter_in,
                 cancel,
             )
             .map(|f| Rendering::Frame(Box::new(f))),

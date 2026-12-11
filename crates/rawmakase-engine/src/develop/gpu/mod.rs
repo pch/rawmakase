@@ -134,6 +134,7 @@ use std::{
 use wgpu::util::DeviceExt;
 mod develop;
 pub mod export;
+pub(crate) mod filters;
 mod present;
 mod pyramid;
 mod resident;
@@ -146,8 +147,9 @@ pub(crate) use develop::Input;
 pub use export::{
     EXPORT_GPU_ENV, ExportBackend, ExportBackendPolicy, ExportBackendStatus, ExportFallbackKind,
 };
+pub(crate) use filters::GpuFilterFault;
 pub use present::{Display, Frame, HdrFrame, MonitorLut, Slot, TextureLease, WeakTextureId};
-pub(crate) use present::{Finish, READ_BACK};
+pub(crate) use present::{FilterInput, Finish, READ_BACK};
 pub(crate) use resident::ResidentPhoto;
 
 /// Held by shared-surface previews while they submit work, and exclusively while
@@ -326,6 +328,8 @@ pub struct Processor {
     denoised: Option<GpuDenoised>,
     /// Shared GPU Laplacian pyramid pipelines, created on first use.
     pyramid: Option<pyramid::GpuPyramid>,
+    /// Multi-pass GPU extension filter runner, created on first use.
+    filters: Option<filters::GpuFilterRunner>,
     /// The develop pass's camera color kept for its samples (see `develop::Kept`), most
     /// recently used first.
     kept: Vec<develop::Kept>,
@@ -592,6 +596,7 @@ impl Drop for Processor {
         self.denoised = None;
         self.resident = None;
         self.pyramid = None;
+        self.filters = None;
         self.kept.clear();
         self.poll_release();
     }
@@ -889,6 +894,7 @@ impl Processor {
             resident: None,
             denoised: None,
             pyramid: None,
+            filters: None,
             kept: Vec::new(),
             name: adapter.name.clone(),
             shared_with_surface,
@@ -915,6 +921,38 @@ impl Processor {
             && bytes <= max_binding
             && image.width.div_ceil(16) <= max_wg
             && image.height.div_ceil(16) <= max_wg
+    }
+
+    /// Whether `filters` fit this preview device's storage-buffer limit, VRAM budget,
+    /// per-dispatch work ceiling, and session GPU-disable state.
+    pub(crate) fn fits_filters(
+        &self,
+        width: u32,
+        height: u32,
+        filters: &crate::develop::filters::ResolvedFilters,
+        render_scale: f32,
+        mask_groups: usize,
+    ) -> bool {
+        if filters.is_empty() {
+            return true;
+        }
+        if self
+            .filters
+            .as_ref()
+            .is_some_and(|runner| runner.has_disabled_digest(filters))
+        {
+            return false;
+        }
+        filters::fits_filters_for_limits(
+            &self.device.limits(),
+            width,
+            height,
+            filters,
+            render_scale,
+            filters::PREVIEW_FILTER_VRAM_CAP,
+            Some(filters::MAX_PREVIEW_FILTER_WORK),
+            mask_groups,
+        )
     }
 
     /// Runs Color and/or Luminance noise reduction into a fresh device buffer

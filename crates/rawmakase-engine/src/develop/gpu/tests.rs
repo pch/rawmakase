@@ -1860,12 +1860,17 @@ fn shaders_are_valid_wgsl() {
         hdr: false,
         output_space: crate::color::OutputSpace::Srgb,
         judged: false,
+        linear_rec2020: false,
     };
     let dual = super::develop::Variant {
         judged: true,
         ..super::develop::Variant::FULL
     };
-    let modules: [(&str, String, &[&str]); 8] = [
+    let linear_rec2020 = super::develop::Variant {
+        linear_rec2020: true,
+        ..super::develop::Variant::FULL
+    };
+    let modules: [(&str, String, &[&str]); 10] = [
         (
             "develop.wgsl",
             prelude.clone()
@@ -1876,6 +1881,11 @@ fn shaders_are_valid_wgsl() {
         (
             "develop.wgsl, dual judged variant",
             prelude.clone() + &dual.constants() + include_str!("develop.wgsl"),
+            &["develop"],
+        ),
+        (
+            "develop.wgsl, linear Rec.2020 display filter variant",
+            prelude.clone() + &linear_rec2020.constants() + include_str!("develop.wgsl"),
             &["develop"],
         ),
         (
@@ -1906,12 +1916,30 @@ fn shaders_are_valid_wgsl() {
         (
             "present.wgsl",
             crate::develop::effects::PostCropVignette::wgsl_tone() + include_str!("present.wgsl"),
-            &["blur_horizontal", "sharpen", "present", "judge_only"],
+            &[
+                "blur_horizontal",
+                "sharpen",
+                "present",
+                "judge_only",
+                "spatial_only",
+            ],
         ),
         (
             "reduce.wgsl",
             include_str!("reduce.wgsl").into(),
             &["reduce"],
+        ),
+        (
+            "filter_bridge.wgsl",
+            include_str!("filter_bridge.wgsl").into(),
+            &[
+                "rgb3_to_rgba4",
+                "rgba4_to_rgb3",
+                "downsample_rgba",
+                "upsample_rgba",
+                "extract_mask",
+                "mask_auto_blend",
+            ],
         ),
     ];
     for (name, source, entries) in modules {

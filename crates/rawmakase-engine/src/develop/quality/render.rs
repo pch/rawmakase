@@ -35,7 +35,7 @@ pub(crate) fn resident_untextured_supported(
     hdr: bool,
     filters: &crate::develop::filters::ResolvedFilters,
 ) -> bool {
-    if filters.has_any() || !develop::retouch::Retouching::of(r).is_empty() {
+    if filters.any_gpu_disabled() || !develop::retouch::Retouching::of(r).is_empty() {
         return false;
     }
     let mut base = r.clone();
@@ -112,10 +112,6 @@ fn render_resident(
     cancel: Cancel<'_>,
     stages: &mut Stages,
 ) -> Result<Option<Rendering>> {
-    if stages.filters.has_any() {
-        // Phase 2 executes filters on the CPU reference path; Phase 3 adds GPU split passes.
-        return Ok(None);
-    }
     let display = stages.display;
     if display.is_none() && !stages.judge_only {
         return Ok(None);
@@ -125,14 +121,20 @@ fn render_resident(
         ResidentInput::Cpu(im) => *im,
         ResidentInput::Gpu { meta, .. } => *meta,
     };
+    let mask_groups = develop::masks::active_masks(&r.masks, filters).count();
     if !stages
         .backend
         .gpu
         .as_ref()
         .is_some_and(|gpu| gpu.fits_resident(meta))
-        || !stages
-            .backend
-            .fits_display_extent(region[2], region[3], finish, stages.judge_only)
+        || !stages.backend.fits_display_extent(
+            region[2],
+            region[3],
+            finish,
+            stages.judge_only,
+            filters,
+            mask_groups,
+        )
         || stages.backend.resident_fallback.is_some()
     {
         return Ok(None);
@@ -247,9 +249,20 @@ fn render_resident(
     sampling[slot::LENS.start..slot::GAIN_MAP.end].copy_from_slice(&lens);
     sampling.extend(tables);
     let backend = &mut *stages.backend;
+    let filter_in =
+        develop::gpu::FilterInput::new(filters, weights.as_deref(), [full.dims().0, full.dims().1]);
     // A region too large for the device renders on the CPU, without turning the GPU off.
     if !backend.gpu.as_ref().is_some_and(|gpu| {
         gpu.fits_develop(w, h, &params)
+            && gpu.fits_filters(
+                w,
+                h,
+                filters,
+                finish.scale,
+                weights
+                    .as_deref()
+                    .map_or(0, develop::masks::MaskWeights::groups),
+            )
             && if stages.judge_only {
                 gpu.fits_judge(w, h, finish.crop)
             } else {
@@ -277,7 +290,7 @@ fn render_resident(
     if stages.judge_only {
         return Ok(backend
             .run(cancel, |gpu| {
-                gpu.judge_histogram(input, &params, r, finish, cancel)
+                gpu.judge_histogram(input, &params, r, finish, filter_in, cancel)
             })
             .map(Rendering::Histogram));
     }
@@ -286,24 +299,28 @@ fn render_resident(
         Some(_) if let Some(view) = backend.master => match view {
             MasterView::ReadBack => backend
                 .run(cancel, |gpu| {
-                    gpu.master_hdr(input, &params, r, finish, cancel)
+                    gpu.master_hdr(input, &params, r, finish, filter_in, cancel)
                 })
                 .map(Rendering::Master),
             MasterView::Presented(side, judge) => backend
                 .run(cancel, |gpu| {
-                    gpu.present_hdr_view(input, &params, r, finish, display, side, judge, cancel)
+                    gpu.present_hdr_view(
+                        input, &params, r, finish, display, side, judge, filter_in, cancel,
+                    )
                 })
                 .map(|f| Rendering::Frame(Box::new(f))),
         },
         Some(headroom) => backend
             .run(cancel, |gpu| {
-                gpu.present_hdr(input, &params, r, finish, display, headroom, marks, cancel)
+                gpu.present_hdr(
+                    input, &params, r, finish, display, headroom, marks, filter_in, cancel,
+                )
             })
             .map(|f| Rendering::Hdr(Box::new(f))),
         None => backend
             .run(cancel, |gpu| {
                 gpu.present(
-                    input, &params, r, finish, display, threshold, histogram, cancel,
+                    input, &params, r, finish, display, threshold, histogram, filter_in, cancel,
                 )
             })
             .map(|f| Rendering::Frame(Box::new(f))),

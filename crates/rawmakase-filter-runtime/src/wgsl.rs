@@ -10,9 +10,7 @@ use naga::{
     front::wgsl as wgsl_in,
     valid::{Capabilities, ValidationFlags, Validator},
 };
-use rawmakase_engine::develop::filters::{
-    FilterPassKind, GpuFilterProgram, GpuPassProgram, MaskBlend,
-};
+use rawmakase_engine::develop::filters::{FilterPassKind, GpuFilterProgram, GpuPassProgram};
 use rawmakase_extension_protocol::manifest::{Filter, FilterPassKind as ProtoPassKind};
 use rawmakase_filter_kernel::wgsl_params_struct;
 use std::collections::HashSet;
@@ -222,39 +220,21 @@ const HOST_HELPERS: &[&str] = &[
 pub fn compile_filter_wgsl(filter: &Filter, author_wgsl: &str) -> Result<GpuFilterProgram> {
     let params_struct = wgsl_params_struct(filter);
     let passes = filter.effective_passes();
-    let last_idx = passes.len().saturating_sub(1);
-    let mask_blend = match filter.effective_mask_blend() {
-        rawmakase_extension_protocol::manifest::MaskBlend::Auto => MaskBlend::Auto,
-        rawmakase_extension_protocol::manifest::MaskBlend::Kernel => MaskBlend::Kernel,
-    };
 
     let mut passes_f32_mask = Vec::with_capacity(passes.len());
     let mut passes_u8_mask = Vec::with_capacity(passes.len());
 
-    for (idx, pass) in passes.iter().enumerate() {
+    for pass in &passes {
         let kind = match pass.kind {
             ProtoPassKind::Point => FilterPassKind::Point,
             ProtoPassKind::Horizontal => FilterPassKind::Horizontal,
             ProtoPassKind::Vertical => FilterPassKind::Vertical,
             ProtoPassKind::Neighbourhood => FilterPassKind::Neighbourhood,
         };
-        let auto_blend = idx == last_idx && mask_blend == MaskBlend::Auto;
-        let wgsl_f32 = compile_and_harden_pass(
-            author_wgsl,
-            &params_struct,
-            &pass.entry,
-            kind,
-            false,
-            auto_blend,
-        )?;
-        let wgsl_u8 = compile_and_harden_pass(
-            author_wgsl,
-            &params_struct,
-            &pass.entry,
-            kind,
-            true,
-            auto_blend,
-        )?;
+        let wgsl_f32 =
+            compile_and_harden_pass(author_wgsl, &params_struct, &pass.entry, kind, false)?;
+        let wgsl_u8 =
+            compile_and_harden_pass(author_wgsl, &params_struct, &pass.entry, kind, true)?;
         passes_f32_mask.push(GpuPassProgram {
             wgsl: Arc::from(wgsl_f32),
             kind,
@@ -283,7 +263,6 @@ pub fn compile_and_harden_pass(
     entry_fn: &str,
     kind: FilterPassKind,
     mask_is_packed_u8: bool,
-    auto_mask_blend: bool,
 ) -> Result<String> {
     ensure!(
         author_wgsl.len() <= 1 << 20,
@@ -295,9 +274,10 @@ pub fn compile_and_harden_pass(
     );
 
     let max_iters = kind.max_gpu_iters();
+    // Host `GpuFilterRunner` applies `MaskBlend::Auto` between original `"src"` and
+    // final full-res `"dst"` after all passes complete, avoiding double-blending.
     let full_wgsl = format!(
         "const _RM_MASK_PACKED_U8: bool = {mask_is_packed_u8};\n\
-         const _RM_AUTO_MASK_BLEND: bool = {auto_mask_blend};\n\
          {params_struct_wgsl}\n\
          {HOST_PREAMBLE}\n\
          {author_wgsl}\n\
@@ -320,10 +300,6 @@ pub fn compile_and_harden_pass(
                  if bad {{\n\
                      atomicOr(&_rm_fault, 1u << ctx.filter_index);\n\
                      out = vec4<f32>(0.0, 0.0, 0.0, 1.0);\n\
-                 }} else if _RM_AUTO_MASK_BLEND && ctx.is_masked != 0u {{\n\
-                     let m = clamp(sample_mask(0, 0) * min(ctx.mask_amount, 1.0), 0.0, 1.0);\n\
-                     let src = sample_in0(0, 0);\n\
-                     out = vec4<f32>(mix(src.rgb, out.rgb, m), 1.0);\n\
                  }}\n\
              }}\n\
              let idx = gid.y * ctx.buf_size.x + gid.x;\n\

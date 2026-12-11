@@ -1253,7 +1253,7 @@ impl PreviewRenderer {
                 &image.metadata,
                 &self.filters,
             )
-            || self.filters.has_any()
+            || self.filters.any_gpu_disabled()
         {
             return Err(quality::HdrNotOnGpu.into());
         }
@@ -1402,7 +1402,7 @@ impl Backend {
         match stage(gpu) {
             Ok(out) => Some(out),
             Err(error) => {
-                if !cancel.is_cancelled() {
+                if !cancel.is_cancelled() && !error.is::<gpu::GpuFilterFault>() {
                     self.resident_fallback = Some(error.to_string());
                 }
                 None
@@ -1454,7 +1454,7 @@ impl Backend {
                 Some(out)
             }
             Err(error) => {
-                if !cancel.is_cancelled() {
+                if !cancel.is_cancelled() && !error.is::<gpu::GpuFilterFault>() {
                     self.fallback = Some(error.to_string());
                     self.gpu = None;
                 }
@@ -1482,17 +1482,20 @@ impl Backend {
         })
     }
     /// Dimension-only preflight for [`super::pipeline::render_display`]: rejects extents
-    /// that exceed GPU develop or present/judge limits before sampling or packing mask
-    /// weights.
+    /// that exceed GPU develop, present/judge, or extension-filter limits before sampling
+    /// or packing mask weights.
     pub(crate) fn fits_display_extent(
         &self,
         w: u32,
         h: u32,
         finish: &gpu::Finish,
         judge_only: bool,
+        filters: &super::filters::ResolvedFilters,
+        mask_groups: usize,
     ) -> bool {
         self.gpu.as_ref().is_some_and(|gpu| {
             gpu.fits_develop_extent(w, h)
+                && gpu.fits_filters(w, h, filters, finish.scale, mask_groups)
                 && if judge_only {
                     gpu.fits_judge(w, h, finish.crop)
                 } else {
@@ -1512,16 +1515,27 @@ impl Backend {
             .as_ref()
             .is_some_and(|gpu| gpu.fits_develop(samples.width, samples.height, params))
     }
-    /// [`Self::fits`], and the frame `finish` crops fits the device's textures.
+    /// [`Self::fits`], and the frame `finish` crops fits the device's textures and filters.
     fn fits_frame(
         &self,
         samples: &super::pipeline::Samples,
         params: &super::pipeline::pixel_params::PixelParams,
         finish: &gpu::Finish,
+        filter_in: gpu::FilterInput<'_>,
     ) -> bool {
         self.fits(samples, params)
-            && (self.gpu.as_ref())
-                .is_some_and(|gpu| gpu.fits_present(samples.width, samples.height, finish.crop))
+            && (self.gpu.as_ref()).is_some_and(|gpu| {
+                gpu.fits_present(samples.width, samples.height, finish.crop)
+                    && gpu.fits_filters(
+                        samples.width,
+                        samples.height,
+                        filter_in.filters,
+                        finish.scale,
+                        filter_in
+                            .weights
+                            .map_or(0, super::masks::MaskWeights::groups),
+                    )
+            })
     }
     pub(crate) fn develop(
         &mut self,
@@ -1544,9 +1558,10 @@ impl Backend {
         display: &gpu::Display,
         threshold: Option<crate::rendered::ClipSide>,
         histogram: bool,
+        filter_in: gpu::FilterInput<'_>,
         cancel: Cancel<'_>,
     ) -> Option<gpu::Frame> {
-        if !self.fits_frame(samples, params, finish) {
+        if !self.fits_frame(samples, params, finish, filter_in) {
             return None;
         }
         self.run(cancel, |gpu| {
@@ -1558,6 +1573,7 @@ impl Backend {
                 display,
                 threshold,
                 histogram,
+                filter_in,
                 cancel,
             )
         })
@@ -1568,18 +1584,34 @@ impl Backend {
         params: &super::pipeline::pixel_params::PixelParams,
         recipe: &Recipe,
         finish: &gpu::Finish,
+        filter_in: gpu::FilterInput<'_>,
         cancel: Cancel<'_>,
     ) -> Option<Box<crate::rendered::Histogram>> {
         if !self.fits(samples, params)
-            || !self
-                .gpu
-                .as_ref()
-                .is_some_and(|gpu| gpu.fits_judge(samples.width, samples.height, finish.crop))
+            || !self.gpu.as_ref().is_some_and(|gpu| {
+                gpu.fits_judge(samples.width, samples.height, finish.crop)
+                    && gpu.fits_filters(
+                        samples.width,
+                        samples.height,
+                        filter_in.filters,
+                        finish.scale,
+                        filter_in
+                            .weights
+                            .map_or(0, super::masks::MaskWeights::groups),
+                    )
+            })
         {
             return None;
         }
         self.run(cancel, |gpu| {
-            gpu.judge_histogram(gpu::Input::Cpu(samples), params, recipe, finish, cancel)
+            gpu.judge_histogram(
+                gpu::Input::Cpu(samples),
+                params,
+                recipe,
+                finish,
+                filter_in,
+                cancel,
+            )
         })
     }
     /// An HDR master's pixels read back, as [`gpu::Processor::master_hdr`] reads them.
@@ -1589,13 +1621,21 @@ impl Backend {
         params: &super::pipeline::pixel_params::PixelParams,
         recipe: &Recipe,
         finish: &gpu::Finish,
+        filter_in: gpu::FilterInput<'_>,
         cancel: Cancel<'_>,
     ) -> Option<Rendered> {
-        if !self.fits_frame(samples, params, finish) {
+        if !self.fits_frame(samples, params, finish, filter_in) {
             return None;
         }
         self.run(cancel, |gpu| {
-            gpu.master_hdr(gpu::Input::Cpu(samples), params, recipe, finish, cancel)
+            gpu.master_hdr(
+                gpu::Input::Cpu(samples),
+                params,
+                recipe,
+                finish,
+                filter_in,
+                cancel,
+            )
         })
     }
     /// `side`'s threshold view of an HDR master, judged as `judge` says and presented,
@@ -1610,9 +1650,10 @@ impl Backend {
         display: &gpu::Display,
         side: crate::rendered::ClipSide,
         judge: super::HdrThreshold,
+        filter_in: gpu::FilterInput<'_>,
         cancel: Cancel<'_>,
     ) -> Option<gpu::Frame> {
-        if !self.fits_frame(samples, params, finish) {
+        if !self.fits_frame(samples, params, finish, filter_in) {
             return None;
         }
         self.run(cancel, |gpu| {
@@ -1624,6 +1665,7 @@ impl Backend {
                 display,
                 side,
                 judge,
+                filter_in,
                 cancel,
             )
         })
@@ -1640,9 +1682,10 @@ impl Backend {
         display: &gpu::Display,
         headroom: f32,
         marks: Option<super::HdrMarks>,
+        filter_in: gpu::FilterInput<'_>,
         cancel: Cancel<'_>,
     ) -> Option<gpu::HdrFrame> {
-        if !self.fits_frame(samples, params, finish) {
+        if !self.fits_frame(samples, params, finish, filter_in) {
             return None;
         }
         self.run(cancel, |gpu| {
@@ -1654,6 +1697,7 @@ impl Backend {
                 display,
                 headroom,
                 marks,
+                filter_in,
                 cancel,
             )
         })
@@ -1670,7 +1714,7 @@ fn gpu_renders_hdr(
     resolved: &Recipe,
     filters: &super::filters::ResolvedFilters,
 ) -> bool {
-    !filters.has_any()
+    !filters.any_gpu_disabled()
         && crate::model::hdr::check_for(recipe, &image.metadata).is_ok()
         && super::pipeline::pixel_params::supported_hdr(resolved, &image.metadata, filters)
 }

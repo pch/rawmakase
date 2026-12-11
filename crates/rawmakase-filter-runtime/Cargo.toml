@@ -16,5 +16,8 @@ rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
 serde_json.workspace = true
 sha2.workspace = true
 
+[dev-dependencies]
+rawmakase-engine = { path = "../rawmakase-engine", version = "0.1.0", features = ["metal", "vulkan", "dx12", "test-support"] }
+
 [lints]
 workspace = true

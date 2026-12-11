@@ -877,3 +877,107 @@ fn runtime_fault_skips_filter_cleanly_and_reports_notice() {
         }
     }
 }
+
+#[test]
+fn fits_filters_rejects_low_storage_limit_excess_vram_work_cap_and_gpu_disabled() {
+    use crate::develop::gpu::filters::{
+        MAX_PREVIEW_FILTER_WORK, PREVIEW_FILTER_VRAM_CAP, REQUIRED_STORAGE_BUFFERS,
+        fits_filters_for_limits,
+    };
+
+    let mut f = make_point_filter(FilterStage::Display, [1.0, 1.0, 1.0], None, true);
+    f.num_buffers = 4;
+    f.passes = vec![
+        ResolvedPass {
+            kind: FilterPassKind::Neighbourhood,
+            reach: 16,
+            scale_div: 1,
+            inputs: vec![0],
+            output: 1,
+        },
+        ResolvedPass {
+            kind: FilterPassKind::Point,
+            reach: 0,
+            scale_div: 1,
+            inputs: vec![1],
+            output: usize::MAX,
+        },
+    ];
+    let resolved = ResolvedFilters {
+        is_hdr_edit: false,
+        display: vec![f.clone()],
+        finish: Vec::new(),
+        notices: Vec::new(),
+        cache_key: [1; 32],
+        gpu_disabler: None,
+    };
+
+    let mut ok_limits = wgpu::Limits::default();
+    ok_limits.max_storage_buffers_per_shader_stage = REQUIRED_STORAGE_BUFFERS;
+    ok_limits.max_storage_buffer_binding_size = 512 << 20;
+    ok_limits.max_buffer_size = 512 << 20;
+
+    // Normal 1920x1080 preview fits comfortably.
+    assert!(fits_filters_for_limits(
+        &ok_limits,
+        1920,
+        1080,
+        &resolved,
+        0.5,
+        PREVIEW_FILTER_VRAM_CAP,
+        Some(MAX_PREVIEW_FILTER_WORK),
+        0,
+    ));
+
+    // Adapter with < 7 storage buffers per shader stage must fall back to CPU.
+    let mut low_storage = ok_limits.clone();
+    low_storage.max_storage_buffers_per_shader_stage = 6;
+    assert!(!fits_filters_for_limits(
+        &low_storage,
+        1920,
+        1080,
+        &resolved,
+        0.5,
+        PREVIEW_FILTER_VRAM_CAP,
+        Some(MAX_PREVIEW_FILTER_WORK),
+        0,
+    ));
+
+    // Unresized 61 MP preview with 4 full-res intermediate buffers exceeds 512 MiB preview VRAM cap.
+    assert!(!fits_filters_for_limits(
+        &ok_limits,
+        9504,
+        6336,
+        &resolved,
+        1.0,
+        PREVIEW_FILTER_VRAM_CAP,
+        Some(MAX_PREVIEW_FILTER_WORK),
+        0,
+    ));
+
+    // Excessive per-dispatch work ceiling (`pixels * RM_MAX_ITERS > 6e9`) falls back to CPU.
+    assert!(!fits_filters_for_limits(
+        &ok_limits,
+        2048,
+        2048,
+        &resolved,
+        1.0,
+        u64::MAX,
+        Some(MAX_PREVIEW_FILTER_WORK),
+        0,
+    ));
+
+    // Session-disabled filter on GPU must also decline.
+    let mut disabled = resolved.clone();
+    disabled.display[0].gpu_disabled = true;
+    assert!(!fits_filters_for_limits(
+        &ok_limits,
+        512,
+        512,
+        &disabled,
+        1.0,
+        PREVIEW_FILTER_VRAM_CAP,
+        Some(MAX_PREVIEW_FILTER_WORK),
+        0,
+    ));
+}

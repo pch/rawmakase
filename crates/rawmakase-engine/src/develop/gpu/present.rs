@@ -3,12 +3,20 @@
 //! uploaded again. Only the histogram and, when asked, a small thumbnail, a reduced
 //! copy for the vectorscope, the shown pixels for the white balance loupe, or the
 //! whole frame as RGBA for a caller that wants pixels (a library's renderer) come back.
-use super::{Processor, develop::Input, uniforms::PresentParams};
+use super::{
+    Processor,
+    develop::Input,
+    filters::{ColorBridgeMode, FilterSubmission, GpuFilterRunner, StageRun},
+    uniforms::PresentParams,
+};
 use crate::develop::{
     effects::{GrainField, PostCropVignette},
+    filters::ResolvedFilters,
+    masks::MaskWeights,
     pipeline::pixel_params::PixelParams,
     quality,
 };
+use crate::model::filters::FilterStage;
 use crate::model::recipe::Recipe;
 use crate::rendered::{ClipOverlay, ClipSide, Histogram, Rendered};
 use anyhow::{Context, Result, ensure};
@@ -303,6 +311,28 @@ pub(crate) struct Finish {
     pub(crate) crop: [u32; 4],
 }
 
+/// Extension filter inputs captured for one GPU preview presentation or histogram pass.
+#[derive(Clone, Copy)]
+pub(crate) struct FilterInput<'a> {
+    pub(crate) filters: &'a ResolvedFilters,
+    pub(crate) weights: Option<&'a MaskWeights>,
+    pub(crate) photo_size: [u32; 2],
+}
+
+impl<'a> FilterInput<'a> {
+    pub(crate) fn new(
+        filters: &'a ResolvedFilters,
+        weights: Option<&'a MaskWeights>,
+        photo_size: [u32; 2],
+    ) -> Self {
+        Self {
+            filters,
+            weights,
+            photo_size,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Photo(Slot),
@@ -404,8 +434,8 @@ const TARGETS: usize = 2;
 pub(super) struct Presenter {
     layout: wgpu::BindGroupLayout,
     reduce_layout: wgpu::BindGroupLayout,
-    /// blur_horizontal, sharpen, present, judge_only.
-    pipelines: [wgpu::ComputePipeline; 4],
+    /// blur_horizontal, sharpen, present, judge_only, spatial_only.
+    pipelines: [wgpu::ComputePipeline; 5],
     reduce: wgpu::ComputePipeline,
     histogram: wgpu::Buffer,
     histogram_staging: wgpu::Buffer,
@@ -547,8 +577,14 @@ impl Presenter {
             make_stand_in("Present stand-in plain"),
         ];
         Self {
-            pipelines: ["blur_horizontal", "sharpen", "present", "judge_only"]
-                .map(|entry| pipeline(&present, &layout, entry)),
+            pipelines: [
+                "blur_horizontal",
+                "sharpen",
+                "present",
+                "judge_only",
+                "spatial_only",
+            ]
+            .map(|entry| pipeline(&present, &layout, entry)),
             reduce: pipeline(include_str!("reduce.wgsl"), &reduce_layout, "reduce"),
             layout,
             reduce_layout,
@@ -771,6 +807,7 @@ impl Processor {
         display: &Display,
         threshold: Option<ClipSide>,
         histogram: bool,
+        filter_in: FilterInput<'_>,
         cancel: Cancel<'_>,
     ) -> Result<Frame> {
         self.check_develop(input, params, cancel)?;
@@ -789,9 +826,19 @@ impl Processor {
             self.fits_present(width, height, finish.crop),
             "Preview exceeds GPU texture limits"
         );
+        ensure!(
+            self.fits_filters(
+                width,
+                height,
+                filter_in.filters,
+                finish.scale,
+                filter_in.weights.map_or(0, MaskWeights::groups),
+            ),
+            "Extension filters exceed GPU limits"
+        );
         self.scoped(|gpu| {
             gpu.present_inner(
-                input, params, recipe, finish, display, threshold, histogram, cancel,
+                input, params, recipe, finish, display, threshold, histogram, filter_in, cancel,
             )
         })
     }
@@ -812,6 +859,7 @@ impl Processor {
         display: &Display,
         headroom: f32,
         marks: Option<crate::develop::HdrMarks>,
+        filter_in: FilterInput<'_>,
         cancel: Cancel<'_>,
     ) -> Result<HdrFrame> {
         let judged = marks.map_or(1., |m| m.headroom);
@@ -824,7 +872,7 @@ impl Processor {
             headroom,
             marks,
         };
-        self.hdr_to(input, params, recipe, finish, to, cancel)
+        self.hdr_to(input, params, recipe, finish, to, filter_in, cancel)
             .map(|done| match done {
                 HdrDone::Frame(frame) => frame,
                 _ => unreachable!("a window's frame was asked for"),
@@ -845,6 +893,7 @@ impl Processor {
         display: &Display,
         side: ClipSide,
         judge: crate::develop::HdrThreshold,
+        filter_in: FilterInput<'_>,
         cancel: Cancel<'_>,
     ) -> Result<Frame> {
         ensure!(
@@ -856,7 +905,7 @@ impl Processor {
             side,
             judge,
         };
-        self.hdr_to(input, params, recipe, finish, to, cancel)
+        self.hdr_to(input, params, recipe, finish, to, filter_in, cancel)
             .map(|done| match done {
                 HdrDone::View(frame) => *frame,
                 _ => unreachable!("a threshold view was asked for"),
@@ -872,16 +921,26 @@ impl Processor {
         params: &PixelParams,
         recipe: &Recipe,
         finish: &Finish,
+        filter_in: FilterInput<'_>,
         cancel: Cancel<'_>,
     ) -> Result<Rendered> {
-        self.hdr_to(input, params, recipe, finish, HdrTo::Master, cancel)
-            .map(|done| match done {
-                HdrDone::Master(master) => master,
-                _ => unreachable!("the master was asked for"),
-            })
+        self.hdr_to(
+            input,
+            params,
+            recipe,
+            finish,
+            HdrTo::Master,
+            filter_in,
+            cancel,
+        )
+        .map(|done| match done {
+            HdrDone::Master(master) => master,
+            _ => unreachable!("the master was asked for"),
+        })
     }
     /// [`Self::present_hdr_inner`] for an HDR master's parameters and a crop the
     /// device can finish; refused otherwise, without side effects on the CPU.
+    #[allow(clippy::too_many_arguments)]
     fn hdr_to(
         &mut self,
         input: Input,
@@ -889,6 +948,7 @@ impl Processor {
         recipe: &Recipe,
         finish: &Finish,
         to: HdrTo,
+        filter_in: FilterInput<'_>,
         cancel: Cancel<'_>,
     ) -> Result<HdrDone> {
         ensure!(
@@ -907,8 +967,21 @@ impl Processor {
             self.fits_present(width, height, finish.crop),
             "Preview exceeds GPU texture limits"
         );
-        self.scoped(|gpu| gpu.present_hdr_inner(input, params, recipe, finish, to, cancel))
+        ensure!(
+            self.fits_filters(
+                width,
+                height,
+                filter_in.filters,
+                finish.scale,
+                filter_in.weights.map_or(0, MaskWeights::groups),
+            ),
+            "Extension filters exceed GPU limits"
+        );
+        self.scoped(|gpu| {
+            gpu.present_hdr_inner(input, params, recipe, finish, to, filter_in, cancel)
+        })
     }
+    #[allow(clippy::too_many_arguments)]
     fn present_hdr_inner(
         &mut self,
         input: Input,
@@ -916,17 +989,55 @@ impl Processor {
         recipe: &Recipe,
         finish: &Finish,
         to: HdrTo,
+        filter_in: FilterInput<'_>,
         cancel: Cancel<'_>,
     ) -> Result<HdrDone> {
         let device = self.device.clone();
         let mut encoder = device.create_command_encoder(&Default::default());
         let (pixels, positions) = self.record_develop(input, params, &mut encoder);
+        let (width, height) = input.size();
+        let run_display = filter_in.filters.has_display();
+        let run_finish = filter_in.filters.has_finish();
+        let mut filter_sub = FilterSubmission::default();
+        if run_display || run_finish {
+            let runner = self
+                .filters
+                .get_or_insert_with(|| GpuFilterRunner::new(&device));
+            runner.clear_fault(&mut encoder);
+            if run_display {
+                runner.record_stage(
+                    &device,
+                    &self.queue,
+                    &mut encoder,
+                    filter_in.filters,
+                    filter_in.weights,
+                    &pixels,
+                    &pixels,
+                    None,
+                    &StageRun {
+                        stage: FilterStage::Display,
+                        width,
+                        height,
+                        origin: finish.origin,
+                        full_size: finish.full,
+                        photo_size: filter_in.photo_size,
+                        render_scale: finish.scale,
+                        is_hdr: true,
+                        in_mode: ColorBridgeMode::HdrLinearProPhoto,
+                        in_offset: 0,
+                        out_mode: ColorBridgeMode::HdrLinearProPhoto,
+                        out_offset: 0,
+                        write_dual_judged: false,
+                    },
+                    &mut filter_sub,
+                );
+            }
+        }
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
         let (layout, [encode, blur, sharpening, present], [stand_in_hdr, stand_in_view]) =
             presenter.hdr_pipelines(&device);
-        let (width, height) = input.size();
         let n = width as u64 * height as u64;
         if presenter.scratch.as_ref().is_none_or(|b| b.size() < n * 4) {
             presenter.scratch = None;
@@ -1069,20 +1180,117 @@ impl Processor {
             layout: &layout,
             entries: &entries,
         });
+        if sharpen {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("HDR sharpen"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &group, &[]);
+            for pipeline in [&encode, &blur, &sharpening] {
+                pass.set_pipeline(pipeline);
+                pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
+            }
+        }
+        let present_group = if run_finish {
+            let runner = self
+                .filters
+                .get_or_insert_with(|| GpuFilterRunner::new(&device));
+            runner.record_stage(
+                &device,
+                &self.queue,
+                &mut encoder,
+                filter_in.filters,
+                filter_in.weights,
+                &pixels,
+                &pixels,
+                None,
+                &StageRun {
+                    stage: FilterStage::Finish,
+                    width,
+                    height,
+                    origin: finish.origin,
+                    full_size: finish.full,
+                    photo_size: filter_in.photo_size,
+                    render_scale: finish.scale,
+                    is_hdr: true,
+                    in_mode: if sharpen {
+                        ColorBridgeMode::HdrEncodedProPhoto
+                    } else {
+                        ColorBridgeMode::HdrLinearProPhoto
+                    },
+                    in_offset: 0,
+                    out_mode: ColorBridgeMode::HdrLinearProPhoto,
+                    out_offset: 0,
+                    write_dual_judged: false,
+                },
+                &mut filter_sub,
+            );
+            if sharpen {
+                // `finish` filters decoded extended-sRGB back to linear ProPhoto, so `present`
+                // must not decode a second time.
+                let mut post = values;
+                post.sharpen = 0;
+                let post_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("HDR present parameters (post-filter)"),
+                    contents: bytemuck::bytes_of(&post),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+                let post_entries = [
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: pixels.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: scratch.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: weights.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: post_uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: positions.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&view_out),
+                    },
+                ];
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("HDR present post-filter bindings"),
+                    layout: &layout,
+                    entries: &post_entries,
+                })
+            } else {
+                group
+            }
+        } else {
+            group
+        };
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("HDR present"),
                 timestamp_writes: None,
             });
-            pass.set_bind_group(0, &group, &[]);
-            if sharpen {
-                for pipeline in [&encode, &blur, &sharpening] {
-                    pass.set_pipeline(pipeline);
-                    pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
-                }
-            }
+            pass.set_bind_group(0, &present_group, &[]);
             pass.set_pipeline(&present);
             pass.dispatch_workgroups(cw.div_ceil(16), ch.div_ceil(16), 1);
+        }
+        let check_fault = !filter_sub.is_empty();
+        if check_fault {
+            self.filters
+                .as_ref()
+                .expect("filter runner initialized")
+                .copy_fault_to_staging(&mut encoder, 0);
         }
         let staging = matches!(to, HdrTo::Master).then(|| {
             let staging = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1108,17 +1316,74 @@ impl Processor {
         super::develop::submitted(&mut self.kept);
         let read = (staging.as_ref()).or(shown_pixels.as_ref().map(|(.., buffer)| buffer));
         let (tx, rx) = mpsc::channel();
+        let mut expected_maps = 0usize;
         if let Some(buffer) = read {
+            expected_maps += 1;
+            let tx = tx.clone();
             buffer
                 .slice(..)
                 .map_async(wgpu::MapMode::Read, move |result| {
                     let _ = tx.send(result);
                 });
         }
-        super::wait_on(&device, submission, self.shared_with_surface)?;
-        if read.is_some() {
-            rx.recv_timeout(Duration::from_secs(1))
-                .context("GPU readback timed out")??;
+        if check_fault {
+            expected_maps += 1;
+            let tx = tx.clone();
+            self.filters
+                .as_ref()
+                .expect("filter runner initialized")
+                .fault_staging(0)
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = tx.send(result);
+                });
+        }
+        drop(tx);
+        let poll = super::wait_on(&device, submission, self.shared_with_surface);
+        let mapped: Result<()> = poll.map_err(anyhow::Error::from).and_then(|_| {
+            for _ in 0..expected_maps {
+                rx.recv_timeout(Duration::from_secs(1))
+                    .context("GPU readback timed out")??;
+            }
+            Ok(())
+        });
+        if let Err(error) = mapped {
+            if let Some(buffer) = read {
+                buffer.unmap();
+            }
+            if check_fault {
+                self.filters
+                    .as_ref()
+                    .expect("filter runner initialized")
+                    .fault_staging(0)
+                    .unmap();
+            }
+            return Err(error);
+        }
+        if check_fault {
+            let fault_word = {
+                let buf = self
+                    .filters
+                    .as_ref()
+                    .expect("filter runner initialized")
+                    .fault_staging(0);
+                let view = buf.slice(..4).get_mapped_range()?;
+                u32::from_le_bytes(view[..4].try_into().expect("4-byte fault word"))
+            };
+            self.filters
+                .as_ref()
+                .expect("filter runner initialized")
+                .fault_staging(0)
+                .unmap();
+            if fault_word != 0 {
+                if let Some(buffer) = read {
+                    buffer.unmap();
+                }
+                self.filters
+                    .as_mut()
+                    .expect("filter runner initialized")
+                    .check_fault_word(fault_word, &filter_sub, filter_in.filters)?;
+            }
         }
         if let Some(staging) = staging {
             let pixels = {
@@ -1202,6 +1467,7 @@ impl Processor {
         display: &Display,
         threshold: Option<ClipSide>,
         histogram: bool,
+        filter_in: FilterInput<'_>,
         cancel: Cancel<'_>,
     ) -> Result<Frame> {
         let device = self.device.clone();
@@ -1223,7 +1489,110 @@ impl Processor {
         let can_dual = wants_judged
             && params.space == crate::color::OutputSpace::Srgb
             && dual_output_allowed(n, &limits);
-        let (pixels, positions, judged, dual) = if can_dual {
+        let visualize = recipe
+            .point_colors
+            .iter()
+            .any(|p| p.view != crate::model::point_color::SwatchView::Adjust);
+        let run_display = filter_in.filters.has_display() && !visualize;
+        let run_finish = filter_in.filters.has_finish() && !visualize;
+        let mut filter_sub = FilterSubmission::default();
+        if run_display || run_finish {
+            self.filters
+                .get_or_insert_with(|| GpuFilterRunner::new(&device))
+                .clear_fault(&mut encoder);
+        }
+        let (pixels, positions, judged, dual) = if run_display {
+            let (raw_pixels, positions) =
+                self.record_develop_linear_rec2020(input, params, &mut encoder);
+            if can_dual {
+                let buffer = self
+                    .presenter
+                    .as_mut()
+                    .and_then(|p| p.judged.take())
+                    .filter(|b| b.size() >= n * 24)
+                    .unwrap_or_else(|| {
+                        device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("Judged render"),
+                            size: n * 24,
+                            usage: wgpu::BufferUsages::STORAGE,
+                            mapped_at_creation: false,
+                        })
+                    });
+                self.filters
+                    .get_or_insert_with(|| GpuFilterRunner::new(&device))
+                    .record_stage(
+                        &device,
+                        &self.queue,
+                        &mut encoder,
+                        filter_in.filters,
+                        filter_in.weights,
+                        &raw_pixels,
+                        &buffer,
+                        None,
+                        &StageRun {
+                            stage: FilterStage::Display,
+                            width,
+                            height,
+                            origin: finish.origin,
+                            full_size: finish.full,
+                            photo_size: filter_in.photo_size,
+                            render_scale: finish.scale,
+                            is_hdr: false,
+                            in_mode: ColorBridgeMode::LinearRec2020,
+                            in_offset: 0,
+                            out_mode: ColorBridgeMode::Srgb,
+                            out_offset: 0,
+                            write_dual_judged: true,
+                        },
+                        &mut filter_sub,
+                    );
+                (buffer.clone(), positions, Some(buffer), true)
+            } else {
+                let judged_buf = wants_judged.then(|| {
+                    self.presenter
+                        .as_mut()
+                        .and_then(|p| p.judged.take())
+                        .filter(|b| b.size() >= n * 12)
+                        .unwrap_or_else(|| {
+                            device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("Judged render"),
+                                size: n * 12,
+                                usage: wgpu::BufferUsages::STORAGE,
+                                mapped_at_creation: false,
+                            })
+                        })
+                });
+                self.filters
+                    .get_or_insert_with(|| GpuFilterRunner::new(&device))
+                    .record_stage(
+                        &device,
+                        &self.queue,
+                        &mut encoder,
+                        filter_in.filters,
+                        filter_in.weights,
+                        &raw_pixels,
+                        &raw_pixels,
+                        judged_buf.as_ref(),
+                        &StageRun {
+                            stage: FilterStage::Display,
+                            width,
+                            height,
+                            origin: finish.origin,
+                            full_size: finish.full,
+                            photo_size: filter_in.photo_size,
+                            render_scale: finish.scale,
+                            is_hdr: false,
+                            in_mode: ColorBridgeMode::LinearRec2020,
+                            in_offset: 0,
+                            out_mode: ColorBridgeMode::from_output_space(params.space),
+                            out_offset: 0,
+                            write_dual_judged: false,
+                        },
+                        &mut filter_sub,
+                    );
+                (raw_pixels, positions, judged_buf, false)
+            }
+        } else if can_dual {
             // Prepare/evict obsolete CPU sample uploads before allocating the packed
             // `n * 24` judged buffer so cache misses do not overlap old uploads with it.
             if let Input::Cpu(samples) = input {
@@ -1338,7 +1707,7 @@ impl Processor {
         let wants_plain =
             photo_only(display.thumbnail.is_some() || display.scope.is_some() || display.samples);
         let write_plain_target = wants_plain && overlays;
-        let parameters = |shown: bool, judging: bool| -> wgpu::Buffer {
+        let parameters = |shown: bool, judging: bool, apply_effects: bool| -> wgpu::Buffer {
             let values = PresentParams {
                 width,
                 height,
@@ -1377,7 +1746,7 @@ impl Processor {
                 vignette_power: vignette.map_or(2., |v| v.power),
                 vignette_midpoint: vignette.map_or(0., |v| v.midpoint),
                 vignette_feather: vignette.map_or(1., |v| v.feather),
-                effects: effects as u32,
+                effects: apply_effects as u32,
                 count: (shown && counting) as u32,
                 halo: sharpener.halo,
                 dark: sharpener.dark,
@@ -1418,7 +1787,7 @@ impl Processor {
         let histogram = presenter.histogram.clone();
         let layout = presenter.layout.clone();
         let stand_in = presenter.stand_in[1].clone();
-        let [blur, sharpening, present, _judge_only] = presenter.pipelines.clone();
+        let [blur, sharpening, present, _judge_only, spatial_only] = presenter.pipelines.clone();
         // Runs `pipelines` over `size` with `view` as the texture. Only the shown image
         // counts towards the histogram and carries the overlay and monitor profile.
         // `judging` runs them over the judged render instead of `pixels`.
@@ -1427,9 +1796,10 @@ impl Processor {
                       plain_view: &wgpu::TextureView,
                       shown: bool,
                       judging: bool,
+                      apply_effects: bool,
                       pipelines: &[&wgpu::ComputePipeline],
                       [x, y]: [u32; 2]| {
-            let uniform = parameters(shown, judging);
+            let uniform = parameters(shown, judging, apply_effects);
             let source = match &judged {
                 Some(judged) if judging => judged,
                 _ => &pixels,
@@ -1490,6 +1860,7 @@ impl Processor {
                 &stand_in,
                 true,
                 false,
+                effects,
                 &[&blur, &sharpening],
                 [width, height],
             );
@@ -1500,11 +1871,104 @@ impl Processor {
                     &stand_in,
                     false,
                     true,
+                    effects,
                     &[&blur, &sharpening],
                     [width, height],
                 );
             }
         }
+        if run_finish {
+            if effects {
+                record(
+                    &mut encoder,
+                    &view,
+                    &stand_in,
+                    true,
+                    false,
+                    true,
+                    &[&spatial_only],
+                    [width, height],
+                );
+                if judged.is_some() && !dual {
+                    record(
+                        &mut encoder,
+                        &view,
+                        &stand_in,
+                        false,
+                        true,
+                        true,
+                        &[&spatial_only],
+                        [width, height],
+                    );
+                }
+            }
+            let runner = self
+                .filters
+                .get_or_insert_with(|| GpuFilterRunner::new(&device));
+            let space_mode = ColorBridgeMode::from_output_space(params.space);
+            runner.record_stage(
+                &device,
+                &self.queue,
+                &mut encoder,
+                filter_in.filters,
+                filter_in.weights,
+                &pixels,
+                &pixels,
+                None,
+                &StageRun {
+                    stage: FilterStage::Finish,
+                    width,
+                    height,
+                    origin: finish.origin,
+                    full_size: finish.full,
+                    photo_size: filter_in.photo_size,
+                    render_scale: finish.scale,
+                    is_hdr: false,
+                    in_mode: space_mode,
+                    in_offset: 0,
+                    out_mode: space_mode,
+                    out_offset: 0,
+                    write_dual_judged: false,
+                },
+                &mut filter_sub,
+            );
+            // Dual-plane fidelity: run `finish` filters on the ProPhoto judged plane too
+            // so Melissa RGB histogram and clipping match wide-gamut CPU judging.
+            if let Some(judged_buf) = &judged {
+                let (j_buf, j_offset) = if dual {
+                    (&pixels, (n * 3) as u32)
+                } else {
+                    (judged_buf, 0u32)
+                };
+                runner.record_stage(
+                    &device,
+                    &self.queue,
+                    &mut encoder,
+                    filter_in.filters,
+                    filter_in.weights,
+                    j_buf,
+                    j_buf,
+                    None,
+                    &StageRun {
+                        stage: FilterStage::Finish,
+                        width,
+                        height,
+                        origin: finish.origin,
+                        full_size: finish.full,
+                        photo_size: filter_in.photo_size,
+                        render_scale: finish.scale,
+                        is_hdr: false,
+                        in_mode: ColorBridgeMode::ProPhoto,
+                        in_offset: j_offset,
+                        out_mode: ColorBridgeMode::ProPhoto,
+                        out_offset: j_offset,
+                        write_dual_judged: false,
+                    },
+                    &mut filter_sub,
+                );
+            }
+        }
+        let presenter = self.presenter.as_mut().expect("presenter initialized");
         // Library thumbnails, the vectorscope and loupe samples show the photo without the
         // overlay or monitor profile; when either is active, `present` writes the clean
         // sRGB copy to `Kind::Plain` in the same compute pass (`write_plain = 1`).
@@ -1525,6 +1989,7 @@ impl Processor {
             plain_view,
             true,
             false,
+            effects && !run_finish,
             &[&present],
             [cw.div_ceil(4), ch.div_ceil(4)],
         );
@@ -1607,6 +2072,12 @@ impl Processor {
                 HISTOGRAM_WORDS * 4,
             );
         }
+        let check_fault = !filter_sub.is_empty();
+        let fault_staging = check_fault.then(|| {
+            let runner = self.filters.as_ref().expect("filter runner initialized");
+            runner.copy_fault_to_staging(&mut encoder, 0);
+            runner.fault_staging(0).clone()
+        });
         cancel.check("Render superseded")?;
         let submission = super::submit_on(&self.queue, encoder, self.shared_with_surface);
         super::develop::submitted(&mut self.kept);
@@ -1622,6 +2093,9 @@ impl Processor {
         if counted {
             map(&presenter.histogram_staging);
         }
+        if let Some(ref fbuf) = fault_staging {
+            map(fbuf);
+        }
         let readbacks: Vec<_> = thumbnail
             .iter()
             .chain(&scope)
@@ -1634,7 +2108,7 @@ impl Processor {
         drop(tx);
         let poll = super::wait_on(&device, submission, self.shared_with_surface);
         let mapped: Result<()> = poll.map_err(anyhow::Error::from).and_then(|_| {
-            for _ in 0..counted as usize + readbacks.len() {
+            for _ in 0..counted as usize + fault_staging.is_some() as usize + readbacks.len() {
                 rx.recv_timeout(Duration::from_secs(1))
                     .context("GPU readback timed out")??;
             }
@@ -1644,6 +2118,9 @@ impl Processor {
             if counted {
                 presenter.histogram_staging.unmap();
             }
+            if let Some(ref fbuf) = fault_staging {
+                fbuf.unmap();
+            }
             for (.., buffer) in &readbacks {
                 buffer.unmap();
             }
@@ -1652,6 +2129,12 @@ impl Processor {
             unmap(presenter);
             return Err(error);
         }
+        let fault_word = if let Some(ref fbuf) = fault_staging {
+            let view = fbuf.slice(..4).get_mapped_range()?;
+            u32::from_le_bytes(view[..4].try_into().expect("4-byte fault word"))
+        } else {
+            0
+        };
         let read_histogram = |buffer: &wgpu::Buffer| -> Result<Box<Histogram>> {
             let mut histogram = Box::new(Histogram::EMPTY);
             let counts = buffer.slice(..).get_mapped_range()?;
@@ -1692,6 +2175,12 @@ impl Processor {
         let shown = samples.as_ref().map(rgb).transpose();
         let frame_pixels = shown_pixels.as_ref().map(frame_rgba).transpose();
         unmap(presenter);
+        if fault_word != 0 {
+            self.filters
+                .as_mut()
+                .expect("filter runner initialized")
+                .check_fault_word(fault_word, &filter_sub, filter_in.filters)?;
+        }
         let (histogram, small, scoped, shown, frame_pixels) =
             (histogram?, small?, scoped?, shown?, frame_pixels?);
         cancel.check("Render superseded")?;
@@ -1717,6 +2206,7 @@ impl Processor {
         params: &PixelParams,
         recipe: &Recipe,
         finish: &Finish,
+        filter_in: FilterInput<'_>,
         cancel: Cancel<'_>,
     ) -> Result<Box<Histogram>> {
         self.check_develop(input, params, cancel)?;
@@ -1734,7 +2224,19 @@ impl Processor {
             self.fits_judge(width, height, finish.crop),
             "Preview exceeds GPU compute dispatch limits"
         );
-        self.scoped(|gpu| gpu.judge_histogram_inner(input, params, recipe, finish, cancel))
+        ensure!(
+            self.fits_filters(
+                width,
+                height,
+                filter_in.filters,
+                finish.scale,
+                filter_in.weights.map_or(0, MaskWeights::groups),
+            ),
+            "Extension filters exceed GPU limits"
+        );
+        self.scoped(|gpu| {
+            gpu.judge_histogram_inner(input, params, recipe, finish, filter_in, cancel)
+        })
     }
     fn judge_histogram_inner(
         &mut self,
@@ -1742,19 +2244,62 @@ impl Processor {
         params: &PixelParams,
         recipe: &Recipe,
         finish: &Finish,
+        filter_in: FilterInput<'_>,
         cancel: Cancel<'_>,
     ) -> Result<Box<Histogram>> {
         let device = self.device.clone();
         let mut encoder = device.create_command_encoder(&Default::default());
         let (width, height) = input.size();
         let n = width as u64 * height as u64;
-        let (pixels, positions) = self.record_develop_in(
-            input,
-            params,
-            crate::color::OutputSpace::ProPhoto,
-            None,
-            &mut encoder,
-        );
+        let run_display = filter_in.filters.has_display();
+        let run_finish = filter_in.filters.has_finish();
+        let mut filter_sub = FilterSubmission::default();
+        if run_display || run_finish {
+            self.filters
+                .get_or_insert_with(|| GpuFilterRunner::new(&device))
+                .clear_fault(&mut encoder);
+        }
+        let (pixels, positions) = if run_display {
+            let (raw_pixels, positions) =
+                self.record_develop_linear_rec2020(input, params, &mut encoder);
+            self.filters
+                .get_or_insert_with(|| GpuFilterRunner::new(&device))
+                .record_stage(
+                    &device,
+                    &self.queue,
+                    &mut encoder,
+                    filter_in.filters,
+                    filter_in.weights,
+                    &raw_pixels,
+                    &raw_pixels,
+                    None,
+                    &StageRun {
+                        stage: FilterStage::Display,
+                        width,
+                        height,
+                        origin: finish.origin,
+                        full_size: finish.full,
+                        photo_size: filter_in.photo_size,
+                        render_scale: finish.scale,
+                        is_hdr: false,
+                        in_mode: ColorBridgeMode::LinearRec2020,
+                        in_offset: 0,
+                        out_mode: ColorBridgeMode::ProPhoto,
+                        out_offset: 0,
+                        write_dual_judged: false,
+                    },
+                    &mut filter_sub,
+                );
+            (raw_pixels, positions)
+        } else {
+            self.record_develop_in(
+                input,
+                params,
+                crate::color::OutputSpace::ProPhoto,
+                None,
+                &mut encoder,
+            )
+        };
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
@@ -1829,56 +2374,56 @@ impl Processor {
             low_cutoff: ClipSide::Shadows.romm_cutoff(),
             ..Default::default()
         };
-        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Judge parameters"),
-            contents: bytemuck::bytes_of(&values),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
         let scratch = presenter.scratch.clone().unwrap();
         let histogram_buf = presenter.histogram.clone();
         let [stand_in_shown, stand_in_plain] = presenter.stand_in.clone();
-        let [blur, sharpening, _present, judge_only] = presenter.pipelines.clone();
-        let buffers = [
-            &pixels,
-            &scratch,
-            &weights,
-            &uniform,
-            &presenter.no_lut,
-            &histogram_buf,
-        ];
-        let mut entries: Vec<_> = buffers
-            .into_iter()
-            .enumerate()
-            .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                binding: binding as u32,
-                resource: buffer.as_entire_binding(),
+        let [blur, sharpening, _present, judge_only, spatial_only] = presenter.pipelines.clone();
+        let layout = presenter.layout.clone();
+        let no_lut = presenter.no_lut.clone();
+        let make_judge_group = |apply_effects: bool| {
+            let mut v = values;
+            v.effects = apply_effects as u32;
+            let u = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Judge parameters"),
+                contents: bytemuck::bytes_of(&v),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let buffers = [&pixels, &scratch, &weights, &u, &no_lut, &histogram_buf];
+            let mut entries: Vec<_> = buffers
+                .into_iter()
+                .enumerate()
+                .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                    binding: binding as u32,
+                    resource: buffer.as_entire_binding(),
+                })
+                .collect();
+            entries.push(wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(&stand_in_shown),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 7,
+                resource: positions.as_entire_binding(),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 8,
+                resource: positions.as_entire_binding(),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(&stand_in_plain),
+            });
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Judge bindings"),
+                layout: &layout,
+                entries: &entries,
             })
-            .collect();
-        entries.push(wgpu::BindGroupEntry {
-            binding: 6,
-            resource: wgpu::BindingResource::TextureView(&stand_in_shown),
-        });
-        entries.push(wgpu::BindGroupEntry {
-            binding: 7,
-            resource: positions.as_entire_binding(),
-        });
-        entries.push(wgpu::BindGroupEntry {
-            binding: 8,
-            resource: positions.as_entire_binding(),
-        });
-        entries.push(wgpu::BindGroupEntry {
-            binding: 9,
-            resource: wgpu::BindingResource::TextureView(&stand_in_plain),
-        });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Judge bindings"),
-            layout: &presenter.layout,
-            entries: &entries,
-        });
+        };
+        let group = make_judge_group(effects);
         encoder.clear_buffer(&presenter.histogram, 0, None);
-        {
+        if sharpen || (run_finish && effects) {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Judge"),
+                label: Some("Judge pre-finish"),
                 timestamp_writes: None,
             });
             pass.set_bind_group(0, &group, &[]);
@@ -1888,9 +2433,54 @@ impl Processor {
                 pass.set_pipeline(&sharpening);
                 pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
             }
+            if run_finish && effects {
+                pass.set_pipeline(&spatial_only);
+                pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
+            }
+        }
+        let final_group = if run_finish {
+            self.filters
+                .get_or_insert_with(|| GpuFilterRunner::new(&device))
+                .record_stage(
+                    &device,
+                    &self.queue,
+                    &mut encoder,
+                    filter_in.filters,
+                    filter_in.weights,
+                    &pixels,
+                    &pixels,
+                    None,
+                    &StageRun {
+                        stage: FilterStage::Finish,
+                        width,
+                        height,
+                        origin: finish.origin,
+                        full_size: finish.full,
+                        photo_size: filter_in.photo_size,
+                        render_scale: finish.scale,
+                        is_hdr: false,
+                        in_mode: ColorBridgeMode::ProPhoto,
+                        in_offset: 0,
+                        out_mode: ColorBridgeMode::ProPhoto,
+                        out_offset: 0,
+                        write_dual_judged: false,
+                    },
+                    &mut filter_sub,
+                );
+            make_judge_group(false)
+        } else {
+            group
+        };
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Judge"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &final_group, &[]);
             pass.set_pipeline(&judge_only);
             pass.dispatch_workgroups(cw.div_ceil(4).div_ceil(16), ch.div_ceil(4).div_ceil(16), 1);
         }
+        let presenter = self.presenter.as_mut().expect("presenter initialized");
         encoder.copy_buffer_to_buffer(
             &presenter.histogram,
             0,
@@ -1898,26 +2488,53 @@ impl Processor {
             0,
             HISTOGRAM_WORDS * 4,
         );
+        let fault_staging = (!filter_sub.is_empty()).then(|| {
+            let runner = self.filters.as_ref().expect("filter runner initialized");
+            runner.copy_fault_to_staging(&mut encoder, 0);
+            runner.fault_staging(0).clone()
+        });
         cancel.check("Render superseded")?;
         let submission = super::submit_on(&self.queue, encoder, self.shared_with_surface);
         super::develop::submitted(&mut self.kept);
         let (tx, rx) = mpsc::channel();
-        presenter
-            .histogram_staging
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = tx.send(result);
-            });
+        {
+            let tx = tx.clone();
+            presenter
+                .histogram_staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = tx.send(result);
+                });
+        }
+        if let Some(ref fbuf) = fault_staging {
+            let tx = tx.clone();
+            fbuf.slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = tx.send(result);
+                });
+        }
+        drop(tx);
         let poll = super::wait_on(&device, submission, self.shared_with_surface);
         let mapped: Result<()> = poll.map_err(anyhow::Error::from).and_then(|_| {
-            rx.recv_timeout(Duration::from_secs(1))
-                .context("GPU histogram readback timed out")??;
+            for _ in 0..1 + fault_staging.is_some() as usize {
+                rx.recv_timeout(Duration::from_secs(1))
+                    .context("GPU histogram readback timed out")??;
+            }
             Ok(())
         });
         if let Err(error) = mapped {
             presenter.histogram_staging.unmap();
+            if let Some(ref fbuf) = fault_staging {
+                fbuf.unmap();
+            }
             return Err(error);
         }
+        let fault_word = if let Some(ref fbuf) = fault_staging {
+            let view = fbuf.slice(..4).get_mapped_range()?;
+            u32::from_le_bytes(view[..4].try_into().expect("4-byte fault word"))
+        } else {
+            0
+        };
         let histogram = (|| -> Result<Box<Histogram>> {
             let mut histogram = Box::new(Histogram::EMPTY);
             let counts = presenter.histogram_staging.slice(..).get_mapped_range()?;
@@ -1933,6 +2550,15 @@ impl Processor {
             Ok(histogram)
         })();
         presenter.histogram_staging.unmap();
+        if let Some(ref fbuf) = fault_staging {
+            fbuf.unmap();
+        }
+        if fault_word != 0 {
+            self.filters
+                .as_mut()
+                .expect("filter runner initialized")
+                .check_fault_word(fault_word, &filter_sub, filter_in.filters)?;
+        }
         let histogram = histogram?;
         cancel.check("Render superseded")?;
         Ok(histogram)

@@ -2993,6 +2993,8 @@ fn build_pass_plan_bails_early_on_rotated_unfit_strip() {
     r.rotation = 1;
     let g = Geometry::new(&im, &r, 0);
     let strip_limit = 500_000u64; // full source is 640 * 480 * 12 = 3,686,400 B
+    let empty_filters = crate::develop::filters::ResolvedFilters::none();
+    let limits = wgpu::Limits::default();
     let res = build_pass_plan(
         &im,
         &r,
@@ -3005,10 +3007,12 @@ fn build_pass_plan_bails_early_on_rotated_unfit_strip() {
             space: OutputSpace::Srgb,
             format: ExportFormat::Rgb8,
         },
+        &empty_filters,
         true,
         None,
         strip_limit,
         65535,
+        &limits,
     );
     match res {
         Err(GpuFailure::PerPhoto(ExportFallbackKind::ExceedsLimits, _)) => {}
