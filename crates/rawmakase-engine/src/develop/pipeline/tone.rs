@@ -1624,15 +1624,25 @@ fn box_reduce(pixels: &[[f32; 3]], width: u32, height: u32, edge: u32) -> Vec<[f
 }
 /// The measured parametric curve: the user's regions, then (layered) a look's own
 /// curve at its Profile Amount, as Camera Raw applies it.
-fn parametric_curve(r: &Recipe) -> Option<crate::develop::tone_lut::ToneLut> {
-    use crate::develop::{parametric::curve, tone_lut::ToneLut};
-    let user = curve(r.effects.parametric, r.effects.splits);
+pub(super) fn parametric_curve(r: &Recipe) -> Option<crate::develop::tone_lut::ToneLut> {
     let look = r
         .profile
         .as_ref()
         .and_then(|p| p.enhanced.as_ref())
-        .and_then(|look| curve(look.settings.parametric, look.settings.splits));
-    ToneLut::then(user, look)
+        .map(|look| (look.settings.parametric, look.settings.splits));
+    parametric_curves(r, look)
+}
+/// The user's parametric curve, then the look's from its `(regions, splits)`.
+fn parametric_curves(
+    r: &Recipe,
+    look: Option<([f32; 4], [f32; 3])>,
+) -> Option<crate::develop::tone_lut::ToneLut> {
+    use crate::develop::{parametric::curve, tone_lut::ToneLut};
+    let user = curve(r.effects.parametric, r.effects.splits);
+    ToneLut::then(
+        user,
+        look.and_then(|(regions, splits)| curve(regions, splits)),
+    )
 }
 /// Whether the recipe's Contrast pivots where the photo's own measure puts it.
 pub(crate) fn measures_contrast_pivot(r: &Recipe) -> bool {
@@ -1893,8 +1903,15 @@ pub(super) fn contrast_pivot(
 /// layered here, at its Profile Amount, as the render layers it. Builds its tables
 /// per call, for one pixel at a time.
 pub(crate) fn point_curve_inputs(p: [f32; 3], r: &Recipe) -> ([f32; 3], [f32; 3]) {
-    let r = &*r.with_profile_adjustments();
-    let rgb = parametric_curve(r).map_or(p, |curve| curve.apply(p));
+    // Only the look's parametric sliders are read, at the Profile Amount: this runs
+    // on every hover frame, and [`Recipe::with_profile_adjustments`] would rescale
+    // the look's tables to get them.
+    let look = r
+        .profile
+        .as_ref()
+        .and_then(|p| p.enhanced.as_ref())
+        .map(|look| (look.parametric_at(r.profile_amount), look.settings.splits));
+    let rgb = parametric_curves(r, look).map_or(p, |curve| curve.apply(p));
     let channels = if r.curve.is_identity() {
         rgb
     } else {

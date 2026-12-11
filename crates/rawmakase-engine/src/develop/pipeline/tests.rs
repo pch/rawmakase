@@ -2843,6 +2843,15 @@ fn point_curve_inputs_follow_the_looks_parametric_curve() {
     r.profile_amount = 0.;
     let (rgb, _) = point_curve_inputs([0.5; 3], &r);
     assert!((rgb[1] - user.eval(0.5)).abs() < 1e-3, "{rgb:?}");
+    // Between and above, the look's curve is the one the render applies.
+    for amount in [0.4, 1.6] {
+        r.profile_amount = amount;
+        let rendered = parametric_curve(&r.with_profile_adjustments()).unwrap();
+        for x in [0.1, 0.5, 0.9] {
+            let (rgb, _) = point_curve_inputs([x; 3], &r);
+            assert_eq!(rgb, rendered.apply([x; 3]), "{amount} {x}");
+        }
+    }
 }
 
 #[test]
