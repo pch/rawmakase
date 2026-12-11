@@ -22,6 +22,8 @@ pub(crate) struct Editor {
     pub(in crate::app) core: Box<core::AppCore>,
     #[cfg(target_os = "macos")]
     native_menu: bool,
+    #[cfg(target_os = "macos")]
+    native_touchbar: bool,
     view: Box<ViewState>,
     preview: Box<PreviewState>,
     context: egui::Context,
@@ -521,6 +523,8 @@ impl Editor {
             core,
             #[cfg(target_os = "macos")]
             native_menu: false,
+            #[cfg(target_os = "macos")]
+            native_touchbar: false,
             view: Box::new(ViewState {
                 monitor: crate::app::preferences::monitor::MonitorProfile::from_session(
                     session.monitor,
@@ -880,6 +884,10 @@ impl eframe::App for Editor {
         if self.native_menu {
             crate::window_platform::menu::clear();
         }
+        #[cfg(target_os = "macos")]
+        if self.native_touchbar {
+            crate::window_platform::touchbar::clear();
+        }
         self.exit();
     }
 }
@@ -993,6 +1001,10 @@ fn run_window(
                 editor.native_menu =
                     crate::window_platform::menu::install(move || ctx.request_repaint());
                 editor.update_native_menu(&cc.egui_ctx);
+                let ctx = cc.egui_ctx.clone();
+                editor.native_touchbar =
+                    crate::window_platform::touchbar::install(cc, move || ctx.request_repaint());
+                editor.update_native_touchbar();
             }
             Ok(Box::new(editor))
         }),

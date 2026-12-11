@@ -9,6 +9,8 @@ pub(crate) mod quit;
 #[cfg(target_os = "linux")]
 pub(crate) mod tablet;
 pub(crate) mod titlebar;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod touchbar;
 #[cfg(target_os = "linux")]
 mod wayland;
 

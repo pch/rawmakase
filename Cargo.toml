@@ -190,7 +190,7 @@ objc2.workspace = true
 # The title bar's event monitor (src/platform/titlebar.rs).
 block2 = { version = "0.6", optional = true }
 dispatch2 = { version = "0.3", optional = true }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSApplication", "NSCell", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSView", "NSWindow", "objc2-quartz-core"], optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSCustomTouchBarItem", "NSEvent", "NSGraphicsContext", "NSLayoutAnchor", "NSLayoutConstraint", "NSMenu", "NSMenuItem", "NSPopoverTouchBarItem", "NSResponder", "NSScreen", "NSScrollView", "NSStackView", "NSTouchBar", "NSTouchBarItem", "NSUserInterfaceLayout", "NSView", "NSWindow", "objc2-quartz-core"], optional = true }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace"], optional = true }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-graphics"], optional = true }
 # The Trash (src/platform/trash/macos.rs): NSFileManager's trashItemAtURL,
@@ -200,7 +200,7 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = ["st
 # The week's first day for smart collections (src/platform/clock.rs):
 # NSCalendar.
 # The computer's memory (src/platform/memory.rs): NSProcessInfo.
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "FoundationErrors", "NSError", "NSCalendar", "NSFileManager", "NSLocale", "NSPathUtilities", "NSProcessInfo", "NSRunLoop", "NSString", "NSURL", "NSUserDefaults"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "FoundationErrors", "NSError", "NSArray", "NSCalendar", "NSFileManager", "NSGeometry", "NSLocale", "NSPathUtilities", "NSProcessInfo", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSUserDefaults"] }
 
 # The freedesktop Trash (src/platform/trash/freedesktop.rs, also built for
 # macOS's tests): the user's id, and whether a folder could be made where

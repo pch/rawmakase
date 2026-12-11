@@ -586,7 +586,10 @@ impl Editor {
         }
         // Preferences is modal: keys go to it, not to the photo behind.
         #[cfg(target_os = "macos")]
-        self.native_menu_actions(&ctx);
+        {
+            self.native_menu_actions(&ctx);
+            self.native_touchbar_actions();
+        }
         let modal = self.workspace_modal();
         if !modal {
             self.keys(&ctx);
@@ -832,7 +835,10 @@ impl Editor {
         }
         self.pending_work(&ctx);
         #[cfg(target_os = "macos")]
-        self.update_native_menu(&ctx);
+        {
+            self.update_native_menu(&ctx);
+            self.update_native_touchbar();
+        }
         crate::app::shell::panels::keep_resize_cursor(&ctx);
         if crate::app::ui::widgets::collect_sections(
             &ctx,
