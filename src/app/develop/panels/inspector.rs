@@ -876,14 +876,12 @@ impl Editor {
                 || {
                     let shown = curve_histogram_due.and_then(|(key, image)| {
                         curve_histogram_drawn = true;
-                        curve_histograms.shown_input(key, image)
+                        curve_histograms.shown(key, image)
                     });
                     panels::tone_curve::CurveBackdrop {
-                        histogram: shown
-                            .as_ref()
-                            .map_or(output_histogram, |input| input.histogram.bins),
-                        hover_rgb: shown.and_then(|input| {
-                            crate::app::develop::sample_points::color_at(input.frame?, hover_at?)
+                        histogram: shown.map_or(output_histogram, |(histogram, _)| histogram.bins),
+                        hover_rgb: shown.and_then(|(_, frame)| {
+                            crate::app::develop::sample_points::color_at(frame?, hover_at?)
                         }),
                     }
                 },
