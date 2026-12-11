@@ -1499,3 +1499,81 @@ fn non_vendor_dng_with_over_one_mib_private_data_still_reads_in_pieces() {
         .expect("non-vendor DNG with >1 MiB DNGPrivateData must still read in pieces");
     assert_eq!(partial.info.camera_look, whole.camera_look);
 }
+
+/// A file of `len` zero bytes that holds none of them.
+struct Zeros {
+    len: u64,
+    at: u64,
+}
+
+impl std::io::Read for Zeros {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = usize::try_from(self.len.saturating_sub(self.at))
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        buf[..n].fill(0);
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for Zeros {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.at = match pos {
+            std::io::SeekFrom::Start(at) => at,
+            std::io::SeekFrom::End(by) => self.len.saturating_add_signed(by),
+            std::io::SeekFrom::Current(by) => self.at.saturating_add_signed(by),
+        };
+        Ok(self.at)
+    }
+}
+
+/// The memory this process keeps resident, in bytes: Linux's `VmRSS`, the
+/// RSS `ps` reports on macOS. `None` elsewhere, or when it can't be read.
+fn resident() -> Option<u64> {
+    let kib = if cfg!(target_os = "linux") {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
+        line.split_whitespace().nth(1)?.parse::<u64>().ok()?
+    } else if cfg!(target_os = "macos") {
+        let out = std::process::Command::new("/bin/ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .ok()?;
+        String::from_utf8(out.stdout)
+            .ok()?
+            .trim()
+            .parse::<u64>()
+            .ok()?
+    } else {
+        return None;
+    };
+    Some(kib << 10)
+}
+
+#[test]
+fn the_parts_of_a_file_not_read_take_no_memory() {
+    const LEN: u64 = 256 << 20;
+    let Some(before) = resident() else {
+        return;
+    };
+    let read = |f: &mut Sparse<Zeros>| {
+        f.fill(0, HEAD).unwrap();
+        f.fill(LEN - TAIL, TAIL).unwrap();
+    };
+    // One file's header read and let go, then the next's: an allocator that
+    // hands the first buffer back for the second zeroes it by writing
+    // (macOS's does), which keeps all of it resident.
+    let mut first = Sparse::new(Zeros { len: LEN, at: 0 }).unwrap();
+    read(&mut first);
+    drop(first);
+    let mut next = Sparse::new(Zeros { len: LEN, at: 0 }).unwrap();
+    read(&mut next);
+    let grew = resident().unwrap().saturating_sub(before);
+    assert!(
+        grew < LEN / 4,
+        "two {} MiB files' starts and ends read in pieces kept {} MiB more resident",
+        LEN >> 20,
+        grew >> 20
+    );
+}

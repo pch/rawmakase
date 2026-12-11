@@ -318,19 +318,18 @@ fn header_in_pieces<R: Read + Seek>(
     Some(info)
 }
 
-/// A buffer the size of the file, filled where the file has been read, and
-/// zeroed by the allocator rather than by writing zeros. Where the allocator
-/// maps a block that large afresh (glibc above its mmap threshold, at most
-/// 32 MB), the parts never read stay the system's shared zero pages and cost
-/// no memory: a 49 MB ARW's thumbnail peaked at 13 MB, against 59 MB written
-/// with zeros by hand, and eight side by side at 56 MB, against 384 MB.
-/// Smaller files, and allocators that hand a freed block back and zero it
-/// (measured 2026-11-18 on macOS: a 100 MB RAF's preview peaks at 111 MB
-/// either way), take the file's size, as the file read whole does: what
-/// reading in pieces saves there is the reading.
+/// A buffer the size of the file, filled where the file has been read: a
+/// mapping of its own, whose pages stay the system's zero pages, taking no
+/// memory, until they are written. An allocator's zeroed block doesn't do:
+/// one that hands a freed block back zeroes it by writing (macOS's does,
+/// measured 2026-12-11), which keeps all of it resident from the second
+/// file on. Eight threads reading the headers and previews of 40–55 MB ARW,
+/// CR3 and RAF files in pieces kept 400–970 MB that way, and 14–106 MB
+/// mapped. Where nothing can be mapped (WebAssembly), it is the allocator's
+/// zeroed block.
 struct Sparse<R: Read + Seek> {
     file: R,
-    bytes: Vec<u8>,
+    bytes: Zeroed,
     /// The ranges read, as start and end, sorted and apart.
     filled: Vec<(u64, u64)>,
     read: u64,
@@ -343,11 +342,16 @@ impl<R: Read + Seek> Sparse<R> {
             return None;
         }
         let len = usize::try_from(len).ok()?;
-        // Asked for first, so a file too large for memory is read whole (and
-        // refused there) rather than ending the process: `vec!` aborts when
-        // it can't allocate.
-        Vec::<u8>::new().try_reserve_exact(len).ok()?;
-        let bytes = vec![0; len];
+        let bytes = match memmap2::MmapMut::map_anon(len) {
+            Ok(map) => Zeroed::Mapped(map),
+            Err(_) => {
+                // Asked for first, so a file too large for memory is read
+                // whole (and refused there) rather than ending the process:
+                // `vec!` aborts when it can't allocate.
+                Vec::<u8>::new().try_reserve_exact(len).ok()?;
+                Zeroed::Allocated(vec![0; len])
+            }
+        };
         Some(Self {
             file,
             bytes,
@@ -444,6 +448,31 @@ impl<R: Read + Seek> Sparse<R> {
             }
         }
         self.filled = merged;
+    }
+}
+
+/// [`Sparse`]'s buffer.
+enum Zeroed {
+    Mapped(memmap2::MmapMut),
+    Allocated(Vec<u8>),
+}
+
+impl std::ops::Deref for Zeroed {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Mapped(map) => map,
+            Self::Allocated(bytes) => bytes,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Zeroed {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match self {
+            Self::Mapped(map) => map,
+            Self::Allocated(bytes) => bytes,
+        }
     }
 }
 
