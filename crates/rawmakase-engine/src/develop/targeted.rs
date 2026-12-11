@@ -192,7 +192,8 @@ impl PointCurveDrag {
 
     /// Sets the dragged channel's point curve to `start`'s with the target point
     /// moved vertically by `amount` (0–1 output units), and turns the Tone Curve
-    /// panel on when the curve changes.
+    /// panel on when the curve changes. With no change, the curve and panel are
+    /// `start`'s.
     pub fn apply(&self, start: &Recipe, amount: f32, r: &mut Recipe) {
         let start_curve = point_curve(start, self.channel);
         let raw_y = (self.start_output + amount).clamp(0., 1.);
@@ -201,8 +202,13 @@ impl PointCurveDrag {
         } else {
             raw_y
         };
-        if self.added && (y - self.start_output).abs() < 1e-6 {
+        // Back where it started (or not moved yet): the curve and the panel as
+        // they were. Moving a point would turn the panel on and make a legacy
+        // straight-segment curve smooth, which would be an edit nobody made.
+        if (y - self.start_output).abs() < 1e-6 {
             *point_curve_mut(r, self.channel) = start_curve.clone();
+            r.panels
+                .set(Panel::ToneCurve, start.panels.state(Panel::ToneCurve));
             return;
         }
         r.panels.set(Panel::ToneCurve, PanelState::On);
@@ -597,6 +603,35 @@ mod tests {
         second.apply(&lifted, -0.1, &mut lowered);
         assert_eq!(lowered.curve.points.len(), 3);
         assert!(lowered.curve.points[1][1] < lifted.curve.points[1][1]);
+    }
+
+    /// A drag that comes back to where it started leaves the edit as it was: the
+    /// panel off, a legacy straight-segment curve not made smooth, no point added.
+    #[test]
+    fn a_point_drag_back_where_it_started_changes_nothing() {
+        let mut r = Recipe::default();
+        r.panels.set(Panel::ToneCurve, PanelState::Off);
+        r.curve.points = vec![[0., 0.], [0.6, 0.6], [1., 1.]];
+        r.curve.smooth = false;
+        let s = TargetSample {
+            curve_input: [0.6; 3],
+            ..sample([0.6, 0., 0.])
+        };
+        let existing = PointCurveDrag::new(0, &s, &r);
+        assert!(!existing.added);
+        let elsewhere = TargetSample {
+            curve_input: [0.3; 3],
+            ..s
+        };
+        let added = PointCurveDrag::new(0, &elsewhere, &r);
+        assert!(added.added);
+        for drag in [existing, added] {
+            let mut moved = r.clone();
+            drag.apply(&r, 0.1, &mut moved);
+            assert_ne!(moved, r);
+            drag.apply(&r, 0., &mut moved);
+            assert_eq!(moved, r, "{drag:?}");
+        }
     }
 
     #[test]

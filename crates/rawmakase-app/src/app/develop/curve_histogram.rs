@@ -64,9 +64,20 @@ impl PartialEq for Key {
 /// The measured Tone Curve input: its histogram and the rendered `CurveInput`
 /// frame it was counted from, so hovering over the photo can place the pointer's
 /// tone on the curve without rendering again.
-pub struct CurveInput {
-    pub histogram: Histogram,
-    pub frame: Rendered,
+struct CurveInput {
+    histogram: Histogram,
+    frame: Rendered,
+}
+
+/// What the Tone Curve panel shows while a key is asked for
+/// ([`CurveHistograms::shown_input`]).
+pub struct ShownInput<'a> {
+    /// The key's histogram, or an earlier edit's of the same photo while it
+    /// renders.
+    pub histogram: &'a Histogram,
+    /// The key's own frame, and only its own: an earlier edit's may be cropped,
+    /// rotated or exposed differently, so its pixels don't sit under the pointer.
+    pub frame: Option<&'a Rendered>,
 }
 
 struct Measured {
@@ -171,9 +182,9 @@ impl CurveHistograms {
         }
     }
     /// Asks for `key`'s input and returns what shows meanwhile: `key`'s own, or
-    /// an earlier edit's of the same photo while it renders; `None` before any of
-    /// this photo, and after a failure.
-    pub fn shown_input(&mut self, key: Key, image: Arc<CameraImage>) -> Option<&CurveInput> {
+    /// an earlier edit's histogram of the same photo while it renders; `None`
+    /// before any of this photo, and after a failure.
+    pub fn shown_input(&mut self, key: Key, image: Arc<CameraImage>) -> Option<ShownInput<'_>> {
         self.collect();
         // Another photo's is never shown, so it isn't kept either.
         if self
@@ -183,12 +194,16 @@ impl CurveHistograms {
         {
             self.measured = None;
         }
+        let current = self.measured.as_ref().is_some_and(|m| m.key == key);
         self.request(key, image);
-        self.measured.as_ref().map(|m| &m.input)
+        self.measured.as_ref().map(|m| ShownInput {
+            histogram: &m.input.histogram,
+            frame: current.then_some(&m.input.frame),
+        })
     }
     /// As [`Self::shown_input`], returning only its histogram.
     pub fn shown(&mut self, key: Key, image: Arc<CameraImage>) -> Option<&Histogram> {
-        self.shown_input(key, image).map(|input| &input.histogram)
+        self.shown_input(key, image).map(|input| input.histogram)
     }
     /// Sets whether the Tone Curve histogram is currently shown. When hidden
     /// (`false`: panel closed, Develop left, photo closed or still opening),
@@ -386,6 +401,31 @@ mod tests {
         let replaced = photo();
         let other = Key::new(&replaced, &Recipe::default(), None);
         assert!(h.shown(other, replaced).is_none());
+    }
+
+    /// Only the asked-for edit's own frame is handed out for reading the pixel
+    /// under the pointer: an earlier edit's (another crop, say) stands in for the
+    /// histogram alone while the new one renders.
+    #[test]
+    fn only_the_edits_own_frame_is_read_under_the_pointer() {
+        let image = photo();
+        let mut h = CurveHistograms::new(crate::app::shell::host::noop_wake());
+        let _ = h.worker.stop();
+        let a = Key::new(&image, &Recipe::default(), None);
+        h.shown_input(a.clone(), image.clone());
+        *h.done.lock().unwrap() = Some((1, Ok(measured(&a, 1))));
+        assert!(h.shown_input(a, image.clone()).unwrap().frame.is_some());
+        let cropped = Recipe {
+            crop: [0., 0., 0.5, 1.],
+            ..Default::default()
+        };
+        let b = Key::new(&image, &cropped, None);
+        let shown = h.shown_input(b.clone(), image.clone()).unwrap();
+        assert_eq!(shown.histogram.bins[0][1], 1, "A's histogram stands in");
+        assert!(shown.frame.is_none(), "but not A's pixels");
+        *h.done.lock().unwrap() = Some((2, Ok(measured(&b, 2))));
+        let shown = h.shown_input(b, image).unwrap();
+        assert_eq!(shown.frame.unwrap().pixels[0], [2. / 255.; 3]);
     }
 
     /// Hiding the panel cancels the render and lets go of the photo's key,

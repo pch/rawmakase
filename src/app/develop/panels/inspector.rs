@@ -879,9 +879,11 @@ impl Editor {
                         curve_histograms.shown_input(key, image)
                     });
                     panels::tone_curve::CurveBackdrop {
-                        histogram: shown.map_or(output_histogram, |input| input.histogram.bins),
+                        histogram: shown
+                            .as_ref()
+                            .map_or(output_histogram, |input| input.histogram.bins),
                         hover_rgb: shown.and_then(|input| {
-                            crate::app::develop::sample_points::color_at(&input.frame, hover_at?)
+                            crate::app::develop::sample_points::color_at(input.frame?, hover_at?)
                         }),
                     }
                 },
