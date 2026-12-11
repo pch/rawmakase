@@ -319,7 +319,7 @@ pub fn develop(
     develop_with_filters(recipe, image, edge, None, backend, cancel)
 }
 /// Like [`develop`], applying captured resolved extension filters when present.
-pub fn develop_with_filters(
+pub(crate) fn develop_with_filters(
     recipe: &mut Recipe,
     image: &crate::camera_data::CameraImage,
     edge: u32,

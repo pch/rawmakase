@@ -1,0 +1,70 @@
+[extension]
+id = "dev.rawmakase.example-film-halation"
+name = "Film Halation (Example)"
+version = "0.1.0"
+rawmakase = ">=0.13, <1.0"
+api = 5
+description = "Reference multi-pass downsampled highlight halation filter (test-only, never bundled)."
+
+[[filter]]
+id = "halation"
+name = "Film Halation"
+description = "Red-orange highlight scatter modeled with a 1/4-resolution separable Gaussian blur."
+stage = "display"
+scope = "global"
+hdr = true
+params-version = 1
+gpu = "filters/halation.wgsl"
+cpu = "filters/halation.wasm"
+buffers = ["bright", "blur_h", "blur_v"]
+
+[[filter.pass]]
+entry = "extract_bright"
+kind = "point"
+scale-div = 1
+inputs = ["src"]
+output = "bright"
+
+[[filter.pass]]
+entry = "blur_h"
+kind = "horizontal"
+reach = 12
+scale-div = 4
+inputs = ["bright"]
+output = "blur_h"
+
+[[filter.pass]]
+entry = "blur_v"
+kind = "vertical"
+reach = 12
+scale-div = 4
+inputs = ["blur_h"]
+output = "blur_v"
+
+[[filter.pass]]
+entry = "composite"
+kind = "point"
+scale-div = 1
+inputs = ["src", "blur_v"]
+output = "dst"
+
+[[filter.param]]
+id = "amount"
+name = "Amount"
+control = { slider = [0.0, 100.0] }
+default = 45.0
+step = 1.0
+unit = "%"
+
+[[filter.param]]
+id = "threshold"
+name = "Threshold"
+control = { slider = [0.2, 2.0] }
+default = 0.8
+step = 0.05
+
+[[filter.param]]
+id = "tint"
+name = "Halation Tint"
+control = "color"
+default = [1.0, 0.25, 0.05]

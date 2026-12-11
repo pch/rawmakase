@@ -47,7 +47,7 @@ impl EditSource {
     /// The source of a saved RAWmakase recipe with captured resolved extension
     /// filters (`None` when the recipe uses no filters, preserving existing
     /// preview cache tags bit-identically).
-    pub fn saved_with_filters(
+    pub(crate) fn saved_with_filters(
         recipe: Recipe,
         filters: Option<&crate::app::extensions::filters::FilterHost>,
     ) -> Self {
@@ -66,7 +66,7 @@ impl EditSource {
         })
     }
     /// Captured resolved extension filters for this edit, if any.
-    pub fn resolved_filters(&self) -> Option<&Arc<crate::develop::filters::ResolvedFilters>> {
+    pub(crate) fn resolved_filters(&self) -> Option<&Arc<crate::develop::filters::ResolvedFilters>> {
         match self {
             Self::Recipe(saved) => saved.filters.as_ref(),
             _ => None,
@@ -85,7 +85,7 @@ impl EditSource {
         Self::of_with_filters(edit, None)
     }
     /// Like [`Self::of`], attaching a resolved filter cache tag when `recipe.has_filters()`.
-    pub fn of_with_filters(
+    pub(crate) fn of_with_filters(
         edit: crate::catalog::PreviewEdit,
         filters: Option<&crate::app::extensions::filters::FilterHost>,
     ) -> Option<Self> {

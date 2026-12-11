@@ -1,0 +1,73 @@
+[extension]
+id = "dev.rawmakase.example-portrait-skin"
+name = "Portrait Skin (Example)"
+version = "0.1.0"
+rawmakase = ">=0.13, <1.0"
+api = 5
+description = "Reference masked Oklab skin smoothing, even-tone, and hue shift filter (test-only, never bundled)."
+
+[[filter]]
+id = "even-tone"
+name = "Skin Even Tone"
+description = "Mask-normalized Oklab skin evenness, subtle smoothing, and hue shift with zero cross-boundary bleeding."
+stage = "display"
+scope = "mask"
+mask-blend = "kernel"
+hdr = true
+params-version = 1
+gpu = "filters/even_tone.wgsl"
+cpu = "filters/even_tone.wasm"
+buffers = ["premul", "blur_h", "blur_v"]
+
+[[filter.pass]]
+entry = "to_premul_lab"
+kind = "point"
+scale-div = 1
+inputs = ["src"]
+output = "premul"
+
+[[filter.pass]]
+entry = "blur_h"
+kind = "horizontal"
+reach = 8
+scale-div = 2
+inputs = ["premul"]
+output = "blur_h"
+
+[[filter.pass]]
+entry = "blur_v"
+kind = "vertical"
+reach = 8
+scale-div = 2
+inputs = ["blur_h"]
+output = "blur_v"
+
+[[filter.pass]]
+entry = "composite"
+kind = "point"
+scale-div = 1
+inputs = ["src", "blur_v"]
+output = "dst"
+
+[[filter.param]]
+id = "smoothing"
+name = "Smoothing"
+control = { slider = [0.0, 100.0] }
+default = 35.0
+step = 1.0
+unit = "%"
+
+[[filter.param]]
+id = "evenness"
+name = "Even Tone"
+control = { slider = [0.0, 100.0] }
+default = 50.0
+step = 1.0
+unit = "%"
+
+[[filter.param]]
+id = "hue-shift"
+name = "Hue Shift"
+control = "angle"
+default = 0.0
+unit = "°"

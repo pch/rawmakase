@@ -36,10 +36,8 @@ fn writing(path: &Path) -> Result<Connection> {
 fn an_unsupported_version_is_refused_with_the_file_unchanged() -> Result<()> {
     let (_dir, path) = ready()?;
     // One past the newest this release opens (8, which supports extension filters).
-    Connection::open(&path)?.execute_batch(&format!(
-        "PRAGMA user_version={}",
-        super::db::NEWEST + 1
-    ))?;
+    Connection::open(&path)?
+        .execute_batch(&format!("PRAGMA user_version={}", super::db::NEWEST + 1))?;
     let before = std::fs::read(&path)?;
     let error = Catalog::open_as(&path, &computer("linux")).err().unwrap();
     assert!(

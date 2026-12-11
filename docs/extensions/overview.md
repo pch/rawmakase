@@ -1,24 +1,28 @@
 # Extensions
 
-Status: Current; phases 1 to 3 of the [design](../extensions-plan.md) are built. The manifest,
+Status: Current; phases 1 to 4 of the [design](../extensions-plan.md) are built. The manifest,
 packages, installation, `extensions.json`, the extension protocol, the SDK and
 `cargo rawmakase` exist, and the app runs extensions: it supervises their
 programs, and has Preferences > Extensions, their commands, settings and
 panels, reads and proposals with target tokens, control adapters, the app's
-own and externally launched ones, mask generators (`api = 2`), and photo
-sources, retouch generators and secret settings (`api = 3`), and export
-destinations (`api = 4`); experimental AI Remove uses retouch generators and
-secret settings. MCP, MIDI and AI Masks are bundled extensions; AI
-Remove is listed for installing but not bundled.
+own and externally launched ones, mask generators (`api = 2`), photo
+sources, retouch generators and secret settings (`api = 3`), export
+destinations (`api = 4`), and GPU WGSL + CPU WASM pixel filters including
+masked filters (`api = 5`, [filter guide](filters.md)); experimental AI Remove
+uses retouch generators and secret settings. MCP, MIDI and AI Masks are bundled
+extensions; AI Remove is listed for installing but not bundled.
 
 An **extension** adds to RAWmakase without changing it: commands, settings,
 panels of controls the app draws, control adapters (a MIDI device, an MCP
 server), mask generators, photo sources (a watched folder, a tethered
-camera) and export destinations (a web gallery, an upload). It is a package with one manifest, `rawmakase-extension.toml`
+camera), export destinations (a web gallery, an upload), and pixel-processing
+[filters](filters.md) (global Develop filters and mask-attached local filters).
+It is a package with one manifest, `rawmakase-extension.toml`
 ([reference](manifest.md)), and usually a **program**: one native executable
 that runs as its own process and talks to the app over the
-[extension protocol](protocol.md). Extensions are written in Rust with the SDK,
-`rawmakase-extension`, and packaged with `cargo rawmakase`
+[extension protocol](protocol.md) (filter-only extensions need no program and
+ship as platform-independent `-any.rmext` packages). Extensions are written in
+Rust with the SDK, `rawmakase-extension`, and packaged with `cargo rawmakase`
 ([publishing](publishing.md)).
 
 ## Trust

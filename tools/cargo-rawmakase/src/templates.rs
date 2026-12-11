@@ -5,9 +5,17 @@
 /// extension supports the minor version it was made for.
 pub(crate) const DEFAULT_RANGE: &str = ">=0.4, <0.5";
 
+/// What `cargo rawmakase new --template` generates.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Command,
+    ControlAdapter,
+    Filter,
+}
+
 /// The new extension's files: (path, contents).
 pub(crate) fn files(
-    adapter: bool,
+    kind: Kind,
     name: &str,
     id: &str,
     rawmakase: &str,
@@ -22,6 +30,9 @@ pub(crate) fn files(
         })
         .collect::<Vec<_>>()
         .join(" ");
+    if kind == Kind::Filter {
+        return filter_files(name, &title, id, rawmakase);
+    }
     let common = format!(
         r#"[extension]
 id = "{id}"
@@ -32,7 +43,7 @@ api = 1
 description = "What {title} does, in a sentence or two."
 "#
     );
-    let (manifest, main) = if adapter {
+    let (manifest, main) = if kind == Kind::ControlAdapter {
         (
             format!(
                 r#"{common}
@@ -86,6 +97,109 @@ serde_json = "1"
         (".gitignore", "/target\n".to_string()),
     ]
 }
+
+fn filter_files(name: &str, title: &str, id: &str, rawmakase: &str) -> Vec<(&'static str, String)> {
+    let manifest = format!(
+        r#"[extension]
+id = "{id}"
+name = "{title}"
+version = "0.1.0"
+rawmakase = "{rawmakase}"
+api = 5
+description = "Non-destructive GPU + CPU pixel filter ({title})."
+
+[[filter]]
+id = "{name}"
+name = "{title}"
+stage = "display"
+scope = "both"
+mask-blend = "auto"
+hdr = true
+params-version = 1
+kind = "point"
+gpu = "filters/{name}.wgsl"
+cpu = "filters/{name}.wasm"
+
+[[filter.param]]
+id = "amount"
+name = "Amount"
+control = {{ slider = [0.0, 100.0] }}
+default = 50.0
+step = 1.0
+unit = "%"
+"#
+    );
+    let cargo = format!(
+        r#"[package]
+name = "{name}"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rawmakase-extension = {{ git = "https://github.com/pch/rawmakase" }}
+"#
+    );
+    let cargo_config = r#"[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]
+"#
+    .to_string();
+    let wgsl_path: &'static str = Box::leak(format!("filters/{name}.wgsl").into_boxed_str());
+    vec![
+        ("Cargo.toml", cargo),
+        (".cargo/config.toml", cargo_config),
+        (rawmakase_extension_protocol::manifest::FILE, manifest),
+        ("src/lib.rs", FILTER_LIB_RS.to_string()),
+        (wgsl_path, FILTER_WGSL.to_string()),
+        (".gitignore", "/target\nfilters/*.wasm\n".to_string()),
+    ]
+}
+
+const FILTER_LIB_RS: &str = r#"//! CPU WASM kernel for a RAWmakase extension filter (`api = 5`).
+use rawmakase_extension::filter::{FilterCtx, mix, oklab_to_rec2020, rec2020_to_oklab};
+
+#[repr(C)]
+pub struct Params {
+    pub amount: f32,
+}
+
+fn apply_pass(
+    _pass_index: u32,
+    _ctx: &FilterCtx,
+    p: &Params,
+    in0: &[[f32; 4]],
+    _in1: Option<&[[f32; 4]]>,
+    _in2: Option<&[[f32; 4]]>,
+    _mask: Option<&[f32]>,
+    out: &mut [[f32; 4]],
+) -> i32 {
+    let k = (p.amount / 100.0).clamp(0.0, 1.0);
+    for (src, dst) in in0.iter().zip(out.iter_mut()) {
+        let lab = rec2020_to_oklab([src[0], src[1], src[2]]);
+        let warm = oklab_to_rec2020([lab[0], lab[1] + 0.02 * k, lab[2] + 0.03 * k]);
+        dst[0] = mix(src[0], warm[0], k);
+        dst[1] = mix(src[1], warm[1], k);
+        dst[2] = mix(src[2], warm[2], k);
+        dst[3] = 1.0;
+    }
+    0
+}
+
+rawmakase_extension::export_filter!(Params, apply_pass);
+"#;
+
+const FILTER_WGSL: &str = r#"// GPU WGSL kernel matching src/lib.rs bit-for-bit.
+// Host injects FilterCtx (`ctx`), `p: Params`, `sample_in0`, and Oklab helpers.
+fn apply(src: vec4<f32>) -> vec4<f32> {
+    let k = clamp(p.amount / 100.0, 0.0, 1.0);
+    let lab = rec2020_to_oklab(src.rgb);
+    let warm = oklab_to_rec2020(vec3<f32>(lab.x, lab.y + 0.02 * k, lab.z + 0.03 * k));
+    return vec4<f32>(mix(src.rgb, warm, k), 1.0);
+}
+"#;
 
 const COMMAND_MAIN: &str = r#"//! A RAWmakase extension with one command.
 use rawmakase_extension::protocol::method::{CommandRun, Level};

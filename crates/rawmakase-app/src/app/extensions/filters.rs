@@ -73,7 +73,13 @@ struct Inner {
     descriptors: BTreeMap<(String, String), FilterDescriptor>,
     cache: HashMap<CacheKey, CachedEntry>,
     /// Last synced snapshot fingerprint so redundant reloads don't bump `generation`.
-    last_signature: Vec<(String, bool, Option<String>, String, Vec<Option<SystemTime>>)>,
+    last_signature: Vec<(
+        String,
+        bool,
+        Option<String>,
+        String,
+        Vec<Option<SystemTime>>,
+    )>,
 }
 
 /// Thread-safe host owner of compiled extension filters, shared across Develop,
@@ -91,7 +97,7 @@ impl Default for FilterHost {
 }
 
 impl FilterHost {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             inner: Arc::new(RwLock::new(Inner {
                 registry: FilterRegistry::new(),
@@ -115,7 +121,7 @@ impl FilterHost {
     /// Loads pure-data kernels from both enabled and disabled extensions (never starting
     /// any extension program), reuses unchanged compiled modules across reloads, and
     /// clears GPU-disable state automatically whenever a filter's `content_digest` changes.
-    pub fn sync_from_extensions(&self, extensions: &[Extension]) -> bool {
+    pub(crate) fn sync_from_extensions(&self, extensions: &[Extension]) -> bool {
         let mut sig = Vec::new();
         for ext in extensions {
             if ext.manifest.filters.is_empty() {
@@ -276,21 +282,6 @@ impl FilterHost {
         Arc::new(resolved)
     }
 
-    /// Returns a thread-safe resolver closure for `rawmakase-export` and `rawmakase-cli`.
-    pub fn make_resolver(&self) -> Arc<dyn Fn(&Recipe) -> Arc<ResolvedFilters> + Send + Sync> {
-        let host = self.clone();
-        Arc::new(move |recipe| host.resolve(recipe))
-    }
-
-    /// Returns `Some(cache_key)` when `recipe.has_filters()`, or `None` for filterless
-    /// recipes (keeping filterless Library preview cache tags 100% unchanged).
-    pub fn preview_filter_tag(&self, recipe: &Recipe) -> Option<[u8; 32]> {
-        if !recipe.has_filters() {
-            return None;
-        }
-        Some(self.resolve(recipe).cache_key())
-    }
-
     /// Lists installed, enabled, valid filters available to add for `scope`.
     pub fn available_for_scope(&self, scope: FilterScope) -> Vec<FilterDescriptor> {
         let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
@@ -395,7 +386,7 @@ impl FilterHost {
 
     /// Summarizes the highest-severity notice for a photo's recipe (for Library grid &
     /// filmstrip badges). Returns `None` when all active filters are healthy & enabled.
-    pub fn badge_for_recipe(&self, recipe: &Recipe) -> Option<FilterNotice> {
+    pub(crate) fn badge_for_recipe(&self, recipe: &Recipe) -> Option<FilterNotice> {
         if !recipe.has_filters() {
             return None;
         }
@@ -410,11 +401,8 @@ impl FilterHost {
 
     /// Test helper: directly inserts an in-memory descriptor and compiled filter (for UI
     /// `shots_` and lifecycle tests without writing `.wasm`/`.wgsl` files to a real store).
-    pub fn register_for_test(
-        &self,
-        desc: FilterDescriptor,
-        compiled: Option<CompiledFilter>,
-    ) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn register_for_test(&self, desc: FilterDescriptor, compiled: Option<CompiledFilter>) {
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         let rt_status = match &desc.state {
             FilterExtensionState::Enabled => ExtensionStatus::Enabled {
@@ -448,7 +436,7 @@ fn file_mtime(path: &Path) -> Option<SystemTime> {
 }
 
 /// Generates a unique `instance_id` and deterministic non-zero `seed` for a new filter instance.
-pub fn new_filter_instance(desc: &FilterDescriptor) -> FilterInstance {
+pub(crate) fn new_filter_instance(desc: &FilterDescriptor) -> FilterInstance {
     let mut params = BTreeMap::new();
     for p in &desc.spec.params {
         params.insert(p.id.clone(), p.default.clone());
@@ -500,9 +488,7 @@ pub fn remove_global_filter(recipe: &mut Recipe, instance_id: &str) -> bool {
     };
     recipe.filters.remove(pos);
     if recipe.filters.is_empty() {
-        recipe
-            .panels
-            .set(Panel::ExtensionFilters, PanelState::On);
+        recipe.panels.set(Panel::ExtensionFilters, PanelState::On);
     }
     true
 }

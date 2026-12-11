@@ -112,7 +112,12 @@ fn sample_film_look_descriptor() -> FilterDescriptor {
                     id: "tone".into(),
                     name: "Response Curve".into(),
                     control: FilterParamControl::Curve,
-                    default: serde_json::json!([[0.0, 0.0], [0.25, 0.21], [0.75, 0.80], [1.0, 1.0]]),
+                    default: serde_json::json!([
+                        [0.0, 0.0],
+                        [0.25, 0.21],
+                        [0.75, 0.80],
+                        [1.0, 1.0]
+                    ]),
                     step: None,
                     unit: None,
                     centred: false,
@@ -250,8 +255,16 @@ fn extension_filters_card_alignment_and_bounds() {
     );
     let look = sample_film_look_descriptor();
     let grain = sample_grain_descriptor();
-    editor.core.extensions.filters.register_for_test(look.clone(), None);
-    editor.core.extensions.filters.register_for_test(grain.clone(), None);
+    editor
+        .core
+        .extensions
+        .filters
+        .register_for_test(look.clone(), None);
+    editor
+        .core
+        .extensions
+        .filters
+        .register_for_test(grain.clone(), None);
 
     let mut recipe = editor.core.document.edit.recipe().clone();
     add_global_filter(&mut recipe, &look).unwrap();

@@ -707,6 +707,7 @@ dependencies = [
  "clap",
  "rawmakase-extension-protocol",
  "rawmakase-extensions",
+ "rawmakase-filter-kernel",
  "rawmakase-protocol",
  "semver",
  "tempfile",

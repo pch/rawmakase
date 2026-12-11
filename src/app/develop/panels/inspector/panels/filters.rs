@@ -45,23 +45,20 @@ pub(in crate::app::develop::panels::inspector) fn show(
     let mut switch = PanelSwitch::new(r, Panel::ExtensionFilters);
     let reset = switched_section(ui, step, "Filters", &mut switch.state, |ui, step| {
         let available = host.available_for_scope(FilterScope::Global);
-        if let Some(desc) =
-            add_filter_picker(ui, ui.make_persistent_id("global-add-filter"), &available, palette)
-            && add_global_filter(r, &desc).is_ok()
+        if let Some(desc) = add_filter_picker(
+            ui,
+            ui.make_persistent_id("global-add-filter"),
+            &available,
+            palette,
+        ) && add_global_filter(r, &desc).is_ok()
         {
             step.name(format!("Add Filter {}", desc.spec.name), String::new());
         }
         if !r.filters.is_empty() {
             ui.add_space(space::S);
-            if let Some(act) = draw_filter_list(
-                ui,
-                step,
-                ListTarget::Global,
-                r,
-                host,
-                notices,
-                palette,
-            ) {
+            if let Some(act) =
+                draw_filter_list(ui, step, ListTarget::Global, r, host, notices, palette)
+            {
                 action = Some(act);
             }
         }
@@ -226,33 +223,25 @@ fn add_filter_picker(
     ui.horizontal(|ui| {
         let btn = ui.add_enabled(
             !available.is_empty(),
-            egui::Button::new(
-                egui::RichText::new("+ Add Filter").size(text::SMALL),
-            )
-            .min_size(Vec2::new(0., size::CONTROL)),
+            egui::Button::new(egui::RichText::new("+ Add Filter").size(text::SMALL))
+                .min_size(Vec2::new(0., size::CONTROL)),
         );
         if !available.is_empty() {
-            egui::Popup::menu(&btn)
-                .id(popup_id)
-                .show(|ui| {
-                    ui.set_min_width(200.);
-                    for desc in available {
-                        let stage = match desc.spec.stage {
-                            rawmakase_extensions::protocol::manifest::FilterStage::Display => {
-                                "Display"
-                            }
-                            rawmakase_extensions::protocol::manifest::FilterStage::Finish => {
-                                "Finish"
-                            }
-                        };
-                        let label = format!("{}  ({stage})", desc.spec.name);
-                        let resp = ui.button(&label).on_hover_text(&desc.extension_name);
-                        if resp.clicked() {
-                            picked = Some(desc.clone());
-                            ui.close();
-                        }
+            egui::Popup::menu(&btn).id(popup_id).show(|ui| {
+                ui.set_min_width(200.);
+                for desc in available {
+                    let stage = match desc.spec.stage {
+                        rawmakase_extensions::protocol::manifest::FilterStage::Display => "Display",
+                        rawmakase_extensions::protocol::manifest::FilterStage::Finish => "Finish",
+                    };
+                    let label = format!("{}  ({stage})", desc.spec.name);
+                    let resp = ui.button(&label).on_hover_text(&desc.extension_name);
+                    if resp.clicked() {
+                        picked = Some(desc.clone());
+                        ui.close();
                     }
-                });
+                }
+            });
         } else {
             ui.label(
                 egui::RichText::new("No filter extensions enabled")
@@ -319,10 +308,15 @@ fn draw_filter_list(
             next_stage == instance_snapshot.stage
         };
 
-        let desc = host.descriptor(&instance_snapshot.extension_id, &instance_snapshot.filter_id);
+        let desc = host.descriptor(
+            &instance_snapshot.extension_id,
+            &instance_snapshot.filter_id,
+        );
         let title = desc
             .as_ref()
-            .map_or(instance_snapshot.filter_id.as_str(), |d| d.spec.name.as_str())
+            .map_or(instance_snapshot.filter_id.as_str(), |d| {
+                d.spec.name.as_str()
+            })
             .to_owned();
 
         // Highest-priority notice for this instance: runtime/migration fault first,
@@ -370,7 +364,11 @@ fn draw_filter_list(
                         step.name(
                             format!(
                                 "{} {title}",
-                                if instance_mut.enabled { "Enable" } else { "Disable" }
+                                if instance_mut.enabled {
+                                    "Enable"
+                                } else {
+                                    "Disable"
+                                }
                             ),
                             String::new(),
                         );
@@ -426,22 +424,10 @@ fn draw_filter_list(
                     if icon_btn(ui, "rm", "×", &format!("Remove {title}"), true) {
                         op = Some(CardOp::Remove(idx));
                     }
-                    if icon_btn(
-                        ui,
-                        "rst",
-                        "↺",
-                        &format!("Reset {title}"),
-                        desc.is_some(),
-                    ) {
+                    if icon_btn(ui, "rst", "↺", &format!("Reset {title}"), desc.is_some()) {
                         op = Some(CardOp::Reset(idx));
                     }
-                    if icon_btn(
-                        ui,
-                        "dn",
-                        "↓",
-                        &format!("Move {title} Down"),
-                        can_move_down,
-                    ) {
+                    if icon_btn(ui, "dn", "↓", &format!("Move {title} Down"), can_move_down) {
                         op = Some(CardOp::MoveDown(idx));
                     }
                     if icon_btn(ui, "up", "↑", &format!("Move {title} Up"), can_move_up) {
@@ -463,11 +449,8 @@ fn draw_filter_list(
                         Pos2::new(right - space::XS - pill_w * 0.5, cy),
                         Vec2::new(pill_w, 16.),
                     );
-                    ui.painter().rect_filled(
-                        pill_rect,
-                        radius::SMALL,
-                        palette.tone(Tone::WELL),
-                    );
+                    ui.painter()
+                        .rect_filled(pill_rect, radius::SMALL, palette.tone(Tone::WELL));
                     ui.painter().galley(
                         Pos2::new(
                             pill_rect.center().x - pill_galley.size().x * 0.5,
@@ -506,9 +489,7 @@ fn draw_filter_list(
                     // 2. Status banner (for disabled, missing, incompatible, HDR-unsupported, failed).
                     if let Some(notice) = &notice {
                         ui.add_space(space::XS);
-                        if let Some(banner_op) =
-                            draw_status_banner(ui, notice, idx, palette)
-                        {
+                        if let Some(banner_op) = draw_status_banner(ui, notice, idx, palette) {
                             op = Some(banner_op);
                         }
                     }
@@ -525,7 +506,10 @@ fn draw_filter_list(
                                 | FilterNoticeKind::MigrationFailed
                         )
                     );
-                    if can_edit_params && let Some(d) = &desc && !d.spec.params.is_empty() {
+                    if can_edit_params
+                        && let Some(d) = &desc
+                        && !d.spec.params.is_empty()
+                    {
                         ui.add_space(space::XS);
                         ui.add_enabled_ui(instance_mut.enabled, |ui| {
                             draw_filter_params(
@@ -768,10 +752,8 @@ fn draw_status_banner(
                 }
                 if ui
                     .add(
-                        egui::Button::new(
-                            egui::RichText::new("Remove effect").size(text::MICRO),
-                        )
-                        .min_size(Vec2::new(0., size::CONTROL)),
+                        egui::Button::new(egui::RichText::new("Remove effect").size(text::MICRO))
+                            .min_size(Vec2::new(0., size::CONTROL)),
                     )
                     .clicked()
                 {
@@ -1123,8 +1105,14 @@ fn draw_curve_control(
         let f = i as f32 / 4.0;
         let x = rect.left() + f * rect.width();
         let y = rect.top() + f * rect.height();
-        painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], grid_stroke);
-        painter.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], grid_stroke);
+        painter.line_segment(
+            [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
+            grid_stroke,
+        );
+        painter.line_segment(
+            [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+            grid_stroke,
+        );
     }
     painter.line_segment(
         [rect.left_bottom(), rect.right_top()],

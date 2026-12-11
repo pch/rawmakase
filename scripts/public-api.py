@@ -36,7 +36,7 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # measured count (+ small cross-platform margin for OS-specific `platform`
 # items) so it acts as a ratchet as internal submodules narrow behind frontend
 # adapters.
-APP_ITEM_BUDGET = 4194
+APP_ITEM_BUDGET = 4240
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (

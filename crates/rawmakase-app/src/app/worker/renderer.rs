@@ -441,8 +441,9 @@ impl Shown {
         }
         match &self.out {
             // Pixels rendered unjudged serve only a job that judges nothing either.
-            Shot::Pixels(out, judged_) => (self.judged || !judged(job))
-                .then(|| CachedHit::Pixels(out.clone(), judged_.clone(), self.filter_notices.clone())),
+            Shot::Pixels(out, judged_) => (self.judged || !judged(job)).then(|| {
+                CachedHit::Pixels(out.clone(), judged_.clone(), self.filter_notices.clone())
+            }),
             Shot::Frame {
                 sdr,
                 navigator,
@@ -759,123 +760,124 @@ fn render(
             )
         };
         // CPU pixels: display bytes, overlays and reduced copies here, off the UI thread.
-        let publish_pixels = |out: crate::rendered::Rendered,
-                              judged: crate::rendered::Judged,
-                              stage: RenderStage,
-                              gpu: bool,
-                              filter_notices: Vec<develop::filters::FilterNotice>| {
-            if job.cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            // A sharpening view is drawn before anything else reads the pixels,
-            // from the render with its margin, then both are cropped to the region.
-            let (out, view) = match (job.overlay, sharpened.as_ref()) {
-                (Overlay::Sharpening(view), Some(edit)) => {
-                    // Output pixels per pixel of the photo: a region is at 100%
-                    // of the decoded image, a Fit reduced from it.
-                    let decoded = develop::Geometry::new(&job.image, &job.recipe, 0).width;
-                    let reduced = match job.region {
-                        Some(_) => 1.,
-                        None => out.width as f32 / decoded.max(1) as f32,
-                    };
-                    let scale = job.image.photo_scale() * reduced;
-                    let rgb = develop::sharpening::preview(&out, edit, view, scale);
-                    match inner {
-                        Some(area) => (crop(&out, area), Some(crop_rgb(&rgb, out.width, area))),
-                        None => (out, Some(rgb)),
-                    }
+        let publish_pixels =
+            |out: crate::rendered::Rendered,
+             judged: crate::rendered::Judged,
+             stage: RenderStage,
+             gpu: bool,
+             filter_notices: Vec<develop::filters::FilterNotice>| {
+                if job.cancel.load(Ordering::Relaxed) {
+                    return;
                 }
-                _ => (out, None),
-            };
-            let mut rgb = out.rgb8();
-            let samples = job
-                .samples
-                .then(|| image::RgbImage::from_raw(out.width, out.height, rgb.clone()))
-                .flatten();
-            let reduce = |rgb: &[u8], edge: u32| {
-                let full = image::RgbImage::from_raw(out.width, out.height, rgb.to_vec())?;
-                let k = (edge as f32 / out.width.max(out.height) as f32).min(1.);
-                Some(image::imageops::thumbnail(
-                    &full,
-                    ((out.width as f32 * k) as u32).max(1),
-                    ((out.height as f32 * k) as u32).max(1),
-                ))
-            };
-            let thumbnail = (job.thumbnail && stage == RenderStage::Fit)
-                .then(|| reduce(&rgb, THUMBNAIL))
-                .flatten();
-            // A region's is the whole photo's, from `whole_histogram`.
-            let scope = (job.scope && job.region.is_none()).then(|| scope_frame(&out));
-            let mut warning = String::new();
-            // A view in place of the photo shows its own colors, not the monitor's
-            // version of them.
-            if let Some(p) = job.monitor.as_ref().filter(|_| !replaced)
-                && let Err(e) = color_management::display_transform(p, &mut rgb)
-            {
-                warning = format!(" • ICC failed: {e}");
-            }
-            match job.overlay {
-                Overlay::None => {}
-                Overlay::Spots(threshold) => {
-                    rgb = develop::retouch::visualize_spots(&out, threshold);
-                }
-                Overlay::Mask {
-                    index,
-                    color,
-                    opacity,
-                } => {
-                    let weights = develop::masks::overlay_weights(
-                        &job.image,
-                        &job.recipe,
-                        index,
-                        &out,
-                        job.region,
-                    );
-                    for (p, w) in rgb
-                        .as_chunks_mut::<3>()
-                        .0
-                        .iter_mut()
-                        .zip(weights.iter().flatten())
-                    {
-                        let a = w * opacity;
-                        for c in 0..3 {
-                            p[c] = (p[c] as f32 * (1. - a) + color[c] as f32 * a) as u8;
+                // A sharpening view is drawn before anything else reads the pixels,
+                // from the render with its margin, then both are cropped to the region.
+                let (out, view) = match (job.overlay, sharpened.as_ref()) {
+                    (Overlay::Sharpening(view), Some(edit)) => {
+                        // Output pixels per pixel of the photo: a region is at 100%
+                        // of the decoded image, a Fit reduced from it.
+                        let decoded = develop::Geometry::new(&job.image, &job.recipe, 0).width;
+                        let reduced = match job.region {
+                            Some(_) => 1.,
+                            None => out.width as f32 / decoded.max(1) as f32,
+                        };
+                        let scale = job.image.photo_scale() * reduced;
+                        let rgb = develop::sharpening::preview(&out, edit, view, scale);
+                        match inner {
+                            Some(area) => (crop(&out, area), Some(crop_rgb(&rgb, out.width, area))),
+                            None => (out, Some(rgb)),
                         }
                     }
+                    _ => (out, None),
+                };
+                let mut rgb = out.rgb8();
+                let samples = job
+                    .samples
+                    .then(|| image::RgbImage::from_raw(out.width, out.height, rgb.clone()))
+                    .flatten();
+                let reduce = |rgb: &[u8], edge: u32| {
+                    let full = image::RgbImage::from_raw(out.width, out.height, rgb.to_vec())?;
+                    let k = (edge as f32 / out.width.max(out.height) as f32).min(1.);
+                    Some(image::imageops::thumbnail(
+                        &full,
+                        ((out.width as f32 * k) as u32).max(1),
+                        ((out.height as f32 * k) as u32).max(1),
+                    ))
+                };
+                let thumbnail = (job.thumbnail && stage == RenderStage::Fit)
+                    .then(|| reduce(&rgb, THUMBNAIL))
+                    .flatten();
+                // A region's is the whole photo's, from `whole_histogram`.
+                let scope = (job.scope && job.region.is_none()).then(|| scope_frame(&out));
+                let mut warning = String::new();
+                // A view in place of the photo shows its own colors, not the monitor's
+                // version of them.
+                if let Some(p) = job.monitor.as_ref().filter(|_| !replaced)
+                    && let Err(e) = color_management::display_transform(p, &mut rgb)
+                {
+                    warning = format!(" • ICC failed: {e}");
                 }
-                Overlay::Sharpening(_) => {
-                    if let Some(view) = view {
-                        rgb = view;
+                match job.overlay {
+                    Overlay::None => {}
+                    Overlay::Spots(threshold) => {
+                        rgb = develop::retouch::visualize_spots(&out, threshold);
                     }
+                    Overlay::Mask {
+                        index,
+                        color,
+                        opacity,
+                    } => {
+                        let weights = develop::masks::overlay_weights(
+                            &job.image,
+                            &job.recipe,
+                            index,
+                            &out,
+                            job.region,
+                        );
+                        for (p, w) in rgb
+                            .as_chunks_mut::<3>()
+                            .0
+                            .iter_mut()
+                            .zip(weights.iter().flatten())
+                        {
+                            let a = w * opacity;
+                            for c in 0..3 {
+                                p[c] = (p[c] as f32 * (1. - a) + color[c] as f32 * a) as u8;
+                            }
+                        }
+                    }
+                    Overlay::Sharpening(_) => {
+                        if let Some(view) = view {
+                            rgb = view;
+                        }
+                    }
+                    // The view is the render itself.
+                    Overlay::Threshold(..) => {}
                 }
-                // The view is the render itself.
-                Overlay::Threshold(..) => {}
-            }
-            // The clipping warnings are of the photo, not of a view in its place.
-            if !replaced {
-                job.clipping.paint(&mut rgb, &judged);
-            }
-            let navigator = (job.navigator && job.region.is_none())
-                .then(|| reduce(&rgb, NAVIGATOR))
-                .flatten();
-            emit(RenderEvent::Rendered {
-                id: job.id,
-                pane: job.pane,
-                // A threshold view's is the photo's, judged from the render it shows.
-                histogram: judged.histogram,
-                preview: PreviewSurface::CpuRgb8 {
-                    image: out,
-                    display_rgb: rgb,
-                    navigator,
-                },
-                thumbnail,
-                samples,
-                scope,
-                stage,
-                status: status(stage, if gpu { "GPU finish" } else { "CPU" }, &warning),
-                filter_notices,
-            });
-        };
+                // The clipping warnings are of the photo, not of a view in its place.
+                if !replaced {
+                    job.clipping.paint(&mut rgb, &judged);
+                }
+                let navigator = (job.navigator && job.region.is_none())
+                    .then(|| reduce(&rgb, NAVIGATOR))
+                    .flatten();
+                emit(RenderEvent::Rendered {
+                    id: job.id,
+                    pane: job.pane,
+                    // A threshold view's is the photo's, judged from the render it shows.
+                    histogram: judged.histogram,
+                    preview: PreviewSurface::CpuRgb8 {
+                        image: out,
+                        display_rgb: rgb,
+                        navigator,
+                    },
+                    thumbnail,
+                    samples,
+                    scope,
+                    stage,
+                    status: status(stage, if gpu { "GPU finish" } else { "CPU" }, &warning),
+                    filter_notices,
+                });
+            };
         // The AI Denoise source, negative measurement crop, and resolved extension filters this job captured.
         processor.set_ai(job.ai.clone());
         processor.set_measure_crop(job.measure_crop);
@@ -899,69 +901,70 @@ fn render(
             };
             // An SDR frame is published with its HDR master's frame, when one was asked
             // for and the GPU rendered it, so the viewport swaps both at once.
-            let publish = |out: Output,
-                           hdr: Option<gpu::HdrFrame>,
-                           stage: RenderStage,
-                           cache: bool,
-                           gpu: bool,
-                           filter_notices: Vec<develop::filters::FilterNotice>| match out {
-                Output::Pixels(out, judged) => {
-                    publish_pixels(out.clone(), judged.clone(), stage, gpu, filter_notices);
-                    Some(Shot::Pixels(out, judged))
-                }
-                Output::Frame(frame) => {
-                    let hdr_lease = hdr.and_then(|h| {
-                        Some(GpuHdrLease {
-                            texture: h.texture,
-                            job: job.hdr?,
-                        })
-                    });
-                    let scope = frame.scope.map(scope_bytes);
-                    let cached = cache.then(|| Shot::Frame {
-                        sdr: CachedLease::of(&frame.texture),
-                        navigator: frame.navigator.as_ref().map(CachedLease::of),
-                        hdr: hdr_lease.as_ref().map(|h| CachedHdrLease {
-                            lease: CachedLease::of(&h.texture),
-                            job: h.job,
-                        }),
-                        histogram: frame.histogram.clone(),
-                        scope: scope.clone(),
-                    });
-                    let has_hdr = hdr_lease.is_some();
-                    if !job.cancel.load(Ordering::Relaxed) {
-                        let preview = if let Some((width, height, rgba)) = frame.pixels {
-                            PreviewSurface::ReadbackRgba8 {
-                                width,
-                                height,
-                                rgba,
-                            }
-                        } else {
-                            PreviewSurface::GpuLease {
-                                sdr: frame.texture,
-                                navigator: frame.navigator,
-                                hdr: hdr_lease,
-                            }
-                        };
-                        emit(RenderEvent::Rendered {
-                            id: job.id,
-                            pane: job.pane,
-                            preview,
-                            histogram: frame.histogram,
-                            thumbnail: frame
-                                .thumbnail
-                                .and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb)),
-                            samples: frame
-                                .samples
-                                .and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb)),
-                            scope,
-                            stage,
-                            status: status(stage, gpu_label(has_hdr), &warning),
-                            filter_notices,
-                        });
+            let publish =
+                |out: Output,
+                 hdr: Option<gpu::HdrFrame>,
+                 stage: RenderStage,
+                 cache: bool,
+                 gpu: bool,
+                 filter_notices: Vec<develop::filters::FilterNotice>| match out {
+                    Output::Pixels(out, judged) => {
+                        publish_pixels(out.clone(), judged.clone(), stage, gpu, filter_notices);
+                        Some(Shot::Pixels(out, judged))
                     }
-                    cached
-                }
-            };
+                    Output::Frame(frame) => {
+                        let hdr_lease = hdr.and_then(|h| {
+                            Some(GpuHdrLease {
+                                texture: h.texture,
+                                job: job.hdr?,
+                            })
+                        });
+                        let scope = frame.scope.map(scope_bytes);
+                        let cached = cache.then(|| Shot::Frame {
+                            sdr: CachedLease::of(&frame.texture),
+                            navigator: frame.navigator.as_ref().map(CachedLease::of),
+                            hdr: hdr_lease.as_ref().map(|h| CachedHdrLease {
+                                lease: CachedLease::of(&h.texture),
+                                job: h.job,
+                            }),
+                            histogram: frame.histogram.clone(),
+                            scope: scope.clone(),
+                        });
+                        let has_hdr = hdr_lease.is_some();
+                        if !job.cancel.load(Ordering::Relaxed) {
+                            let preview = if let Some((width, height, rgba)) = frame.pixels {
+                                PreviewSurface::ReadbackRgba8 {
+                                    width,
+                                    height,
+                                    rgba,
+                                }
+                            } else {
+                                PreviewSurface::GpuLease {
+                                    sdr: frame.texture,
+                                    navigator: frame.navigator,
+                                    hdr: hdr_lease,
+                                }
+                            };
+                            emit(RenderEvent::Rendered {
+                                id: job.id,
+                                pane: job.pane,
+                                preview,
+                                histogram: frame.histogram,
+                                thumbnail: frame
+                                    .thumbnail
+                                    .and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb)),
+                                samples: frame
+                                    .samples
+                                    .and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb)),
+                                scope,
+                                stage,
+                                status: status(stage, gpu_label(has_hdr), &warning),
+                                filter_notices,
+                            });
+                        }
+                        cached
+                    }
+                };
             // The HDR master's preview of a view an SDR frame was just presented for;
             // `None` where the GPU leaves it to the CPU master, or fails, which then
             // shows instead. Never the job's error: the SDR frame stands.
@@ -1085,15 +1088,8 @@ fn render(
                     },
                 );
                 let notices = processor.take_filter_notices();
-                *zoomed = publish(
-                    out,
-                    hdr,
-                    RenderStage::Region,
-                    true,
-                    gpu,
-                    notices.clone(),
-                )
-                .map(|out| Shown::new(&job, out, notices));
+                *zoomed = publish(out, hdr, RenderStage::Region, true, gpu, notices.clone())
+                    .map(|out| Shown::new(&job, out, notices));
                 *showing_region = true;
                 // Only the edit's histogram is shown. Skip if a newer edit is already
                 // queued on lane 0 so rapid 100% slider drags are not stalled by a
@@ -1232,9 +1228,9 @@ fn whole_histogram(
             && max_edge == job.max_edge
     };
     let wanted = |scope: &Option<ScopeFrame>| scope.is_some() || !job.scope;
-    let kept = whole
-        .as_ref()
-        .filter(|(i, a, r, mc, fk, edge, _, scope)| same(i, a, r, *mc, *fk, *edge) && wanted(scope));
+    let kept = whole.as_ref().filter(|(i, a, r, mc, fk, edge, _, scope)| {
+        same(i, a, r, *mc, *fk, *edge) && wanted(scope)
+    });
     // Only a Fit render that measures the edit ([`Overlay::measures`]).
     let fitted = fit.as_ref().filter(|s| {
         same(
@@ -1244,8 +1240,7 @@ fn whole_histogram(
             s.measure_crop,
             s.filters_key,
             s.max_edge,
-        )
-            && s.overlay.measures()
+        ) && s.overlay.measures()
             && match &s.out {
                 // A threshold view's pixels are the view's: no vectorscope of the photo.
                 Shot::Pixels(..) => !s.overlay.replaces_photo() || !job.scope,
@@ -1760,7 +1755,7 @@ mod tests {
                 ai: None,
                 hdr: None,
                 measure_crop: None,
-            filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                filters: Arc::new(develop::filters::ResolvedFilters::none()),
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -1902,7 +1897,7 @@ mod tests {
                 ai: None,
                 hdr: None,
                 measure_crop: None,
-            filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                filters: Arc::new(develop::filters::ResolvedFilters::none()),
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -2038,7 +2033,11 @@ mod tests {
                 "{region:?} {overlay:?}"
             );
         }
-        let unjudged = Shown::new(&job(region, Overlay::None, ClipOverlay::NONE), pixels(), Vec::new());
+        let unjudged = Shown::new(
+            &job(region, Overlay::None, ClipOverlay::NONE),
+            pixels(),
+            Vec::new(),
+        );
         assert!(
             unjudged
                 .cached_hit(&job(region, Overlay::None, warned), None)
@@ -2085,7 +2084,7 @@ mod tests {
                 ai: None,
                 hdr: None,
                 measure_crop: None,
-            filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                filters: Arc::new(develop::filters::ResolvedFilters::none()),
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -2155,7 +2154,7 @@ mod tests {
                 ai: None,
                 hdr: None,
                 measure_crop: None,
-            filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                filters: Arc::new(develop::filters::ResolvedFilters::none()),
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -2230,7 +2229,7 @@ mod tests {
                 ai: None,
                 hdr: None,
                 measure_crop: None,
-            filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                filters: Arc::new(develop::filters::ResolvedFilters::none()),
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -2282,7 +2281,7 @@ mod tests {
                 ai: None,
                 hdr: None,
                 measure_crop: None,
-            filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                filters: Arc::new(develop::filters::ResolvedFilters::none()),
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -2340,7 +2339,7 @@ mod tests {
                 ai: None,
                 hdr: None,
                 measure_crop: None,
-            filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                filters: Arc::new(develop::filters::ResolvedFilters::none()),
             });
             let mut stages = Vec::new();
             loop {
@@ -2436,7 +2435,7 @@ mod tests {
                 ai: None,
                 hdr: None,
                 measure_crop: None,
-            filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                filters: Arc::new(develop::filters::ResolvedFilters::none()),
             });
         };
         // Fit: none of navigator, thumbnail, samples or scope is produced.
@@ -2541,7 +2540,7 @@ mod tests {
                 ai: None,
                 hdr: None,
                 measure_crop: None,
-            filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                filters: Arc::new(develop::filters::ResolvedFilters::none()),
             });
         };
         let mut engine = develop::PreviewRenderer::default();
@@ -2655,7 +2654,7 @@ mod tests {
                 ai: None,
                 hdr: None,
                 measure_crop: None,
-            filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                filters: Arc::new(develop::filters::ResolvedFilters::none()),
             });
         };
         let photo = develop::PreviewRenderer::default()
@@ -2750,7 +2749,7 @@ mod tests {
                 ai: None,
                 hdr: None,
                 measure_crop: None,
-            filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                filters: Arc::new(develop::filters::ResolvedFilters::none()),
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -2839,7 +2838,7 @@ mod tests {
                 ai: None,
                 hdr: None,
                 measure_crop: None,
-            filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                filters: Arc::new(develop::filters::ResolvedFilters::none()),
             });
             let mut seen = Vec::new();
             loop {
@@ -3012,7 +3011,9 @@ mod tests {
                             return (pixels.unwrap(), *histogram);
                         }
                     }
-                    RenderEvent::Histogram { id: i, histogram, .. } if i == id => {
+                    RenderEvent::Histogram {
+                        id: i, histogram, ..
+                    } if i == id => {
                         return (pixels.unwrap(), *histogram);
                     }
                     RenderEvent::Failed { error, .. } => panic!("{error}"),
@@ -3025,13 +3026,25 @@ mod tests {
         let (px_a, hist_a) = submit_and_wait(1, None, make_filters(0.0, 1));
         // 2. Same Recipe, different ResolvedFilters cache_key (shift = +0.25)
         let (px_b, hist_b) = submit_and_wait(2, None, make_filters(0.25, 2));
-        assert_ne!(px_a[0], px_b[0], "Shown::cached_hit must miss when filters_key changes");
-        assert_ne!(hist_a, hist_b, "Fit histogram must reflect updated filter kernel");
+        assert_ne!(
+            px_a[0], px_b[0],
+            "Shown::cached_hit must miss when filters_key changes"
+        );
+        assert_ne!(
+            hist_a, hist_b,
+            "Fit histogram must reflect updated filter kernel"
+        );
 
         // 3. 100% region render with shift = +0.25, then same Recipe + region with shift = +0.5
         let (rpx_b, rhist_b) = submit_and_wait(3, Some([0, 0, 32, 32]), make_filters(0.25, 2));
         let (rpx_c, rhist_c) = submit_and_wait(4, Some([0, 0, 32, 32]), make_filters(0.50, 3));
-        assert_ne!(rpx_b[0], rpx_c[0], "Region Shown::cached_hit must miss on filters_key change");
-        assert_ne!(rhist_b, rhist_c, "whole_histogram must miss on filters_key change");
+        assert_ne!(
+            rpx_b[0], rpx_c[0],
+            "Region Shown::cached_hit must miss on filters_key change"
+        );
+        assert_ne!(
+            rhist_b, rhist_c,
+            "whole_histogram must miss on filters_key change"
+        );
     }
 }

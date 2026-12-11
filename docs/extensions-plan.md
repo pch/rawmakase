@@ -591,14 +591,14 @@ Writing the kernel once in Rust and generating the WGSL (rust-gpu to SPIR-V to
 WGSL through naga) would remove the second copy. It needs a pinned nightly
 toolchain today, so it is a possible later addition, not part of this design.
 
-**Masks come later.** Limiting a filter by one of the photo's masks needs things
-the model doesn't have: masks have no persistent id (`MaskGroup` is matched by
-position and refuses unknown fields), Copy Settings, Sync and presets leave
-raster masks behind, and a range mask selects from a render that would itself
-include the filter. Filters are global until a design gives masks stable ids
-(a saved-format change of its own), says what a filter's reference becomes when
-its mask is deleted or doesn't transfer, and defines a range mask's input
-without the filters it controls.
+**Masked filters (built in `api = 5`).** Rather than introducing persistent
+mask UUIDs and cross-reference dangling states, masked filters are attached
+directly to `MaskGroup::filters: Vec<FilterInstance>` (`scope = "mask" | "both"`,
+`mask-blend = "auto" | "kernel"`). Deleting a mask deletes its attached filters
+in the same History step; Copy Settings, Sync, and native presets transfer
+parametric masks with their filters via `SettingGroup::Masking` (leaving
+photo-specific raster masks behind); and range masks evaluate against the
+pre-filter `plain` render so feedback loops are structurally impossible.
 
 ### How the renderer runs them
 
@@ -664,13 +664,13 @@ without the filters it controls.
   settings"). A migrated instance is written only when that edit is next saved
   for another reason. Without `migrate_params`, unknown parameters are kept and
   missing ones take their defaults.
-- **Saved format.** A recipe with any filter is written as a new schema version
-  (`model::saved_format`, after `HDR_SCHEMA`: 15), and a catalog upgrades to a new
-  format version (8; 7 is the one that stores profiles once, which changed no
-  recipe schema) before it stores one ([catalogs](catalogs.md)). Releases from
-  before extensions then refuse such an edit instead of rendering it without its
-  filters and dropping them when saving, as they do for Lensfun, AI Denoise and
-  HDR today.
+- **Saved format.** A recipe with any global filter, mask-attached filter, or
+  `Panel::ExtensionFilters == Off` is written as `EXTENSION_FILTERS_SCHEMA = 18`
+  (`model::saved_format`, leaving filterless recipes on schemas `11..=17`), and
+  a catalog upgrades to format version `8` (`db::EXTENSION_FILTERS = 8`,
+  metadata-only upgrade with verified backup; [catalogs](catalogs.md)). Older
+  releases refuse schema 18 recipes and catalog format 8 instead of rendering
+  without filters or dropping them on save.
 - **Copy Settings, Sync and presets** gain an Extension Filters group. Native
   presets carry filters; an XMP or Lightroom preset export says filters were left
   out.

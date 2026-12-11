@@ -1717,8 +1717,11 @@ impl LibraryCore {
     /// comes from the catalog, and without one, should its file have no
     /// embedded preview to show, it is developed with the defaults.
     pub fn request_previews_in(&mut self, slot: PreviewSlot, photo: &Photo) {
-        let (catalog, defaults, filters) =
-            (self.session.catalog(), &self.defaults, &self.extension_filters);
+        let (catalog, defaults, filters) = (
+            self.session.catalog(),
+            &self.defaults,
+            &self.extension_filters,
+        );
         self.cache.request_in(
             slot,
             photo,
@@ -1776,10 +1779,7 @@ impl LibraryCore {
     }
     /// Attaches the app's shared extension filter host and refreshes affected previews
     /// whenever the filter host generation changes (install, enable/disable, dev reload).
-    pub fn set_extension_filters(
-        &mut self,
-        filters: crate::app::extensions::filters::FilterHost,
-    ) {
+    pub fn set_extension_filters(&mut self, filters: crate::app::extensions::filters::FilterHost) {
         self.extension_filters = filters;
         self.extension_filters_gen = self.extension_filters.generation();
         self.filter_badges_cache.borrow_mut().1.clear();
@@ -1813,10 +1813,7 @@ impl LibraryCore {
         }
     }
     /// Returns the cached highest-severity extension filter badge for `id`, if any.
-    pub fn filter_badge_for(
-        &self,
-        id: PhotoId,
-    ) -> Option<crate::develop::filters::FilterNotice> {
+    pub fn filter_badge_for(&self, id: PhotoId) -> Option<crate::develop::filters::FilterNotice> {
         let generation = self.extension_filters.generation();
         let mut cache = self.filter_badges_cache.borrow_mut();
         if cache.0 != generation {

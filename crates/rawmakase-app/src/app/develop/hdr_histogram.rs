@@ -49,10 +49,7 @@ impl Key {
         }
     }
     /// Attaches resolved extension filters to this key.
-    pub fn with_filters(
-        mut self,
-        filters: Arc<crate::develop::filters::ResolvedFilters>,
-    ) -> Self {
+    pub fn with_filters(mut self, filters: Arc<crate::develop::filters::ResolvedFilters>) -> Self {
         self.filters = filters;
         self
     }

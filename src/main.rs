@@ -598,9 +598,8 @@ fn main() -> Result<()> {
             let filter_host = rawmakase_app::app::extensions::filters::load_host_from_data_dir(
                 &rawmakase_protocol::paths::data_dir(),
             );
-            let filter_resolver = |recipe: &rawmakase::model::recipe::Recipe| {
-                (*filter_host.resolve(recipe)).clone()
-            };
+            let filter_resolver =
+                |recipe: &rawmakase::model::recipe::Recipe| (*filter_host.resolve(recipe)).clone();
             rawmakase::render_command::render_batch(
                 &options,
                 &rawmakase::render_command::Desktop {
@@ -625,9 +624,8 @@ fn main() -> Result<()> {
             let filter_host = rawmakase_app::app::extensions::filters::load_host_from_data_dir(
                 &rawmakase_protocol::paths::data_dir(),
             );
-            let filter_resolver = |recipe: &rawmakase::model::recipe::Recipe| {
-                (*filter_host.resolve(recipe)).clone()
-            };
+            let filter_resolver =
+                |recipe: &rawmakase::model::recipe::Recipe| (*filter_host.resolve(recipe)).clone();
             rawmakase::render_command::render(
                 &options.render,
                 &rawmakase::render_command::Desktop {

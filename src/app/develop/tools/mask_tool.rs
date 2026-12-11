@@ -3787,8 +3787,12 @@ impl Editor {
         let filter_notices = self.core.filter_notices.clone();
         let palette = theme::palette(ui.ctx());
         let mut enable_ext = None;
-        if filter_host.has_any_enabled_for(rawmakase_extensions::protocol::manifest::FilterScope::Mask)
-            || draft.masks.get(m).is_some_and(|mask| !mask.filters.is_empty())
+        if filter_host
+            .has_any_enabled_for(rawmakase_extensions::protocol::manifest::FilterScope::Mask)
+            || draft
+                .masks
+                .get(m)
+                .is_some_and(|mask| !mask.filters.is_empty())
         {
             ui.add_space(if prev_open { space::M } else { space::XS });
             if let Some(crate::app::develop::panels::inspector::FilterUiAction::EnableExtension(

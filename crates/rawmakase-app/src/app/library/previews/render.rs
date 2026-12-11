@@ -187,7 +187,7 @@ pub fn finish_quickly(
     finish_quickly_with_filters(image, recipe, None, edge, cancel)
 }
 /// Like [`finish_quickly`], applying resolved extension filters when present.
-pub fn finish_quickly_with_filters(
+pub(crate) fn finish_quickly_with_filters(
     image: &crate::camera_data::CameraImage,
     recipe: &Recipe,
     filters: Option<&crate::develop::filters::ResolvedFilters>,

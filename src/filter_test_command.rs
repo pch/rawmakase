@@ -5,9 +5,7 @@ use anyhow::{Context, Result, bail};
 use rawmakase_cancel::Cancel;
 use rawmakase_engine::develop::filters::{FilterNoticeKind, ResolvedFilters};
 use rawmakase_engine::develop::{PreviewRenderer, gpu};
-use rawmakase_extensions::protocol::manifest::{
-    FilterScope, FilterStage as ManifestFilterStage,
-};
+use rawmakase_extensions::protocol::manifest::{FilterScope, FilterStage as ManifestFilterStage};
 use rawmakase_filter_runtime::{CompiledFilter, ExtensionStatus, FilterRegistry};
 use rawmakase_model::camera_data::{CameraImage, Metadata};
 use rawmakase_model::model::filters::{FilterInstance, FilterStage};
@@ -24,7 +22,11 @@ pub struct Options {
 }
 
 /// Validates and (unless `options.validate_only`) tests every `[[filter]]` in `dir`.
-pub fn run(dir: &Path, options: &Options, app_version: &rawmakase_extensions::semver::Version) -> Result<()> {
+pub fn run(
+    dir: &Path,
+    options: &Options,
+    app_version: &rawmakase_extensions::semver::Version,
+) -> Result<()> {
     let manifest_path = dir.join("rawmakase-extension.toml");
     let toml_text = std::fs::read_to_string(&manifest_path)
         .with_context(|| format!("reading {}", manifest_path.display()))?;
@@ -33,7 +35,10 @@ pub fn run(dir: &Path, options: &Options, app_version: &rawmakase_extensions::se
     rawmakase_extensions::check_compatible(&manifest, app_version).with_context(|| {
         format!(
             "extension '{}' (api {}, requires rawmakase {}) is not compatible with rawmakase {}",
-            manifest.extension.id, manifest.extension.api, manifest.extension.rawmakase, app_version
+            manifest.extension.id,
+            manifest.extension.api,
+            manifest.extension.rawmakase,
+            app_version
         )
     })?;
     if manifest.filters.is_empty() {
@@ -52,12 +57,7 @@ pub fn run(dir: &Path, options: &Options, app_version: &rawmakase_extensions::se
             spec,
             dir,
         )
-        .with_context(|| {
-            format!(
-                "validating filter '{}/{}'",
-                manifest.extension.id, spec.id
-            )
-        })?;
+        .with_context(|| format!("validating filter '{}/{}'", manifest.extension.id, spec.id))?;
         let digest_hex: String = compiled.content_digest[..8]
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -90,7 +90,9 @@ pub fn run(dir: &Path, options: &Options, app_version: &rawmakase_extensions::se
         gpu::Processor::new(crate::environment::gpu_options()).is_ok()
     };
     if !options.cpu_only && !has_gpu {
-        bail!("no GPU adapter available for WGSL parity check (pass --cpu-only to skip GPU parity)");
+        bail!(
+            "no GPU adapter available for WGSL parity check (pass --cpu-only to skip GPU parity)"
+        );
     }
 
     for spec in &specs {
