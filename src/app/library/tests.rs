@@ -3203,15 +3203,24 @@ fn loupe_says_no_failure_over_a_photo_prepared_ahead() -> Result<()> {
 /// centred half a pixel off, it would look soft beside the same photo at 100%.
 #[test]
 fn loupe_draws_a_jpeg_texel_for_pixel_on_whole_screen_pixels() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let folder = directory.path().join("photos");
-    std::fs::create_dir(&folder)?;
-    image::RgbImage::from_pixel(1500, 1000, image::Rgb([200, 120, 40]))
-        .save(folder.join("a.jpg"))?;
-    let path = directory.path().join("library.rawmakase");
-    Catalog::create(&path)?.add_folder(&folder)?;
+    let mut cases = vec![];
     for ppp in [1., 1.5] {
         for screen in [[700., 500.], [701., 499.], [777., 523.]] {
+            cases.push(([1500, 1000], ppp, screen));
+        }
+    }
+    // A panorama at 1.5x, fitted by its short side, which is a fraction of a
+    // pixel shorter than the view: that fraction is no reason to scale it.
+    cases.push(([3000, 1000], 1.5, [1432., 433.]));
+    for (photo, ppp, screen) in cases {
+        {
+            let directory = tempfile::tempdir()?;
+            let folder = directory.path().join("photos");
+            std::fs::create_dir(&folder)?;
+            image::RgbImage::from_pixel(photo[0], photo[1], image::Rgb([200, 120, 40]))
+                .save(folder.join("a.jpg"))?;
+            let path = directory.path().join("library.rawmakase");
+            Catalog::create(&path)?.add_folder(&folder)?;
             let ctx = egui::Context::default();
             ctx.set_pixels_per_point(ppp);
             let mut library = Library::load(&path, ctx.clone())?;
@@ -3226,6 +3235,8 @@ fn loupe_draws_a_jpeg_texel_for_pixel_on_whole_screen_pixels() -> Result<()> {
                             egui::Pos2::ZERO,
                             screen.into(),
                         )),
+                        // A GPU's, rather than the 2048 px egui assumes by default.
+                        max_texture_side: Some(8192),
                         ..Default::default()
                     },
                     |ui| {
@@ -3244,8 +3255,11 @@ fn loupe_draws_a_jpeg_texel_for_pixel_on_whole_screen_pixels() -> Result<()> {
             let shapes = loop {
                 let shapes = frame(&mut library);
                 let view = library.loupe_view();
-                let (w, h) =
-                    crate::develop::quality::fit_size(1500, 1000, [view.x as u32, view.y as u32]);
+                let (w, h) = crate::develop::quality::fit_size(
+                    photo[0],
+                    photo[1],
+                    [view.x as u32, view.y as u32],
+                );
                 if library.ui.loupe.texture_size() == Some([w as usize, h as usize]) {
                     break shapes;
                 }

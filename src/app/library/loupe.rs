@@ -578,16 +578,17 @@ impl<
         let fit = texture.as_ref().map(|t| {
             let size = t.size_vec2();
             let scale = (inset.width() / size.x).min(inset.height() / size.y);
-            // The preview made for this view is drawn one texel to one screen
-            // pixel, on whole pixels: a fraction of a pixel off in size or place,
-            // linear filtering would soften it. A stand-in of another size (the
-            // grid's preview, or one from before the window was resized) is
-            // scaled to fit.
-            let scale = if ((scale * ppp - 1.) * size.max_elem()).abs() < 1. {
-                1. / ppp
-            } else {
-                scale
-            };
+            // A preview that fits the view, filling it to within a pixel on one
+            // side, is the one made for it: drawn one texel to one screen pixel,
+            // on whole pixels, as a fraction of a pixel off in size or place,
+            // linear filtering would soften it. Each side is measured on its own;
+            // the view's fraction of a pixel on its short side is no reason to
+            // scale. A stand-in of another size (the grid's preview, or one from
+            // before the window was resized) is scaled to fit.
+            let view = inset.size() * ppp;
+            let fits = size.x <= view.x + 1. && size.y <= view.y + 1.;
+            let fills = size.x >= view.x - 1. || size.y >= view.y - 1.;
+            let scale = if fits && fills { 1. / ppp } else { scale };
             let fit = egui::Rect::from_center_size(inset.center(), size * scale);
             let snap = |v: f32| (v * ppp).round() / ppp;
             fit.translate(egui::pos2(snap(fit.min.x), snap(fit.min.y)) - fit.min)
