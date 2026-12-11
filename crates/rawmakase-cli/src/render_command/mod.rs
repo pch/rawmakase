@@ -771,6 +771,12 @@ fn developer_output(
             (im, false)
         }
     };
+    let after_open = storage::Identity::read(input)?;
+    ensure!(
+        after_open == *opened_identity,
+        "{}: file changed on disk while rendering",
+        input.display()
+    );
     // What the edit has yet to measure is measured on the full decode, as the
     // library's export measures it; `--fast`'s half-size image would give
     // other corrections, so it renders without them.

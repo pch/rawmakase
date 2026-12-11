@@ -646,6 +646,9 @@ impl WasmFilterKernel {
         ow: usize,
         oh: usize,
     ) -> Result<Vec<f32>, KernelFault> {
+        if args.cancel.load(Ordering::Relaxed) {
+            return Err(KernelFault::Cancelled);
+        }
         let mut tile_src = vec![0.0f32; tw * th * 4];
         for y in 0..th {
             let s_off = ((top + y) * args.width + left) * 4;
@@ -671,6 +674,13 @@ impl WasmFilterKernel {
             .map_err(|e| KernelFault::TrapOrFuel(format!("worker init failed: {e}")))?;
 
         let result = (|| -> Result<Vec<f32>, KernelFault> {
+            let map_guest_err = |e: anyhow::Error| {
+                if args.cancel.load(Ordering::Relaxed) {
+                    KernelFault::Cancelled
+                } else {
+                    KernelFault::TrapOrFuel(e.to_string())
+                }
+            };
             slot.store.data_mut().cancel = args.cancel.clone();
             slot.store
                 .set_fuel(10_000_000)
@@ -678,7 +688,7 @@ impl WasmFilterKernel {
             slot.store.set_epoch_deadline(1);
             let params_ptr = slot
                 .ensure_params(args.params_bytes.len() as u32)
-                .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
+                .map_err(map_guest_err)?;
             slot.memory
                 .write(&mut slot.store, params_ptr as usize, args.params_bytes)
                 .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
@@ -719,9 +729,7 @@ impl WasmFilterKernel {
                         let ratio = (*bdiv / eff_div) as usize;
                         std::borrow::Cow::Owned(upsample_rgba(bdata, *bw, *bh, pw, ph, ratio))
                     };
-                    let ptr = slot
-                        .ensure_buf(k, p_bytes)
-                        .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
+                    let ptr = slot.ensure_buf(k, p_bytes).map_err(map_guest_err)?;
                     slot.memory
                         .write(
                             &mut slot.store,
@@ -731,15 +739,11 @@ impl WasmFilterKernel {
                         .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
                     in_ptrs[k] = ptr;
                 }
-                let out_ptr = slot
-                    .ensure_buf(3, p_bytes)
-                    .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
+                let out_ptr = slot.ensure_buf(3, p_bytes).map_err(map_guest_err)?;
 
                 let mask_ptr = if let Some(ref tm) = tile_mask {
                     let m_bytes = (pw * ph * 4) as u32;
-                    let ptr = slot
-                        .ensure_mask(m_bytes)
-                        .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
+                    let ptr = slot.ensure_mask(m_bytes).map_err(map_guest_err)?;
                     if eff_div == 1 {
                         slot.memory
                             .write(&mut slot.store, ptr as usize, bytemuck::cast_slice(tm))

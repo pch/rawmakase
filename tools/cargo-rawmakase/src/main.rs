@@ -205,6 +205,7 @@ fn build_filter_wasm(dir: &Path, m: &Manifest, extra: &[String]) -> Result<()> {
             let mut cmd = std::process::Command::new(cargo_bin);
             cmd.args([
                 "build",
+                "--lib",
                 "--release",
                 "--target",
                 "wasm32-unknown-unknown",

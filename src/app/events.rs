@@ -644,7 +644,9 @@ impl Editor {
         let filters_gen = self.core.extensions.filters.generation();
         if filters_gen != self.core.filters_render_gen {
             self.core.filters_render_gen = filters_gen;
-            if self.core.document.full().is_some() && self.core.document.edit.recipe().has_filters()
+            if self.core.document.full().is_some()
+                && (self.core.document.edit.recipe().has_filters()
+                    || self.effective_recipe().has_filters())
             {
                 self.schedule();
             }
