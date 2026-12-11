@@ -901,7 +901,13 @@ fn render<'a>(
         &|p| progress(p * 0.9),
     )?;
     notes.extend(prepared.notice.clone());
-    notes.extend(prepared.filter_notices.iter().map(|n| n.message.clone()));
+    notes.extend(
+        prepared
+            .filter_notices
+            .iter()
+            .filter(|n| n.kind != crate::develop::filters::FilterNoticeKind::DisabledExtension)
+            .map(|n| n.message.clone()),
+    );
     Ok((prepared, notes, admitted))
 }
 

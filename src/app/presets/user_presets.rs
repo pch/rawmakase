@@ -82,13 +82,16 @@ impl Editor {
         };
         let info = PresetInfo::new(&form.name, &form.group);
         // Presets do not carry AI Denoise (docs/rendering-quality.md#ai-denoise), nor
-        // a negative conversion or infrared dust removal, which an XMP preset can't
-        // hold.
+        // a negative conversion, infrared dust removal, or extension filters, which an
+        // XMP preset can't hold.
+        let recipe = self.core.document.edit.recipe();
+        let omits_filters = crate::xmp::preset_write::omits_extension_filters(recipe, groups);
         let mut groups = groups.clone();
         for group in [
             crate::model::settings_groups::SettingGroup::AiDenoise,
             crate::model::settings_groups::SettingGroup::NegativeConversion,
             crate::model::settings_groups::SettingGroup::InfraredDustRemoval,
+            crate::model::settings_groups::SettingGroup::ExtensionFilters,
         ] {
             groups.set(
                 group,
@@ -96,14 +99,18 @@ impl Editor {
             );
         }
         if groups.is_empty() {
-            self.core
-                .messages
-                .warn("Preset not created: no settings chosen");
+            if omits_filters {
+                self.core
+                    .messages
+                    .warn("Preset not created: extension filters aren't stored in XMP presets");
+            } else {
+                self.core
+                    .messages
+                    .warn("Preset not created: no settings chosen");
+            }
             return;
         }
         let groups = &groups;
-        let recipe = self.core.document.edit.recipe();
-        let omits_filters = crate::xmp::preset_write::omits_extension_filters(recipe, groups);
         match user.create(recipe, &shown, &info, groups) {
             Ok(_) => {
                 if omits_filters {

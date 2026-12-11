@@ -145,8 +145,10 @@ impl FilterParamControl {
         match self {
             Self::Slider([min, max]) | Self::Number([min, max]) => value
                 .as_f64()
-                .is_some_and(|v| v.is_finite() && *min <= v && v <= *max),
-            Self::Angle => value.as_f64().is_some_and(f64::is_finite),
+                .is_some_and(|v| v.is_finite() && (v as f32).is_finite() && *min <= v && v <= *max),
+            Self::Angle => value
+                .as_f64()
+                .is_some_and(|v| v.is_finite() && (v as f32).is_finite()),
             Self::Toggle => value.is_boolean(),
             Self::Choice(options) | Self::Segmented(options) => value
                 .as_str()
@@ -312,13 +314,19 @@ impl Filter {
         dep.insert("src", (0, 0));
         div.insert("src", 1);
 
+        let mut max_rx = 0u32;
+        let mut max_ry = 0u32;
         for pass in &passes {
             let mut in_rx = 0u32;
             let mut in_ry = 0u32;
             for inp in &pass.inputs {
                 let (rx, ry) = dep.get(inp.as_str()).copied().unwrap_or((0, 0));
                 let src_div = div.get(inp.as_str()).copied().unwrap_or(1);
-                let up_margin = if pass.scale_div < src_div { src_div } else { 0 };
+                let up_margin = if pass.scale_div < src_div {
+                    src_div + (src_div / 2) - pass.scale_div
+                } else {
+                    0
+                };
                 in_rx = in_rx.max(rx.saturating_add(up_margin));
                 in_ry = in_ry.max(ry.saturating_add(up_margin));
             }
@@ -331,6 +339,8 @@ impl Filter {
             };
             let out_rx = in_rx.saturating_add(add_x);
             let out_ry = in_ry.saturating_add(add_y);
+            max_rx = max_rx.max(out_rx);
+            max_ry = max_ry.max(out_ry);
             dep.insert(pass.output.as_str(), (out_rx, out_ry));
             div.insert(pass.output.as_str(), pass.scale_div);
         }
@@ -339,10 +349,11 @@ impl Filter {
         if let Some(&dst_div) = div.get("dst")
             && dst_div > 1
         {
-            fx = fx.saturating_add(dst_div);
-            fy = fy.saturating_add(dst_div);
+            let final_up = dst_div + (dst_div / 2) - 1;
+            fx = fx.saturating_add(final_up);
+            fy = fy.saturating_add(final_up);
         }
-        (fx, fy)
+        (fx.max(max_rx), fy.max(max_ry))
     }
 }
 
@@ -487,6 +498,12 @@ fn validate_one_filter(filter: &Filter) -> Result<(), Invalid> {
                     "pass {idx}: input {inp:?} is neither \"src\" nor written by an earlier pass"
                 ));
             }
+            if inp == &pass.output {
+                return fail(format!(
+                    "pass {idx}: output {:?} may not alias one of its own inputs",
+                    pass.output
+                ));
+            }
         }
         if idx == last_idx {
             if pass.output != "dst" {
@@ -575,7 +592,12 @@ fn validate_filter_params(filter_id: &str, params: &[FilterParam]) -> Result<(),
         }
         match &param.control {
             FilterParamControl::Slider([min, max]) | FilterParamControl::Number([min, max]) => {
-                if !(min.is_finite() && max.is_finite() && min < max) {
+                if !(min.is_finite()
+                    && max.is_finite()
+                    && (*min as f32).is_finite()
+                    && (*max as f32).is_finite()
+                    && min < max)
+                {
                     return fail(format!("param {id}: range [{min}, {max}] is invalid"));
                 }
             }
@@ -694,4 +716,117 @@ fn is_reserved_wgsl_keyword(s: &str) -> bool {
             | "src"
             | "dst"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::manifest::Manifest;
+
+    fn base_header() -> &'static str {
+        r#"
+[extension]
+id = "dev.test.filters"
+name = "Test Filters"
+version = "1.0.0"
+rawmakase = ">=0.12.1, <1.0"
+api = 5
+"#
+    }
+
+    #[test]
+    fn rejects_same_pass_buffer_aliasing() {
+        let toml = format!(
+            r#"{}
+[[filter]]
+id = "alias"
+name = "Alias"
+stage = "display"
+gpu = "a.wgsl"
+cpu = "a.wasm"
+buffers = ["tmp"]
+
+[[filter.pass]]
+entry = "p0"
+kind = "point"
+inputs = ["src"]
+output = "tmp"
+
+[[filter.pass]]
+entry = "p1"
+kind = "point"
+inputs = ["tmp"]
+output = "tmp"
+
+[[filter.pass]]
+entry = "p2"
+kind = "point"
+inputs = ["tmp"]
+output = "dst"
+"#,
+            base_header()
+        );
+        let err = Manifest::parse(&toml).unwrap_err();
+        assert!(
+            err.to_string().contains("may not alias"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn rejects_unreachable_pass_exceeding_max_effective_reach() {
+        let toml = format!(
+            r#"{}
+[[filter]]
+id = "dead"
+name = "Dead Pass"
+stage = "display"
+gpu = "a.wgsl"
+cpu = "a.wasm"
+buffers = ["dead_buf"]
+
+[[filter.pass]]
+entry = "p0"
+kind = "horizontal"
+reach = 32
+scale-div = 8
+inputs = ["src"]
+output = "dead_buf"
+
+[[filter.pass]]
+entry = "p1"
+kind = "point"
+inputs = ["src"]
+output = "dst"
+"#,
+            base_header()
+        );
+        let err = Manifest::parse(&toml).unwrap_err();
+        assert!(
+            err.to_string().contains("effective full-res reach"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn rejects_f64_slider_bounds_that_overflow_f32() {
+        let toml = format!(
+            r#"{}
+[[filter]]
+id = "huge"
+name = "Huge"
+stage = "display"
+kind = "point"
+gpu = "a.wgsl"
+cpu = "a.wasm"
+
+[[filter.param]]
+id = "gain"
+name = "Gain"
+control = {{ slider = [0.0, 1e300] }}
+default = 1.0
+"#,
+            base_header()
+        );
+        assert!(Manifest::parse(&toml).is_err());
+    }
 }

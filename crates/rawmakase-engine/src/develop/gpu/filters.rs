@@ -21,7 +21,7 @@ pub(crate) const PREVIEW_FILTER_VRAM_CAP: u64 = 512 << 20;
 /// Export band working-set VRAM budget for GPU extension filters (calibrated in Phase 0).
 pub(crate) const EXPORT_FILTER_VRAM_CAP: u64 = 300 << 20;
 /// Maximum `pixels * RM_MAX_ITERS` work budget per preview submission on the shared UI device.
-pub(crate) const MAX_PREVIEW_FILTER_WORK: u64 = 6_000_000_000;
+pub(crate) const MAX_PREVIEW_FILTER_WORK: u64 = 12_000_000_000;
 /// Bit set in the GPU fault atomic when a shader exceeds its `RM_MAX_ITERS` loop budget.
 const FAULT_BUDGET_BIT: u32 = 1u32 << 31;
 /// Minimum `max_storage_buffers_per_shader_stage` required by filter & bridge shaders.
@@ -510,19 +510,22 @@ impl GpuFilterRunner {
     fn pass_pipeline(
         &mut self,
         device: &wgpu::Device,
+        filters: &ResolvedFilters,
         filter: &ResolvedFilter,
         pass_index: usize,
         packed_u8_mask: bool,
-    ) -> wgpu::ComputePipeline {
+    ) -> anyhow::Result<wgpu::ComputePipeline> {
         let key = (filter.content_digest, pass_index, packed_u8_mask);
         if let Some(p) = self.pipelines.get(&key) {
-            return p.clone();
+            return Ok(p.clone());
         }
         let pass_prog = if packed_u8_mask {
             &filter.gpu.passes_u8_mask[pass_index]
         } else {
             &filter.gpu.passes_f32_mask[pass_index]
         };
+        let val_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(&filter.filter_id),
             source: wgpu::ShaderSource::Wgsl(pass_prog.wgsl.as_ref().into()),
@@ -535,8 +538,19 @@ impl GpuFilterRunner {
             compilation_options: Default::default(),
             cache: None,
         });
+        let internal_err = pollster::block_on(internal_scope.pop());
+        let val_err = pollster::block_on(val_scope.pop());
+        if let Some(err) = val_err.or(internal_err) {
+            let reason = format!(
+                "{} failed on GPU shader compilation: {err}",
+                filter.filter_name
+            );
+            self.disabled_digests.insert(filter.content_digest);
+            filters.disable_gpu_digest(filter.content_digest, reason.clone());
+            return Err(anyhow::Error::new(GpuFilterFault { message: reason }));
+        }
         self.pipelines.insert(key, pipeline.clone());
-        pipeline
+        Ok(pipeline)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -658,10 +672,10 @@ impl GpuFilterRunner {
         extra_judged_rgb3: Option<&wgpu::Buffer>,
         run: &StageRun,
         submission: &mut FilterSubmission,
-    ) {
+    ) -> anyhow::Result<()> {
         let list = filters.for_stage(run.stage);
         if list.is_empty() || run.width == 0 || run.height == 0 {
-            return;
+            return Ok(());
         }
         let base_bytes = u64::from(run.width) * u64::from(run.height) * 16;
         let mut cur_rgba = Self::ensure_buf(
@@ -678,149 +692,352 @@ impl GpuFilterRunner {
             base_bytes,
             wgpu::BufferUsages::STORAGE,
         );
+        // Take ownership out of `self.ping`/`self.pong` while running so `self.blend`
+        // can never alias either handle; restored unconditionally before returning.
+        self.ping = None;
+        self.pong = None;
 
-        // 1. Convert rgb3 -> linear Rec.2020 rgba4 into `cur_rgba`.
-        self.dispatch_bridge(
-            device,
-            encoder,
-            &self.bridge.rgb3_to_rgba4,
-            &BridgeParams {
-                width: run.width,
-                height: run.height,
-                mode: run.in_mode as u32,
-                f32_offset: run.in_offset,
-                ..Default::default()
-            },
-            Some(in_rgb3),
-            None,
-            None,
-            None,
-            None,
-            Some(&cur_rgba),
-            None,
-            run.width,
-            run.height,
-        );
-
-        let raw_mask_buf = self.upload_masks_if_needed(device, queue, list, weights);
-        let mask_groups = weights.map_or(0, MaskWeights::groups);
-
-        // 2. Execute each filter's pass DAG sequentially.
-        for filter in list {
-            let mask_slot = match filter.mask_group {
-                Some(g) => match weights.and_then(|w| w.slot_for_group(g)) {
-                    Some(slot) if raw_mask_buf.is_some() => Some(slot),
-                    _ => continue, // No active mask coverage for this group: skip safely.
+        let res = (|| -> anyhow::Result<()> {
+            // 1. Convert rgb3 -> linear Rec.2020 rgba4 into `cur_rgba`.
+            self.dispatch_bridge(
+                device,
+                encoder,
+                &self.bridge.rgb3_to_rgba4,
+                &BridgeParams {
+                    width: run.width,
+                    height: run.height,
+                    mode: run.in_mode as u32,
+                    f32_offset: run.in_offset,
+                    ..Default::default()
                 },
-                None => None,
-            };
-            let fault_bit = submission.record_filter(filter.content_digest, &filter.filter_name);
-            let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Extension filter params"),
-                contents: if filter.params_bytes.is_empty() {
-                    &[0u8; 16]
-                } else {
-                    &filter.params_bytes
-                },
-                usage: wgpu::BufferUsages::STORAGE,
-            });
+                Some(in_rgb3),
+                None,
+                None,
+                None,
+                None,
+                Some(&cur_rgba),
+                None,
+                run.width,
+                run.height,
+            );
 
-            // Track each named intermediate buffer's (buffer, w, h, eff_div).
-            let mut inter_state: [Option<(wgpu::Buffer, u32, u32, u32)>; 4] = Default::default();
-            let mut last_f32_mask: Option<(usize, u32)> = None;
+            let raw_mask_buf = self.upload_masks_if_needed(device, queue, list, weights);
+            let mask_groups = weights.map_or(0, MaskWeights::groups);
 
-            for (pass_idx, pass) in filter.passes.iter().enumerate() {
-                let (eff_div, active_reach) =
-                    eff_div_and_reach(pass.scale_div, pass.reach, run.render_scale);
-                let pw = run.width.div_ceil(eff_div);
-                let ph = run.height.div_ceil(eff_div);
-                let pass_bytes = u64::from(pw) * u64::from(ph) * 16;
-
-                // Resolve and resample up to 3 inputs to `(pw, ph, eff_div)`.
-                let mut bound_inputs: [Option<wgpu::Buffer>; 3] = [None, None, None];
-                for (slot_i, &inp_idx) in pass.inputs.iter().take(3).enumerate() {
-                    let (src_buf, sw, sh, sdiv) = if inp_idx == 0 {
-                        (cur_rgba.clone(), run.width, run.height, 1u32)
+            // 2. Execute each filter's pass DAG sequentially.
+            for (stage_idx, filter) in list.iter().enumerate() {
+                let mask_slot = match filter.mask_group {
+                    Some(g) => match weights.and_then(|w| w.slot_for_group(g)) {
+                        Some(slot) if raw_mask_buf.is_some() => Some(slot),
+                        _ => continue, // No active mask coverage for this group: skip safely.
+                    },
+                    None => None,
+                };
+                let fault_bit =
+                    submission.record_filter(filter.content_digest, &filter.filter_name);
+                let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Extension filter params"),
+                    contents: if filter.params_bytes.is_empty() {
+                        &[0u8; 16]
                     } else {
-                        inter_state[inp_idx - 1]
-                            .clone()
-                            .expect("DAG guarantees input buffer was written by earlier pass")
+                        &filter.params_bytes
+                    },
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
+
+                // Track each named intermediate buffer's (buffer, w, h, eff_div).
+                let mut inter_state: [Option<(wgpu::Buffer, u32, u32, u32)>; 4] =
+                    Default::default();
+                let mut last_f32_mask: Option<(usize, u32)> = None;
+
+                for (pass_idx, pass) in filter.passes.iter().enumerate() {
+                    let (eff_div, active_reach) =
+                        eff_div_and_reach(pass.scale_div, pass.reach, run.render_scale);
+                    let pw = run.width.div_ceil(eff_div);
+                    let ph = run.height.div_ceil(eff_div);
+                    let pass_bytes = u64::from(pw) * u64::from(ph) * 16;
+
+                    // Resolve and resample up to 3 inputs to `(pw, ph, eff_div)`.
+                    let mut bound_inputs: [Option<wgpu::Buffer>; 3] = [None, None, None];
+                    for (slot_i, &inp_idx) in pass.inputs.iter().take(3).enumerate() {
+                        let (src_buf, sw, sh, sdiv) = if inp_idx == 0 {
+                            (cur_rgba.clone(), run.width, run.height, 1u32)
+                        } else {
+                            inter_state[inp_idx - 1]
+                                .clone()
+                                .expect("DAG guarantees input buffer was written by earlier pass")
+                        };
+                        if sdiv == eff_div {
+                            bound_inputs[slot_i] = Some(src_buf);
+                        } else {
+                            let tmp = Self::ensure_buf(
+                                device,
+                                &mut self.resampled[slot_i],
+                                "Filter resampled input",
+                                pass_bytes,
+                                wgpu::BufferUsages::STORAGE,
+                            );
+                            if sdiv < eff_div {
+                                self.dispatch_bridge(
+                                    device,
+                                    encoder,
+                                    &self.bridge.downsample_rgba,
+                                    &BridgeParams {
+                                        width: sw,
+                                        height: sh,
+                                        dst_width: pw,
+                                        dst_height: ph,
+                                        scale_div: eff_div / sdiv,
+                                        ..Default::default()
+                                    },
+                                    None,
+                                    Some(&src_buf),
+                                    None,
+                                    None,
+                                    None,
+                                    Some(&tmp),
+                                    None,
+                                    pw,
+                                    ph,
+                                );
+                            } else {
+                                self.dispatch_bridge(
+                                    device,
+                                    encoder,
+                                    &self.bridge.upsample_rgba,
+                                    &BridgeParams {
+                                        width: sw,
+                                        height: sh,
+                                        dst_width: pw,
+                                        dst_height: ph,
+                                        scale_div: sdiv / eff_div,
+                                        ..Default::default()
+                                    },
+                                    None,
+                                    Some(&src_buf),
+                                    None,
+                                    None,
+                                    None,
+                                    Some(&tmp),
+                                    None,
+                                    pw,
+                                    ph,
+                                );
+                            }
+                            bound_inputs[slot_i] = Some(tmp);
+                        }
+                    }
+
+                    // Resolve mask buffer for this pass.
+                    let (mask_buf, packed_u8) = match (mask_slot, &raw_mask_buf) {
+                        (Some(_slot), Some(raw)) if mask_groups == 1 && eff_div == 1 => {
+                            (raw.clone(), true)
+                        }
+                        (Some(slot), Some(raw)) => {
+                            let f32_buf = Self::ensure_buf(
+                                device,
+                                &mut self.f32_mask,
+                                "Filter f32 mask",
+                                u64::from(pw) * u64::from(ph) * 4,
+                                wgpu::BufferUsages::STORAGE,
+                            );
+                            if last_f32_mask != Some((slot, eff_div)) {
+                                self.dispatch_bridge(
+                                    device,
+                                    encoder,
+                                    &self.bridge.extract_mask,
+                                    &BridgeParams {
+                                        width: run.width,
+                                        height: run.height,
+                                        dst_width: pw,
+                                        dst_height: ph,
+                                        scale_div: eff_div,
+                                        mask_groups: mask_groups as u32,
+                                        mask_slot: slot as u32,
+                                        ..Default::default()
+                                    },
+                                    None,
+                                    None,
+                                    None,
+                                    Some(raw),
+                                    None,
+                                    None,
+                                    Some(&f32_buf),
+                                    pw,
+                                    ph,
+                                );
+                                last_f32_mask = Some((slot, eff_div));
+                            }
+                            (f32_buf, false)
+                        }
+                        _ => (self.dummy_ro.clone(), false),
                     };
-                    if sdiv == eff_div {
-                        bound_inputs[slot_i] = Some(src_buf);
+
+                    // Resolve output buffer.
+                    let (out_buf, upsample_dst_by) = if pass.output == usize::MAX {
+                        if eff_div == 1 {
+                            (dst_rgba.clone(), None)
+                        } else {
+                            let small = Self::ensure_buf(
+                                device,
+                                &mut self.dst_small,
+                                "Filter downsampled dst",
+                                pass_bytes,
+                                wgpu::BufferUsages::STORAGE,
+                            );
+                            (small, Some(eff_div))
+                        }
                     } else {
-                        let tmp = Self::ensure_buf(
+                        let idx = pass.output - 1;
+                        // Defensive guard: never alias an input buffer as read+write output in one pass.
+                        if pass.inputs.contains(&pass.output) {
+                            let reason = format!(
+                                "{} pass {pass_idx} aliases input and output buffer",
+                                filter.filter_name
+                            );
+                            self.disabled_digests.insert(filter.content_digest);
+                            filters.disable_gpu_digest(filter.content_digest, reason.clone());
+                            return Err(anyhow::Error::new(GpuFilterFault { message: reason }));
+                        }
+                        let buf = Self::ensure_buf(
                             device,
-                            &mut self.resampled[slot_i],
-                            "Filter resampled input",
+                            &mut self.inter[idx],
+                            "Filter intermediate",
                             pass_bytes,
                             wgpu::BufferUsages::STORAGE,
                         );
-                        if sdiv < eff_div {
-                            self.dispatch_bridge(
-                                device,
-                                encoder,
-                                &self.bridge.downsample_rgba,
-                                &BridgeParams {
-                                    width: sw,
-                                    height: sh,
-                                    dst_width: pw,
-                                    dst_height: ph,
-                                    scale_div: eff_div / sdiv,
-                                    ..Default::default()
-                                },
-                                None,
-                                Some(&src_buf),
-                                None,
-                                None,
-                                None,
-                                Some(&tmp),
-                                None,
-                                pw,
-                                ph,
-                            );
-                        } else {
-                            self.dispatch_bridge(
-                                device,
-                                encoder,
-                                &self.bridge.upsample_rgba,
-                                &BridgeParams {
-                                    width: sw,
-                                    height: sh,
-                                    dst_width: pw,
-                                    dst_height: ph,
-                                    scale_div: sdiv / eff_div,
-                                    ..Default::default()
-                                },
-                                None,
-                                Some(&src_buf),
-                                None,
-                                None,
-                                None,
-                                Some(&tmp),
-                                None,
-                                pw,
-                                ph,
-                            );
+                        inter_state[idx] = Some((buf.clone(), pw, ph, eff_div));
+                        (buf, None)
+                    };
+
+                    let (reach_x, reach_y) = match pass.kind {
+                        crate::develop::filters::FilterPassKind::Point => (0, 0),
+                        crate::develop::filters::FilterPassKind::Horizontal => (active_reach, 0),
+                        crate::develop::filters::FilterPassKind::Vertical => (0, active_reach),
+                        crate::develop::filters::FilterPassKind::Neighbourhood => {
+                            (active_reach, active_reach)
                         }
-                        bound_inputs[slot_i] = Some(tmp);
+                    };
+                    let ctx = FilterCtx {
+                        origin: [run.origin[0] / eff_div, run.origin[1] / eff_div],
+                        buf_size: [pw, ph],
+                        full_size: [
+                            run.full_size[0].div_ceil(eff_div),
+                            run.full_size[1].div_ceil(eff_div),
+                        ],
+                        photo_size: run.photo_size,
+                        scale: run.render_scale / (eff_div as f32),
+                        render_scale: run.render_scale,
+                        nominal_scale: 1.0 / (pass.scale_div as f32),
+                        reach_x,
+                        reach_y,
+                        seed: filter.seed,
+                        is_hdr: run.is_hdr as u32,
+                        is_masked: mask_slot.is_some() as u32,
+                        mask_amount: filter.mask_amount,
+                        pass_index: pass_idx as u32,
+                        filter_index: stage_idx as u32,
+                        _pad: fault_bit,
+                    };
+                    let ctx_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("FilterCtx"),
+                        contents: bytemuck::bytes_of(&ctx),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                    let pipeline =
+                        self.pass_pipeline(device, filters, filter, pass_idx, packed_u8)?;
+                    let in0 = bound_inputs[0].as_ref().unwrap_or(&self.dummy_ro);
+                    let in1 = bound_inputs[1].as_ref().unwrap_or(&self.dummy_ro);
+                    let in2 = bound_inputs[2].as_ref().unwrap_or(&self.dummy_ro);
+                    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Extension filter group"),
+                        layout: &self.filter_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: ctx_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: params_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: in0.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: in1.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: in2.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 5,
+                                resource: mask_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 6,
+                                resource: out_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 7,
+                                resource: self.fault_buf.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    {
+                        let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("Extension filter pass"),
+                            timestamp_writes: None,
+                        });
+                        cpass.set_pipeline(&pipeline);
+                        cpass.set_bind_group(0, &group, &[]);
+                        cpass.dispatch_workgroups(pw.div_ceil(16), ph.div_ceil(16), 1);
+                    }
+
+                    if let Some(up_k) = upsample_dst_by {
+                        self.dispatch_bridge(
+                            device,
+                            encoder,
+                            &self.bridge.upsample_rgba,
+                            &BridgeParams {
+                                width: pw,
+                                height: ph,
+                                dst_width: run.width,
+                                dst_height: run.height,
+                                scale_div: up_k,
+                                ..Default::default()
+                            },
+                            None,
+                            Some(&out_buf),
+                            None,
+                            None,
+                            None,
+                            Some(&dst_rgba),
+                            None,
+                            run.width,
+                            run.height,
+                        );
                     }
                 }
 
-                // Resolve mask buffer for this pass.
-                let (mask_buf, packed_u8) = match (mask_slot, &raw_mask_buf) {
-                    (Some(_slot), Some(raw)) if mask_groups == 1 && eff_div == 1 => {
+                // Host auto-blend for masked filters declaring `MaskBlend::Auto`.
+                if let (Some(slot), Some(raw)) = (mask_slot, &raw_mask_buf)
+                    && filter.mask_blend == MaskBlend::Auto
+                {
+                    let (blend_mask, packed_u8) = if mask_groups == 1 {
                         (raw.clone(), true)
-                    }
-                    (Some(slot), Some(raw)) => {
+                    } else {
                         let f32_buf = Self::ensure_buf(
                             device,
                             &mut self.f32_mask,
-                            "Filter f32 mask",
-                            u64::from(pw) * u64::from(ph) * 4,
+                            "Filter f32 auto-blend mask",
+                            u64::from(run.width) * u64::from(run.height) * 4,
                             wgpu::BufferUsages::STORAGE,
                         );
-                        if last_f32_mask != Some((slot, eff_div)) {
+                        if last_f32_mask != Some((slot, 1)) {
                             self.dispatch_bridge(
                                 device,
                                 encoder,
@@ -828,9 +1045,9 @@ impl GpuFilterRunner {
                                 &BridgeParams {
                                     width: run.width,
                                     height: run.height,
-                                    dst_width: pw,
-                                    dst_height: ph,
-                                    scale_div: eff_div,
+                                    dst_width: run.width,
+                                    dst_height: run.height,
+                                    scale_div: 1,
                                     mask_groups: mask_groups as u32,
                                     mask_slot: slot as u32,
                                     ..Default::default()
@@ -842,259 +1059,49 @@ impl GpuFilterRunner {
                                 None,
                                 None,
                                 Some(&f32_buf),
-                                pw,
-                                ph,
+                                run.width,
+                                run.height,
                             );
-                            last_f32_mask = Some((slot, eff_div));
                         }
                         (f32_buf, false)
-                    }
-                    _ => (self.dummy_ro.clone(), false),
-                };
-
-                // Resolve output buffer.
-                let (out_buf, upsample_dst_by) = if pass.output == usize::MAX {
-                    if eff_div == 1 {
-                        (dst_rgba.clone(), None)
-                    } else {
-                        let small = Self::ensure_buf(
-                            device,
-                            &mut self.dst_small,
-                            "Filter downsampled dst",
-                            pass_bytes,
-                            wgpu::BufferUsages::STORAGE,
-                        );
-                        (small, Some(eff_div))
-                    }
-                } else {
-                    let idx = pass.output - 1;
-                    let buf = Self::ensure_buf(
+                    };
+                    let blend_out = Self::ensure_buf(
                         device,
-                        &mut self.inter[idx],
-                        "Filter intermediate",
-                        pass_bytes,
+                        &mut self.blend,
+                        "Filter auto-blend rgba",
+                        base_bytes,
                         wgpu::BufferUsages::STORAGE,
                     );
-                    inter_state[idx] = Some((buf.clone(), pw, ph, eff_div));
-                    (buf, None)
-                };
-
-                let (reach_x, reach_y) = match pass.kind {
-                    crate::develop::filters::FilterPassKind::Point => (0, 0),
-                    crate::develop::filters::FilterPassKind::Horizontal => (active_reach, 0),
-                    crate::develop::filters::FilterPassKind::Vertical => (0, active_reach),
-                    crate::develop::filters::FilterPassKind::Neighbourhood => {
-                        (active_reach, active_reach)
-                    }
-                };
-                let ctx = FilterCtx {
-                    origin: [run.origin[0] / eff_div, run.origin[1] / eff_div],
-                    buf_size: [pw, ph],
-                    full_size: [
-                        run.full_size[0].div_ceil(eff_div),
-                        run.full_size[1].div_ceil(eff_div),
-                    ],
-                    photo_size: run.photo_size,
-                    scale: run.render_scale / (eff_div as f32),
-                    render_scale: run.render_scale,
-                    nominal_scale: 1.0 / (pass.scale_div as f32),
-                    reach_x,
-                    reach_y,
-                    seed: filter.seed,
-                    is_hdr: run.is_hdr as u32,
-                    is_masked: mask_slot.is_some() as u32,
-                    mask_amount: filter.mask_amount,
-                    pass_index: pass_idx as u32,
-                    filter_index: fault_bit,
-                    _pad: 0,
-                };
-                let ctx_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("FilterCtx"),
-                    contents: bytemuck::bytes_of(&ctx),
-                    usage: wgpu::BufferUsages::UNIFORM,
-                });
-                let pipeline = self.pass_pipeline(device, filter, pass_idx, packed_u8);
-                let in0 = bound_inputs[0].as_ref().unwrap_or(&self.dummy_ro);
-                let in1 = bound_inputs[1].as_ref().unwrap_or(&self.dummy_ro);
-                let in2 = bound_inputs[2].as_ref().unwrap_or(&self.dummy_ro);
-                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Extension filter group"),
-                    layout: &self.filter_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: ctx_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: params_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: in0.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: in1.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: in2.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 5,
-                            resource: mask_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 6,
-                            resource: out_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 7,
-                            resource: self.fault_buf.as_entire_binding(),
-                        },
-                    ],
-                });
-                {
-                    let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("Extension filter pass"),
-                        timestamp_writes: None,
-                    });
-                    cpass.set_pipeline(&pipeline);
-                    cpass.set_bind_group(0, &group, &[]);
-                    cpass.dispatch_workgroups(pw.div_ceil(16), ph.div_ceil(16), 1);
-                }
-
-                if let Some(up_k) = upsample_dst_by {
                     self.dispatch_bridge(
                         device,
                         encoder,
-                        &self.bridge.upsample_rgba,
+                        &self.bridge.mask_auto_blend,
                         &BridgeParams {
-                            width: pw,
-                            height: ph,
-                            dst_width: run.width,
-                            dst_height: run.height,
-                            scale_div: up_k,
+                            width: run.width,
+                            height: run.height,
+                            mask_amount: filter.mask_amount,
+                            packed_u8_mask: packed_u8 as u32,
                             ..Default::default()
                         },
                         None,
-                        Some(&out_buf),
-                        None,
-                        None,
-                        None,
+                        Some(&cur_rgba),
                         Some(&dst_rgba),
+                        Some(&blend_mask),
+                        None,
+                        Some(&blend_out),
                         None,
                         run.width,
                         run.height,
                     );
+                    // Keep `cur_rgba` pointing at the newly blended result and reuse old `cur_rgba` as `blend`.
+                    let prev_cur = std::mem::replace(&mut cur_rgba, blend_out);
+                    self.blend = Some(prev_cur);
+                } else {
+                    std::mem::swap(&mut cur_rgba, &mut dst_rgba);
                 }
             }
 
-            // Host auto-blend for masked filters declaring `MaskBlend::Auto`.
-            if let (Some(slot), Some(raw)) = (mask_slot, &raw_mask_buf)
-                && filter.mask_blend == MaskBlend::Auto
-            {
-                let (blend_mask, packed_u8) = if mask_groups == 1 {
-                    (raw.clone(), true)
-                } else {
-                    let f32_buf = Self::ensure_buf(
-                        device,
-                        &mut self.f32_mask,
-                        "Filter f32 auto-blend mask",
-                        u64::from(run.width) * u64::from(run.height) * 4,
-                        wgpu::BufferUsages::STORAGE,
-                    );
-                    if last_f32_mask != Some((slot, 1)) {
-                        self.dispatch_bridge(
-                            device,
-                            encoder,
-                            &self.bridge.extract_mask,
-                            &BridgeParams {
-                                width: run.width,
-                                height: run.height,
-                                dst_width: run.width,
-                                dst_height: run.height,
-                                scale_div: 1,
-                                mask_groups: mask_groups as u32,
-                                mask_slot: slot as u32,
-                                ..Default::default()
-                            },
-                            None,
-                            None,
-                            None,
-                            Some(raw),
-                            None,
-                            None,
-                            Some(&f32_buf),
-                            run.width,
-                            run.height,
-                        );
-                    }
-                    (f32_buf, false)
-                };
-                let blend_out = Self::ensure_buf(
-                    device,
-                    &mut self.blend,
-                    "Filter auto-blend rgba",
-                    base_bytes,
-                    wgpu::BufferUsages::STORAGE,
-                );
-                self.dispatch_bridge(
-                    device,
-                    encoder,
-                    &self.bridge.mask_auto_blend,
-                    &BridgeParams {
-                        width: run.width,
-                        height: run.height,
-                        mask_amount: filter.mask_amount,
-                        packed_u8_mask: packed_u8 as u32,
-                        ..Default::default()
-                    },
-                    None,
-                    Some(&cur_rgba),
-                    Some(&dst_rgba),
-                    Some(&blend_mask),
-                    None,
-                    Some(&blend_out),
-                    None,
-                    run.width,
-                    run.height,
-                );
-                // Keep `cur_rgba` pointing at the newly blended result and reuse old `cur_rgba` as `blend`.
-                let prev_cur = std::mem::replace(&mut cur_rgba, blend_out);
-                self.blend = Some(prev_cur);
-            } else {
-                std::mem::swap(&mut cur_rgba, &mut dst_rgba);
-            }
-        }
-
-        // 3. Convert final linear Rec.2020 rgba4 -> out_rgb3 (with optional dual judged plane).
-        self.dispatch_bridge(
-            device,
-            encoder,
-            &self.bridge.rgba4_to_rgb3,
-            &BridgeParams {
-                width: run.width,
-                height: run.height,
-                mode: run.out_mode as u32,
-                write_judged: run.write_dual_judged as u32,
-                f32_offset: run.out_offset,
-                ..Default::default()
-            },
-            None,
-            Some(&cur_rgba),
-            None,
-            None,
-            Some(out_rgb3),
-            None,
-            None,
-            run.width,
-            run.height,
-        );
-
-        // Optional separate ProPhoto judged buffer when `!dual` and `wants_judged`.
-        if let Some(judged_buf) = extra_judged_rgb3 {
+            // 3. Convert final linear Rec.2020 rgba4 -> out_rgb3 (with optional dual judged plane).
             self.dispatch_bridge(
                 device,
                 encoder,
@@ -1102,21 +1109,53 @@ impl GpuFilterRunner {
                 &BridgeParams {
                     width: run.width,
                     height: run.height,
-                    mode: ColorBridgeMode::ProPhoto as u32,
-                    write_judged: 0,
-                    f32_offset: 0,
+                    mode: run.out_mode as u32,
+                    write_judged: run.write_dual_judged as u32,
+                    f32_offset: run.out_offset,
                     ..Default::default()
                 },
                 None,
                 Some(&cur_rgba),
                 None,
                 None,
-                Some(judged_buf),
+                Some(out_rgb3),
                 None,
                 None,
                 run.width,
                 run.height,
             );
-        }
+
+            // Optional separate ProPhoto judged buffer when `!dual` and `wants_judged`.
+            if let Some(judged_buf) = extra_judged_rgb3 {
+                self.dispatch_bridge(
+                    device,
+                    encoder,
+                    &self.bridge.rgba4_to_rgb3,
+                    &BridgeParams {
+                        width: run.width,
+                        height: run.height,
+                        mode: ColorBridgeMode::ProPhoto as u32,
+                        write_judged: 0,
+                        f32_offset: 0,
+                        ..Default::default()
+                    },
+                    None,
+                    Some(&cur_rgba),
+                    None,
+                    None,
+                    Some(judged_buf),
+                    None,
+                    None,
+                    run.width,
+                    run.height,
+                );
+            }
+            Ok(())
+        })();
+
+        // Always restore the two pairwise-distinct ping/pong handles (never aliasing `self.blend`).
+        self.ping = Some(cur_rgba);
+        self.pong = Some(dst_rgba);
+        res
     }
 }

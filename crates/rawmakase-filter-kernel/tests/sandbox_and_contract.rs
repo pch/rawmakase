@@ -621,3 +621,114 @@ fn migrate_params_sandbox_validates_and_rejects_invalid_output_atomically() {
     let k_broken = WasmFilterKernel::compile(&broken_wasm).unwrap();
     assert!(k_broken.run_migrate_params(1, &old).is_err());
 }
+
+#[test]
+fn concurrent_cancel_is_isolated_per_render_and_huge_table_is_rejected() {
+    // 1. Cancelling Render A on a shared WasmFilterKernel must NOT abort Render B.
+    let k_loop = Arc::new(
+        WasmFilterKernel::compile(&build_test_wasm(ApplyBody::InfiniteLoop, false, None)).unwrap(),
+    );
+    let k_good = Arc::new(
+        WasmFilterKernel::compile(&build_test_wasm(ApplyBody::ScaleByFirstParam, false, None))
+            .unwrap(),
+    );
+    let cancel_a = Arc::new(AtomicBool::new(false));
+    let cancel_b = Arc::new(AtomicBool::new(false));
+
+    let cancel_a_t = cancel_a.clone();
+    let h_a = std::thread::spawn(move || {
+        let src = vec![0.25f32; 16 * 16 * 4];
+        let passes = point_pass();
+        k_loop.apply_tiled(TiledApplyArgs {
+            src: &src,
+            mask: None,
+            width: 16,
+            height: 16,
+            origin: [0, 0],
+            full_size: [16, 16],
+            photo_size: [16, 16],
+            render_scale: 1.0,
+            seed: 1,
+            is_hdr: false,
+            mask_amount: 1.0,
+            mask_blend: MaskBlend::Auto,
+            filter_index: 0,
+            num_buffers: 0,
+            passes: &passes,
+            params_bytes: &1.0f32.to_le_bytes(),
+            tile_size: 64,
+            cancel: cancel_a_t,
+        })
+    });
+
+    let h_b = std::thread::spawn(move || {
+        let src = vec![0.4f32; 64 * 64 * 4];
+        let passes = point_pass();
+        for _ in 0..4 {
+            let res = k_good.apply_tiled(TiledApplyArgs {
+                src: &src,
+                mask: None,
+                width: 64,
+                height: 64,
+                origin: [0, 0],
+                full_size: [64, 64],
+                photo_size: [64, 64],
+                render_scale: 1.0,
+                seed: 2,
+                is_hdr: false,
+                mask_amount: 1.0,
+                mask_blend: MaskBlend::Auto,
+                filter_index: 0,
+                num_buffers: 0,
+                passes: &passes,
+                params_bytes: &1.5f32.to_le_bytes(),
+                tile_size: 64,
+                cancel: cancel_b.clone(),
+            });
+            assert!(res.is_ok(), "unrelated render B was cancelled: {res:?}");
+        }
+    });
+
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    cancel_a.store(true, Ordering::Relaxed);
+    assert_eq!(h_a.join().unwrap(), Err(KernelFault::Cancelled));
+    h_b.join().unwrap();
+
+    // 2. Hostile WASM declaring a 50M-element funcref table must be rejected by StoreLimits.
+    let mut wasm = Vec::new();
+    wasm.extend_from_slice(b"\0asm\x01\0\0\0");
+    // Type section (id = 1): 0: () -> i32
+    let mut ty = Vec::new();
+    leb_u32(1, &mut ty);
+    ty.extend_from_slice(&[0x60, 0x00, 0x01, 0x7f]);
+    section(1, &ty, &mut wasm);
+    // Function section (id = 3): 1 func of type 0
+    section(3, &[0x01, 0x00], &mut wasm);
+    // Table section (id = 4): 1 funcref (0x70) table, min = 50_000_000 (flags = 0x00)
+    let mut tbl = Vec::new();
+    leb_u32(1, &mut tbl);
+    tbl.push(0x70);
+    tbl.push(0x00);
+    leb_u32(50_000_000, &mut tbl);
+    section(4, &tbl, &mut wasm);
+    // Memory section (id = 5): min 1 page
+    section(5, &[0x01, 0x00, 0x01], &mut wasm);
+    // Export section (id = 7): memory + rawmakase_filter_abi
+    let mut exp = Vec::new();
+    leb_u32(2, &mut exp);
+    encode_str("memory", &mut exp);
+    exp.extend_from_slice(&[0x02, 0x00]);
+    encode_str("rawmakase_filter_abi", &mut exp);
+    exp.extend_from_slice(&[0x00, 0x00]);
+    section(7, &exp, &mut wasm);
+    // Code section (id = 10): i32.const 1; end
+    section(10, &[0x01, 0x04, 0x00, 0x41, 0x01, 0x0b], &mut wasm);
+
+    let err = WasmFilterKernel::compile(&wasm)
+        .err()
+        .expect("50M-element WASM table must be rejected by table_elements limit");
+    assert!(
+        !err.to_string().is_empty(),
+        "expected non-empty error for oversized WASM table"
+    );
+}

@@ -1030,7 +1030,7 @@ impl Processor {
                         write_dual_judged: false,
                     },
                     &mut filter_sub,
-                );
+                )?;
             }
         }
         let presenter = self
@@ -1224,7 +1224,7 @@ impl Processor {
                     write_dual_judged: false,
                 },
                 &mut filter_sub,
-            );
+            )?;
             if sharpen {
                 // `finish` filters decoded extended-sRGB back to linear ProPhoto, so `present`
                 // must not decode a second time.
@@ -1545,7 +1545,7 @@ impl Processor {
                             write_dual_judged: true,
                         },
                         &mut filter_sub,
-                    );
+                    )?;
                 (buffer.clone(), positions, Some(buffer), true)
             } else {
                 let judged_buf = wants_judged.then(|| {
@@ -1589,7 +1589,7 @@ impl Processor {
                             write_dual_judged: false,
                         },
                         &mut filter_sub,
-                    );
+                    )?;
                 (raw_pixels, positions, judged_buf, false)
             }
         } else if can_dual {
@@ -1931,7 +1931,7 @@ impl Processor {
                     write_dual_judged: false,
                 },
                 &mut filter_sub,
-            );
+            )?;
             // Dual-plane fidelity: run `finish` filters on the ProPhoto judged plane too
             // so Melissa RGB histogram and clipping match wide-gamut CPU judging.
             if let Some(judged_buf) = &judged {
@@ -1965,7 +1965,7 @@ impl Processor {
                         write_dual_judged: false,
                     },
                     &mut filter_sub,
-                );
+                )?;
             }
         }
         let presenter = self.presenter.as_mut().expect("presenter initialized");
@@ -2289,7 +2289,7 @@ impl Processor {
                         write_dual_judged: false,
                     },
                     &mut filter_sub,
-                );
+                )?;
             (raw_pixels, positions)
         } else {
             self.record_develop_in(
@@ -2466,7 +2466,7 @@ impl Processor {
                         write_dual_judged: false,
                     },
                     &mut filter_sub,
-                );
+                )?;
             make_judge_group(false)
         } else {
             group

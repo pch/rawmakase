@@ -20,11 +20,12 @@ impl Editor {
         Some(Wanted {
             photo,
             path,
-            identity: crate::app::library::preview_build::identity(
+            identity: crate::app::library::preview_build::preview_identity(
                 &record,
                 self.core.raw_defaults(),
                 self.core.profile_library(),
                 self.core.session.demosaic,
+                &self.core.extensions.filters,
             ),
             monitor: self.view.display_profile(),
         })

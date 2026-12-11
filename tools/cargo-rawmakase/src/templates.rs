@@ -5,6 +5,10 @@
 /// extension supports the minor version it was made for.
 pub(crate) const DEFAULT_RANGE: &str = ">=0.4, <0.5";
 
+/// Default version range for `api = 5` filter extensions scaffolded by
+/// `cargo rawmakase new --template filter`.
+pub(crate) const FILTER_DEFAULT_RANGE: &str = ">=0.12.1, <1.0";
+
 /// What `cargo rawmakase new --template` generates.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -99,6 +103,11 @@ serde_json = "1"
 }
 
 fn filter_files(name: &str, title: &str, id: &str, rawmakase: &str) -> Vec<(&'static str, String)> {
+    let rawmakase = if rawmakase == DEFAULT_RANGE {
+        FILTER_DEFAULT_RANGE
+    } else {
+        rawmakase
+    };
     let manifest = format!(
         r#"[extension]
 id = "{id}"
@@ -193,7 +202,8 @@ rawmakase_extension::export_filter!(Params, apply_pass);
 
 const FILTER_WGSL: &str = r#"// GPU WGSL kernel matching src/lib.rs bit-for-bit.
 // Host injects FilterCtx (`ctx`), `p: Params`, `sample_in0`, and Oklab helpers.
-fn apply(src: vec4<f32>) -> vec4<f32> {
+fn apply(_px: vec2<u32>) -> vec4<f32> {
+    let src = sample_in0(0, 0);
     let k = clamp(p.amount / 100.0, 0.0, 1.0);
     let lab = rec2020_to_oklab(src.rgb);
     let warm = oklab_to_rec2020(vec3<f32>(lab.x, lab.y + 0.02 * k, lab.z + 0.03 * k));

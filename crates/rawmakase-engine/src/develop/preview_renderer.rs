@@ -468,6 +468,7 @@ impl PreviewRenderer {
     /// Sets the resolved extension filters used by subsequent preview renders.
     pub fn set_filters(&mut self, filters: Arc<super::filters::ResolvedFilters>) {
         self.filters = filters;
+        self.last_filter_notices.clear();
     }
     /// Takes any runtime notices emitted by extension filters during the last render.
     pub fn take_filter_notices(&mut self) -> Vec<super::filters::FilterNotice> {
@@ -641,15 +642,23 @@ impl PreviewRenderer {
     /// `render`, a render of the photo in ProPhoto that judges it in Melissa RGB,
     /// back in the photo's space afterwards, even after a panic.
     fn judging<T>(&mut self, render: impl FnOnce(&mut Self) -> T) -> T {
-        struct Judging<'a>(&'a mut PreviewRenderer);
+        struct Judging<'a> {
+            renderer: &'a mut PreviewRenderer,
+            saved_notices: Vec<super::filters::FilterNotice>,
+        }
         impl Drop for Judging<'_> {
             fn drop(&mut self) {
-                self.0.judging = false;
+                self.renderer.judging = false;
+                self.renderer.last_filter_notices = std::mem::take(&mut self.saved_notices);
             }
         }
-        let judging = Judging(self);
-        judging.0.judging = true;
-        render(judging.0)
+        let saved_notices = std::mem::take(&mut self.last_filter_notices);
+        let judging = Judging {
+            renderer: self,
+            saved_notices,
+        };
+        judging.renderer.judging = true;
+        render(judging.renderer)
     }
     /// The whole photo within `max_edge` judged in Melissa RGB, as [`Self::render_to`]
     /// judges it, without rendering the sRGB photo: for a histogram alone.
@@ -686,20 +695,28 @@ impl PreviewRenderer {
         if self.hdr_threshold().is_some() {
             return Ok(Box::new(crate::rendered::Histogram::EMPTY));
         }
-        struct JudgeOnly<'a>(&'a mut PreviewRenderer);
+        struct JudgeOnly<'a> {
+            renderer: &'a mut PreviewRenderer,
+            saved_notices: Vec<super::filters::FilterNotice>,
+        }
         impl Drop for JudgeOnly<'_> {
             fn drop(&mut self) {
-                self.0.judge_only = false;
-                self.0.judging = false;
+                self.renderer.judge_only = false;
+                self.renderer.judging = false;
+                self.renderer.last_filter_notices = std::mem::take(&mut self.saved_notices);
             }
         }
-        let guard = JudgeOnly(self);
-        guard.0.judge_only = true;
-        if guard.0.threshold.is_none() {
-            guard.0.judging = true;
+        let saved_notices = std::mem::take(&mut self.last_filter_notices);
+        let guard = JudgeOnly {
+            renderer: self,
+            saved_notices,
+        };
+        guard.renderer.judge_only = true;
+        if guard.renderer.threshold.is_none() {
+            guard.renderer.judging = true;
         }
         let out = guard
-            .0
+            .renderer
             .render_in(image, recipe, max_edge, None, cancel, None, None)?;
         drop(guard);
         match out {
@@ -865,6 +882,9 @@ impl PreviewRenderer {
         display: Option<&gpu::Display>,
         hdr: Option<f32>,
     ) -> Result<Rendering> {
+        if !self.judging {
+            self.last_filter_notices.clear();
+        }
         let master = self.master_view(display);
         let (display, hdr) = self.unpresented(display, hdr)?;
         let recipe = self.shown(recipe);
@@ -1146,6 +1166,9 @@ impl PreviewRenderer {
         display: Option<&gpu::Display>,
         hdr: Option<f32>,
     ) -> Result<Rendering> {
+        if !self.judging {
+            self.last_filter_notices.clear();
+        }
         let master = self.master_view(display);
         let (display, hdr) = self.unpresented(display, hdr)?;
         let recipe = self.shown(recipe);

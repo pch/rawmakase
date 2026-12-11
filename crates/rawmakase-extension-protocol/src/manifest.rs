@@ -1983,7 +1983,9 @@ inputs = ["b"]
 output = "dst"
 "#;
         assert!(Manifest::parse(over_reach).is_err());
-        // scale-div=8, reach=15 => 15*8+8 = 128 is allowed!
-        assert!(Manifest::parse(&over_reach.replace("reach = 16", "reach = 15")).is_ok());
+        // scale-div=8, reach=15 => 15*8 + (8 + 4 - 1) = 131 > 128 (rejected)
+        assert!(Manifest::parse(&over_reach.replace("reach = 16", "reach = 15")).is_err());
+        // scale-div=8, reach=14 => 14*8 + (8 + 4 - 1) = 123 <= 128 (allowed)
+        assert!(Manifest::parse(&over_reach.replace("reach = 16", "reach = 14")).is_ok());
     }
 }

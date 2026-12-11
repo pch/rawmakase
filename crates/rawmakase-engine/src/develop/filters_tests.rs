@@ -993,3 +993,161 @@ fn fits_filters_rejects_low_storage_limit_excess_vram_work_cap_and_gpu_disabled(
         0,
     ));
 }
+
+#[test]
+fn sharpen_plus_div8_finish_region_seam_matches_full_render() {
+    let im = synthetic_photo(197, 131);
+    let r = Recipe {
+        sharpening: 0.6,
+        ..Default::default()
+    };
+    let valid = r.checked().unwrap();
+
+    // Downsampled div=8 separable blur in Finish stage exercises the exact
+    // upsample boundary margin (`src_div + src_div/2 - 1`) combined with sharpening.
+    struct Div8BoxKernel;
+    impl CpuFilterKernel for Div8BoxKernel {
+        fn apply_tiled(
+            &self,
+            args: CpuApplyArgs<'_>,
+            _cancel: Cancel<'_>,
+        ) -> Result<Vec<f32>, FilterFault> {
+            let (w, h) = (args.width, args.height);
+            let k = 8usize;
+            let dw = w.div_ceil(k);
+            let dh = h.div_ceil(k);
+            let mut down = vec![0.0f32; dw * dh * 4];
+            for gy in 0..dh {
+                let y0 = gy * k;
+                let y1 = ((gy + 1) * k).min(h);
+                for gx in 0..dw {
+                    let x0 = gx * k;
+                    let x1 = ((gx + 1) * k).min(w);
+                    let mut sum = [0.0f32; 3];
+                    let cnt = ((x1 - x0) * (y1 - y0)) as f32;
+                    for y in y0..y1 {
+                        for x in x0..x1 {
+                            let i = (y * w + x) * 4;
+                            sum[0] += args.src[i];
+                            sum[1] += args.src[i + 1];
+                            sum[2] += args.src[i + 2];
+                        }
+                    }
+                    let o = (gy * dw + gx) * 4;
+                    down[o] = sum[0] / cnt;
+                    down[o + 1] = sum[1] / cnt;
+                    down[o + 2] = sum[2] / cnt;
+                    down[o + 3] = 1.0;
+                }
+            }
+            let mut blur = vec![0.0f32; dw * dh * 4];
+            for gy in 0..dh {
+                for gx in 0..dw {
+                    let mut acc = [0.0f32; 3];
+                    let mut cnt = 0.0f32;
+                    for dx in -2i32..=2 {
+                        let sx = (gx as i32 + dx).clamp(0, dw as i32 - 1) as usize;
+                        let i = (gy * dw + sx) * 4;
+                        acc[0] += down[i];
+                        acc[1] += down[i + 1];
+                        acc[2] += down[i + 2];
+                        cnt += 1.0;
+                    }
+                    let o = (gy * dw + gx) * 4;
+                    blur[o] = acc[0] / cnt;
+                    blur[o + 1] = acc[1] / cnt;
+                    blur[o + 2] = acc[2] / cnt;
+                    blur[o + 3] = 1.0;
+                }
+            }
+            // Bilinear upsample matching host resampling
+            let mut out = vec![0.0f32; w * h * 4];
+            for y in 0..h {
+                let fy = (y as f32 + 0.5) / (k as f32) - 0.5;
+                let y0 = (fy.floor() as i32).clamp(0, dh as i32 - 1) as usize;
+                let y1 = (y0 + 1).min(dh - 1);
+                let ty = (fy - fy.floor()).clamp(0.0, 1.0);
+                for x in 0..w {
+                    let fx = (x as f32 + 0.5) / (k as f32) - 0.5;
+                    let x0 = (fx.floor() as i32).clamp(0, dw as i32 - 1) as usize;
+                    let x1 = (x0 + 1).min(dw - 1);
+                    let tx = (fx - fx.floor()).clamp(0.0, 1.0);
+                    let o = (y * w + x) * 4;
+                    for c in 0..3 {
+                        let c00 = blur[(y0 * dw + x0) * 4 + c];
+                        let c10 = blur[(y0 * dw + x1) * 4 + c];
+                        let c01 = blur[(y1 * dw + x0) * 4 + c];
+                        let c11 = blur[(y1 * dw + x1) * 4 + c];
+                        let top = c00 + (c10 - c00) * tx;
+                        let bot = c01 + (c11 - c01) * tx;
+                        out[o + c] = top + (bot - top) * ty;
+                    }
+                    out[o + 3] = 1.0;
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    let filters = ResolvedFilters {
+        is_hdr_edit: false,
+        display: Vec::new(),
+        finish: vec![ResolvedFilter {
+            instance_id: "div8-fin".into(),
+            extension_id: "dev.test.ext".into(),
+            filter_id: "div8".into(),
+            filter_name: "Div8".into(),
+            stage: FilterStage::Finish,
+            mask_group: None,
+            mask_amount: 1.0,
+            mask_blend: MaskBlend::Auto,
+            seed: 1,
+            hdr: true,
+            content_digest: [0xD8; 32],
+            num_buffers: 2,
+            passes: vec![
+                ResolvedPass {
+                    kind: FilterPassKind::Horizontal,
+                    reach: 2,
+                    scale_div: 8,
+                    inputs: vec![0],
+                    output: 1,
+                },
+                ResolvedPass {
+                    kind: FilterPassKind::Point,
+                    reach: 0,
+                    scale_div: 1,
+                    inputs: vec![1],
+                    output: usize::MAX,
+                },
+            ],
+            params_bytes: Arc::from([]),
+            cpu: Arc::new(Div8BoxKernel),
+            gpu: empty_gpu(),
+            gpu_disabled: false,
+        }],
+        notices: Vec::new(),
+        cache_key: [0xD8; 32],
+        gpu_disabler: None,
+    };
+
+    let (full, _) =
+        render_with_filters(&im, &valid, None, 0, None, &filters, Cancel::NEVER).unwrap();
+    let region = [59, 27, 64, 52];
+    let (reg, _) =
+        render_with_filters(&im, &valid, None, 0, Some(region), &filters, Cancel::NEVER).unwrap();
+    for ry in 0..region[3] {
+        for rx in 0..region[2] {
+            let fp = full.pixels[((region[1] + ry) * full.width + (region[0] + rx)) as usize];
+            let rp = reg.pixels[(ry * reg.width + rx) as usize];
+            for c in 0..3 {
+                assert!(
+                    (fp[c] - rp[c]).abs() < 1e-5,
+                    "seam mismatch at ({rx},{ry}) ch={c}: full={} reg={}",
+                    fp[c],
+                    rp[c]
+                );
+            }
+        }
+    }
+}

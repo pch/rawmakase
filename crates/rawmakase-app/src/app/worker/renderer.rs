@@ -1053,7 +1053,10 @@ fn render(
                                 )
                             },
                         );
-                        let notices = processor.take_filter_notices();
+                        let notices = merge_filter_notices(
+                            &job.filters.notices,
+                            processor.take_filter_notices(),
+                        );
                         publish(out, hdr, RenderStage::Draft, false, gpu, notices);
                     }
                     let started = Instant::now();
@@ -1088,7 +1091,8 @@ fn render(
                         )
                     },
                 );
-                let notices = processor.take_filter_notices();
+                let notices =
+                    merge_filter_notices(&job.filters.notices, processor.take_filter_notices());
                 *zoomed = publish(out, hdr, RenderStage::Region, true, gpu, notices.clone())
                     .map(|out| Shown::new(&job, out, notices));
                 *showing_region = true;
@@ -1140,7 +1144,8 @@ fn render(
                         )
                     },
                 );
-                let notices = processor.take_filter_notices();
+                let notices =
+                    merge_filter_notices(&job.filters.notices, processor.take_filter_notices());
                 publish(out, hdr, RenderStage::Draft, false, gpu, notices);
             }
             let started = Instant::now();
@@ -1167,7 +1172,8 @@ fn render(
                     display,
                 )
             });
-            let notices = processor.take_filter_notices();
+            let notices =
+                merge_filter_notices(&job.filters.notices, processor.take_filter_notices());
             *fit = publish(out, hdr, RenderStage::Fit, true, gpu, notices.clone())
                 .map(|out| Shown::new(&job, out, notices));
             *showing_region = false;
@@ -1183,6 +1189,36 @@ fn render(
             });
         }
     }
+}
+
+/// Merges static resolve-time filter notices with runtime execution faults so
+/// a runtime fault overrides any lower-severity static notice (such as
+/// `DisabledExtension`) for the same `(mask_group, instance_id)`.
+fn merge_filter_notices(
+    static_notices: &[develop::filters::FilterNotice],
+    runtime_notices: Vec<develop::filters::FilterNotice>,
+) -> Vec<develop::filters::FilterNotice> {
+    if runtime_notices.is_empty() {
+        return static_notices.to_vec();
+    }
+    let mut merged = Vec::with_capacity(static_notices.len() + runtime_notices.len());
+    for s in static_notices {
+        if !runtime_notices
+            .iter()
+            .any(|r| r.mask_group == s.mask_group && r.instance_id == s.instance_id)
+        {
+            merged.push(s.clone());
+        }
+    }
+    for r in runtime_notices {
+        if !merged
+            .iter()
+            .any(|m| m.mask_group == r.mask_group && m.instance_id == r.instance_id)
+        {
+            merged.push(r);
+        }
+    }
+    merged
 }
 
 type Histogram = Box<crate::rendered::Histogram>;
@@ -1269,6 +1305,7 @@ fn whole_histogram(
             job.max_edge,
             Cancel::new(&job.cancel),
         )?;
+        let _ = processor.take_filter_notices();
         (histogram, None)
     } else {
         processor.set_judged(true);
@@ -1283,6 +1320,7 @@ fn whole_histogram(
         else {
             anyhow::bail!("A render without a display gave a frame");
         };
+        let _ = processor.take_filter_notices();
         (judged.histogram, job.scope.then(|| scope_frame(&out)))
     };
     *whole = Some((

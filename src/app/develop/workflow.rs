@@ -526,12 +526,12 @@ impl Editor {
             let hdr = self.hdr_job();
             self.preview.last_hdr = hdr;
             let measure_crop = self.measure_crop(&recipe);
+            self.core.filters_render_gen = self.core.extensions.filters.generation();
             let filters = if visualizing {
                 Arc::new(crate::develop::filters::ResolvedFilters::none())
             } else {
                 self.core.extensions.filters.resolve(&recipe)
             };
-            self.core.filters_render_gen = self.core.extensions.filters.generation();
             let replaced = self.core.renderer.submit(RenderJob {
                 pane: crate::app::worker::Pane::After,
                 max_edge,

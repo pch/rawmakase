@@ -2,7 +2,7 @@
 id = "dev.rawmakase.example-portrait-skin"
 name = "Portrait Skin (Example)"
 version = "0.1.0"
-rawmakase = ">=0.13, <1.0"
+rawmakase = ">=0.12.1, <1.0"
 api = 5
 description = "Reference masked Oklab skin smoothing, even-tone, and hue shift filter (test-only, never bundled)."
 

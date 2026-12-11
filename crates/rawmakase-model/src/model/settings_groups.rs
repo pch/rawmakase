@@ -421,6 +421,9 @@ impl SettingGroup {
                 to.masks = from.masks.clone();
                 for mask in &mut to.masks {
                     mask.id = None;
+                    for f in &mut mask.filters {
+                        f.instance_id = crate::model::filters::FilterInstance::new_instance_id();
+                    }
                 }
             }
             NegativeConversion => to.negative = from.negative.clone(),

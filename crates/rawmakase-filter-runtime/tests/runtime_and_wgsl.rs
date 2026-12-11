@@ -272,4 +272,77 @@ fn apply(pos: vec2<u32>) -> vec4<f32> {
         r_incompat.notices[0].kind,
         FilterNoticeKind::IncompatibleExtension
     );
+
+    // 7. Downgraded extension (params_version > manifest) with DisabledExtension status:
+    //    blocking IncompatibleExtension must NOT be shadowed by DisabledExtension, and
+    //    cache_key must differ from healthy render!
+    recipe.filters[0].extension_id = "dev.test.ext".into();
+    recipe.filters[0].params_version = 99;
+    let r_downgraded = reg.resolve_filters(&recipe, &disabled_status);
+    assert!(r_downgraded.display.is_empty());
+    assert_eq!(r_downgraded.notices.len(), 1);
+    assert_eq!(
+        r_downgraded.notices[0].kind,
+        FilterNoticeKind::IncompatibleExtension
+    );
+    assert_ne!(r_downgraded.cache_key, r_disabled.cache_key);
+    assert_ne!(r_downgraded.cache_key, r_enabled.cache_key);
+}
+
+#[test]
+fn wgsl_rejects_pipeline_overrides_and_exponential_helper_call_graphs() {
+    let filter = sample_filter(true);
+
+    let with_override = r#"
+override boom: u32 = 1u;
+fn apply(_px: vec2<u32>) -> vec4<f32> {
+    let s = sample_in0(0, 0);
+    return vec4<f32>(s.rgb * f32(boom), 1.0);
+}
+"#;
+    let err = compile_filter_wgsl(&filter, with_override).unwrap_err();
+    assert!(
+        err.to_string().contains("override"),
+        "expected override rejection, got: {err:#}"
+    );
+
+    // 2^20 exponential helper call DAG ("billion laughs" without loops)
+    let mut dag = String::from("fn f0(x: f32) -> f32 { return x + 0.0001; }\n");
+    for i in 1..=20 {
+        dag.push_str(&format!(
+            "fn f{i}(x: f32) -> f32 {{ return f{p}(x) + f{p}(x); }}\n",
+            p = i - 1
+        ));
+    }
+    dag.push_str(
+        "fn apply(_px: vec2<u32>) -> vec4<f32> { let s = sample_in0(0, 0); return vec4<f32>(s.rgb * f20(1.0), 1.0); }\n",
+    );
+    let err = compile_filter_wgsl(&filter, &dag).unwrap_err();
+    assert!(
+        err.to_string().contains("call graph") || err.to_string().contains("execution budget"),
+        "expected call-graph expansion rejection, got: {err:#}"
+    );
+
+    // Confirm the `cargo rawmakase new --template filter` WGSL compiles cleanly.
+    let scaffold_wgsl = r#"
+fn apply(_px: vec2<u32>) -> vec4<f32> {
+    let src = sample_in0(0, 0);
+    let k = clamp(p.amount / 100.0, 0.0, 1.0);
+    let lab = rec2020_to_oklab(src.rgb);
+    let warm = oklab_to_rec2020(vec3<f32>(lab.x, lab.y + 0.02 * k, lab.z + 0.03 * k));
+    return vec4<f32>(mix(src.rgb, warm, k), 1.0);
+}
+"#;
+    let compiled = compile_filter_wgsl(&filter, scaffold_wgsl)
+        .expect("scaffolded FILTER_WGSL template must compile cleanly");
+    assert!(
+        compiled.passes_u8_mask[0].wgsl.contains("_rm_fault_bit"),
+        "compiled WGSL must use _rm_fault_bit for fault mask"
+    );
+    assert!(
+        compiled.passes_u8_mask[0].wgsl.contains("out.w = 1f;")
+            || compiled.passes_u8_mask[0].wgsl.contains("out.a = 1.0;"),
+        "final pass must normalize output alpha to 1.0, got:\n{}",
+        compiled.passes_u8_mask[0].wgsl
+    );
 }

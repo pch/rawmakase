@@ -1439,7 +1439,9 @@ impl JobReport {
                 Some("unsafe_path") => 403,
                 Some("destination_conflict") => 409,
                 Some("stale_or_missing_source") => 412,
-                Some("uncarried_mask_assets" | "missing_model") => 422,
+                Some("uncarried_mask_assets" | "uncarried_extension_filters" | "missing_model") => {
+                    422
+                }
                 Some("memory_limit_exceeded") => 507,
                 Some("draining" | "queue_full") => 503,
                 Some("cancelled") => 499,

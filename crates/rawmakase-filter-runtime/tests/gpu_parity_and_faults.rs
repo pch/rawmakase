@@ -963,3 +963,97 @@ fn apply(pos: vec2<u32>) -> vec4<f32> {
     let px = exported.pixels();
     assert!(px.iter().all(|p| p.iter().all(|v| v.is_finite())));
 }
+
+#[test]
+fn gpu_mask_auto_blend_dual_plane_finish_and_multiframe_has_no_buffer_aliasing() {
+    let mut gpu = PreviewRenderer::with_gpu(&Options::default());
+    if gpu.gpu().is_none() {
+        return;
+    }
+    let mut cpu = PreviewRenderer::default();
+    let (im, mut r) = synthetic_profiled_photo(128, 96, 1.0);
+    r.masks.push(MaskGroup {
+        components: vec![MaskComponent {
+            op: MaskOp::Add,
+            invert: false,
+            invert_after: false,
+            opacity: 1.0,
+            shape: MaskShape::Linear {
+                from: [0.3, 0.5],
+                to: [0.7, 0.5],
+            },
+        }],
+        ..Default::default()
+    });
+    // Masked Finish filter with `MaskBlend::Auto` rendered with dual-plane judging
+    // (`display != None`, histogram enabled) across multiple frames exercises
+    // `record_stage` repeatedly (sRGB plane + ProPhoto judged plane + 2nd frame)
+    // and would immediately trip wgpu buffer-aliasing validation without the ping/pong fix.
+    let filters = Arc::new(ResolvedFilters {
+        is_hdr_edit: false,
+        display: vec![gain_resolved_filter(
+            "masked-disp-auto",
+            ModelStage::Display,
+            1.15,
+            Some(0),
+            true,
+            1,
+        )],
+        finish: vec![gain_resolved_filter(
+            "masked-fin-auto",
+            ModelStage::Finish,
+            1.25,
+            Some(0),
+            true,
+            2,
+        )],
+        notices: Vec::new(),
+        cache_key: [0x5A; 32],
+        gpu_disabler: None,
+    });
+    gpu.set_filters(filters.clone());
+    cpu.set_filters(filters);
+
+    let display = Display {
+        slot: Slot::Whole,
+        clipping: ClipOverlay::NONE,
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: true,
+    };
+    for frame_idx in 0..2 {
+        let gpu_out = gpu
+            .render_to(&im, &r, 0, None, Cancel::NEVER, Some(&display))
+            .expect("GPU MaskBlend::Auto dual-plane render");
+        assert!(
+            gpu.fallback_reason().is_none(),
+            "GPU must remain active on frame {frame_idx}: {:?}",
+            gpu.fallback_reason()
+        );
+        let Output::Frame(gpu_frame) = gpu_out else {
+            panic!("expected GPU Frame on frame {frame_idx}, got CPU fallback");
+        };
+        let (gw, gh, gpu_rgba) = gpu_frame.pixels.expect("frame pixels");
+        let cpu_out = cpu
+            .render_to(&im, &r, 0, None, Cancel::NEVER, None)
+            .expect("CPU reference");
+        let Output::Pixels(cpu_rendered, _) = cpu_out else {
+            panic!("expected CPU Pixels");
+        };
+        let cpu_rgb8 = cpu_rendered.rgb8();
+        let mut max_diff = 0i32;
+        for i in 0..(gw * gh) as usize {
+            for c in 0..3 {
+                let d = (gpu_rgba[i * 4 + c] as i32 - cpu_rgb8[i * 3 + c] as i32).abs();
+                max_diff = max_diff.max(d);
+            }
+        }
+        assert!(
+            max_diff <= 2,
+            "frame {frame_idx}: MaskBlend::Auto dual-plane GPU vs CPU max 8-bit diff = {max_diff}"
+        );
+    }
+}

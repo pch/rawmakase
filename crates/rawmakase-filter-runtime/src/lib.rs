@@ -231,6 +231,27 @@ impl FilterRegistry {
             .cloned()
     }
 
+    /// Creates an isolated snapshot of the currently loaded filters and errors
+    /// (sharing only the per-session GPU disable map so mid-batch GPU faults stay
+    /// recorded while subsequent extension installs/reloads cannot mutate the snapshot).
+    pub fn snapshot(&self) -> Self {
+        let compiled = self
+            .compiled
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let load_errors = self
+            .load_errors
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        Self {
+            compiled: Arc::new(RwLock::new(compiled)),
+            load_errors: Arc::new(RwLock::new(load_errors)),
+            gpu_disabled: self.gpu_disabled.clone(),
+        }
+    }
+
     /// Lists all compiled filters matching `scope_matches`.
     pub fn list(&self) -> Vec<CompiledFilter> {
         let mut out: Vec<_> = self
@@ -388,7 +409,15 @@ impl FilterRegistry {
         let compiled = self
             .get(&inst.extension_id, &inst.filter_id)
             .ok_or_else(|| anyhow::anyhow!("filter not loaded"))?;
-        migrate_and_resolve_params(&compiled, inst)
+        ensure!(
+            inst.params_version <= compiled.manifest.params_version,
+            "{} needs a newer version of {}",
+            compiled.manifest.name,
+            compiled.extension_name
+        );
+        let effective = migrate_and_resolve_params(&compiled, inst)?;
+        pack_params(&compiled.manifest, &effective)?;
+        Ok(effective)
     }
 }
 
@@ -505,23 +534,10 @@ fn resolve_one(
             kind: FilterNoticeKind::IncompatibleExtension,
             message: format!("{} cannot be used in this scope", compiled.manifest.name),
         });
+        hasher.update(b"scope_err:");
+        hasher.update(mask_group.map_or(u32::MAX, |g| g as u32).to_le_bytes());
+        hasher.update(inst.instance_id.as_bytes());
         return;
-    }
-
-    // Notice for installed-but-disabled extension (still renders!).
-    if let ExtensionStatus::Disabled { extension_name } = &ext_status {
-        notices.push(FilterNotice {
-            instance_id: inst.instance_id.clone(),
-            extension_id: inst.extension_id.clone(),
-            filter_id: inst.filter_id.clone(),
-            filter_name: compiled.manifest.name.clone(),
-            mask_group,
-            kind: FilterNoticeKind::DisabledExtension,
-            message: format!(
-                "Uses {} from {extension_name}, which is disabled",
-                compiled.manifest.name
-            ),
-        });
     }
 
     // HDR check: if source edit has HDR active and filter declares `hdr = false`,
@@ -537,6 +553,7 @@ fn resolve_one(
             message: format!("{} doesn't support HDR", compiled.manifest.name),
         });
         hasher.update(b"hdr_skip:");
+        hasher.update(mask_group.map_or(u32::MAX, |g| g as u32).to_le_bytes());
         hasher.update(inst.instance_id.as_bytes());
         return;
     }
@@ -555,6 +572,9 @@ fn resolve_one(
                 compiled.manifest.name, compiled.extension_name
             ),
         });
+        hasher.update(b"ver_err:");
+        hasher.update(mask_group.map_or(u32::MAX, |g| g as u32).to_le_bytes());
+        hasher.update(inst.instance_id.as_bytes());
         return;
     }
 
@@ -570,6 +590,9 @@ fn resolve_one(
                 kind: FilterNoticeKind::MigrationFailed,
                 message: format!("{} failed: can't read its settings", compiled.manifest.name),
             });
+            hasher.update(b"mig_err:");
+            hasher.update(mask_group.map_or(u32::MAX, |g| g as u32).to_le_bytes());
+            hasher.update(inst.instance_id.as_bytes());
             return;
         }
     };
@@ -586,9 +609,29 @@ fn resolve_one(
                 kind: FilterNoticeKind::MigrationFailed,
                 message: format!("{} failed: can't read its settings", compiled.manifest.name),
             });
+            hasher.update(b"pack_err:");
+            hasher.update(mask_group.map_or(u32::MAX, |g| g as u32).to_le_bytes());
+            hasher.update(inst.instance_id.as_bytes());
             return;
         }
     };
+
+    // Info notice for installed-but-disabled extension (still renders!), emitted only after
+    // blocking checks pass so it never shadows HDR/version/migration errors.
+    if let ExtensionStatus::Disabled { extension_name } = &ext_status {
+        notices.push(FilterNotice {
+            instance_id: inst.instance_id.clone(),
+            extension_id: inst.extension_id.clone(),
+            filter_id: inst.filter_id.clone(),
+            filter_name: compiled.manifest.name.clone(),
+            mask_group,
+            kind: FilterNoticeKind::DisabledExtension,
+            message: format!(
+                "Uses {} from {extension_name}, which is disabled",
+                compiled.manifest.name
+            ),
+        });
+    }
 
     let gpu_disabled = disabled_gpu.contains(&compiled.content_digest);
     let stage = map_stage(compiled.manifest.stage);

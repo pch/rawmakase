@@ -61,9 +61,12 @@ impl ExportFilterPreflight {
 
 type CacheKey = (String, String);
 
+#[derive(Clone)]
 struct CachedEntry {
     mtimes: (Option<SystemTime>, Option<SystemTime>),
     dir_str: String,
+    extension_name: String,
+    spec: ManifestFilter,
     compiled: Result<CompiledFilter, String>,
 }
 
@@ -126,7 +129,7 @@ impl FilterHost {
     pub(crate) fn sync_from_extensions(&self, extensions: &[Extension]) -> bool {
         let mut sig = Vec::new();
         for ext in extensions {
-            if ext.manifest.filters.is_empty() {
+            if ext.manifest.filters.is_empty() && ext.problem.is_none() {
                 continue;
             }
             let mut times = Vec::with_capacity(ext.manifest.filters.len() * 2 + 1);
@@ -158,9 +161,10 @@ impl FilterHost {
         guard.registry.clear();
         guard.statuses.clear();
         let mut next_descriptors = BTreeMap::new();
+        let mut live_keys = BTreeSet::new();
 
         for ext in extensions {
-            if ext.manifest.filters.is_empty() {
+            if ext.manifest.filters.is_empty() && ext.problem.is_none() {
                 continue;
             }
             let ext_id = ext.id().to_owned();
@@ -193,6 +197,7 @@ impl FilterHost {
 
             for spec in &ext.manifest.filters {
                 let key = (ext_id.clone(), spec.id.clone());
+                live_keys.insert(key.clone());
                 let gpu_path = ext.dir.join(&spec.gpu);
                 let cpu_path = ext.dir.join(&spec.cpu);
                 let mt = (file_mtime(&gpu_path), file_mtime(&cpu_path));
@@ -203,7 +208,12 @@ impl FilterHost {
                     let cached = guard
                         .cache
                         .get(&key)
-                        .filter(|c| c.dir_str == dir_str && c.mtimes == mt)
+                        .filter(|c| {
+                            c.dir_str == dir_str
+                                && c.mtimes == mt
+                                && c.extension_name == ext_name
+                                && c.spec == *spec
+                        })
                         .map(|c| c.compiled.clone());
                     match cached {
                         Some(res) => res,
@@ -216,6 +226,8 @@ impl FilterHost {
                                 CachedEntry {
                                     mtimes: mt,
                                     dir_str: dir_str.clone(),
+                                    extension_name: ext_name.clone(),
+                                    spec: spec.clone(),
                                     compiled: res.clone(),
                                 },
                             );
@@ -250,9 +262,41 @@ impl FilterHost {
             }
         }
 
+        guard.cache.retain(|k, _| live_keys.contains(k));
         guard.descriptors = next_descriptors;
         self.generation.fetch_add(1, Ordering::AcqRel);
         true
+    }
+
+    /// Captures a detached immutable snapshot of the currently loaded filter registry and
+    /// extension statuses (used by queued batch exports so extension reloads mid-batch never
+    /// alter already-queued jobs).
+    pub fn snapshot(&self) -> Self {
+        let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
+        Self {
+            inner: Arc::new(RwLock::new(Inner {
+                registry: guard.registry.snapshot(),
+                statuses: guard.statuses.clone(),
+                descriptors: guard.descriptors.clone(),
+                cache: guard.cache.clone(),
+                last_signature: guard.last_signature.clone(),
+            })),
+            generation: Arc::new(AtomicU64::new(self.generation.load(Ordering::Acquire))),
+        }
+    }
+
+    /// Returns the validated effective parameter map for `inst` (running `migrate_params`
+    /// in the sandbox when `inst.params_version < manifest.params_version`, without mutating
+    /// `inst`).
+    pub fn effective_params(
+        &self,
+        inst: &FilterInstance,
+    ) -> Result<BTreeMap<String, serde_json::Value>, String> {
+        let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .registry
+            .resolve_effective_params(inst)
+            .map_err(|e| e.to_string())
     }
 
     /// Resolves `recipe`'s global and masked filters into an immutable render plan.
@@ -586,12 +630,19 @@ pub fn load_host_from_data_dir(data_dir: &Path) -> FilterHost {
             continue;
         };
         let dir = store.version_dir(id, version);
-        let Ok(manifest) = rawmakase_extensions::read_manifest(&dir) else {
-            continue;
+        let manifest = match rawmakase_extensions::read_manifest(&dir) {
+            Ok(m) => m,
+            Err(e) => {
+                guard.statuses.insert(
+                    id.clone(),
+                    ExtensionStatus::Incompatible {
+                        extension_name: id.clone(),
+                        reason: e.to_string(),
+                    },
+                );
+                continue;
+            }
         };
-        if manifest.filters.is_empty() {
-            continue;
-        }
         let ext_name = manifest.extension.name.clone();
         let status = match rawmakase_extensions::check_compatible(&manifest, &app_ver) {
             Err(e) => ExtensionStatus::Incompatible {
@@ -605,6 +656,9 @@ pub fn load_host_from_data_dir(data_dir: &Path) -> FilterHost {
                 extension_name: ext_name.clone(),
             },
         };
+        if manifest.filters.is_empty() && !matches!(status, ExtensionStatus::Incompatible { .. }) {
+            continue;
+        }
         guard.statuses.insert(id.clone(), status.clone());
         if !matches!(status, ExtensionStatus::Incompatible { .. }) {
             for spec in &manifest.filters {
@@ -620,30 +674,60 @@ pub fn load_host_from_data_dir(data_dir: &Path) -> FilterHost {
         }
     }
     for (id, dev) in &state.developer {
-        let Ok(manifest) = rawmakase_extensions::read_manifest(&dev.path) else {
-            continue;
+        guard.registry.remove_extension(id);
+        let manifest = match rawmakase_extensions::read_manifest(&dev.path) {
+            Ok(m) => m,
+            Err(e) => {
+                guard.statuses.insert(
+                    id.clone(),
+                    ExtensionStatus::Incompatible {
+                        extension_name: id.clone(),
+                        reason: e.to_string(),
+                    },
+                );
+                continue;
+            }
         };
-        if manifest.extension.id != *id || manifest.filters.is_empty() {
+        if manifest.extension.id != *id {
+            guard.statuses.insert(
+                id.clone(),
+                ExtensionStatus::Incompatible {
+                    extension_name: manifest.extension.name.clone(),
+                    reason: format!(
+                        "Developer manifest id {:?} does not match {:?}",
+                        manifest.extension.id, id
+                    ),
+                },
+            );
             continue;
         }
         let ext_name = manifest.extension.name.clone();
-        let status = if dev.enabled {
-            ExtensionStatus::Enabled {
+        let status = match rawmakase_extensions::check_compatible(&manifest, &app_ver) {
+            Err(e) => ExtensionStatus::Incompatible {
                 extension_name: ext_name.clone(),
-            }
-        } else {
-            ExtensionStatus::Disabled {
+                reason: e.to_string(),
+            },
+            Ok(()) if dev.enabled => ExtensionStatus::Enabled {
                 extension_name: ext_name.clone(),
-            }
+            },
+            Ok(()) => ExtensionStatus::Disabled {
+                extension_name: ext_name.clone(),
+            },
         };
-        guard.statuses.insert(id.clone(), status);
-        for spec in &manifest.filters {
-            match CompiledFilter::load_from_dir(id, &ext_name, spec, &dev.path) {
-                Ok(cf) => guard.registry.insert(cf),
-                Err(err) => {
-                    guard
-                        .registry
-                        .record_load_error(id, &spec.id, err.to_string());
+        if manifest.filters.is_empty() && !matches!(status, ExtensionStatus::Incompatible { .. }) {
+            guard.statuses.remove(id);
+            continue;
+        }
+        guard.statuses.insert(id.clone(), status.clone());
+        if !matches!(status, ExtensionStatus::Incompatible { .. }) {
+            for spec in &manifest.filters {
+                match CompiledFilter::load_from_dir(id, &ext_name, spec, &dev.path) {
+                    Ok(cf) => guard.registry.insert(cf),
+                    Err(err) => {
+                        guard
+                            .registry
+                            .record_load_error(id, &spec.id, err.to_string());
+                    }
                 }
             }
         }

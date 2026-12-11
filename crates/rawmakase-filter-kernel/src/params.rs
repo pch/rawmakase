@@ -94,8 +94,54 @@ pub fn pack_params(filter: &Filter, saved: &BTreeMap<String, Value>) -> Result<P
 }
 
 /// Validates that `migrated` is a JSON object whose known parameter keys conform
-/// to `filter.params` (used for atomic `migrate_params` validation).
+/// to `filter.params` and whose unknown keys satisfy recipe persistence limits
+/// (used for atomic `migrate_params` validation).
 pub fn validate_migrated_params(filter: &Filter, migrated: &BTreeMap<String, Value>) -> Result<()> {
+    const MAX_JSON_DEPTH: usize = 8;
+    const MAX_PARAMS_BYTES: usize = 64 * 1024;
+    fn check_value(v: &Value, depth: usize) -> Result<()> {
+        ensure!(
+            depth <= MAX_JSON_DEPTH,
+            "migrated parameter nesting too deep"
+        );
+        match v {
+            Value::Null | Value::Bool(_) | Value::String(_) => Ok(()),
+            Value::Number(n) => {
+                ensure!(
+                    n.as_f64().is_some_and(f64::is_finite),
+                    "migrated parameter contains non-finite number"
+                );
+                Ok(())
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    check_value(item, depth + 1)?;
+                }
+                Ok(())
+            }
+            Value::Object(map) => {
+                for val in map.values() {
+                    check_value(val, depth + 1)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    for (k, v) in migrated {
+        ensure!(
+            !k.is_empty() && k.len() <= 128 && !k.chars().any(char::is_control),
+            "migrated parameter key {k:?} is invalid"
+        );
+        check_value(v, 0)?;
+    }
+    let bytes = serde_json::to_vec(migrated)?;
+    ensure!(
+        bytes.len() <= MAX_PARAMS_BYTES,
+        "migrated parameters exceed {} bytes",
+        MAX_PARAMS_BYTES
+    );
+
     for param in &filter.params {
         if let Some(v) = migrated.get(&param.id) {
             ensure!(
@@ -131,6 +177,7 @@ fn pack_one_param(
                 .as_f64()
                 .ok_or_else(|| anyhow::anyhow!("expected number for {}", param.id))?
                 as f32;
+            ensure!(f.is_finite(), "parameter {} overflows f32", param.id);
             buf.extend_from_slice(&f.to_le_bytes());
         }
         FilterParamControl::Toggle => {

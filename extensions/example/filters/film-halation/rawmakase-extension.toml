@@ -2,7 +2,7 @@
 id = "dev.rawmakase.example-film-halation"
 name = "Film Halation (Example)"
 version = "0.1.0"
-rawmakase = ">=0.13, <1.0"
+rawmakase = ">=0.12.1, <1.0"
 api = 5
 description = "Reference multi-pass downsampled highlight halation filter (test-only, never bundled)."
 

@@ -27,6 +27,7 @@ impl AppCore {
         self.messages.document_closed();
         self.clear_gesture_holds();
         self.document.close();
+        self.filter_notices.clear();
         self.presets.clear_document();
         self.looks.clear_document();
     }

@@ -324,7 +324,13 @@ pub fn prepare_with_backend(
     cancelled()?;
     let recipe = photo.recipe.checked()?;
     let mut hdr_peak = None;
-    let mut filter_notices = photo.filters.notices.clone();
+    let mut filter_notices: Vec<_> = photo
+        .filters
+        .notices
+        .iter()
+        .filter(|n| n.kind != crate::develop::filters::FilterNoticeKind::DisabledExtension)
+        .cloned()
+        .collect();
     let rendered = match hdr {
         Some(output) => {
             if output.gain_map {

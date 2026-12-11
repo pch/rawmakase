@@ -167,6 +167,7 @@ fn captures_refuse_recipes_with_active_extension_filters() {
         .expect_err("active extension filters must be refused before queueing");
     assert_eq!(err.http_status(), 422);
     assert_eq!(err.code(), "uncarried_extension_filters");
+    assert_eq!(JobReport::rejected(None, &err).http_status(), 422);
 }
 
 #[test]

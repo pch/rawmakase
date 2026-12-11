@@ -463,7 +463,6 @@ impl Editor {
         };
         let ai = self.shown_ai_source(&image, &recipe.ai_denoise);
         let measure_crop = self.measure_crop(&recipe);
-        let filters = self.core.extensions.filters.resolve(&recipe);
         let filters_gen = self.core.extensions.filters.generation();
         let job = MagnifierJob {
             image,
@@ -478,6 +477,7 @@ impl Editor {
         if self.preview.magnifier.submitted.as_ref() == Some(&job) {
             return;
         }
+        let filters = self.core.extensions.filters.resolve(&job.recipe);
         let magnifier = &mut self.preview.magnifier;
         let (id, cancel) = magnifier.task.start();
         magnifier.pending = Some(region);

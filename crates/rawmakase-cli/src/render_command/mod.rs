@@ -876,7 +876,13 @@ fn developer_output(
             &pixels,
             &im.metadata,
             &export_options,
-            &export::Embed::default(),
+            &export::Embed {
+                camera: Some(
+                    photo::camera_exif(input)
+                        .unwrap_or_else(|| export::job::stand_in(input, &im.metadata)),
+                ),
+                ..Default::default()
+            },
             replace,
             None,
         )?;

@@ -23,6 +23,8 @@ pub const FAULT_BUDGET_BIT: u32 = 1u32 << 31;
 const MAX_AST_STATEMENTS: usize = 4_096;
 /// Maximum AST expressions across all author functions in one WGSL module.
 const MAX_AST_EXPRESSIONS: usize = 16_384;
+/// Maximum expanded statement/call cost across helper call graphs (blocks exponential call DAGs).
+const MAX_EXPANDED_CALL_COST: usize = 65_536;
 
 const HOST_PREAMBLE: &str = r#"
 struct FilterCtx {
@@ -41,7 +43,7 @@ struct FilterCtx {
     mask_amount: f32,
     pass_index: u32,
     filter_index: u32,
-    _pad: u32,
+    _rm_fault_bit: u32,
 }
 
 @group(0) @binding(0) var<uniform> ctx: FilterCtx;
@@ -231,10 +233,23 @@ pub fn compile_filter_wgsl(filter: &Filter, author_wgsl: &str) -> Result<GpuFilt
             ProtoPassKind::Vertical => FilterPassKind::Vertical,
             ProtoPassKind::Neighbourhood => FilterPassKind::Neighbourhood,
         };
-        let wgsl_f32 =
-            compile_and_harden_pass(author_wgsl, &params_struct, &pass.entry, kind, false)?;
-        let wgsl_u8 =
-            compile_and_harden_pass(author_wgsl, &params_struct, &pass.entry, kind, true)?;
+        let is_final = pass.output == "dst";
+        let wgsl_f32 = compile_and_harden_pass_inner(
+            author_wgsl,
+            &params_struct,
+            &pass.entry,
+            kind,
+            false,
+            is_final,
+        )?;
+        let wgsl_u8 = compile_and_harden_pass_inner(
+            author_wgsl,
+            &params_struct,
+            &pass.entry,
+            kind,
+            true,
+            is_final,
+        )?;
         passes_f32_mask.push(GpuPassProgram {
             wgsl: Arc::from(wgsl_f32),
             kind,
@@ -264,6 +279,24 @@ pub fn compile_and_harden_pass(
     kind: FilterPassKind,
     mask_is_packed_u8: bool,
 ) -> Result<String> {
+    compile_and_harden_pass_inner(
+        author_wgsl,
+        params_struct_wgsl,
+        entry_fn,
+        kind,
+        mask_is_packed_u8,
+        true,
+    )
+}
+
+fn compile_and_harden_pass_inner(
+    author_wgsl: &str,
+    params_struct_wgsl: &str,
+    entry_fn: &str,
+    kind: FilterPassKind,
+    mask_is_packed_u8: bool,
+    is_final_pass: bool,
+) -> Result<String> {
     ensure!(
         author_wgsl.len() <= 1 << 20,
         "author WGSL exceeds 1 MiB limit"
@@ -274,6 +307,11 @@ pub fn compile_and_harden_pass(
     );
 
     let max_iters = kind.max_gpu_iters();
+    let force_alpha = if is_final_pass {
+        "out.a = 1.0;\n             "
+    } else {
+        ""
+    };
     // Host `GpuFilterRunner` applies `MaskBlend::Auto` between original `"src"` and
     // final full-res `"dst"` after all passes complete, avoiding double-blending.
     let full_wgsl = format!(
@@ -291,18 +329,18 @@ pub fn compile_and_harden_pass(
              _rm_px = vec2<i32>(i32(gid.x), i32(gid.y));\n\
              var out = {entry_fn}(gid.xy);\n\
              if _rm_aborted {{\n\
-                 atomicOr(&_rm_fault, (1u << ctx.filter_index) | {FAULT_BUDGET_BIT}u);\n\
+                 atomicOr(&_rm_fault, (1u << ctx._rm_fault_bit) | {FAULT_BUDGET_BIT}u);\n\
                  out = vec4<f32>(0.0, 0.0, 0.0, 1.0);\n\
              }} else {{\n\
                  let bad = ((bitcast<u32>(out.r) & 0x7f800000u) == 0x7f800000u)\n\
                         || ((bitcast<u32>(out.g) & 0x7f800000u) == 0x7f800000u)\n\
                         || ((bitcast<u32>(out.b) & 0x7f800000u) == 0x7f800000u);\n\
                  if bad {{\n\
-                     atomicOr(&_rm_fault, 1u << ctx.filter_index);\n\
+                     atomicOr(&_rm_fault, 1u << ctx._rm_fault_bit);\n\
                      out = vec4<f32>(0.0, 0.0, 0.0, 1.0);\n\
                  }}\n\
              }}\n\
-             let idx = gid.y * ctx.buf_size.x + gid.x;\n\
+             {force_alpha}let idx = gid.y * ctx.buf_size.x + gid.x;\n\
              _rm_out[idx] = out;\n\
          }}\n"
     );
@@ -313,6 +351,10 @@ pub fn compile_and_harden_pass(
     ensure!(
         module.entry_points.len() == 1 && module.entry_points[0].name == "_rm_main",
         "author WGSL must not declare @compute/@vertex/@fragment entry points"
+    );
+    ensure!(
+        module.overrides.is_empty(),
+        "author WGSL may not declare pipeline-overridable `override` constants"
     );
 
     let allowed_globals: HashSet<&str> = HOST_GLOBALS.iter().copied().collect();
@@ -337,6 +379,8 @@ pub fn compile_and_harden_pass(
     let mut total_stmts = 0usize;
     let mut total_exprs = 0usize;
     let fn_handles: Vec<Handle<Function>> = module.functions.iter().map(|(h, _)| h).collect();
+    let mut expanded_cost: std::collections::HashMap<Handle<Function>, usize> =
+        std::collections::HashMap::new();
 
     for fh in fn_handles {
         let name = module.functions[fh]
@@ -345,6 +389,7 @@ pub fn compile_and_harden_pass(
             .unwrap_or("")
             .to_string();
         if host_helpers.contains(name.as_str()) {
+            expanded_cost.insert(fh, 1);
             continue;
         }
         let func = &mut module.functions[fh];
@@ -358,6 +403,12 @@ pub fn compile_and_harden_pass(
             total_stmts <= MAX_AST_STATEMENTS,
             "author WGSL exceeds statement AST budget ({MAX_AST_STATEMENTS})"
         );
+        let cost = expanded_block_cost(&func.body, &expanded_cost)?;
+        ensure!(
+            cost <= MAX_EXPANDED_CALL_COST,
+            "author WGSL helper call graph exceeds expanded execution budget ({MAX_EXPANDED_CALL_COST})"
+        );
+        expanded_cost.insert(fh, cost);
         instrument_function_loops(func, iters_gv, aborted_gv, max_iters);
     }
 
@@ -369,6 +420,46 @@ pub fn compile_and_harden_pass(
     let wgsl_text = wgsl_out::write_string(&module, &info, wgsl_out::WriterFlags::empty())
         .map_err(|e| anyhow::anyhow!("naga wgsl emit error: {e:?}"))?;
     Ok(wgsl_text)
+}
+
+fn expanded_block_cost(
+    block: &Block,
+    fn_costs: &std::collections::HashMap<Handle<Function>, usize>,
+) -> Result<usize> {
+    let mut cost = 1usize;
+    for stmt in block.iter() {
+        cost = cost.saturating_add(1);
+        match stmt {
+            Statement::Block(b) => {
+                cost = cost.saturating_add(expanded_block_cost(b, fn_costs)?);
+            }
+            Statement::If { accept, reject, .. } => {
+                cost = cost.saturating_add(expanded_block_cost(accept, fn_costs)?);
+                cost = cost.saturating_add(expanded_block_cost(reject, fn_costs)?);
+            }
+            Statement::Switch { cases, .. } => {
+                for c in cases {
+                    cost = cost.saturating_add(expanded_block_cost(&c.body, fn_costs)?);
+                }
+            }
+            Statement::Loop {
+                body, continuing, ..
+            } => {
+                cost = cost.saturating_add(expanded_block_cost(body, fn_costs)?);
+                cost = cost.saturating_add(expanded_block_cost(continuing, fn_costs)?);
+            }
+            Statement::Call { function, .. } => {
+                let callee = fn_costs.get(function).copied().unwrap_or(1);
+                cost = cost.saturating_add(callee);
+            }
+            _ => {}
+        }
+        ensure!(
+            cost <= MAX_EXPANDED_CALL_COST,
+            "author WGSL helper call graph exceeds expanded execution budget ({MAX_EXPANDED_CALL_COST})"
+        );
+    }
+    Ok(cost)
 }
 
 fn validate_block(block: &Block, stmt_count: &mut usize) -> Result<()> {

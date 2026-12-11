@@ -21,6 +21,7 @@ use std::thread;
 use std::time::Duration;
 use wasmtime::{
     Config, Engine, Instance, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc,
+    UpdateDeadline,
 };
 
 /// Required value returned by exported `rawmakase_filter_abi()`.
@@ -29,6 +30,8 @@ pub const FILTER_ABI_VERSION: u32 = 1;
 pub const TILE_MEMORY_LIMIT_BYTES: usize = 64 << 20;
 /// Linear memory cap for `migrate_params` sandbox calls (4 MiB).
 pub const MIGRATE_MEMORY_LIMIT_BYTES: usize = 4 << 20;
+/// Maximum WebAssembly table elements allowed per sandbox store (blocks table OOM).
+pub const MAX_TABLE_ELEMENTS: usize = 16_384;
 /// Maximum output buffer size for `migrate_params` JSON output (64 KiB).
 pub const MAX_MIGRATE_JSON_BYTES: usize = 64 * 1024;
 /// Default CPU tile core width/height calibrated in Phase 0 for `< 200 MiB` extra RSS.
@@ -143,8 +146,13 @@ pub struct TiledApplyArgs<'a> {
 type ApplyPassFn = TypedFunc<(u32, u32, u32, u32, u32, u32, u32, u32), i32>;
 type PassBuf = (Vec<f32>, usize, usize, u32);
 
+struct StoreState {
+    limits: StoreLimits,
+    cancel: Arc<AtomicBool>,
+}
+
 struct WorkerSlot {
-    store: Store<StoreLimits>,
+    store: Store<StoreState>,
     memory: Memory,
     alloc: TypedFunc<(u32, u32), u32>,
     dealloc: TypedFunc<(u32, u32, u32), ()>,
@@ -164,9 +172,21 @@ impl WorkerSlot {
             .memory_size(TILE_MEMORY_LIMIT_BYTES)
             .memories(1)
             .tables(1)
+            .table_elements(MAX_TABLE_ELEMENTS)
             .build();
-        let mut store = Store::new(engine, limits);
-        store.limiter(|l| l);
+        let state = StoreState {
+            limits,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let mut store = Store::new(engine, state);
+        store.limiter(|s| &mut s.limits);
+        store.epoch_deadline_callback(|cx| {
+            if cx.data().cancel.load(Ordering::Relaxed) {
+                Err(wasmtime::Error::msg("cancelled"))
+            } else {
+                Ok(UpdateDeadline::Continue(1))
+            }
+        });
         store
             .set_fuel(10_000_000)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -360,9 +380,11 @@ impl WasmFilterKernel {
             .memory_size(MIGRATE_MEMORY_LIMIT_BYTES)
             .memories(1)
             .tables(1)
+            .table_elements(MAX_TABLE_ELEMENTS)
             .build();
         let mut store = Store::new(&engine, limits);
         store.limiter(|l| l);
+        store.epoch_deadline_callback(|_| Ok(UpdateDeadline::Continue(1)));
         store
             .set_fuel(1_000_000)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -430,9 +452,11 @@ impl WasmFilterKernel {
             .memory_size(MIGRATE_MEMORY_LIMIT_BYTES)
             .memories(1)
             .tables(1)
+            .table_elements(MAX_TABLE_ELEMENTS)
             .build();
         let mut store = Store::new(&self.engine, limits);
         store.limiter(|l| l);
+        store.epoch_deadline_callback(|_| Ok(UpdateDeadline::Continue(1)));
         store
             .set_fuel(5_000_000)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -503,7 +527,10 @@ impl WasmFilterKernel {
         let (halo_x, halo_y, align) = compute_halo(args.passes, args.render_scale);
         let mut dst = vec![0.0f32; w * h * 4];
 
-        // Lightweight epoch watcher: increments engine epoch within ~1 ms of `cancel` flipping.
+        // Lightweight epoch watcher: keeps ticking engine epoch every ~1 ms once `cancel`
+        // flips until all tiles exit, so late-entering tiles cannot miss a one-shot tick;
+        // each store's `epoch_deadline_callback` inspects only its own cancel flag so
+        // unrelated concurrent renders on the same `Engine` are never disturbed.
         let done = Arc::new(AtomicBool::new(false));
         let done_bg = done.clone();
         let cancel_bg = args.cancel.clone();
@@ -512,7 +539,6 @@ impl WasmFilterKernel {
             while !done_bg.load(Ordering::Relaxed) {
                 if cancel_bg.load(Ordering::Relaxed) {
                     engine_bg.increment_epoch();
-                    break;
                 }
                 thread::sleep(Duration::from_millis(1));
             }
@@ -627,6 +653,7 @@ impl WasmFilterKernel {
             .map_err(|e| KernelFault::TrapOrFuel(format!("worker init failed: {e}")))?;
 
         let result = (|| -> Result<Vec<f32>, KernelFault> {
+            slot.store.data_mut().cancel = args.cancel.clone();
             slot.store
                 .set_fuel(10_000_000)
                 .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
@@ -646,6 +673,12 @@ impl WasmFilterKernel {
                 if args.cancel.load(Ordering::Relaxed) {
                     return Err(KernelFault::Cancelled);
                 }
+                // Replenish allocator fuel before every pass so a heavy prior pass never
+                // starves guest `dealloc`/`alloc` during buffer resizing.
+                slot.store
+                    .set_fuel(10_000_000)
+                    .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
+                slot.store.set_epoch_deadline(1);
                 let (eff_div, active_reach) =
                     eff_div_and_reach(pass.scale_div, pass.reach, args.render_scale);
                 let pw = tw.div_ceil(eff_div as usize);
@@ -757,6 +790,9 @@ impl WasmFilterKernel {
                     .set_fuel(fuel)
                     .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
                 slot.store.set_epoch_deadline(1);
+                if args.cancel.load(Ordering::Relaxed) {
+                    return Err(KernelFault::Cancelled);
+                }
 
                 let rc = slot.apply_pass.call(
                     &mut slot.store,
@@ -840,7 +876,10 @@ impl WasmFilterKernel {
         // Return clean slot to pool; discard slot if a trap/cancel occurred so no
         // corrupted guest heap state survives into later renders.
         match &result {
-            Ok(_) => self.pool.release(Some(slot)),
+            Ok(_) => {
+                slot.store.data_mut().cancel = Arc::new(AtomicBool::new(false));
+                self.pool.release(Some(slot));
+            }
             Err(_) => self.pool.release(None),
         }
         result
@@ -871,7 +910,11 @@ pub fn compute_halo(passes: &[KernelPass], render_scale: f32) -> (usize, usize, 
             let rx = dep_rx.get(&inp).copied().unwrap_or(0);
             let ry = dep_ry.get(&inp).copied().unwrap_or(0);
             let src_div = div_map.get(&inp).copied().unwrap_or(1);
-            let up_margin = if eff_div < src_div { src_div } else { 0 };
+            let up_margin = if eff_div < src_div {
+                src_div + (src_div / 2) - eff_div
+            } else {
+                0
+            };
             in_rx = in_rx.max(rx.saturating_add(up_margin));
             in_ry = in_ry.max(ry.saturating_add(up_margin));
         }
@@ -892,8 +935,9 @@ pub fn compute_halo(passes: &[KernelPass], render_scale: f32) -> (usize, usize, 
     if let Some(&dst_div) = div_map.get(&usize::MAX)
         && dst_div > 1
     {
-        fx = fx.saturating_add(dst_div);
-        fy = fy.saturating_add(dst_div);
+        let final_up = dst_div + (dst_div / 2) - 1;
+        fx = fx.saturating_add(final_up);
+        fy = fy.saturating_add(final_up);
     }
     (fx as usize, fy as usize, align as usize)
 }

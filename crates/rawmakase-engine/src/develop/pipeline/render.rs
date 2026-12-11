@@ -85,6 +85,7 @@ pub(crate) fn render_base(
     r: &Recipe,
     g: &Geometry,
     region: [u32; 4],
+    photo_size: [u32; 2],
     spread: f32,
     render_scale: f32,
     filters: &crate::develop::filters::ResolvedFilters,
@@ -159,7 +160,7 @@ pub(crate) fn render_base(
                 out.height as usize,
                 [region[0], region[1]],
                 [g.width, g.height],
-                [im.width, im.height],
+                photo_size,
                 render_scale,
                 space,
                 weights.as_deref(),
@@ -222,7 +223,7 @@ pub(crate) fn render_base(
             out.height as usize,
             [region[0], region[1]],
             [g.width, g.height],
-            [im.width, im.height],
+            photo_size,
             render_scale,
             space,
             weights.as_deref(),
@@ -242,6 +243,7 @@ pub(crate) fn render_display(
     finished: &Recipe,
     g: &Geometry,
     region: [u32; 4],
+    photo_size: [u32; 2],
     spread: f32,
     finish: &crate::develop::gpu::Finish,
     cancel: Cancel<'_>,
@@ -307,11 +309,8 @@ pub(crate) fn render_display(
         Some(&mut *stages.backend),
         cancel,
     )?;
-    let filter_in = crate::develop::gpu::FilterInput::new(
-        stages.filters,
-        weights.as_deref(),
-        [im.width, im.height],
-    );
+    let filter_in =
+        crate::develop::gpu::FilterInput::new(stages.filters, weights.as_deref(), photo_size);
     use crate::develop::preview_renderer::MasterView;
     if stages.judge_only {
         return Ok(stages

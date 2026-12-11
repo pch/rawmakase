@@ -205,6 +205,9 @@ pub struct LibraryCore {
         u64,
         HashMap<PhotoId, Option<crate::develop::filters::FilterNotice>>,
     )>,
+    /// Cached per-extension photo usage counts (`extension_id -> count`), invalidated
+    /// whenever catalog edits or photo lists change.
+    filter_usage_counts_cache: std::cell::RefCell<Option<HashMap<String, usize>>>,
 }
 
 impl LibraryCore {
@@ -285,6 +288,7 @@ impl LibraryCore {
             extension_filters: crate::app::extensions::filters::FilterHost::new(),
             extension_filters_gen: 0,
             filter_badges_cache: std::cell::RefCell::new((0, HashMap::new())),
+            filter_usage_counts_cache: std::cell::RefCell::new(None),
         };
         s.reloaded();
         if let Some(available) = prechecked_availability {
@@ -428,7 +432,9 @@ impl LibraryCore {
         for id in removed.iter().chain(moved) {
             self.cache.forget(*id);
             self.screen.forget(*id);
+            self.filter_badges_cache.borrow_mut().1.remove(id);
         }
+        *self.filter_usage_counts_cache.borrow_mut() = None;
         self.ui_signals.gpu_prune_previews = true;
         self.ui_signals.gpu_prune_screen = true;
         let reread = self.reload();
@@ -467,6 +473,8 @@ impl LibraryCore {
     /// Brings what the Library shows in step with a catalog just read.
     pub fn reloaded(&mut self) {
         self.cell_info.clear();
+        self.filter_badges_cache.borrow_mut().1.clear();
+        *self.filter_usage_counts_cache.borrow_mut() = None;
         self.forget_facets();
         self.sort_keys = None;
         self.shown_version += 1;
@@ -837,6 +845,11 @@ impl LibraryCore {
     /// others through [`Self::edits_changed`].
     pub fn edits_written(&mut self, ids: &[PhotoId]) {
         self.session.note_external_change(ids.iter().copied());
+        let mut badges = self.filter_badges_cache.borrow_mut();
+        for id in ids {
+            badges.1.remove(id);
+        }
+        *self.filter_usage_counts_cache.borrow_mut() = None;
     }
     /// Edits written elsewhere (Sync, its Undo): their previews render again.
     pub fn edits_changed(&mut self, ids: impl IntoIterator<Item = PhotoId>) {
@@ -1550,7 +1563,9 @@ impl LibraryCore {
         }
         for id in &removed.value {
             self.selection.forget_photo(*id);
+            self.filter_badges_cache.borrow_mut().1.remove(id);
         }
+        *self.filter_usage_counts_cache.borrow_mut() = None;
         if self.listed_after(&removed.listed, "Folder removed") {
             let n = removed.value.len();
             self.messages.done(format!(
@@ -1581,6 +1596,8 @@ impl LibraryCore {
         // previews must go even if reading the catalog again fails.
         self.cache.forget(id);
         self.screen.forget(id);
+        self.filter_badges_cache.borrow_mut().1.remove(&id);
+        *self.filter_usage_counts_cache.borrow_mut() = None;
         // What the background reads read before may hold the id: dropped, and read
         // again after.
         self.stop_background_reads();
@@ -1762,6 +1779,7 @@ impl LibraryCore {
         let source = EditSource::saved_with_filters(recipe.clone(), Some(&self.extension_filters));
         self.cache.store_edited(id, path, stamp, &source, ai, image);
         self.filter_badges_cache.borrow_mut().1.remove(&id);
+        *self.filter_usage_counts_cache.borrow_mut() = None;
     }
     /// Renders photo `id` with the edit `recipe` as its thumbnail, the one shown
     /// staying until it comes: for an edit Develop shows but renders no
@@ -1776,6 +1794,7 @@ impl LibraryCore {
             EditSource::saved_with_filters(recipe.clone(), Some(&self.extension_filters)),
         );
         self.filter_badges_cache.borrow_mut().1.remove(&id);
+        *self.filter_usage_counts_cache.borrow_mut() = None;
     }
     /// Attaches the app's shared extension filter host and refreshes affected previews
     /// whenever the filter host generation changes (install, enable/disable, dev reload).
@@ -1807,9 +1826,13 @@ impl LibraryCore {
                 }
             })
             .collect();
-        for id in affected {
-            self.cache.ask_again(id);
-            self.screen.forget(id);
+        if !affected.is_empty() {
+            for id in affected {
+                self.cache.ask_again(id);
+                self.screen.forget(id);
+            }
+            self.ui_signals.gpu_prune_screen = true;
+            self.ui_signals.one_to_one_stale = true;
         }
     }
     /// Returns the cached highest-severity extension filter badge for `id`, if any.
@@ -1833,21 +1856,36 @@ impl LibraryCore {
         badge
     }
     /// Counts how many photos in the open catalog reference any filter from `extension_id`.
+    /// Cached across UI frames and invalidated whenever catalog edits or photo lists change.
     pub fn extension_filter_photo_count(&self, extension_id: &str) -> usize {
-        self.session
-            .photos()
-            .iter()
-            .filter(|p| {
-                matches!(
-                    self.session.catalog().preview_edit(p.id),
-                    Ok(crate::catalog::PreviewEdit::Saved(Ok(recipe)))
-                        if recipe.filters.iter().any(|f| f.extension_id == extension_id)
-                            || recipe.masks.iter().any(|m| {
-                                m.filters.iter().any(|f| f.extension_id == extension_id)
-                            })
-                )
-            })
-            .count()
+        let mut cache = self.filter_usage_counts_cache.borrow_mut();
+        let counts = cache.get_or_insert_with(|| {
+            let mut map: HashMap<String, usize> = HashMap::new();
+            let mut seen_on_photo = std::collections::HashSet::new();
+            for p in self.session.photos() {
+                if let Ok(crate::catalog::PreviewEdit::Saved(Ok(recipe))) =
+                    self.session.catalog().preview_edit(p.id)
+                {
+                    if !recipe.has_filters() {
+                        continue;
+                    }
+                    seen_on_photo.clear();
+                    for f in &recipe.filters {
+                        seen_on_photo.insert(f.extension_id.clone());
+                    }
+                    for m in &recipe.masks {
+                        for f in &m.filters {
+                            seen_on_photo.insert(f.extension_id.clone());
+                        }
+                    }
+                    for ext in seen_on_photo.drain() {
+                        *map.entry(ext).or_insert(0) += 1;
+                    }
+                }
+            }
+            map
+        });
+        counts.get(extension_id).copied().unwrap_or(0)
     }
     /// An AI Denoise result was stored for the file at `path`: its photos' edited
     /// previews are asked for again, so one shown plain shows the result. What is

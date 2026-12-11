@@ -12,7 +12,7 @@ use crate::app::ui::design::{self, Tone, radius, size, space, text};
 use crate::app::ui::theme::Palette;
 use crate::app::ui::widgets::{self, SliderStyle, switched_section};
 use crate::develop::filters::{FilterNotice, FilterNoticeKind};
-use crate::model::filters::{FilterInstance, FilterStage};
+use crate::model::filters::{FilterInstance, FilterStage, MAX_GLOBAL_FILTERS, MAX_MASK_FILTERS};
 use crate::model::panels::{Panel, PanelState};
 use crate::model::recipe::Recipe;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -45,10 +45,13 @@ pub(in crate::app::develop::panels::inspector) fn show(
     let mut switch = PanelSwitch::new(r, Panel::ExtensionFilters);
     let reset = switched_section(ui, step, "Filters", &mut switch.state, |ui, step| {
         let available = host.available_for_scope(FilterScope::Global);
+        let at_limit = r.filters.len() >= MAX_GLOBAL_FILTERS;
         if let Some(desc) = add_filter_picker(
             ui,
             ui.make_persistent_id("global-add-filter"),
             &available,
+            at_limit,
+            MAX_GLOBAL_FILTERS,
             palette,
         ) && add_global_filter(r, &desc).is_ok()
         {
@@ -107,10 +110,16 @@ pub(in crate::app) fn show_mask_filters(
     let mut action = None;
     ui.add_space(space::XS);
     let available = host.available_for_scope(FilterScope::Mask);
+    let at_limit = r
+        .masks
+        .get(mask_index)
+        .is_some_and(|m| m.filters.len() >= MAX_MASK_FILTERS);
     if let Some(desc) = add_filter_picker(
         ui,
         ui.make_persistent_id(("mask-add-filter", mask_index)),
         &available,
+        at_limit,
+        MAX_MASK_FILTERS,
         palette,
     ) && let Some(mask) = r.masks.get_mut(mask_index)
         && add_mask_filter(mask, &desc).is_ok()
@@ -215,16 +224,19 @@ fn add_filter_picker(
     ui: &mut egui::Ui,
     popup_id: egui::Id,
     available: &[FilterDescriptor],
+    at_limit: bool,
+    max_count: usize,
     palette: &Palette,
 ) -> Option<FilterDescriptor> {
     let mut picked = None;
     ui.horizontal(|ui| {
+        let can_add = !available.is_empty() && !at_limit;
         let btn = ui.add_enabled(
-            !available.is_empty(),
+            can_add,
             egui::Button::new(egui::RichText::new("+ Add Filter").size(text::SMALL))
                 .min_size(Vec2::new(0., size::CONTROL)),
         );
-        if !available.is_empty() {
+        if can_add {
             egui::Popup::menu(&btn).id(popup_id).show(|ui| {
                 ui.set_min_width(200.);
                 for desc in available {
@@ -240,6 +252,12 @@ fn add_filter_picker(
                     }
                 }
             });
+        } else if at_limit {
+            ui.label(
+                egui::RichText::new(format!("Limit reached ({max_count})"))
+                    .size(text::MICRO)
+                    .color(palette.tone(Tone::FAINT)),
+            );
         } else {
             ui.label(
                 egui::RichText::new("No filter extensions enabled")
@@ -317,13 +335,74 @@ fn draw_filter_list(
             })
             .to_owned();
 
+        let expected_mask_group = match target {
+            ListTarget::Global => None,
+            ListTarget::Mask(mi) => Some(mi),
+        };
+
         // Highest-priority notice for this instance: runtime/migration fault first,
-        // then static status (missing, incompatible, compile error, HDR-unsupported, disabled).
-        let notice = runtime_notices
+        // then static status (missing, incompatible, compile error, scope/version mismatch,
+        // HDR-unsupported, disabled).
+        let mut notice = runtime_notices
             .iter()
-            .find(|n| n.instance_id == instance_snapshot.instance_id)
+            .find(|n| {
+                n.mask_group == expected_mask_group
+                    && n.instance_id == instance_snapshot.instance_id
+            })
             .cloned()
-            .or_else(|| synthetic_notice(&instance_snapshot, desc.as_ref(), is_hdr_edit));
+            .or_else(|| {
+                synthetic_notice(
+                    &instance_snapshot,
+                    desc.as_ref(),
+                    expected_mask_group,
+                    is_hdr_edit,
+                )
+            });
+
+        // When an older saved instance needs `migrate_params`, compute the migrated
+        // parameter view in memory without mutating `instance_mut` until the user edits.
+        let mut migrated_view: Option<std::collections::BTreeMap<String, Value>> = None;
+        if let Some(d) = &desc
+            && d.compile_error.is_none()
+            && !matches!(d.state, FilterExtensionState::Incompatible(_))
+            && instance_snapshot.params_version < d.spec.params_version
+            && !matches!(
+                notice.as_ref().map(|n| n.kind),
+                Some(
+                    FilterNoticeKind::MissingExtension
+                        | FilterNoticeKind::IncompatibleExtension
+                        | FilterNoticeKind::MigrationFailed
+                )
+            )
+        {
+            match host.effective_params(&instance_snapshot) {
+                Ok(migrated) => migrated_view = Some(migrated),
+                Err(_) => {
+                    notice = Some(FilterNotice {
+                        instance_id: instance_snapshot.instance_id.clone(),
+                        extension_id: instance_snapshot.extension_id.clone(),
+                        filter_id: instance_snapshot.filter_id.clone(),
+                        filter_name: d.spec.name.clone(),
+                        mask_group: expected_mask_group,
+                        kind: FilterNoticeKind::MigrationFailed,
+                        message: format!("{} failed: can't read its settings", d.spec.name),
+                    });
+                }
+            }
+        }
+
+        let can_edit_params = desc.as_ref().is_some_and(|d| {
+            d.compile_error.is_none()
+                && !matches!(d.state, FilterExtensionState::Incompatible(_))
+                && instance_snapshot.params_version <= d.spec.params_version
+        }) && !matches!(
+            notice.as_ref().map(|n| n.kind),
+            Some(
+                FilterNoticeKind::MissingExtension
+                    | FilterNoticeKind::IncompatibleExtension
+                    | FilterNoticeKind::MigrationFailed
+            )
+        );
 
         let instance_mut = match target {
             ListTarget::Global => &mut r.filters[idx],
@@ -422,7 +501,7 @@ fn draw_filter_list(
                     if icon_btn(ui, "rm", "×", &format!("Remove {title}"), true) {
                         op = Some(CardOp::Remove(idx));
                     }
-                    if icon_btn(ui, "rst", "↺", &format!("Reset {title}"), desc.is_some()) {
+                    if icon_btn(ui, "rst", "↺", &format!("Reset {title}"), can_edit_params) {
                         op = Some(CardOp::Reset(idx));
                     }
                     if icon_btn(ui, "dn", "↓", &format!("Move {title} Down"), can_move_down) {
@@ -493,17 +572,6 @@ fn draw_filter_list(
                     }
 
                     // 3. Host-drawn parameter controls.
-                    let can_edit_params = desc.as_ref().is_some_and(|d| {
-                        d.compile_error.is_none()
-                            && !matches!(d.state, FilterExtensionState::Incompatible(_))
-                    }) && !matches!(
-                        notice.as_ref().map(|n| n.kind),
-                        Some(
-                            FilterNoticeKind::MissingExtension
-                                | FilterNoticeKind::IncompatibleExtension
-                                | FilterNoticeKind::MigrationFailed
-                        )
-                    );
                     if can_edit_params
                         && let Some(d) = &desc
                         && !d.spec.params.is_empty()
@@ -515,6 +583,8 @@ fn draw_filter_list(
                                 step,
                                 &title,
                                 instance_mut,
+                                migrated_view,
+                                d.spec.params_version,
                                 &d.spec.params,
                                 palette,
                             );
@@ -616,6 +686,7 @@ fn draw_filter_list(
 fn synthetic_notice(
     instance: &FilterInstance,
     desc: Option<&FilterDescriptor>,
+    mask_group: Option<usize>,
     is_hdr_edit: bool,
 ) -> Option<FilterNotice> {
     let Some(d) = desc else {
@@ -624,7 +695,7 @@ fn synthetic_notice(
             extension_id: instance.extension_id.clone(),
             filter_id: instance.filter_id.clone(),
             filter_name: instance.filter_id.clone(),
-            mask_group: None,
+            mask_group,
             kind: FilterNoticeKind::MissingExtension,
             message: format!(
                 "Needs {} from {}, which isn't installed",
@@ -638,7 +709,7 @@ fn synthetic_notice(
             extension_id: instance.extension_id.clone(),
             filter_id: instance.filter_id.clone(),
             filter_name: d.spec.name.clone(),
-            mask_group: None,
+            mask_group,
             kind: FilterNoticeKind::IncompatibleExtension,
             message: format!(
                 "Needs {} from {}, which isn't compatible with this version ({why})",
@@ -652,9 +723,47 @@ fn synthetic_notice(
             extension_id: instance.extension_id.clone(),
             filter_id: instance.filter_id.clone(),
             filter_name: d.spec.name.clone(),
-            mask_group: None,
+            mask_group,
             kind: FilterNoticeKind::IncompatibleExtension,
             message: format!("{} failed to load: {err}", d.spec.name),
+        });
+    }
+    let scope_ok = matches!(
+        (mask_group.is_some(), d.spec.scope),
+        (false, FilterScope::Global | FilterScope::Both)
+            | (true, FilterScope::Mask | FilterScope::Both)
+    );
+    if !scope_ok {
+        return Some(FilterNotice {
+            instance_id: instance.instance_id.clone(),
+            extension_id: instance.extension_id.clone(),
+            filter_id: instance.filter_id.clone(),
+            filter_name: d.spec.name.clone(),
+            mask_group,
+            kind: FilterNoticeKind::IncompatibleExtension,
+            message: format!(
+                "{} cannot run {}",
+                d.spec.name,
+                if mask_group.is_some() {
+                    "on a mask"
+                } else {
+                    "globally"
+                }
+            ),
+        });
+    }
+    if instance.params_version > d.spec.params_version {
+        return Some(FilterNotice {
+            instance_id: instance.instance_id.clone(),
+            extension_id: instance.extension_id.clone(),
+            filter_id: instance.filter_id.clone(),
+            filter_name: d.spec.name.clone(),
+            mask_group,
+            kind: FilterNoticeKind::IncompatibleExtension,
+            message: format!(
+                "{} needs a newer version of {}",
+                d.spec.name, d.extension_name
+            ),
         });
     }
     if is_hdr_edit && !d.spec.hdr {
@@ -663,7 +772,7 @@ fn synthetic_notice(
             extension_id: instance.extension_id.clone(),
             filter_id: instance.filter_id.clone(),
             filter_name: d.spec.name.clone(),
-            mask_group: None,
+            mask_group,
             kind: FilterNoticeKind::HdrUnsupported,
             message: format!("{} doesn't support HDR", d.spec.name),
         });
@@ -674,7 +783,7 @@ fn synthetic_notice(
             extension_id: instance.extension_id.clone(),
             filter_id: instance.filter_id.clone(),
             filter_name: d.spec.name.clone(),
-            mask_group: None,
+            mask_group,
             kind: FilterNoticeKind::DisabledExtension,
             message: format!(
                 "Uses {} from {}, which is disabled",
@@ -762,18 +871,32 @@ fn draw_status_banner(
     op
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_filter_params(
     ui: &mut egui::Ui,
     step: &mut StepName,
     filter_title: &str,
     instance: &mut FilterInstance,
+    mut migrated_view: Option<std::collections::BTreeMap<String, Value>>,
+    target_version: u32,
     params: &[FilterParam],
     palette: &Palette,
 ) {
+    let commit_param = |instance: &mut FilterInstance,
+                        migrated: &mut Option<std::collections::BTreeMap<String, Value>>,
+                        key: String,
+                        val: Value| {
+        if let Some(base) = migrated.take() {
+            instance.params = base;
+            instance.params_version = target_version;
+        }
+        instance.params.insert(key, val);
+    };
     let mut last_section: Option<&str> = None;
     for param in params {
+        let view = migrated_view.as_ref().unwrap_or(&instance.params);
         if let Some(cond) = &param.visible_when {
-            let current = instance.params.get(&cond.param);
+            let current = view.get(&cond.param);
             let default_ref = params
                 .iter()
                 .find(|p| p.id == cond.param)
@@ -794,8 +917,9 @@ fn draw_filter_params(
         ui.push_id(&param.id, |ui| match &param.control {
             FilterParamControl::Slider([lo, hi]) => {
                 let default = param.default.as_f64().unwrap_or(*lo) as f32;
-                let mut val = instance
-                    .params
+                let mut val = migrated_view
+                    .as_ref()
+                    .unwrap_or(&instance.params)
                     .get(&param.id)
                     .and_then(Value::as_f64)
                     .map(|v| v as f32)
@@ -824,16 +948,20 @@ fn draw_filter_params(
                     style,
                 );
                 if (val - before).abs() > 1e-6 {
-                    instance
-                        .params
-                        .insert(param.id.clone(), serde_json::json!(f64::from(val)));
+                    commit_param(
+                        instance,
+                        &mut migrated_view,
+                        param.id.clone(),
+                        serde_json::json!(f64::from(val)),
+                    );
                     step.name(format!("{filter_title}: {}", param.name), String::new());
                 }
             }
             FilterParamControl::Number([lo, hi]) => {
                 let default = param.default.as_f64().unwrap_or(*lo) as f32;
-                let mut val = instance
-                    .params
+                let mut val = migrated_view
+                    .as_ref()
+                    .unwrap_or(&instance.params)
                     .get(&param.id)
                     .and_then(Value::as_f64)
                     .map(|v| v as f32)
@@ -854,16 +982,20 @@ fn draw_filter_params(
                     },
                 );
                 if (val - before).abs() > 1e-6 {
-                    instance
-                        .params
-                        .insert(param.id.clone(), serde_json::json!(f64::from(val)));
+                    commit_param(
+                        instance,
+                        &mut migrated_view,
+                        param.id.clone(),
+                        serde_json::json!(f64::from(val)),
+                    );
                     step.name(format!("{filter_title}: {}", param.name), String::new());
                 }
             }
             FilterParamControl::Angle => {
                 let default = param.default.as_f64().unwrap_or(0.0) as f32;
-                let mut val = instance
-                    .params
+                let mut val = migrated_view
+                    .as_ref()
+                    .unwrap_or(&instance.params)
                     .get(&param.id)
                     .and_then(Value::as_f64)
                     .map(|v| v as f32)
@@ -884,16 +1016,20 @@ fn draw_filter_params(
                     },
                 );
                 if (val - before).abs() > 1e-6 {
-                    instance
-                        .params
-                        .insert(param.id.clone(), serde_json::json!(f64::from(val)));
+                    commit_param(
+                        instance,
+                        &mut migrated_view,
+                        param.id.clone(),
+                        serde_json::json!(f64::from(val)),
+                    );
                     step.name(format!("{filter_title}: {}", param.name), String::new());
                 }
             }
             FilterParamControl::Toggle => {
                 let default = param.default.as_bool().unwrap_or(false);
-                let current = instance
-                    .params
+                let current = migrated_view
+                    .as_ref()
+                    .unwrap_or(&instance.params)
                     .get(&param.id)
                     .and_then(Value::as_bool)
                     .unwrap_or(default);
@@ -902,9 +1038,12 @@ fn draw_filter_params(
                     ui.set_min_height(size::CONTROL);
                     draw_param_label(ui, lw, &param.name, palette);
                     if widgets::switch(ui, current, &param.name).clicked() {
-                        instance
-                            .params
-                            .insert(param.id.clone(), Value::Bool(!current));
+                        commit_param(
+                            instance,
+                            &mut migrated_view,
+                            param.id.clone(),
+                            Value::Bool(!current),
+                        );
                         step.name(format!("{filter_title}: {}", param.name), String::new());
                     }
                 });
@@ -915,8 +1054,9 @@ fn draw_filter_params(
                     .as_str()
                     .or_else(|| choice.first().map(String::as_str))
                     .unwrap_or("");
-                let current = instance
-                    .params
+                let current = migrated_view
+                    .as_ref()
+                    .unwrap_or(&instance.params)
                     .get(&param.id)
                     .and_then(Value::as_str)
                     .unwrap_or(default)
@@ -941,9 +1081,12 @@ fn draw_filter_params(
                         &param.name,
                     );
                     if chosen != current {
-                        instance
-                            .params
-                            .insert(param.id.clone(), Value::String(chosen));
+                        commit_param(
+                            instance,
+                            &mut migrated_view,
+                            param.id.clone(),
+                            Value::String(chosen),
+                        );
                         step.name(format!("{filter_title}: {}", param.name), String::new());
                     }
                 });
@@ -954,8 +1097,9 @@ fn draw_filter_params(
                     .as_str()
                     .or_else(|| segmented.first().map(String::as_str))
                     .unwrap_or("");
-                let current = instance
-                    .params
+                let current = migrated_view
+                    .as_ref()
+                    .unwrap_or(&instance.params)
                     .get(&param.id)
                     .and_then(Value::as_str)
                     .unwrap_or(default)
@@ -984,9 +1128,12 @@ fn draw_filter_params(
                         })
                         .min_size(Vec2::new(seg_w, size::CONTROL));
                         if ui.add(btn).clicked() && !active {
-                            instance
-                                .params
-                                .insert(param.id.clone(), Value::String(opt.clone()));
+                            commit_param(
+                                instance,
+                                &mut migrated_view,
+                                param.id.clone(),
+                                Value::String(opt.clone()),
+                            );
                             step.name(format!("{filter_title}: {}", param.name), String::new());
                         }
                     }
@@ -994,8 +1141,9 @@ fn draw_filter_params(
             }
             FilterParamControl::Color => {
                 let default = parse_color(&param.default).unwrap_or([1.0, 1.0, 1.0]);
-                let mut rgb = instance
-                    .params
+                let mut rgb = migrated_view
+                    .as_ref()
+                    .unwrap_or(&instance.params)
                     .get(&param.id)
                     .and_then(parse_color)
                     .unwrap_or(default);
@@ -1007,7 +1155,9 @@ fn draw_filter_params(
                     ui.color_edit_button_rgb(&mut rgb);
                 });
                 if rgb != before {
-                    instance.params.insert(
+                    commit_param(
+                        instance,
+                        &mut migrated_view,
                         param.id.clone(),
                         serde_json::json!([rgb[0], rgb[1], rgb[2]]),
                     );
@@ -1017,8 +1167,9 @@ fn draw_filter_params(
             FilterParamControl::Curve => {
                 let default_pts =
                     parse_curve(&param.default).unwrap_or_else(|| vec![[0.0, 0.0], [1.0, 1.0]]);
-                let mut pts = instance
-                    .params
+                let mut pts = migrated_view
+                    .as_ref()
+                    .unwrap_or(&instance.params)
                     .get(&param.id)
                     .and_then(parse_curve)
                     .unwrap_or_else(|| default_pts.clone());
@@ -1029,7 +1180,12 @@ fn draw_filter_params(
                         .iter()
                         .map(|[x, y]| serde_json::json!([f64::from(*x), f64::from(*y)]))
                         .collect();
-                    instance.params.insert(param.id.clone(), Value::Array(arr));
+                    commit_param(
+                        instance,
+                        &mut migrated_view,
+                        param.id.clone(),
+                        Value::Array(arr),
+                    );
                     step.name(format!("{filter_title}: {}", param.name), String::new());
                 }
             }
@@ -1147,15 +1303,25 @@ fn draw_curve_control(
             .map(|(i, _)| i);
         let idx = if let Some(i) = hit {
             i
-        } else if pts.len() < 16 {
-            let np = from_screen(pos);
-            pts.push(np);
-            pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
-            pts.iter()
-                .position(|p| (p[0] - np[0]).abs() < 1e-6 && (p[1] - np[1]).abs() < 1e-6)
-                .unwrap_or(0)
         } else {
-            0
+            let np = from_screen(pos);
+            let near_x = pts
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| (a[0] - np[0]).abs().total_cmp(&(b[0] - np[0]).abs()))
+                .filter(|(_, p)| (p[0] - np[0]).abs() < 0.01)
+                .map(|(i, _)| i);
+            if let Some(i) = near_x {
+                i
+            } else if pts.len() < 16 {
+                pts.push(np);
+                pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                pts.iter()
+                    .position(|p| (p[0] - np[0]).abs() < 1e-6 && (p[1] - np[1]).abs() < 1e-6)
+                    .unwrap_or(0)
+            } else {
+                0
+            }
         };
         ui.data_mut(|d| d.insert_temp(drag_id, idx));
     }
@@ -1175,7 +1341,12 @@ fn draw_curve_control(
         } else {
             (pts[idx + 1][0] - 0.01).max(0.0)
         };
-        pts[idx] = [np[0].clamp(min_x, max_x), np[1]];
+        let clamped_x = if min_x <= max_x {
+            np[0].clamp(min_x, max_x)
+        } else {
+            pts[idx][0]
+        };
+        pts[idx] = [clamped_x, np[1]];
     }
     if resp.secondary_clicked()
         && let Some(pos) = resp.interact_pointer_pos()
@@ -1209,24 +1380,66 @@ fn draw_curve_control(
     }
 }
 
+/// Fritsch-Carlson monotone cubic Hermite evaluation matching
+/// `rawmakase-filter-kernel`'s packed curve LUT.
 fn eval_monotone_curve(pts: &[[f32; 2]], x: f32) -> f32 {
-    if pts.is_empty() {
-        return x;
+    let n = pts.len();
+    if n == 0 {
+        return x.clamp(0., 1.);
     }
-    if pts.len() == 1 || x <= pts[0][0] {
+    if n == 1 || x <= pts[0][0] {
         return pts[0][1].clamp(0., 1.);
     }
-    let last = pts.len() - 1;
-    if x >= pts[last][0] {
-        return pts[last][1].clamp(0., 1.);
+    if x >= pts[n - 1][0] {
+        return pts[n - 1][1].clamp(0., 1.);
     }
-    let mut lo = 0;
-    while lo + 1 < last && pts[lo + 1][0] < x {
-        lo += 1;
+    let mut dx = vec![0.0f32; n - 1];
+    let mut delta = vec![0.0f32; n - 1];
+    for i in 0..n - 1 {
+        dx[i] = (pts[i + 1][0] - pts[i][0]).max(1e-6);
+        delta[i] = (pts[i + 1][1] - pts[i][1]) / dx[i];
     }
-    let dx = (pts[lo + 1][0] - pts[lo][0]).max(1e-6);
-    let t = ((x - pts[lo][0]) / dx).clamp(0., 1.);
-    (pts[lo][1] * (1. - t) + pts[lo + 1][1] * t).clamp(0., 1.)
+    let mut m = vec![0.0f32; n];
+    m[0] = delta[0];
+    m[n - 1] = delta[n - 2];
+    for i in 1..n - 1 {
+        if delta[i - 1] * delta[i] <= 0.0 {
+            m[i] = 0.0;
+        } else {
+            let w1 = 2.0 * dx[i] + dx[i - 1];
+            let w2 = dx[i] + 2.0 * dx[i - 1];
+            m[i] = (w1 + w2) / (w1 / delta[i - 1] + w2 / delta[i]);
+        }
+    }
+    for i in 0..n - 1 {
+        if delta[i].abs() < 1e-6 {
+            m[i] = 0.0;
+            m[i + 1] = 0.0;
+        } else {
+            let a = m[i] / delta[i];
+            let b = m[i + 1] / delta[i];
+            let h = a * a + b * b;
+            if h > 9.0 {
+                let t = 3.0 / h.sqrt();
+                m[i] = t * a * delta[i];
+                m[i + 1] = t * b * delta[i];
+            }
+        }
+    }
+    let mut seg = 0usize;
+    while seg + 1 < n - 1 && x > pts[seg + 1][0] {
+        seg += 1;
+    }
+    let h = dx[seg];
+    let t = ((x - pts[seg][0]) / h).clamp(0.0, 1.0);
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+    let h10 = t3 - 2.0 * t2 + t;
+    let h01 = -2.0 * t3 + 3.0 * t2;
+    let h11 = t3 - t2;
+    (h00 * pts[seg][1] + h10 * h * m[seg] + h01 * pts[seg + 1][1] + h11 * h * m[seg + 1])
+        .clamp(0.0, 1.0)
 }
 
 fn json_eq(a: &Value, b: &Value) -> bool {

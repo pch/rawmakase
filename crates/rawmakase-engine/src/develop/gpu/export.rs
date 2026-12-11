@@ -3824,7 +3824,10 @@ fn run_banded_pass(
                         write_dual_judged: false,
                     },
                     &mut band_filter_sub,
-                );
+                )
+                .map_err(|e| {
+                    GpuFailure::PerPhoto(ExportFallbackKind::DriverError, e.to_string())
+                })?;
         }
         let finish_pipelines = &ctx.finish_pipelines;
         let dispatch_finish = |encoder: &mut wgpu::CommandEncoder,
@@ -3910,7 +3913,10 @@ fn run_banded_pass(
                                 write_dual_judged: false,
                             },
                             &mut band_filter_sub,
-                        );
+                        )
+                        .map_err(|e| {
+                            GpuFailure::PerPhoto(ExportFallbackKind::DriverError, e.to_string())
+                        })?;
                 }
                 // 5. Separable Lanczos3 resize (full-res -> target band)
                 if resize {
@@ -4038,7 +4044,10 @@ fn run_banded_pass(
                                 write_dual_judged: false,
                             },
                             &mut band_filter_sub,
-                        );
+                        )
+                        .map_err(|e| {
+                            GpuFailure::PerPhoto(ExportFallbackKind::DriverError, e.to_string())
+                        })?;
                 }
                 // 5. Unbounded separable Lanczos3 resize (clamped at 0, unclipped above white).
                 if resize {

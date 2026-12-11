@@ -2,7 +2,7 @@
 id = "dev.rawmakase.example-analog-grain"
 name = "Analog Grain (Example)"
 version = "0.1.0"
-rawmakase = ">=0.13, <1.0"
+rawmakase = ">=0.12.1, <1.0"
 api = 5
 description = "Reference finish-stage grain filter with a luminance response curve (test-only, never bundled)."
 

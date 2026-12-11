@@ -564,7 +564,6 @@ impl Editor {
             .and_then(|()| self.hdr_due_for(&image, &recipe, region, max_edge))
             .ok()
             .map(|due| due.key.headroom());
-        let filters = self.core.extensions.filters.resolve(&recipe);
         let filters_gen = self.core.extensions.filters.generation();
         let job = SideJob {
             region,
@@ -580,6 +579,7 @@ impl Editor {
         if self.preview.side(side).submitted.as_ref() == Some(&job) {
             return;
         }
+        let filters = self.core.extensions.filters.resolve(&job.recipe);
         let shown = self.preview.side_mut(side);
         let (id, cancel) = shown.task.start();
         shown.pending_mode = job.region.map_or(TextureMode::Whole, TextureMode::Region);

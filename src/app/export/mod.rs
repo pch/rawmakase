@@ -796,10 +796,10 @@ impl Editor {
                     }
                 }
                 Edit::Catalog(record) => {
-                    if let Ok(Some(saved)) = record.saved(&photo.source)
-                        && saved.recipe.has_filters()
+                    if let Ok(Some(recipe)) = record.stored_recipe()
+                        && recipe.has_filters()
                     {
-                        owned.push(saved.recipe);
+                        owned.push(recipe);
                     }
                 }
             }
@@ -982,7 +982,7 @@ impl Editor {
             }
             Some(_) => None,
         };
-        let filter_host = self.core.extensions.filters.clone();
+        let filter_host = self.core.extensions.filters.snapshot();
         let batch = batch::Batch {
             photos: pending.batch,
             plan,

@@ -98,7 +98,9 @@ impl ThumbnailRenderer {
         let edge = (u64::from(cover.max(1)) * u64::from(long)).div_ceil(u64::from(short));
         let edge = (edge.min(u64::from(long))) as u32;
         self.renderer.set_filters(self.filters.clone());
-        self.renderer.render(&copy, recipe, edge, None, cancel)
+        let out = self.renderer.render(&copy, recipe, edge, None, cancel);
+        let _ = self.renderer.take_filter_notices();
+        out
     }
 
     /// The reduced copy of `photo` for `recipe`, made when the one kept is of another

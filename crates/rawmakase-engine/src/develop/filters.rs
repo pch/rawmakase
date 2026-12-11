@@ -5,7 +5,7 @@
 //! `rawmakase-filter-runtime` so `rawmakase-core`, `rawmakase-cli`, and
 //! `rawmakase-wasm` never pull in extension crates, `wasmtime`, or `naga`.
 use crate::color::OutputSpace;
-use crate::color::rec2020::{output_space_to_rec2020, rec2020_to_output_space, rec2020_to_srgb};
+use crate::color::rec2020::{output_space_to_rec2020, rec2020_to_output_space};
 use crate::develop::masks::MaskWeights;
 use crate::model::filters::FilterStage;
 use bytemuck::{Pod, Zeroable};
@@ -38,7 +38,10 @@ impl FilterPassKind {
         match self {
             Self::Point => 256,
             Self::Horizontal | Self::Vertical => 512,
-            Self::Neighbourhood => 2048,
+            // Worst-case Fit-scale `rel_scale < 2.0` on a `scale-div >= 2, reach = 16`
+            // 2D neighbourhood pass produces `active_reach <= 32`, i.e. up to
+            // `(2 * 32 + 2)^2 = 4356` loop header checks per invocation.
+            Self::Neighbourhood => 5120,
         }
     }
 }
@@ -454,11 +457,12 @@ impl ResolvedFilters {
             .zip(rgba.par_chunks_exact(4))
             .for_each(|(dst, src)| {
                 let rec = [src[0], src[1], src[2]];
-                *dst = match space {
-                    OutputSpace::Srgb => rec2020_to_srgb(rec)
-                        .map(|v| crate::color::srgb_encode(v.clamp(0.0, 1.0)).clamp(0.0, 1.0)),
-                    space => space.from_srgb_linear(rec2020_to_srgb(rec)),
-                };
+                let out_lin = rec2020_to_output_space(space, rec);
+                *dst = [
+                    space.encode(out_lin[0].clamp(0.0, 1.0)).clamp(0.0, 1.0),
+                    space.encode(out_lin[1].clamp(0.0, 1.0)).clamp(0.0, 1.0),
+                    space.encode(out_lin[2].clamp(0.0, 1.0)).clamp(0.0, 1.0),
+                ];
             });
         Ok(())
     }
@@ -616,7 +620,11 @@ pub fn filter_halo_at(passes: &[ResolvedPass], render_scale: f32) -> (u32, u32, 
             let rx = dep_rx.get(&inp).copied().unwrap_or(0);
             let ry = dep_ry.get(&inp).copied().unwrap_or(0);
             let src_div = div_map.get(&inp).copied().unwrap_or(1);
-            let up_margin = if eff_div < src_div { src_div } else { 0 };
+            let up_margin = if eff_div < src_div {
+                src_div + (src_div / 2) - eff_div
+            } else {
+                0
+            };
             in_rx = in_rx.max(rx.saturating_add(up_margin));
             in_ry = in_ry.max(ry.saturating_add(up_margin));
         }
@@ -637,8 +645,9 @@ pub fn filter_halo_at(passes: &[ResolvedPass], render_scale: f32) -> (u32, u32, 
     if let Some(&dst_div) = div_map.get(&usize::MAX)
         && dst_div > 1
     {
-        fx = fx.saturating_add(dst_div);
-        fy = fy.saturating_add(dst_div);
+        let final_up = dst_div + (dst_div / 2) - 1;
+        fx = fx.saturating_add(final_up);
+        fy = fy.saturating_add(final_up);
     }
     (fx, fy, align)
 }

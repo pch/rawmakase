@@ -2550,6 +2550,7 @@ impl Editor {
                     if let Some(mask) = r.masks.get_mut(i) {
                         mask.amount = 1.;
                         mask.adjust = LocalAdjust::default();
+                        mask.filters.clear();
                     }
                 });
             }
@@ -3872,9 +3873,11 @@ fn mask_adjustment_rule(ui: &mut egui::Ui) -> Rect {
 fn part_has_settings(part: &MaskComponent) -> bool {
     !matches!(part.shape, MaskShape::Linear { .. })
 }
-/// Whether `mask` has any non-default adjustment sliders or amount to reset.
+/// Whether `mask` has any non-default adjustment sliders, amount, or extension filters to reset.
 fn mask_has_edits(mask: &MaskGroup) -> bool {
-    (mask.amount - 1.).abs() > f32::EPSILON || mask.adjust != LocalAdjust::default()
+    (mask.amount - 1.).abs() > f32::EPSILON
+        || mask.adjust != LocalAdjust::default()
+        || !mask.filters.is_empty()
 }
 /// Minimum height of the scrollable adjustments pane before the drawer unpins
 /// and scrolls as one column.

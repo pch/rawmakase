@@ -617,3 +617,27 @@ fn shots_of_extension_filters_panel() {
         },
     );
 }
+
+#[test]
+fn curve_evaluation_matches_fritsch_carlson_and_tight_points_never_panic() {
+    let pts = vec![[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]];
+    let y_mid = super::eval_monotone_curve(&pts, 0.5);
+    assert!((y_mid - 0.7).abs() < 1e-5);
+    // Monotone cubic Hermite curves bend smoothly above the linear chord between (0,0) and (0.5,0.7)
+    let y_q = super::eval_monotone_curve(&pts, 0.25);
+    assert!(
+        y_q > 0.35 && y_q < 0.7,
+        "unexpected cubic value y(0.25)={y_q}"
+    );
+
+    // Closely-spaced saved points (< 0.01 apart) must render & clamp safely without panicking.
+    let mut tight = vec![[0.0, 0.0], [0.5, 0.4], [0.502, 0.6], [1.0, 1.0]];
+    let ctx = egui::Context::default();
+    let palette = crate::app::ui::theme::palette(&ctx);
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            super::draw_curve_control(ui, "Tight", &mut tight, &[[0.0, 0.0], [1.0, 1.0]], &palette);
+        });
+    });
+    out.textures_delta.clear();
+}
