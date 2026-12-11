@@ -2,10 +2,10 @@
 use crate::app::*;
 
 /// In the Library's Loupe, a RAW (drawn through Develop's pipeline) can be
-/// magnified at Fit, not zoomed in; a point chosen on the minimap of a photo the
-/// Loupe draws itself zooms in there.
+/// magnified at Fit and zoomed in alike; a point chosen on the minimap of a photo
+/// the Loupe draws itself zooms in there.
 #[test]
-fn the_librarys_loupe_magnifies_raws_at_fit_and_its_minimap_zooms() -> anyhow::Result<()> {
+fn the_librarys_loupe_magnifies_raws_at_any_zoom_and_its_minimap_zooms() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("photos.rawmakase");
     let photos = dir.path().join("photos");
@@ -31,6 +31,7 @@ fn the_librarys_loupe_magnifies_raws_at_fit_and_its_minimap_zooms() -> anyhow::R
     e.library_inspect([0.25, 0.75]);
     assert!(e.view.zoom.on);
     assert!(e.view.glide.is_some());
-    assert!(e.magnifier_blocked().is_some());
+    assert_eq!(e.magnifier_blocked(), None);
+    assert!(e.view.magnifier.on);
     Ok(())
 }

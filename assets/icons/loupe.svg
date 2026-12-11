@@ -1,0 +1,16 @@
+<!-- Aperture's loupe, drawn in Lucide's style: a round glass in a body that
+     is round but for its squared bottom-right heel. -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="#ffffff"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M12 21A9 9 0 1 1 21 12v6.5a2.5 2.5 0 0 1-2.5 2.5Z" />
+  <circle cx="12" cy="12" r="5" />
+</svg>

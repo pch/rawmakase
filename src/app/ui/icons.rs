@@ -80,6 +80,8 @@ fastframe_icons::icons! {
         Paste => "clipboard-paste",
         Sync => lucide "refresh-cw",
         Crosshair => "crosshair",
+        /// The magnifier: Aperture's loupe, round with a squared heel.
+        Loupe => "loupe",
         /// In place of something that can't be shown, such as an extension's
         /// broken icon.
         Failed => lucide "circle-alert",

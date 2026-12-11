@@ -476,8 +476,9 @@ impl<
     /// and the magnifier, is the editor's (`Editor::library_loupe_toolbar`), drawn
     /// below it first.
     /// With the `magnifier` on, its lens reads the file's full-resolution pixels
-    /// (an offline RAW's 1:1 preview) through the zoomed view's region reader,
-    /// idle at Fit.
+    /// (an offline RAW's 1:1 preview) through the zoomed view's region reader:
+    /// at Fit, where the reader is otherwise idle, the region around the lens;
+    /// zoomed in, the view's own region, read at 1:1 even below 100%.
     pub(super) fn loupe(
         &mut self,
         ui: &mut egui::Ui,
@@ -657,7 +658,10 @@ impl<
             let size =
                 [rect.width(), rect.height()].map(|side| (side * ppp / zoom.level).ceil() as u32);
             let stored = stored.as_deref().filter(|_| !available);
-            regions.request(photo.id, &photo.path, stored, zoom.pan, size, zoom.level);
+            // Unshrunk for the magnifier, whose lens shows these pixels at 100% or
+            // more.
+            let scale = if magnifier.is_some() { 1. } else { zoom.level };
+            regions.request(photo.id, &photo.path, stored, zoom.pan, size, scale);
         }
         gpu.prune_zoom(regions);
         let painter = ui.painter().with_clip_rect(rect);
@@ -676,13 +680,17 @@ impl<
         {
             paint_region(&painter, region, at, *part);
         }
-        // The magnifier at Fit, over the photo.
-        if let Some(magnifier) = magnifier.filter(|_| !zoom.on && zoomable)
-            && let Some((fitted, pos)) = fit
+        // The magnifier over the photo, at any zoom; hidden while a drag pans.
+        let zoomed = zoom.on && zoomable;
+        if let Some(magnifier) = magnifier.filter(|_| zoomable && !response.dragged())
+            && let Some((photo_at, pos)) = shown
                 .zip(response.hover_pos())
-                .filter(|(f, p)| f.contains(*p))
+                .filter(|(at, p)| at.contains(*p) && rect.contains(*p))
         {
-            magnifier.read_wheel(ui);
+            // Zoomed in, the wheel pans instead.
+            if !zoomed {
+                magnifier.read_wheel(ui);
+            }
             let level = magnifier.level();
             let size = regions
                 .full
@@ -690,16 +698,19 @@ impl<
                 .or(lib_ui.loupe.full.map(|(w, h)| [w, h]));
             if let Some(size) = size
                 && let Some(aim) =
-                    crate::app::view::magnifier::Aim::new(pos, fitted, size, level, ppp)
+                    crate::app::view::magnifier::Aim::new(pos, photo_at, size, level, ppp)
             {
-                let [x, y, w, h] = aim.region(size);
-                let centre = [
-                    (x as f32 + w as f32 / 2.) / size[0] as f32,
-                    (y as f32 + h as f32 / 2.) / size[1] as f32,
-                ];
-                let stored = stored.as_deref().filter(|_| !available);
-                regions.request(photo.id, &photo.path, stored, centre, [w, h], 1.);
-                gpu.prune_zoom(regions);
+                // Zoomed in, the view's region (asked for above) is the lens's.
+                if !zoomed {
+                    let [x, y, w, h] = aim.region(size);
+                    let centre = [
+                        (x as f32 + w as f32 / 2.) / size[0] as f32,
+                        (y as f32 + h as f32 / 2.) / size[1] as f32,
+                    ];
+                    let stored = stored.as_deref().filter(|_| !available);
+                    regions.request(photo.id, &photo.path, stored, centre, [w, h], 1.);
+                    gpu.prune_zoom(regions);
+                }
                 let [fw, fh] = size.map(|v| v as f32);
                 let sharp = regions
                     .region

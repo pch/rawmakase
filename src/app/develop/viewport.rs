@@ -824,10 +824,10 @@ impl Editor {
                 egui::CursorIcon::ZoomIn
             });
         }
-        // The magnifier over the fitted edit, in Develop or the Library's Loupe,
-        // when no tool owns the pointer.
+        // The magnifier over the edit at any zoom, in Develop or the Library's
+        // Loupe, when no tool owns the pointer and it isn't on the minimap.
         if self.view.magnifier.on
-            && !self.view.zoom.on
+            && !on_minimap
             && self.view.zoom_anim.is_none()
             && self.view.compare == before_after::Compare::Off
             && self.view.is(Tool::None)
