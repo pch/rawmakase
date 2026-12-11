@@ -27,6 +27,9 @@ const PREFETCHED_BYTES: usize = 64 << 20;
 /// A preview as asked for: photo, file (photo ids can be reused), the view's
 /// size in pixels and the monitor profile it is converted to.
 type Key = (PhotoId, PathBuf, [u32; 2], DisplayProfile);
+/// What a request reads, whatever the view's size: the photo, its file, the
+/// display profile and, for an offline RAW, its stored preview's identity.
+type Source = (PhotoId, PathBuf, DisplayProfile, Option<String>);
 
 struct Job {
     ticket: u64,
@@ -88,6 +91,12 @@ pub(super) struct Loupe {
     pub state: State,
     /// The photo's failure, until the Library says it in the top bar.
     unreported: Option<String>,
+    /// What the current ticket reads.
+    reading: Option<Source>,
+    /// What failed to be read. A window resized over it does not read it
+    /// again at each size; moving to another photo and back, a save of the
+    /// file or a reset does.
+    failed: Option<Source>,
     /// The monitor profile the preview and the zoomed region are converted to.
     display: DisplayProfile,
     /// The file shown was saved again: made again, the one shown staying.
@@ -154,16 +163,18 @@ impl Loupe {
             before_click: None,
             state: State::Loading,
             unreported: None,
+            reading: None,
+            failed: None,
             display: DisplayProfile::default(),
             stale: false,
             ahead_generation: 0,
         }
     }
-    /// A new request: the earlier one's result, and its failure not yet
-    /// said, are dropped.
+    /// A new request: the earlier one's result, and its failure, are dropped.
     fn next_ticket(&mut self) {
         self.ticket += 1;
         self.unreported = None;
+        self.failed = None;
     }
     /// Asks for `photo` fitted in a view `view` pixels in size, unless that is
     /// already on its way; from its stored preview with that identity when
@@ -190,7 +201,8 @@ impl Loupe {
             self.show(ctx, prepared);
             return;
         }
-        if asked {
+        let source = (photo.id, photo.path.clone(), self.display.clone(), stored);
+        if asked || self.failed.as_ref() == Some(&source) {
             return;
         }
         let same_photo = self.requested.as_ref().is_some_and(|r| r.0 == photo.id);
@@ -209,10 +221,11 @@ impl Loupe {
             ahead: None,
             path: photo.path.clone(),
             view,
-            stored,
+            stored: source.3.clone(),
             display: self.display.clone(),
             cancel: self.cancel.clone(),
         });
+        self.reading = Some(source);
     }
     /// Whether the photo shown is the one asked for last, at the size asked
     /// for: not while a resize of it is made, which a window dragged asks for
@@ -269,6 +282,7 @@ impl Loupe {
         self.ahead_generation += 1;
         if self.requested.as_ref().is_some_and(|key| key.1 == path) {
             self.stale = true;
+            self.failed = None;
             self.regions.release();
         }
     }
@@ -307,6 +321,11 @@ impl Loupe {
     pub(super) fn take_failure(&mut self) -> Option<String> {
         self.unreported.take()
     }
+    /// How many requests have been made, each with a ticket.
+    #[cfg(test)]
+    pub(super) fn tickets(&self) -> u64 {
+        self.ticket
+    }
     fn poll(&mut self, ctx: &egui::Context) {
         self.regions.poll();
         while let Ok(done) = self.results.try_recv() {
@@ -332,6 +351,7 @@ impl Loupe {
                 Ok(prepared) => self.show(ctx, prepared),
                 Err(e) => {
                     self.unreported = Some(e.clone());
+                    self.failed = self.reading.clone();
                     self.state = State::Failed(e);
                 }
             }

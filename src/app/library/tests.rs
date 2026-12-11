@@ -3779,6 +3779,57 @@ fn loupe_keeps_an_offline_photo_shown_when_a_resize_fails() -> Result<()> {
     assert!(frame(&mut library, 1250.).contains(&own));
     Ok(())
 }
+/// A photo that can't be read, in a window being resized, is not read again
+/// at each size it passes; moving to another photo and back reads it again.
+#[test]
+fn loupe_reads_a_damaged_photo_once_while_resizing() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    std::fs::write(folder.join("a.jpg"), b"not a jpeg")?;
+    image::RgbImage::from_pixel(300, 200, image::Rgb([200, 120, 40])).save(folder.join("b.jpg"))?;
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let first = library.session.photos()[0].id;
+    library.select(Some(first));
+    library.open_loupe();
+    let frame = |library: &mut Library, width: f32| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(ui, &mut Default::default(), true, None, Default::default());
+            },
+        );
+        output.textures_delta.clear();
+    };
+    frame(&mut library, 1200.);
+    library.ui.loupe.wait(&ctx);
+    assert!(matches!(library.ui.loupe.state, loupe::State::Failed(_)));
+    frame(&mut library, 1200.);
+    let asked = library.ui.loupe.tickets();
+    for width in [1250., 1300., 1350.] {
+        frame(&mut library, width);
+        assert!(matches!(library.ui.loupe.state, loupe::State::Failed(_)));
+    }
+    assert_eq!(library.ui.loupe.tickets(), asked);
+    // Away and back, it is read again.
+    library.step(selection::Step::By(1), false);
+    frame(&mut library, 1350.);
+    library.ui.loupe.wait(&ctx);
+    library.step(selection::Step::By(-1), false);
+    frame(&mut library, 1350.);
+    assert_eq!(library.ui.loupe.state, loupe::State::Loading);
+    Ok(())
+}
 #[test]
 fn loupe_zooms_at_the_navigator_levels_and_prepares_the_next_photo() -> Result<()> {
     let directory = tempfile::tempdir()?;
