@@ -299,8 +299,9 @@ fn lens_drawn_this_frame(ctx: &egui::Context) -> bool {
 }
 
 /// The cue beside the pointer: the loupe in miniature, its charcoal body and
-/// squared heel around a glass with a glint, above and to the right of the
-/// hotspot, clear of the tooltips that open below it.
+/// squared heel around a glass with a glint, to the right of the pointer's
+/// arrow and level with it: in the hovered control's own row, clear of the
+/// tooltips that open above it (the photo toolbar's) or below it.
 fn paint_cue(ctx: &egui::Context, pointer: Pos2) {
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Tooltip,
@@ -308,7 +309,7 @@ fn paint_cue(ctx: &egui::Context, pointer: Pos2) {
     ));
     let radius = 8.;
     let outer = radius + 3.5;
-    let centre = pointer + Vec2::new(20., -16.);
+    let centre = pointer + Vec2::new(30., 6.);
     let heel = Rect::from_min_max(centre, centre + Vec2::splat(outer));
     let heel_corner = egui::CornerRadius {
         se: 4,
@@ -839,20 +840,20 @@ mod tests {
     /// The cue beside the pointer over the toolbar's magnifier control, on.
     #[test]
     fn shots_magnifier_cue() {
-        crate::app::ui::shots::shot_hovering(
+        crate::app::ui::shots::shot_clicking(
             "magnifier_cue",
-            Vec2::new(220., 110.),
-            Some(Pos2::new(180., 45.)),
+            Vec2::new(700., 120.),
+            &[],
+            Some("Magnifier"),
             |e, _| {
                 e.core.module = crate::app::Module::Develop;
                 e.toggle_magnifier();
             },
             |e, ctx| {
-                egui::Area::new(egui::Id::new("toolbar"))
-                    .fixed_pos(Pos2::new(110., 30.))
-                    .show(ctx, |ui| {
-                        ui.horizontal(|ui| e.magnifier_controls(ui, true, 28.));
-                    });
+                crate::app::ui::shots::panel(ctx, 684., |ui| {
+                    ui.set_height(104.);
+                    e.toolbar(ui);
+                });
                 e.magnifier_cue(ctx);
             },
         );
