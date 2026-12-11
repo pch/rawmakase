@@ -417,6 +417,88 @@ fn a_zoomed_in_photo_sits_on_whole_screen_pixels() {
     }
 }
 
+/// In Fit, the render is the size of the view in screen pixels and is drawn one
+/// texel to one screen pixel, on whole pixels. Centred in a view with an odd
+/// number of pixels to spare, it would otherwise sit half a pixel off, and
+/// linear filtering would average each pair of neighbouring pixels, softening
+/// every Fit view.
+#[test]
+fn a_fitted_photo_is_drawn_texel_for_pixel_on_whole_screen_pixels() {
+    for ppp in [1., 1.5] {
+        // Portrait in a landscape view, as a headshot is; sizes in points.
+        for screen in [[100., 81.], [101., 80.], [133., 97.], [140.5, 101.]] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            let mut e = Editor::with_context(
+                &ctx,
+                None,
+                crate::app::preferences::session::Session::default(),
+                None,
+            );
+            e.core.document.set_image(Arc::new(CameraImage {
+                recovered: Default::default(),
+                width: 300,
+                height: 400,
+                pixels: vec![[0.2; 3]; 120_000].into(),
+                metadata: Metadata {
+                    width: 300,
+                    height: 400,
+                    wb: [1.; 3],
+                    ..Default::default()
+                },
+                fast: false,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+                infrared: Default::default(),
+            }));
+            e.core.module = Module::Develop;
+            let run = |e: &mut Editor| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen.into())),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        e.viewport_ui(ui);
+                    },
+                )
+                .textures_delta
+                .clear();
+            };
+            // These frames measure the view (a new scale takes effect a frame
+            // late); the Fit render is that size.
+            run(&mut e);
+            run(&mut e);
+            let viewport = e.view.viewport;
+            let edge =
+                crate::develop::quality::fit_edge(300, 400, [viewport.x as u32, viewport.y as u32]);
+            let size = [(300. * edge as f32 / 400.).round() as usize, edge as usize];
+            e.preview.texture = Some(
+                ctx.load_texture(
+                    "photo",
+                    egui::ColorImage::filled(size, egui::Color32::GRAY),
+                    egui::TextureOptions::LINEAR,
+                )
+                .into(),
+            );
+            e.view.zoom_anim = None;
+            run(&mut e);
+            let shown = e.view.shown_rect.expect("the photo is drawn");
+            let at = shown.min * ppp;
+            let drawn = shown.size() * ppp;
+            assert!(
+                (at.x - at.x.round()).abs() < 1e-3 && (at.y - at.y.round()).abs() < 1e-3,
+                "{ppp}x in {screen:?}: drawn at {at:?} pixels"
+            );
+            assert!(
+                (drawn.x - size[0] as f32).abs() < 1e-3 && (drawn.y - size[1] as f32).abs() < 1e-3,
+                "{ppp}x in {screen:?}: a {size:?} render drawn {drawn:?} pixels"
+            );
+        }
+    }
+}
+
 /// Visualize HDR's overlay is due over an HDR edit whose master renders, whatever
 /// the display: on an SDR display, under Preview for SDR display and beside a
 /// clipping warning too, keyed without the display's headroom; the whole photo in

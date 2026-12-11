@@ -1840,7 +1840,9 @@ fn a_render_at_another_angle_is_drawn_turned_until_the_next_lands() {
     // At the angle rendered: upright over the frame.
     editor.preview.straighten = Some(10.);
     let meshes = texture_corners(&ctx, &mut editor, texture);
-    // Snapped to whole pixels as drawn.
+    // Where the photo is now: the turn changes its size, and with it, on whole
+    // pixels, its place.
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
     assert!(
         meshes[0][0].distance(rect.left_top()) < 0.5,
         "{:?}",

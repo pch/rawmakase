@@ -499,14 +499,15 @@ impl Editor {
                     from.max.lerp(target.max, ease),
                 )
             }
-            // Zoomed in, the photo sits on whole screen pixels: at 1.5x scaling a
-            // pointer step is a pixel and a half, and a photo drawn between
-            // pixels softens every other frame of a drag.
-            None if self.view.zoom.on => {
+            // At rest the photo sits on whole screen pixels. Drawn between pixels,
+            // linear filtering averages each pair of neighbours: a Fit centred in a
+            // view with an odd number of pixels to spare would look soft, and at
+            // 1.5x scaling, where a pointer step is a pixel and a half, a slow drag
+            // would soften every other frame.
+            None => {
                 let snap = |v: f32| (v * ppp).round() / ppp;
                 target.translate(Pos2::new(snap(target.min.x), snap(target.min.y)) - target.min)
             }
-            None => target,
         };
         self.view.shown_rect = Some(rect);
         crate::app::shell::lights::light(ui.ctx(), rect.intersect(panes.after.clip));
