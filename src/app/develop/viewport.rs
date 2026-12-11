@@ -469,9 +469,13 @@ impl Editor {
         // zooming and panning scale images that are already there instead of showing
         // a stale region alone until the next render lands.
         let now = ui.input(|i| i.time);
-        let target = match &zoomed {
-            Some(g) => self.photo_rect(area, g, ppp),
-            None => {
+        let target = match (&zoomed, &geometry) {
+            // At Fit, the photo is laid out from the image its render is sized
+            // from, so it is drawn at the render's size: a half-size decode,
+            // cropped, can round to another shape than the photo's own size does.
+            (Some(_), Some(g)) if !self.view.zoom.on => self.photo_rect(area, g, ppp),
+            (Some(g), _) => self.photo_rect(area, g, ppp),
+            (None, _) => {
                 let size = texture.size_vec2();
                 let k = (available.x / size.x).min(available.y / size.y);
                 Rect::from_center_size(area.center(), size * k)
