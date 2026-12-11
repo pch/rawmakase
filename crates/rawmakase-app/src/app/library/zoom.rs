@@ -9,9 +9,8 @@
 //! asked for. Retained: one region texture, no larger than the view, and with
 //! the magnifier on, one the size of its lens.
 //!
-//! The worker has two lanes over the one decode: [`Lane::View`], the pixels
-//! that fill the view, and [`Lane::Lens`], the pixels under the magnifier at
-//! 1:1. They are kept apart so that each stays the size it is drawn at: the
+//! The worker has two lanes over the one decode: the view's, the pixels that
+//! fill the view, and the lens's, the pixels under the magnifier at 1:1. They are kept apart so that each stays the size it is drawn at: the
 //! view's shrunk below 100%, the lens's never, and neither replaces the other.
 use crate::app::image_buffer::RgbBuffer;
 use crate::app::preferences::display_profile::DisplayProfile;
@@ -27,7 +26,7 @@ use std::sync::{
 
 /// What a region is read for; each has its own lane on the worker.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Lane {
+enum Lane {
     /// The pixels that fill the zoomed view.
     View = 0,
     /// The pixels under the magnifier's lens, at 1:1.
@@ -100,14 +99,17 @@ pub struct Regions {
     /// The identity of the 1:1 preview they are read from; None for the file.
     source: Option<String>,
     pub full: Option<[u32; 2]>,
-    /// The view's region ([`Lane::View`]).
+    /// The view's region.
     pub region: Option<(RgbBuffer, [f32; 4])>,
-    /// The magnifier's region at 1:1 ([`Lane::Lens`]).
+    /// The magnifier's region at 1:1.
     pub lens: Option<(RgbBuffer, [f32; 4])>,
     worker: Latest<Option<RegionJob>>,
     results: Receiver<Done>,
     /// Indexed by [`Lane`].
     asked: [Asked; 2],
+    /// Why the view's latest region could not be read. The lens's failures
+    /// are not kept: it falls back to the Fit preview, and the view's status
+    /// is not the lens's to set or clear.
     pub error: Option<String>,
     display: DisplayProfile,
 }
@@ -186,9 +188,10 @@ impl Regions {
         self.error = None;
         self.region = None;
         self.lens = None;
-        // The view's lane runs first, so the lens's lane is emptied too: a lens
-        // job left there would decode the photo again.
-        self.worker.submit_to(Lane::Lens as usize, None);
+        // Only the view's lane is told to let the decode go. A lens job left
+        // queued was cancelled above, so it never decodes again; a second
+        // release on the lens's lane could outlive a new view request, which
+        // runs first, and drop the decode that request just made.
         self.worker.submit_to(Lane::View as usize, None);
     }
     /// Lets the lens's region go, and the one on its way: the magnifier is off
@@ -279,23 +282,29 @@ impl Regions {
     }
     pub fn poll(&mut self) {
         while let Ok(done) = self.results.try_recv() {
-            let asked = &mut self.asked[done.lane as usize];
-            if done.ticket != asked.ticket {
-                continue;
-            }
-            asked.pending = false;
-            match done.result {
-                Ok(region) => {
-                    let buffer = Some((RgbBuffer::from_owned_rgb_image(region.image), region.rect));
-                    self.full = Some(region.full);
-                    match done.lane {
-                        Lane::View => self.region = buffer,
-                        Lane::Lens => self.lens = buffer,
+            self.receive(done);
+        }
+    }
+    fn receive(&mut self, done: Done) {
+        let asked = &mut self.asked[done.lane as usize];
+        if done.ticket != asked.ticket {
+            return;
+        }
+        asked.pending = false;
+        match (done.lane, done.result) {
+            (lane, Ok(region)) => {
+                let buffer = Some((RgbBuffer::from_owned_rgb_image(region.image), region.rect));
+                self.full = Some(region.full);
+                match lane {
+                    Lane::View => {
+                        self.region = buffer;
+                        self.error = None;
                     }
-                    self.error = None;
+                    Lane::Lens => self.lens = buffer,
                 }
-                Err(e) => self.error = Some(e),
             }
+            (Lane::View, Err(e)) => self.error = Some(e),
+            (Lane::Lens, Err(_)) => {}
         }
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -498,5 +507,68 @@ mod tests {
         assert!(regions.error.is_some());
         regions.release();
         assert_eq!(regions.error, None);
+    }
+
+    /// The view's error is the view's own: the lens reading its pixels does
+    /// not clear it, and the lens failing does not set it.
+    #[test]
+    fn the_lens_neither_clears_nor_sets_the_views_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("never-read.png");
+        let mut regions = Regions::new(crate::app::shell::host::noop_wake());
+        let photo = PhotoId(1);
+        regions.request(photo, &path, None, [0.5, 0.5], [16, 16], 1.);
+        regions.request_lens(photo, &path, None, [0.5, 0.5], [8, 8]);
+        let done = |lane: Lane, regions: &Regions, result| Done {
+            ticket: regions.asked[lane as usize].ticket,
+            lane,
+            result,
+        };
+        let read = || {
+            Ok(Region {
+                image: image::RgbImage::new(8, 8),
+                rect: [0., 0., 0.5, 0.5],
+                full: [16, 16],
+            })
+        };
+        regions.receive(done(Lane::View, &regions, Err("unreadable".into())));
+        regions.receive(done(Lane::Lens, &regions, read()));
+        assert_eq!(regions.error.as_deref(), Some("unreadable"));
+        assert!(regions.lens.is_some() && regions.region.is_none());
+
+        regions.request(photo, &path, None, [0.25, 0.25], [16, 16], 1.);
+        regions.request_lens(photo, &path, None, [0.25, 0.25], [8, 8]);
+        regions.receive(done(Lane::View, &regions, read()));
+        regions.receive(done(Lane::Lens, &regions, Err("unreadable".into())));
+        assert_eq!(regions.error, None);
+        assert!(regions.region.is_some());
+    }
+
+    /// Released and zoomed into again before the worker gets to it, the view's
+    /// new request is not followed by a release that drops the decode it made.
+    #[test]
+    fn a_release_leaves_no_second_release_behind_a_new_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        let mut regions = Regions::new(crate::app::shell::host::noop_wake());
+        // A worker kept busy on its first job, so what is queued can be read.
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        regions.worker = Latest::with_lanes(2, move |_: Option<RegionJob>| {
+            let _ = started_tx.send(());
+            let _ = go_rx.recv();
+        });
+        regions.worker.submit_to(Lane::View as usize, None);
+        started_rx.recv().unwrap();
+        let photo = PhotoId(1);
+        regions.request_lens(photo, &path, None, [0.5, 0.5], [8, 8]);
+        regions.release();
+        regions.request(photo, &path, None, [0.5, 0.5], [16, 16], 1.);
+        let queued = regions.worker.submit_to(Lane::Lens as usize, None);
+        assert!(
+            matches!(queued, Some(Some(ref job)) if job.cancel.load(Ordering::Relaxed)),
+            "the lens's lane holds only its cancelled job, not a release"
+        );
+        drop(go_tx);
     }
 }
