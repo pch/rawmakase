@@ -699,6 +699,23 @@ pub struct Session {
         skip_serializing_if = "Option::is_none"
     )]
     pub edit_in_color_space: Option<String>,
+    /// Develop's Favorites: the controls pinned there, in the user's order, by
+    /// the names the app gives them (`exposure`, `hsl_orange_luminance`). A name
+    /// this release does not know stays in the list, so a later release's
+    /// control survives a round trip through this one.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub develop_favorites: Vec<String>,
+    /// Whether Develop's right rail shows Favorites rather than Edit.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub develop_favorites_shown: bool,
     /// Fields this release does not know, written by a later or an earlier one: kept
     /// as they were read and written back, so going back to that release keeps them.
     #[serde(flatten)]
@@ -1345,5 +1362,32 @@ mod external_editing_tests {
         let malformed: Session =
             serde_json::from_str(r#"{"external_editors":7,"auto_advance":true}"#).unwrap();
         assert!(malformed.external_editors.is_empty() && malformed.auto_advance);
+    }
+}
+
+#[cfg(test)]
+mod favorites_tests {
+    use super::Session;
+
+    /// Pinned controls keep their order and any name this release does not
+    /// know; an old session reads as none pinned, Edit shown, and writes
+    /// neither field.
+    #[test]
+    fn favorites_round_trip_and_old_sessions_read_none() {
+        let session = Session {
+            develop_favorites: vec!["orientation".into(), "from_a_later_release".into()],
+            develop_favorites_shown: true,
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&session).unwrap();
+        let read: Session = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.develop_favorites, session.develop_favorites);
+        assert!(read.develop_favorites_shown);
+
+        let old: Session = serde_json::from_str(r#"{"auto_advance":true}"#).unwrap();
+        assert!(old.develop_favorites.is_empty() && !old.develop_favorites_shown);
+        let written = serde_json::to_value(&old).unwrap();
+        assert!(written.get("develop_favorites").is_none());
+        assert!(written.get("develop_favorites_shown").is_none());
     }
 }

@@ -1,10 +1,11 @@
 //! The Detail panel: Sharpening, Noise Reduction and AI Denoise
 //! (`inspector::ai_denoise`).
-use super::super::{PanelSwitch, ai_denoise, subheading};
+use super::super::{PanelSwitch, ai_denoise, favorites, subheading};
 use super::Action;
-use crate::app::develop::state::ViewState;
+use crate::app::develop::favorites::Favorite;
+use crate::app::develop::state::{AltView, ViewState};
 use crate::app::develop::step_name::StepName;
-use crate::app::ui::widgets::{SliderEvent, setting_slider, switched_section};
+use crate::app::ui::widgets::{SliderEvent, keyed_setting_slider, switched_section};
 use crate::develop::sharpening::SharpeningPreview;
 use crate::model::operators::SharpeningSliders;
 use crate::model::panels::Panel;
@@ -23,52 +24,22 @@ pub(in crate::app::develop::panels::inspector) fn show(
 ) -> Vec<Action> {
     let mut actions = Vec::new();
     let mut switch = PanelSwitch::new(r, Panel::Detail);
-    let sharpening = SharpeningSliders::defaults();
-    let mut sharpening_preview = None;
     if switched_section(ui, step, "Detail", &mut switch.state, |ui, step| {
-        // Lightroom's Color noise reduction default for raw files.
-        let color_default = 0.25;
-        let mut control = |ui: &mut egui::Ui, id: ParameterId, default: f32| {
-            setting_slider(ui, step, id, id.value_mut(r), default)
-        };
         subheading(ui, "Sharpening");
-        for (id, default, preview) in [
-            (
-                ParameterId::SharpeningAmount,
-                sharpening.amount,
-                SharpeningPreview::Amount,
-            ),
-            (
-                ParameterId::SharpeningRadius,
-                sharpening.radius,
-                SharpeningPreview::Radius,
-            ),
-            (
-                ParameterId::SharpeningDetail,
-                sharpening.detail,
-                SharpeningPreview::Detail,
-            ),
-            (
-                ParameterId::SharpeningMasking,
-                sharpening.masking,
-                SharpeningPreview::Masking,
-            ),
-        ] {
-            if control(ui, id, default) == SliderEvent::AltHeld {
-                sharpening_preview = Some(preview);
-            }
+        for id in &SLIDERS[..4] {
+            slider(ui, step, r, view, *id, None);
         }
         subheading(ui, "Noise Reduction");
-        control(ui, ParameterId::LuminanceNoise, 0.);
-        ui.push_id("luma-nr", |ui| {
-            control(ui, ParameterId::LuminanceDetail, 0.5);
-            control(ui, ParameterId::LuminanceContrast, 0.);
-        });
-        control(ui, ParameterId::ColorNoise, color_default);
-        ui.push_id("color-nr", |ui| {
-            control(ui, ParameterId::ColorNoiseDetail, 0.5);
-            control(ui, ParameterId::ColorNoiseSmoothness, 0.5);
-        });
+        // Luminance and its Detail and Contrast, then Color and its Detail and
+        // Smoothness.
+        for (amount, id_salt) in [(4, "luma-nr"), (7, "color-nr")] {
+            slider(ui, step, r, view, SLIDERS[amount], None);
+            ui.push_id(id_salt, |ui| {
+                for id in &SLIDERS[amount + 1..amount + 3] {
+                    slider(ui, step, r, view, *id, None);
+                }
+            });
+        }
         ui.push_id("ai-denoise", |ui| {
             if let Some(action) = ai_denoise::controls(ui, step, r, ai_view) {
                 actions.push(Action::AiDenoise(action));
@@ -83,11 +54,57 @@ pub(in crate::app::develop::panels::inspector) fn show(
         r.set_color_noise_defaults();
         r.set_sharpening_defaults();
     }
-    if let Some(preview) = sharpening_preview {
-        view.alt_view = Some(crate::app::develop::state::AltView::Sharpening(preview));
-    }
     switch.finish(r);
     actions
+}
+
+/// The panel's sliders in its order: Sharpening's, then Noise Reduction's.
+pub(in crate::app::develop::panels::inspector) const SLIDERS: [ParameterId; 10] = [
+    ParameterId::SharpeningAmount,
+    ParameterId::SharpeningRadius,
+    ParameterId::SharpeningDetail,
+    ParameterId::SharpeningMasking,
+    ParameterId::LuminanceNoise,
+    ParameterId::LuminanceDetail,
+    ParameterId::LuminanceContrast,
+    ParameterId::ColorNoise,
+    ParameterId::ColorNoiseDetail,
+    ParameterId::ColorNoiseSmoothness,
+];
+
+/// One of the panel's [`SLIDERS`], `label` naming it away from the panel. A
+/// Sharpening slider held with Alt shows its grayscale view while it stays
+/// held. A right-click on it in the panel offers to pin it.
+pub(in crate::app::develop::panels::inspector) fn slider(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    r: &mut Recipe,
+    view: &mut ViewState,
+    id: ParameterId,
+    label: Option<&str>,
+) {
+    let sharpening = SharpeningSliders::defaults();
+    let (default, preview) = match id {
+        ParameterId::SharpeningAmount => (sharpening.amount, Some(SharpeningPreview::Amount)),
+        ParameterId::SharpeningRadius => (sharpening.radius, Some(SharpeningPreview::Radius)),
+        ParameterId::SharpeningDetail => (sharpening.detail, Some(SharpeningPreview::Detail)),
+        ParameterId::SharpeningMasking => (sharpening.masking, Some(SharpeningPreview::Masking)),
+        // Lightroom's Color noise reduction default for raw files.
+        ParameterId::ColorNoise => (0.25, None),
+        ParameterId::LuminanceDetail
+        | ParameterId::ColorNoiseDetail
+        | ParameterId::ColorNoiseSmoothness => (0.5, None),
+        _ => (0., None),
+    };
+    let row = ui.scope(|ui| {
+        keyed_setting_slider(ui, step, id, id.value_mut(r), default, false, false, label)
+    });
+    if row.inner == SliderEvent::AltHeld
+        && let Some(preview) = preview
+    {
+        view.alt_view = Some(AltView::Sharpening(preview));
+    }
+    favorites::offer(ui, row.response.rect, Favorite::Setting(id));
 }
 
 #[cfg(test)]

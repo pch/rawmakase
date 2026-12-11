@@ -1,12 +1,13 @@
 //! The Transform panel: Upright, its Guided tool, Constrain Crop and the
 //! manual Transform sliders.
-use super::super::{PanelSwitch, checkbox_row, control_row, subheading};
+use super::super::{PanelSwitch, checkbox_row, control_row, favorites, subheading};
 use super::Action;
+use crate::app::develop::favorites::Favorite;
 use crate::app::develop::state::{Tool, ViewState};
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::Tone;
 use crate::app::ui::theme;
-use crate::app::ui::widgets::{segmented, setting_slider, switched_section};
+use crate::app::ui::widgets::{keyed_setting_slider, segmented, switched_section};
 use crate::camera_data::Metadata;
 use crate::model::panels::Panel;
 use crate::model::params::ParameterId;
@@ -147,36 +148,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 .on_hover_text("Shrink the crop, keeping its aspect, to leave out the white areas outside the photo");
         });
         subheading(ui, "Transform");
-        // Stored as Camera Raw applies them, before the photo is turned for
-        // display; shown, as in Lightroom, along the displayed photo's axes.
-        let turns = metadata.map_or(0, |m| {
-            crate::model::image_frame::ImageFrame::for_metadata(m).turns
-        });
-        let axes =
-            crate::model::transform::display_axes((turns + r.rotation) % 4, r.flip_x, r.flip_y);
-        let mut shown = r.transform.displayed(axes);
-        let t = &mut shown;
-        setting_slider(
-            ui,
-            step,
-            ParameterId::TransformVertical,
-            &mut t.vertical,
-            0.,
-        );
-        setting_slider(
-            ui,
-            step,
-            ParameterId::TransformHorizontal,
-            &mut t.horizontal,
-            0.,
-        );
-        setting_slider(ui, step, ParameterId::TransformRotate, &mut t.rotate, 0.);
-        setting_slider(ui, step, ParameterId::TransformAspect, &mut t.aspect, 0.);
-        setting_slider(ui, step, ParameterId::TransformScale, &mut t.scale, 1.);
-        setting_slider(ui, step, ParameterId::TransformOffsetX, &mut t.offset_x, 0.);
-        setting_slider(ui, step, ParameterId::TransformOffsetY, &mut t.offset_y, 0.);
-        if shown != r.transform.displayed(axes) {
-            r.transform = shown.recorded(axes);
+        for id in SLIDERS {
+            slider(ui, step, r, metadata, id, None);
         }
     }) {
         r.transform = Default::default();
@@ -185,4 +158,52 @@ pub(in crate::app::develop::panels::inspector) fn show(
     }
     switch.finish(r);
     actions
+}
+
+/// The panel's Transform sliders, in its order.
+pub(in crate::app::develop::panels::inspector) const SLIDERS: [ParameterId; 7] = [
+    ParameterId::TransformVertical,
+    ParameterId::TransformHorizontal,
+    ParameterId::TransformRotate,
+    ParameterId::TransformAspect,
+    ParameterId::TransformScale,
+    ParameterId::TransformOffsetX,
+    ParameterId::TransformOffsetY,
+];
+
+/// One of the panel's Transform [`SLIDERS`] for photo `metadata`, `label`
+/// naming it away from the panel. A right-click on it in the panel offers to
+/// pin it.
+pub(in crate::app::develop::panels::inspector) fn slider(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    r: &mut Recipe,
+    metadata: Option<&Metadata>,
+    id: ParameterId,
+    label: Option<&str>,
+) {
+    // Stored as Camera Raw applies them, before the photo is turned for
+    // display; shown, as in Lightroom, along the displayed photo's axes.
+    let turns = metadata.map_or(0, |m| {
+        crate::model::image_frame::ImageFrame::for_metadata(m).turns
+    });
+    let axes = crate::model::transform::display_axes((turns + r.rotation) % 4, r.flip_x, r.flip_y);
+    let mut shown = r.transform.displayed(axes);
+    let (value, default) = match id {
+        ParameterId::TransformVertical => (&mut shown.vertical, 0.),
+        ParameterId::TransformHorizontal => (&mut shown.horizontal, 0.),
+        ParameterId::TransformRotate => (&mut shown.rotate, 0.),
+        ParameterId::TransformAspect => (&mut shown.aspect, 0.),
+        ParameterId::TransformScale => (&mut shown.scale, 1.),
+        ParameterId::TransformOffsetX => (&mut shown.offset_x, 0.),
+        ParameterId::TransformOffsetY => (&mut shown.offset_y, 0.),
+        _ => unreachable!("{id:?} is not a Transform slider"),
+    };
+    let row = ui.scope(|ui| {
+        keyed_setting_slider(ui, step, id, value, default, false, false, label);
+    });
+    if shown != r.transform.displayed(axes) {
+        r.transform = shown.recorded(axes);
+    }
+    favorites::offer(ui, row.response.rect, Favorite::Setting(id));
 }

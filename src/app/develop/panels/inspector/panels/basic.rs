@@ -1,11 +1,12 @@
 //! The Basic panel: Auto, Treatment, Profile (with its imports, the community
 //! profile offer and Fit Camera Look), White Balance, Tone and Presence.
 use super::super::{
-    SWITCH, SWITCH_TRACK_INSET, basic_control, eyedropper_icon, profile_menu, profile_offer,
-    stacked_control, subheading, switch_row,
+    SWITCH, SWITCH_TRACK_INSET, basic_control, eyedropper_icon, favorites, profile_menu,
+    profile_offer, stacked_control, subheading, switch_row,
 };
 use super::Action;
 use crate::app::develop::clipping;
+use crate::app::develop::favorites::Favorite;
 use crate::app::develop::panels::basic_keys;
 use crate::app::develop::profile_download::Offer;
 use crate::app::develop::state::{AltView, Tool, ViewState};
@@ -260,19 +261,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
         }
         // Lightroom's Profile Amount, under the profile. It shows only for a profile
         // that has one; Lightroom shows it dimmed for the others instead.
-        if r.profile.as_ref().is_some_and(|p| p.supports_amount()) {
-            ui.push_id("profile-amount", |ui| {
-                slider_with(
-                    ui,
-                    step,
-                    "Amount",
-                    &mut r.profile_amount,
-                    0. ..=2.,
-                    1.,
-                    Some((100., 0)),
-                    None,
-                )
-            });
+        if has_profile_amount(r) {
+            profile_amount(ui, step, r, "Amount");
         }
         if !profile_errors.is_empty() {
             // Under the controls where both the note and (when shown) the
@@ -453,18 +443,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
                         );
                     }), "White balance");
             });
-            let moved = view.slider_keys.moved();
-            let selected = &mut view.selected_setting;
-            if rendered {
-                let (temp, tint) = (
-                    ParameterId::IncrementalTemperature,
-                    ParameterId::IncrementalTint,
-                );
-                basic_control(ui, step, r, temp, 0., photo, selected, moved);
-                basic_control(ui, step, r, tint, 0., photo, selected, moved);
-            } else {
-                basic_control(ui, step, r, ParameterId::Temperature, 6500., photo, selected, moved);
-                basic_control(ui, step, r, ParameterId::Tint, 0., photo, selected, moved);
+            for id in [ParameterId::Temperature, ParameterId::Tint] {
+                actions.extend(slider(ui, step, r, view, photo, id, None));
             }
         });
         // Auto at the Tone heading's end, as in Lightroom, styled as the
@@ -498,58 +478,12 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 }
             },
         );
-        for id in [
-            ParameterId::Exposure,
-            ParameterId::Contrast,
-            ParameterId::Highlights,
-            ParameterId::Shadows,
-            ParameterId::Whites,
-            ParameterId::Blacks,
-        ] {
-            let moved = view.slider_keys.moved();
-            let (auto, event) = basic_control(
-                ui,
-                step,
-                r,
-                id,
-                0.,
-                photo,
-                &mut view.selected_setting,
-                moved,
-            );
-            if let Some(slider) = auto {
-                actions.push(Action::Auto(AutoKind::Slider(slider)));
-            }
-            // Lightroom's threshold view while the slider is held with Alt; when
-            // Develop's detail pass stops drawing it, `Editor::draw` clears
-            // `view.alt_view` (`src/app/shell/workspace.rs`).
-            if event == SliderEvent::AltHeld
-                && let Some(side) = clipping::threshold_side(id)
-            {
-                view.alt_view = Some(AltView::Threshold(side));
-            }
+        for id in &ORDER[2..8] {
+            actions.extend(slider(ui, step, r, view, photo, *id, None));
         }
         subheading(ui, "Presence");
-        for id in [
-            ParameterId::Texture,
-            ParameterId::Clarity,
-            ParameterId::Dehaze,
-            ParameterId::Vibrance,
-            ParameterId::Saturation,
-        ] {
-            let moved = view.slider_keys.moved();
-            if let (Some(slider), _) = basic_control(
-                ui,
-                step,
-                r,
-                id,
-                0.,
-                photo,
-                &mut view.selected_setting,
-                moved,
-            ) {
-                actions.push(Action::Auto(AutoKind::Slider(slider)));
-            }
+        for id in &ORDER[8..] {
+            actions.extend(slider(ui, step, r, view, photo, *id, None));
         }
     }) {
         r.wb = [1.; 3];
@@ -578,6 +512,80 @@ pub(in crate::app::develop::panels::inspector) fn show(
     }
     actions
 }
+
+/// One of the panel's sliders ([`ORDER`]), `label` naming it away from the
+/// panel: disabled where the panel disables it (Temp and Tint on a monochrome
+/// photo), a rendered file's relative Temp and Tint for Temp and Tint
+/// ([`ParameterId::for_photo`]), lit for the Basic keys, Alt showing the
+/// clipping, and Auto's request when Shift-double-clicked. A right-click on it in
+/// the panel offers to pin it.
+pub(in crate::app::develop::panels::inspector) fn slider(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    r: &mut Recipe,
+    view: &mut ViewState,
+    photo: Option<&Metadata>,
+    id: ParameterId,
+    label: Option<&str>,
+) -> Option<Action> {
+    let id = id.for_photo(photo);
+    let default = if id == ParameterId::Temperature {
+        6500.
+    } else {
+        0.
+    };
+    let moved = view.slider_keys.moved();
+    let row = ui.add_enabled_ui(basic_keys::enabled(id, photo), |ui| {
+        let selected = &mut view.selected_setting;
+        basic_control(ui, step, r, id, default, photo, selected, moved, label)
+    });
+    let (auto, event) = row.inner;
+    // Lightroom's threshold view while the slider is held with Alt; when
+    // Develop's detail pass stops drawing it, `Editor::draw` clears
+    // `view.alt_view` (`src/app/shell/workspace.rs`).
+    if event == SliderEvent::AltHeld
+        && let Some(side) = clipping::threshold_side(id)
+    {
+        view.alt_view = Some(AltView::Threshold(side));
+    }
+    favorites::offer(
+        ui,
+        row.response.rect,
+        Favorite::Setting(basic_keys::canonical(id)),
+    );
+    auto.map(|slider| Action::Auto(AutoKind::Slider(slider)))
+}
+
+/// Whether the profile has an Amount ([`profile_amount`]).
+pub(in crate::app::develop::panels::inspector) fn has_profile_amount(r: &Recipe) -> bool {
+    r.profile.as_ref().is_some_and(|p| p.supports_amount())
+}
+
+/// Lightroom's Profile Amount, named `label`. A right-click on it in the panel
+/// offers to pin it.
+pub(in crate::app::develop::panels::inspector) fn profile_amount(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    r: &mut Recipe,
+    label: &str,
+) {
+    let row = ui.push_id("profile-amount", |ui| {
+        slider_with(
+            ui,
+            step,
+            label,
+            &mut r.profile_amount,
+            0. ..=2.,
+            1.,
+            Some((100., 0)),
+            None,
+        )
+    });
+    favorites::offer(ui, row.response.rect, Favorite::ProfileAmount);
+}
+
+/// The panel's sliders in its order: Temp and Tint, Tone, then Presence.
+pub(in crate::app::develop::panels::inspector) use basic_keys::ORDER;
 
 /// What High Dynamic Range shows once the edit's HDR switch beside Treatment
 /// is on: its HDR master where the viewport can show it (`shown`), else its SDR

@@ -2,10 +2,11 @@
 //! place whenever the photo renders black & white, by its Treatment or by a
 //! black & white profile.
 use super::super::{
-    BANDS, PanelSwitch, band_color, control_row, highlight_targeted, hsl_gradient, stacked_control,
-    subheading, targeted_shortcut,
+    BANDS, PanelSwitch, band_color, control_row, favorites, highlight_targeted, hsl_gradient,
+    stacked_control, subheading, targeted_shortcut,
 };
 use super::Action;
+use crate::app::develop::favorites::Favorite;
 use crate::app::develop::state::{MixerTab, PhotoColorSource, Tool, ViewState};
 use crate::app::develop::step_name::StepName;
 use crate::app::develop::tools::targeted_tool::{hsl_target, target_button};
@@ -33,7 +34,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
     let mut actions = Vec::new();
     // The B&W panel replaces the Color Mixer whenever the photo renders black &
     // white, by its Treatment or by a black & white profile.
-    let black_white = r.treatment() == Treatment::BlackWhite;
+    let black_white = black_white(r);
     let (mixer_title, mixer_panel) = if black_white {
         ("B&W", Panel::BlackWhiteMix)
     } else {
@@ -87,21 +88,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ) {
                 actions.push(Action::Targeted(Target::BlackWhite));
             }
-            let moving = targeted.filter(|w| w.target == Target::BlackWhite);
-            for (i, name) in BANDS.iter().enumerate() {
-                let row = ui.push_id(("bw", i), |ui| {
-                    slider_with(
-                        ui,
-                        step,
-                        name,
-                        &mut r.effects.gray_mix[i],
-                        -1. ..=1.,
-                        0.,
-                        None,
-                        Some((palette.tone(Tone::FIELD), band_color(i))),
-                    )
-                });
-                highlight_targeted(ui, row.response.rect, moving.map_or(0., |w| w.shares[i]));
+            for (band, name) in BANDS.iter().enumerate() {
+                gray_slider(ui, step, r, band, name, targeted, palette);
             }
             return;
         }
@@ -162,16 +150,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             let i = view.selected_band;
             ui.push_id(("hsl", i), |ui| {
                 for (c, name) in ["Hue", "Saturation", "Luminance"].into_iter().enumerate() {
-                    slider_with(
-                        ui,
-                        step,
-                        name,
-                        &mut r.hsl[i][c],
-                        -1. ..=1.,
-                        0.,
-                        None,
-                        Some(hsl_gradient(palette, i, c)),
-                    );
+                    hsl_slider(ui, step, r, i, c, name, None, palette);
                 }
             });
         } else {
@@ -236,21 +215,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
                         actions.push(Action::Targeted(target));
                     }
                 }
-                let moving = targeted.filter(|w| w.target == target);
-                for (i, name) in BANDS.iter().enumerate() {
-                    let row = ui.push_id(("hsl-all", c, i), |ui| {
-                        slider_with(
-                            ui,
-                            step,
-                            name,
-                            &mut r.hsl[i][c],
-                            -1. ..=1.,
-                            0.,
-                            None,
-                            Some(hsl_gradient(palette, i, c)),
-                        );
-                    });
-                    highlight_targeted(ui, row.response.rect, moving.map_or(0., |w| w.shares[i]));
+                for (band, name) in BANDS.iter().enumerate() {
+                    hsl_slider(ui, step, r, band, c, name, targeted, palette);
                 }
             }
         }
@@ -265,4 +231,70 @@ pub(in crate::app::develop::panels::inspector) fn show(
     }
     switch.finish(r);
     actions
+}
+
+/// Whether the panel is the B&W panel, the photo rendering black & white by its
+/// Treatment or by a black & white profile.
+pub(in crate::app::develop::panels::inspector) fn black_white(r: &Recipe) -> bool {
+    r.treatment() == Treatment::BlackWhite
+}
+
+/// The HSL slider of color `band`'s `channel` (0 Hue, 1 Saturation, 2
+/// Luminance), named `label`, lit while a Targeted Adjustment drag
+/// (`targeted`) moves it. A right-click on it in the panel offers to pin it.
+#[expect(clippy::too_many_arguments)]
+pub(in crate::app::develop::panels::inspector) fn hsl_slider(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    r: &mut Recipe,
+    band: usize,
+    channel: usize,
+    label: &str,
+    targeted: Option<TargetWeights>,
+    palette: &theme::Palette,
+) {
+    let row = ui.push_id(("hsl-all", channel, band), |ui| {
+        slider_with(
+            ui,
+            step,
+            label,
+            &mut r.hsl[band][channel],
+            -1. ..=1.,
+            0.,
+            None,
+            Some(hsl_gradient(palette, band, channel)),
+        );
+    });
+    let moving = targeted.filter(|w| w.target == hsl_target(channel));
+    highlight_targeted(ui, row.response.rect, moving.map_or(0., |w| w.shares[band]));
+    favorites::offer(ui, row.response.rect, Favorite::Hsl { band, channel });
+}
+
+/// The Black & White Mix slider of color `band`, named `label`, lit while a
+/// Targeted Adjustment drag (`targeted`) moves it. A right-click on it in the
+/// panel offers to pin it.
+pub(in crate::app::develop::panels::inspector) fn gray_slider(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    r: &mut Recipe,
+    band: usize,
+    label: &str,
+    targeted: Option<TargetWeights>,
+    palette: &theme::Palette,
+) {
+    let row = ui.push_id(("bw", band), |ui| {
+        slider_with(
+            ui,
+            step,
+            label,
+            &mut r.effects.gray_mix[band],
+            -1. ..=1.,
+            0.,
+            None,
+            Some((palette.tone(Tone::FIELD), band_color(band))),
+        )
+    });
+    let moving = targeted.filter(|w| w.target == Target::BlackWhite);
+    highlight_targeted(ui, row.response.rect, moving.map_or(0., |w| w.shares[band]));
+    favorites::offer(ui, row.response.rect, Favorite::Gray(band));
 }

@@ -2,10 +2,11 @@
 //! the RAW, and Lensfun's, `inspector::lens_profile` and `inspector::lensfun`),
 //! then Lightroom's Manual tab: Distortion, Defringe and Vignetting.
 use super::super::{
-    PanelSwitch, checkbox_row, control_row, defringe_sliders, eyedropper_icon, lens_profile,
-    lensfun, setting_control, subheading, subheading_tool_rect, switch_row,
+    PanelSwitch, checkbox_row, control_row, defringe_sliders, eyedropper_icon, favorites,
+    lens_profile, lensfun, setting_control, subheading, subheading_tool_rect, switch_row,
 };
 use super::Action;
+use crate::app::develop::favorites::Favorite;
 use crate::app::develop::state::{Tool, ViewState};
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, radius, text};
@@ -111,8 +112,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
             if r.lens_profile {
                 subheading(ui, "Amount");
                 ui.push_id("lens-amount", |ui| {
-                    setting_control(ui, step, r, ParameterId::LensDistortion, 1., photo);
-                    setting_control(ui, step, r, ParameterId::LensVignetting, 1., photo);
+                    setting_control(ui, step, r, ParameterId::LensDistortion, 1., photo, None);
+                    setting_control(ui, step, r, ParameterId::LensVignetting, 1., photo, None);
                 });
             }
             ui.horizontal_wrapped(|ui| {
@@ -134,7 +135,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             // Lightroom's Manual tab: Distortion, then Defringe and Vignetting.
             subheading(ui, "Distortion");
             ui.push_id("manual-distortion", |ui| {
-                setting_control(ui, step, r, ParameterId::ManualDistortion, 0., photo);
+                slider(ui, step, r, photo, SLIDERS[0], None);
             });
             // The Fringe Color Selector, at the heading row's far right, as White
             // Balance's sits at the right of its caption.
@@ -162,8 +163,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
             defringe_sliders(ui, step, &mut r.effects);
             subheading(ui, "Vignetting");
             ui.push_id("lens-vignette", |ui| {
-                setting_control(ui, step, r, ParameterId::LensVignetteAmount, 0., photo);
-                setting_control(ui, step, r, ParameterId::LensVignetteMidpoint, 0.5, photo);
+                slider(ui, step, r, photo, SLIDERS[1], None);
+                slider(ui, step, r, photo, SLIDERS[2], None);
             });
         },
     ) {
@@ -186,6 +187,33 @@ pub(in crate::app::develop::panels::inspector) fn show(
     }
     switch.finish(r);
     actions
+}
+
+/// The panel's Manual sliders, in its order: Distortion's Amount, then
+/// Vignetting's Amount and Midpoint.
+pub(in crate::app::develop::panels::inspector) const SLIDERS: [ParameterId; 3] = [
+    ParameterId::ManualDistortion,
+    ParameterId::LensVignetteAmount,
+    ParameterId::LensVignetteMidpoint,
+];
+
+/// One of the panel's Manual [`SLIDERS`], `label` naming it away from the
+/// panel. A right-click on it in the panel offers to pin it.
+pub(in crate::app::develop::panels::inspector) fn slider(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    r: &mut Recipe,
+    metadata: Option<&Metadata>,
+    id: ParameterId,
+    label: Option<&str>,
+) {
+    let default = if id == ParameterId::LensVignetteMidpoint {
+        0.5
+    } else {
+        0.
+    };
+    let row = setting_control(ui, step, r, id, default, metadata, label);
+    favorites::offer(ui, row, Favorite::Setting(id));
 }
 
 /// The caption of the switch for the file's own lens correction.

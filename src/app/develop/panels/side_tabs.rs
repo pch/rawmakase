@@ -32,8 +32,11 @@ enum TabClick {
     /// Show this tab, opening the panel.
     Open(DevelopTab),
     Fold,
-    /// Show the adjustments, closing the open tool's drawer.
-    Edit,
+    /// Show the adjustments, Favorites or Edit, closing the open tool's
+    /// drawer; on the one shown, fold them.
+    Adjustments {
+        favorites: bool,
+    },
     /// Open or close this tool, its drawer in place of the adjustments.
     Tool(Tool),
     /// Open or close this generator's tool, by its provenance.
@@ -43,6 +46,10 @@ enum TabClick {
 /// A rail button's id, fixed so tests can find it.
 pub(in crate::app) fn rail_id(tab: DevelopTab) -> egui::Id {
     egui::Id::new(("develop-rail", tab))
+}
+/// The rail's Favorites button's id.
+pub(in crate::app) fn favorites_id() -> egui::Id {
+    egui::Id::new("develop-rail-favorites")
 }
 /// The rail's Edit button's id.
 pub(in crate::app) fn edit_id() -> egui::Id {
@@ -93,15 +100,22 @@ impl Editor {
             Some(TabClick::Fold) => {
                 self.fold_develop_tabs();
             }
-            Some(TabClick::Edit) => {
-                // From a tool, back to the adjustments; on them, folds them.
-                if has_drawer(self.view.tool()) {
-                    self.view.toggle(self.view.tool());
+            Some(TabClick::Adjustments { favorites }) => {
+                // On the tab shown, folds it; from a tool or the other tab, shows it.
+                let on_it = !has_drawer(self.view.tool())
+                    && self.panel_shown(WorkspacePanel::Adjustments)
+                    && self.view.favorites.shown() == favorites;
+                if on_it {
+                    self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
+                } else {
+                    if has_drawer(self.view.tool()) {
+                        self.view.toggle(self.view.tool());
+                    }
+                    self.view.favorites.show(favorites);
+                    self.save_favorites();
                     if !self.panel_shown(WorkspacePanel::Adjustments) {
                         self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
                     }
-                } else {
-                    self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
                 }
             }
             Some(TabClick::Tool(tool)) => self.view.toggle(tool),
@@ -215,7 +229,7 @@ impl Editor {
             .show(ui, |ui| {
                 // Taller than the window when many generators are offered:
                 // the rail then scrolls, without a bar it is too narrow for.
-                let rows = 1 + DRAWER_TOOLS.len() + self.rail_generators().len() + TABS.len();
+                let rows = 2 + DRAWER_TOOLS.len() + self.rail_generators().len() + TABS.len();
                 let height = 24. + 36. * rows as f32 + 32.;
                 egui::ScrollArea::vertical()
                     .id_salt("develop-rail-scroll")
@@ -274,16 +288,38 @@ impl Editor {
                         paint(ui.painter(), center, tint);
                         response.clicked()
                     };
-                        // Edit and the tools first, each in the adjustments' place.
+                        // Favorites, Edit and the tools first, each in the adjustments' place.
                         let mut y = 24.;
+                        let fav_paint = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
+                            icons::paint_at(p, Icon::Star, c, 16., tint)
+                        };
+                        let adjustments_open =
+                            !has_drawer(tool) && self.panel_shown(WorkspacePanel::Adjustments);
+                        let fav_active = adjustments_open && self.view.favorites.shown();
+                        let fav_tip = if fav_active {
+                            "Hide Favorites"
+                        } else {
+                            "Show Favorites"
+                        };
+                        if button(
+                            ui,
+                            y,
+                            favorites_id(),
+                            fav_active,
+                            true,
+                            fav_tip.into(),
+                            &fav_paint,
+                        ) {
+                            click = Some(TabClick::Adjustments { favorites: true });
+                        }
+                        y += 36.;
                         let edit = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
                             icons::paint_at(p, Icon::Edit, c, 16., tint)
                         };
-                        let editing =
-                            !has_drawer(tool) && self.panel_shown(WorkspacePanel::Adjustments);
+                        let editing = adjustments_open && !self.view.favorites.shown();
                         let tip = if editing { "Hide Edit" } else { "Show Edit" };
                         if button(ui, y, edit_id(), editing, true, tip.into(), &edit) {
-                            click = Some(TabClick::Edit);
+                            click = Some(TabClick::Adjustments { favorites: false });
                         }
                         y += 36.;
                         let offered = self.rail_tools();

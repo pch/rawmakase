@@ -47,6 +47,7 @@ fastframe_icons::icons! {
         Sun => "sun",
         MaskTool => "circle-dot-dashed",
         History => "history",
+        Star => "star",
         Edit => "sliders-horizontal",
         RotateLeft => "rotate-ccw-square",
         RotateRight => "rotate-cw-square",

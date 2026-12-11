@@ -516,6 +516,8 @@ pub(in crate::app) struct ViewState {
     /// Whether a Develop side tab was explicitly opened while the window had no
     /// room for it beside the photo.
     pub(in crate::app) develop_tabs_peek: bool,
+    /// Develop's Favorites tab: what is pinned there, and whether it shows.
+    pub(in crate::app) favorites: crate::app::develop::favorites::Favorites,
 }
 impl Default for ViewState {
     fn default() -> Self {
@@ -581,6 +583,7 @@ impl Default for ViewState {
             last_scheduled_view: Default::default(),
             develop_tabs_room: true,
             develop_tabs_peek: false,
+            favorites: Default::default(),
         }
     }
 }

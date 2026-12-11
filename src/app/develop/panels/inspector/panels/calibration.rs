@@ -1,10 +1,11 @@
 //! The Calibration panel: the process version, the camera's exposure baseline,
 //! Shadows tint and the red, green and blue primaries.
-use super::super::{PanelSwitch, control_row, rail_button, subheading};
+use super::super::{PanelSwitch, control_row, favorites, rail_button, subheading};
+use crate::app::develop::favorites::Favorite;
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::{setting_slider, switched_section};
+use crate::app::ui::widgets::{keyed_setting_slider, switched_section};
 use crate::camera_data::Metadata;
 use crate::model::panels::Panel;
 use crate::model::params::ParameterId;
@@ -45,13 +46,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
         }
         subheading(ui, "Shadows");
         ui.push_id("calibration-shadows", |ui| {
-            setting_slider(
-                ui,
-                step,
-                ParameterId::ShadowTint,
-                &mut r.effects.shadow_tint,
-                0.,
-            );
+            slider(ui, step, r, ParameterId::ShadowTint, None);
         });
         for (i, name) in ["Red Primary", "Green Primary", "Blue Primary"]
             .iter()
@@ -59,9 +54,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
         {
             subheading(ui, name);
             ui.push_id(("calibration", i), |ui| {
-                let primary = ParameterId::PRIMARIES[i];
-                for id in primary {
-                    setting_slider(ui, step, id, id.value_mut(r), 0.);
+                for id in ParameterId::PRIMARIES[i] {
+                    slider(ui, step, r, id, None);
                 }
             });
         }
@@ -70,4 +64,20 @@ pub(in crate::app::develop::panels::inspector) fn show(
         r.effects.shadow_tint = 0.;
     }
     switch.finish(r);
+}
+
+/// One of the panel's sliders: Shadows' Tint or a primary's Hue or Saturation
+/// ([`ParameterId::PRIMARIES`]), `label` naming it away from the panel. A
+/// right-click on it in the panel offers to pin it.
+pub(in crate::app::develop::panels::inspector) fn slider(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    r: &mut Recipe,
+    id: ParameterId,
+    label: Option<&str>,
+) {
+    let row = ui.scope(|ui| {
+        keyed_setting_slider(ui, step, id, id.value_mut(r), 0., false, false, label);
+    });
+    favorites::offer(ui, row.response.rect, Favorite::Setting(id));
 }
