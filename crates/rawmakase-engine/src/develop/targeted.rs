@@ -196,16 +196,21 @@ impl PointCurveDrag {
     /// `start`'s.
     pub fn apply(&self, start: &Recipe, amount: f32, r: &mut Recipe) {
         let start_curve = point_curve(start, self.channel);
-        let raw_y = (self.start_output + amount).clamp(0., 1.);
-        let y = if start_curve.natural {
-            (raw_y * 255.).round() / 255.
-        } else {
-            raw_y
+        // A natural curve's outputs move in 1/255 steps.
+        let snap = |v: f32| {
+            if start_curve.natural {
+                (v * 255.).round() / 255.
+            } else {
+                v
+            }
         };
+        let y = snap((self.start_output + amount).clamp(0., 1.));
         // Back where it started (or not moved yet): the curve and the panel as
         // they were. Moving a point would turn the panel on and make a legacy
-        // straight-segment curve smooth, which would be an edit nobody made.
-        if (y - self.start_output).abs() < 1e-6 {
+        // straight-segment curve smooth, which would be an edit nobody made. A
+        // point between steps (0.5, say) counts as unmoved on the step it rounds
+        // to, so the snap alone doesn't move it.
+        if (y - snap(self.start_output)).abs() < 1e-6 {
             *point_curve_mut(r, self.channel) = start_curve.clone();
             r.panels
                 .set(Panel::ToneCurve, start.panels.state(Panel::ToneCurve));
@@ -606,15 +611,23 @@ mod tests {
     }
 
     /// A drag that comes back to where it started leaves the edit as it was: the
-    /// panel off, a legacy straight-segment curve not made smooth, no point added.
+    /// panel off, a legacy straight-segment curve not made smooth, no point added,
+    /// and a natural curve's point between 1/255 steps not snapped to one.
     #[test]
     fn a_point_drag_back_where_it_started_changes_nothing() {
+        for (at, natural) in [(0.6, false), (0.5, true)] {
+            point_drag_back_where_it_started(at, natural);
+        }
+    }
+
+    fn point_drag_back_where_it_started(at: f32, natural: bool) {
         let mut r = Recipe::default();
         r.panels.set(Panel::ToneCurve, PanelState::Off);
-        r.curve.points = vec![[0., 0.], [0.6, 0.6], [1., 1.]];
+        r.curve.points = vec![[0., 0.], [at, at], [1., 1.]];
         r.curve.smooth = false;
+        r.curve.natural = natural;
         let s = TargetSample {
-            curve_input: [0.6; 3],
+            curve_input: [at; 3],
             ..sample([0.6, 0., 0.])
         };
         let existing = PointCurveDrag::new(0, &s, &r);
@@ -631,6 +644,12 @@ mod tests {
             assert_ne!(moved, r);
             drag.apply(&r, 0., &mut moved);
             assert_eq!(moved, r, "{drag:?}");
+            // Less than half a step on a natural curve rounds back too.
+            if natural {
+                let mut nudged = r.clone();
+                drag.apply(&r, 0.4 / 255., &mut nudged);
+                assert_eq!(nudged, r, "{drag:?}");
+            }
         }
     }
 
