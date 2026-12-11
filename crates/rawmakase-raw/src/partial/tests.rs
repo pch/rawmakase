@@ -1551,8 +1551,30 @@ fn resident() -> Option<u64> {
     Some(kib << 10)
 }
 
+/// Measured in a child process of its own, which runs this test alone: the
+/// memory other tests take while they run beside it is resident too.
 #[test]
 fn the_parts_of_a_file_not_read_take_no_memory() {
+    const CHILD: &str = "RAWMAKASE_SPARSE_MEMORY_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // libtest names a test by its path without the crate name.
+        let (_crate, module) = module_path!().split_once("::").unwrap();
+        let name = format!("{module}::the_parts_of_a_file_not_read_take_no_memory");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--test-threads=1"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        // libtest exits 0 when `--exact` matches nothing, so a stale name would
+        // pass without checking anything. Require that the child ran the test.
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains(" 1 passed;"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     const LEN: u64 = 256 << 20;
     let Some(before) = resident() else {
         return;
