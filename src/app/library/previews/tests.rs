@@ -623,7 +623,7 @@ fn a_raw_renders_its_preview_from_a_finished_result() -> anyhow::Result<()> {
         &path,
         &crate::libraries::Libraries::default(),
         &source,
-        256,
+        Within::Edge(256),
         None,
         Cancel::new(&cancel),
     )?;
@@ -632,7 +632,7 @@ fn a_raw_renders_its_preview_from_a_finished_result() -> anyhow::Result<()> {
         &path,
         &crate::libraries::Libraries::default(),
         &source,
-        256,
+        Within::Edge(256),
         Some(&ai),
         Cancel::new(&cancel),
     )?;

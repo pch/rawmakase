@@ -5,7 +5,7 @@
 //! Renders run on two threads, newest request first, so both photos of a
 //! comparison come in together; a request no longer shown is skipped. The
 //! results are kept as textures, a few at a time, oldest dropped first.
-use super::previews::render::develop_for_preview;
+use super::previews::render::{Within, develop_for_preview, develop_quickly};
 use super::previews::source::EditSource;
 use super::thumbnails;
 use crate::app::image_buffer::RgbBuffer;
@@ -222,16 +222,20 @@ impl ScreenPreviews {
             });
             self.shared.ready.notify_one();
         }
-        if self.images.contains_key(&key) {
+        let failed = if self.images.contains_key(&key) {
             // Kept longest: the previews in use.
             self.order.retain(|k| *k != key);
             self.order.push_back(key.clone());
+            false
         } else if let Some(why) = self.failed.get_mut(&key) {
             // Said when shown, so a photo no longer in view says nothing.
             self.to_say.extend(why.take());
-            return Shown::Failed;
-        }
-        // The newest of this edit made for another size stands in.
+            true
+        } else {
+            false
+        };
+        // The newest of this edit made for another size stands in, also for
+        // one that failed: the failure is said, and the photo still shows.
         let shown = if self.images.contains_key(&key) {
             Some(key)
         } else {
@@ -250,6 +254,7 @@ impl ScreenPreviews {
         };
         match shown.and_then(|k| self.images.get_mut(&k).map(|image| (k, image))) {
             Some((k, image)) => Shown::Ready(k, image),
+            None if failed => Shown::Failed,
             None => Shown::Loading,
         }
     }
@@ -321,7 +326,11 @@ impl ScreenPreviews {
         self.staging[idx] = None;
         self.recompute_wanted();
     }
-    fn recompute_wanted(&self) {
+    /// Republishes the union of every slot's demand, and drops the queued
+    /// jobs outside it, so a window resized frame by frame does not leave a
+    /// backlog of sizes no longer shown ahead of the ones that are. A job
+    /// dropped is no longer on its way: asked for again, it is queued afresh.
+    fn recompute_wanted(&mut self) {
         let mut union = HashSet::new();
         for slot in &self.slots {
             union.extend(slot.iter().cloned());
@@ -329,6 +338,15 @@ impl ScreenPreviews {
         for staging in self.staging.iter().flatten() {
             union.extend(staging.iter().cloned());
         }
+        let mut queue = self.shared.queue.lock().unwrap();
+        queue.jobs.retain(|job| {
+            let keep = union.contains(&job.key);
+            if !keep && self.pending.get(&job.key) == Some(&job.ticket) {
+                self.pending.remove(&job.key);
+            }
+            keep
+        });
+        drop(queue);
         *self.wanted.lock().unwrap() = union;
     }
     /// Lets previews that failed be asked for again, e.g. once their
@@ -466,11 +484,11 @@ fn work(
                         &key.1,
                         &libraries,
                         source,
-                        key.2[0].max(key.2[1]),
+                        Within::View(key.2),
                         ai.as_ref(),
                         Cancel::new(&shared.cancel),
                     )
-                    .map(|(image, _)| fitted(image, key.2)),
+                    .map(|(image, _)| image),
                     _ => render(
                         &key.1,
                         &libraries,
@@ -513,9 +531,8 @@ fn fitted(image: image::RgbImage, view: [u32; 2]) -> image::RgbImage {
 }
 
 /// `path` fitted in a view `view` pixels in size: developed with its edit (or,
-/// for a RAW, the defaults Develop opens it with), as
-/// `previews::develop_quickly` does, at the size its crop fits the view at; a
-/// JPEG, TIFF or PNG without an edit as it is, which its defaults reproduce,
+/// for a RAW, the defaults Develop opens it with) by [`develop_quickly`], at the
+/// size its crop fits the view at; a JPEG, TIFF or PNG without an edit as it is, which its defaults reproduce,
 /// decoded small where its format allows, as its thumbnail is
 /// ([`crate::raster::decode_reaching`]). An edit with AI Denoise renders from a
 /// finished result instead (see `work`).
@@ -534,11 +551,7 @@ fn render(
         let image = crate::raster::decode_reaching(path, view[0].max(view[1]))?;
         return Ok(fitted(image, view));
     }
-    let (image, recipe) = super::previews::render::open_quickly(path, libraries, edit, cancel)?;
-    // The photo's size once cropped decides which side of the view it fills.
-    let (width, height) = crate::develop::quality::rendered_size(&image, &recipe, 0)?;
-    let edge = crate::develop::quality::fit_edge(width, height, view);
-    super::previews::render::finish_quickly(&image, &recipe, edge, cancel)
+    develop_quickly(path, libraries, edit, Within::View(view), cancel)
 }
 
 #[cfg(test)]
@@ -763,6 +776,140 @@ mod tests {
                 .iter()
                 .all(|v| *v == [120, 100])
         );
+    }
+
+    /// A resize whose own preview fails keeps showing the one made for the
+    /// old size, and says why once: the photo does not drop back to the
+    /// grid's preview, or to nothing.
+    #[test]
+    fn a_preview_for_another_size_stands_in_for_one_that_failed() {
+        let mut screen =
+            ScreenPreviews::with(crate::app::shell::host::noop_wake(), |_, _, view, _, _| {
+                anyhow::ensure!(view[0] == 100, "offline");
+                Ok(image::RgbImage::new(view[0], view[1]))
+            });
+        let a = photo(PhotoId(1), Path::new("a"));
+        let _ = screen.get(&a, [100, 100], 0, || None);
+        screen.wait();
+        let _ = screen.get(&a, [120, 100], 0, || None);
+        screen.wait();
+        for _ in 0..2 {
+            let Shown::Ready(key, _) = screen.get(&a, [120, 100], 0, || None) else {
+                panic!("the old size stands in");
+            };
+            assert_eq!(key.2, [100, 100]);
+        }
+        assert_eq!(screen.take_failures(), ["offline"]);
+        // With nothing to stand in, the failure shows.
+        let b = photo(PhotoId(2), Path::new("b"));
+        let _ = screen.get(&b, [120, 100], 0, || None);
+        screen.wait();
+        assert!(matches!(
+            screen.get(&b, [120, 100], 0, || None),
+            Shown::Failed
+        ));
+    }
+
+    /// A window resized frame by frame while the workers are busy leaves one
+    /// job queued, for the size shown, not one for every size it passed.
+    #[test]
+    fn sizes_passed_while_resizing_are_not_left_queued() {
+        static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static RELEASE: AtomicBool = AtomicBool::new(false);
+        fn render(
+            path: &Path,
+            _: &crate::libraries::Libraries,
+            view: [u32; 2],
+            _: Option<&EditSource>,
+            _: Cancel<'_>,
+        ) -> anyhow::Result<image::RgbImage> {
+            if path != Path::new("a") {
+                STARTED.fetch_add(1, Ordering::Relaxed);
+                while !RELEASE.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            Ok(image::RgbImage::new(view[0], view[1]))
+        }
+        let mut screen = ScreenPreviews::with(crate::app::shell::host::noop_wake(), render);
+        // Both workers busy with Survey's photos.
+        screen.begin_slot(ScreenSlot::Survey);
+        for id in [2, 3] {
+            let busy = photo(PhotoId(id), Path::new("busy"));
+            let _ = screen.get_in(ScreenSlot::Survey, &busy, [100, 100], 0, || None);
+        }
+        screen.commit_slot(ScreenSlot::Survey);
+        let started = std::time::Instant::now();
+        while STARTED.load(Ordering::Relaxed) < THREADS {
+            assert!(started.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let a = photo(PhotoId(1), Path::new("a"));
+        for width in 101..=110 {
+            screen.begin_slot(ScreenSlot::Compare);
+            let _ = screen.get_in(ScreenSlot::Compare, &a, [width, 100], 0, || None);
+            screen.commit_slot(ScreenSlot::Compare);
+        }
+        let queued: Vec<[u32; 2]> = (screen.shared.queue.lock().unwrap().jobs.iter())
+            .map(|job| job.key.2)
+            .collect();
+        assert_eq!(queued, [[110, 100]]);
+        assert_eq!(screen.pending.keys().filter(|k| k.0 == a.id).count(), 1);
+        RELEASE.store(true, Ordering::Relaxed);
+        screen.wait();
+        let Shown::Ready(key, _) = screen.get_in(ScreenSlot::Compare, &a, [110, 100], 0, || None)
+        else {
+            panic!("ready");
+        };
+        assert_eq!(key.2, [110, 100]);
+    }
+
+    /// An edit with AI Denoise and no finished result yet renders at the size
+    /// it is shown at, as other edits do: not at the view's long edge and then
+    /// shrunk, which costs a larger render and softens it again.
+    #[test]
+    fn an_ai_denoise_preview_renders_at_the_size_shown() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("photo.dng");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/charts/synthetic-a.dng"),
+            &path,
+        )?;
+        let mut recipe = crate::model::recipe::Recipe::default();
+        recipe.switch_ai_denoise(true);
+        recipe.ai_denoise.amount = 1.;
+        let source = EditSource::saved(recipe);
+        let libraries = crate::libraries::Libraries::default();
+        let (image, opened) = super::super::previews::render::open_quickly(
+            &path,
+            &libraries,
+            Some(&source),
+            Cancel::NEVER,
+        )?;
+        let (width, height) = crate::develop::quality::rendered_size(&image, &opened, 0)?;
+        // A wide view, which the photo's height fills at half its size.
+        let view = [width, height / 2];
+        let mut expected = develop_quickly(
+            &path,
+            &libraries,
+            Some(&source),
+            Within::View(view),
+            Cancel::NEVER,
+        )?;
+        DisplayProfile::default().convert(&mut expected);
+        let (w, h) = crate::develop::quality::fit_size(width, height, view);
+        assert_eq!(expected.dimensions(), (w, h));
+        let mut screen = ScreenPreviews::new(crate::app::shell::host::noop_wake());
+        screen.set_ai_cache(&AiCache::new(directory.path().join("ai"), u64::MAX, "test"));
+        let a = photo(PhotoId(1), &path);
+        let _ = screen.get(&a, view, 0, || Some(source));
+        screen.wait();
+        let Shown::Ready(_, buffer) = screen.get(&a, view, 0, || None) else {
+            panic!("not rendered");
+        };
+        assert_eq!(buffer.usize_size(), [w as usize, h as usize]);
+        assert!(buffer.pixels() == expected.as_raw().as_slice());
+        Ok(())
     }
 
     #[test]

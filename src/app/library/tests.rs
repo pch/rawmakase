@@ -3661,6 +3661,67 @@ fn moving_on_with_the_magnifier_lets_the_last_photos_decode_go() -> Result<()> {
     assert!(!library.ui.loupe.regions.holds());
     Ok(())
 }
+/// A window being resized asks for the photo shown at each size it passes;
+/// the next photo along is prepared again only once the photo shown is ready
+/// at the new size, not at every size passed on the way.
+#[test]
+fn loupe_prepares_the_next_photo_once_a_resize_is_shown() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    for name in ["a.jpg", "b.jpg"] {
+        image::RgbImage::from_pixel(3000, 2000, image::Rgb([200, 120, 40]))
+            .save(folder.join(name))?;
+    }
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let first = library.session.photos()[0].id;
+    library.select(Some(first));
+    library.open_loupe();
+    let frame = |library: &mut Library, width: f32| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(ui, &mut Default::default(), true, None, Default::default());
+            },
+        );
+        output.textures_delta.clear();
+        let view = library.loupe_view();
+        [view.x as u32, view.y as u32]
+    };
+    frame(&mut library, 1200.);
+    library.ui.loupe.wait(&ctx);
+    let before = frame(&mut library, 1200.);
+    assert_eq!(library.ui.loupe.ahead_view(), Some(before));
+    // Resized: the photo shown is asked for at the new size, the next one
+    // not yet.
+    for width in [1250., 1300.] {
+        let during = frame(&mut library, width);
+        assert_ne!(during, before);
+        assert_eq!(library.ui.loupe.ahead_view(), Some(before));
+    }
+    let started = std::time::Instant::now();
+    let after = loop {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.ui.loupe.poll_now(&ctx);
+        let after = frame(&mut library, 1300.);
+        if library.ui.loupe.ahead_view() != Some(before) {
+            break after;
+        }
+    };
+    assert_eq!(library.ui.loupe.ahead_view(), Some(after));
+    Ok(())
+}
 #[test]
 fn loupe_zooms_at_the_navigator_levels_and_prepares_the_next_photo() -> Result<()> {
     let directory = tempfile::tempdir()?;

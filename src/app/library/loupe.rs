@@ -74,6 +74,9 @@ pub(super) struct Loupe {
     ticket: u64,
     /// What the current ticket asked for.
     requested: Option<Key>,
+    /// What the texture shown was asked for as: unlike `requested` while a
+    /// resize of the photo shown is made, the old size staying on screen.
+    shown: Option<Key>,
     cancel: Arc<AtomicBool>,
     texture: Option<egui::TextureHandle>,
     /// The size of the image shown, and of the view in pixels, for its Fit.
@@ -143,6 +146,7 @@ impl Loupe {
             results,
             ticket: 0,
             requested: None,
+            shown: None,
             cancel: Default::default(),
             texture: None,
             full: None,
@@ -210,6 +214,12 @@ impl Loupe {
             cancel: self.cancel.clone(),
         });
     }
+    /// Whether the photo shown is the one asked for last, at the size asked
+    /// for: not while a resize of it is made, which a window dragged asks for
+    /// frame after frame.
+    fn shows_as_asked(&self) -> bool {
+        self.state == State::Ready && self.shown == self.requested
+    }
     /// Prepares `photo`, the next one along, unless it is ready or on its way.
     fn prepare_ahead(&mut self, photo: &Photo, view: [u32; 2]) {
         let wanted = key(photo, view, &self.display);
@@ -232,6 +242,7 @@ impl Loupe {
         });
     }
     fn show(&mut self, ctx: &egui::Context, Prepared { image, full }: Prepared) {
+        self.shown = self.requested.clone();
         self.full = Some(full);
         let size = [image.width() as usize, image.height() as usize];
         self.texture = Some(ctx.load_texture(
@@ -280,6 +291,7 @@ impl Loupe {
         self.prefetched.clear();
         self.regions.release();
         self.requested = None;
+        self.shown = None;
         self.full = None;
         self.texture = None;
         self.state = State::Loading;
@@ -349,6 +361,11 @@ impl Loupe {
     #[cfg(test)]
     pub(super) fn texture_size(&self) -> Option<[usize; 2]> {
         self.texture.as_ref().map(|t| t.size())
+    }
+    /// The size of the view the next photo along was last asked for at.
+    #[cfg(test)]
+    pub(super) fn ahead_view(&self) -> Option<[u32; 2]> {
+        self.ahead_requested.as_ref().map(|key| key.2)
     }
 }
 
@@ -533,8 +550,9 @@ impl<
                 .request(ui.ctx(), &photo, view, Some(identity));
         } else if available {
             self.ui.loupe.request(ui.ctx(), &photo, view, None);
-            // Once this photo is ready, the next one along is prepared.
-            if self.ui.loupe.state == State::Ready
+            // Once this photo is ready at this size, the next one along is
+            // prepared at it, not at each size a window being resized passes.
+            if self.ui.loupe.shows_as_asked()
                 && let Some(next) = self
                     .navigate(photo.id, self.loupe_direction)
                     .filter(|n| *n != photo.id)
