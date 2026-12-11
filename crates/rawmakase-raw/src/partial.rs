@@ -325,8 +325,10 @@ fn header_in_pieces<R: Read + Seek>(
 /// measured 2026-12-11), which keeps all of it resident from the second
 /// file on. Eight threads reading the headers and previews of 40–55 MB ARW,
 /// CR3 and RAF files in pieces kept 400–970 MB that way, and 14–106 MB
-/// mapped. Where nothing can be mapped (WebAssembly), it is the allocator's
-/// zeroed block.
+/// mapped. Elsewhere it is the allocator's zeroed block: on Windows,
+/// `memmap2` maps anonymous memory as executable before taking that away,
+/// which a reader of untrusted files shouldn't ask for, and WebAssembly maps
+/// nothing.
 struct Sparse<R: Read + Seek> {
     file: R,
     bytes: Zeroed,
@@ -342,19 +344,9 @@ impl<R: Read + Seek> Sparse<R> {
             return None;
         }
         let len = usize::try_from(len).ok()?;
-        let bytes = match memmap2::MmapMut::map_anon(len) {
-            Ok(map) => Zeroed::Mapped(map),
-            Err(_) => {
-                // Asked for first, so a file too large for memory is read
-                // whole (and refused there) rather than ending the process:
-                // `vec!` aborts when it can't allocate.
-                Vec::<u8>::new().try_reserve_exact(len).ok()?;
-                Zeroed::Allocated(vec![0; len])
-            }
-        };
         Some(Self {
             file,
-            bytes,
+            bytes: Zeroed::new(len)?,
             filled: Vec::new(),
             read: 0,
         })
@@ -453,14 +445,32 @@ impl<R: Read + Seek> Sparse<R> {
 
 /// [`Sparse`]'s buffer.
 enum Zeroed {
+    #[cfg(unix)]
     Mapped(memmap2::MmapMut),
     Allocated(Vec<u8>),
+}
+
+impl Zeroed {
+    /// `len` zeroes, mapped where that's done ([`Sparse`]). `None` when
+    /// there's no memory for them.
+    fn new(len: usize) -> Option<Self> {
+        #[cfg(unix)]
+        if let Ok(map) = memmap2::MmapMut::map_anon(len) {
+            return Some(Self::Mapped(map));
+        }
+        // Asked for first, so a file too large for memory is read whole (and
+        // refused there) rather than ending the process: `vec!` aborts when
+        // it can't allocate.
+        Vec::<u8>::new().try_reserve_exact(len).ok()?;
+        Some(Self::Allocated(vec![0; len]))
+    }
 }
 
 impl std::ops::Deref for Zeroed {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         match self {
+            #[cfg(unix)]
             Self::Mapped(map) => map,
             Self::Allocated(bytes) => bytes,
         }
@@ -470,6 +480,7 @@ impl std::ops::Deref for Zeroed {
 impl std::ops::DerefMut for Zeroed {
     fn deref_mut(&mut self) -> &mut [u8] {
         match self {
+            #[cfg(unix)]
             Self::Mapped(map) => map,
             Self::Allocated(bytes) => bytes,
         }

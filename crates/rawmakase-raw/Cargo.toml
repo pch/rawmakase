@@ -19,13 +19,15 @@ miniz_oxide = "0.9"
 # JPEG XL-compressed DNG tiles (DNG 1.7).
 jxl-oxide = { version = "0.12.6", default-features = false }
 rayon.workspace = true
-# The buffer a header read in pieces is read into, mapped so that the parts
-# not read take no memory.
-memmap2 = "0.9"
 # The camera fact tables (data/raw-cameras.toml, raw-matrices.toml), parsed
 # once.
 serde = { version = "1", features = ["derive"] }
 toml.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# The buffer a header read in pieces is read into, mapped so that the parts
+# not read take no memory.
+memmap2 = "0.9"
 
 [lints]
 workspace = true
