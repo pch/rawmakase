@@ -1131,11 +1131,16 @@ impl Editor {
         let (summary, exported) = summarize(&queued, &outcomes);
         if let Some(editing) = queued.editing {
             // Edit In's own messages say how it went; what could not be
-            // written stays in the top bar as an export's does.
+            // written, or any filter omissions / runtime faults, stays in the
+            // top bar as an export's does.
             if !summary.problems.is_empty() {
                 self.core
                     .messages
                     .fail_with_detail(summary.line(), summary.details());
+            } else if !summary.notes.is_empty() {
+                self.core
+                    .messages
+                    .warn_with_detail(summary.line(), summary.details());
             }
             self.edit_in_rendered(editing, &outcomes);
             return;

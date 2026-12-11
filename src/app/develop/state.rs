@@ -203,6 +203,11 @@ pub(in crate::app) struct PreviewState {
     pub(in crate::app) samples_recipe: Option<Recipe>,
     /// What the latest render was asked for, applied to its result when it lands.
     pub(in crate::app) pending: Pending,
+    /// Captured `(render_id, filters_gen, resolved_filters)` for the latest submitted
+    /// After render so its completed thumbnail is tagged with the exact filter plan
+    /// that produced those pixels (never re-resolved after a mid-render reload).
+    pub(in crate::app) submitted_filters:
+        Option<(u64, u64, Arc<crate::develop::filters::ResolvedFilters>)>,
     /// Earlier renders an edit let finish (see `Task::supersede`), oldest first: those
     /// the renderer took, as one it replaced before taking it never reports
     /// (`replaced`).
@@ -279,6 +284,7 @@ impl Default for PreviewState {
             samples_requested: false,
             samples_recipe: None,
             pending: Pending::default(),
+            submitted_filters: None,
             overtaken: Default::default(),
             shown: 0,
             last_view: None,

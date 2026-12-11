@@ -532,6 +532,8 @@ impl Editor {
             } else {
                 self.core.extensions.filters.resolve(&recipe)
             };
+            self.preview.submitted_filters =
+                Some((id, self.core.filters_render_gen, filters.clone()));
             let replaced = self.core.renderer.submit(RenderJob {
                 pane: crate::app::worker::Pane::After,
                 max_edge,

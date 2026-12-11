@@ -336,6 +336,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustup target add wasm32-unknown-unknown
           cargo install --locked --git https://github.com/pch/rawmakase cargo-rawmakase
       - run: cargo rawmakase build
       # Apple silicon runs only signed programs: an ad-hoc signature is enough

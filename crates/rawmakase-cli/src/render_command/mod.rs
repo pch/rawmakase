@@ -433,6 +433,7 @@ pub fn render(
         check_output(output, o.color_space)?;
     }
     let t = Instant::now();
+    let opened_identity = storage::Identity::read(input)?;
     let photo = ctx.open(input, cancel)?;
     let mut edit = match &o.recipe {
         Some(path) => ctx.recipe_from_preset(path)?,
@@ -531,7 +532,7 @@ pub fn render(
         // Let go of the library's decode first, to hold one image at a time:
         // the engine decodes its own, unless the desktop's cache has it.
         drop(decoded);
-        return developer_output(o, desktop, &edit, t, cancel, console);
+        return developer_output(o, desktop, &edit, &opened_identity, t, cancel, console);
     }
     let edit = if has_filters {
         warn_omitted_filters(&raw_edit, console.err)?;
@@ -712,10 +713,12 @@ fn stored_edit(
 /// written as the option asks. Not the library's: a stage of the
 /// pipeline, an HDR master in linear ProPhoto RGB and a half-size export are
 /// RAWmakase's own tools.
+#[allow(clippy::too_many_arguments)]
 fn developer_output(
     o: &Render,
     desktop: &Desktop<'_>,
     edit: &library::Recipe,
+    opened_identity: &storage::Identity,
     started: Instant,
     cancel: Cancel<'_>,
     console: &mut Console<'_>,
@@ -723,25 +726,39 @@ fn developer_output(
     let (input, output) = (&o.input, &o.output);
     let edit = model::saved_format::from_text(&edit.to_json())?;
     let libraries = desktop.libraries;
-    // Read before decoding: AI Denoise's result must be of the same file.
+    // Read before decoding: AI Denoise's result and filtered exports must be of the
+    // exact same file that `ctx.open` opened.
     let file = storage::Identity::read(input)?;
+    ensure!(
+        file == *opened_identity,
+        "{}: file changed on disk while rendering",
+        input.display()
+    );
     let decode = if o.fast {
         camera_data::Decode::Half
     } else {
         camera_data::Decode::full(Default::default())
     };
-    let raw = photo::open(input, &libraries.lenses)?;
-    // The desktop's full decode, when its cache has one: read from there
-    // rather than decoded again.
-    let cached = (!o.fast)
-        .then(|| {
-            decode::FullSize::of_version(Some(&file), Default::default(), libraries.decoded.clone())
-                .cached(&raw.metadata)
-        })
-        .flatten();
-    let im = match cached {
-        Some(im) => im,
-        None => raw.develop(decode, cancel)?,
+    let im = match photo::open_by_content(input, &libraries.lenses, cancel)? {
+        photo::Opened::Raw(raw) => {
+            // The desktop's full decode, when its cache has one: read from there
+            // rather than decoded again.
+            let cached = (!o.fast)
+                .then(|| {
+                    decode::FullSize::of_version(
+                        Some(&file),
+                        Default::default(),
+                        libraries.decoded.clone(),
+                    )
+                    .cached(&raw.metadata)
+                })
+                .flatten();
+            match cached {
+                Some(im) => im,
+                None => raw.develop(decode, cancel)?,
+            }
+        }
+        photo::Opened::Rendered(im) => im,
     };
     // What the edit has yet to measure is measured on the full decode, as the
     // library's export measures it; `--fast`'s half-size image would give
@@ -870,6 +887,9 @@ fn developer_output(
         for notice in &notices {
             writeln!(console.err, "{}: {}", output.display(), notice.message)?;
         }
+        if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
         export::export_pixels(
             output,
             input,
@@ -909,6 +929,9 @@ fn developer_output(
         writeln!(console.err, "{}: {}", output.display(), notice.message)?;
     }
     let rendered = started.elapsed() - developed;
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
     export::export_image(
         output,
         input,

@@ -574,57 +574,61 @@ impl WasmFilterKernel {
             .for_each(|(ty, strip)| {
                 let oy = ty * tile_size;
                 let oh = strip.len() / row_floats;
-                (0..tiles_x).into_par_iter().for_each(|tx| {
-                    if args.cancel.load(Ordering::Relaxed) {
-                        record_fault(&first_fault, &faulted, KernelFault::Cancelled);
-                        return;
-                    }
-                    if faulted.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let ox = tx * tile_size;
-                    let ow = (ox + tile_size).min(w) - ox;
+                let tiles: Vec<Option<(usize, usize, Vec<f32>)>> = (0..tiles_x)
+                    .into_par_iter()
+                    .map(|tx| {
+                        if args.cancel.load(Ordering::Relaxed) {
+                            record_fault(&first_fault, &faulted, KernelFault::Cancelled);
+                            return None;
+                        }
+                        if faulted.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        let ox = tx * tile_size;
+                        let ow = (ox + tile_size).min(w) - ox;
 
-                    // Phase-locked alignment snapping in full-output coordinates so
-                    // coarse grid cells `(gx, gy)` line up identically with full renders.
-                    let abs_ox = origin_x + ox;
-                    let abs_oy = origin_y + oy;
-                    let abs_left = abs_ox.saturating_sub(halo_x) & !(align - 1);
-                    let abs_top = abs_oy.saturating_sub(halo_y) & !(align - 1);
-                    let left = abs_left.saturating_sub(origin_x);
-                    let top = abs_top.saturating_sub(origin_y);
-                    // Snap right/bottom to `align` relative to `left`/`top`, clamped to `(w, h)`.
-                    let right = (left + (ox + ow + halo_x - left).div_ceil(align) * align).min(w);
-                    let bottom = (top + (oy + oh + halo_y - top).div_ceil(align) * align).min(h);
-                    let tw = right - left;
-                    let th = bottom - top;
+                        // Phase-locked alignment snapping in full-output coordinates so
+                        // coarse grid cells `(gx, gy)` line up identically with full renders.
+                        let abs_ox = origin_x + ox;
+                        let abs_oy = origin_y + oy;
+                        let abs_left = abs_ox.saturating_sub(halo_x) & !(align - 1);
+                        let abs_top = abs_oy.saturating_sub(halo_y) & !(align - 1);
+                        let left = abs_left.saturating_sub(origin_x);
+                        let top = abs_top.saturating_sub(origin_y);
+                        // Snap right/bottom to `align` relative to `left`/`top`, clamped to `(w, h)`.
+                        let right =
+                            (left + (ox + ow + halo_x - left).div_ceil(align) * align).min(w);
+                        let bottom =
+                            (top + (oy + oh + halo_y - top).div_ceil(align) * align).min(h);
+                        let tw = right - left;
+                        let th = bottom - top;
 
-                    match self.run_tile(&args, left, top, tw, th, ox - left, oy - top, ow, oh) {
-                        Ok(core) => {
-                            let base_ptr = strip.as_ptr() as *mut f32;
-                            for y in 0..oh {
-                                let s_off = y * ow * 4;
-                                let d_off = y * row_floats + ox * 4;
-                                // SAFETY: Each `(ty, tx)` writes disjoint `[ox..ox+ow)` column
-                                // spans within this `ty` strip.
-                                unsafe {
-                                    std::ptr::copy_nonoverlapping(
-                                        core.as_ptr().add(s_off),
-                                        base_ptr.add(d_off),
-                                        ow * 4,
-                                    );
-                                }
+                        match self.run_tile(&args, left, top, tw, th, ox - left, oy - top, ow, oh) {
+                            Ok(core) => Some((ox, ow, core)),
+                            Err(f) => {
+                                record_fault(&first_fault, &faulted, f);
+                                None
                             }
                         }
-                        Err(f) => record_fault(&first_fault, &faulted, f),
+                    })
+                    .collect();
+
+                for (ox, ow, core) in tiles.into_iter().flatten() {
+                    for y in 0..oh {
+                        let s_off = y * ow * 4;
+                        let d_off = y * row_floats + ox * 4;
+                        strip[d_off..d_off + ow * 4].copy_from_slice(&core[s_off..s_off + ow * 4]);
                     }
-                });
+                }
             });
 
         drop(_watcher);
 
         if let Some(f) = first_fault.into_inner().unwrap_or_else(|e| e.into_inner()) {
             return Err(f);
+        }
+        if args.cancel.load(Ordering::Relaxed) {
+            return Err(KernelFault::Cancelled);
         }
         Ok(dst)
     }
@@ -874,9 +878,21 @@ impl WasmFilterKernel {
                     if auto_blend {
                         let m = (tile_mask.as_ref().unwrap()[row_in_tile + x] * amount_clamped)
                             .clamp(0.0, 1.0);
-                        r = tile_src[ti] + (r - tile_src[ti]) * m;
-                        g = tile_src[ti + 1] + (g - tile_src[ti + 1]) * m;
-                        b = tile_src[ti + 2] + (b - tile_src[ti + 2]) * m;
+                        let blend = |s: f32, d: f32| {
+                            if m == 0.0 {
+                                s
+                            } else if m == 1.0 {
+                                d
+                            } else {
+                                s * (1.0 - m) + d * m
+                            }
+                        };
+                        r = blend(tile_src[ti], r);
+                        g = blend(tile_src[ti + 1], g);
+                        b = blend(tile_src[ti + 2], b);
+                        if !r.is_finite() || !g.is_finite() || !b.is_finite() {
+                            return Err(KernelFault::NonFinite);
+                        }
                     }
                     core[oi] = r;
                     core[oi + 1] = g;

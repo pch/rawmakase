@@ -391,18 +391,19 @@ fn draw_filter_list(
             }
         }
 
-        let can_edit_params = desc.as_ref().is_some_and(|d| {
+        let can_reset = desc.as_ref().is_some_and(|d| {
             d.compile_error.is_none()
                 && !matches!(d.state, FilterExtensionState::Incompatible(_))
                 && instance_snapshot.params_version <= d.spec.params_version
         }) && !matches!(
             notice.as_ref().map(|n| n.kind),
-            Some(
-                FilterNoticeKind::MissingExtension
-                    | FilterNoticeKind::IncompatibleExtension
-                    | FilterNoticeKind::MigrationFailed
-            )
+            Some(FilterNoticeKind::MissingExtension | FilterNoticeKind::IncompatibleExtension)
         );
+        let can_edit_params = can_reset
+            && !matches!(
+                notice.as_ref().map(|n| n.kind),
+                Some(FilterNoticeKind::MigrationFailed)
+            );
 
         let instance_mut = match target {
             ListTarget::Global => &mut r.filters[idx],
@@ -501,7 +502,7 @@ fn draw_filter_list(
                     if icon_btn(ui, "rm", "×", &format!("Remove {title}"), true) {
                         op = Some(CardOp::Remove(idx));
                     }
-                    if icon_btn(ui, "rst", "↺", &format!("Reset {title}"), can_edit_params) {
+                    if icon_btn(ui, "rst", "↺", &format!("Reset {title}"), can_reset) {
                         op = Some(CardOp::Reset(idx));
                     }
                     if icon_btn(ui, "dn", "↓", &format!("Move {title} Down"), can_move_down) {
@@ -885,12 +886,20 @@ fn draw_filter_params(
     let commit_param = |instance: &mut FilterInstance,
                         migrated: &mut Option<std::collections::BTreeMap<String, Value>>,
                         key: String,
-                        val: Value| {
-        if let Some(base) = migrated.take() {
-            instance.params = base;
-            instance.params_version = target_version;
+                        val: Value|
+     -> bool {
+        let mut candidate = instance.clone();
+        if let Some(base) = migrated.as_ref() {
+            candidate.params = base.clone();
+            candidate.params_version = target_version;
         }
-        instance.params.insert(key, val);
+        candidate.params.insert(key, val);
+        if candidate.validate().is_err() {
+            return false;
+        }
+        *migrated = None;
+        *instance = candidate;
+        true
     };
     let mut last_section: Option<&str> = None;
     for param in params {
@@ -949,13 +958,14 @@ fn draw_filter_params(
                 );
                 if (val - before).abs() > 1e-6 {
                     let stored = f64::from(val).clamp(*lo, *hi);
-                    commit_param(
+                    if commit_param(
                         instance,
                         &mut migrated_view,
                         param.id.clone(),
                         serde_json::json!(stored),
-                    );
-                    step.name(format!("{filter_title}: {}", param.name), String::new());
+                    ) {
+                        step.name(format!("{filter_title}: {}", param.name), String::new());
+                    }
                 }
             }
             FilterParamControl::Number([lo, hi]) => {
@@ -984,13 +994,14 @@ fn draw_filter_params(
                 );
                 if (val - before).abs() > 1e-6 {
                     let stored = f64::from(val).clamp(*lo, *hi);
-                    commit_param(
+                    if commit_param(
                         instance,
                         &mut migrated_view,
                         param.id.clone(),
                         serde_json::json!(stored),
-                    );
-                    step.name(format!("{filter_title}: {}", param.name), String::new());
+                    ) {
+                        step.name(format!("{filter_title}: {}", param.name), String::new());
+                    }
                 }
             }
             FilterParamControl::Angle => {
@@ -1002,15 +1013,15 @@ fn draw_filter_params(
                     .and_then(Value::as_f64)
                     .map(|v| v as f32)
                     .unwrap_or(default)
-                    .clamp(-180.0, 180.0);
+                    .clamp(-360.0, 360.0);
                 let before = val;
                 widgets::slider_styled(
                     ui,
                     step,
                     &param.name,
                     &mut val,
-                    -180.0..=180.0,
-                    default,
+                    -360.0..=360.0,
+                    default.clamp(-360.0, 360.0),
                     SliderStyle {
                         display: Some((1.0, 0)),
                         drag_step: param.step.map(|s| s as f32).or(Some(1.0)),
@@ -1018,14 +1029,15 @@ fn draw_filter_params(
                     },
                 );
                 if (val - before).abs() > 1e-6 {
-                    let stored = f64::from(val).clamp(-180.0, 180.0);
-                    commit_param(
+                    let stored = f64::from(val).clamp(-360.0, 360.0);
+                    if commit_param(
                         instance,
                         &mut migrated_view,
                         param.id.clone(),
                         serde_json::json!(stored),
-                    );
-                    step.name(format!("{filter_title}: {}", param.name), String::new());
+                    ) {
+                        step.name(format!("{filter_title}: {}", param.name), String::new());
+                    }
                 }
             }
             FilterParamControl::Toggle => {
@@ -1040,13 +1052,14 @@ fn draw_filter_params(
                 ui.horizontal(|ui| {
                     ui.set_min_height(size::CONTROL);
                     draw_param_label(ui, lw, &param.name, palette);
-                    if widgets::switch(ui, current, &param.name).clicked() {
-                        commit_param(
+                    if widgets::switch(ui, current, &param.name).clicked()
+                        && commit_param(
                             instance,
                             &mut migrated_view,
                             param.id.clone(),
                             Value::Bool(!current),
-                        );
+                        )
+                    {
                         step.name(format!("{filter_title}: {}", param.name), String::new());
                     }
                 });
@@ -1083,13 +1096,14 @@ fn draw_filter_params(
                             }),
                         &param.name,
                     );
-                    if chosen != current {
-                        commit_param(
+                    if chosen != current
+                        && commit_param(
                             instance,
                             &mut migrated_view,
                             param.id.clone(),
                             Value::String(chosen),
-                        );
+                        )
+                    {
                         step.name(format!("{filter_title}: {}", param.name), String::new());
                     }
                 });
@@ -1130,13 +1144,15 @@ fn draw_filter_params(
                             palette.tone(Tone::WELL)
                         })
                         .min_size(Vec2::new(seg_w, size::CONTROL));
-                        if ui.add(btn).clicked() && !active {
-                            commit_param(
+                        if ui.add(btn).clicked()
+                            && !active
+                            && commit_param(
                                 instance,
                                 &mut migrated_view,
                                 param.id.clone(),
                                 Value::String(opt.clone()),
-                            );
+                            )
+                        {
                             step.name(format!("{filter_title}: {}", param.name), String::new());
                         }
                     }
@@ -1157,13 +1173,14 @@ fn draw_filter_params(
                     draw_param_label(ui, lw, &param.name, palette);
                     ui.color_edit_button_rgb(&mut rgb);
                 });
-                if rgb != before {
-                    commit_param(
+                if rgb != before
+                    && commit_param(
                         instance,
                         &mut migrated_view,
                         param.id.clone(),
                         serde_json::json!([rgb[0], rgb[1], rgb[2]]),
-                    );
+                    )
+                {
                     step.name(format!("{filter_title}: {}", param.name), String::new());
                 }
             }
@@ -1183,13 +1200,14 @@ fn draw_filter_params(
                         .iter()
                         .map(|[x, y]| serde_json::json!([f64::from(*x), f64::from(*y)]))
                         .collect();
-                    commit_param(
+                    if commit_param(
                         instance,
                         &mut migrated_view,
                         param.id.clone(),
                         Value::Array(arr),
-                    );
-                    step.name(format!("{filter_title}: {}", param.name), String::new());
+                    ) {
+                        step.name(format!("{filter_title}: {}", param.name), String::new());
+                    }
                 }
             }
         });

@@ -1768,6 +1768,23 @@ impl LibraryCore {
         image: image::RgbImage,
         recipe: &crate::model::recipe::Recipe,
     ) {
+        let resolved = recipe
+            .has_filters()
+            .then(|| self.extension_filters.resolve(recipe));
+        self.update_edited_with_filters(id, rendered, ai, image, recipe, resolved);
+    }
+    /// Like [`Self::update_edited`], tagging the cached thumbnail with the exact
+    /// [`crate::develop::filters::ResolvedFilters`] captured when the render ran
+    /// rather than re-resolving against a possibly-reloaded filter registry.
+    pub fn update_edited_with_filters(
+        &mut self,
+        id: PhotoId,
+        rendered: Option<RenderedFrom<'_>>,
+        ai: PreviewAi,
+        image: image::RgbImage,
+        recipe: &crate::model::recipe::Recipe,
+        rendered_filters: Option<std::sync::Arc<crate::develop::filters::ResolvedFilters>>,
+    ) {
         let Some(original) = self.photo(id).map(|p| p.path.clone()) else {
             return;
         };
@@ -1776,7 +1793,7 @@ impl LibraryCore {
             Some(RenderedFrom::Original(file)) => (original, Some(file.stamp())),
             Some(RenderedFrom::Copy(copy, file)) => (copy.to_path_buf(), Some(file.stamp())),
         };
-        let source = EditSource::saved_with_filters(recipe.clone(), Some(&self.extension_filters));
+        let source = EditSource::saved_with_resolved(recipe.clone(), rendered_filters);
         self.cache.store_edited(id, path, stamp, &source, ai, image);
         self.filter_badges_cache.borrow_mut().1.remove(&id);
         *self.filter_usage_counts_cache.borrow_mut() = None;
@@ -1812,15 +1829,18 @@ impl LibraryCore {
         }
         self.extension_filters_gen = current;
         self.filter_badges_cache.borrow_mut().1.clear();
-        let affected: Vec<PhotoId> = self
+        let candidates = self
             .session
-            .photos()
-            .iter()
-            .filter_map(|p| {
-                let edit = self.session.catalog().preview_edit(p.id).ok()?;
+            .catalog()
+            .filter_candidate_photos()
+            .unwrap_or_default();
+        let affected: Vec<PhotoId> = candidates
+            .into_iter()
+            .filter_map(|id| {
+                let edit = self.session.catalog().preview_edit(id).ok()?;
                 match edit {
                     crate::catalog::PreviewEdit::Saved(Ok(recipe)) if recipe.has_filters() => {
-                        Some(p.id)
+                        Some(id)
                     }
                     _ => None,
                 }
@@ -1862,9 +1882,14 @@ impl LibraryCore {
         let counts = cache.get_or_insert_with(|| {
             let mut map: HashMap<String, usize> = HashMap::new();
             let mut seen_on_photo = std::collections::HashSet::new();
-            for p in self.session.photos() {
+            let candidates = self
+                .session
+                .catalog()
+                .filter_candidate_photos()
+                .unwrap_or_default();
+            for id in candidates {
                 if let Ok(crate::catalog::PreviewEdit::Saved(Ok(recipe))) =
-                    self.session.catalog().preview_edit(p.id)
+                    self.session.catalog().preview_edit(id)
                 {
                     if !recipe.has_filters() {
                         continue;

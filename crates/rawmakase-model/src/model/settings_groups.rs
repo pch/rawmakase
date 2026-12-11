@@ -417,13 +417,12 @@ impl SettingGroup {
             Masking => {
                 // Copies: masks of their own wherever they are pasted, even
                 // on the photo they came from, so they carry no identity
-                // from its edit session.
+                // from its edit session. Filter `instance_id`s stay intact
+                // here so `GroupSelection::changed` compares unchanged masked
+                // filters as equal; `transfer` assigns fresh IDs on copy.
                 to.masks = from.masks.clone();
                 for mask in &mut to.masks {
                     mask.id = None;
-                    for f in &mut mask.filters {
-                        f.instance_id = crate::model::filters::FilterInstance::new_instance_id();
-                    }
                 }
             }
             NegativeConversion => to.negative = from.negative.clone(),
@@ -651,6 +650,13 @@ pub fn transfer(
     // Masks made from a selection are rasters of the photo they were made on: the
     // source's do not come along, and the target keeps its own.
     if selection.contains(SettingGroup::Masking) {
+        // Assign fresh filter instance IDs on transferred masks (keeping `seed`),
+        // so copied masks never collide with target masks kept below.
+        for mask in &mut recipe.masks {
+            for f in &mut mask.filters {
+                f.instance_id = crate::model::filters::FilterInstance::new_instance_id();
+            }
+        }
         let kept: Vec<MaskGroup> = to
             .masks
             .iter()

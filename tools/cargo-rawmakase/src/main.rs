@@ -203,40 +203,90 @@ fn build_filter_wasm(dir: &Path, m: &Manifest, extra: &[String]) -> Result<()> {
         if toml_text.contains("cdylib") {
             let cargo_bin = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
             let mut cmd = std::process::Command::new(cargo_bin);
-            cmd.args(["build", "--release", "--target", "wasm32-unknown-unknown"])
-                .args(extra)
-                .current_dir(dir);
+            cmd.args([
+                "build",
+                "--release",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--message-format=json-render-diagnostics",
+            ])
+            .args(extra)
+            .current_dir(dir)
+            .stdout(std::process::Stdio::piped());
             if std::env::var_os("RUSTFLAGS").is_none() {
                 cmd.env("RUSTFLAGS", "-C target-feature=+simd128");
             }
-            let status = cmd.status().map_err(|e| format!("cargo: {e}"))?;
-            if !status.success() {
+            let output = cmd.output().map_err(|e| format!("cargo: {e}"))?;
+            if !output.status.success() {
                 return Err("cargo build --release --target wasm32-unknown-unknown failed".into());
             }
             if m.filters.len() == 1 {
-                let pkg_name = toml_text.lines().find_map(|l| {
-                    let l = l.trim();
-                    l.strip_prefix("name = ")
-                        .map(|v| v.trim().trim_matches('"').replace('-', "_"))
-                });
-                if let Some(lib_name) = pkg_name {
-                    let built = dir
-                        .join("target/wasm32-unknown-unknown/release")
-                        .join(format!("{lib_name}.wasm"));
-                    if built.is_file() {
-                        let dest = dir.join(&m.filters[0].cpu);
-                        if let Some(parent) = dest.parent() {
-                            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                let mut built: Option<PathBuf> = None;
+                for line in String::from_utf8_lossy(&output.stdout).lines() {
+                    if !line.contains("\"compiler-artifact\"") {
+                        continue;
+                    }
+                    for path in extract_json_string_array(line, "\"filenames\"") {
+                        if path.ends_with(".wasm") {
+                            built = Some(PathBuf::from(path));
                         }
-                        std::fs::copy(&built, &dest).map_err(|e| {
-                            format!("copying {} to {}: {e}", built.display(), dest.display())
-                        })?;
                     }
                 }
+                let built = built.ok_or_else(|| {
+                    "cargo build did not emit a .wasm cdylib artifact for this filter".to_string()
+                })?;
+                let dest = dir.join(&m.filters[0].cpu);
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::copy(&built, &dest).map_err(|e| {
+                    format!("copying {} to {}: {e}", built.display(), dest.display())
+                })?;
             }
         }
     }
     Ok(())
+}
+
+/// Extracts string entries from a flat JSON string array field (e.g. Cargo's `"filenames":[...]`),
+/// unescaping JSON string escapes so Windows backslashes and spaces are preserved.
+fn extract_json_string_array(json_line: &str, key: &str) -> Vec<String> {
+    let Some(pos) = json_line.find(key) else {
+        return Vec::new();
+    };
+    let rest = &json_line[pos + key.len()..];
+    let Some(open) = rest.find('[') else {
+        return Vec::new();
+    };
+    let mut chars = rest[open + 1..].chars();
+    let mut out = Vec::new();
+    while let Some(c) = chars.next() {
+        match c {
+            ']' => break,
+            '"' => {
+                let mut s = String::new();
+                while let Some(ch) = chars.next() {
+                    match ch {
+                        '"' => break,
+                        '\\' => match chars.next() {
+                            Some('"') => s.push('"'),
+                            Some('\\') => s.push('\\'),
+                            Some('/') => s.push('/'),
+                            Some('n') => s.push('\n'),
+                            Some('r') => s.push('\r'),
+                            Some('t') => s.push('\t'),
+                            Some(other) => s.push(other),
+                            None => break,
+                        },
+                        other => s.push(other),
+                    }
+                }
+                out.push(s);
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn validate_filters_cpu(dir: &Path, m: &Manifest) -> Result<()> {

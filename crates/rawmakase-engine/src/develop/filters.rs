@@ -16,14 +16,19 @@ use std::sync::Arc;
 
 /// Original full-resolution photo dimensions in the orientation of `im`'s pixels,
 /// mirroring [`crate::camera_data::CameraImage::photo_scale`] so reduced (`fast`)
-/// decodes (Library thumbnails, editable previews) report the full photo's size.
+/// decodes (Library thumbnails, editable previews) report exact full-photo metadata
+/// dimensions without rounding drift on odd sizes (e.g., `1003x668` decoded at `502x334`).
 pub(crate) fn photo_dimensions(im: &crate::camera_data::CameraImage) -> [u32; 2] {
-    let scale = im.photo_scale();
-    if scale > 0. && scale < 1. {
-        [
-            ((im.width as f32) / scale).round().max(1.) as u32,
-            ((im.height as f32) / scale).round().max(1.) as u32,
-        ]
+    let mw = im.metadata.width;
+    let mh = im.metadata.height;
+    let photo = mw.max(mh);
+    let own = im.width.max(im.height);
+    if im.fast && photo > own && own > 0 && mw > 0 && mh > 0 {
+        if (im.width >= im.height) == (mw >= mh) {
+            [mw, mh]
+        } else {
+            [mh, mw]
+        }
     } else {
         [im.width, im.height]
     }

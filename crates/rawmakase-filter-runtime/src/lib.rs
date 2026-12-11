@@ -817,6 +817,10 @@ impl CpuFilterKernel for WasmEngineAdapter {
             })
         });
 
+        if cancel.is_cancelled() {
+            return Err(FilterFault::Cancelled);
+        }
+
         result.map_err(|f| match f {
             KernelFault::Cancelled => FilterFault::Cancelled,
             KernelFault::TrapOrFuel(msg) => FilterFault::TrapOrFuel(msg),

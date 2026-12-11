@@ -198,36 +198,96 @@ pub fn run(
             ext_id, spec.id
         );
 
-        // 3. GPU WGSL vs CPU WASM parity (whole + region).
+        // 3. GPU WGSL vs CPU WASM parity (whole + region) via GPU Display readback
+        //    so the filter WGSL shader actually executes on the GPU rather than
+        //    falling back to CPU when `display` is `None`.
         if !options.cpu_only {
             let proc = gpu::Processor::new(crate::environment::gpu_options())?;
             let mut gpu_r = PreviewRenderer::with_processor(Ok(proc));
             gpu_r.set_filters(resolved);
-            let full_gpu = gpu_r.render(&image, &recipe, 0, None, Cancel::NEVER)?;
+            let display = gpu::Display {
+                slot: gpu::Slot::Whole,
+                clipping: rawmakase_model::rendered::ClipOverlay::NONE,
+                monitor: None,
+                navigator: None,
+                thumbnail: None,
+                scope: None,
+                samples: false,
+                pixels: true,
+            };
+            let whole_out =
+                gpu_r.render_to(&image, &recipe, 0, None, Cancel::NEVER, Some(&display))?;
+            if !gpu_r.used_gpu() {
+                bail!(
+                    "filter '{}/{}' did not execute on GPU (fallback: {:?})",
+                    ext_id,
+                    spec.id,
+                    gpu_r.fallback_reason()
+                );
+            }
+            let rawmakase_engine::develop::quality::Output::Frame(whole_frame) = whole_out else {
+                bail!(
+                    "filter '{}/{}' GPU whole render fell back to CPU pixels",
+                    ext_id,
+                    spec.id
+                );
+            };
             let gpu_notices = gpu_r.take_filter_notices();
             check_notice_list(&gpu_notices, &spec.id, "GPU whole render")?;
-            let whole_diff = max_image_diff(&full_a, &full_gpu);
-            if whole_diff > 2e-3 {
+            let (gw, gh, gpu_rgba) = whole_frame
+                .pixels
+                .ok_or_else(|| anyhow::anyhow!("GPU whole readback returned no pixels"))?;
+            let whole_diff = max_rgba8_vs_rendered_diff(gw, gh, &gpu_rgba, &full_a);
+            if whole_diff > 2 {
                 bail!(
-                    "filter '{}/{}' GPU-vs-CPU whole parity failed (max_diff = {whole_diff:.6} > 2e-3)",
+                    "filter '{}/{}' GPU-vs-CPU whole parity failed (max 8-bit diff = {whole_diff} > 2)",
                     ext_id,
                     spec.id
                 );
             }
 
-            let reg_gpu = gpu_r.render(&image, &recipe, 0, Some(region), Cancel::NEVER)?;
+            let reg_display = gpu::Display {
+                slot: gpu::Slot::Region,
+                ..display
+            };
+            let reg_out = gpu_r.render_to(
+                &image,
+                &recipe,
+                0,
+                Some(region),
+                Cancel::NEVER,
+                Some(&reg_display),
+            )?;
+            if !gpu_r.used_gpu() {
+                bail!(
+                    "filter '{}/{}' region render did not execute on GPU (fallback: {:?})",
+                    ext_id,
+                    spec.id,
+                    gpu_r.fallback_reason()
+                );
+            }
+            let rawmakase_engine::develop::quality::Output::Frame(reg_frame) = reg_out else {
+                bail!(
+                    "filter '{}/{}' GPU region render fell back to CPU pixels",
+                    ext_id,
+                    spec.id
+                );
+            };
             let gpu_reg_notices = gpu_r.take_filter_notices();
             check_notice_list(&gpu_reg_notices, &spec.id, "GPU region render")?;
-            let reg_diff = max_image_diff(&reg_cpu, &reg_gpu);
-            if reg_diff > 2e-3 {
+            let (rw, rh, reg_rgba) = reg_frame
+                .pixels
+                .ok_or_else(|| anyhow::anyhow!("GPU region readback returned no pixels"))?;
+            let reg_diff = max_rgba8_vs_rendered_diff(rw, rh, &reg_rgba, &reg_cpu);
+            if reg_diff > 2 {
                 bail!(
-                    "filter '{}/{}' GPU-vs-CPU region parity failed (max_diff = {reg_diff:.6} > 2e-3)",
+                    "filter '{}/{}' GPU-vs-CPU region parity failed (max 8-bit diff = {reg_diff} > 2)",
                     ext_id,
                     spec.id
                 );
             }
             println!(
-                "ok  gpu      {}/{} (whole diff={whole_diff:.2e}, region diff={reg_diff:.2e})",
+                "ok  gpu      {}/{} (whole 8-bit diff={whole_diff}, region 8-bit diff={reg_diff})",
                 ext_id, spec.id
             );
         }
@@ -252,19 +312,22 @@ fn check_notice_list(
     Ok(())
 }
 
-fn max_image_diff(
-    a: &rawmakase_model::rendered::Rendered,
-    b: &rawmakase_model::rendered::Rendered,
-) -> f32 {
-    assert_eq!((a.width, a.height), (b.width, b.height));
-    a.pixels
-        .iter()
-        .zip(&b.pixels)
-        .fold(0.0f32, |acc, (pa, pb)| {
-            acc.max((pa[0] - pb[0]).abs())
-                .max((pa[1] - pb[1]).abs())
-                .max((pa[2] - pb[2]).abs())
-        })
+fn max_rgba8_vs_rendered_diff(
+    gw: u32,
+    gh: u32,
+    gpu_rgba: &[u8],
+    cpu: &rawmakase_model::rendered::Rendered,
+) -> i32 {
+    assert_eq!((gw, gh), (cpu.width, cpu.height));
+    let cpu_rgb8 = cpu.rgb8();
+    let mut max_diff = 0i32;
+    for i in 0..(gw * gh) as usize {
+        for c in 0..3 {
+            let d = (gpu_rgba[i * 4 + c] as i32 - cpu_rgb8[i * 3 + c] as i32).abs();
+            max_diff = max_diff.max(d);
+        }
+    }
+    max_diff
 }
 
 fn max_region_diff(
@@ -309,7 +372,14 @@ fn synthetic_odd_image(width: u32, height: u32) -> Arc<CameraImage> {
         height,
         recovered: Default::default(),
         pixels: pixels.into(),
-        metadata: Metadata::default(),
+        metadata: Metadata {
+            width,
+            height,
+            wb: [1.0; 3],
+            daylight_wb: [1.0; 3],
+            matrix: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            ..Default::default()
+        },
         fast: false,
         scale_factor: 1.0,
         scale_clipped: 0,

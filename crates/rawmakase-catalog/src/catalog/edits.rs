@@ -257,6 +257,20 @@ impl Catalog {
             (None, None) => PreviewEdit::None,
         })
     }
+
+    /// Returns photo ids whose saved `recipe` or `local_edits` JSON mentions
+    /// `"filters"` — a fast SQL prefilter so callers avoid parsing every photo
+    /// in a large catalog when checking extension filter usage or invalidation.
+    pub fn filter_candidate_photos(&self) -> Result<Vec<PhotoId>> {
+        self.db.read(
+            sql!(
+                "SELECT id FROM photos WHERE recipe LIKE '%\"filters\"%' \
+                 UNION \
+                 SELECT photo FROM local_edits WHERE data LIKE '%\"filters\"%'"
+            ),
+            &[],
+        )
+    }
 }
 
 /// What [`Catalog::preview_edit`] finds.

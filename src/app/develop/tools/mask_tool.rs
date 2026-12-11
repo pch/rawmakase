@@ -3828,12 +3828,8 @@ impl Editor {
                 draft,
             );
         }
-        if let Some(ext_id) = enable_ext
-            && let Err(e) = self.core.extensions.set_enabled(&ext_id, true)
-        {
-            self.core
-                .messages
-                .fail(format!("Couldn't enable {ext_id}: {e:#}"));
+        if let Some(ext_id) = enable_ext {
+            self.set_extension_enabled(&ext_id, true);
         }
     }
 }

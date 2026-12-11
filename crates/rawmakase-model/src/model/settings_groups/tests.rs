@@ -1792,3 +1792,44 @@ fn needs_target_metadata_and_profiles_match_transfer() {
         }
     }
 }
+
+#[test]
+fn exposure_only_edit_with_masked_filter_does_not_mark_masking_changed() {
+    use crate::model::filters::{FilterInstance, FilterStage};
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskOp, MaskShape};
+
+    let mut before = Recipe::default();
+    before.masks.push(MaskGroup {
+        name: "Skin".into(),
+        components: vec![MaskComponent {
+            op: MaskOp::Add,
+            invert: false,
+            invert_after: false,
+            opacity: 1.0,
+            shape: MaskShape::Linear {
+                from: [0.0, 0.5],
+                to: [1.0, 0.5],
+            },
+        }],
+        filters: vec![FilterInstance {
+            instance_id: "mask-f-1".into(),
+            extension_id: "dev.test.skin".into(),
+            filter_id: "even-tone".into(),
+            enabled: true,
+            stage: FilterStage::Display,
+            params_version: 1,
+            seed: 42,
+            params: Default::default(),
+        }],
+        ..Default::default()
+    });
+    let mut after = before.clone();
+    after.exposure = 0.5;
+
+    let changed = GroupSelection::all().changed(&before, &after);
+    assert!(changed.contains(SettingGroup::Exposure));
+    assert!(
+        !changed.contains(SettingGroup::Masking),
+        "Exposure-only edit must not mark Masking changed when masked filters are unchanged"
+    );
+}

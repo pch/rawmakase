@@ -450,7 +450,7 @@ impl Thumbnails {
             lensfun: inputs.lensfun.clone(),
             monitor: inputs.monitor.clone(),
             library: inputs.library.cloned(),
-            filter_host: inputs.filter_host.cloned(),
+            filter_host: inputs.filter_host.map(|h| h.snapshot()),
             tiles: due,
         })));
         None

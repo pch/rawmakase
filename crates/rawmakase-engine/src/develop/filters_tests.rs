@@ -1233,4 +1233,15 @@ fn fast_reduced_decode_reports_full_photo_dimensions_in_filter_ctx() {
 
     assert_eq!(seen_full.lock().unwrap().as_slice(), &[[200, 100]]);
     assert_eq!(seen_fast.lock().unwrap().as_slice(), &[[200, 100]]);
+
+    // Odd-dimension half-decode (1003x668 -> 502x334) must report exact [1003, 668],
+    // not [1003, 667] from single-axis scale division rounding.
+    let mut odd_fast = synthetic_photo(502, 334);
+    odd_fast.metadata.width = 1003;
+    odd_fast.metadata.height = 668;
+    odd_fast.fast = true;
+    assert_eq!(
+        crate::develop::filters::photo_dimensions(&odd_fast),
+        [1003, 668]
+    );
 }

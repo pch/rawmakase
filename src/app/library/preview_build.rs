@@ -168,13 +168,14 @@ impl Editor {
                 skipped += 1;
                 continue;
             }
-            let filters = record
-                .edit
-                .stored_recipe()
-                .ok()
-                .flatten()
-                .filter(|r| r.has_filters())
-                .map(|r| self.core.extensions.filters.resolve(&r));
+            let filters = match record.edit.stored_recipe() {
+                Ok(Some(r)) if r.has_filters() => Some(self.core.extensions.filters.resolve(&r)),
+                Ok(_) => None,
+                Err(_) => {
+                    skipped += 1;
+                    continue;
+                }
+            };
             let filter_tag = filters.as_ref().map(|f| f.cache_key());
             items.push(Item {
                 catalog: catalog.clone(),

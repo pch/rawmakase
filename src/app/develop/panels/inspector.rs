@@ -1086,12 +1086,8 @@ impl Editor {
         if browse_looks {
             self.toggle_browse_looks();
         }
-        if let Some(ext_id) = enable_filter_extension
-            && let Err(e) = self.core.extensions.set_enabled(&ext_id, true)
-        {
-            self.core
-                .messages
-                .fail(format!("Couldn't enable {ext_id}: {e:#}"));
+        if let Some(ext_id) = enable_filter_extension {
+            self.set_extension_enabled(&ext_id, true);
         }
         self.egui_views.look_menu = true;
         if profile_changed {

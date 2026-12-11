@@ -51,18 +51,28 @@ impl EditSource {
         recipe: Recipe,
         filters: Option<&crate::app::extensions::filters::FilterHost>,
     ) -> Self {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        crate::model::stored_recipe::to_text(&recipe).hash(&mut h);
         let resolved = if recipe.has_filters() {
             filters.map(|host| host.resolve(&recipe))
         } else {
             None
         };
+        Self::saved_with_resolved(recipe, resolved)
+    }
+    /// The source of a saved RAWmakase recipe tagged with an already-resolved
+    /// filter plan (captured when the Develop render ran, so a mid-render
+    /// extension reload never tags old pixels under a new kernel's digest).
+    pub(crate) fn saved_with_resolved(
+        recipe: Recipe,
+        filters: Option<Arc<crate::develop::filters::ResolvedFilters>>,
+    ) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        crate::model::stored_recipe::to_text(&recipe).hash(&mut h);
+        let filters = if recipe.has_filters() { filters } else { None };
         Self::Recipe(SavedRecipe {
             recipe: Arc::new(recipe),
             identity: h.finish(),
-            filters: resolved,
+            filters,
         })
     }
     /// Captured resolved extension filters for this edit, if any.
