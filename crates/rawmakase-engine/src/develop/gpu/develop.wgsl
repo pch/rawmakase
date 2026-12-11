@@ -200,6 +200,21 @@ fn table_lookup(t: Table, h: f32, s: f32, v: f32) -> vec3<f32> {
     return out;
 }
 fn table_apply(t: Table, rgb_in: vec3<f32>, other: i32, weight: f32) -> vec3<f32> {
+    return table_apply_faded(t, rgb_in, other, weight, false);
+}
+// `Table::shifted`: HSV through a table's hue shift and saturation and value scales.
+fn table_shifted(h: f32, sat: f32, v: f32, delta: vec3<f32>, encoded: bool) -> vec3<f32> {
+    let h2 = rem_euclid(h + delta.x / 360.0, 1.0) * 6.0;
+    let s = clamp(sat * delta.y, 0.0, 1.0);
+    let v2 = select(v * delta.z, srgb_decode(v * delta.z), encoded);
+    let c = v2 * s;
+    return hsv_to_rgb(h2, v2, s) + (v2 - c);
+}
+// `Table::apply_faded`: with `fade`, as an ordinary profile's linear look table renders
+// in HDR: above scene value 1, channel by channel from the held result to the
+// hue-unshifted one over HDR_TABLE_FADE stops, each channel at least HDR_TABLE_FLOOR of
+// the held one. An sRGB-encoded table holds its top slice.
+fn table_apply_faded(t: Table, rgb_in: vec3<f32>, other: i32, weight: f32, fade: bool) -> vec3<f32> {
     let rgb = max(rgb_in, vec3(0.0));
     let max_v = max(max(rgb.x, rgb.y), rgb.z);
     let min_v = min(min(rgb.x, rgb.y), rgb.z);
@@ -213,11 +228,16 @@ fn table_apply(t: Table, rgb_in: vec3<f32>, other: i32, weight: f32) -> vec3<f32
         let b = table_lookup(Table(other, t.dims, t.srgb), h, sat, v);
         delta = delta * (1.0 - weight) + b * weight;
     }
-    let h2 = rem_euclid(h + delta.x / 360.0, 1.0) * 6.0;
-    let s = clamp(sat * delta.y, 0.0, 1.0);
-    let v2 = select(v * delta.z, srgb_decode(v * delta.z), encoded);
-    let c = v2 * s;
-    return hsv_to_rgb(h2, v2, s) + (v2 - c);
+    let held = table_shifted(h, sat, v, delta, encoded);
+    if !fade || t.srgb {
+        return held;
+    }
+    let w = smoothstep(0.0, HDR_TABLE_FADE, log2(max(max_v, 1e-12)));
+    if w <= 0.0 {
+        return held;
+    }
+    let unshifted = table_shifted(h, sat, v, vec3(0.0, delta.y, delta.z), encoded);
+    return mix(held, max(unshifted, HDR_TABLE_FLOOR * held), w);
 }
 /// Piecewise-linear profile tone curve: `partition_point` then interpolation.
 fn tone_eval(v: f32) -> f32 {
@@ -671,7 +691,8 @@ fn hdr_curve(x: f32) -> f32 {
 // CameraProfile::finish_hdr, then `HdrFinish::finish` without what follows the
 // profile: the profile's look table (on overrange-encoded values for an HDR profile),
 // a look's table (always so), the HDR tone curve DNG RGBTone fashion (an HDR profile's
-// own on encoded values, else the measured extension), then the look's curve; linear
+// own on encoded values, else the measured extension, channel by channel above white),
+// then the look's curve; linear
 // ProPhoto in and out, not negative.
 fn hdr_finish(pro: vec3<f32>) -> vec3<f32> {
     let hdr_profile = p(P_HDR_PROFILE) != 0.0;
@@ -680,7 +701,7 @@ fn hdr_finish(pro: vec3<f32>) -> vec3<f32> {
         if hdr_profile {
             q = table_apply_overrange(table_at(P_LOOK), q, -1, 0.0);
         } else {
-            q = table_apply(table_at(P_LOOK), q, -1, 0.0);
+            q = table_apply_faded(table_at(P_LOOK), q, -1, 0.0, true);
         }
     }
     if offset(P_ENH) >= 0 {
@@ -707,6 +728,14 @@ fn hdr_finish(pro: vec3<f32>) -> vec3<f32> {
     }
     if hdr_profile {
         out = vec3(overrange_decode(out.x), overrange_decode(out.y), overrange_decode(out.z));
+    } else {
+        // Each channel through the curve from half white to white of RGBTone's largest
+        // (`hdr_tone::channels_above_white`).
+        let top = max(max(max(out.x, out.y), out.z), 1e-12);
+        let t = smoothstep(HDR_PER_CHANNEL.x, HDR_PER_CHANNEL.y, log2(top));
+        if t > 0.0 {
+            out = mix(out, vec3(hdr_curve(q.x), hdr_curve(q.y), hdr_curve(q.z)), t);
+        }
     }
     if p(P_HDR_LOOK) != 0.0 {
         out = look_apply(out);
@@ -1228,6 +1257,55 @@ fn pair_ramp(ratio: f32, same: bool) -> f32 {
     }
     return (1.0 - exp(-PAIR_OPPOSITE_RATE * r)) / (1.0 - exp(-PAIR_OPPOSITE_RATE));
 }
+// `hdr_highlights::HdrHighlights::start`: the own level positive Highlights fades in
+// from, a stop under the knee.
+fn hdr_highlights_start() -> f32 {
+    return p(P_HDR_HIGHLIGHTS + 2u) - 1.0;
+}
+// `hdr_highlights::HdrHighlights::lift`: the saturated lift at own level `own`.
+fn hdr_highlights_lift(own: f32, s: f32, unit: f32, w: f32) -> f32 {
+    let room = max(p(P_HDR_HIGHLIGHTS + 1u) - own, 0.0);
+    if room < 1e-4 {
+        return 0.0;
+    }
+    let se = powf(s, 1.0 - (1.0 - HL_GAMMA) * w);
+    return room * tanh(min(se * HL_BOOST * unit / room, HL_TANH_LIMIT));
+}
+// `hdr_highlights::HdrHighlights::change`: what an HDR master's positive Highlights `s_in`
+// adds to the rule's lift `s·unit` at own level `own`: from the knee up the saturated
+// lift; under it the rule's lift held softly under the knee's level, over the fade
+// raised to the saturated lift where that is higher.
+fn hdr_highlights(own: f32, s_in: f32, unit: f32) -> f32 {
+    if p(P_HDR_HIGHLIGHTS) == 0.0 || s_in <= 0.0 || unit <= 0.0 {
+        return 0.0;
+    }
+    let s = min(s_in, 1.0);
+    let rule = s * unit;
+    let knee = p(P_HDR_HIGHLIGHTS + 2u);
+    if own >= knee {
+        return hdr_highlights_lift(own, s, unit, 1.0) - rule;
+    }
+    let start = hdr_highlights_start();
+    if own <= start && rule <= HL_RULE_KEPT * (knee - own) {
+        return 0.0;
+    }
+    let room = knee + hdr_highlights_lift(knee, s, unit, 1.0) - own;
+    let x = min(rule / room, 100.0);
+    var held = rule;
+    if x > HL_RULE_KEPT {
+        let x2 = x * x;
+        let x4 = x2 * x2;
+        let x8 = x4 * x4;
+        held = room * x / powf(1.0 + x8 * x8, 0.0625);
+    }
+    if own <= start {
+        return held - rule;
+    }
+    let t = min(own - start, 1.0);
+    let w = t * t * (3.0 - 2.0 * t);
+    let raised = max(hdr_highlights_lift(own, s, unit, w), held);
+    return held + w * (raised - held) - rule;
+}
 fn local_gain(pos: vec2<f32>, clarity_lum: f32) -> f32 {
     let w = u32(p(P_LOCAL_SIZE));
     let h = u32(p(P_LOCAL_SIZE + 1u));
@@ -1342,12 +1420,19 @@ fn local_gain(pos: vec2<f32>, clarity_lum: f32) -> f32 {
         } else if h > 0.0 && offset(P_RULE + 9u) >= 0 {
             let g = local_curve(P_RULE + 9u, base);
             let pg = local_curve(P_RULE_PIX + 9u, own);
-            hg = (g + blend.z * (blend.w - g) + pg) * min(h, 1.0);
+            let unit = g + blend.z * (blend.w - g) + pg;
+            hg = unit * min(h, 1.0) + hdr_highlights(own, h, unit);
         }
         return exp2(sg + hg + pair_shift + clarity);
     }
     let sg = local_curve(P_SHADOWS, base);
-    let hg = local_curve(P_HIGHLIGHTS, base);
+    var hg = local_curve(P_HIGHLIGHTS, base);
+    let highlights = p(P_GLOBAL_SH + 1u);
+    if highlights > 0.0 && p(P_HDR_HIGHLIGHTS) != 0.0 {
+        // `LocalToneMap::hdr_change`, on the rule's Highlights +100 curves.
+        let unit = local_curve(P_RULE + 9u, base) + local_curve(P_RULE_PIX + 9u, own);
+        hg += hdr_highlights(own, highlights, unit);
+    }
     let pg = local_curve(P_PIX, own);
     return exp2(sg + hg + pg + clarity);
 }

@@ -411,7 +411,8 @@ impl CurveSet {
     /// Highlights).
     pub(super) fn for_image(im: Source, r: &Recipe, camera: Camera, local_tone: bool) -> Self {
         let (mut lut, measured) = Self::measured(im, r, camera);
-        let sliders = crate::develop::local_tone::Sliders::of(r);
+        let sliders =
+            crate::develop::local_tone::Sliders::of(r, lut.measures.sensor_white + r.exposure);
         let mr = measure_recipe(im, r);
         let mut copy: Option<MeasuredCopy<'_>> = None;
         // A rendered file's map is fitted to its white pinned at 1; a converted scan's

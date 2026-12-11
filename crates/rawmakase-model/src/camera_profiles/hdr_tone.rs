@@ -31,6 +31,33 @@ use super::hdr_tone_data::{
 };
 use anyhow::{Result, ensure};
 
+/// Where an ordinary curve's HDR rendering takes each channel through the curve in
+/// place of DNG RGBTone: from half white to white of RGBTone's largest channel (log2),
+/// smoothly ([`channels_above_white`]).
+pub const CHANNELS: [f32; 2] = [-1., 0.];
+
+/// An ordinary curve's HDR rendering of `p` (linear ProPhoto, the curve's input) whose
+/// RGBTone rendering is `q`: RGBTone below half white, each channel through `curve` at
+/// white and above. The extension rises faster than the scene above white, and RGBTone
+/// keeps the middle channel's place between the others along it, which moved warm light
+/// toward yellow the brighter it was (red toward orange, orange toward yellow), up to
+/// 7.5° of ICtCp hue at two to four times white; Camera Raw 19.0.1 keeps those pixels'
+/// hue at every brightness (docs/records/hdr-stage1-results.md#hue-above-white).
+pub fn channels_above_white(p: [f32; 3], q: [f32; 3], curve: impl Fn(f32) -> f32) -> [f32; 3] {
+    let top = q.into_iter().fold(0f32, f32::max);
+    let t = smoothstep(CHANNELS[0], CHANNELS[1], top.max(1e-12).log2());
+    if t <= 0. {
+        return q;
+    }
+    std::array::from_fn(|c| q[c] + t * (curve(p[c].max(0.)) - q[c]))
+}
+
+/// Hermite smoothstep from 0 at `a` to 1 at `b`.
+pub(super) fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 /// The furthest an ordinary curve's twelve log2 ratios to ACR3 may be from the fitted
 /// curves' (Mahalanobis distance). The fitted curves are within 4.2; the synthetic
 /// gamma and steep filmic curves that the fit misses are at 4.3 and above.
@@ -179,6 +206,35 @@ mod tests {
         assert!(
             (low / super::super::default_tone_at(0.02) - 1.).abs() < 0.02,
             "{low}"
+        );
+    }
+
+    /// Below half white an ordinary curve renders RGBTone's way, from white up each
+    /// channel through the curve: on the extension's rising slope that keeps a warm
+    /// color's green under RGBTone's, which moved it toward yellow.
+    #[test]
+    fn ordinary_curves_take_each_channel_through_the_curve_above_white() {
+        let points = super::super::default_tone();
+        let tone = HdrTone::ordinary(&points).unwrap();
+        let curve = |x: f32| tone.evaluate(&points, x);
+        let dim = [0.1, 0.05, 0.02];
+        let q = super::super::rgb_tone(dim, curve);
+        assert_eq!(channels_above_white(dim, q, curve), q);
+        let warm = [1.2, 0.6, 0.2];
+        let q = super::super::rgb_tone(warm, curve);
+        let got = channels_above_white(warm, q, curve);
+        assert_eq!(got, warm.map(curve));
+        assert!(got[1] / got[0] < q[1] / q[0], "{got:?} {q:?}");
+        // Between half white and white the two blend.
+        let mid = [0.35, 0.2, 0.1];
+        let q = super::super::rgb_tone(mid, curve);
+        let top = q.into_iter().fold(0f32, f32::max);
+        assert!((0.5..1.).contains(&top), "{top}");
+        let got = channels_above_white(mid, q, curve);
+        let own = curve(mid[1]);
+        assert!(
+            got[1] > q[1].min(own) && got[1] < q[1].max(own),
+            "{got:?} {q:?} {own}"
         );
     }
 

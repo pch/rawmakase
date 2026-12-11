@@ -178,7 +178,10 @@ const DEHAZE_MEASURED: f32 = -0.5;
 /// been measured against Camera Raw (docs/records/hdr-stage1-results.md). An edit
 /// with HDR off, or with nothing but measured adjustments, passes.
 ///
-/// Measured: white balance, Exposure, Contrast, Shadows, Whites up to +50, Blacks, the HDR limit,
+/// Measured: white balance, Exposure, Contrast, Shadows, Highlights (positive saturating
+/// under the sensor's white, negative the SDR rule's pull: both render though further
+/// from Camera Raw above white than SDR is below it, docs/records/hdr-stage1-results.md#decisions),
+/// Whites up to +50, Blacks, the HDR limit,
 /// Color Grading (the SDR curves in a domain that compresses the HDR range),
 /// the post-crop vignette (without a darkening vignette's Highlights) and grain,
 /// the master point curve, the channels' point curves (also those whose last point is
@@ -278,7 +281,7 @@ fn check(r: &super::recipe::Recipe, fold: bool) -> Result<()> {
 fn unmeasured(r: &super::recipe::Recipe) -> Option<&'static str> {
     // The SDR rendition's sliders are not here: they never change the master (Camera
     // Raw 18.7's is bit-identical with each at ±50), so it renders with them set.
-    let unmeasured: [(&'static str, bool); 8] = [
+    let unmeasured: [(&'static str, bool); 7] = [
         // A converted negative renders as a print (the engine's `renders_as_print`):
         // without the profile's tone curve and the default white point and black, with
         // a shoulder that brings its highlights down to white. What a print renders
@@ -289,9 +292,6 @@ fn unmeasured(r: &super::recipe::Recipe) -> Option<&'static str> {
         // percentile predicts to 0.17 stop; above +50 that error grows past the HDR
         // tolerances (docs/records/hdr-stage1-results.md#whites).
         ("Whites above +50", r.whites > POSITIVE_WHITES_MEASURED),
-        // Camera Raw's HDR Highlights levels off (negative) or fades (positive) above
-        // white, unlike the SDR-trained rule; Shadows renders as in SDR.
-        ("Highlights", r.highlights != 0.),
         // A point curve whose last point is left of white continues from it along its
         // slope, as Camera Raw's does; measured up to a value at white of
         // `LEFT_END_MEASURED` (docs/records/hdr-stage1-results.md#tone-curves).
@@ -333,8 +333,9 @@ fn unmeasured(r: &super::recipe::Recipe) -> Option<&'static str> {
 /// Exposure, Contrast, Shadows, Texture, Color, Sharpness and Noise. Camera Raw 18.7's
 /// HDR Whites and Blacks in a mask follow neither the SDR mask's curves nor the global
 /// sliders' (docs/records/hdr-stage1-results.md#masks); SDR's Hue rotation is further
-/// from Camera Raw's above white than the SDR rendition is below it; Highlights has no
-/// HDR rendering globally. A mask's Saturation, Clarity and Dehaze are bounded
+/// from Camera Raw's above white than the SDR rendition is below it; the global
+/// Highlights' HDR rendering was measured without masks. A mask's Saturation, Clarity
+/// and Dehaze are bounded
 /// ([`masked_saturation_measured`], [`masked_clarity_measured`],
 /// [`masked_dehaze_measured`]).
 fn unrendered_mask_slider(a: &crate::model::masks::LocalAdjust) -> Option<&'static str> {
@@ -841,8 +842,7 @@ mod tests {
         assert!(check_recipe(&defringe).is_ok());
         defringe.effects.monochrome = true;
         assert!(check_recipe(&defringe).is_ok());
-        let unmeasured: [fn(&mut Recipe); 7] = [
-            |r| r.highlights = 0.1,
+        let unmeasured: [fn(&mut Recipe); 6] = [
             |r| {
                 r.effects.vignette = -0.3;
                 r.effects.vignette_highlights = 0.4;
@@ -955,16 +955,10 @@ mod tests {
             check_recipe(&edit).unwrap();
         }
         type Change = fn(&mut CameraProfile);
-        let refused: [(Change, &str); 2] = [
-            (
-                |p| p.enhanced.as_mut().unwrap().clarity = 0.6,
-                "Clarity beyond ±50, which the look sets",
-            ),
-            (
-                |p| p.enhanced.as_mut().unwrap().highlights = -0.12,
-                "Highlights, which the look sets",
-            ),
-        ];
+        let refused: [(Change, &str); 1] = [(
+            |p| p.enhanced.as_mut().unwrap().clarity = 0.6,
+            "Clarity beyond ±50, which the look sets",
+        )];
         for (change, reason) in refused {
             let mut edit = r.clone();
             let mut p = color.clone();
@@ -978,7 +972,7 @@ mod tests {
         // A look's Clarity is added to the user's once: checked before the recipe is
         // resolved, or after it without adding it again.
         let mut both = r.clone();
-        let mut p = color;
+        let mut p = color.clone();
         p.enhanced.as_mut().unwrap().clarity = 0.1;
         both.profile = Some(Arc::new(p));
         both.effects.clarity = 0.35;
@@ -988,11 +982,25 @@ mod tests {
         check_resolved_recipe(&resolved).unwrap();
         both.effects.clarity = 0.45;
         assert!(check_recipe(&both).is_err());
-        // The user's own Highlights is named as the user's.
+        // The user's own setting is named as the user's.
         let mut own = r.clone();
-        own.highlights = 0.1;
+        own.effects.clarity = 0.6;
         let error = check_recipe(&own).unwrap_err().to_string();
-        assert_eq!(error, "Highlights is not supported in HDR yet");
+        assert_eq!(error, "Clarity beyond ±50 is not supported in HDR yet");
+        // Highlights renders at either sign, the user's or a look's (Adobe Landscape's
+        // −12).
+        own.effects.clarity = 0.;
+        for highlights in [-1., -0.1, 1.] {
+            own.highlights = highlights;
+            check_recipe(&own).unwrap();
+        }
+        for highlights in [-0.12, 0.12] {
+            let mut look = r.clone();
+            let mut p = color.clone();
+            p.enhanced.as_mut().unwrap().highlights = highlights;
+            look.profile = Some(Arc::new(p));
+            check_recipe(&look).unwrap();
+        }
         // A look with Profile Amount renders at every amount.
         r.profile = Some(Arc::new(CameraProfile::creative_for_test(&m)));
         for amount in [0., 0.5, 1., 1.5, 2.] {

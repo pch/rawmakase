@@ -12,6 +12,13 @@ pub(crate) const XYZ_TO_PRO: Matrix = [
     [-0.544599, 1.508167, 0.020535],
     [0., 0., 1.211813],
 ];
+/// Stops above scene value 1 over which an ordinary profile's linear look table's hue
+/// shift fades out in HDR ([`Table::apply_hdr`]).
+pub const HDR_TABLE_FADE: f32 = 2.;
+/// Through that fade, the least share of the held result each channel keeps: with a fade
+/// of [`HDR_TABLE_FADE`] stops no channel then falls as the light brightens (the margin
+/// is 0.063 at its narrowest; 0.4 would let one fall).
+pub const HDR_TABLE_FLOOR: f32 = 0.45;
 pub const PRO_TO_RGB: Matrix = [
     [2.034075, -0.727334, -0.306742],
     [-0.228813, 1.231731, -0.002918],
@@ -352,6 +359,29 @@ impl Table {
         }
     }
     fn apply(&self, rgb: [f32; 3], other: Option<&Table>, weight: f32) -> [f32; 3] {
+        self.apply_faded(rgb, other, weight, false)
+    }
+    /// [`Self::apply`] as an ordinary profile's table renders in HDR. Above scene value
+    /// 1, past a linear table's last value slice, its hue shift fades out over
+    /// [`HDR_TABLE_FADE`] stops in place of holding the top slice's: held, it moved
+    /// bright warm light toward yellow, up to 4° of ICtCp hue where Camera Raw 19.0.1
+    /// keeps it (docs/records/hdr-stage1-results.md#hue-above-white). Channel by channel
+    /// the result goes from the held one to the hue-unshifted one (the saturation and
+    /// value scales kept, so a table that takes the color out keeps it out), each
+    /// channel at least [`HDR_TABLE_FLOOR`] of the held one, so no channel falls as the
+    /// light brightens and the brightness order survives any per-channel curve after.
+    /// An sRGB-encoded table (a camera-matching profile's) holds its top slice, as
+    /// measured (docs/records/hdr-stage1-results.md#srgb-encoded-tables).
+    fn apply_hdr(&self, rgb: [f32; 3]) -> [f32; 3] {
+        self.apply_faded(rgb, None, 0., true)
+    }
+    fn apply_faded(
+        &self,
+        rgb: [f32; 3],
+        other: Option<&Table>,
+        weight: f32,
+        fade: bool,
+    ) -> [f32; 3] {
         let rgb = rgb.map(|v| v.max(0.));
         let max = rgb.into_iter().fold(0f32, f32::max);
         let min = rgb.into_iter().fold(f32::INFINITY, f32::min);
@@ -375,6 +405,26 @@ impl Table {
                 delta[c] = delta[c] * (1. - weight) + b[c] * weight;
             }
         }
+        let held = Self::shifted(h, sat, v, delta, encoded);
+        let w = if fade && !self.srgb {
+            hdr_tone::smoothstep(0., HDR_TABLE_FADE, max.max(1e-12).log2())
+        } else {
+            0.
+        };
+        if w <= 0. {
+            return held;
+        }
+        // Per channel, not by hue in HSV: a fading hue moved a color's luminance at a
+        // given value, and keeping its luminance could multiply a near-blue's blue many
+        // times over.
+        let unshifted = Self::shifted(h, sat, v, [0., delta[1], delta[2]], encoded);
+        std::array::from_fn(|c| {
+            held[c] + w * (unshifted[c].max(HDR_TABLE_FLOOR * held[c]) - held[c])
+        })
+    }
+    /// HSV `h`, `sat`, `v` (in the table's value encoding) through `delta`: its hue
+    /// shift in degrees and its saturation and value scales.
+    fn shifted(h: f32, sat: f32, v: f32, delta: [f32; 3], encoded: bool) -> [f32; 3] {
         let h = (h + delta[0] / 360.).rem_euclid(1.) * 6.;
         let s = (sat * delta[1]).clamp(0., 1.);
         // Preserve scene headroom beyond the SDR table domain instead of truncating highlights.
@@ -793,8 +843,11 @@ impl CameraProfile {
     /// [`Self::finish`] for an HDR render with `tone` (from [`Self::hdr_tone`]): nothing
     /// is clipped at white. An HDR profile's look table works on overrange-encoded
     /// values and its curve maps them, as the DNG SDK renders it; an ordinary
-    /// profile's table keeps the values above white it scales, and its curve is the
-    /// measured extension. Both curves apply DNG RGBTone fashion.
+    /// profile's table keeps the values above white it scales, a linear one's hue shift
+    /// fading out above scene value 1 ([`Table::apply_hdr`]), and its curve is the
+    /// measured extension. An HDR profile's curve applies DNG RGBTone fashion; an
+    /// ordinary one's so below white and channel by channel above it
+    /// ([`hdr_tone::channels_above_white`]).
     ///
     /// A look's table applies after the profile's, on overrange-encoded values, and
     /// its curve after the profile's, by `look` (from [`Self::hdr_look`]).
@@ -809,7 +862,7 @@ impl CameraProfile {
             p = if self.is_hdr() {
                 table.apply_overrange(p, None, 0.)
             } else {
-                table.apply(p, None, 0.)
+                table.apply_hdr(p)
             };
         }
         if let Some(enhanced) = &self.enhanced {
@@ -821,7 +874,11 @@ impl CameraProfile {
                 let e = p.map(|v| overrange::encode(v.max(0.)));
                 rgb_tone(e, |x| self.overrange_curve(x)).map(overrange::decode)
             }
-            tone => rgb_tone(p.map(|v| v.max(0.)), |x| tone.evaluate(&self.tone, x)),
+            tone => {
+                let p = p.map(|v| v.max(0.));
+                let curve = |x: f32| tone.evaluate(&self.tone, x);
+                hdr_tone::channels_above_white(p, rgb_tone(p, curve), curve)
+            }
         };
         let p = match (&self.enhanced, look) {
             (Some(enhanced), Some(look)) => look.apply(enhanced.curve(), p),
@@ -1021,6 +1078,16 @@ impl CameraProfile {
             srgb: true,
         });
         self
+    }
+    /// [`Self::with_test_srgb_look`] with its look table linearly encoded, as Adobe
+    /// Standard's are, for GPU tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_test_linear_look(self) -> Self {
+        let mut profile = self.with_test_srgb_look();
+        if let Some(look) = &mut profile.look {
+            look.srgb = false;
+        }
+        profile
     }
     /// This profile with linearly encoded 3D hue/saturation tables and a 3D look table,
     /// which an HDR profile looks up on overrange-encoded values, for GPU tests. As in

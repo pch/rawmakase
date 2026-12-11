@@ -2854,6 +2854,28 @@ fn hdr_recipes(image: &crate::camera_data::CameraImage) -> Vec<Recipe> {
             exposure: 0.6,
             ..base.clone()
         },
+        // Positive Highlights, the rule's lift saturating under the sensor's white above
+        // white (`hdr_highlights`), alone and with Shadows.
+        Recipe {
+            highlights: 0.5,
+            ..base.clone()
+        },
+        Recipe {
+            highlights: 1.,
+            shadows: 0.4,
+            exposure: -0.5,
+            ..base.clone()
+        },
+        // Negative Highlights, the rule's pull as in SDR, alone and with Exposure.
+        Recipe {
+            highlights: -1.,
+            ..base.clone()
+        },
+        Recipe {
+            highlights: -0.5,
+            exposure: 0.8,
+            ..base.clone()
+        },
     ];
     // Contrast, positive and negative, Levels, the point and parametric curves, and all
     // of them together, after the profile's finish.
@@ -3001,6 +3023,8 @@ fn hdr_recipes(image: &crate::camera_data::CameraImage) -> Vec<Recipe> {
         // An ordinary profile's sRGB-encoded 3D look table, as camera-matching
         // profiles have.
         with(profile.clone().with_test_srgb_look()),
+        // A linear one, as Adobe Standard's: its hue shift fades above scene value 1.
+        with(profile.clone().with_test_linear_look()),
         // An HDR profile's, as Nikon's Camera Standard HDR has: on the overrange
         // encoding.
         with(profile.clone().with_test_srgb_look().as_hdr_for_test()),

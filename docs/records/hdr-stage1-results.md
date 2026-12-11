@@ -768,6 +768,89 @@ did with the refusal lifted. It meets the [acceptance rule](#decisions) on both 
 camera-matching HDR profiles for Nikon (Camera Standard, Flat and Monochrome HDR) and
 Panasonic (Standard, Flat and Monochrome HDR v2) bodies, and render by the same rule.
 
+### Hue above white
+
+Measured 2026-12-09 on the Highlights captures (Lightroom Classic 16.0.1, Camera Raw
+19.0.1, Adobe Standard, HDR limit 4, 1/8 size): 13 public photos and 50 private ones
+at Exposure 0, and the exposure sweep's 16 at −2 and +2. Hue is the ICtCp hue
+angle (BT.2100, graphics white at 203 cd/m²), RAWmakase's minus Camera Raw's, positive
+toward yellow, on saturated warm light (red the largest P3 channel, saturation above
+0.25) that Camera Raw renders above white; medians over photos of each photo's median.
+
+RAWmakase rendered bright warm light yellower than Camera Raw (orange toward yellow, red
+toward orange), more the brighter it was: +1.5° at 1–1.5 times white, +2.7° at 1.5–2.5,
++4.2° at 2.5–4 and +5.8° above 4 at Highlights 0, the same at −100 and +100 (where SWG
+puts more of the frame up there). It was neither Highlights nor the sensor's clipping:
+the same pixels at Exposure −2, 0 and +2 (Exposure is a gain on the same raw values)
+were +0.2°, +1.2° and +7.5° off where Camera Raw renders them at 0.5–1 times white at
+Exposure 0, so it followed the rendered brightness. Two stages bend it, both found by
+undoing them on RAWmakase's renders and re-applying them other ways (Adobe Standard's
+curve is the measured ACR3 extension alone and its table is read from the DCP, so both
+undo exactly, to 10^-16):
+
+- **The profile's curve.** RAWmakase applied the ordinary curve's HDR extension DNG
+  RGBTone fashion, as SDR does: the largest and smallest channel through the curve, the
+  middle one keeping its place between them. Above white the extension rises faster
+  than the scene (scene 1 renders at 2.7, 4 at 21), and there RGBTone puts the middle
+  channel (green, in warm light) above where the curve takes it. Camera Raw takes each
+  channel through the curve above white: RGBTone below half white, each channel's own
+  value at white and above, blended between by RGBTone's largest channel
+  (`hdr_tone::channels_above_white`), halves the error. Doing so in BT.2020 or P3 in
+  place of ProPhoto helps warm light a little more but costs luminance and other hues.
+- **The look table.** Above scene value 1, past the table's last value slice, RAWmakase
+  held the top slice. With the curve fixed, pixels whose largest channel is at most 1
+  were +0.3° off and those above it +3.0°. Fading the table's hue shift out over two
+  stops above 1 (`HDR_TABLE_FADE`) removes it; over one stop the brightest light is
+  closer still (−0.1° above 2.5 times white at Highlights 0) but +100's luminance above
+  white is 0.02 stop further off, over three stops less of the hue is fixed. Fading the
+  saturation and value scales too scores the same on these photos (Adobe Standard's top
+  slices only shift hue) but is wrong elsewhere, as review found: the saturation fade
+  brought the color back into the 912 installed camera Monochrome profiles, which take it
+  out in their look table, and both fades move luminance at a given value, so brighter
+  light could come out darker (in 6,274 of the 8,808 installed ordinary profiles' tables,
+  on saturated colors; the value scale's where a top slice brightens by about 2.5 or
+  more). Fading the hue shift alone and keeping the held slice's luminance wasn't
+  enough either: near blue, whose ProPhoto luminance weight is 0.00009, keeping it
+  multiplied a channel up to 13.5 times (over 1.5 times in 7,478 tables), and the
+  profile's curve after reversed brightness (by up to 0.11 stop on installed tables,
+  3.8 stops on a review's table shifting hue 60°). So channel by channel the result
+  goes from the held one to the hue-unshifted one (`HDR_TABLE_FLOOR`), each channel at
+  least 0.45 of the held one: with the two-stop fade no channel then falls as the light
+  brightens (0.40 would let one), and brightness keeps its order through any curve
+  applied channel by channel. Only linear tables fade, Adobe Standard's, which were
+  measured; an sRGB-encoded table, a camera-matching profile's, holds its top slice as
+  before ([sRGB-encoded tables](#srgb-encoded-tables)). Through the fade and the curve
+  final luminance then falls in no installed table (the per-channel fade on
+  sRGB-encoded tables still fell by up to 0.03 stop on two Monochrome filter profiles,
+  where the curve is still RGBTone's). On these photos it scores as the full fade: warm
+  hue +0.57° at Highlights 0 and luminance above white within 0.01 stop at −100, 0 and
+  +100.
+
+On the renders themselves (Highlights 0; +100 with SWG; −100 today's rule):
+
+| Highlights | Rendering | Warm hue | Above 2.5× white | \|Hue\|, every saturated color | Luminance above white | Below white |
+| --- | --- | --- | --- | --- | --- | --- |
+| −100 | RGBTone, top slice held | +2.33° | +4.37° | 3.83° | 0.199 | 0.104 |
+| −100 | channels above white, table faded | +0.87° | +2.33° | 1.80° | 0.181 | 0.104 |
+| 0 | RGBTone, top slice held | +2.56° | +5.08° | 3.37° | 0.034 | 0.054 |
+| 0 | channels above white, table faded | +0.57° | +1.50° | 1.64° | 0.025 | 0.054 |
+| +100 | RGBTone, top slice held | +1.76° | +3.18° | 3.40° | 0.168 | 0.115 |
+| +100 | channels above white, table faded | +0.16° | −0.03° | 2.15° | 0.177 | 0.115 |
+
+Luminance is the median absolute log2 difference (stops). Below white nothing changes.
+At +100 RAWmakase stays darker than Camera Raw above white (median −0.13 stop before,
+−0.16 after): the colors keep more saturation for the same largest channel.
+
+Rendered with the change (79 photos at −100, 0 and +100, and the sweep at −2): warm
+light above 4 times white is +1.0° off at Highlights 0 (+5.8° before) and +0.1° at +100
+(+3.3°); the brightest 1% of each photo's warm light +0.6° (+5.0°) and −0.6° (+2.2°).
+The same pixels at Exposure −2, 0 and +2 are +0.2°, +1.2° and +1.2° off (+7.5° at +2
+before). At Highlights 0 the luminance error above white is 0.026 stop (0.035 before).
+At +100 the sweep's scores hold on the public photos (validation 0.121 / 0.273 against
+0.118 / 0.259 at Exposure 0, holdout 0.090 / 0.192 against 0.090 / 0.172) and the
+private photos lose 0.02 stop at the median (0.167 / 0.387 against 0.148 / 0.339 on
+their 42 renders with light above white), the darker saturated light above.
+
 ### Red Eye
 
 Camera Raw 18.7 rendered a synthetic eye probe (red pupils and glowing pet pupils on
@@ -1105,6 +1188,143 @@ photos), the per-level tables instead of the rule (0.328 / 0.861), or fading pos
 Highlights above white or white's level (above white 0.171 / 0.381 at +50 at best). It
 needs the rule's gain at and above white fitted to HDR targets, which these captures now
 give for 10 scenes; that is the SDR rule's own top end, not an HDR-only change.
+
+Re-examined on 2026-12-09 with Camera Raw 19.0.1 (Lightroom Classic 16.0.1) captures of
+the 16 photo renders at Highlights −100, −50, +50 and +100, HDR and SDR. Ten reshapings
+of the rule's gain were rendered through RAWmakase and scored as above, their parameters
+chosen on the seven validation scenes and checked once on the six holdout photos. One
+holds on both: positive Highlights reshaped per pixel on its own level (log2 scene
+luminance at the recipe's Exposure; graphics white is about −1.1 there). Over the stop
+above white the rule's lift `s·G` fades into `room·tanh(s^0.8·1.1·G / room)`, `room`
+being the distance to 0.1 stop under the photo's sensor white (`develop::hdr_highlights`):
+Camera Raw's HDR lift converges under a ceiling a little below the sensor's white
+whatever the slider, and +50 lifts nearly as much as +100 there. Above white, at full
+size (15 of the 16 photos have light there):
+
+| Highlights | The rule | Saturating lift | SDR below white |
+| --- | --- | --- | --- |
+| +50 | 0.087 / 0.397 | 0.084 / 0.172 | 0.015 / 0.046 |
+| +100 | 0.189 / 0.671 | 0.133 / 0.243 | 0.030 / 0.088 |
+
+At the capture's reduced size it holds on each set: validation +50 0.087 / 0.454 →
+0.072 / 0.189 and +100 0.190 / 0.700 → 0.122 / 0.270, holdout +50 0.083 / 0.286 →
+0.079 / 0.265 and +100 0.116 / 0.351 → 0.107 / 0.188. Below white the HDR render stays
+within 0.002 stop of the SDR one. What it leaves:
+
+- **Just above white** the lift is still 0.2–0.5 stop under Camera Raw's on some
+  photos. A fixed boost there helps some and nearly doubles the holdout's p95 at +100:
+  the amount depends on the photo.
+- **Negative Highlights** gains nothing from any reshaping on both sets. Its large
+  errors are the SDR rule's own on dark scenes, where Camera Raw pulls 1.3 to 2 times as
+  hard from 4 stops under white, in SDR too.
+
+The same day, 9 of these photos (the 6 validation scenes but the HDRMerge one, and the
+Nikon Z50 II, Fujifilm X100V and Sony A7R IV of the holdout) were captured again at
+Exposure −2 and +2 (default and Highlights ±100, HDR and SDR). Camera Raw's +100 lift
+stops under a ceiling that moves with Exposure, as the sensor's white does: at −2 it
+lifts what lies a stop and a half under white to about white and no further (+1.15 a
+stop and a half under, +0.48 half a stop under, +0.09 at white; the rule lifts +1.7 to
++2.8), at the photo's own exposure it converges 2.5 to 3.3 stops above white, and at +2
+nothing is held back under the HDR limit (the rule is within 0.15 stop at every level).
+Faded in over the stop above white, the saturating lift does almost nothing at −2,
+where the rule's overshoot starts under white; faded in over the stop under 1.5 stops
+below the sensor's white instead, it moves with the ceiling (−1.2 and −1.8 score within
+0.006 stop of −1.5). At the capture's reduced size, +100, above white:
+
+| Exposure, photos | The rule | Faded in above white | Faded in under the sensor's white | SDR below white |
+| --- | --- | --- | --- | --- |
+| −2, validation (2 with light above white) | 2.330 / 2.499 | 2.027 / 2.187 | 0.055 / 0.065 | 0.048 / 0.248 |
+| 0, validation | 0.190 / 0.700 | 0.122 / 0.270 | 0.118 / 0.259 | 0.030 / 0.085 |
+| 0, holdout | 0.116 / 0.351 | 0.107 / 0.188 | 0.090 / 0.172 | 0.033 / 0.102 |
+| +2, validation | 0.081 / 0.332 | 0.076 / 0.344 | 0.081 / 0.329 | 0.016 / 0.063 |
+| +2, holdout | 0.058 / 0.157 | 0.058 / 0.191 | 0.058 / 0.157 | 0.032 / 0.095 |
+
+At +50 (Exposure 0) validation goes from 0.072 / 0.189 to 0.067 / 0.185 and holdout from
+0.079 / 0.265 to 0.088 / 0.168. HDR below white stays within 0.006 stop of SDR below
+white at every Exposure. Camera Raw's −100, on the other hand, follows the photo's own
+range at every Exposure, as the rule does, and is off by the same factor per photo at
+each: no reshaping by level helped it (a pull saturating above a floor, fixed or from
+the sensor's white: validation −100 0.098 → 0.124–0.138 at Exposure 0).
+
+The rule's colour check, measured the same day with the [hue fix above
+white](#hue-above-white) in place: the mean ΔE_ITP (BT.2124, white at 203 cd/m²) of
+each +100 render against Camera Raw's, less the default render's, its median over
+photos, HDR against SDR (the rule allows HDR 1 more). The private photos are 50 at
+Exposure 0 and 7 in the sweep:
+
+| Exposure | Validation | Holdout | Private |
+| --- | --- | --- | --- |
+| −2 | 2.02 against 2.70 | 1.46 against 1.44 | 4.34 against 4.68 |
+| 0 | 2.75 against 0.65 | 1.55 against 0.52 | 1.97 against 1.48 |
+| +2 | 2.78 against 0.31 | 0.62 against 0.20 | 7.46 against 3.23 |
+
+At Exposure 0 that misses by 1.10 on validation and barely (0.02) on holdout, and
+holds on the private photos; at −2 it holds, at +2 it misses but on holdout. The
+luminance checks with the hue fix, at Exposure 0: above white validation 0.121 / 0.273
+against SDR's 0.030 / 0.085 below white, holdout 0.090 / 0.192 against 0.033 / 0.102,
+private 0.167 / 0.387 against 0.075 / 0.202 (2 to 4 times); below white within 0.005
+stop of SDR, and within 0.01 at every Exposure but the private photos' +2 (0.017).
+
+**Decision, 2026-12-09: positive Highlights renders in HDR with the saturating lift,
+faded in under the sensor's white; negative Highlights stays refused**
+([Decisions](#decisions)). Both need the rule's gain at and above white fitted to HDR
+targets.
+
+Negative Highlights, scored the same day with the hue fix (the SDR rule's pull
+unchanged, as every candidate above was worse): above white against SDR below white
+(stops, median / p95), and the color it adds (mean ΔE_ITP, HDR against SDR):
+
+| Exposure, photos | −100 above white | SDR below white | Color added |
+| --- | --- | --- | --- |
+| −2, validation (2 with light above white) | 0.219 / 0.285 | 0.061 / 0.232 | 0.89 against 1.00 |
+| −2, private (3) | 1.156 / 1.202 | 0.097 / 0.585 | 2.30 against 1.84 |
+| 0, validation | 0.097 / 0.269 | 0.038 / 0.136 | 0.50 against 0.53 |
+| 0, holdout | 0.155 / 0.231 | 0.023 / 0.114 | 0.52 against 0.53 |
+| 0, private (42) | 0.249 / 0.495 | 0.067 / 0.250 | 1.40 against 1.42 |
+| +2, validation | 0.107 / 0.347 | 0.039 / 0.070 | 1.73 against 0.38 |
+| +2, holdout | 0.170 / 0.352 | 0.018 / 0.040 | 1.10 against 0.29 |
+| +2, private | 0.275 / 0.611 | 0.094 / 0.289 | 1.83 against 2.31 |
+
+At −50 (Exposure 0) above white is validation 0.049 / 0.155 against 0.018 / 0.062,
+holdout 0.083 / 0.121 against 0.012 / 0.052 and private (14) 0.117 / 0.224 against
+0.025 / 0.095, its color within 0.05 of SDR's. Below white it is within 0.01 stop of
+SDR at every Exposure but the private photos' ±2 (−0.023 and +0.027). Above white it
+has no bias on the public and private photos (at −100 it pulls harder than Camera Raw
+on half and softer on half, the median off by +0.012 and −0.020 stop) and is softer
+on the night scenes (+0.137): the miss is each photo's own strength, as for positive
+Highlights.
+
+**Decision, 2026-12-09 (later): negative Highlights renders too, as an exception to the
+rule** ([Decisions](#decisions)). Its color passes at the photo's own exposure, below
+white it is SDR's, and above white it is 2 to 7 times SDR's error, as positive
+Highlights is.
+
+In review the same day, the fade from the rule's lift to the saturated lift turned out
+to render a brighter pixel darker where the rule lifted the fade's start past the
+ceiling (`G` above about 2.4 stops at +100): the rendered level fell by 0.24 stop across
+the fade at 2.4 and 0.55 at 2.8, and under the fade the rule could pass the ceiling. The
+rule's +100 gain passes 2.4 stops on 4 of the 99 curves of the public and private photos
+at Exposure 0 and 7 of the 90 of the night shots. No fade kept to its stop avoids it,
+as its start is then above the ceiling and its end under it. Now, under the knee, the
+rule's lift is held softly under the level the knee renders to (`x / (1 + x^16)^(1/16)`
+of the room to it, the rule itself up to half of it), and over the fade it is raised to
+the saturated lift only where that is higher. Both rise with the level and the fade only
+raises, so the rendered level never falls (checked up to gains of 8 stops) and never
+passes the ceiling. Holding the rule under the saturated lift itself fixed it too, but
+took more of the lift Camera Raw keeps on night scenes. At +100, Exposure 0, above
+white:
+
+| Photos | Before | Held under the saturated lift | Held under the knee's level |
+| --- | --- | --- | --- |
+| Validation | 0.121 / 0.273 | 0.129 / 0.277 | 0.119 / 0.273 |
+| Holdout | 0.090 / 0.192 | 0.090 / 0.203 | 0.102 / 0.199 |
+| Private (42) | 0.167 / 0.387 | 0.241 / 0.411 | 0.150 / 0.287 |
+
++50 and Exposure −2 and +2 are unchanged (within 0.002 stop), below white too, and the
+color it adds is within 0.02 ΔE_ITP of before. Rebased on main of 2026-12-10 and with
+the look table's per-channel fade ([hue above white](#hue-above-white)), +100 at
+Exposure 0 is the same: validation 0.119 / 0.273, holdout 0.102 / 0.199 and private
+0.150 / 0.287.
 
 ### Validation
 
@@ -2268,6 +2488,19 @@ stay refused.
   difference), and the mean ΔE_ITP compares what the control adds to the default
   render's, within 1 ([Presence](#presence)). Controls rendered before this decision are not
   re-scored by it.
+- **Positive Highlights renders though it misses that rule** (2026-12-09). Above white
+  it is 2 to 5 times SDR's error below white on the public photos, and at +100 the
+  colour it adds misses SDR's by 1.10 ΔE_ITP on the validation photos (0.02 on
+  holdout, within on private ones), but the saturating lift more than halves the SDR
+  rule's p95 there at +50 and +100 and changes nothing below white
+  ([Highlights and Shadows](#highlights-and-shadows)). A master refused for it loses
+  more than it renders wrong.
+- **Negative Highlights renders though it misses that rule** (2026-12-09). It is the
+  SDR rule's pull, unchanged: above white 2 to 7 times SDR's error below white at
+  −50 and −100, without a bias on average, while the color it adds is within SDR's at
+  the photo's own exposure and below white it is SDR's
+  ([Highlights and Shadows](#highlights-and-shadows)). As for positive Highlights, a
+  master refused for it loses more than it renders wrong.
 - **The SDR rendition is the edit with HDR off.** Camera Raw's own is a local tone
   map of the HDR master ([SDR rendition](#sdr-rendition)); the SDR rendition sliders
   never change the master, which renders with them; the SDR rendition doesn't render

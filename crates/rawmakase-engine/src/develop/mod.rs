@@ -22,6 +22,7 @@ mod export_image;
 mod geometry;
 pub mod gpu;
 pub mod guided;
+mod hdr_highlights;
 mod image_space;
 mod laplacian;
 mod local_tone;

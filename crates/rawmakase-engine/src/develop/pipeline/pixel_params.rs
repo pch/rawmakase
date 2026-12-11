@@ -93,6 +93,9 @@ pub(crate) mod slot {
         // blend fractions for each sign combination, then the four uniform log2 shifts.
         // All 0 without one: nothing is blended or shifted.
         PAIR: 16,
+        // An HDR master's positive Highlights near and above white
+        // (`hdr_highlights::HdrHighlights`): 1, its ceiling and its knee, or 0 for none.
+        HDR_HIGHLIGHTS: 3,
         BASIC: 1,
         LEVELS: 3,
         // The measured parametric curve's table, or -1 (see `parametric::curve`).
@@ -189,13 +192,19 @@ pub(crate) fn wgsl_prelude() -> String {
              const SCENE_S: vec3<f32> = vec3(-1.0, {SLIDER_STEP:?}, {SLIDERS}.0);\n\
              const MASK_VALUES = array<f32, {}>({});\n\
              const LOCAL_FLOOR: f32 = {:?};\nconst LAPLACIAN_SIGMA: f32 = {:?};\n\
-             const PAIR_SAME_POWER: f32 = {:?};\nconst PAIR_OPPOSITE_RATE: f32 = {:?};\n",
+             const PAIR_SAME_POWER: f32 = {:?};\nconst PAIR_OPPOSITE_RATE: f32 = {:?};\n\
+             const HL_BOOST: f32 = {:?};\nconst HL_GAMMA: f32 = {:?};\n\
+             const HL_TANH_LIMIT: f32 = {:?};\nconst HL_RULE_KEPT: f32 = {:?};\n",
             MASK_VALUES.len(),
             MASK_VALUES.map(|v| format!("{v:?}")).join(", "),
             crate::develop::local_tone::FLOOR,
             crate::develop::local_tone::LAPLACIAN_SIGMA,
             crate::develop::local_tone_rule::PAIR_SAME_POWER,
-            crate::develop::local_tone_rule::PAIR_OPPOSITE_RATE
+            crate::develop::local_tone_rule::PAIR_OPPOSITE_RATE,
+            crate::develop::hdr_highlights::BOOST,
+            crate::develop::hdr_highlights::GAMMA,
+            crate::develop::hdr_highlights::TANH_LIMIT,
+            crate::develop::hdr_highlights::RULE_KEPT
         )
         + &{
             use crate::develop::scene_tone::hdr_whites::{GRID, IDENTITY_FROM, SAMPLES};
@@ -204,6 +213,7 @@ pub(crate) fn wgsl_prelude() -> String {
                 "const SCENE_H: vec3<f32> = vec3({first:?}, {step:?}, {SAMPLES}.0);\n\
                  const HDR_IDENTITY_FROM: f32 = {IDENTITY_FROM:?};\n\
                  const HDR_TONE: vec3<f32> = vec3({:?}, {:?}, {}.0);\n\
+                 const HDR_PER_CHANNEL: vec2<f32> = vec2({:?}, {:?});\nconst HDR_TABLE_FADE: f32 = {:?};\nconst HDR_TABLE_FLOOR: f32 = {:?};\n\
                  const LOOK_SLOPE: f32 = {:?};\nconst LOOK_BEND: f32 = {:?};\nconst LOOK_PEAK: f32 = {:?};\n\
                  const HDR_CONTRAST_SAMPLES: f32 = {}.0;\nconst HDR_CONTRAST_TOP: f32 = {:?};\nconst HDR_CURVE_CEILING: f32 = {:?};\nconst HDR_CURVE_HOLD: f32 = {:?};\n\
                  const HDR_MIX_VALUE: f32 = {:?};\nconst HDR_MIX_FADE: f32 = {:?};\nconst HDR_LUMINANCE_FADE: f32 = {:?};\nconst HDR_LUMINANCE_VALUE: f32 = {:?};\n\
@@ -212,6 +222,10 @@ pub(crate) fn wgsl_prelude() -> String {
                 HDR_TONE_FIRST,
                 HDR_TONE_STEP,
                 HDR_TONE_SAMPLES,
+                crate::camera_profiles::hdr_tone::CHANNELS[0],
+                crate::camera_profiles::hdr_tone::CHANNELS[1],
+                crate::camera_profiles::HDR_TABLE_FADE,
+                crate::camera_profiles::HDR_TABLE_FLOOR,
                 crate::camera_profiles::hdr_look::SLOPE,
                 crate::camera_profiles::hdr_look::BEND,
                 crate::camera_profiles::hdr_look::PEAK,
@@ -521,6 +535,9 @@ fn set_local(p: &mut PixelParams, local: &LocalToneMap) {
             .chain(pair.shifts)
             .collect();
         p.set(slot::PAIR, &values);
+    }
+    if let Some(h) = &local.hdr_highlights {
+        p.set(slot::HDR_HIGHLIGHTS, &[1., h.ceiling, h.knee]);
     }
 }
 fn set_rgb_table(p: &mut PixelParams, look: Option<&crate::camera_profiles::RgbLook>) {
