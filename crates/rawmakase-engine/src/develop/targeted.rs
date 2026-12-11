@@ -3,14 +3,17 @@
 //! control sees it (`quality::targeted_sample`), not from the screen, and a drag is
 //! shared among the sliders as the render weighs them for that color:
 //!
-//! - Tone Curve: the parametric region the pixel's curve input falls in.
+//! - Tone Curve: the parametric region the pixel's curve input falls in, or a
+//!   control point on the active point curve (RGB, Red, Green or Blue).
 //! - Color Mixer: each band's measured change to that color (the size of its ±100
 //!   tables there, which the slider scales).
 //! - The black & white mix: the two bands either side of the color's Oklab hue, as
 //!   the render interpolates them.
 //!
 //! The band most involved moves with the pointer and the others in proportion.
+use crate::color::curve::{CurveLut, Inserted, ToneCurve};
 use crate::develop::effects::EffectsRendering;
+use crate::model::panels::{Panel, PanelState};
 use crate::model::recipe::Recipe;
 
 /// The Color Mixer's bands, in slider order.
@@ -24,10 +27,22 @@ pub const REGIONS: [&str; 4] = ["Shadows", "Darks", "Lights", "Highlights"];
 /// pointer travel: 250 points take it from 0 to 100.
 pub const DRAG_RATE: f32 = 1. / 250.;
 
+/// The point curve channel names, in selector order.
+pub const CURVE_CHANNELS: [&str; 4] = ["RGB", "Red", "Green", "Blue"];
+
+/// Which curve in the Tone Curve panel is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurveMode {
+    /// The four-region parametric curve.
+    Parametric,
+    /// A point curve: 0 is RGB, 1–3 are Red, Green and Blue.
+    Point(usize),
+}
+
 /// What the tool adjusts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// The parametric curve's regions.
+    /// The Tone Curve panel's active curve (parametric or point).
     ToneCurve,
     /// One of the Color Mixer's HSL slider sets.
     Hsl(HslChannel),
@@ -56,12 +71,224 @@ impl HslChannel {
 /// A pixel as the controls the tool drives see it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TargetSample {
-    /// The parametric curve's input, 0–1.
+    /// The parametric curve's input luma, 0–1.
     pub tone: f32,
+    /// Encoded ProPhoto RGB entering the tone curves, 0–1.
+    pub curve_input: [f32; 3],
     /// Linear ProPhoto RGB where the color mixer works.
     pub mixer: [f32; 3],
     /// Oklab where the black & white mix takes the hue.
     pub color: [f32; 3],
+}
+
+/// The Rec. 601 luma of an encoded RGB triple (0–1), as the tone curves use it.
+pub fn curve_luma([r, g, b]: [f32; 3]) -> f32 {
+    (0.299 * r + 0.587 * g + 0.114 * b).clamp(0., 1.)
+}
+
+/// The input coordinate (0–1) of a pixel on `mode`, given its encoded ProPhoto
+/// RGB entering the tone curves (`curve_input`) and the current [`Recipe`].
+pub fn curve_input_value(curve_input: [f32; 3], mode: CurveMode, r: &Recipe) -> f32 {
+    match mode {
+        CurveMode::Parametric => curve_luma(curve_input),
+        CurveMode::Point(channel) => {
+            let (rgb, channels) = super::pipeline::point_curve_inputs(curve_input, r);
+            if channel == 0 {
+                curve_luma(rgb)
+            } else {
+                channels[(channel - 1).min(2)].clamp(0., 1.)
+            }
+        }
+    }
+}
+
+/// How close (in 0–1 input units) a targeted click on a point curve must be to
+/// an existing control point to drag that point rather than add a new one.
+const POINT_SNAP_DISTANCE: f32 = 5. / 255.;
+
+/// The point curve of `channel` (0 is RGB, 1–3 are Red, Green and Blue).
+fn point_curve(r: &Recipe, channel: usize) -> &ToneCurve {
+    match channel {
+        0 => &r.curve,
+        c => &r.effects.channels[(c - 1).min(2)],
+    }
+}
+
+/// Mutable reference to the point curve of `channel` (0 is RGB, 1–3 are Red,
+/// Green and Blue).
+fn point_curve_mut(r: &mut Recipe, channel: usize) -> &mut ToneCurve {
+    match channel {
+        0 => &mut r.curve,
+        c => &mut r.effects.channels[(c - 1).min(2)],
+    }
+}
+
+/// A targeted adjustment drag on a point curve (RGB, Red, Green or Blue):
+/// moves one control point vertically from its starting output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointCurveDrag {
+    /// 0 is RGB, 1–3 are Red, Green and Blue.
+    pub channel: usize,
+    /// Input coordinate of the dragged point (0–1).
+    pub input: f32,
+    /// Output coordinate of the dragged point (0–1) before this drag.
+    pub start_output: f32,
+    /// Index of the point in the curve while this drag is applied.
+    pub point_index: usize,
+    /// Whether this drag inserts a new point (rather than moving an existing one).
+    pub added: bool,
+}
+
+impl PointCurveDrag {
+    /// Resolves which point on `channel` a drag at `sample` moves, starting from
+    /// `start`.
+    pub fn new(channel: usize, sample: &TargetSample, start: &Recipe) -> Self {
+        let channel = channel.min(3);
+        let raw_x = curve_input_value(sample.curve_input, CurveMode::Point(channel), start);
+        let start_curve = point_curve(start, channel);
+        let snap = |v: f32| {
+            let v = v.clamp(0., 1.);
+            if start_curve.natural {
+                (v * 255.).round() / 255.
+            } else {
+                v
+            }
+        };
+        let x = snap(raw_x);
+        if let Some((i, pt)) = start_curve
+            .points
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| (p[0] - x).abs() <= POINT_SNAP_DISTANCE)
+            .min_by(|(_, a), (_, b)| (a[0] - x).abs().total_cmp(&(b[0] - x).abs()))
+        {
+            return Self {
+                channel,
+                input: pt[0],
+                start_output: pt[1],
+                point_index: i,
+                added: false,
+            };
+        }
+        let start_output = snap(CurveLut::new(start_curve).evaluate(x));
+        let mut probe = start_curve.clone();
+        match probe.insert([x, start_output]) {
+            Inserted::Added(i) => Self {
+                channel,
+                input: x,
+                start_output,
+                point_index: i,
+                added: true,
+            },
+            Inserted::Existing(i) | Inserted::Full(i) => Self {
+                channel,
+                input: start_curve.points[i][0],
+                start_output: start_curve.points[i][1],
+                point_index: i,
+                added: false,
+            },
+        }
+    }
+
+    /// Sets the dragged channel's point curve to `start`'s with the target point
+    /// moved vertically by `amount` (0–1 output units), and turns the Tone Curve
+    /// panel on when the curve changes.
+    pub fn apply(&self, start: &Recipe, amount: f32, r: &mut Recipe) {
+        let start_curve = point_curve(start, self.channel);
+        let raw_y = (self.start_output + amount).clamp(0., 1.);
+        let y = if start_curve.natural {
+            (raw_y * 255.).round() / 255.
+        } else {
+            raw_y
+        };
+        if self.added && (y - self.start_output).abs() < 1e-6 {
+            *point_curve_mut(r, self.channel) = start_curve.clone();
+            return;
+        }
+        r.panels.set(Panel::ToneCurve, PanelState::On);
+        let mut curve = start_curve.clone();
+        if self.added {
+            curve.insert([self.input, self.start_output]);
+        }
+        curve.move_point(self.point_index, [self.input, y]);
+        *point_curve_mut(r, self.channel) = curve;
+    }
+
+    /// The History step for a drag that left `r`.
+    pub fn step(&self, r: &Recipe) -> (String, String) {
+        let name = CURVE_CHANNELS[self.channel.min(3)];
+        let pt = point_curve(r, self.channel)
+            .points
+            .get(self.point_index)
+            .copied()
+            .unwrap_or([self.input, self.start_output]);
+        (
+            "Point Curve".to_owned(),
+            format!("{name} {:.0} → {:.0}", pt[0] * 255., pt[1] * 255.),
+        )
+    }
+}
+
+/// How a targeted adjustment drag moves its controls once the sample is in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TargetAction {
+    /// Slider weights: parametric regions, Color Mixer HSL, or B&W mix.
+    Sliders(TargetWeights),
+    /// A single control point on a point curve (RGB, Red, Green or Blue).
+    PointCurve(PointCurveDrag),
+}
+
+impl TargetAction {
+    /// Resolves how a drag for `target` (with `curve_mode` active in the Tone
+    /// Curve panel) moves controls at `sample`, starting from `r`.
+    pub fn new(target: Target, curve_mode: CurveMode, sample: &TargetSample, r: &Recipe) -> Self {
+        match (target, curve_mode) {
+            (Target::ToneCurve, CurveMode::Point(channel)) => {
+                Self::PointCurve(PointCurveDrag::new(channel, sample, r))
+            }
+            _ => Self::Sliders(TargetWeights::new(target, sample, r)),
+        }
+    }
+
+    /// Whether the drag would move nothing.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Sliders(w) => w.is_empty(),
+            Self::PointCurve(_) => false,
+        }
+    }
+
+    /// Applies `amount` from `start` into `r`.
+    pub fn apply(&self, start: &Recipe, amount: f32, r: &mut Recipe) {
+        match self {
+            Self::Sliders(w) => w.apply(start, amount, r),
+            Self::PointCurve(p) => p.apply(start, amount, r),
+        }
+    }
+
+    /// The History step for a drag that left `r`.
+    pub fn step(&self, r: &Recipe) -> (String, String) {
+        match self {
+            Self::Sliders(w) => w.step(r),
+            Self::PointCurve(p) => p.step(r),
+        }
+    }
+
+    /// The slider weights, if this drag drives sliders.
+    pub fn weights(&self) -> Option<&TargetWeights> {
+        match self {
+            Self::Sliders(w) if !w.is_empty() => Some(w),
+            _ => None,
+        }
+    }
+
+    /// The point curve drag, if this drag drives a point curve.
+    pub fn point_curve(&self) -> Option<PointCurveDrag> {
+        match self {
+            Self::PointCurve(p) => Some(*p),
+            Self::Sliders(_) => None,
+        }
+    }
 }
 
 /// Below this Oklab chroma a color has no hue to speak of, and the color controls
@@ -115,7 +342,6 @@ impl TargetWeights {
     /// Sets the sliders to `start`'s moved by `amount` (slider units, −1..=1) times
     /// each share, within their range, and turns their panel on.
     pub fn apply(&self, start: &Recipe, amount: f32, r: &mut Recipe) {
-        use crate::model::panels::{Panel, PanelState};
         // A change in a panel that is off turns it on, as a slider's does.
         let panel = match self.target {
             Target::ToneCurve => Panel::ToneCurve,
@@ -204,6 +430,7 @@ mod tests {
     fn sample(color: [f32; 3]) -> TargetSample {
         TargetSample {
             tone: 0.5,
+            curve_input: [0.5; 3],
             mixer: [0.5; 3],
             color,
         }
@@ -326,5 +553,66 @@ mod tests {
         };
         let w = TargetWeights::new(Target::Hsl(HslChannel::Saturation), &grayed, &r);
         assert_eq!(w.shares[1], 1., "{:?}", w.shares);
+    }
+
+    #[test]
+    fn point_curve_drag_inserts_moves_and_snaps_to_existing_point() {
+        let mut r = Recipe::default();
+        r.panels.set(Panel::ToneCurve, PanelState::Off);
+        let s = TargetSample {
+            tone: 0.4,
+            curve_input: [0.6, 0.4, 0.2],
+            ..sample([0.6, 0., 0.])
+        };
+        let drag = PointCurveDrag::new(0, &s, &r);
+        assert!(drag.added);
+        assert_eq!(drag.point_index, 1);
+
+        // Zero travel does not add a point or turn the panel on.
+        let mut unchanged = r.clone();
+        drag.apply(&r, 0., &mut unchanged);
+        assert_eq!(unchanged, r);
+
+        // Positive travel inserts a point on the RGB curve and lifts it.
+        let mut lifted = r.clone();
+        drag.apply(&r, 0.15, &mut lifted);
+        assert_eq!(lifted.panels.state(Panel::ToneCurve), PanelState::On);
+        assert_eq!(lifted.curve.points.len(), 3);
+        let pt = lifted.curve.points[1];
+        assert!((pt[0] - drag.input).abs() < 1e-6);
+        assert!((pt[1] - (drag.start_output + 0.15)).abs() < 1. / 255.);
+        assert_eq!(drag.step(&lifted).0, "Point Curve");
+        assert!(drag.step(&lifted).1.starts_with("RGB "));
+
+        // A second drag within POINT_SNAP_DISTANCE grabs the existing point instead
+        // of adding a duplicate.
+        let nearby = TargetSample {
+            curve_input: [0.605, 0.405, 0.205],
+            ..s
+        };
+        let second = PointCurveDrag::new(0, &nearby, &lifted);
+        assert!(!second.added);
+        assert_eq!(second.point_index, 1);
+        let mut lowered = lifted.clone();
+        second.apply(&lifted, -0.1, &mut lowered);
+        assert_eq!(lowered.curve.points.len(), 3);
+        assert!(lowered.curve.points[1][1] < lifted.curve.points[1][1]);
+    }
+
+    #[test]
+    fn curve_input_value_follows_preceding_curves_per_channel() {
+        let mut r = Recipe::default();
+        // Brighten midtones with the parametric curve and RGB point curve.
+        r.effects.parametric = [0., 0., 0.5, 0.];
+        r.curve.points = vec![[0., 0.], [0.5, 0.65], [1., 1.]];
+        let rgb = [0.7, 0.5, 0.3];
+        let param_x = curve_input_value(rgb, CurveMode::Parametric, &r);
+        let rgb_x = curve_input_value(rgb, CurveMode::Point(0), &r);
+        let red_x = curve_input_value(rgb, CurveMode::Point(1), &r);
+        let blue_x = curve_input_value(rgb, CurveMode::Point(3), &r);
+        // Parametric lights lift the input seen by the RGB point curve.
+        assert!(rgb_x > param_x, "rgb_x={rgb_x} param_x={param_x}");
+        // Red channel sees a higher input than Blue channel.
+        assert!(red_x > blue_x, "red_x={red_x} blue_x={blue_x}");
     }
 }

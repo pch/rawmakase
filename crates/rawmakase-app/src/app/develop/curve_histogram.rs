@@ -15,7 +15,7 @@ use crate::app::worker::latest::Latest;
 use crate::camera_data::CameraImage;
 use crate::model::panels::{Panel, PanelState};
 use crate::model::recipe::Recipe;
-use crate::rendered::Histogram;
+use crate::rendered::{Histogram, Rendered};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -61,9 +61,17 @@ impl PartialEq for Key {
     }
 }
 
+/// The measured Tone Curve input: its histogram and the rendered `CurveInput`
+/// frame it was counted from, so hovering over the photo can place the pointer's
+/// tone on the curve without rendering again.
+pub struct CurveInput {
+    pub histogram: Histogram,
+    pub frame: Rendered,
+}
+
 struct Measured {
     key: Key,
-    histogram: Histogram,
+    input: CurveInput,
 }
 
 struct Job {
@@ -162,10 +170,10 @@ impl CurveHistograms {
             }
         }
     }
-    /// Asks for `key`'s histogram and returns what shows meanwhile: `key`'s own, or
+    /// Asks for `key`'s input and returns what shows meanwhile: `key`'s own, or
     /// an earlier edit's of the same photo while it renders; `None` before any of
     /// this photo, and after a failure.
-    pub fn shown(&mut self, key: Key, image: Arc<CameraImage>) -> Option<&Histogram> {
+    pub fn shown_input(&mut self, key: Key, image: Arc<CameraImage>) -> Option<&CurveInput> {
         self.collect();
         // Another photo's is never shown, so it isn't kept either.
         if self
@@ -176,7 +184,11 @@ impl CurveHistograms {
             self.measured = None;
         }
         self.request(key, image);
-        self.measured.as_ref().map(|m| &m.histogram)
+        self.measured.as_ref().map(|m| &m.input)
+    }
+    /// As [`Self::shown_input`], returning only its histogram.
+    pub fn shown(&mut self, key: Key, image: Arc<CameraImage>) -> Option<&Histogram> {
+        self.shown_input(key, image).map(|input| &input.histogram)
     }
     /// Sets whether the Tone Curve histogram is currently shown. When hidden
     /// (`false`: panel closed, Develop left, photo closed or still opening),
@@ -217,16 +229,16 @@ fn publish(done: &Mutex<Option<Outcome>>, job: &Job, result: Result<Measured, St
     }
 }
 
-/// The histogram of what the curves take in, of the photo and edit `job` names.
+/// The histogram and frame of what the curves take in, of the photo and edit `job` names.
 fn render(job: &Job) -> anyhow::Result<Measured> {
     let recipe = job.key.recipe.checked()?;
     let cancel = rawmakase_cancel::Cancel::new(&job.cancel);
     let ai = job.key.ai.as_ref();
-    let histogram =
-        crate::develop::quality::curve_input_histogram(&job.image, &recipe, ai, EDGE, cancel)?;
+    let frame = crate::develop::quality::curve_input_frame(&job.image, &recipe, ai, EDGE, cancel)?;
+    let histogram = frame.histogram();
     Ok(Measured {
         key: job.key.clone(),
-        histogram,
+        input: CurveInput { histogram, frame },
     })
 }
 
@@ -272,7 +284,14 @@ mod tests {
         histogram.bins[0][level] = 1;
         Measured {
             key: key.clone(),
-            histogram,
+            input: CurveInput {
+                histogram,
+                frame: Rendered {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![[level as f32 / 255.; 3]],
+                },
+            },
         }
     }
 

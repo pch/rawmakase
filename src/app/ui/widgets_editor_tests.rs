@@ -15,7 +15,15 @@ fn curve_pointer_add_drag_and_remove() {
                 ..Default::default()
             },
             |ui| {
-                tone_curve_ui(ui, &mut curve, &[[0; 256]; 3], 0, Default::default());
+                tone_curve_ui(
+                    ui,
+                    &mut curve,
+                    &[[0; 256]; 3],
+                    0,
+                    Default::default(),
+                    Default::default(),
+                    None,
+                );
             },
         );
         output.textures_delta.clear();
@@ -80,7 +88,15 @@ impl CurveHarness {
                 ..Default::default()
             },
             |ui| {
-                tone_curve_ui(ui, curve, &[[0; 256]; 3], 0, Default::default());
+                tone_curve_ui(
+                    ui,
+                    curve,
+                    &[[0; 256]; 3],
+                    0,
+                    Default::default(),
+                    Default::default(),
+                    None,
+                );
             },
         );
         output.textures_delta.clear();
@@ -99,7 +115,15 @@ impl CurveHarness {
                 ..Default::default()
             },
             |ui| {
-                tone_curve_ui(ui, curve, &[[0; 256]; 3], 0, Default::default());
+                tone_curve_ui(
+                    ui,
+                    curve,
+                    &[[0; 256]; 3],
+                    0,
+                    Default::default(),
+                    Default::default(),
+                    None,
+                );
             },
         );
         output.textures_delta.clear();
@@ -478,7 +502,15 @@ fn point_curve_input_and_output_labels_align_with_their_fields() {
                 ..Default::default()
             },
             |ui| {
-                tone_curve_ui(ui, curve, &[[0; 256]; 3], 0, Default::default());
+                tone_curve_ui(
+                    ui,
+                    curve,
+                    &[[0; 256]; 3],
+                    0,
+                    Default::default(),
+                    Default::default(),
+                    None,
+                );
             },
         );
         output.textures_delta.clear();

@@ -1886,6 +1886,23 @@ pub(super) fn contrast_pivot(
     let pivot = crate::develop::basic_tone::photo_pivot(&blocks);
     crate::develop::basic_tone::rendered_pivot(pivot)
 }
+/// What the point curves take in for `p`, encoded ProPhoto RGB entering the tone
+/// curves: the RGB curve's input (after the parametric curves, the user's and then
+/// the look's) and each channel curve's (after the RGB curve too), as
+/// [`apply_reference_curves`] applies them. `r` is the edit as saved: the look is
+/// layered here, at its Profile Amount, as the render layers it. Builds its tables
+/// per call, for one pixel at a time.
+pub(crate) fn point_curve_inputs(p: [f32; 3], r: &Recipe) -> ([f32; 3], [f32; 3]) {
+    let r = &*r.with_profile_adjustments();
+    let rgb = parametric_curve(r).map_or(p, |curve| curve.apply(p));
+    let channels = if r.curve.is_identity() {
+        rgb
+    } else {
+        let curve = CurveLut::new(&r.curve);
+        apply_master(rgb, |x| curve.evaluate(x), r.curve_saturation)
+    };
+    (rgb, channels)
+}
 pub(super) fn apply_reference_curves(
     rgb: [f32; 3],
     r: &Recipe,
