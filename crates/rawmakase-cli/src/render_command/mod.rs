@@ -433,9 +433,9 @@ pub fn render(
         check_output(output, o.color_space)?;
     }
     let t = Instant::now();
+    let opened_identity = storage::Identity::read(input);
     let photo = ctx.open(input, cancel)?;
-    let opened_identity =
-        storage::Identity::read(input).with_context(|| input.display().to_string())?;
+    let opened_identity = opened_identity.with_context(|| input.display().to_string())?;
     let mut edit = match &o.recipe {
         Some(path) => ctx.recipe_from_preset(path)?,
         None => match stored_edit(o, desktop, cancel, console.err)? {
@@ -740,7 +740,7 @@ fn developer_output(
     } else {
         camera_data::Decode::full(Default::default())
     };
-    let im = match photo::open_by_content(input, &libraries.lenses, cancel)? {
+    let (im, half) = match photo::open_by_content(input, &libraries.lenses, cancel)? {
         photo::Opened::Raw(raw) => {
             // The desktop's full decode, when its cache has one: read from there
             // rather than decoded again.
@@ -754,10 +754,11 @@ fn developer_output(
                     .cached(&raw.metadata)
                 })
                 .flatten();
-            match cached {
+            let im = match cached {
                 Some(im) => im,
                 None => raw.develop(decode, cancel)?,
-            }
+            };
+            (im, o.fast)
         }
         photo::Opened::Rendered(im) => {
             if o.fast {
@@ -767,14 +768,14 @@ fn developer_output(
                     input.display()
                 )?;
             }
-            im
+            (im, false)
         }
     };
     // What the edit has yet to measure is measured on the full decode, as the
     // library's export measures it; `--fast`'s half-size image would give
     // other corrections, so it renders without them.
     let mut edit = edit;
-    if !o.fast
+    if !half
         && let Some(issue) = develop::upright::complete(&mut edit, &im)
         && edit.upright.mode == model::transform::UprightMode::Guided
     {
