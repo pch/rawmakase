@@ -476,9 +476,8 @@ impl<
     /// and the magnifier, is the editor's (`Editor::library_loupe_toolbar`), drawn
     /// below it first.
     /// With the `magnifier` on, its lens reads the file's full-resolution pixels
-    /// (an offline RAW's 1:1 preview) through the zoomed view's region reader:
-    /// at Fit, where the reader is otherwise idle, the region around the lens;
-    /// zoomed in, the view's own region, read at 1:1 even below 100%.
+    /// (an offline RAW's 1:1 preview) around the pointer at any zoom, through
+    /// the zoomed view's region reader in a lane of its own.
     pub(super) fn loupe(
         &mut self,
         ui: &mut egui::Ui,
@@ -658,10 +657,10 @@ impl<
             let size =
                 [rect.width(), rect.height()].map(|side| (side * ppp / zoom.level).ceil() as u32);
             let stored = stored.as_deref().filter(|_| !available);
-            // Unshrunk for the magnifier, whose lens shows these pixels at 100% or
-            // more.
-            let scale = if magnifier.is_some() { 1. } else { zoom.level };
-            regions.request(photo.id, &photo.path, stored, zoom.pan, size, scale);
+            regions.request(photo.id, &photo.path, stored, zoom.pan, size, zoom.level);
+        }
+        if magnifier.is_none() {
+            regions.release_lens();
         }
         gpu.prune_zoom(regions);
         let painter = ui.painter().with_clip_rect(rect);
@@ -680,8 +679,22 @@ impl<
         {
             paint_region(&painter, region, at, *part);
         }
-        // The magnifier over the photo, at any zoom; hidden while a drag pans.
+        // Before the magnifier, which hides the pointer under its lens.
+        let pannable = shown
+            .is_some_and(|at| at.width() > rect.width() + 0.5 || at.height() > rect.height() + 0.5);
+        if zoom.on && zoomable && pannable {
+            ui.ctx().set_cursor_icon(if response.dragged() {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::Grab
+            });
+        }
+        // The magnifier over the photo, at any zoom; hidden while a drag pans,
+        // when the cue beside the pointer stays away too.
         let zoomed = zoom.on && zoomable;
+        if magnifier.is_some() && response.dragged() {
+            crate::app::view::magnifier::hide_cue(ui.ctx());
+        }
         if let Some(magnifier) = magnifier.filter(|_| zoomable && !response.dragged())
             && let Some((photo_at, pos)) = shown
                 .zip(response.hover_pos())
@@ -700,43 +713,31 @@ impl<
                 && let Some(aim) =
                     crate::app::view::magnifier::Aim::new(pos, photo_at, size, level, ppp)
             {
-                // Zoomed in, the view's region (asked for above) is the lens's.
-                if !zoomed {
-                    let [x, y, w, h] = aim.region(size);
-                    let centre = [
-                        (x as f32 + w as f32 / 2.) / size[0] as f32,
-                        (y as f32 + h as f32 / 2.) / size[1] as f32,
-                    ];
-                    let stored = stored.as_deref().filter(|_| !available);
-                    regions.request(photo.id, &photo.path, stored, centre, [w, h], 1.);
-                    gpu.prune_zoom(regions);
-                }
+                let [x, y, w, h] = aim.region(size);
+                let centre = [
+                    (x as f32 + w as f32 / 2.) / size[0] as f32,
+                    (y as f32 + h as f32 / 2.) / size[1] as f32,
+                ];
+                let stored = stored.as_deref().filter(|_| !available);
+                regions.request_lens(photo.id, &photo.path, stored, centre, [w, h]);
+                gpu.prune_zoom(regions);
                 let [fw, fh] = size.map(|v| v as f32);
                 let sharp = regions
-                    .region
+                    .lens
                     .as_mut()
                     .filter(|_| regions.photo == Some(photo.id))
                     .and_then(|(buf, [rx, ry, rw, rh])| {
-                        let t = gpu.zoom_texture(ui.ctx(), buf)?;
+                        let t = gpu.lens_texture(ui.ctx(), buf)?;
                         Some((t.id(), [*rx * fw, *ry * fh, *rw * fw, *rh * fh]))
                     });
                 let preview = texture.as_ref().map(|t| t.id());
                 crate::app::view::magnifier::paint_lens(ui, pos, &aim, level, sharp, preview, size);
             }
         }
-        let pannable = shown
-            .is_some_and(|at| at.width() > rect.width() + 0.5 || at.height() > rect.height() + 0.5);
-        if zoom.on && zoomable && pannable {
-            ui.ctx().set_cursor_icon(if response.dragged() {
-                egui::CursorIcon::Grabbing
-            } else {
-                egui::CursorIcon::Grab
-            });
-        }
         let note = match (&self.ui.loupe.state, available, texture.is_some()) {
             _ if zoom.on && stored.is_some() => match &self.ui.loupe.regions.error {
                 Some(e) => format!("Zoom unavailable offline: {e}"),
-                None if self.ui.loupe.regions.pending || full.is_none() => "Loading…".into(),
+                None if self.ui.loupe.regions.pending() || full.is_none() => "Loading…".into(),
                 None => "Offline: showing the 1:1 preview".into(),
             },
             (_, false, true) => {
@@ -747,7 +748,9 @@ impl<
                 "Zoom unavailable: {}",
                 self.ui.loupe.regions.error.clone().unwrap_or_default()
             ),
-            _ if zoom.on && (self.ui.loupe.regions.pending || full.is_none()) => "Loading…".into(),
+            _ if zoom.on && (self.ui.loupe.regions.pending() || full.is_none()) => {
+                "Loading…".into()
+            }
             (State::Loading, ..) => "Loading…".into(),
             // A failure is said in the top bar.
             (State::Ready | State::Failed(_), ..) => String::new(),

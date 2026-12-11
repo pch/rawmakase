@@ -287,15 +287,17 @@ impl Aim {
     }
 }
 
-/// Marks this frame as one the lens was drawn in, so the cue beside the pointer
-/// stays away while the lens itself shows.
-fn lens_drawn(ctx: &egui::Context) {
+/// Marks this frame as one the cue beside the pointer stays away in: the lens
+/// itself shows, or the photo view keeps the pointer for something else (a
+/// tool, Before/After, a drag that pans), where the cue would only get in the
+/// way.
+pub(in crate::app) fn hide_cue(ctx: &egui::Context) {
     let frame = ctx.cumulative_frame_nr();
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new("magnifier-lens-drawn"), frame));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("magnifier-cue-hidden"), frame));
 }
-fn lens_drawn_this_frame(ctx: &egui::Context) -> bool {
+pub(in crate::app) fn cue_hidden_this_frame(ctx: &egui::Context) -> bool {
     let frame = ctx.cumulative_frame_nr();
-    ctx.data(|d| d.get_temp::<u64>(egui::Id::new("magnifier-lens-drawn"))) == Some(frame)
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::new("magnifier-cue-hidden"))) == Some(frame)
 }
 
 /// The cue beside the pointer: the loupe in miniature, its charcoal body and
@@ -381,7 +383,7 @@ pub(in crate::app) fn paint_lens(
     }
     paint_trim(&painter, pos, radius, level);
     ui.ctx().set_cursor_icon(egui::CursorIcon::None);
-    lens_drawn(ui.ctx());
+    hide_cue(ui.ctx());
 }
 
 impl Editor {
@@ -406,10 +408,10 @@ impl Editor {
         let on = usable && self.view.magnifier.on;
         let palette = crate::app::ui::theme::palette(ui.ctx());
         // As `toolbar_segment` tints its own text and icons.
-        let ink = |r: &egui::Response, selected: bool| {
+        let ink = |r: &egui::Response| {
             palette.tone(if !usable {
                 Tone::OUTLINE_STRONG
-            } else if selected || r.hovered() {
+            } else if r.hovered() {
                 Tone::STRONG
             } else {
                 Tone::LABEL
@@ -426,7 +428,7 @@ impl Editor {
             };
             let size = Vec2::new(width, height);
             let menu = toolbar_segment(ui, "", size, false, usable, 0, Joined::Right);
-            let color = ink(&menu, false);
+            let color = ink(&menu);
             let chevron = if wide {
                 ui.painter().text(
                     menu.rect.center() - Vec2::new(6., 0.),
@@ -440,6 +442,10 @@ impl Editor {
                 menu.rect.center()
             };
             icons::paint_at(ui.painter(), Icon::ChevronDown, chevron, 11., color);
+            // Its label is painted, so `toolbar_segment` gave it no role.
+            menu.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, usable, "Magnifier level")
+            });
             let menu = named(menu, "Magnifier level");
             if usable {
                 let menu = menu.on_hover_text(format!("Magnifier level: {}", LEVELS[level].1));
@@ -462,9 +468,8 @@ impl Editor {
                 menu.on_hover_text(why);
             }
             let size = Vec2::new(BUTTON_WIDTH, height);
-            let button = toolbar_segment(ui, "", size, on, usable, 0, Joined::Left);
-            let color = ink(&button, on);
-            icons::paint_at(ui.painter(), Icon::Loupe, button.rect.center(), 16., color);
+            // The magnifying glass, as before the split button.
+            let button = toolbar_segment(ui, "", size, on, usable, 4, Joined::Left);
             button.widget_info(|| {
                 egui::WidgetInfo::selected(egui::WidgetType::Button, usable, on, "Magnifier")
             });
@@ -506,7 +511,8 @@ impl Editor {
     /// lens beside the pointer wherever the lens itself isn't drawn, in the
     /// views it works in (Develop and the Library's Loupe) and not over a
     /// dialog, so a key or button pressed away from the photo visibly does
-    /// something.
+    /// something. Not where the photo view keeps the pointer for something
+    /// else (see [`hide_cue`]).
     pub(in crate::app) fn magnifier_cue(&mut self, ctx: &egui::Context) {
         let magnifier = &mut self.view.magnifier;
         if !magnifier.on {
@@ -523,7 +529,7 @@ impl Editor {
         if !in_view
             || self.magnifier_blocked().is_some()
             || self.workspace_modal()
-            || lens_drawn_this_frame(ctx)
+            || cue_hidden_this_frame(ctx)
         {
             return;
         }
@@ -669,16 +675,14 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::develop::state::Tool;
     use crate::camera_data::Metadata;
 
-    /// Hovering the fitted photo with the magnifier on renders the region under it
-    /// in the magnifier's lane, which then covers the circle; zoomed in it does
-    /// the same, and off nothing is asked for.
-    #[test]
-    fn hovering_renders_the_region_under_the_magnifier() {
-        let ctx = egui::Context::default();
+    /// An editor in Develop with an 800-pixel square photo open, its preview
+    /// drawn.
+    fn developing(ctx: &egui::Context) -> Editor {
         let mut editor = Editor::with_context(
-            &ctx,
+            ctx,
             None,
             crate::app::preferences::session::Session::default(),
             None,
@@ -710,6 +714,16 @@ mod tests {
             )
             .into(),
         );
+        editor
+    }
+
+    /// Hovering the fitted photo with the magnifier on renders the region under it
+    /// in the magnifier's lane, which then covers the circle; zoomed in it does
+    /// the same, and off nothing is asked for.
+    #[test]
+    fn hovering_renders_the_region_under_the_magnifier() {
+        let ctx = egui::Context::default();
+        let mut editor = developing(&ctx);
         // Time goes on from frame to frame, so the glide into a zoom ends.
         let started = std::time::Instant::now();
         let frame_sized = |editor: &mut Editor, events: Vec<egui::Event>, side: f32| {
@@ -771,6 +785,51 @@ mod tests {
         // Off, what it showed is dropped.
         editor.toggle_magnifier();
         assert!(editor.preview.magnifier.texture.is_none());
+    }
+
+    /// Over the photo, the cue beside the pointer stays away while the lens
+    /// shows, and while the lens is withheld because the view keeps the pointer
+    /// for something else: a tool, Before/After or the camera's thumbnail.
+    #[test]
+    fn the_cue_stays_off_the_photo_while_a_tool_or_before_after_has_it() {
+        let ctx = egui::Context::default();
+        let mut editor = developing(&ctx);
+        editor.toggle_magnifier();
+        let hidden = |editor: &mut Editor, at: Pos2| {
+            let mut hidden = false;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+                    events: vec![egui::Event::PointerMoved(at)],
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.viewport_ui(ui);
+                    hidden = cue_hidden_this_frame(ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            hidden
+        };
+        let photo = Pos2::new(100., 100.);
+        // The first frame lays the view out to be hovered.
+        hidden(&mut editor, photo);
+        assert!(hidden(&mut editor, photo), "the lens shows");
+        editor.view.set_tool(Tool::Crop);
+        assert!(hidden(&mut editor, photo), "Crop has the pointer");
+        editor.view.set_tool(Tool::None);
+        editor.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
+        hidden(&mut editor, photo);
+        assert!(hidden(&mut editor, photo), "Before is shown");
+        editor.view.compare = crate::app::develop::before_after::Compare::CameraThumbnail;
+        hidden(&mut editor, photo);
+        assert!(
+            hidden(&mut editor, photo),
+            "the camera's thumbnail is shown"
+        );
+        editor.view.compare = crate::app::develop::before_after::Compare::Off;
+        // Away from the view, it shows.
+        assert!(!hidden(&mut editor, Pos2::new(500., 500.)));
     }
 
     /// Zoomed in, Shift+Z or the button still turns the magnifier on and off.

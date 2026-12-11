@@ -382,6 +382,10 @@ impl Editor {
             && self.view.compare == before_after::Compare::CameraThumbnail
         {
             self.camera_thumbnail_ui(ui, whole);
+            // No lens over the camera's thumbnail, and no cue in its place.
+            if self.view.magnifier.on && (response.hovered() || response.dragged()) {
+                crate::app::view::magnifier::hide_cue(ui.ctx());
+            }
             self.reference_sample_points(ui);
             // The reference's panel beside it renders as beside the edit.
             if self.two_up() {
@@ -826,14 +830,17 @@ impl Editor {
         }
         // The magnifier over the edit at any zoom, in Develop or the Library's
         // Loupe, when no tool owns the pointer and it isn't on the minimap.
-        if self.view.magnifier.on
-            && !on_minimap
-            && self.view.zoom_anim.is_none()
+        // Where the view keeps the pointer for something else, the cue beside
+        // the pointer stays away too.
+        let lens_free = self.view.zoom_anim.is_none()
             && self.view.compare == before_after::Compare::Off
             && self.view.is(Tool::None)
-            && !response.dragged()
-        {
+            && !response.dragged();
+        if self.view.magnifier.on && lens_free && !on_minimap {
             self.magnifier_ui(ui, response.hover_pos(), rect);
+        } else if self.view.magnifier.on && !lens_free && (response.hovered() || response.dragged())
+        {
+            crate::app::view::magnifier::hide_cue(ui.ctx());
         }
         // Lightroom: a click zooms in keeping the clicked point under the
         // pointer; the next click returns to Fit.

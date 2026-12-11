@@ -583,6 +583,15 @@ mod view_tests {
         }
     }
 
+    /// Both parts of the magnifier's split button read as buttons: the loupe
+    /// and the level drop-down, whose label is painted rather than given.
+    #[test]
+    fn the_magnifiers_level_reads_as_a_button() {
+        let mut t = Toolbar::new(1300., Compare::Off);
+        assert!(t.button("Magnifier").is_some());
+        assert!(t.button("Magnifier level").is_some());
+    }
+
     /// Short of room, Undo and Redo move to the photo menu before Before's
     /// drop-down does, so a narrow toolbar keeps it.
     #[test]
