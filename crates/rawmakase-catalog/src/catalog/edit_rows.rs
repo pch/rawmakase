@@ -215,6 +215,29 @@ pub(super) fn write_edit(
     change: &CheckedChange<'_>,
     edited_at: &str,
 ) -> Result<()> {
+    write_edits(w, std::slice::from_ref(change), edited_at)
+}
+
+/// [`write_edit`] for each of `changes`, in one transaction that either commits
+/// them all or none: a profile or calibration they share is stored once.
+pub(super) fn write_edits(
+    w: &mut Write<'_>,
+    changes: &[CheckedChange<'_>],
+    edited_at: &str,
+) -> Result<()> {
+    let mut written = std::collections::HashSet::new();
+    for change in changes {
+        write_one(w, change, edited_at, &mut written)?;
+    }
+    Ok(())
+}
+
+fn write_one(
+    w: &mut Write<'_>,
+    change: &CheckedChange<'_>,
+    edited_at: &str,
+    written: &mut std::collections::HashSet<String>,
+) -> Result<()> {
     let id = &change.id;
     let Some(e) = &change.save else {
         ensure!(
@@ -232,7 +255,7 @@ pub(super) fn write_edit(
         return Ok(());
     };
     e.assets.write(w)?;
-    super::recipe_assets::write(w, &e.recipe_assets)?;
+    super::recipe_assets::write_new(w, &e.recipe_assets, written)?;
     ensure!(
         w.execute(
             sql!("UPDATE photos SET recipe=?,export_options=?,identity=?,edited_at=? WHERE id=?"),

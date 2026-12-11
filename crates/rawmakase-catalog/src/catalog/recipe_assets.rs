@@ -60,7 +60,21 @@ impl<R: Reads> AssetSource for ReadsSource<'_, R> {
 /// already there must be what its id names, or a row would point at damaged data;
 /// a damaged one is replaced with the good one.
 pub(super) fn write(w: &mut Write<'_>, assets: &[Asset]) -> Result<()> {
+    write_new(w, assets, &mut std::collections::HashSet::new())
+}
+
+/// [`write`], leaving out the assets in `written`, which this transaction has
+/// already stored or checked, and adding the ones it writes. Many photos saved
+/// together name the same profile, which is then stored and checked once.
+pub(super) fn write_new(
+    w: &mut Write<'_>,
+    assets: &[Asset],
+    written: &mut std::collections::HashSet<String>,
+) -> Result<()> {
     for asset in assets {
+        if !written.insert(asset.id.clone()) {
+            continue;
+        }
         let data = asset.compressed();
         let inserted = w.execute(
             sql!(

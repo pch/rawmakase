@@ -895,6 +895,72 @@ fn saves_store_each_profile_once_and_repair_a_damaged_one() -> Result<()> {
     Ok(())
 }
 
+/// Photos saved together that name one profile store and check it once; a
+/// damaged stored copy is still repaired, and every photo reads back with it.
+#[test]
+fn photos_saved_together_share_one_repaired_profile() -> Result<()> {
+    let _cache = own_cache();
+    let mut f = Earlier::new(6, 4)?;
+    let mut cat = f.open()?;
+    let profile = large_profile(0.21);
+    let id = Asset::profile(&profile).id;
+    let first = edit(&profile, 0.1);
+    let (photo, file) = &f.photos[0];
+    cat.save_edit(
+        *photo,
+        file,
+        &crate::storage::Identity::read(file)?,
+        &first,
+        &ExportOptions::default(),
+        HistoryUpdate::Keep,
+    )?;
+    cat.db_for_tests().execute(
+        "UPDATE recipe_assets SET data=?1 WHERE id=?2",
+        rusqlite::params![recipe_assets::compress(b"{}"), id],
+    )?;
+    recipe_assets::clear_cache();
+    let rest = &f.photos[1..];
+    let identities = rest
+        .iter()
+        .map(|(_, file)| crate::storage::Identity::read(file))
+        .collect::<Result<Vec<_>, _>>()?;
+    let recipes: Vec<Recipe> = (1..=rest.len())
+        .map(|n| edit(&profile, 0.1 * n as f32))
+        .collect();
+    let histories: Vec<_> = recipes
+        .iter()
+        .map(|r| history(&[Recipe::default(), r.clone()]))
+        .collect();
+    let export = ExportOptions::default();
+    let edits: Vec<EditToSave> = rest
+        .iter()
+        .zip(&identities)
+        .zip(recipes.iter().zip(&histories))
+        .map(|(((id, file), identity), (recipe, history))| EditToSave {
+            id: *id,
+            original: file.into(),
+            source: identity,
+            recipe,
+            export: &export,
+            history: HistoryUpdate::Replace(history),
+        })
+        .collect();
+    cat.save_edits(&edits)?;
+    assert_eq!(asset_ids(&f.path)?.len(), 1);
+    recipe_assets::clear_cache();
+    for (id, file) in &f.photos {
+        assert_eq!(
+            cat.load_edit(*id, file)?.unwrap().recipe.profile.as_deref(),
+            Some(profile.as_ref())
+        );
+    }
+    for ((id, _), recipe) in rest.iter().zip(&recipes) {
+        let steps = cat.load_history(*id).readable()?.unwrap().steps;
+        assert_eq!(steps.last().unwrap().recipe, read_inline(recipe));
+    }
+    Ok(())
+}
+
 /// A profile removed from disk after its edit was saved: the edit reads back with
 /// it from the catalog, with nothing cached.
 #[test]

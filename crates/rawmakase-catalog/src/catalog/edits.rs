@@ -103,9 +103,7 @@ impl Catalog {
                 .into_iter()
                 .map(|change| change.check_stored(w))
                 .collect::<Result<Vec<_>>>()?;
-            for change in &checked {
-                super::edit_rows::write_edit(w, change, &edited_at)?;
-            }
+            super::edit_rows::write_edits(w, &checked, &edited_at)?;
             Ok(checked)
         })?;
         checked.iter().for_each(|change| change.committed());
