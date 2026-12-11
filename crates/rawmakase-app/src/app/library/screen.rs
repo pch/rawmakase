@@ -240,6 +240,13 @@ impl ScreenPreviews {
                 .rev()
                 .find(|k| k.0 == key.0 && k.1 == key.1 && k.3 == key.3)
                 .cloned()
+                .inspect(|stand_in| {
+                    // Kept while it is shown, as the preview asked for is.
+                    match &mut self.staging[idx] {
+                        Some(staging) => staging.insert(stand_in.clone()),
+                        None => self.slots[idx].insert(stand_in.clone()),
+                    };
+                })
         };
         match shown.and_then(|k| self.images.get_mut(&k).map(|image| (k, image))) {
             Some((k, image)) => Shown::Ready(k, image),
@@ -688,6 +695,74 @@ mod tests {
             screen.get(&a, [120, 100], 1, || None),
             Shown::Loading
         ));
+    }
+
+    /// A preview standing in for one being made for a new size is kept while
+    /// it is shown, however many others come in meanwhile: a survey of many
+    /// photos resized keeps showing each photo's screen preview, not the grid's.
+    #[test]
+    fn a_preview_standing_in_is_kept_while_it_is_shown() {
+        static RELEASE: AtomicBool = AtomicBool::new(false);
+        fn render(
+            path: &Path,
+            _: &crate::libraries::Libraries,
+            view: [u32; 2],
+            _: Option<&EditSource>,
+            _: Cancel<'_>,
+        ) -> anyhow::Result<image::RgbImage> {
+            // The first photo's new size is slow to come.
+            while path == Path::new("slow") && view[0] == 120 && !RELEASE.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Ok(image::RgbImage::new(view[0], view[1]))
+        }
+        let mut screen = ScreenPreviews::with(crate::app::shell::host::noop_wake(), render);
+        let photos: Vec<Photo> = (1..=KEPT as i64 + 3)
+            .map(|id| photo(PhotoId(id), Path::new(if id == 1 { "slow" } else { "a" })))
+            .collect();
+        let survey = |screen: &mut ScreenPreviews, view: [u32; 2]| {
+            screen.begin_slot(ScreenSlot::Survey);
+            let shown: Vec<[u32; 2]> = photos
+                .iter()
+                .map(
+                    |p| match screen.get_in(ScreenSlot::Survey, p, view, 0, || None) {
+                        Shown::Ready(key, _) => key.2,
+                        _ => [0, 0],
+                    },
+                )
+                .collect();
+            screen.commit_slot(ScreenSlot::Survey);
+            shown
+        };
+        survey(&mut screen, [100, 100]);
+        screen.wait();
+        assert!(
+            survey(&mut screen, [100, 100])
+                .iter()
+                .all(|v| *v == [100, 100])
+        );
+        // Resized: every photo but the first comes in at its new size.
+        survey(&mut screen, [120, 100]);
+        let started = std::time::Instant::now();
+        while screen.pending.len() > 1 {
+            assert!(started.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            screen.poll();
+        }
+        let shown = survey(&mut screen, [120, 100]);
+        RELEASE.store(true, Ordering::Relaxed);
+        assert_eq!(
+            shown[0],
+            [100, 100],
+            "the first photo's old preview stands in"
+        );
+        assert!(shown[1..].iter().all(|v| *v == [120, 100]), "{shown:?}");
+        screen.wait();
+        assert!(
+            survey(&mut screen, [120, 100])
+                .iter()
+                .all(|v| *v == [120, 100])
+        );
     }
 
     #[test]
