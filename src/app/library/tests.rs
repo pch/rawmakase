@@ -3903,6 +3903,75 @@ fn loupe_reads_a_damaged_photo_once_while_resizing() -> Result<()> {
     assert_eq!(library.ui.loupe.state, loupe::State::Loading);
     Ok(())
 }
+/// When a file fails to decode and is saved again before that failure is
+/// polled, the stale failure is dropped and the renewed file is read instead
+/// of leaving the Loupe stuck in Failed.
+#[test]
+fn loupe_renew_drops_unpolled_failure_and_reads_saved_file() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    std::fs::write(folder.join("a.jpg"), b"not a jpeg")?;
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let photo = library.session.photos()[0].clone();
+    let photo_path = photo.path;
+    library.select(Some(photo.id));
+    library.open_loupe();
+    let frame = |library: &mut Library, width: f32| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(ui, &mut Default::default(), true, None, Default::default());
+            },
+        );
+        output.textures_delta.clear();
+    };
+    frame(&mut library, 1200.);
+    // Wait until the pre-save decode has failed and queued its result, without
+    // polling it into the Loupe yet.
+    library.ui.loupe.wait_for_queued_result();
+    // The file is saved again as a valid image before the next frame polls.
+    image::RgbImage::from_pixel(300, 200, image::Rgb([40, 180, 90])).save(&photo_path)?;
+    library.file_rewritten(&photo_path);
+    // Sync runs renew(), then Loupe runs poll() before request().
+    frame(&mut library, 1200.);
+    library.ui.loupe.wait(&ctx);
+    assert_eq!(library.ui.loupe.state, loupe::State::Ready);
+    let [w, h] = library.ui.loupe.texture_size().expect("renewed texture");
+    assert!(w > h, "renewed landscape image expected, got {w}x{h}");
+    assert!(!library.messages.has_entry_with("Preview unavailable"));
+    // With a texture already shown, an unpolled resize failure is also dropped
+    // on renewal while keeping the existing texture visible until the saved
+    // file finishes decoding.
+    std::fs::write(&photo_path, b"not a jpeg")?;
+    frame(&mut library, 1300.);
+    library.ui.loupe.wait_for_queued_result();
+    image::RgbImage::from_pixel(200, 300, image::Rgb([40, 120, 200])).save(&photo_path)?;
+    library.file_rewritten(&photo_path);
+    frame(&mut library, 1300.);
+    assert!(
+        library.ui.loupe.texture().is_some(),
+        "previous texture should stay shown while the renewed file decodes"
+    );
+    assert!(!library.messages.has_entry_with("Preview unavailable"));
+    library.ui.loupe.wait_for_queued_result();
+    frame(&mut library, 1300.);
+    assert_eq!(library.ui.loupe.state, loupe::State::Ready);
+    let [w, h] = library.ui.loupe.texture_size().expect("upright texture");
+    assert!(h > w, "renewed upright image expected, got {w}x{h}");
+    assert!(!library.messages.has_entry_with("Preview unavailable"));
+    Ok(())
+}
 #[test]
 fn loupe_zooms_at_the_navigator_levels_and_prepares_the_next_photo() -> Result<()> {
     let directory = tempfile::tempdir()?;
