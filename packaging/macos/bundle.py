@@ -24,6 +24,25 @@ def system(path):
     return path.startswith(("/usr/lib/", "/System/Library/"))
 
 
+def install_flat_icon(root, resources, precompiled=None):
+    """Install the flat icns icon, requiring a supplied release icon to be usable."""
+    if precompiled is not None:
+        if not precompiled.is_file() or precompiled.stat().st_size == 0:
+            raise SystemExit(f"Missing or empty flat icon: {precompiled}")
+        shutil.copy2(precompiled, resources / "rawmakase.icns")
+        return
+    # rsvg-convert is installed only on the build host, never shipped in the app.
+    with tempfile.TemporaryDirectory(prefix="rawmakase-iconset-") as temporary:
+        iconset = Path(temporary) / "rawmakase.iconset"
+        iconset.mkdir()
+        for size in (16, 32, 128, 256, 512):
+            for scale in (1, 2):
+                name = f"icon_{size}x{size}" + ("@2x" if scale == 2 else "") + ".png"
+                subprocess.run(["rsvg-convert", "-w", str(size * scale), "-h", str(size * scale),
+                                "-o", str(iconset / name), str(root / "packaging/icons/rawmakase.svg")], check=True)
+        subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(resources / "rawmakase.icns")], check=True)
+
+
 def install_icon_assets(root, resources, minimum_macos, precompiled=None):
     """Install the layered icon, requiring supplied release assets to be usable."""
     if precompiled is not None:
@@ -59,6 +78,8 @@ def main():
     parser.add_argument("--minimum-macos", default="15.0")
     parser.add_argument("--icon-assets", type=Path,
                         help="Assets.car compiled on macOS 26 for the layered app icon")
+    parser.add_argument("--icon-icns", type=Path,
+                        help="rawmakase.icns rendered ahead of time for the flat app icon")
     parser.add_argument("--program", type=Path, action="append", default=[],
                         help="a bundled extension's program (rawmakase-mcp, rawmakase-midi, "
                              "rawmakase-ai-masks), installed in "
@@ -161,18 +182,7 @@ def main():
                     LSMinimumSystemVersion=args.minimum_macos, CFBundleIconFile="rawmakase.icns")
     with (app / "Contents/Info.plist").open("wb") as handle:
         plistlib.dump(metadata, handle)
-    # rsvg-convert is installed only on the build host, never shipped in the app.
-    iconset = app.parent / "rawmakase.iconset"
-    iconset.mkdir(exist_ok=False)
-    try:
-        for size in (16, 32, 128, 256, 512):
-            for scale in (1, 2):
-                name = f"icon_{size}x{size}" + ("@2x" if scale == 2 else "") + ".png"
-                subprocess.run(["rsvg-convert", "-w", str(size * scale), "-h", str(size * scale),
-                                "-o", str(iconset / name), str(root / "packaging/icons/rawmakase.svg")], check=True)
-        subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(resources / "rawmakase.icns")], check=True)
-    finally:
-        shutil.rmtree(iconset)
+    install_flat_icon(root, resources, args.icon_icns)
     # macOS 26 draws the layered icon; older systems use the flat icns above.
     if install_icon_assets(root, resources, args.minimum_macos, args.icon_assets):
         metadata["CFBundleIconName"] = "RAWmakase"

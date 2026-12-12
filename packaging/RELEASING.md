@@ -198,12 +198,14 @@ Mac bundling follows any non-system library dependency, rewrites library
 paths, preserves notices and Homebrew source/version metadata, and fails on
 unresolved paths or conflicting library names; today the executable has none.
 `packaging/macos/verify.sh` accepts no bundled library but ONNX Runtime.
-The layered Liquid Glass icon is compiled once with Xcode 26.3 on macOS 26;
-its asset runtime crashes on the macOS 15 runners. Both Mac builds download
-that `Assets.car` and pass it to `bundle.py --icon-assets`. The executables and
-libraries still build on macOS 15, and each app keeps the flat icon for older
-systems. The finished DMG check requires both icons and the layered icon's
-Info.plist entry before accepting the package.
+The layered Liquid Glass icon is compiled once with Xcode 26.3 on macOS 26
+(its asset runtime crashes on the macOS 15 runners), alongside the flat
+`rawmakase.icns` (so Intel macOS 15 runners do not need Homebrew `librsvg`,
+which no longer ships Intel bottles). Both Mac builds download those icon
+files and pass them to `bundle.py --icon-assets --icon-icns`. The executables
+and libraries still build on macOS 15, and each app keeps the flat icon for
+older systems. The finished DMG check requires both icons and the layered
+icon's Info.plist entry before accepting the package.
 Linux bundles any library outside the host's core OS/C++/zlib/graphics set
 with its notice (today none but ONNX Runtime). Application source is attached
 to the release.

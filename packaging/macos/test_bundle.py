@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from bundle import install_icon_assets
+from bundle import install_flat_icon, install_icon_assets
 
 
 class IconAssetsTests(unittest.TestCase):
@@ -44,6 +44,32 @@ class IconAssetsTests(unittest.TestCase):
         with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), patch("bundle.subprocess.run", return_value=succeeded):
             with self.assertRaisesRegex(SystemExit, "actool cannot compile"):
                 install_icon_assets(self.root, self.resources, "15.0")
+
+
+class FlatIconTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.resources = self.root / "Resources"
+        self.resources.mkdir()
+        self.icns = self.root / "rawmakase.icns"
+
+    def test_precompiled_icns_does_not_run_rsvg_convert(self):
+        self.icns.write_bytes(b"icns fixture")
+        with patch("bundle.subprocess.run", side_effect=AssertionError("rsvg-convert must not run")):
+            install_flat_icon(self.root, self.resources, self.icns)
+        self.assertEqual((self.resources / "rawmakase.icns").read_bytes(), self.icns.read_bytes())
+
+    def test_missing_or_empty_supplied_icns_never_falls_back(self):
+        for empty in (False, True):
+            with self.subTest(empty=empty):
+                if empty:
+                    self.icns.touch()
+                with patch("bundle.subprocess.run", side_effect=AssertionError("rsvg-convert must not run")):
+                    with self.assertRaisesRegex(SystemExit, "Missing or empty flat icon"):
+                        install_flat_icon(self.root, self.resources, self.icns)
+                self.assertFalse((self.resources / "rawmakase.icns").exists())
 
 
 if __name__ == "__main__":

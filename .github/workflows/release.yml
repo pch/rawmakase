@@ -301,10 +301,20 @@ jobs:
             --app-icon RAWmakase --platform macosx --minimum-deployment-target 15.0 \
             --output-partial-info-plist compiled-icon/partial.plist
           test -s compiled-icon/Assets.car
+      - name: Render the flat icns icon
+        run: |
+          # Build the architecture-independent flat icon once on Apple Silicon;
+          # Homebrew dropped Intel macOS bottles, so installing librsvg on
+          # macos-15-intel would compile its dependency tree from source.
+          brew install librsvg
+          python3 -c 'from pathlib import Path; import sys; sys.path.insert(0, "packaging/macos"); import bundle; bundle.install_flat_icon(Path("."), Path("compiled-icon"))'
+          test -s compiled-icon/rawmakase.icns
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-icon
-          path: compiled-icon/Assets.car
+          path: |
+            compiled-icon/Assets.car
+            compiled-icon/rawmakase.icns
           if-no-files-found: error
 
   macos:
@@ -342,8 +352,6 @@ jobs:
           path: compiled-icon
       - name: Build dependencies and app
         run: |
-          # rsvg-convert renders the flat icon; it is not shipped.
-          brew install librsvg
           rustup toolchain install 1.98.1 --profile minimal
           rustup default 1.98.1
           toolchain_bin=$(dirname "$(rustup which --toolchain 1.98.1 rustc)")
@@ -372,7 +380,7 @@ jobs:
             ai_masks=true
           fi
           cargo build --release --locked --manifest-path release-source/Cargo.toml --target-dir "$GITHUB_WORKSPACE/target" "${packages[@]}"
-          python3 packaging/macos/bundle.py target/release/rawmakase dist/RAWmakase.app "$VERSION" --minimum-macos "$MACOSX_DEPLOYMENT_TARGET" --icon-assets compiled-icon/Assets.car "${programs[@]}"
+          python3 packaging/macos/bundle.py target/release/rawmakase dist/RAWmakase.app "$VERSION" --minimum-macos "$MACOSX_DEPLOYMENT_TARGET" --icon-assets compiled-icon/Assets.car --icon-icns compiled-icon/rawmakase.icns "${programs[@]}"
           # A tar keeps the bundle's symlinks and permissions through the artifact.
           tar -C dist -cf "$RUNNER_TEMP/RAWmakase.app.tar" RAWmakase.app
           mkdir -p dist/rmext
