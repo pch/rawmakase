@@ -292,6 +292,7 @@ impl Editor {
                                         &self.core.presets.library,
                                         &self.core.libraries.lensfun,
                                         self.view.display_profile(),
+                                        Some(&self.core.extensions.filters),
                                     )
                                 })
                                 .flatten();
@@ -822,6 +823,7 @@ pub(in crate::app) fn thumbnail_inputs<'a>(
     library: &'a Arc<crate::presets::Library>,
     lensfun: &'a crate::lens::lensfun::installed::Handle,
     monitor: Option<std::path::PathBuf>,
+    filter_host: Option<&'a crate::app::extensions::filters::FilterHost>,
 ) -> Option<thumbnails::Inputs<'a>> {
     Some(thumbnails::Inputs {
         image: document.full()?,
@@ -831,6 +833,7 @@ pub(in crate::app) fn thumbnail_inputs<'a>(
         lensfun,
         monitor,
         library: Some(library),
+        filter_host,
         photo: (document.path.clone(), document.catalog_photo),
     })
 }

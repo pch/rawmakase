@@ -181,6 +181,17 @@ impl EditRecord {
         export.validate()?;
         Ok(Some(SavedEdit { recipe, export }))
     }
+    /// Parses the stored RAWmakase recipe (with local edits) without checking the
+    /// photo's file on disk — used for offline preview identity and export preflight.
+    pub fn stored_recipe(&self) -> Result<Option<Recipe>> {
+        let Some(recipe) = &self.recipe else {
+            return Ok(None);
+        };
+        let recipe = crate::model::stored_recipe::from_text(&self.assets, recipe)?;
+        let recipe = recipe.with_local(local_edits(self.local.as_deref())?);
+        recipe.validate()?;
+        Ok(Some(recipe))
+    }
     /// Lightroom's develop settings, when the photo has any.
     pub fn lightroom(&self) -> Option<&str> {
         self.lightroom.as_deref().filter(|text| !text.is_empty())

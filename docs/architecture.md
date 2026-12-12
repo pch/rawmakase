@@ -43,6 +43,8 @@ flowchart TD
     aimasks[rawmakase-ai-masks]
     exthost[rawmakase-extensions]
     extprotocol[rawmakase-extension-protocol]
+    filterkernel[rawmakase-filter-kernel]
+    filterrt[rawmakase-filter-runtime]
     sdk[rawmakase-extension]
     cargoext[cargo-rawmakase]
     midi[rawmakase-midi]
@@ -79,9 +81,11 @@ flowchart TD
     install --> model & pack
     aimasks --> sdk & remote & install & protocol
     exthost --> extprotocol & fs
+    filterkernel --> extprotocol
+    filterrt --> filterkernel & engine & model & cancel & extprotocol
     sdk --> extprotocol
     midi --> sdk
-    cargoext --> exthost & protocol
+    cargoext --> exthost & protocol & filterkernel
 ```
 
 (Edges implied by others are left out: every crate above the model also depends
@@ -125,7 +129,9 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | `rawmakase-extension-protocol` | What the app and extensions agree on ([extensions](extensions/overview.md)): the manifest and its schema, the protocol's messages, error codes and bounded line framing, host-drawn controls | Every other workspace crate |
 | `rawmakase-extension` | The SDK extension programs are written with: the channel, the run loop, handler traits, receiving and mapping the buffers the app passes (`shm`), a mock host for tests that passes them as the app does | Everything but the extension protocol |
 | `rawmakase-extensions` | The extension host: manifests, `.rmext` packages, installation from a file or GitHub, which installed extensions are official (`github::OFFICIAL`: a listed id from its listed repository), `extensions.json`, the interface secret settings are kept behind (`secrets`), bundled discovery, starting programs in a process group or job object, sessions with deadlines and bounded queues, request buffers in shared memory with their leases and handle passing (`shm`), and running an externally launched adapter's program in place of its launcher (`external`) | Any photo, edit, catalog, renderer, decoder or GUI crate |
-| `cargo-rawmakase` (`tools/`) | The extension author's tool: `new`, `build`, `package`, `release`, `dev` | The same |
+| `rawmakase-filter-kernel` | Pure CPU WASM filter execution (`wasmtime` zero-import sandbox, fuel + epoch cancellation via plain atomic flag, `64 MiB` tile cap), deterministic resampling, std430 parameter packing + monotonic curve LUT evaluation, and canonical SHA-256 `content_digest` | `rawmakase-cancel`, `rawmakase-model`, `rawmakase-engine`, `naga`, `wgpu`, GUI, catalog, decoder, inference |
+| `rawmakase-filter-runtime` | Sole translation boundary between `rawmakase-extension-protocol` / `rawmakase-filter-kernel` and `rawmakase-engine`'s filter interfaces: `naga` WGSL AST validation + `var<private> _rm_iters` loop-termination hardening + `bitcast<u32>` NaN/Inf guard, `FilterRegistry`, `resolve_filters()`, and per-digest GPU session disables | Catalog, decoder, export, CLI, GUI, inference |
+| `cargo-rawmakase` (`tools/`) | The extension author's tool: `new`, `build`, `package`, `test`, `release`, `dev` (reuses `rawmakase-filter-kernel` for WASM contract checks and delegates WGSL/GPU parity to `rawmakase extensions test-filter`) | `rawmakase-cancel`, `rawmakase-model`, `rawmakase-engine`, `naga`, `wgpu`, GUI, catalog, decoder, inference |
 
 The extension crates know no photo, edit or catalog: what an extension's
 requests mean to the editor (applying a proposal, a device's operation) is the

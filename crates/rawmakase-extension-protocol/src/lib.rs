@@ -19,6 +19,7 @@
 #![warn(missing_docs)]
 pub mod buffer;
 pub mod controls;
+mod filter_manifest;
 pub mod framing;
 pub mod manifest;
 pub mod message;

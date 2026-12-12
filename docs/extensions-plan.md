@@ -591,14 +591,14 @@ Writing the kernel once in Rust and generating the WGSL (rust-gpu to SPIR-V to
 WGSL through naga) would remove the second copy. It needs a pinned nightly
 toolchain today, so it is a possible later addition, not part of this design.
 
-**Masks come later.** Limiting a filter by one of the photo's masks needs things
-the model doesn't have: masks have no persistent id (`MaskGroup` is matched by
-position and refuses unknown fields), Copy Settings, Sync and presets leave
-raster masks behind, and a range mask selects from a render that would itself
-include the filter. Filters are global until a design gives masks stable ids
-(a saved-format change of its own), says what a filter's reference becomes when
-its mask is deleted or doesn't transfer, and defines a range mask's input
-without the filters it controls.
+**Masked filters (built in `api = 5`).** Rather than introducing persistent
+mask UUIDs and cross-reference dangling states, masked filters are attached
+directly to `MaskGroup::filters: Vec<FilterInstance>` (`scope = "mask" | "both"`,
+`mask-blend = "auto" | "kernel"`). Deleting a mask deletes its attached filters
+in the same History step; Copy Settings, Sync, and native presets transfer
+parametric masks with their filters via `SettingGroup::Masking` (leaving
+photo-specific raster masks behind); and range masks evaluate against the
+pre-filter `plain` render so feedback loops are structurally impossible.
 
 ### How the renderer runs them
 
@@ -608,10 +608,17 @@ without the filters it controls.
   (SHA-256 of its WGSL and WASM). This is the same pattern as AI Denoise's
   `AiSource`: the engine receives an immutable resolved value
   ([architecture](architecture.md#boundaries-to-preserve)).
-- The engine defines what a resolved filter is; a separate crate,
-  `rawmakase-filter-runtime`, builds one (naga, wasmtime), and the app, export
-  and the command line use it. No value, catalog or engine crate depends on
-  wasmtime.
+- The engine defines what a resolved filter is (`rawmakase-engine::develop::filters`,
+  zero dependency on `rawmakase-extension-protocol`, `wasmtime`, or `naga`).
+  `rawmakase-filter-kernel` owns the pure CPU WASM sandbox (`wasmtime`), std430
+  parameter packing, and canonical content digest (shared by `cargo-rawmakase`
+  without pulling in `naga`, `wgpu`, `rawmakase-cancel`, or `rawmakase-engine`).
+  `rawmakase-filter-runtime` owns `naga` WGSL validation/hardening and resolves
+  manifest filters into engine `ResolvedFilters`. Neither `rawmakase-export` nor
+  `rawmakase-cli` depends on `rawmakase-filter-runtime`: `rawmakase-app` supplies
+  `ResolvedFilters` to `rawmakase-export`, and the root desktop `rawmakase` binary
+  supplies the `FilterResolver` callback to `rawmakase-cli::render_command`. No
+  value, catalog, engine, export, core, CLI, or WASM crate depends on `wasmtime`.
 - On the GPU, each filter is a pass of its own at its stage's boundary in the
   split passes ([Stages](#stages)); several filters of a stage run one after
   another on the same linear f32 buffers. On the CPU, the same boundaries call
@@ -657,13 +664,13 @@ without the filters it controls.
   settings"). A migrated instance is written only when that edit is next saved
   for another reason. Without `migrate_params`, unknown parameters are kept and
   missing ones take their defaults.
-- **Saved format.** A recipe with any filter is written as a new schema version
-  (`model::saved_format`, after `HDR_SCHEMA`: 15), and a catalog upgrades to a new
-  format version (8; 7 is the one that stores profiles once, which changed no
-  recipe schema) before it stores one ([catalogs](catalogs.md)). Releases from
-  before extensions then refuse such an edit instead of rendering it without its
-  filters and dropping them when saving, as they do for Lensfun, AI Denoise and
-  HDR today.
+- **Saved format.** A recipe with any global filter, mask-attached filter, or
+  `Panel::ExtensionFilters == Off` is written as `EXTENSION_FILTERS_SCHEMA = 18`
+  (`model::saved_format`, leaving filterless recipes on schemas `11..=17`), and
+  a catalog upgrades to format version `8` (`db::EXTENSION_FILTERS = 8`,
+  metadata-only upgrade with verified backup; [catalogs](catalogs.md)). Older
+  releases refuse schema 18 recipes and catalog format 8 instead of rendering
+  without filters or dropping them on save.
 - **Copy Settings, Sync and presets** gain an Extension Filters group. Native
   presets carry filters; an XMP or Lightroom preset export says filters were left
   out.
@@ -796,7 +803,8 @@ New crates, all below the app:
 | `rawmakase-extension-protocol` | Messages, buffer descriptors, versions, the manifest's types and schema | Nothing of the workspace (like `rawmakase-protocol`) |
 | `rawmakase-extension` (SDK) | The author's side | The protocol crate only |
 | `rawmakase-extensions` | The host: reading manifests, packages, installation, the catalogue, `extensions.json`, starting and supervising programs | Protocol, `rawmakase-fs`; no egui, engine or catalog |
-| `rawmakase-filter-runtime` (with filters, [not scheduled](#designed-not-scheduled)) | Compiling WGSL with naga, running WASM with wasmtime, building resolved filters | Engine (for its types), protocol |
+| `rawmakase-filter-kernel` | Pure CPU WASM filter sandbox (`wasmtime`), std430 param packing, deterministic resampling, canonical content digest | Protocol only (no `naga`, `wgpu`, `rawmakase-cancel`, `rawmakase-model`, or `rawmakase-engine`) |
+| `rawmakase-filter-runtime` | `naga` WGSL AST validation & loop hardening, `FilterRegistry`, translating manifest filters into engine `ResolvedFilters` | Filter kernel, engine, model, cancel, protocol |
 
 In the app: `app::extensions` (the Preferences tab, panels, viewer input, the
 proposals' application through existing owners), and the command registry in

@@ -280,6 +280,10 @@ fn package_paths(manifest: &Manifest, target: &str) -> Vec<(&'static str, String
     for generator in &manifest.retouch_generators {
         paths.push(("retouch-generator.icon", generator.icon.clone()));
     }
+    for filter in &manifest.filters {
+        paths.push(("filter.gpu", filter.gpu.clone()));
+        paths.push(("filter.cpu", filter.cpu.clone()));
+    }
     paths
 }
 

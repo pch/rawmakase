@@ -2550,6 +2550,7 @@ impl Editor {
                     if let Some(mask) = r.masks.get_mut(i) {
                         mask.amount = 1.;
                         mask.adjust = LocalAdjust::default();
+                        mask.filters.clear();
                     }
                 });
             }
@@ -3783,6 +3784,32 @@ impl Editor {
                 }
             }
         }
+        let filter_host = self.core.extensions.filters.clone();
+        let filter_notices = self.core.filter_notices.clone();
+        let palette = theme::palette(ui.ctx());
+        let mut enable_ext = None;
+        if filter_host
+            .has_any_enabled_for(rawmakase_extensions::protocol::manifest::FilterScope::Mask)
+            || draft
+                .masks
+                .get(m)
+                .is_some_and(|mask| !mask.filters.is_empty())
+        {
+            ui.add_space(if prev_open { space::M } else { space::XS });
+            if let Some(crate::app::develop::panels::inspector::FilterUiAction::EnableExtension(
+                ext_id,
+            )) = crate::app::develop::panels::inspector::show_mask_filters(
+                ui,
+                &mut step,
+                m,
+                &mut draft,
+                &filter_host,
+                &filter_notices,
+                &palette,
+            ) {
+                enable_ext = Some(ext_id);
+            }
+        }
         let dragging_slider = !drag_before && crate::app::ui::widgets::slider_drag_active(ui.ctx());
         self.view.masking.set_dragging_slider(dragging_slider);
         let peeked = crate::app::ui::widgets::take_peeked(ui);
@@ -3800,6 +3827,9 @@ impl Editor {
                 step.take(),
                 draft,
             );
+        }
+        if let Some(ext_id) = enable_ext {
+            self.set_extension_enabled(&ext_id, true);
         }
     }
 }
@@ -3839,9 +3869,11 @@ fn mask_adjustment_rule(ui: &mut egui::Ui) -> Rect {
 fn part_has_settings(part: &MaskComponent) -> bool {
     !matches!(part.shape, MaskShape::Linear { .. })
 }
-/// Whether `mask` has any non-default adjustment sliders or amount to reset.
+/// Whether `mask` has any non-default adjustment sliders, amount, or extension filters to reset.
 fn mask_has_edits(mask: &MaskGroup) -> bool {
-    (mask.amount - 1.).abs() > f32::EPSILON || mask.adjust != LocalAdjust::default()
+    (mask.amount - 1.).abs() > f32::EPSILON
+        || mask.adjust != LocalAdjust::default()
+        || !mask.filters.is_empty()
 }
 /// Minimum height of the scrollable adjustments pane before the drawer unpins
 /// and scrolls as one column.

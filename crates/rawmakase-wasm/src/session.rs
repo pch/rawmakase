@@ -142,6 +142,7 @@ pub struct RenderedFrame {
     pub histogram: HistogramBins,
     pub engine: &'static str,
     pub render_ms: f64,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -581,7 +582,16 @@ impl Session {
         else {
             anyhow::bail!("A render without a display gave a frame");
         };
-        Ok(pack_judged_frame(&rendered, &judged, "cpu", render_ms))
+        let mut frame = pack_judged_frame(&rendered, &judged, "cpu", render_ms);
+        frame.warnings = omitted_filter_warnings(&photo.recipe);
+        Ok(frame)
+    }
+
+    /// Warning messages for any active extension filters omitted in the browser build.
+    pub fn current_filter_warnings(&self) -> Vec<String> {
+        self.photo
+            .as_ref()
+            .map_or_else(Vec::new, |p| omitted_filter_warnings(&p.recipe))
     }
 
     /// Renders the unmodified original photo (for instant Before/After split wipe).
@@ -692,7 +702,36 @@ fn pack_judged_frame(
         },
         engine,
         render_ms,
+        warnings: Vec::new(),
     }
+}
+
+/// Structured warning messages for any active extension filters omitted in `rawmakase-wasm`.
+pub(crate) fn omitted_filter_warnings(recipe: &Recipe) -> Vec<String> {
+    if !recipe.has_active_filters() {
+        return Vec::new();
+    }
+    let shown = recipe.as_rendered();
+    let mut warnings = Vec::new();
+    for f in shown.filters.iter().filter(|f| f.enabled) {
+        warnings.push(format!(
+            "Extension filter {}/{} is not available in the browser build",
+            f.extension_id, f.filter_id
+        ));
+    }
+    for m in shown
+        .masks
+        .iter()
+        .filter(|m| !m.hidden && !m.components.is_empty() && m.amount > 0.)
+    {
+        for f in m.filters.iter().filter(|f| f.enabled) {
+            warnings.push(format!(
+                "Masked extension filter {}/{} is not available in the browser build",
+                f.extension_id, f.filter_id
+            ));
+        }
+    }
+    warnings
 }
 
 /// Converts a [`Rendered`] sRGB float buffer into RGBA8 bytes and a 256-bin sRGB/Luma histogram.
@@ -731,6 +770,7 @@ pub fn pack_frame(rendered: &Rendered, engine: &'static str, render_ms: f64) -> 
         },
         engine,
         render_ms,
+        warnings: Vec::new(),
     }
 }
 

@@ -59,6 +59,7 @@ fn export(e: &mut Editor, scope: Scope, settings: ExportSettings) -> anyhow::Res
             watermark: None,
             left_out: scope.left_out,
             conflicts: Vec::new(),
+            filter_preflight: None,
         },
         None,
     );

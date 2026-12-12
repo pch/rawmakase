@@ -28,6 +28,7 @@ rawmakase-engine = { path = "../rawmakase-engine", version = "0.1.0", features =
 rawmakase-export = { path = "../rawmakase-export", version = "0.1.0" }
 rawmakase-faces = { path = "../rawmakase-faces", version = "0.1.0" }
 rawmakase-extensions = { path = "../rawmakase-extensions", version = "0.1.0" }
+rawmakase-filter-runtime = { path = "../rawmakase-filter-runtime", version = "0.1.0" }
 rawmakase-fs = { path = "../rawmakase-fs", version = "0.1.0" }
 rawmakase-hdr-merge = { path = "../rawmakase-hdr-merge", version = "0.1.0" }
 rawmakase-inference = { path = "../rawmakase-inference", version = "0.1.0" }

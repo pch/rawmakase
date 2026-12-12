@@ -7,7 +7,7 @@
 //! loses the settings earlier releases chose an engine or operator with
 //! (`saved_format::OBSOLETE_SETTINGS`). Versions 4 to 6 only marked what releases
 //! before them could not render (Lensfun choices, AI Denoise, HDR). Version 7
-//! ([`PROFILE_ASSETS`](super::db::PROFILE_ASSETS)) stores each camera profile and
+//! ([`PROFILE_ASSETS`]) stores each camera profile and
 //! Lensfun calibration once, in `recipe_assets`, and every stored recipe, History
 //! state and snapshot names them by content id instead of holding a copy;
 //! `preset_settings`, a copy of an applied XMP preset's settings that nothing read,
@@ -18,7 +18,7 @@
 //! same transaction to check they still give the same recipes, through the
 //! transaction alone (never the values this process holds). A row this release
 //! cannot read is left as it is and counted.
-use super::db::{APPLICATION_ID, NEWEST, Write};
+use super::db::{APPLICATION_ID, NEWEST, PROFILE_ASSETS, Write};
 use super::recipe_assets::ReadsSource;
 use super::{Catalog, CatalogLocation};
 use crate::camera_profiles::CameraProfile;
@@ -144,11 +144,15 @@ impl Catalog {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let migrated = self.db.upgrade(NEWEST, &backup, |w, _| {
-            let mut u = Upgrade::new(w, progress)?;
-            migrate(w, &mut u)?;
+        let migrated = self.db.upgrade(NEWEST, &backup, |w, found| {
+            if found < PROFILE_ASSETS {
+                let mut u = Upgrade::new(w, progress)?;
+                migrate(w, &mut u)?;
+                upgrade = Some(u.unreadable);
+            } else {
+                upgrade = Some(0);
+            }
             super::set_meta(w, NEWEST_BACKUP, &backup_name)?;
-            upgrade = Some(u.unreadable);
             Ok(())
         })?;
         if !migrated {

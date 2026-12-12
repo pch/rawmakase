@@ -132,6 +132,7 @@ pub struct Key {
     frame: Option<ScopeFrame>,
     ai: Option<crate::develop::AiSource>,
     mask: Option<usize>,
+    filters: Arc<crate::develop::filters::ResolvedFilters>,
 }
 impl std::fmt::Debug for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -154,6 +155,7 @@ impl Key {
             frame: None,
             ai: ai.cloned(),
             mask: None,
+            filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
         }
     }
     /// The scope of the preview's `frame`.
@@ -164,7 +166,12 @@ impl Key {
             frame: Some(frame.pixels.clone()),
             ai: None,
             mask: None,
+            filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
         }
+    }
+    /// Attaches resolved extension filters used if the worker renders the photo.
+    pub fn with_filters(self, filters: Arc<crate::develop::filters::ResolvedFilters>) -> Self {
+        Self { filters, ..self }
     }
     /// The scope of what mask `index` of the edit selects, or with `None` of the
     /// whole photo.
@@ -202,6 +209,7 @@ impl PartialEq for Key {
             && self.recipe == other.recipe
             && self.ai == other.ai
             && self.mask == other.mask
+            && self.filters.cache_key() == other.filters.cache_key()
     }
 }
 
@@ -525,18 +533,20 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, Sc
                 )
             })
         });
-    // With HDR off the SDR rendition's sliders render nothing (`Recipe::resolved`),
-    // so the frame already is what the mask selects from.
-    let unfinished_weighs =
-        ranges && recipe.hdr.is_active() && recipe.hdr.sdr != Default::default();
+    // With HDR off and no extension filters, the frame already is what the range mask selects from.
+    let unfinished_weighs = ranges
+        && ((recipe.hdr.is_active() && recipe.hdr.sdr != Default::default())
+            || recipe.has_filters());
     let pixels: ScopeFrame = match job.key.frame.clone().filter(|_| !unfinished_weighs) {
         Some(frame) => frame,
         None => {
             let kept = keep(job, kept, cancel)?;
-            Arc::new(
-                kept.renderer
-                    .render(&kept.reduced, recipe, EDGE, None, cancel)?,
-            )
+            kept.renderer.set_filters(job.key.filters.clone());
+            let out = kept
+                .renderer
+                .render(&kept.reduced, recipe, EDGE, None, cancel)?;
+            let _ = kept.renderer.take_filter_notices();
+            Arc::new(out)
         }
     };
     let out = &*pixels;
@@ -547,9 +557,18 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, Sc
         .then(|| {
             let mut plain = recipe.clone();
             plain.hdr.sdr = Default::default();
+            plain.filters.clear();
+            for m in &mut plain.masks {
+                m.filters.clear();
+            }
             let kept = keep(job, kept, cancel)?;
             kept.renderer
-                .render(&kept.reduced, &plain, EDGE, None, cancel)
+                .set_filters(Arc::new(crate::develop::filters::ResolvedFilters::none()));
+            let out = kept
+                .renderer
+                .render(&kept.reduced, &plain, EDGE, None, cancel);
+            let _ = kept.renderer.take_filter_notices();
+            out
         })
         .transpose()?;
     anyhow::ensure!(!cancel.is_cancelled(), "Render superseded");

@@ -1781,11 +1781,14 @@ impl crate::app::Editor {
         // The AI Denoise result the SDR rendition's render of the same side shows.
         let ai = self.shown_ai_source(image, &recipe.ai_denoise);
         let ai = ai.as_ref();
-        let whole = Key::new(image, recipe, ai, Part::Whole(max_edge), headroom);
+        let filters = self.core.extensions.filters.resolve(recipe);
+        let whole = Key::new(image, recipe, ai, Part::Whole(max_edge), headroom)
+            .with_filters(filters.clone());
         Ok(match region {
             Some(region) => HdrDue {
                 image: image.clone(),
-                key: Key::new(image, recipe, ai, Part::Region(region), headroom),
+                key: Key::new(image, recipe, ai, Part::Region(region), headroom)
+                    .with_filters(filters),
                 under: Some(whole),
                 marks: None,
             },

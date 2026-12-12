@@ -16,10 +16,26 @@ pub(crate) use eval::{MaskWeights, RasterCache, Selection, Weigher};
 pub(crate) use local::{LocalDelta, LocalMath};
 pub use range::{area_luminance, area_sample, oklab};
 
+/// Single authoritative selector for masks that contribute to a render: visible,
+/// non-empty, positive amount, and either non-neutral built-in adjustments or at
+/// least one runnable extension filter attached to that mask.
+pub(crate) fn active_masks<'a>(
+    masks: &'a [crate::model::masks::MaskGroup],
+    filters: &'a crate::develop::filters::ResolvedFilters,
+) -> impl Iterator<Item = (usize, &'a crate::model::masks::MaskGroup)> {
+    masks.iter().enumerate().filter(|(idx, m)| {
+        !m.hidden
+            && !m.components.is_empty()
+            && m.amount > 0.
+            && (!m.adjust.is_neutral() || filters.has_runnable_for_mask(*idx))
+    })
+}
+
 /// Weights (0–1) of mask `index` over a rendered preview, for the mask overlay. `out`
 /// is the render: the whole photo at its own size, or `region` of the full-size
-/// output. Range components read `out`'s colors. `None` when the mask does not exist
-/// or has no components.
+/// output. Range components read pre-filter developed colors (matching `mask_weights_for_key`)
+/// when `recipe` has active extension filters, or `out` directly otherwise. `None` when the
+/// mask does not exist or has no components.
 pub fn overlay_weights(
     image: &crate::camera_data::CameraImage,
     recipe: &crate::model::recipe::Recipe,
@@ -27,7 +43,7 @@ pub fn overlay_weights(
     out: &crate::rendered::Rendered,
     region: Option<[u32; 4]>,
 ) -> Option<Vec<f32>> {
-    recipe
+    let mask = recipe
         .masks
         .get(index)
         .filter(|m| !m.components.is_empty())?;
@@ -42,7 +58,32 @@ pub fn overlay_weights(
         }
     };
     let weigher = Weigher::new(image, &recipe.masks, Selection::One(index));
-    let w = weigher.weights(image, recipe, &g, region, Some(out));
+    let pre_filter =
+        if mask.components.iter().any(|c| c.shape.is_range()) && recipe.has_active_filters() {
+            let mut plain = recipe.as_rendered().into_owned();
+            plain.masks.clear();
+            plain.filters.clear();
+            plain.sharpening = 0.;
+            crate::model::point_color::without_visualization(&mut plain.point_colors);
+            plain.hdr.enabled = false;
+            plain.hdr.sdr = Default::default();
+            let resolved = plain.resolved(&image.metadata);
+            let plain = resolved.as_ref();
+            crate::develop::pipeline::render_region_inner(
+                crate::develop::pipeline::Source::new(image),
+                plain,
+                &g,
+                region,
+                0.,
+                Cancel::NEVER,
+                crate::color::OutputSpace::Srgb,
+            )
+            .ok()
+        } else {
+            None
+        };
+    let range_source = pre_filter.as_ref().unwrap_or(out);
+    let w = weigher.weights(image, recipe, &g, region, Some(range_source));
     Some(w.data.iter().map(|v| *v as f32 / 255.).collect())
 }
 

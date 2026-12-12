@@ -23,6 +23,7 @@ native="rawmakase-decode|rawmakase-raw|$c_imaging"
 # value, file-format, catalog or rendering crate may reach it or the selection and
 # face models built on it, so saved masks render without any inference installed.
 inference='rawmakase-inference|rawmakase-selection|rawmakase-faces|ort.*'
+wasm_runtime='wasmtime.*|cranelift.*'
 leaf="rawmakase|wgpu.*|naga|$gui|$native|$inference"
 status=0
 # `check crate forbidden [allowed]` with every feature on; FEATURES, when set,
@@ -49,7 +50,7 @@ check() {
     fi
 }
 for crate in rawmakase-cancel rawmakase-pack rawmakase-fs rawmakase-tiff rawmakase-model rawmakase-interop rawmakase-editing rawmakase-catalog rawmakase-protocol; do
-    check "$crate" "$leaf"
+    check "$crate" "$leaf|$wasm_runtime"
 done
 # The extension protocol, the SDK, the host and cargo-rawmakase build without the
 # app, a GPU, a GUI, native imaging libraries or inference: extension programs
@@ -57,7 +58,13 @@ done
 for crate in rawmakase-extension-protocol rawmakase-extension rawmakase-extensions rawmakase-example rawmakase-midi cargo-rawmakase; do
     check "$crate" "$leaf"
 done
-check rawmakase-engine "rawmakase|rawmakase-catalog|rawmakase-export|$gui|$native|$inference"
+for crate in rawmakase-extension-protocol rawmakase-extension rawmakase-extensions; do
+    check "$crate" "$wasm_runtime"
+done
+# The pure CPU WASM filter kernel sits on rawmakase-extension-protocol alone: no
+# GPU/WGSL, GUI, native imaging or inference.
+check rawmakase-filter-kernel "$leaf"
+check rawmakase-engine "rawmakase|rawmakase-catalog|rawmakase-export|$gui|$native|$inference|$wasm_runtime"
 # The decoding boundary is Rust alone: nothing in it is built from C. rav1d (the
 # AV1 decoder for AVIF) lists cc and nasm-rs as build dependencies but uses them
 # only for its asm features, which stay off, so they may come in through rav1d
@@ -68,7 +75,7 @@ rav1d_build='cc|nasm-rs'
 # Decoding writes no encoded image either: the JPEG XL encoders, which export
 # writes its JPEG XL files with, stay export's.
 encoders='zune-jpegxl|jixel'
-check rawmakase-decode "rawmakase|rawmakase-catalog|rawmakase-export|cc|nasm.*|cmake|pkg-config|$encoders|$gui|$c_imaging|$inference" "$rav1d_build"
+check rawmakase-decode "rawmakase|rawmakase-catalog|rawmakase-export|cc|nasm.*|cmake|pkg-config|$encoders|$gui|$c_imaging|$inference|$wasm_runtime" "$rav1d_build"
 decode_tree=$(cargo tree --locked -p rawmakase-decode --all-features --target all -e normal,build \
     --prefix none --format '{p}')
 for dep in cc nasm-rs; do
@@ -88,22 +95,22 @@ if [ -n "$asm" ]; then
     echo "$asm" | sed 's/^/    /' >&2
     status=1
 fi
-check rawmakase-export "rawmakase|$gui|$c_imaging|$inference"
+check rawmakase-export "rawmakase|$gui|$c_imaging|$inference|$wasm_runtime"
 # The WebAssembly bindings sit on decoding, rendering, interop and the model
 # alone: never the desktop app, GUI, catalog/SQLite, HTTP clients, C imaging
 # libraries, or ONNX Runtime inference.
-check rawmakase-wasm "rawmakase|rawmakase-app|rawmakase-catalog|rusqlite|libsqlite3-sys|sqlite.*|ureq|rustls.*|$gui|$c_imaging|$inference"
+check rawmakase-wasm "rawmakase|rawmakase-app|rawmakase-catalog|rusqlite|libsqlite3-sys|sqlite.*|ureq|rustls.*|$gui|$c_imaging|$inference|$wasm_runtime"
 # The library is what an app outside the workspace links: never the app, its
 # GUI (egui's parts emath and ecolor named too), its file chooser or the
 # extension host, and no C imaging library or HTTP client. Inference comes
 # only with the `ai-denoise` feature: every other feature on, it has none.
-check rawmakase-core "rawmakase|rawmakase-extensions|rfd|emath|ecolor|ureq|rustls.*|$gui|$c_imaging"
+check rawmakase-core "rawmakase|rawmakase-extensions|rfd|emath|ecolor|ureq|rustls.*|$gui|$c_imaging|$wasm_runtime"
 FEATURES=edit,export,gpu-metal,gpu-vulkan,gpu-dx12 check rawmakase-core "$inference"
 # The standalone headless CLI (rawmakase-cli): files only, never the desktop app,
 # its GUI/windowing stack, its file chooser, SQLite/catalogs, the edit session,
 # extensions, selection or face models, merge tools, or C imaging libraries. wgpu stays
 # linked through the engine (docs/headless-plan.md).
-check rawmakase-cli "rawmakase|rawmakase-app|rawmakase-catalog|rawmakase-editing|rawmakase-extensions|rawmakase-extension.*|rawmakase-selection|rawmakase-faces|rawmakase-remote|rawmakase-ai-masks|rawmakase-mcp|rawmakase-midi|rawmakase-ctl|rawmakase-hdr-merge|rawmakase-pano|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|$gui|$c_imaging"
+check rawmakase-cli "rawmakase|rawmakase-app|rawmakase-catalog|rawmakase-editing|rawmakase-extensions|rawmakase-extension.*|rawmakase-selection|rawmakase-faces|rawmakase-remote|rawmakase-ai-masks|rawmakase-mcp|rawmakase-midi|rawmakase-ctl|rawmakase-hdr-merge|rawmakase-pano|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|$gui|$c_imaging|$wasm_runtime"
 # Headless desktop application core (`rawmakase-app`): never the root binary/UI
 # crate, its GUI/windowing stack (`egui`, `eframe`, `winit`, `rfd`, `emath`,
 # `ecolor`, GUI `fastframe-*` crates — `fastframe-update` stays allowed),
@@ -233,7 +240,7 @@ for manifest in $(git ls-files 'examples/*/Cargo.toml'); do
         continue
     fi
     found=$(echo "$tree" | sort -u \
-        | grep -E "^(rawmakase|rawmakase-extensions|rawmakase-catalog|rfd|emath|ecolor|$gui|$c_imaging|$inference|$apps) " || true)
+        | grep -E "^(rawmakase|rawmakase-extensions|rawmakase-catalog|rfd|emath|ecolor|$gui|$c_imaging|$inference|$apps|$wasm_runtime) " || true)
     if [ -n "$found" ]; then
         echo "$manifest must not depend on:" >&2
         echo "$found" | sed 's/^/    /' >&2

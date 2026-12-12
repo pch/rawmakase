@@ -150,6 +150,12 @@ impl FullPhoto<'_> {
             Self::GpuDenoised { recovered, .. } => recovered.photo_scale(),
         }
     }
+    pub(crate) fn photo_dimensions(&self) -> [u32; 2] {
+        match self {
+            Self::Cpu(full) => develop::filters::photo_dimensions(&full.image),
+            Self::GpuDenoised { recovered, .. } => develop::filters::photo_dimensions(recovered),
+        }
+    }
 }
 /// Measurement copies derived from [`Retouched`] for a photo's tone and local-tone stages.
 pub(crate) struct MeasurementCopies {

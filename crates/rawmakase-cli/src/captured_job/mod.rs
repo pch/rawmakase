@@ -489,6 +489,8 @@ pub enum CaptureError {
         bitmap_count: usize,
         patch_count: usize,
     },
+    /// Recipe contains active extension filters not carried by headless server/worker jobs.
+    UncarriedExtensionFilters { filter_count: usize },
     /// Destination already exists under no-clobber, or S3 profile lacks
     /// `If-None-Match: *` capability required for no-clobber.
     DestinationConflict(String),
@@ -514,7 +516,9 @@ impl CaptureError {
             Self::UnsafePath(_) => 403,
             Self::DestinationConflict(_) => 409,
             Self::StaleOrMissingSource(_) => 412,
-            Self::UncarriedMaskAssets { .. } | Self::MissingModel(_) => 422,
+            Self::UncarriedMaskAssets { .. }
+            | Self::UncarriedExtensionFilters { .. }
+            | Self::MissingModel(_) => 422,
             Self::Cancelled => 499,
             Self::MemoryLimitExceeded { .. } => 507,
             Self::Failed(_) => 500,
@@ -527,6 +531,7 @@ impl CaptureError {
             Self::InvalidRequest(_) => "invalid_request",
             Self::UnsafePath(_) => "unsafe_path",
             Self::UncarriedMaskAssets { .. } => "uncarried_mask_assets",
+            Self::UncarriedExtensionFilters { .. } => "uncarried_extension_filters",
             Self::DestinationConflict(_) => "destination_conflict",
             Self::UnsupportedCapability(_) => "unsupported_capability",
             Self::MissingModel(_) => "missing_model",
@@ -549,6 +554,10 @@ impl fmt::Display for CaptureError {
             } => write!(
                 f,
                 "recipe requires uncarried raster assets ({bitmap_count} raster mask(s), {patch_count} generated retouch patch(es)), which headless jobs do not carry"
+            ),
+            Self::UncarriedExtensionFilters { filter_count } => write!(
+                f,
+                "recipe uses {filter_count} active extension filter(s), which headless serve/worker jobs do not carry"
             ),
             Self::DestinationConflict(m) => write!(f, "destination conflict: {m}"),
             Self::UnsupportedCapability(m) => write!(f, "unsupported capability: {m}"),
@@ -613,8 +622,8 @@ fn heals_infrared_dust(base_recipe: Option<&Recipe>) -> bool {
     base_recipe.is_some_and(|r| r.infrared_dust.enabled)
 }
 
-/// Checks that `recipe` references no raster mask bitmaps and no generated
-/// retouch patches (neither of which a headless job carries).
+/// Checks that `recipe` references no raster mask bitmaps, generated retouch
+/// patches, or active extension filters (none of which a headless job carries).
 pub fn validate_no_uncarried_mask_assets(recipe: &Recipe) -> Result<(), CaptureError> {
     let bitmap_count = bitmap_refs(&recipe.masks).count();
     let patch_count = patch_ids(&recipe.retouch).count();
@@ -622,6 +631,19 @@ pub fn validate_no_uncarried_mask_assets(recipe: &Recipe) -> Result<(), CaptureE
         return Err(CaptureError::UncarriedMaskAssets {
             bitmap_count,
             patch_count,
+        });
+    }
+    if recipe.has_active_filters() {
+        let rendered = recipe.as_rendered();
+        let filter_count = rendered.filters.iter().filter(|f| f.enabled).count()
+            + rendered
+                .masks
+                .iter()
+                .filter(|m| !m.hidden && !m.components.is_empty() && m.amount > 0.)
+                .map(|m| m.filters.iter().filter(|f| f.enabled).count())
+                .sum::<usize>();
+        return Err(CaptureError::UncarriedExtensionFilters {
+            filter_count: filter_count.max(1),
         });
     }
     Ok(())
@@ -1417,7 +1439,9 @@ impl JobReport {
                 Some("unsafe_path") => 403,
                 Some("destination_conflict") => 409,
                 Some("stale_or_missing_source") => 412,
-                Some("uncarried_mask_assets" | "missing_model") => 422,
+                Some("uncarried_mask_assets" | "uncarried_extension_filters" | "missing_model") => {
+                    422
+                }
                 Some("memory_limit_exceeded") => 507,
                 Some("draining" | "queue_full") => 503,
                 Some("cancelled") => 499,
@@ -2050,6 +2074,7 @@ fn render_to_staged_file(
         lenses: job.assets.lenses.clone(),
         ai: ai_service,
         file: Some(source_identity.clone()),
+        filters: Arc::new(develop::filters::ResolvedFilters::none()),
     };
 
     std::fs::create_dir_all(&env.staging_dir)

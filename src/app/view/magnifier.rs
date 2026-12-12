@@ -96,6 +96,7 @@ struct MagnifierJob {
     region: [u32; 4],
     monitor: Option<PathBuf>,
     clipping: ClipOverlay,
+    filters_gen: u64,
 }
 impl PartialEq for MagnifierJob {
     fn eq(&self, other: &Self) -> bool {
@@ -106,6 +107,7 @@ impl PartialEq for MagnifierJob {
             && self.region == other.region
             && self.monitor == other.monitor
             && self.clipping == other.clipping
+            && self.filters_gen == other.filters_gen
     }
 }
 
@@ -587,6 +589,7 @@ impl Editor {
         };
         let ai = self.shown_ai_source(&image, &recipe.ai_denoise);
         let measure_crop = self.measure_crop(&recipe);
+        let filters_gen = self.core.extensions.filters.generation();
         let job = MagnifierJob {
             image,
             recipe,
@@ -595,10 +598,12 @@ impl Editor {
             region,
             monitor: self.view.display_profile(),
             clipping: self.view.clipping.overlay(),
+            filters_gen,
         };
         if self.preview.magnifier.submitted.as_ref() == Some(&job) {
             return;
         }
+        let filters = self.core.extensions.filters.resolve(&job.recipe);
         let magnifier = &mut self.preview.magnifier;
         let (id, cancel) = magnifier.task.start();
         magnifier.pending = Some(region);
@@ -621,6 +626,7 @@ impl Editor {
             ai: job.ai,
             hdr: None,
             measure_crop: job.measure_crop,
+            filters,
         });
     }
     /// A magnifier render arrived.

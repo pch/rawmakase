@@ -6,6 +6,13 @@
 //! ignored. [`Manifest::parse`] reads and validates; the JSON Schema
 //! ([`schema`]) is committed as `docs/extensions/manifest.schema.json`.
 use crate::controls::Choice;
+pub use crate::filter_manifest::{
+    Filter, FilterParam, FilterParamCondition, FilterParamControl, FilterPass, FilterPassKind,
+    FilterScope, FilterStage, MAX_CURVE_POINTS, MAX_EFFECTIVE_REACH, MAX_FILTER_BUFFERS,
+    MAX_FILTER_CURVES, MAX_FILTER_OPTIONS, MAX_FILTER_PARAMS, MAX_FILTER_PASSES,
+    MAX_FILTER_WASM_BYTES, MAX_FILTER_WGSL_BYTES, MAX_PASS_INPUTS, MAX_REACH_1D, MAX_REACH_2D,
+    MIN_CURVE_POINTS, MaskBlend, parse_curve_points,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,7 +23,7 @@ pub const FILE: &str = "rawmakase-extension.toml";
 /// The manifest format this version reads, the `api` key. A manifest with a
 /// later one was written for a later RAWmakase, which knows tables this one
 /// doesn't.
-pub const API: u32 = 4;
+pub const API: u32 = 5;
 
 /// The first `api` that reads `[[mask-generator]]`.
 pub const MASK_GENERATOR_API: u32 = 2;
@@ -29,6 +36,8 @@ pub const RETOUCH_GENERATOR_API: u32 = 3;
 /// The first `api` that reads `[[export-destination]]`. Its framing and
 /// handle rules are API 2's.
 pub const EXPORT_DESTINATION_API: u32 = 4;
+/// The first `api` that reads `[[filter]]`.
+pub const FILTER_API: u32 = 5;
 
 /// The bundled extension that may claim the provenance Select Subject and
 /// Select Sky saved before extensions existed.
@@ -93,6 +102,9 @@ pub struct Manifest {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub export_destinations: Vec<ExportDestination>,
+    /// Pixel-processing filters (GPU WGSL + CPU WASM), from `api = 5`.
+    #[serde(default, rename = "filter", skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<Filter>,
 }
 
 /// The `[extension]` table.
@@ -708,6 +720,7 @@ impl Manifest {
                 "export-destination",
                 self.export_destinations.iter().map(|d| &d.id).collect(),
             ),
+            ("filter", self.filters.iter().map(|f| &f.id).collect()),
         ];
         for (table, ids) in tables {
             let mut seen = std::collections::BTreeSet::new();
@@ -747,7 +760,8 @@ impl Manifest {
             );
         }
         self.validate_sources()?;
-        self.validate_export_destinations()
+        self.validate_export_destinations()?;
+        crate::filter_manifest::validate_filters(&self.filters, e.api)
     }
 
     /// The `[[export-destination]]` rules: the `api` that reads them and a
@@ -1215,7 +1229,7 @@ launch = "external"
             ("id = \"dev.jane.analog\"", "id = \"Dev.Jane.Analog\""),
             ("version = \"1.2.0\"", "version = \"1.2\""),
             ("rawmakase = \">=0.6, <0.7\"", "rawmakase = \"sometime\""),
-            ("api = 1", "api = 5"),
+            ("api = 1", "api = 6"),
             ("api = 1", "api = 0"),
             ("path = \"bin/analog\"", "path = \"../analog\""),
             ("path = \"bin/analog\"", "path = \"/usr/bin/analog\""),
@@ -1844,6 +1858,134 @@ name = "Print Lab"
         assert!(schema["properties"]["source"].is_object());
         assert!(schema["properties"]["retouch-generator"].is_object());
         assert!(schema["properties"]["export-destination"].is_object());
-        assert!(schema["properties"].get("filter").is_none());
+        assert!(schema["properties"]["filter"].is_object());
+    }
+
+    #[test]
+    fn filter_manifest_validates_shorthand_multipass_and_limits() {
+        let valid_multi = r#"
+[extension]
+id = "dev.jane.portrait-optics"
+name = "Portrait & Optics"
+version = "1.0.0"
+rawmakase = ">=0.13, <0.14"
+api = 5
+
+[[filter]]
+id = "film-grain"
+name = "Analog Grain"
+stage = "finish"
+scope = "both"
+mask-blend = "auto"
+hdr = true
+kind = "point"
+gpu = "filters/grain.wgsl"
+cpu = "filters/grain.wasm"
+
+[[filter.param]]
+id = "amount"
+name = "Amount"
+control = { slider = [0.0, 100.0] }
+default = 25.0
+step = 1.0
+unit = "%"
+
+[[filter.param]]
+id = "tone-curve"
+name = "Curve"
+control = "curve"
+default = [[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]]
+
+[[filter]]
+id = "even-tone"
+name = "Skin Even Tone"
+stage = "display"
+scope = "mask"
+mask-blend = "kernel"
+hdr = true
+gpu = "filters/even_tone.wgsl"
+cpu = "filters/even_tone.wasm"
+buffers = ["lab", "blur_h", "blur_v"]
+
+[[filter.pass]]
+entry = "to_premul_lab"
+kind = "point"
+inputs = ["src"]
+output = "lab"
+
+[[filter.pass]]
+entry = "blur_h"
+kind = "horizontal"
+reach = 24
+scale-div = 2
+inputs = ["lab"]
+output = "blur_h"
+
+[[filter.pass]]
+entry = "blur_v"
+kind = "vertical"
+reach = 24
+scale-div = 2
+inputs = ["blur_h"]
+output = "blur_v"
+
+[[filter.pass]]
+entry = "composite"
+kind = "point"
+inputs = ["src", "blur_v"]
+output = "dst"
+"#;
+        let m = Manifest::parse(valid_multi).unwrap();
+        assert!(m.program.is_none());
+        assert_eq!(m.filters.len(), 2);
+        assert_eq!(m.filters[0].effective_reach(), (0, 0));
+        assert_eq!(m.filters[1].effective_reach(), (50, 50));
+
+        // api < 5 refused
+        assert!(Manifest::parse(&valid_multi.replace("api = 5", "api = 4")).is_err());
+        // spatial masked without mask-blend refused
+        assert!(Manifest::parse(&valid_multi.replace("mask-blend = \"kernel\"\n", "")).is_err());
+        // global with explicit mask-blend refused
+        assert!(
+            Manifest::parse(&valid_multi.replace("scope = \"both\"", "scope = \"global\""))
+                .is_err()
+        );
+        // effective reach > 128 refused (scale-div=8, reach=16 => 16*8+8 = 136 > 128)
+        let over_reach = r#"
+[extension]
+id = "dev.jane.big"
+name = "Big"
+version = "1.0.0"
+rawmakase = ">=0.13"
+api = 5
+
+[[filter]]
+id = "huge"
+name = "Huge"
+stage = "display"
+gpu = "a.wgsl"
+cpu = "a.wasm"
+buffers = ["b"]
+
+[[filter.pass]]
+entry = "p1"
+kind = "horizontal"
+reach = 16
+scale-div = 8
+inputs = ["src"]
+output = "b"
+
+[[filter.pass]]
+entry = "p2"
+kind = "point"
+scale-div = 1
+inputs = ["b"]
+output = "dst"
+"#;
+        assert!(Manifest::parse(over_reach).is_err());
+        // scale-div=8, reach=15 => 15*8 + (8 + 4 - 1) = 131 > 128 (rejected)
+        assert!(Manifest::parse(&over_reach.replace("reach = 16", "reach = 15")).is_err());
+        // scale-div=8, reach=14 => 14*8 + (8 + 4 - 1) = 123 <= 128 (allowed)
+        assert!(Manifest::parse(&over_reach.replace("reach = 16", "reach = 14")).is_ok());
     }
 }

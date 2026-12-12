@@ -91,6 +91,7 @@ pub(in crate::app) mod command_input;
 pub(in crate::app) use rawmakase_app::app::extensions::destinations;
 use rawmakase_app::app::extensions::devices;
 mod editor;
+pub(in crate::app) use rawmakase_app::app::extensions::filters;
 pub(in crate::app) use rawmakase_app::app::extensions::host;
 pub(in crate::app) use rawmakase_app::app::extensions::mask_generator;
 #[cfg(test)]

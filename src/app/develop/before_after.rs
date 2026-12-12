@@ -307,6 +307,8 @@ struct SideJob {
     clipping: ClipOverlay,
     /// The display headroom its HDR master's GPU preview is asked for at, if due.
     hdr: Option<f32>,
+    /// Extension filter host generation when this side job was submitted.
+    filters_gen: u64,
 }
 /// The photo a side beside the edit renders, its settings, the 100% region and
 /// the long edge of its whole photo.
@@ -326,6 +328,7 @@ impl PartialEq for SideJob {
             && self.monitor == other.monitor
             && self.clipping == other.clipping
             && self.hdr == other.hdr
+            && self.filters_gen == other.filters_gen
     }
 }
 
@@ -561,6 +564,7 @@ impl Editor {
             .and_then(|()| self.hdr_due_for(&image, &recipe, region, max_edge))
             .ok()
             .map(|due| due.key.headroom());
+        let filters_gen = self.core.extensions.filters.generation();
         let job = SideJob {
             region,
             max_edge,
@@ -570,10 +574,12 @@ impl Editor {
             monitor: self.view.display_profile(),
             clipping: self.view.clipping.overlay(),
             hdr,
+            filters_gen,
         };
         if self.preview.side(side).submitted.as_ref() == Some(&job) {
             return;
         }
+        let filters = self.core.extensions.filters.resolve(&job.recipe);
         let shown = self.preview.side_mut(side);
         let (id, cancel) = shown.task.start();
         shown.pending_mode = job.region.map_or(TextureMode::Whole, TextureMode::Region);
@@ -601,6 +607,7 @@ impl Editor {
                 marks: None,
             }),
             measure_crop: None,
+            filters,
         });
     }
     /// A render of `side` arrived.

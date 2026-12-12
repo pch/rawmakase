@@ -312,6 +312,12 @@ impl Photo {
         rawmakase_export::export::check_destination(target, self.path(), replace)
             .map_err(Error::of)?;
         let ai = ai_service(self.context(), recipe, request)?;
+        if recipe.0.has_active_filters() {
+            return Err(Error::new(
+                crate::ErrorKind::Unsupported,
+                "Extension filters are not supported by rawmakase-core",
+            ));
+        }
         job::check(&recipe.0, &settings, target).map_err(Error::of)?;
         let image = self.decode_in(crate::Decode::Full, true, cancel)?;
         let ctx = self.context();
@@ -335,6 +341,9 @@ impl Photo {
             lenses: ctx.lenses().clone(),
             ai,
             file: self.identity().cloned(),
+            filters: std::sync::Arc::new(
+                rawmakase_engine::develop::filters::ResolvedFilters::none(),
+            ),
         };
         let noted = job::run_with_backend(
             job,

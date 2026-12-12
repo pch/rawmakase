@@ -22,7 +22,7 @@
 //! balance and Auto. [`render_batch`] develops one photo once and renders each job
 //! with its own XMP over the photo's Adobe Default, skipping jobs whose output
 //! exists.
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use rawmakase_cancel::Cancel;
 use rawmakase_core::{
     self as library, AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings,
@@ -227,6 +227,10 @@ pub type CatalogEditFn<'a> = &'a dyn Fn(&Path, &Path, &mut dyn Write) -> Result<
 /// Loads a legacy `*.rawmakase.json` sidecar when `--catalog` is not given.
 pub type LegacySidecarFn<'a> = &'a dyn Fn(&Path) -> Result<Option<model::recipe::Recipe>>;
 
+/// Resolves extension filters attached to a recipe into engine-ready kernels.
+pub type FilterResolverFn<'a> =
+    &'a dyn Fn(&model::recipe::Recipe) -> develop::filters::ResolvedFilters;
+
 /// What the commands run in: the library's context, made from the desktop's
 /// folders, caches and GPU, and what else the desktop keeps that they use.
 pub struct Desktop<'a> {
@@ -250,6 +254,9 @@ pub struct Desktop<'a> {
     /// supplied by the desktop binary so `render_command` stays free of
     /// `rawmakase-catalog`.
     pub legacy_sidecar: Option<LegacySidecarFn<'a>>,
+    /// Resolves extension filters attached to a recipe, supplied by the desktop
+    /// binary so `render_command` stays free of extension runtime crates.
+    pub filter_resolver: Option<FilterResolverFn<'a>>,
 }
 
 /// The library's context for the command line's `render` and `render-batch`:
@@ -426,7 +433,9 @@ pub fn render(
         check_output(output, o.color_space)?;
     }
     let t = Instant::now();
+    let opened_identity = storage::Identity::read(input);
     let photo = ctx.open(input, cancel)?;
+    let opened_identity = opened_identity.with_context(|| input.display().to_string())?;
     let mut edit = match &o.recipe {
         Some(path) => ctx.recipe_from_preset(path)?,
         None => match stored_edit(o, desktop, cancel, console.err)? {
@@ -518,12 +527,25 @@ pub fn render(
         ensure!(!path.exists(), "Recipe output already exists");
         photo.save_as_preset(&edit, path)?;
     }
-    if o.tap.is_some() || o.hdr || o.fast {
+    let raw_edit = model::saved_format::from_text(&edit.to_json())?;
+    let has_filters = raw_edit.has_active_filters();
+    if o.tap.is_some() || o.hdr || o.fast || (has_filters && desktop.filter_resolver.is_some()) {
         // Let go of the library's decode first, to hold one image at a time:
         // the engine decodes its own, unless the desktop's cache has it.
         drop(decoded);
-        return developer_output(o, desktop, &edit, t, cancel, console);
+        return developer_output(o, desktop, &edit, &opened_identity, t, cancel, console);
     }
+    let edit = if has_filters {
+        warn_omitted_filters(&raw_edit, console.err)?;
+        let mut stripped = raw_edit;
+        stripped.filters.clear();
+        for m in &mut stripped.masks {
+            m.filters.clear();
+        }
+        library::Recipe::from_json(&model::saved_format::to_text(&stripped))?
+    } else {
+        edit
+    };
     // Held while the photo exports, which uses it rather than decode again.
     let image = image()?;
     let developed = t.elapsed();
@@ -586,6 +608,33 @@ pub fn render(
         stats.scale,
         stats.clipped_samples
     )?;
+    Ok(())
+}
+
+/// Emits stderr warnings when standalone `rawmakase-cli` renders a recipe with
+/// active extension filters (which require the desktop binary's filter runtime).
+fn warn_omitted_filters(recipe: &model::recipe::Recipe, err: &mut dyn Write) -> Result<()> {
+    let shown = recipe.as_rendered();
+    for f in shown.filters.iter().filter(|f| f.enabled) {
+        writeln!(
+            err,
+            "warning: omitting extension filter {}/{} (extension filters require the desktop rawmakase binary)",
+            f.extension_id, f.filter_id
+        )?;
+    }
+    for m in shown
+        .masks
+        .iter()
+        .filter(|m| !m.hidden && !m.components.is_empty() && m.amount > 0.)
+    {
+        for f in m.filters.iter().filter(|f| f.enabled) {
+            writeln!(
+                err,
+                "warning: omitting masked extension filter {}/{} (extension filters require the desktop rawmakase binary)",
+                f.extension_id, f.filter_id
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -665,10 +714,12 @@ fn stored_edit(
 /// written as the option asks. Not the library's: a stage of the
 /// pipeline, an HDR master in linear ProPhoto RGB and a half-size export are
 /// RAWmakase's own tools.
+#[allow(clippy::too_many_arguments)]
 fn developer_output(
     o: &Render,
     desktop: &Desktop<'_>,
     edit: &library::Recipe,
+    opened_identity: &storage::Identity,
     started: Instant,
     cancel: Cancel<'_>,
     console: &mut Console<'_>,
@@ -676,31 +727,61 @@ fn developer_output(
     let (input, output) = (&o.input, &o.output);
     let edit = model::saved_format::from_text(&edit.to_json())?;
     let libraries = desktop.libraries;
-    // Read before decoding: AI Denoise's result must be of the same file.
+    // Read before decoding: AI Denoise's result and filtered exports must be of the
+    // exact same file that `ctx.open` opened.
     let file = storage::Identity::read(input)?;
+    ensure!(
+        file == *opened_identity,
+        "{}: file changed on disk while rendering",
+        input.display()
+    );
     let decode = if o.fast {
         camera_data::Decode::Half
     } else {
         camera_data::Decode::full(Default::default())
     };
-    let raw = photo::open(input, &libraries.lenses)?;
-    // The desktop's full decode, when its cache has one: read from there
-    // rather than decoded again.
-    let cached = (!o.fast)
-        .then(|| {
-            decode::FullSize::of_version(Some(&file), Default::default(), libraries.decoded.clone())
-                .cached(&raw.metadata)
-        })
-        .flatten();
-    let im = match cached {
-        Some(im) => im,
-        None => raw.develop(decode, cancel)?,
+    let (im, half) = match photo::open_by_content(input, &libraries.lenses, cancel)? {
+        photo::Opened::Raw(raw) => {
+            // The desktop's full decode, when its cache has one: read from there
+            // rather than decoded again.
+            let cached = (!o.fast)
+                .then(|| {
+                    decode::FullSize::of_version(
+                        Some(&file),
+                        Default::default(),
+                        libraries.decoded.clone(),
+                    )
+                    .cached(&raw.metadata)
+                })
+                .flatten();
+            let im = match cached {
+                Some(im) => im,
+                None => raw.develop(decode, cancel)?,
+            };
+            (im, o.fast)
+        }
+        photo::Opened::Rendered(im) => {
+            if o.fast {
+                writeln!(
+                    console.err,
+                    "{}: --fast only applies to RAW files; rendering full image",
+                    input.display()
+                )?;
+            }
+            (im, false)
+        }
     };
+    let after_open = storage::Identity::read(input)?;
+    ensure!(
+        after_open == *opened_identity,
+        "{}: file changed on disk while rendering",
+        input.display()
+    );
     // What the edit has yet to measure is measured on the full decode, as the
     // library's export measures it; `--fast`'s half-size image would give
     // other corrections, so it renders without them.
     let mut edit = edit;
-    if !o.fast
+    if !half
         && let Some(issue) = develop::upright::complete(&mut edit, &im)
         && edit.upright.mode == model::transform::UprightMode::Guided
     {
@@ -733,8 +814,35 @@ fn developer_output(
     } else {
         develop::ExportBackend::cpu_only()
     };
+    let resolved_filters = if edit.has_active_filters() {
+        match desktop.filter_resolver {
+            Some(resolve) => {
+                let resolved = resolve(&edit);
+                for notice in &resolved.notices {
+                    writeln!(console.err, "{}: {}", output.display(), notice.message)?;
+                }
+                resolved
+            }
+            None => {
+                warn_omitted_filters(&edit, console.err)?;
+                develop::filters::ResolvedFilters::none()
+            }
+        }
+    } else {
+        develop::filters::ResolvedFilters::none()
+    };
     if o.hdr {
-        let out = backend.render_hdr(&im, &edit.checked()?, ai.as_ref(), o.max_edge, cancel)?;
+        let (out, notices) = backend.render_hdr_with_filters(
+            &im,
+            &edit.checked()?,
+            ai.as_ref(),
+            o.max_edge,
+            &resolved_filters,
+            cancel,
+        )?;
+        for notice in &notices {
+            writeln!(console.err, "{}: {}", output.display(), notice.message)?;
+        }
         let rendered = rendered::Rendered {
             width: out.width,
             height: out.height,
@@ -766,28 +874,52 @@ fn developer_output(
         export::Replace::NoClobber
     };
     if let Some(encoding) = o.hdr_output() {
-        // `--fast --hdr-export`: the HDR export of the half-size decode, as
-        // the command has always written it.
+        // `--fast --hdr-export` or filtered HDR export.
         let checked = edit.checked()?;
-        let (width, height, peak, pixels) = if encoding.gain_map {
-            let (master, base) =
-                backend.render_hdr_and_sdr(&im, &checked, ai.as_ref(), o.max_edge, cancel)?;
+        let (width, height, peak, pixels, notices) = if encoding.gain_map {
+            let (master, base, notices) = backend.render_hdr_and_sdr_with_filters(
+                &im,
+                &checked,
+                ai.as_ref(),
+                o.max_edge,
+                &resolved_filters,
+                cancel,
+            )?;
             let (w, h, peak) = (master.width, master.height, master.peak);
             let pixels = export::Pixels::GainMap(export::GainMapPixels::new(base, &master)?);
-            (w, h, peak, pixels)
+            (w, h, peak, pixels, notices)
         } else {
-            let master = backend.render_hdr(&im, &checked, ai.as_ref(), o.max_edge, cancel)?;
+            let (master, notices) = backend.render_hdr_with_filters(
+                &im,
+                &checked,
+                ai.as_ref(),
+                o.max_edge,
+                &resolved_filters,
+                cancel,
+            )?;
             let (w, h, peak) = (master.width, master.height, master.peak);
             let pixels = export::Pixels::Hdr(export::HdrPixels::encode(&master, encoding));
-            (w, h, peak, pixels)
+            (w, h, peak, pixels, notices)
         };
+        for notice in &notices {
+            writeln!(console.err, "{}: {}", output.display(), notice.message)?;
+        }
+        if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
         export::export_pixels(
             output,
             input,
             &pixels,
             &im.metadata,
             &export_options,
-            &export::Embed::default(),
+            &export::Embed {
+                camera: Some(
+                    photo::camera_exif(input)
+                        .unwrap_or_else(|| export::job::stand_in(input, &im.metadata)),
+                ),
+                ..Default::default()
+            },
             replace,
             None,
         )?;
@@ -800,16 +932,23 @@ fn developer_output(
     }
     let target_format = Format::from_path(output).unwrap_or(Format::Jpeg);
     let pixel_format = export::job::pixel_format_for(target_format, false);
-    let out = backend.render_export(
+    let (out, notices) = backend.render_export_with_filters(
         &im,
         &edit.checked()?,
         ai.as_ref(),
         o.max_edge,
         o.color_space,
         pixel_format,
+        &resolved_filters,
         cancel,
     )?;
+    for notice in &notices {
+        writeln!(console.err, "{}: {}", output.display(), notice.message)?;
+    }
     let rendered = started.elapsed() - developed;
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
     export::export_image(
         output,
         input,

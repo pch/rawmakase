@@ -500,6 +500,23 @@ fn finish_pixel(x: u32, y: u32, counting: bool) {
     textureStore(shown, vec2(x, y), vec4(bytes / 255.0, 1.0));
 }
 @compute @workgroup_size(16, 16)
+fn spatial_only(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= p.width || id.y >= p.height { return; }
+    let i = id.y * p.width + id.x;
+    let sp = spatial_sample(p.origin_x + id.x, p.origin_y + id.y);
+    let c = spatial_apply(rgb(i), sp, p.output_space);
+    pixels[3u * i] = c.r;
+    pixels[3u * i + 1u] = c.g;
+    pixels[3u * i + 2u] = c.b;
+    if p.judge == 2u {
+        let j = p.width * p.height + i;
+        let r = spatial_apply(rgb(j), sp, PROPHOTO);
+        pixels[3u * j] = r.r;
+        pixels[3u * j + 1u] = r.g;
+        pixels[3u * j + 2u] = r.b;
+    }
+}
+@compute @workgroup_size(16, 16)
 fn judge_only(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,

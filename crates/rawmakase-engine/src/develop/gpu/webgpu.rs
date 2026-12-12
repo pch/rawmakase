@@ -406,9 +406,12 @@ impl WebGpuProcessor {
         let checked = recipe.checked()?;
         let resolved = quality::resolve(image, &checked);
         let r = resolved.recipe.as_ref();
-        if r.masks
-            .iter()
-            .any(crate::model::masks::MaskGroup::is_active)
+        if crate::develop::masks::active_masks(
+            &r.masks,
+            &crate::develop::filters::ResolvedFilters::none(),
+        )
+        .next()
+        .is_some()
             || r.hdr.enabled
         {
             return Ok(None);

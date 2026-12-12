@@ -271,6 +271,19 @@ enum ExtensionsCommand {
     Disable { id: String },
     /// Look for newer versions of the extensions installed from GitHub.
     Check,
+    /// Validate and test every `[[filter]]` declared in an extension folder
+    /// (manifest, WASM sandbox ABI, WGSL AST/loop hardening, CPU contracts, and
+    /// GPU-vs-CPU parity).
+    TestFilter {
+        /// Folder containing `rawmakase-extension.toml`.
+        dir: PathBuf,
+        /// Only parse and validate manifest, WASM ABI, and WGSL AST/loop hardening.
+        #[arg(long)]
+        validate_only: bool,
+        /// Run CPU WASM contract tests only (skip GPU WGSL parity).
+        #[arg(long)]
+        cpu_only: bool,
+    },
 }
 
 /// A windows-subsystem program starts without a console, so commands run from
@@ -582,6 +595,11 @@ fn main() -> Result<()> {
         }
         Some(Command::RenderBatch(options)) => {
             let context = |gpu| command_line_context(libraries, gpu);
+            let filter_host = rawmakase_app::app::extensions::filters::load_host_from_data_dir(
+                &rawmakase_protocol::paths::data_dir(),
+            );
+            let filter_resolver =
+                |recipe: &rawmakase::model::recipe::Recipe| (*filter_host.resolve(recipe)).clone();
             rawmakase::render_command::render_batch(
                 &options,
                 &rawmakase::render_command::Desktop {
@@ -590,6 +608,7 @@ fn main() -> Result<()> {
                     raw_defaults: &command_line_raw_defaults,
                     catalog_edit: Some(&rawmakase::catalog_command::catalog_edit),
                     legacy_sidecar: Some(&rawmakase::catalog_command::legacy_sidecar),
+                    filter_resolver: Some(&filter_resolver),
                 },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
@@ -602,6 +621,11 @@ fn main() -> Result<()> {
         Some(Command::Render(mut options)) => {
             options.render.catalog = options.catalog;
             let context = |gpu| command_line_context(libraries, gpu);
+            let filter_host = rawmakase_app::app::extensions::filters::load_host_from_data_dir(
+                &rawmakase_protocol::paths::data_dir(),
+            );
+            let filter_resolver =
+                |recipe: &rawmakase::model::recipe::Recipe| (*filter_host.resolve(recipe)).clone();
             rawmakase::render_command::render(
                 &options.render,
                 &rawmakase::render_command::Desktop {
@@ -610,6 +634,7 @@ fn main() -> Result<()> {
                     raw_defaults: &command_line_raw_defaults,
                     catalog_edit: Some(&rawmakase::catalog_command::catalog_edit),
                     legacy_sidecar: Some(&rawmakase::catalog_command::legacy_sidecar),
+                    filter_resolver: Some(&filter_resolver),
                 },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
@@ -1132,6 +1157,20 @@ fn extensions(command: ExtensionsCommand) -> Result<()> {
             if checked.updates.is_empty() && checked.failed.is_empty() {
                 println!("Every extension installed from GitHub is up to date");
             }
+        }
+        ExtensionsCommand::TestFilter {
+            dir,
+            validate_only,
+            cpu_only,
+        } => {
+            rawmakase::filter_test_command::run(
+                &dir,
+                &rawmakase::filter_test_command::Options {
+                    validate_only,
+                    cpu_only,
+                },
+                &app,
+            )?;
         }
     }
     Ok(())

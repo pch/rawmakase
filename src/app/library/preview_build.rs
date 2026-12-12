@@ -2,13 +2,13 @@
 //! queue state live in [`super::preview_build_worker`]).
 #[cfg(test)]
 use super::preview_build_worker::{
-    Builder, Item, JPEG_LIMIT, Outcome, build_one, develop, item_recipe, needs_full, render,
+    Builder, Item, JPEG_LIMIT, Outcome, build_one, develop, identity, item_recipe, needs_full,
+    render,
 };
 #[cfg(not(test))]
 use super::preview_build_worker::{Builder, Item, Outcome};
 pub(in crate::app) use super::preview_build_worker::{
-    DISCARD_CHOICES, PreviewBuilds, Progress, Queued, STANDARD_SIZES, converts_a_negative,
-    has_edit, identity,
+    DISCARD_CHOICES, PreviewBuilds, Progress, Queued, STANDARD_SIZES, converts_a_negative, has_edit,
 };
 use super::preview_build_worker::{Files, Op};
 use crate::app::Editor;
@@ -16,22 +16,42 @@ use crate::app::library::compare::OneToOne;
 use crate::app::ui::design::{Tone, radius, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::plural;
+use crate::camera_data::Demosaic;
 #[cfg(test)]
-use crate::camera_data::{Demosaic, Metadata};
+use crate::camera_data::Metadata;
 #[cfg(test)]
 use crate::catalog::preview_cache::PreviewCache;
 use crate::catalog::preview_cache::PreviewKind;
 use crate::catalog::{CatalogLocation, PhotoId};
 #[cfg(test)]
 use crate::develop::ExportBackend;
-#[cfg(test)]
 use crate::edits::EditRecord;
 #[cfg(test)]
 use crate::model::recipe::Recipe;
-#[cfg(test)]
 use crate::raw_defaults::DevelopDefaults;
 #[cfg(test)]
 use crate::session::DEFAULT_STANDARD_SIZE;
+
+/// Computes the stored preview identity for `record`, folding in the resolved
+/// extension filter cache tag whenever the stored recipe uses filters (working
+/// offline without touching the original photo file on disk).
+pub(in crate::app) fn preview_identity(
+    record: &EditRecord,
+    defaults: &DevelopDefaults,
+    profiles: &str,
+    demosaic: Demosaic,
+    filters: &crate::app::extensions::filters::FilterHost,
+) -> String {
+    let filter_tag = record
+        .stored_recipe()
+        .ok()
+        .flatten()
+        .filter(|r| r.has_filters())
+        .map(|r| filters.resolve(&r).cache_key());
+    crate::app::library::preview_build_worker::identity_with_filter_tag(
+        record, defaults, profiles, demosaic, filter_tag,
+    )
+}
 use eframe::egui::{self, Color32, Sense, Vec2};
 #[cfg(test)]
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -148,15 +168,25 @@ impl Editor {
                 skipped += 1;
                 continue;
             }
+            let filters = match record.edit.stored_recipe() {
+                Ok(Some(r)) if r.has_filters() => Some(self.core.extensions.filters.resolve(&r)),
+                Ok(_) => None,
+                Err(_) => {
+                    skipped += 1;
+                    continue;
+                }
+            };
+            let filter_tag = filters.as_ref().map(|f| f.cache_key());
             items.push(Item {
                 catalog: catalog.clone(),
                 photo,
                 name,
-                identity: identity(
+                identity: crate::app::library::preview_build_worker::identity_with_filter_tag(
                     &record.edit,
                     self.core.raw_defaults(),
                     self.core.profile_library(),
                     self.core.session.demosaic,
+                    filter_tag,
                 ),
                 ticket: edited.then(|| library.edited_ticket(photo)).flatten(),
                 record: record.edit,
@@ -167,6 +197,7 @@ impl Editor {
                 libraries: libraries.clone(),
                 kind,
                 edge,
+                filters,
             });
         }
         Ok((items, skipped))
@@ -358,6 +389,7 @@ impl Editor {
         let raw_defaults = self.core.raw_defaults().clone();
         let profile_library = self.core.profile_library().to_string();
         let demosaic = self.core.session.demosaic;
+        let filter_host = self.core.extensions.filters.clone();
         let Some(library) = &mut self.core.library else {
             return;
         };
@@ -373,7 +405,14 @@ impl Editor {
         let Ok(record) = library.session.catalog().edit_record(item.photo) else {
             return;
         };
-        if identity(&record, &raw_defaults, &profile_library, demosaic) == item.identity {
+        if preview_identity(
+            &record,
+            &raw_defaults,
+            &profile_library,
+            demosaic,
+            &filter_host,
+        ) == item.identity
+        {
             library.show_built_preview(item.photo, thumbnail);
             let ctx = self.context.clone();
             if let Some(mut host) = self.library_host() {
@@ -425,11 +464,12 @@ impl Editor {
                 continue;
             };
             let identity = library.session.catalog().edit_record(id).map(|record| {
-                identity(
+                preview_identity(
                     &record,
                     self.core.raw_defaults(),
                     self.core.profile_library(),
                     self.core.session.demosaic,
+                    &self.core.extensions.filters,
                 )
             });
             let found = |identity: String, stored| OneToOne {

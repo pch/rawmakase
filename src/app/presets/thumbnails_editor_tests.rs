@@ -260,6 +260,7 @@ fn rendered(
         profiles: &e.core.document.profiles,
         lensfun: &NO_LENSFUN,
         monitor: None,
+        filter_host: None,
         edge,
     };
     let tiles = (library.presets.iter())
@@ -281,7 +282,8 @@ fn rendered(
         .collect();
     let monitor = e.view.display_profile();
     let none = crate::lens::lensfun::installed::Handle::none();
-    let inputs = crate::app::presets::thumbnail_inputs(&e.core.document, &library, &none, monitor);
+    let inputs =
+        crate::app::presets::thumbnail_inputs(&e.core.document, &library, &none, monitor, None);
     e.core
         .preset_thumbnails
         .show_for_test(&inputs.unwrap(), edge, tiles);

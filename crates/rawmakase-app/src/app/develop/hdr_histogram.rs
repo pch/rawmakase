@@ -32,6 +32,8 @@ pub struct Key {
     recipe: Recipe,
     /// The AI Denoise source the master blends in, as the HDR preview's key holds it.
     ai: Option<crate::develop::AiSource>,
+    /// Resolved extension filters captured for this HDR histogram request.
+    filters: Arc<crate::develop::filters::ResolvedFilters>,
 }
 impl Key {
     pub fn new(
@@ -43,7 +45,13 @@ impl Key {
             image: Arc::downgrade(image),
             recipe: recipe.clone(),
             ai: ai.cloned(),
+            filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
         }
+    }
+    /// Attaches resolved extension filters to this key.
+    pub fn with_filters(mut self, filters: Arc<crate::develop::filters::ResolvedFilters>) -> Self {
+        self.filters = filters;
+        self
     }
     fn same_photo(&self, other: &Self) -> bool {
         Weak::ptr_eq(&self.image, &other.image)
@@ -51,7 +59,10 @@ impl Key {
 }
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
-        self.same_photo(other) && self.recipe == other.recipe && self.ai == other.ai
+        self.same_photo(other)
+            && self.recipe == other.recipe
+            && self.ai == other.ai
+            && self.filters.cache_key() == other.filters.cache_key()
     }
 }
 
@@ -226,7 +237,14 @@ fn render(job: &Job) -> anyhow::Result<Measured> {
     let recipe = job.key.recipe.checked()?;
     let cancel = rawmakase_cancel::Cancel::new(&job.cancel);
     let ai = job.key.ai.as_ref();
-    let master = crate::develop::render_hdr_preview(&job.image, &recipe, ai, EDGE, cancel)?;
+    let (master, _notices) = crate::develop::render_hdr_preview_with_filters(
+        &job.image,
+        &recipe,
+        ai,
+        EDGE,
+        &job.key.filters,
+        cancel,
+    )?;
     Ok(Measured {
         key: job.key.clone(),
         histogram: master.histogram(),

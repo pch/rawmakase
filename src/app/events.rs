@@ -423,11 +423,15 @@ impl Editor {
                     scope,
                     stage,
                     status,
+                    filter_notices,
                 } => {
                     let Some(request) = self.preview.request(id) else {
                         continue;
                     };
                     self.preview.showing(id);
+                    if id == self.preview.task.id() {
+                        self.core.filter_notices = filter_notices;
+                    }
                     if let Some(recipe) = &request.recipe {
                         self.view.masking.render_shown(recipe);
                     }
@@ -509,14 +513,33 @@ impl Editor {
                             self.start_neighbour_prefetch();
                         }
                         self.preview.task.finish(id);
-                        // The thumbnail is cached under the current edit: an earlier
-                        // render an edit overtook shows, but was not rendered with it.
+                        // The thumbnail is cached under the current edit and the exact
+                        // filter plan that rendered it: an earlier render an edit or
+                        // extension reload overtook is not stored as the current edit's.
                         if id == self.preview.task.id() {
-                            match thumbnail {
-                                Some(small) => {
-                                    self.refresh_library_thumbnail(ctx, small, request.ai);
+                            let captured = self
+                                .preview
+                                .submitted_filters
+                                .as_ref()
+                                .filter(|(rid, _, _)| *rid == id)
+                                .map(|(_, fgen, f)| (*fgen, f.clone()));
+                            let filters_current = !self.core.document.edit.recipe().has_filters()
+                                || captured.as_ref().is_none_or(|(fgen, _)| {
+                                    *fgen == self.core.extensions.filters.generation()
+                                });
+                            if filters_current {
+                                let rendered_filters = captured.map(|(_, f)| f);
+                                match thumbnail {
+                                    Some(small) => {
+                                        self.refresh_library_thumbnail(
+                                            ctx,
+                                            small,
+                                            request.ai,
+                                            rendered_filters,
+                                        );
+                                    }
+                                    None => self.ask_library_thumbnail(),
                                 }
-                                None => self.ask_library_thumbnail(),
                             }
                         }
                     }
@@ -611,6 +634,21 @@ impl Editor {
                 } => self.photo_exported(ticket, index, &outcome),
                 Event::BatchExported { ticket, outcomes } => self.batch_exported(ticket, outcomes),
                 _ => {}
+            }
+        }
+        // Sync extension filter changes (install, enable/disable, dev reload, GPU disable)
+        // to Library previews and Develop renders even when `Recipe` is unchanged.
+        if let Some(library) = &mut self.core.library {
+            library.sync_extension_filters();
+        }
+        let filters_gen = self.core.extensions.filters.generation();
+        if filters_gen != self.core.filters_render_gen {
+            self.core.filters_render_gen = filters_gen;
+            if self.core.document.full().is_some()
+                && (self.core.document.edit.recipe().has_filters()
+                    || self.effective_recipe().has_filters())
+            {
+                self.schedule();
             }
         }
     }
@@ -903,6 +941,7 @@ impl Editor {
         ctx: &egui::Context,
         small: image::RgbImage,
         ai: crate::app::develop::state::RenderedAi,
+        rendered_filters: Option<std::sync::Arc<crate::develop::filters::ResolvedFilters>>,
     ) {
         use crate::app::develop::state::RenderedAi;
         use crate::app::library::PreviewAi;
@@ -927,7 +966,14 @@ impl Editor {
                 None => crate::app::library::RenderedFrom::Original(file),
             }
         });
-        library.update_edited(id, rendered, shows, small, self.core.document.edit.recipe());
+        library.update_edited_with_filters(
+            id,
+            rendered,
+            shows,
+            small,
+            self.core.document.edit.recipe(),
+            rendered_filters,
+        );
         if let Some(mut host) = self.library_host() {
             host.sync_textures(ctx);
         }

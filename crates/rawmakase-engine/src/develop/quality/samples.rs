@@ -300,10 +300,9 @@ pub fn render_stage_sized(
     let g = Geometry::new(&source.image, r, max_edge);
     if stage == Stage::AutoBasis
         && develop::texture::measured(r) == 0.
-        && !r
-            .masks
-            .iter()
-            .any(crate::model::masks::MaskGroup::is_active)
+        && develop::masks::active_masks(&r.masks, &develop::filters::ResolvedFilters::none())
+            .next()
+            .is_none()
         && !develop::pipeline::measures_contrast_pivot(r)
         && develop::rule_dump::path().is_none()
     {

@@ -54,7 +54,8 @@ impl Editor {
         if !std::ptr::eq(frame.image().as_ptr(), Arc::as_ptr(image)) {
             return None;
         }
-        let whole = Key::of_frame(frame);
+        let whole =
+            Key::of_frame(frame).with_filters(self.core.extensions.filters.resolve(frame.recipe()));
         let wanted = self.scope_mask();
         // With the Masks panel off, the frames render none.
         let shown = self.settings_on_screen();
@@ -141,7 +142,11 @@ impl Editor {
             return None;
         }
         let side = self.reference_side()?;
-        Some((Key::new(&side.image, &side.recipe, None), side.image))
+        let filters = self.core.extensions.filters.resolve(&side.recipe);
+        Some((
+            Key::new(&side.image, &side.recipe, None).with_filters(filters),
+            side.image,
+        ))
     }
     /// Shows or hides the vectorscope under the histogram. Shown, the photo renders
     /// again, as its frames carry the scope's copy only while it shows.

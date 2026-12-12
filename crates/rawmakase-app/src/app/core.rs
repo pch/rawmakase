@@ -181,6 +181,11 @@ pub struct AppCore {
     pub extensions: ExtensionsHost,
     /// What the extensions were last told of the editor.
     pub extensions_told: ExtensionsTold,
+    /// Latest runtime extension filter notices reported by the Develop render worker.
+    pub filter_notices: Vec<crate::develop::filters::FilterNotice>,
+    /// Last `extensions.filters.generation()` rendered in Develop, so installing,
+    /// enabling/disabling, dev-reloading, or GPU-disabling a filter triggers a re-render.
+    pub filters_render_gen: u64,
     /// App update checker and downloader.
     pub updates: Updates,
     /// Build Standard-Sized and 1:1 Previews worker queue.
@@ -325,6 +330,8 @@ impl AppCore {
             lensfun: init.lensfun,
             extensions: ExtensionsHost::inert(),
             extensions_told: ExtensionsTold::default(),
+            filter_notices: Vec::new(),
+            filters_render_gen: 0,
             updates: init.updates,
             preview_builds: init.preview_builds,
             editable_builds: EditableBuilds::default(),

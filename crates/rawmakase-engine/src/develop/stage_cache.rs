@@ -336,6 +336,9 @@ fn stage_recipes(r: &Recipe) -> StageRecipes {
         // (`quality::render_hdr`) runs without the stage cache. HDR reads begin after
         // the scene tone stage's measures, in the per-pixel stage.
         hdr: _,
+        // Not read by the cached stages: extension filters run after the per-pixel
+        // stage (display) and after sharpening/vignette/grain (finish).
+        filters: _,
         // Not read when rendering: switched-off panels are bypassed before the stages
         // (see `Recipe::as_rendered`).
         panels: _,
@@ -558,6 +561,7 @@ impl SampleKey {
     ) -> Self {
         Self::for_image(ImageKey::cpu(&toned.image), r, g, region, spread)
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn for_image(
         image: ImageKey,
         r: &Recipe,
@@ -592,10 +596,12 @@ impl Keyed for MaskKey {
     }
 }
 impl MaskKey {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn for_image(
         image: ImageKey,
         toned: &Toned,
         r: &Recipe,
+        filters: &super::filters::ResolvedFilters,
         g: &Geometry,
         region: [u32; 4],
         spread: f32,
@@ -603,14 +609,12 @@ impl MaskKey {
     ) -> Self {
         Self {
             samples: SampleKey::for_image(image, r, g, region, spread),
-            masks: r
-                .masks
-                .iter()
-                .filter(|m| m.is_active())
-                .map(|m| (m.components.clone(), m.invert))
+            masks: super::masks::active_masks(&r.masks, filters)
+                .map(|(_, m)| (m.components.clone(), m.invert))
                 .collect(),
             recipe: ranges.then(|| Recipe {
                 masks: Vec::new(),
+                filters: Vec::new(),
                 ..r.clone()
             }),
             measure_crop: (ranges && r.negative.is_some())
@@ -839,20 +843,21 @@ mod tests {
             constrain_crop: false,
         });
         let key = ImageKey::cpu(&im);
+        let empty = crate::develop::filters::ResolvedFilters::none();
         assert!(
-            MaskKey::for_image(key.clone(), &toned(a), &r, &g, region, 0., true)
-                != MaskKey::for_image(key.clone(), &toned(b), &r, &g, region, 0., true),
+            MaskKey::for_image(key.clone(), &toned(a), &r, &empty, &g, region, 0., true)
+                != MaskKey::for_image(key.clone(), &toned(b), &r, &empty, &g, region, 0., true),
             "range mask on a negative must invalidate when measure_crop changes"
         );
         assert!(
-            MaskKey::for_image(key.clone(), &toned(a), &r, &g, region, 0., false)
-                == MaskKey::for_image(key.clone(), &toned(b), &r, &g, region, 0., false),
+            MaskKey::for_image(key.clone(), &toned(a), &r, &empty, &g, region, 0., false)
+                == MaskKey::for_image(key.clone(), &toned(b), &r, &empty, &g, region, 0., false),
             "non-range mask does not depend on measure_crop"
         );
         r.negative = None;
         assert!(
-            MaskKey::for_image(key.clone(), &toned(a), &r, &g, region, 0., true)
-                == MaskKey::for_image(key, &toned(b), &r, &g, region, 0., true),
+            MaskKey::for_image(key.clone(), &toned(a), &r, &empty, &g, region, 0., true)
+                == MaskKey::for_image(key, &toned(b), &r, &empty, &g, region, 0., true),
             "positive photo range mask does not depend on measure_crop"
         );
     }

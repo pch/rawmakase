@@ -269,6 +269,7 @@ fn gpu_clarity_reconstructs_fine_edges_like_the_cpu() -> Result<()> {
                 .unwrap_or_default();
             let weights = adjust.map(|adjust| MaskWeights {
                 deltas: vec![adjust.delta(1.)],
+                group_indices: vec![0],
                 data: Arc::new(vec![255; image.pixels.len()]),
             });
             let mut params = pixel_params(source, &recipe).expect("supported recipe");
@@ -410,6 +411,7 @@ fn gpu_measured_tails_match_cpu_globally_and_in_masks() -> Result<()> {
             let mut recipe = base.clone();
             let weights = masked.then(|| MaskWeights {
                 deltas: vec![adjust.delta(1.)],
+                group_indices: vec![0],
                 data: Arc::new(vec![255; image.pixels.len()]),
             });
             if masked {
@@ -1794,6 +1796,7 @@ fn gpu_masks_match_cpu_pixel_stage() -> Result<()> {
     ];
     let weights = MaskWeights {
         deltas: adjust.iter().map(|a| a.delta(0.9)).collect(),
+        group_indices: (0..adjust.len()).collect(),
         data: Arc::new(
             (0..n)
                 .flat_map(|i| {
@@ -1857,12 +1860,17 @@ fn shaders_are_valid_wgsl() {
         hdr: false,
         output_space: crate::color::OutputSpace::Srgb,
         judged: false,
+        linear_rec2020: false,
     };
     let dual = super::develop::Variant {
         judged: true,
         ..super::develop::Variant::FULL
     };
-    let modules: [(&str, String, &[&str]); 8] = [
+    let linear_rec2020 = super::develop::Variant {
+        linear_rec2020: true,
+        ..super::develop::Variant::FULL
+    };
+    let modules: [(&str, String, &[&str]); 10] = [
         (
             "develop.wgsl",
             prelude.clone()
@@ -1873,6 +1881,11 @@ fn shaders_are_valid_wgsl() {
         (
             "develop.wgsl, dual judged variant",
             prelude.clone() + &dual.constants() + include_str!("develop.wgsl"),
+            &["develop"],
+        ),
+        (
+            "develop.wgsl, linear Rec.2020 display filter variant",
+            prelude.clone() + &linear_rec2020.constants() + include_str!("develop.wgsl"),
             &["develop"],
         ),
         (
@@ -1903,12 +1916,30 @@ fn shaders_are_valid_wgsl() {
         (
             "present.wgsl",
             crate::develop::effects::PostCropVignette::wgsl_tone() + include_str!("present.wgsl"),
-            &["blur_horizontal", "sharpen", "present", "judge_only"],
+            &[
+                "blur_horizontal",
+                "sharpen",
+                "present",
+                "judge_only",
+                "spatial_only",
+            ],
         ),
         (
             "reduce.wgsl",
             include_str!("reduce.wgsl").into(),
             &["reduce"],
+        ),
+        (
+            "filter_bridge.wgsl",
+            include_str!("filter_bridge.wgsl").into(),
+            &[
+                "rgb3_to_rgba4",
+                "rgba4_to_rgb3",
+                "downsample_rgba",
+                "upsample_rgba",
+                "extract_mask",
+                "mask_auto_blend",
+            ],
         ),
     ];
     for (name, source, entries) in modules {
@@ -3125,7 +3156,9 @@ fn gpu_develop_matches_cpu_hdr_master() -> Result<()> {
     let cancel = AtomicBool::new(false);
     let source = Source::new(&image);
     for (i, recipe) in hdr_recipes(&image).iter().enumerate() {
-        let params = pixel_params_hdr(source, recipe).expect("the GPU port covers this master");
+        let empty = crate::develop::filters::ResolvedFilters::none();
+        let params =
+            pixel_params_hdr(source, recipe, &empty).expect("the GPU port covers this master");
         let expected = develop_samples(source, recipe, &samples, Cancel::new(&cancel), None)?;
         let actual = gpu.develop(&samples, &params, Cancel::new(&cancel))?;
         let top = expected
@@ -3174,7 +3207,8 @@ fn gpu_develop_matches_cpu_hdr_master() -> Result<()> {
             ..base.clone()
         };
         let master = converted.resolved_hdr(&image.metadata).into_owned();
-        assert!(pixel_params_hdr(source, &master).is_none(), "{hdr}");
+        let empty = crate::develop::filters::ResolvedFilters::none();
+        assert!(pixel_params_hdr(source, &master, &empty).is_none(), "{hdr}");
         let sdr = converted.resolved(&image.metadata).into_owned();
         assert_eq!(
             crate::develop::pipeline::pixel_params::pixel_params(source, &sdr).is_some(),

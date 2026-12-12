@@ -230,6 +230,416 @@
         }
       ]
     },
+    "Filter": {
+      "additionalProperties": false,
+      "description": "A `[[filter]]` contribution (`api = 5`).",
+      "properties": {
+        "buffers": {
+          "description": "Up to 4 named RGBA f32 intermediate buffers for explicit multi-pass graphs.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cpu": {
+          "description": "Required relative package path to the CPU WASM kernel (`.wasm`, max 16 MiB).",
+          "type": "string"
+        },
+        "description": {
+          "description": "Optional short description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entry": {
+          "description": "Shorthand 1-pass entry function name (defaults to `\"apply\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gpu": {
+          "description": "Required relative package path to the GPU WGSL kernel (`.wgsl`, max 1 MiB).",
+          "type": "string"
+        },
+        "hdr": {
+          "default": false,
+          "description": "Whether this filter supports HDR edits (`> 1.0` linear Rec. 2020 values).",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Unique kebab-case id within the extension; persisted as `<extension>/<id>`.",
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FilterPassKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Shorthand 1-pass kind (`\"point\"` or `\"neighbourhood\"`). Mutually exclusive with `[[filter.pass]]`."
+        },
+        "mask-blend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MaskBlend"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Mask compositing mode (`\"auto\"` or `\"kernel\"`). Rejected when `scope = \"global\"`."
+        },
+        "name": {
+          "description": "Display name shown in the filter picker and Develop cards.",
+          "type": "string"
+        },
+        "param": {
+          "description": "Ordered parameter declarations (0..=64).",
+          "items": {
+            "$ref": "#/$defs/FilterParam"
+          },
+          "type": "array"
+        },
+        "params-version": {
+          "default": 1,
+          "description": "Parameter schema version (`>= 1`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pass": {
+          "description": "Explicit multi-pass DAG (1..=8 passes). Mutually exclusive with shorthand `kind`/`reach`.",
+          "items": {
+            "$ref": "#/$defs/FilterPass"
+          },
+          "type": "array"
+        },
+        "reach": {
+          "description": "Shorthand 1-pass reach (required `1..=16` when `kind = \"neighbourhood\"`, `0` for `point`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/FilterScope",
+          "default": "global",
+          "description": "Whether this filter applies globally, to masks, or both."
+        },
+        "stage": {
+          "$ref": "#/$defs/FilterStage",
+          "description": "Pipeline stage (`\"display\"` or `\"finish\"`)."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "stage",
+        "gpu",
+        "cpu"
+      ],
+      "type": "object"
+    },
+    "FilterParam": {
+      "additionalProperties": false,
+      "description": "One parameter declaration inside a `[[filter]]`.",
+      "properties": {
+        "centred": {
+          "description": "Draw a centered bidirectional slider (meaningful for `slider` controls).",
+          "type": "boolean"
+        },
+        "control": {
+          "$ref": "#/$defs/FilterParamControl",
+          "description": "Control type."
+        },
+        "default": {
+          "description": "Default value matching `control`."
+        },
+        "help": {
+          "description": "Optional helper description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Unique kebab-case id within the filter (must start with an ASCII letter\nso its `snake_case` mapping is a valid WGSL/Rust struct field name).",
+          "pattern": "^[a-z][a-z0-9-]*$",
+          "type": "string"
+        },
+        "name": {
+          "description": "Human-readable label shown in the inspector.",
+          "type": "string"
+        },
+        "section": {
+          "description": "Optional inspector sub-header grouping consecutive parameters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "step": {
+          "description": "Optional slider/number step (> 0).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unit": {
+          "description": "Optional unit suffix (e.g., `\"%\"`, `\"px\"`, `\"°\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visible-when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FilterParamCondition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional visibility predicate referencing another parameter of the same filter."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "control",
+        "default"
+      ],
+      "type": "object"
+    },
+    "FilterParamCondition": {
+      "additionalProperties": false,
+      "description": "Visibility condition on a `[[filter.param]]`.",
+      "properties": {
+        "equals": {
+          "description": "The value that parameter must equal for this parameter to be shown."
+        },
+        "param": {
+          "description": "Another parameter's id within the same filter.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "param",
+        "equals"
+      ],
+      "type": "object"
+    },
+    "FilterParamControl": {
+      "description": "Allowed host-drawn control types for a `[[filter.param]]`.\n\nInteractive-only or host-resource controls (`text`, `file`, `folder`, `secret`)\nare intentionally excluded so filter parameters remain pure, packable numeric data.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Floating-point slider in `[min, max]`.",
+          "properties": {
+            "slider": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            }
+          },
+          "required": [
+            "slider"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Numeric input in `[min, max]`.",
+          "properties": {
+            "number": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            }
+          },
+          "required": [
+            "number"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "angle",
+          "description": "Angle in degrees (`f32`).",
+          "type": "string"
+        },
+        {
+          "const": "toggle",
+          "description": "Boolean switch (`u32` `0 | 1` in binary ABI).",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Drop-down option list (`u32` 0-based index in binary ABI).",
+          "properties": {
+            "choice": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "choice"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Segmented button list (`u32` 0-based index in binary ABI).",
+          "properties": {
+            "segmented": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "segmented"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "color",
+          "description": "sRGB color `[r, g, b]` in `0..=1` (`vec4<f32>` `[r, g, b, 1.0]` in binary ABI).",
+          "type": "string"
+        },
+        {
+          "const": "curve",
+          "description": "Monotonic curve of 2..=16 `[x, y]` control points in `[0, 1]^2`, evaluated by the\nhost into a 256-sample `f32` LUT in the binary ABI.",
+          "type": "string"
+        }
+      ]
+    },
+    "FilterPass": {
+      "additionalProperties": false,
+      "description": "One pass inside a multi-pass `[[filter]]`.",
+      "properties": {
+        "entry": {
+          "description": "WGSL function name for this pass (called by host wrapper with `(xy: vec2<u32>) -> vec4<f32>`).",
+          "type": "string"
+        },
+        "inputs": {
+          "description": "Input buffer names (`\"src\"` or a buffer written by an earlier pass), 1..=3 entries.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/FilterPassKind",
+          "description": "Spatial access pattern of this pass."
+        },
+        "output": {
+          "description": "Output buffer name (a declared entry in `buffers`, or `\"dst\"` for the final pass only).",
+          "type": "string"
+        },
+        "reach": {
+          "default": 0,
+          "description": "Neighbourhood radius at this pass's own scale (0 for `point`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scale-div": {
+          "default": 1,
+          "description": "Resolution divisor (`1`, `2`, `4`, or `8`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entry",
+        "kind",
+        "inputs",
+        "output"
+      ],
+      "type": "object"
+    },
+    "FilterPassKind": {
+      "description": "Spatial access pattern of a filter pass.",
+      "oneOf": [
+        {
+          "const": "point",
+          "description": "Single pixel (`reach == 0`).",
+          "type": "string"
+        },
+        {
+          "const": "horizontal",
+          "description": "1D horizontal neighbourhood (`1..=32` at pass scale).",
+          "type": "string"
+        },
+        {
+          "const": "vertical",
+          "description": "1D vertical neighbourhood (`1..=32` at pass scale).",
+          "type": "string"
+        },
+        {
+          "const": "neighbourhood",
+          "description": "2D square neighbourhood (`1..=16` at pass scale).",
+          "type": "string"
+        }
+      ]
+    },
+    "FilterScope": {
+      "description": "Where a `[[filter]]` may be applied.",
+      "oneOf": [
+        {
+          "const": "global",
+          "description": "Global Develop Filters panel only.",
+          "type": "string"
+        },
+        {
+          "const": "mask",
+          "description": "Masking panel (attached to a `MaskGroup`) only.",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "Both global Develop Filters and masked/local filters.",
+          "type": "string"
+        }
+      ]
+    },
+    "FilterStage": {
+      "description": "Pipeline stage at which a `[[filter]]` executes.",
+      "oneOf": [
+        {
+          "const": "display",
+          "description": "After per-pixel Develop and built-in local adjustments, before sharpening,\nvignette, and grain, in unclipped linear Rec. 2020 D65.",
+          "type": "string"
+        },
+        {
+          "const": "finish",
+          "description": "After built-in sharpening, vignette, and grain, before output encoding,\ncrop, resize, and HDR roll-off, in linear Rec. 2020 D65.",
+          "type": "string"
+        }
+      ]
+    },
     "Input": {
       "description": "Viewer input a command collects.",
       "oneOf": [
@@ -276,6 +686,21 @@
         {
           "const": "external",
           "description": "Something else, such as an AI agent starting an MCP server: the\nprogram isn't supervised by the app and reaches it through the control\nsocket.",
+          "type": "string"
+        }
+      ]
+    },
+    "MaskBlend": {
+      "description": "How a masked filter combines its output with `\"src\"` using the mask coverage.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Host composites `mix(src, dst, clamp(mask * min(mask_amount, 1.0), 0.0, 1.0))`\nafter the filter's final pass.",
+          "type": "string"
+        },
+        {
+          "const": "kernel",
+          "description": "Kernel reads `sample_mask(dx, dy)` and `ctx.mask_amount` directly so spatial\nfilters normalize weights without cross-boundary bleeding.",
           "type": "string"
         }
       ]
@@ -771,6 +1196,13 @@
     "extension": {
       "$ref": "#/$defs/Extension",
       "description": "What the extension is."
+    },
+    "filter": {
+      "description": "Pixel-processing filters (GPU WGSL + CPU WASM), from `api = 5`.",
+      "items": {
+        "$ref": "#/$defs/Filter"
+      },
+      "type": "array"
     },
     "mask-generator": {
       "description": "Generators of raster masks, from `api = 2`.",

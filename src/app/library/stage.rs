@@ -115,9 +115,13 @@ impl<
         let stamp = self.edit_stamp(ctx, photo.id);
         let core = &mut *self.core;
         let ui = &mut *self.ui;
-        let (catalog, defaults) = (core.session.catalog(), &core.defaults);
+        let (catalog, defaults, extension_filters) = (
+            core.session.catalog(),
+            &core.defaults,
+            &core.extension_filters,
+        );
         let edit = || {
-            super::core::edit_source(catalog, photo.id)
+            super::core::edit_source_with_filters(catalog, photo.id, Some(extension_filters))
                 .or_else(|| Some(EditSource::Defaults(defaults.clone())))
         };
         match core.screen.get_in(screen_slot, photo, view, stamp, edit) {

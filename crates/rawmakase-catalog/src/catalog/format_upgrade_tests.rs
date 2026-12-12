@@ -3,7 +3,9 @@
 //! and has every stored recipe name them (and drops the obsolete settings and the
 //! copy of applied presets' settings), then `VACUUM`. Every stored recipe reads back
 //! as it did; a failure leaves the file as it was and the catalog unopened.
-use super::db::{NEWEST, ONE_ENGINE, PROFILE_ASSETS, faults::FAIL_BACKUP, opens};
+use super::db::{
+    EXTENSION_FILTERS, NEWEST, ONE_ENGINE, PROFILE_ASSETS, faults::FAIL_BACKUP, opens,
+};
 use super::format_upgrade::faults::{DAMAGE_ASSETS, DROP_ASSETS, FAIL_AFTER_ROWS, MOST_VERIFIED};
 use super::upgrade_fixtures::{Earlier, compress, decompress, inline, inline_history};
 use super::*;
@@ -222,7 +224,7 @@ fn the_upgrade_keeps_every_stored_recipe() -> Result<()> {
     let before = file_size(&f.path)?;
 
     let cat = f.open()?;
-    assert_eq!(cat.format_version()?, PROFILE_ASSETS);
+    assert_eq!(cat.format_version()?, NEWEST);
     let upgraded = cat.upgraded().unwrap().clone();
     assert_eq!(upgraded.from, 6);
     assert_eq!(upgraded.unreadable, 2, "the damaged edit and History");
@@ -363,7 +365,7 @@ fn a_failed_backup_leaves_the_catalog_unchanged() -> Result<()> {
     result?;
     assert!(backups(f.dir.path())?.is_empty());
     // Once there is room, it opens.
-    assert_eq!(Catalog::open(&f.path)?.format_version()?, PROFILE_ASSETS);
+    assert_eq!(Catalog::open(&f.path)?.format_version()?, NEWEST);
     Ok(())
 }
 
@@ -658,7 +660,7 @@ fn catalogs_of_the_first_formats_upgrade() -> Result<()> {
         obsolete["exposure"] = 0.75.into();
         f.add_snapshot_text(0, "Obsolete", &obsolete.to_string())?;
         let cat = f.open()?;
-        assert_eq!(cat.format_version()?, PROFILE_ASSETS, "{format}");
+        assert_eq!(cat.format_version()?, NEWEST, "{format}");
         assert_eq!(cat.upgraded().unwrap().from, format);
         let (id, file) = &f.photos[0];
         assert_eq!(
@@ -947,7 +949,7 @@ fn an_exported_catalog_keeps_the_profiles_it_names() -> Result<()> {
         .map(|(id, _)| id)
         .collect();
     assert_eq!(kept, expected);
-    assert_eq!(version(&destination)?, PROFILE_ASSETS);
+    assert_eq!(version(&destination)?, NEWEST);
     let exported = Catalog::open(&destination)?;
     let (id, file) = &f.photos[0];
     assert_eq!(
@@ -975,16 +977,43 @@ fn an_exported_catalog_keeps_the_profiles_it_names() -> Result<()> {
 fn releases_before_stored_profiles_refuse_their_format() -> Result<()> {
     use super::db::{AI_DENOISE, HDR, LENSFUN};
     assert!(!opens(PROFILE_ASSETS, HDR));
+    assert!(!opens(EXTENSION_FILTERS, PROFILE_ASSETS));
     assert!(opens(PROFILE_ASSETS, NEWEST));
+    assert!(opens(EXTENSION_FILTERS, NEWEST));
     assert!(!opens(NEWEST + 1, NEWEST));
     // Each earlier mark was refused by the releases before it.
     assert!(!opens(LENSFUN, ONE_ENGINE) && !opens(AI_DENOISE, LENSFUN) && !opens(HDR, AI_DENOISE));
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("New.rawmakase");
     let cat = Catalog::create(&path)?;
-    assert_eq!(cat.format_version()?, PROFILE_ASSETS);
+    assert_eq!(cat.format_version()?, NEWEST);
     assert!(cat.upgraded().is_none());
     assert!(backups(dir.path())?.is_empty());
+    Ok(())
+}
+
+/// Version 7 catalogs upgrade cleanly to version 8 (metadata-only with a verified
+/// backup), and version-7 releases refuse version-8 catalogs.
+#[test]
+fn v7_upgrades_to_v8_with_backup_and_v7_refuses_v8() -> Result<()> {
+    assert!(!opens(EXTENSION_FILTERS, PROFILE_ASSETS));
+    assert!(opens(EXTENSION_FILTERS, EXTENSION_FILTERS));
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("V7.rawmakase");
+    {
+        let cat = Catalog::create(&path)?;
+        cat.db_for_tests()
+            .execute_batch(&format!("PRAGMA user_version={PROFILE_ASSETS}"))?;
+    }
+    assert_eq!(version(&path)?, PROFILE_ASSETS);
+    let cat = Catalog::open(&path)?;
+    assert_eq!(cat.format_version()?, EXTENSION_FILTERS);
+    let upgraded = cat.upgraded().expect("v7->v8 upgrade recorded");
+    assert_eq!(upgraded.from, PROFILE_ASSETS);
+    assert_eq!(upgraded.unreadable, 0);
+    assert!(upgraded.backup.is_file());
+    assert_eq!(version(&upgraded.backup)?, PROFILE_ASSETS);
+    assert_eq!(backups(dir.path())?.len(), 1);
     Ok(())
 }
 
@@ -993,7 +1022,7 @@ fn releases_before_stored_profiles_refuse_their_format() -> Result<()> {
 fn an_empty_catalog_is_upgraded_too() -> Result<()> {
     let mut f = Earlier::new(6, 0)?;
     let cat = f.open()?;
-    assert_eq!(cat.format_version()?, PROFILE_ASSETS);
+    assert_eq!(cat.format_version()?, NEWEST);
     assert_eq!(backups(f.dir.path())?.len(), 1);
     Ok(())
 }

@@ -18,14 +18,35 @@ use rayon::prelude::*;
 use std::sync::{Arc, Weak};
 
 /// Weights of the rendered masks over a region: one byte per mask and pixel,
-/// pixel-major, and each mask's slider values times its Amount.
+/// pixel-major, the owning `Recipe::masks` group index for each active slot,
+/// and each mask's slider values times its Amount.
 pub(crate) struct MaskWeights {
     pub(crate) deltas: Vec<LocalDelta>,
+    pub(crate) group_indices: Vec<usize>,
     pub(crate) data: Arc<Vec<u8>>,
 }
 impl MaskWeights {
     pub(crate) fn groups(&self) -> usize {
         self.deltas.len()
+    }
+    /// Slot index in `data` for `Recipe::masks[group_index]`, if active.
+    pub(crate) fn slot_for_group(&self, group_index: usize) -> Option<usize> {
+        self.group_indices
+            .iter()
+            .position(|&idx| idx == group_index)
+    }
+    /// Extracts the single-channel `f32` (`0..=1`) coverage plane for `group_index`.
+    pub(crate) fn extract_mask_f32(&self, group_index: usize, pixels: usize) -> Option<Vec<f32>> {
+        let slot = self.slot_for_group(group_index)?;
+        let n = self.groups();
+        if n == 0 || self.data.len() != pixels * n {
+            return None;
+        }
+        let mut out = vec![0.0f32; pixels];
+        for (i, dst) in out.iter_mut().enumerate() {
+            *dst = self.data[i * n + slot] as f32 / 255.0;
+        }
+        Some(out)
     }
     /// The summed slider values at pixel `i`, or `None` when no mask reaches it.
     pub(crate) fn delta(&self, i: usize) -> Option<LocalDelta> {
@@ -49,24 +70,36 @@ impl MaskWeights {
     pub(crate) fn bytes(&self) -> usize {
         self.data.len() + self.deltas.len() * super::local::LEN * 4
     }
-    /// The same weights with the active masks' current slider values, which may have
-    /// changed since the weights were made.
-    pub(crate) fn with_deltas(&self, masks: &[MaskGroup]) -> Self {
-        Self {
-            deltas: masks
-                .iter()
-                .filter(|m| m.is_active())
-                .map(|m| m.adjust.delta(m.amount))
-                .collect(),
-            data: self.data.clone(),
+    /// The same weights with the active masks' current slider values and current
+    /// `Recipe::masks` indices, which may have changed since the weights were made
+    /// (for example after hiding and deleting an earlier mask). Returns `None` on
+    /// active-count mismatch so the caller recomputes safely rather than panicking.
+    pub(crate) fn with_deltas(
+        &self,
+        masks: &[MaskGroup],
+        filters: &crate::develop::filters::ResolvedFilters,
+    ) -> Option<Self> {
+        let mut deltas = Vec::with_capacity(self.groups());
+        let mut group_indices = Vec::with_capacity(self.groups());
+        for (idx, m) in super::active_masks(masks, filters) {
+            group_indices.push(idx);
+            deltas.push(m.adjust.delta(m.amount));
         }
+        if deltas.len() != self.groups() {
+            return None;
+        }
+        Some(Self {
+            deltas,
+            group_indices,
+            data: self.data.clone(),
+        })
     }
 }
 /// Which masks to evaluate.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Selection {
-    /// The masks that render.
-    Active,
+#[derive(Clone, Copy)]
+pub(crate) enum Selection<'a> {
+    /// The masks that render (with built-in adjustments or runnable filters).
+    Active(&'a crate::develop::filters::ResolvedFilters),
     /// One mask, whatever its adjustment (the overlay).
     One(usize),
 }
@@ -172,19 +205,20 @@ struct Group {
 pub(crate) struct Weigher {
     space: LongEdge,
     groups: Vec<Group>,
+    group_indices: Vec<usize>,
     deltas: Vec<LocalDelta>,
     ranges: bool,
 }
 impl Weigher {
     /// `image` supplies Auto Mask colors and the image frame.
-    pub(crate) fn new(image: &CameraImage, masks: &[MaskGroup], selection: Selection) -> Self {
+    pub(crate) fn new(image: &CameraImage, masks: &[MaskGroup], selection: Selection<'_>) -> Self {
         Self::build(image, masks, selection, None)
     }
     /// As `new`, with brush rasters kept in `cache` between renders.
     pub(crate) fn cached(
         image: &Arc<CameraImage>,
         masks: &[MaskGroup],
-        selection: Selection,
+        selection: Selection<'_>,
         cache: Option<&mut RasterCache>,
     ) -> Self {
         Self::build(
@@ -197,7 +231,7 @@ impl Weigher {
     fn build(
         image: &CameraImage,
         masks: &[MaskGroup],
-        selection: Selection,
+        selection: Selection<'_>,
         cache: Option<(&mut RasterCache, Weak<CameraImage>)>,
     ) -> Self {
         let frame = ImageFrame::new(image);
@@ -205,10 +239,16 @@ impl Weigher {
         let guide = brush::Guide { image, frame };
         let mut cache = cache;
         let mut groups = Vec::new();
+        let mut group_indices = Vec::new();
         let mut deltas = Vec::new();
         for (i, m) in masks.iter().enumerate() {
             let chosen = match selection {
-                Selection::Active => m.is_active(),
+                Selection::Active(filters) => {
+                    !m.hidden
+                        && !m.components.is_empty()
+                        && m.amount > 0.
+                        && (!m.adjust.is_neutral() || filters.has_runnable_for_mask(i))
+                }
                 Selection::One(k) => k == i && !m.components.is_empty(),
             };
             if !chosen {
@@ -273,6 +313,7 @@ impl Weigher {
                 invert: m.invert,
                 components,
             });
+            group_indices.push(i);
             deltas.push(m.adjust.delta(m.amount));
         }
         let ranges = masks
@@ -281,6 +322,7 @@ impl Weigher {
         Self {
             space,
             groups,
+            group_indices,
             deltas,
             ranges,
         }
@@ -393,6 +435,7 @@ impl Weigher {
         }
         MaskWeights {
             deltas: self.deltas.clone(),
+            group_indices: self.group_indices.clone(),
             data: Arc::new(data),
         }
     }

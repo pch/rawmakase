@@ -82,8 +82,12 @@ impl Editor {
             self.core.extensions.cancel_retouch(&extension, ticket);
         }
         // The host answers through the editor, which then can't reach it: it
-        // is taken out for the poll, and an inert one stands in.
+        // is taken out for the poll, and an inert one stands in. Keep the shared
+        // filter host handle attached so any synchronous query during `poll`
+        // (such as automation exports or preview scheduling) still sees compiled
+        // filters.
         let mut host = std::mem::take(&mut self.core.extensions);
+        self.core.extensions.filters = host.filters.clone();
         let mut outcomes = Vec::new();
         let next = host.poll(now, &mut |call| self.answer_extension(call), &mut outcomes);
         // Deliveries a program's end cut off during the poll end in it too,

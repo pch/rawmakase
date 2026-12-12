@@ -862,6 +862,60 @@ impl Editor {
         let Some(pending) = &self.exports.pending else {
             return;
         };
+        if let Some(preflight) = &pending.filter_preflight {
+            let shown = 6;
+            let mut lines: Vec<String> = preflight
+                .issues
+                .iter()
+                .take(shown)
+                .map(|m| format!("• {m}"))
+                .collect();
+            if preflight.issues.len() > shown {
+                lines.push(format!("• and {} more", preflight.issues.len() - shown));
+            }
+            let photos_word = if preflight.affected_photos == 1 {
+                "1 photo uses"
+            } else {
+                "photos use"
+            };
+            let intro = if preflight.affected_photos == 1 {
+                format!("{photos_word} extension filters that can't be applied:")
+            } else {
+                format!(
+                    "{} {photos_word} extension filters that can't be applied:",
+                    preflight.affected_photos
+                )
+            };
+            let mut detail = format!("{intro}\n\n{}", lines.join("\n"));
+            if !preflight.missing_extensions.is_empty() {
+                detail.push_str(&format!(
+                    "\n\nMissing extensions: {}",
+                    preflight.missing_extensions.join(", ")
+                ));
+            }
+            detail.push_str("\n\nAffected photos will export without those effects.");
+            let Some(proceed) = confirm_modal(
+                ctx,
+                "export-filter-preflight",
+                "Some extension filters won't be included.",
+                &detail,
+                false,
+                &[("Cancel", false), ("Export Without Filters", true)],
+                false,
+            ) else {
+                return;
+            };
+            let Some(mut pending) = self.exports.pending.take() else {
+                return;
+            };
+            if proceed {
+                pending.filter_preflight = None;
+                self.plan_export(pending, None);
+            } else {
+                self.core.messages.note("Export cancelled");
+            }
+            return;
+        }
         let shown = 12;
         let mut files: Vec<String> = pending
             .conflicts

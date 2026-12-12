@@ -460,7 +460,8 @@ impl Editor {
             let visualize = self
                 .visualized_swatch()
                 .and_then(|i| crate::model::point_color::visualize_range(&recipe.point_colors, i));
-            let thumbnail = region.is_none() && self.shows_library_edit() && visualize.is_none();
+            let visualizing = visualize.is_some();
+            let thumbnail = region.is_none() && self.shows_library_edit() && !visualizing;
             if let Some(list) = visualize {
                 recipe.point_colors = list;
             }
@@ -525,6 +526,14 @@ impl Editor {
             let hdr = self.hdr_job();
             self.preview.last_hdr = hdr;
             let measure_crop = self.measure_crop(&recipe);
+            self.core.filters_render_gen = self.core.extensions.filters.generation();
+            let filters = if visualizing {
+                Arc::new(crate::develop::filters::ResolvedFilters::none())
+            } else {
+                self.core.extensions.filters.resolve(&recipe)
+            };
+            self.preview.submitted_filters =
+                Some((id, self.core.filters_render_gen, filters.clone()));
             let replaced = self.core.renderer.submit(RenderJob {
                 pane: crate::app::worker::Pane::After,
                 max_edge,
@@ -543,6 +552,7 @@ impl Editor {
                 ai,
                 hdr,
                 measure_crop,
+                filters,
             });
             if let Some(replaced) = replaced {
                 self.preview.replaced(replaced);

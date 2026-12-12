@@ -35,6 +35,10 @@
 
 use super::{
     develop::{Developer, Variant},
+    filters::{
+        ColorBridgeMode, EXPORT_FILTER_VRAM_CAP, FilterSubmission, GpuFilterRunner, StageRun,
+        fits_filters_for_limits,
+    },
     pyramid::{GpuPyramid, PyramidHost},
     resident::Resident,
     sampling as sample_slot,
@@ -47,6 +51,7 @@ use crate::{
     develop::{
         AiSource, ExportFormat, ExportImage, ExportPixels, Geometry,
         effects::{GrainField, PostCropVignette},
+        filters::{FilterNotice, ResolvedFilters},
         local_tone,
         masks::{Selection, Weigher},
         pipeline::{self, Source, pixel_params},
@@ -57,6 +62,7 @@ use crate::{
         texture,
     },
     model::{
+        filters::FilterStage,
         masks::MaskShape,
         point_color::{SwatchView, without_visualization},
         recipe::Recipe,
@@ -567,14 +573,10 @@ impl ExportBackend {
         }
     }
 
-    /// Renders an SDR export of `image` with `recipe` in `space`, returning pixels in
-    /// the requested `format` (`F32`, `Rgb8`, or `Rgb16`).
-    ///
-    /// Uses the dedicated GPU compute backend when enabled and eligible, falling back
-    /// deterministically to [`crate::develop::render_export`] on unsupported recipes,
-    /// adapter limits, or GPU errors. Never mutates `image`.
+    /// [`Self::render_export`] with resolved extension filters, returning both the exported
+    /// image and any runtime filter notices.
     #[allow(clippy::too_many_arguments)]
-    pub fn render_export(
+    pub fn render_export_with_filters(
         &self,
         image: &CameraImage,
         recipe: &ValidRecipe,
@@ -582,8 +584,9 @@ impl ExportBackend {
         max_edge: u32,
         space: OutputSpace,
         format: ExportFormat,
+        filters: &ResolvedFilters,
         cancel: Cancel<'_>,
-    ) -> Result<ExportImage> {
+    ) -> Result<(ExportImage, Vec<FilterNotice>)> {
         cancel.check("Render superseded")?;
 
         // Strip Point Color's Visualize Range before both GPU and CPU paths.
@@ -613,25 +616,26 @@ impl ExportBackend {
             })
         };
         if let Some(kind) = session_disabled {
-            let out = crate::develop::render_export(image, recipe, ai, max_edge, space, cancel)?
-                .into_format(format);
+            let (out, notices) = crate::develop::render_export_with_filters(
+                image, recipe, ai, max_edge, space, filters, cancel,
+            )?;
             let mut meta = self.lock_meta();
             meta.cpu_renders += 1;
             meta.record_fallback(kind);
-            return Ok(out);
+            return Ok((out.into_format(format), notices));
         }
 
         // Resolve recipe and check static GPU eligibility BEFORE doing retouch/NR work,
         // so unsupported recipes go straight to the CPU reference with zero wasted work.
         let resolved = quality::resolve(image, recipe);
-        if let Some(reason) = unsupported_recipe_reason(resolved.recipe.as_ref()) {
-            let _ = reason;
-            let out = crate::develop::render_export(image, recipe, ai, max_edge, space, cancel)?
-                .into_format(format);
+        if let Some(_reason) = unsupported_recipe_reason(resolved.recipe.as_ref(), filters) {
+            let (out, notices) = crate::develop::render_export_with_filters(
+                image, recipe, ai, max_edge, space, filters, cancel,
+            )?;
             let mut meta = self.lock_meta();
             meta.cpu_renders += 1;
             meta.record_fallback(ExportFallbackKind::UnsupportedRecipe);
-            return Ok(out);
+            return Ok((out.into_format(format), notices));
         }
 
         // Validate camera profile & active mask rasters early (hard errors on both paths).
@@ -642,7 +646,7 @@ impl ExportBackend {
         if r.lens_ca {
             crate::lens::auto_ca::prime(image);
         }
-        for m in r.masks.iter().filter(|m| m.is_active()) {
+        for (_, m) in crate::develop::masks::active_masks(&r.masks, filters) {
             rawmakase_model::storage::mask_assets::ensure_shaped(
                 crate::model::masks::bitmap_refs(std::slice::from_ref(m)),
             )?;
@@ -681,6 +685,7 @@ impl ExportBackend {
             out_h,
             space,
             format,
+            filters,
         };
 
         // Acquire the serialized GPU execution lock (`meta` remains free for `status()`).
@@ -708,58 +713,53 @@ impl ExportBackend {
         match gpu_outcome {
             Ok(exported) => {
                 self.lock_meta().gpu_renders += 1;
-                Ok(exported)
+                Ok((exported, Vec::new()))
             }
             Err(GpuFailure::Cancelled) => {
                 Err(rawmakase_cancel::Cancelled::new("Render superseded").into())
             }
             Err(GpuFailure::Hard(err)) => Err(err),
             Err(GpuFailure::PerPhoto(kind, _reason)) => {
-                let out =
-                    crate::develop::render_export(image, recipe, ai, max_edge, space, cancel)?
-                        .into_format(format);
+                let (out, notices) = crate::develop::render_export_with_filters(
+                    image, recipe, ai, max_edge, space, filters, cancel,
+                )?;
                 let mut meta = self.lock_meta();
                 meta.cpu_renders += 1;
                 meta.record_fallback(kind);
-                Ok(out)
+                Ok((out.into_format(format), notices))
             }
             Err(GpuFailure::OutOfMemory(_reason)) => {
-                let out =
-                    crate::develop::render_export(image, recipe, ai, max_edge, space, cancel)?
-                        .into_format(format);
+                let (out, notices) = crate::develop::render_export_with_filters(
+                    image, recipe, ai, max_edge, space, filters, cancel,
+                )?;
                 let mut meta = self.lock_meta();
                 meta.cpu_renders += 1;
                 meta.record_fallback(ExportFallbackKind::OutOfMemory);
-                Ok(out)
+                Ok((out.into_format(format), notices))
             }
             Err(GpuFailure::Session(kind, _reason)) => {
-                let out =
-                    crate::develop::render_export(image, recipe, ai, max_edge, space, cancel)?
-                        .into_format(format);
+                let (out, notices) = crate::develop::render_export_with_filters(
+                    image, recipe, ai, max_edge, space, filters, cancel,
+                )?;
                 let mut meta = self.lock_meta();
                 meta.cpu_renders += 1;
                 meta.record_fallback(kind);
-                Ok(out)
+                Ok((out.into_format(format), notices))
             }
         }
     }
 
-    /// Renders an HDR master (`HdrImage`, linear ProPhoto RGB, `1.0 = graphics white`) of
-    /// `image` with `recipe` within `max_edge` (`0` for full size).
-    ///
-    /// Uses the dedicated GPU compute backend when enabled and eligible (matching
-    /// [`crate::develop::render_hdr`]: unclipped sRGB-curve sharpening, unclipped Lanczos3
-    /// resizing, and `roll_off` to the edit's HDR peak), falling back deterministically to
-    /// [`crate::develop::render_hdr`] on unsupported HDR features (grain, vignette, defringe,
-    /// masks, Point Color), adapter limits, or GPU errors. Never mutates `image`.
-    pub fn render_hdr(
+    /// [`Self::render_hdr`] with resolved extension filters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_hdr_with_filters(
         &self,
         image: &CameraImage,
         recipe: &ValidRecipe,
         ai: Option<&AiSource>,
         max_edge: u32,
+        filters: &ResolvedFilters,
         cancel: Cancel<'_>,
-    ) -> Result<crate::rendered::HdrImage> {
+    ) -> Result<(crate::rendered::HdrImage, Vec<FilterNotice>)> {
         cancel.check("Render superseded")?;
         ensure!(recipe.hdr.is_active(), "This edit has HDR off");
         crate::model::hdr::check_for(recipe, &image.metadata)?;
@@ -773,11 +773,13 @@ impl ExportBackend {
             })
         };
         if let Some(kind) = session_disabled {
-            let out = crate::develop::render_hdr(image, recipe, ai, max_edge, cancel)?;
+            let (out, notices) = crate::develop::render_hdr_with_filters(
+                image, recipe, ai, max_edge, filters, cancel,
+            )?;
             let mut meta = self.lock_meta();
             meta.cpu_renders += 1;
             meta.record_fallback(kind);
-            return Ok(out);
+            return Ok((out, notices));
         }
 
         let mut resolved = recipe.resolved_hdr(&image.metadata);
@@ -798,12 +800,16 @@ impl ExportBackend {
         );
 
         let r = resolved.as_ref();
-        if !pixel_params::supported_hdr(r, &scene_img.metadata) {
-            let out = crate::develop::render_hdr(image, recipe, ai, max_edge, cancel)?;
+        if filters.any_gpu_disabled()
+            || !pixel_params::supported_hdr(r, &scene_img.metadata, filters)
+        {
+            let (out, notices) = crate::develop::render_hdr_with_filters(
+                image, recipe, ai, max_edge, filters, cancel,
+            )?;
             let mut meta = self.lock_meta();
             meta.cpu_renders += 1;
             meta.record_fallback(ExportFallbackKind::UnsupportedRecipe);
-            return Ok(out);
+            return Ok((out, notices));
         }
 
         if let Some(p) = &r.profile {
@@ -841,6 +847,7 @@ impl ExportBackend {
             out_w,
             out_h,
             peak: r.hdr.peak(),
+            filters,
         };
 
         let (gpu_outcome, retired) = {
@@ -865,52 +872,54 @@ impl ExportBackend {
         match gpu_outcome {
             Ok(master) => {
                 self.lock_meta().gpu_renders += 1;
-                Ok(master)
+                Ok((master, Vec::new()))
             }
             Err(GpuFailure::Cancelled) => {
                 Err(rawmakase_cancel::Cancelled::new("Render superseded").into())
             }
             Err(GpuFailure::Hard(err)) => Err(err),
             Err(GpuFailure::PerPhoto(kind, _reason)) => {
-                let out = crate::develop::render_hdr(image, recipe, ai, max_edge, cancel)?;
+                let (out, notices) = crate::develop::render_hdr_with_filters(
+                    image, recipe, ai, max_edge, filters, cancel,
+                )?;
                 let mut meta = self.lock_meta();
                 meta.cpu_renders += 1;
                 meta.record_fallback(kind);
-                Ok(out)
+                Ok((out, notices))
             }
             Err(GpuFailure::OutOfMemory(_reason)) => {
-                let out = crate::develop::render_hdr(image, recipe, ai, max_edge, cancel)?;
+                let (out, notices) = crate::develop::render_hdr_with_filters(
+                    image, recipe, ai, max_edge, filters, cancel,
+                )?;
                 let mut meta = self.lock_meta();
                 meta.cpu_renders += 1;
                 meta.record_fallback(ExportFallbackKind::OutOfMemory);
-                Ok(out)
+                Ok((out, notices))
             }
             Err(GpuFailure::Session(kind, _reason)) => {
-                let out = crate::develop::render_hdr(image, recipe, ai, max_edge, cancel)?;
+                let (out, notices) = crate::develop::render_hdr_with_filters(
+                    image, recipe, ai, max_edge, filters, cancel,
+                )?;
                 let mut meta = self.lock_meta();
                 meta.cpu_renders += 1;
                 meta.record_fallback(kind);
-                Ok(out)
+                Ok((out, notices))
             }
         }
     }
 
-    /// Renders both the HDR master (`HdrImage`) and the SDR sRGB base (`ExportImage`,
-    /// `ExportFormat::F32`) for a gain-map export in a single GPU pass when eligible,
-    /// sharing one photo upload, one GPU noise-reduction/Texture pyramid pass, and one
-    /// measurement copy between both renditions.
-    ///
-    /// Falls back cleanly to separate [`Self::render_hdr`] and [`Self::render_export`]
-    /// calls when GPU is disabled, when `image` is an HDR file (whose master uses a
-    /// distinct pseudo-scene), or when either rendition requires CPU fallback.
-    pub fn render_hdr_and_sdr(
+    /// [`Self::render_hdr_and_sdr`] with resolved extension filters. Both paths receive
+    /// the same `filters` (which already skipped `hdr = false` filters when HDR is active).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_hdr_and_sdr_with_filters(
         &self,
         image: &CameraImage,
         recipe: &ValidRecipe,
         ai: Option<&AiSource>,
         max_edge: u32,
+        filters: &ResolvedFilters,
         cancel: Cancel<'_>,
-    ) -> Result<(crate::rendered::HdrImage, ExportImage)> {
+    ) -> Result<(crate::rendered::HdrImage, ExportImage, Vec<FilterNotice>)> {
         cancel.check("Render superseded")?;
         ensure!(recipe.hdr.is_active(), "This edit has HDR off");
         crate::model::hdr::check_for(recipe, &image.metadata)?;
@@ -935,18 +944,21 @@ impl ExportBackend {
             let meta = self.lock_meta();
             !meta.gpu_active && !meta.uninitialized
         };
-        if session_disabled || image.metadata.hdr_source.is_some() {
-            let master = self.render_hdr(image, recipe, ai, max_edge, cancel)?;
-            let base = self.render_export(
+        if session_disabled || image.metadata.hdr_source.is_some() || filters.any_gpu_disabled() {
+            let (master, mut notices) =
+                self.render_hdr_with_filters(image, recipe, ai, max_edge, filters, cancel)?;
+            let (base, sdr_notices) = self.render_export_with_filters(
                 image,
                 recipe,
                 ai,
                 max_edge,
                 OutputSpace::Srgb,
                 ExportFormat::F32,
+                filters,
                 cancel,
             )?;
-            return Ok((master, base));
+            notices.extend(sdr_notices);
+            return Ok((master, base, notices));
         }
 
         let resolved_hdr = recipe.resolved_hdr(&image.metadata);
@@ -965,8 +977,8 @@ impl ExportBackend {
         let g_sdr = resolved_sdr.geometry;
         let hdr_denoise = r_hdr.denoise_with(ai.filter(|a| a.fits(image)));
         let sdr_denoise = r_sdr.denoise_with(ai.filter(|a| a.fits(image)));
-        let can_share = pixel_params::supported_hdr(r_hdr, &image.metadata)
-            && unsupported_recipe_reason(r_sdr).is_none()
+        let can_share = pixel_params::supported_hdr(r_hdr, &image.metadata, filters)
+            && unsupported_recipe_reason(r_sdr, filters).is_none()
             && g_hdr == g_sdr
             && hdr_denoise == sdr_denoise
             && Retouching::of(r_hdr) == Retouching::of(r_sdr)
@@ -974,17 +986,20 @@ impl ExportBackend {
             && r_hdr.file_lens_correction_left_out(&image.metadata)
                 == r_sdr.file_lens_correction_left_out(&image.metadata);
         if !can_share {
-            let master = self.render_hdr(image, recipe, ai, max_edge, cancel)?;
-            let base = self.render_export(
+            let (master, mut notices) =
+                self.render_hdr_with_filters(image, recipe, ai, max_edge, filters, cancel)?;
+            let (base, sdr_notices) = self.render_export_with_filters(
                 image,
                 recipe,
                 ai,
                 max_edge,
                 OutputSpace::Srgb,
                 ExportFormat::F32,
+                filters,
                 cancel,
             )?;
-            return Ok((master, base));
+            notices.extend(sdr_notices);
+            return Ok((master, base, notices));
         }
 
         if let Some(p) = &r_hdr.profile {
@@ -996,7 +1011,7 @@ impl ExportBackend {
         if r_hdr.lens_ca || r_sdr.lens_ca {
             crate::lens::auto_ca::prime(image);
         }
-        for m in r_sdr.masks.iter().filter(|m| m.is_active()) {
+        for (_, m) in crate::develop::masks::active_masks(&r_sdr.masks, filters) {
             rawmakase_model::storage::mask_assets::ensure_shaped(
                 crate::model::masks::bitmap_refs(std::slice::from_ref(m)),
             )?;
@@ -1031,6 +1046,7 @@ impl ExportBackend {
             out_w,
             out_h,
             peak: r_hdr.hdr.peak(),
+            filters,
         };
         let sdr_job = PreparedExport {
             recovered: &recovered,
@@ -1044,6 +1060,7 @@ impl ExportBackend {
             out_h,
             space: OutputSpace::Srgb,
             format: ExportFormat::F32,
+            filters,
         };
 
         let (gpu_outcome, retired) = {
@@ -1068,56 +1085,131 @@ impl ExportBackend {
         match gpu_outcome {
             Ok((master, base)) => {
                 self.lock_meta().gpu_renders += 1;
-                Ok((master, base))
+                Ok((master, base, Vec::new()))
             }
             Err(GpuFailure::Cancelled) => {
                 Err(rawmakase_cancel::Cancelled::new("Render superseded").into())
             }
             Err(GpuFailure::Hard(err)) => Err(err),
             Err(GpuFailure::PerPhoto(kind, _)) | Err(GpuFailure::Session(kind, _)) => {
-                let master = crate::develop::render_hdr(image, recipe, ai, max_edge, cancel)?;
-                let base = crate::develop::render_export(
+                let (master, mut notices) = crate::develop::render_hdr_with_filters(
+                    image, recipe, ai, max_edge, filters, cancel,
+                )?;
+                let (base, sdr_notices) = crate::develop::render_export_with_filters(
                     image,
                     recipe,
                     ai,
                     max_edge,
                     OutputSpace::Srgb,
+                    filters,
                     cancel,
                 )?;
+                notices.extend(sdr_notices);
                 let mut meta = self.lock_meta();
                 meta.cpu_renders += 1;
                 meta.record_fallback(kind);
-                Ok((master, base))
+                Ok((master, base, notices))
             }
             Err(GpuFailure::OutOfMemory(_)) => {
-                let master = crate::develop::render_hdr(image, recipe, ai, max_edge, cancel)?;
-                let base = crate::develop::render_export(
+                let (master, mut notices) = crate::develop::render_hdr_with_filters(
+                    image, recipe, ai, max_edge, filters, cancel,
+                )?;
+                let (base, sdr_notices) = crate::develop::render_export_with_filters(
                     image,
                     recipe,
                     ai,
                     max_edge,
                     OutputSpace::Srgb,
+                    filters,
                     cancel,
                 )?;
+                notices.extend(sdr_notices);
                 let mut meta = self.lock_meta();
                 meta.cpu_renders += 1;
                 meta.record_fallback(ExportFallbackKind::OutOfMemory);
-                Ok((master, base))
+                Ok((master, base, notices))
             }
         }
+    }
+
+    /// Renders an SDR export of `image` with `recipe` in `space`, returning pixels in
+    /// the requested `format` (`F32`, `Rgb8`, or `Rgb16`).
+    ///
+    /// Uses the dedicated GPU compute backend when enabled and eligible, falling back
+    /// deterministically to [`crate::develop::render_export`] on unsupported recipes,
+    /// adapter limits, or GPU errors. Never mutates `image`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_export(
+        &self,
+        image: &CameraImage,
+        recipe: &ValidRecipe,
+        ai: Option<&AiSource>,
+        max_edge: u32,
+        space: OutputSpace,
+        format: ExportFormat,
+        cancel: Cancel<'_>,
+    ) -> Result<ExportImage> {
+        let empty = ResolvedFilters::none();
+        self.render_export_with_filters(image, recipe, ai, max_edge, space, format, &empty, cancel)
+            .map(|(img, _)| img)
+    }
+
+    /// Renders an HDR master (`HdrImage`, linear ProPhoto RGB, `1.0 = graphics white`) of
+    /// `image` with `recipe` within `max_edge` (`0` for full size).
+    ///
+    /// Uses the dedicated GPU compute backend when enabled and eligible (matching
+    /// [`crate::develop::render_hdr`]: unclipped sRGB-curve sharpening, unclipped Lanczos3
+    /// resizing, and `roll_off` to the edit's HDR peak), falling back deterministically to
+    /// [`crate::develop::render_hdr`] on unsupported HDR features (grain, vignette, defringe,
+    /// masks, Point Color), adapter limits, or GPU errors. Never mutates `image`.
+    pub fn render_hdr(
+        &self,
+        image: &CameraImage,
+        recipe: &ValidRecipe,
+        ai: Option<&AiSource>,
+        max_edge: u32,
+        cancel: Cancel<'_>,
+    ) -> Result<crate::rendered::HdrImage> {
+        let empty = ResolvedFilters::none();
+        self.render_hdr_with_filters(image, recipe, ai, max_edge, &empty, cancel)
+            .map(|(img, _)| img)
+    }
+
+    /// Renders both the HDR master (`HdrImage`) and the SDR sRGB base (`ExportImage`,
+    /// `ExportFormat::F32`) for a gain-map export in a single GPU pass when eligible,
+    /// sharing one photo upload, one GPU noise-reduction/Texture pyramid pass, and one
+    /// measurement copy between both renditions.
+    ///
+    /// Falls back cleanly to separate [`Self::render_hdr`] and [`Self::render_export`]
+    /// calls when GPU is disabled, when `image` is an HDR file (whose master uses a
+    /// distinct pseudo-scene), or when either rendition requires CPU fallback.
+    pub fn render_hdr_and_sdr(
+        &self,
+        image: &CameraImage,
+        recipe: &ValidRecipe,
+        ai: Option<&AiSource>,
+        max_edge: u32,
+        cancel: Cancel<'_>,
+    ) -> Result<(crate::rendered::HdrImage, ExportImage)> {
+        let empty = ResolvedFilters::none();
+        self.render_hdr_and_sdr_with_filters(image, recipe, ai, max_edge, &empty, cancel)
+            .map(|(master, base, _)| (master, base))
     }
 }
 
 /// Checks whether a resolved recipe uses any feature not supported on the GPU export path.
-fn unsupported_recipe_reason(r: &Recipe) -> Option<&'static str> {
+fn unsupported_recipe_reason(r: &Recipe, filters: &ResolvedFilters) -> Option<&'static str> {
+    if filters.any_gpu_disabled() {
+        return Some("Extension filter disabled on GPU for this session");
+    }
     if !pixel_params::supported(r) {
         return Some("Recipe is not supported by GPU develop");
     }
-    let active_masks: Vec<_> = r.masks.iter().filter(|m| m.is_active()).collect();
+    let active_masks: Vec<_> = crate::develop::masks::active_masks(&r.masks, filters).collect();
     if active_masks.len() > crate::model::masks::MAX_GROUPS {
         return Some("Too many active masks for GPU develop");
     }
-    for m in active_masks {
+    for (_, m) in active_masks {
         let a = &m.adjust;
         if m.components.iter().any(|c| c.shape.is_range()) {
             return Some("Range masks fall back to CPU");
@@ -1144,6 +1236,7 @@ struct PreparedExport<'a> {
     out_h: u32,
     space: OutputSpace,
     format: ExportFormat,
+    filters: &'a ResolvedFilters,
 }
 
 struct PreparedHdrExport<'a> {
@@ -1157,6 +1250,7 @@ struct PreparedHdrExport<'a> {
     out_w: u32,
     out_h: u32,
     peak: f32,
+    filters: &'a ResolvedFilters,
 }
 
 #[derive(Clone, Copy)]
@@ -1253,8 +1347,8 @@ pub(crate) fn source_strip_bounds(
     (y0, y1.min(sh))
 }
 
-fn has_auto_mask_brush(r: &Recipe) -> bool {
-    r.masks.iter().filter(|m| m.is_active()).any(|m| {
+fn has_auto_mask_brush(r: &Recipe, filters: &ResolvedFilters) -> bool {
+    crate::develop::masks::active_masks(&r.masks, filters).any(|(_, m)| {
         m.components.iter().any(|c| match &c.shape {
             MaskShape::Brush { strokes } => strokes.iter().any(|s| s.auto_mask),
             _ => false,
@@ -1485,13 +1579,14 @@ fn default_band_out_height(full_w: u32, full_h: u32, out_h: u32, target_band_pix
     raw.clamp(min_h, u64::from(out_h.max(1))) as u32
 }
 
-/// Computes the [`Band`] covering output rows `[oy0 .. oy1)` with exact vertical Lanczos3
-/// and sharpening halo overlap.
+/// Computes the [`Band`] covering output rows `[oy0 .. oy1)` with exact vertical Lanczos3,
+/// sharpening, and extension-filter halo overlap, phase-locked to `align`.
 fn band_for_rows(
     oy0: u32,
     oy1: u32,
     full_h: u32,
-    h_sharp: u32,
+    halo_y: u32,
+    align: u32,
     y_lanczos: Option<(u32, &[f32])>,
 ) -> Band {
     let (sy_min, sy_max) = match y_lanczos {
@@ -1509,8 +1604,7 @@ fn band_for_rows(
         }
         None => (oy0, oy1),
     };
-    let y_comp0 = sy_min.saturating_sub(h_sharp);
-    let y_comp1 = sy_max.saturating_add(h_sharp).min(full_h);
+    let (y_comp0, y_comp1) = quality::expand_band(sy_min, sy_max, full_h, halo_y, align);
     Band {
         oy0,
         oy1,
@@ -1523,11 +1617,35 @@ fn band_for_rows(
 
 /// Plans contiguous horizontal bands covering `0..out_h` with exact Lanczos3 and
 /// sharpening halo vertical overlap.
+#[cfg(test)]
 pub(crate) fn plan_bands(
     full_w: u32,
     full_h: u32,
     out_h: u32,
     h_sharp: u32,
+    y_lanczos: Option<(u32, &[f32])>,
+    target_band_pixels: u64,
+    max_band_height: Option<u32>,
+) -> Vec<Band> {
+    plan_bands_aligned(
+        full_w,
+        full_h,
+        out_h,
+        h_sharp,
+        1,
+        y_lanczos,
+        target_band_pixels,
+        max_band_height,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_bands_aligned(
+    full_w: u32,
+    full_h: u32,
+    out_h: u32,
+    halo_y: u32,
+    align: u32,
     y_lanczos: Option<(u32, &[f32])>,
     target_band_pixels: u64,
     max_band_height: Option<u32>,
@@ -1540,7 +1658,7 @@ pub(crate) fn plan_bands(
     let mut oy0 = 0;
     while oy0 < out_h {
         let oy1 = (oy0 + band_out_h).min(out_h);
-        bands.push(band_for_rows(oy0, oy1, full_h, h_sharp, y_lanczos));
+        bands.push(band_for_rows(oy0, oy1, full_h, halo_y, align, y_lanczos));
         oy0 = oy1;
     }
     bands
@@ -1655,6 +1773,7 @@ struct GpuExportContext {
     /// `hdr_sharpen`, `hdr_resize_horizontal`, `hdr_finish_master`.
     finish_pipelines: [wgpu::ComputePipeline; 11],
     no_kept: wgpu::Buffer,
+    filters: Option<GpuFilterRunner>,
     buffers: ExportBuffers,
 }
 
@@ -1797,12 +1916,16 @@ impl GpuExportContext {
             finish_layout,
             finish_pipelines,
             no_kept,
+            filters: None,
             buffers: ExportBuffers::default(),
         })
     }
 
     fn release_buffers(&mut self) {
         self.buffers.clear();
+        if let Some(f) = &mut self.filters {
+            f.release_buffers();
+        }
     }
 
     fn develop_pipeline(&mut self, variant: Variant) -> wgpu::ComputePipeline {
@@ -1927,6 +2050,17 @@ impl GpuExportContext {
         max_binding_override: Option<u64>,
         cancel: Cancel<'_>,
     ) -> std::result::Result<ExportImage, GpuFailure> {
+        if self
+            .filters
+            .as_ref()
+            .is_some_and(|f| f.has_disabled_digest(job.filters))
+        {
+            return Err(GpuFailure::PerPhoto(
+                ExportFallbackKind::UnsupportedRecipe,
+                "Extension filter disabled on GPU for this session".into(),
+            ));
+        }
+        let limits = self.device.limits();
         let (effective_max_binding, max_wg) = self.effective_limits(max_binding_override);
         let source_img = job.ai_base;
         let use_full_photo = fits_full_photo(source_img, effective_max_binding, max_wg);
@@ -1944,17 +2078,20 @@ impl GpuExportContext {
             job.out_w,
             job.out_h,
             target,
+            job.filters,
             !use_full_photo,
             band_cap,
             effective_max_binding,
             max_wg,
+            &limits,
         )?;
 
         let texture_amount = texture::measured(job.base);
         let file_correction = !plan
             .base_no_tex
             .file_lens_correction_left_out(&source_img.metadata);
-        let needs_auto_mask_guide = plan.has_masks && has_auto_mask_brush(&plan.base_no_tex);
+        let needs_auto_mask_guide =
+            plan.has_masks && has_auto_mask_brush(&plan.base_no_tex, job.filters);
 
         self.scoped(|ctx| {
             let prepared = prepare_source_on_gpu(
@@ -1993,6 +2130,17 @@ impl GpuExportContext {
         max_binding_override: Option<u64>,
         cancel: Cancel<'_>,
     ) -> std::result::Result<crate::rendered::HdrImage, GpuFailure> {
+        if self
+            .filters
+            .as_ref()
+            .is_some_and(|f| f.has_disabled_digest(job.filters))
+        {
+            return Err(GpuFailure::PerPhoto(
+                ExportFallbackKind::UnsupportedRecipe,
+                "Extension filter disabled on GPU for this session".into(),
+            ));
+        }
+        let limits = self.device.limits();
         let (effective_max_binding, max_wg) = self.effective_limits(max_binding_override);
         let source_img = job.ai_base;
         let use_full_photo = fits_full_photo(source_img, effective_max_binding, max_wg);
@@ -2007,10 +2155,12 @@ impl GpuExportContext {
             job.out_w,
             job.out_h,
             target,
+            job.filters,
             !use_full_photo,
             band_cap,
             effective_max_binding,
             max_wg,
+            &limits,
         )?;
 
         let texture_amount = texture::measured(job.base);
@@ -2056,6 +2206,15 @@ impl GpuExportContext {
         max_binding_override: Option<u64>,
         cancel: Cancel<'_>,
     ) -> std::result::Result<(crate::rendered::HdrImage, ExportImage), GpuFailure> {
+        if self.filters.as_ref().is_some_and(|f| {
+            f.has_disabled_digest(hdr.filters) || f.has_disabled_digest(sdr.filters)
+        }) {
+            return Err(GpuFailure::PerPhoto(
+                ExportFallbackKind::UnsupportedRecipe,
+                "Extension filter disabled on GPU for this session".into(),
+            ));
+        }
+        let limits = self.device.limits();
         let (effective_max_binding, max_wg) = self.effective_limits(max_binding_override);
         let source_img = hdr.ai_base;
         let use_full_photo = fits_full_photo(source_img, effective_max_binding, max_wg);
@@ -2069,10 +2228,12 @@ impl GpuExportContext {
             hdr.out_w,
             hdr.out_h,
             ExportTarget::Hdr { peak: hdr.peak },
+            hdr.filters,
             !use_full_photo,
             band_cap,
             effective_max_binding,
             max_wg,
+            &limits,
         )?;
         let sdr_plan = build_pass_plan(
             source_img,
@@ -2086,10 +2247,12 @@ impl GpuExportContext {
                 space: sdr.space,
                 format: sdr.format,
             },
+            sdr.filters,
             !use_full_photo,
             band_cap,
             effective_max_binding,
             max_wg,
+            &limits,
         )?;
 
         let texture_amount = texture::measured(hdr.base);
@@ -2097,7 +2260,7 @@ impl GpuExportContext {
             .base_no_tex
             .file_lens_correction_left_out(&source_img.metadata);
         let needs_auto_mask_guide =
-            sdr_plan.has_masks && has_auto_mask_brush(&sdr_plan.base_no_tex);
+            sdr_plan.has_masks && has_auto_mask_brush(&sdr_plan.base_no_tex, sdr.filters);
 
         self.scoped(|ctx| {
             let prepared = prepare_source_on_gpu(
@@ -2170,6 +2333,7 @@ struct PassPlan<'a> {
     out_h: u32,
     resize: bool,
     target: ExportTarget,
+    filters: &'a ResolvedFilters,
     sharpen: bool,
     sharpener: Sharpener,
     radius: u32,
@@ -2197,10 +2361,12 @@ fn build_pass_plan<'a>(
     out_w: u32,
     out_h: u32,
     target: ExportTarget,
+    filters: &'a ResolvedFilters,
     strip_mode: bool,
     band_cap: Option<u32>,
     effective_max_binding: u64,
     max_wg: u32,
+    limits: &wgpu::Limits,
 ) -> std::result::Result<PassPlan<'a>, GpuFailure> {
     let full_w = geometry.width;
     let full_h = geometry.height;
@@ -2230,6 +2396,7 @@ fn build_pass_plan<'a>(
     } else {
         (0u32, vec![1.0f32])
     };
+    let (_, halo_y, align) = quality::pipeline_halo(recipe, filters, sigma, scale, 0);
     let x_offset = finish_weights.len() as u32;
     let (x_stride, y_stride, y_offset, y_lanczos_vec) = if resize {
         let (xs, xw) = weights::lanczos_axis(full_w, out_w);
@@ -2258,6 +2425,23 @@ fn build_pass_plan<'a>(
         ExportTarget::Hdr { .. } => ExportFormat::F32,
     };
 
+    let mask_groups = match target {
+        ExportTarget::Sdr { .. } => {
+            crate::develop::masks::active_masks(&base.masks, filters).count()
+        }
+        ExportTarget::Hdr { .. } => 0,
+    };
+    let target_band_pixels = if filters.has_any() {
+        (DEFAULT_BAND_PIXELS / (1 + filters.max_active_buffers() as u64)).max(250_000)
+    } else {
+        DEFAULT_BAND_PIXELS
+    };
+    let mut effective_limits = limits.clone();
+    effective_limits.max_storage_buffer_binding_size = effective_limits
+        .max_storage_buffer_binding_size
+        .min(effective_max_binding);
+    effective_limits.max_buffer_size = effective_limits.max_buffer_size.min(effective_max_binding);
+
     // Plan horizontal bands, shrinking band height if any band's buffers (or source strip
     // upload in strip mode) exceed adapter limits. Strip bounds are evaluated lazily so a
     // band that cannot fit even at 1 row (e.g. a 90-degree-rotated large sensor) bails out
@@ -2265,13 +2449,14 @@ fn build_pass_plan<'a>(
     let mut cap = band_cap;
     let (bands, strip_ranges) = loop {
         let y_slice = y_lanczos_vec.as_deref().map(|w| (y_stride, w));
-        let candidate = plan_bands(
+        let candidate = plan_bands_aligned(
             full_w,
             full_h,
             out_h,
-            radius,
+            halo_y,
+            align,
             y_slice,
-            DEFAULT_BAND_PIXELS,
+            target_band_pixels,
             cap,
         );
         let mut strips = strip_mode.then(|| Vec::with_capacity(candidate.len()));
@@ -2289,7 +2474,19 @@ fn build_pass_plan<'a>(
                 ExportFormat::Rgb8 => (out_n * 3).next_multiple_of(4),
                 ExportFormat::Rgb16 => (out_n * 6).next_multiple_of(4),
             };
-            if comp_n * 12 > effective_max_binding
+            let filter_fits = !filters.has_any()
+                || fits_filters_for_limits(
+                    &effective_limits,
+                    full_w,
+                    b.comp_h(),
+                    filters,
+                    scale,
+                    EXPORT_FILTER_VRAM_CAP,
+                    None,
+                    mask_groups,
+                );
+            if !filter_fits
+                || comp_n * 12 > effective_max_binding
                 || scratch_bytes > effective_max_binding
                 || out_n * 12 > effective_max_binding
                 || readback_bytes > effective_max_binding
@@ -2306,7 +2503,8 @@ fn build_pass_plan<'a>(
                     // Check whether even a single-row band at `b.oy0` exceeds limits; if so,
                     // no smaller band height can fit, so bail out without further halving.
                     if b.out_h() > 1 {
-                        let single = band_for_rows(b.oy0, b.oy0 + 1, full_h, radius, y_slice);
+                        let single =
+                            band_for_rows(b.oy0, b.oy0 + 1, full_h, halo_y, align, y_slice);
                         let (r0, r1) = source_strip_bounds(
                             source_img,
                             &base_no_tex,
@@ -2348,10 +2546,7 @@ fn build_pass_plan<'a>(
     };
     let vignette = PostCropVignette::new(&recipe.effects, [full_w, full_h]);
     let grain = GrainField::new(&recipe.effects, full_w.max(full_h) as f32 / scale);
-    let has_masks = match target {
-        ExportTarget::Sdr { .. } => base.masks.iter().any(|m| m.is_active()),
-        ExportTarget::Hdr { .. } => false,
-    };
+    let has_masks = mask_groups > 0;
 
     Ok(PassPlan {
         recipe,
@@ -2362,6 +2557,7 @@ fn build_pass_plan<'a>(
         out_h,
         resize,
         target,
+        filters,
         sharpen,
         sharpener,
         radius,
@@ -2751,6 +2947,12 @@ fn prepare_source_on_gpu(
     })
 }
 
+type ExportFaultCheck = (
+    wgpu::Buffer,
+    mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+    FilterSubmission,
+);
+
 /// An in-flight band submission whose readback staging buffer is waiting to map while the
 /// next band computes on the GPU.
 struct PendingBand {
@@ -2758,6 +2960,7 @@ struct PendingBand {
     staging_buf: wgpu::Buffer,
     submission: wgpu::SubmissionIndex,
     rx: mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+    fault_check: Option<ExportFaultCheck>,
     oy0: u32,
     band_out_n: u64,
     readback_bytes: u64,
@@ -2769,6 +2972,9 @@ fn abort_pending_band(ctx: &mut GpuExportContext, pending: &mut Option<PendingBa
     if let Some(p) = pending.take() {
         p.staging_buf.unmap();
         ctx.buffers.staging[p.slot] = None;
+        if let Some((fbuf, ..)) = p.fault_check {
+            fbuf.unmap();
+        }
     }
 }
 
@@ -2778,12 +2984,16 @@ fn drain_pending_band(
     ctx: &mut GpuExportContext,
     pending: PendingBand,
     out_w: u32,
+    filters: &ResolvedFilters,
     host_pixels: &mut ExportPixels,
     cancel: Cancel<'_>,
 ) -> std::result::Result<(), GpuFailure> {
     if let Err(err) = ctx.wait_band(pending.submission, cancel) {
         pending.staging_buf.unmap();
         ctx.buffers.staging[pending.slot] = None;
+        if let Some((fbuf, ..)) = pending.fault_check {
+            fbuf.unmap();
+        }
         return Err(err);
     }
 
@@ -2795,11 +3005,25 @@ fn drain_pending_band(
         }
         Err(mpsc::TryRecvError::Disconnected) => Err(mpsc::RecvTimeoutError::Disconnected),
     };
+    let fault_map = pending
+        .fault_check
+        .as_ref()
+        .map(|(_, frx, _)| match frx.try_recv() {
+            Ok(res) => Ok(res),
+            Err(mpsc::TryRecvError::Empty) => {
+                let _ = ctx.device.poll(wgpu::PollType::Poll);
+                frx.recv_timeout(Duration::from_secs(1))
+            }
+            Err(mpsc::TryRecvError::Disconnected) => Err(mpsc::RecvTimeoutError::Disconnected),
+        });
     match map_result {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             pending.staging_buf.unmap();
             ctx.buffers.staging[pending.slot] = None;
+            if let Some((fbuf, ..)) = pending.fault_check {
+                fbuf.unmap();
+            }
             return Err(GpuFailure::Session(
                 ExportFallbackKind::DeviceLostOrTimeout,
                 format!("GPU readback map failed: {e}"),
@@ -2808,9 +3032,54 @@ fn drain_pending_band(
         Err(_) => {
             pending.staging_buf.unmap();
             ctx.buffers.staging[pending.slot] = None;
+            if let Some((fbuf, ..)) = pending.fault_check {
+                fbuf.unmap();
+            }
             return Err(GpuFailure::Session(
                 ExportFallbackKind::DeviceLostOrTimeout,
                 "GPU readback timed out".into(),
+            ));
+        }
+    }
+    if let Some((fbuf, _, fsub)) = pending.fault_check {
+        let fault_word = match fault_map {
+            Some(Ok(Ok(()))) => {
+                let word = {
+                    let view = fbuf.slice(..4).get_mapped_range().map_err(|e| {
+                        pending.staging_buf.unmap();
+                        ctx.buffers.staging[pending.slot] = None;
+                        fbuf.unmap();
+                        GpuFailure::Session(
+                            ExportFallbackKind::DeviceLostOrTimeout,
+                            format!("GPU fault mapped range failed: {e}"),
+                        )
+                    })?;
+                    u32::from_le_bytes(view[..4].try_into().expect("4-byte fault word"))
+                };
+                fbuf.unmap();
+                word
+            }
+            _ => {
+                pending.staging_buf.unmap();
+                ctx.buffers.staging[pending.slot] = None;
+                fbuf.unmap();
+                return Err(GpuFailure::Session(
+                    ExportFallbackKind::DeviceLostOrTimeout,
+                    "GPU filter fault readback failed".into(),
+                ));
+            }
+        };
+        if fault_word != 0 {
+            pending.staging_buf.unmap();
+            let err = ctx
+                .filters
+                .as_mut()
+                .expect("filter runner initialized")
+                .check_fault_word(fault_word, &fsub, filters)
+                .unwrap_err();
+            return Err(GpuFailure::PerPhoto(
+                ExportFallbackKind::DriverError,
+                err.message,
             ));
         }
     }
@@ -2926,7 +3195,9 @@ fn run_banded_pass(
     param_source.signed_measured = prepared.signed_measured.as_ref();
     let maybe_params = match plan.target {
         ExportTarget::Sdr { .. } => pixel_params::pixel_params(param_source, &plan.base_no_tex),
-        ExportTarget::Hdr { .. } => pixel_params::pixel_params_hdr(param_source, &plan.base_no_tex),
+        ExportTarget::Hdr { .. } => {
+            pixel_params::pixel_params_hdr(param_source, &plan.base_no_tex, plan.filters)
+        }
     };
     let Some(mut params) = maybe_params else {
         return Err(GpuFailure::PerPhoto(
@@ -2953,9 +3224,13 @@ fn run_banded_pass(
         .mask_guide
         .as_deref()
         .unwrap_or(source_img.as_ref());
-    let weigher = plan
-        .has_masks
-        .then(|| Weigher::new(mask_guide_img, &plan.base_no_tex.masks, Selection::Active));
+    let weigher = plan.has_masks.then(|| {
+        Weigher::new(
+            mask_guide_img,
+            &plan.base_no_tex.masks,
+            Selection::Active(plan.filters),
+        )
+    });
 
     // Prebuild static sampling parameter template (per-band REGION, COUNT, PHOTO_Y0 updated in loop).
     let mut sampling_template = vec![0f32; sample_slot::HEADER];
@@ -3136,17 +3411,35 @@ fn run_banded_pass(
         ExportFormat::Rgb16 => ExportPixels::Rgb16(vec![0u16; total_out_pixels * 3]),
     };
 
-    let (finish_output_space, develop_space, hdr_peak, hdr_encode) = match plan.target {
-        ExportTarget::Sdr { space, .. } => {
-            (Variant::output_space_code(space), space, 0.0f32, false)
-        }
-        ExportTarget::Hdr { peak } => (
-            Variant::output_space_code(OutputSpace::ProPhoto),
-            OutputSpace::Srgb,
-            peak,
-            plan.sharpen || resize,
-        ),
-    };
+    let (finish_output_space, develop_space, hdr_peak, hdr_encode_pre, hdr_decode_post) =
+        match plan.target {
+            ExportTarget::Sdr { space, .. } => (
+                Variant::output_space_code(space),
+                space,
+                0.0f32,
+                false,
+                false,
+            ),
+            ExportTarget::Hdr { peak } => {
+                let pre = if plan.filters.has_finish() {
+                    plan.sharpen
+                } else {
+                    plan.sharpen || resize
+                };
+                let post = if plan.filters.has_finish() {
+                    resize
+                } else {
+                    plan.sharpen || resize
+                };
+                (
+                    Variant::output_space_code(OutputSpace::ProPhoto),
+                    OutputSpace::Srgb,
+                    peak,
+                    pre,
+                    post,
+                )
+            }
+        };
 
     let mut pending: Option<PendingBand> = None;
 
@@ -3163,8 +3456,8 @@ fn run_banded_pass(
         let crop_y = band.sy_min - band.y_comp0;
         let crop_h = band.sy_h();
 
-        // Evaluate per-band mask weights when active.
-        if let Some(weigher) = weigher.as_ref() {
+        // Evaluate per-band mask weights when active (retained for masked extension filters).
+        let band_weights = if let Some(weigher) = weigher.as_ref() {
             let region = [0, band.y_comp0, full_w, comp_h];
             let weights = weigher.weights(mask_guide_img, &plan.base_no_tex, &g, region, None);
             if cancel.is_cancelled() {
@@ -3204,7 +3497,10 @@ fn run_banded_pass(
             } else {
                 params.update_mask_weights(&weights);
             }
-        }
+            Some(weights)
+        } else {
+            None
+        };
 
         let mask_weights_bytes = params.weights.len() as u64 * 4;
         if mask_weights_bytes > effective_max_binding {
@@ -3333,7 +3629,7 @@ fn run_banded_pass(
             vignette_midpoint: plan.vignette.map_or(0., |v| v.midpoint),
             vignette_feather: plan.vignette.map_or(1., |v| v.feather),
             hdr_peak,
-            hdr_decode: u32::from(hdr_encode),
+            hdr_decode: u32::from(hdr_decode_post),
             pad2: 0,
         };
         let finish_uniform_buf = ctx
@@ -3343,8 +3639,46 @@ fn run_banded_pass(
                 contents: bytemuck::bytes_of(&finish_uniform),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
+        // When `finish` filters run after vignette/grain, spatial effects must cover the
+        // entire expanded band `[0..comp_h)` so spatial `finish` filters read post-effect halo rows.
+        let spatial_finish_group = (plan.filters.has_finish() && plan.effects).then(|| {
+            let mut full_band_uniform = finish_uniform;
+            full_band_uniform.crop_y = 0;
+            full_band_uniform.crop_h = comp_h;
+            let buf = ctx
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Export spatial full-band params"),
+                    contents: bytemuck::bytes_of(&full_band_uniform),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            let entries: Vec<_> = [
+                &pixels_buf,
+                &scratch_buf,
+                &output_buf,
+                &finish_weights_buf,
+                &buf,
+                &packed_out_buf,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(binding, b)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: b.as_entire_binding(),
+            })
+            .collect();
+            ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Export spatial full-band bindings"),
+                layout: &ctx.finish_layout,
+                entries: &entries,
+            })
+        });
 
-        let develop_pipeline = ctx.develop_pipeline(Variant::of_in(&params, develop_space));
+        let mut dev_variant = Variant::of_in(&params, develop_space);
+        if plan.filters.has_display() && matches!(plan.target, ExportTarget::Sdr { .. }) {
+            dev_variant.linear_rec2020 = true;
+        }
+        let develop_pipeline = ctx.develop_pipeline(dev_variant);
 
         let sample_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Export sample bindings"),
@@ -3423,6 +3757,12 @@ fn run_banded_pass(
         });
 
         let mut encoder = ctx.device.create_command_encoder(&Default::default());
+        let mut band_filter_sub = FilterSubmission::default();
+        if plan.filters.has_any() {
+            ctx.filters
+                .get_or_insert_with(|| GpuFilterRunner::new(&ctx.device))
+                .clear_fault(&mut encoder);
+        }
         // 1. Sample region
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -3433,7 +3773,7 @@ fn run_banded_pass(
             pass.set_bind_group(0, &sample_group, &[]);
             pass.dispatch_workgroups(gx_sample, gy_sample, 1);
         }
-        // 2. Per-pixel develop (in target OutputSpace for SDR, or linear ProPhoto for HDR)
+        // 2. Per-pixel develop (linear Rec.2020 when SDR display filters active, target OutputSpace otherwise, or linear ProPhoto for HDR)
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Export develop"),
@@ -3443,53 +3783,163 @@ fn run_banded_pass(
             pass.set_bind_group(0, &develop_group, &[]);
             pass.dispatch_workgroups(gx_dev, gy_dev, 1);
         }
-        let dispatch_finish =
-            |encoder: &mut wgpu::CommandEncoder, pipeline_idx: usize, gx: u32, gy: u32| {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Export finish pass"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&ctx.finish_pipelines[pipeline_idx]);
-                pass.set_bind_group(0, &finish_group, &[]);
-                pass.dispatch_workgroups(gx, gy, 1);
+        // 2b. Display-stage extension filters (unclipped linear Rec.2020 D65)
+        if plan.filters.has_display() {
+            let (in_mode, out_mode, is_hdr) = match plan.target {
+                ExportTarget::Sdr { space, .. } => (
+                    ColorBridgeMode::LinearRec2020,
+                    ColorBridgeMode::from_output_space(space),
+                    false,
+                ),
+                ExportTarget::Hdr { .. } => (
+                    ColorBridgeMode::HdrLinearProPhoto,
+                    ColorBridgeMode::HdrLinearProPhoto,
+                    true,
+                ),
             };
+            if let Err(e) = ctx
+                .filters
+                .get_or_insert_with(|| GpuFilterRunner::new(&ctx.device))
+                .record_stage(
+                    &ctx.device,
+                    &ctx.queue,
+                    &mut encoder,
+                    plan.filters,
+                    band_weights.as_ref(),
+                    &pixels_buf,
+                    &pixels_buf,
+                    None,
+                    &StageRun {
+                        stage: FilterStage::Display,
+                        width: full_w,
+                        height: comp_h,
+                        origin: [0, band.y_comp0],
+                        full_size: [full_w, full_h],
+                        photo_size: crate::develop::filters::photo_dimensions(source_img),
+                        render_scale: plan.scale,
+                        is_hdr,
+                        in_mode,
+                        in_offset: 0,
+                        out_mode,
+                        out_offset: 0,
+                        write_dual_judged: false,
+                    },
+                    &mut band_filter_sub,
+                )
+            {
+                abort_pending_band(ctx, &mut pending);
+                return Err(GpuFailure::PerPhoto(
+                    ExportFallbackKind::DriverError,
+                    e.to_string(),
+                ));
+            }
+        }
+        let finish_pipelines = &ctx.finish_pipelines;
+        let dispatch_finish = |encoder: &mut wgpu::CommandEncoder,
+                               group: &wgpu::BindGroup,
+                               pipeline_idx: usize,
+                               gx: u32,
+                               gy: u32| {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Export finish pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&finish_pipelines[pipeline_idx]);
+            pass.set_bind_group(0, group, &[]);
+            pass.dispatch_workgroups(gx, gy, 1);
+        };
 
         match plan.target {
-            ExportTarget::Sdr { format, .. } => {
+            ExportTarget::Sdr { space, format } => {
                 // 3. Sharpening (full resolution over expanded band rows)
                 if plan.sharpen {
                     dispatch_finish(
                         &mut encoder,
+                        &finish_group,
                         FINISH_BLUR_H,
                         full_w.div_ceil(16),
                         comp_h.div_ceil(16),
                     );
                     dispatch_finish(
                         &mut encoder,
+                        &finish_group,
                         FINISH_SHARPEN,
                         full_w.div_ceil(16),
                         comp_h.div_ceil(16),
                     );
                 }
-                // 4. Post-Crop Vignette & Film Grain (valid full-res rows)
+                // 4. Post-Crop Vignette & Film Grain
                 if plan.effects {
-                    dispatch_finish(
-                        &mut encoder,
-                        FINISH_SPATIAL,
-                        full_w.div_ceil(16),
-                        crop_h.div_ceil(16),
-                    );
+                    if let Some(ref full_group) = spatial_finish_group {
+                        dispatch_finish(
+                            &mut encoder,
+                            full_group,
+                            FINISH_SPATIAL,
+                            full_w.div_ceil(16),
+                            comp_h.div_ceil(16),
+                        );
+                    } else {
+                        dispatch_finish(
+                            &mut encoder,
+                            &finish_group,
+                            FINISH_SPATIAL,
+                            full_w.div_ceil(16),
+                            crop_h.div_ceil(16),
+                        );
+                    }
+                }
+                // 4b. Finish-stage extension filters (after sharpening/vignette/grain, before resize)
+                if plan.filters.has_finish() {
+                    let space_mode = ColorBridgeMode::from_output_space(space);
+                    if let Err(e) = ctx
+                        .filters
+                        .get_or_insert_with(|| GpuFilterRunner::new(&ctx.device))
+                        .record_stage(
+                            &ctx.device,
+                            &ctx.queue,
+                            &mut encoder,
+                            plan.filters,
+                            band_weights.as_ref(),
+                            &pixels_buf,
+                            &pixels_buf,
+                            None,
+                            &StageRun {
+                                stage: FilterStage::Finish,
+                                width: full_w,
+                                height: comp_h,
+                                origin: [0, band.y_comp0],
+                                full_size: [full_w, full_h],
+                                photo_size: crate::develop::filters::photo_dimensions(source_img),
+                                render_scale: plan.scale,
+                                is_hdr: false,
+                                in_mode: space_mode,
+                                in_offset: 0,
+                                out_mode: space_mode,
+                                out_offset: 0,
+                                write_dual_judged: false,
+                            },
+                            &mut band_filter_sub,
+                        )
+                    {
+                        abort_pending_band(ctx, &mut pending);
+                        return Err(GpuFailure::PerPhoto(
+                            ExportFallbackKind::DriverError,
+                            e.to_string(),
+                        ));
+                    }
                 }
                 // 5. Separable Lanczos3 resize (full-res -> target band)
                 if resize {
                     dispatch_finish(
                         &mut encoder,
+                        &finish_group,
                         FINISH_RESIZE_V,
                         full_w.div_ceil(16),
                         band_out_h.div_ceil(16),
                     );
                     dispatch_finish(
                         &mut encoder,
+                        &finish_group,
                         FINISH_RESIZE_H,
                         out_w.div_ceil(16),
                         band_out_h.div_ceil(16),
@@ -3506,7 +3956,13 @@ fn run_banded_pass(
                         encoder.copy_buffer_to_buffer(src, offset, &staging_buf, 0, readback_bytes);
                     }
                     ExportFormat::Rgb8 => {
-                        dispatch_finish(&mut encoder, FINISH_PACK_RGB8, gx_pack, gy_pack);
+                        dispatch_finish(
+                            &mut encoder,
+                            &finish_group,
+                            FINISH_PACK_RGB8,
+                            gx_pack,
+                            gy_pack,
+                        );
                         encoder.copy_buffer_to_buffer(
                             &packed_out_buf,
                             0,
@@ -3516,7 +3972,13 @@ fn run_banded_pass(
                         );
                     }
                     ExportFormat::Rgb16 => {
-                        dispatch_finish(&mut encoder, FINISH_PACK_RGB16, gx_pack, gy_pack);
+                        dispatch_finish(
+                            &mut encoder,
+                            &finish_group,
+                            FINISH_PACK_RGB16,
+                            gx_pack,
+                            gy_pack,
+                        );
                         encoder.copy_buffer_to_buffer(
                             &packed_out_buf,
                             0,
@@ -3529,9 +3991,10 @@ fn run_banded_pass(
             }
             ExportTarget::Hdr { .. } => {
                 // 3. Extended sRGB encoding before unbounded sharpening and/or Lanczos3 resize.
-                if hdr_encode {
+                if hdr_encode_pre {
                     dispatch_finish(
                         &mut encoder,
+                        &finish_group,
                         FINISH_HDR_ENCODE,
                         full_w.div_ceil(16),
                         comp_h.div_ceil(16),
@@ -3541,27 +4004,77 @@ fn run_banded_pass(
                 if plan.sharpen {
                     dispatch_finish(
                         &mut encoder,
+                        &finish_group,
                         FINISH_BLUR_H,
                         full_w.div_ceil(16),
                         comp_h.div_ceil(16),
                     );
                     dispatch_finish(
                         &mut encoder,
+                        &finish_group,
                         FINISH_HDR_SHARPEN,
                         full_w.div_ceil(16),
                         comp_h.div_ceil(16),
                     );
                 }
+                // 4b. Finish-stage HDR extension filters (linear Rec.2020 D65, unclipped).
+                if plan.filters.has_finish()
+                    && let Err(e) = ctx
+                        .filters
+                        .get_or_insert_with(|| GpuFilterRunner::new(&ctx.device))
+                        .record_stage(
+                            &ctx.device,
+                            &ctx.queue,
+                            &mut encoder,
+                            plan.filters,
+                            band_weights.as_ref(),
+                            &pixels_buf,
+                            &pixels_buf,
+                            None,
+                            &StageRun {
+                                stage: FilterStage::Finish,
+                                width: full_w,
+                                height: comp_h,
+                                origin: [0, band.y_comp0],
+                                full_size: [full_w, full_h],
+                                photo_size: crate::develop::filters::photo_dimensions(source_img),
+                                render_scale: plan.scale,
+                                is_hdr: true,
+                                in_mode: if plan.sharpen {
+                                    ColorBridgeMode::HdrEncodedProPhoto
+                                } else {
+                                    ColorBridgeMode::HdrLinearProPhoto
+                                },
+                                in_offset: 0,
+                                out_mode: if resize {
+                                    ColorBridgeMode::HdrEncodedProPhoto
+                                } else {
+                                    ColorBridgeMode::HdrLinearProPhoto
+                                },
+                                out_offset: 0,
+                                write_dual_judged: false,
+                            },
+                            &mut band_filter_sub,
+                        )
+                {
+                    abort_pending_band(ctx, &mut pending);
+                    return Err(GpuFailure::PerPhoto(
+                        ExportFallbackKind::DriverError,
+                        e.to_string(),
+                    ));
+                }
                 // 5. Unbounded separable Lanczos3 resize (clamped at 0, unclipped above white).
                 if resize {
                     dispatch_finish(
                         &mut encoder,
+                        &finish_group,
                         FINISH_RESIZE_V,
                         full_w.div_ceil(16),
                         band_out_h.div_ceil(16),
                     );
                     dispatch_finish(
                         &mut encoder,
+                        &finish_group,
                         FINISH_HDR_RESIZE_H,
                         out_w.div_ceil(16),
                         band_out_h.div_ceil(16),
@@ -3570,6 +4083,7 @@ fn run_banded_pass(
                 // 6. Decode sRGB curve back to linear ProPhoto (when encoded) and apply `roll_off`.
                 dispatch_finish(
                     &mut encoder,
+                    &finish_group,
                     FINISH_HDR_FINISH,
                     out_w.div_ceil(16),
                     band_out_h.div_ceil(16),
@@ -3583,6 +4097,12 @@ fn run_banded_pass(
             }
         }
 
+        let fault_buf = (!band_filter_sub.is_empty()).then(|| {
+            let runner = ctx.filters.as_ref().expect("filter runner initialized");
+            runner.copy_fault_to_staging(&mut encoder, slot);
+            runner.fault_staging(slot).clone()
+        });
+
         if cancel.is_cancelled() {
             abort_pending_band(ctx, &mut pending);
             return Err(GpuFailure::Cancelled);
@@ -3595,18 +4115,27 @@ fn run_banded_pass(
             .map_async(wgpu::MapMode::Read, move |res| {
                 let _ = tx.send(res);
             });
+        let fault_check = fault_buf.map(|fbuf| {
+            let (ftx, frx) = mpsc::sync_channel(1);
+            fbuf.slice(..4).map_async(wgpu::MapMode::Read, move |res| {
+                let _ = ftx.send(res);
+            });
+            (fbuf, frx, band_filter_sub)
+        });
 
         let current = PendingBand {
             slot,
             staging_buf,
             submission,
             rx,
+            fault_check,
             oy0: band.oy0,
             band_out_n,
             readback_bytes,
         };
         if let Some(prev) = pending.replace(current)
-            && let Err(err) = drain_pending_band(ctx, prev, out_w, &mut host_pixels, cancel)
+            && let Err(err) =
+                drain_pending_band(ctx, prev, out_w, plan.filters, &mut host_pixels, cancel)
         {
             abort_pending_band(ctx, &mut pending);
             return Err(err);
@@ -3614,7 +4143,7 @@ fn run_banded_pass(
     }
 
     if let Some(last) = pending.take() {
-        drain_pending_band(ctx, last, out_w, &mut host_pixels, cancel)?;
+        drain_pending_band(ctx, last, out_w, plan.filters, &mut host_pixels, cancel)?;
     }
 
     match plan.target {

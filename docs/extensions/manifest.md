@@ -8,7 +8,7 @@ where they differ, the schema and the types are right.
 
 **Unknown keys are an error**, at every level and for whole tables, so a typo
 can't silently turn a feature off. The tables this version reads are below; the
-design's others (`[[filter]]`, `[[importer]]`, `[[presets]]`, …) are refused
+design's future ones (`[[importer]]`, `[[presets]]`, …) are refused
 until a version that builds them raises `api`.
 
 ```toml
@@ -64,7 +64,7 @@ launch = "external"
 | `name` | yes | Shown in Preferences |
 | `version` | yes | The extension's version, [semver](https://semver.org) (`1.2.0`) |
 | `rawmakase` | yes | The RAWmakase versions it supports, a semver range (`>=0.5, <0.6`). Outside it the package is refused, and an installed one is listed as incompatible. Before 1.0 no compatibility is promised, so state the minor versions tested |
-| `api` | yes | The manifest format it was written for. This version reads `1` to `4`; a higher one is refused as written for a newer RAWmakase. `2` adds [`[[mask-generator]]`](#mask-generator); `3` adds [`[[source]]`](#source), [`[[retouch-generator]]`](#retouch-generator) and the `secret` setting control, with API 2's framing and handle rules; `4` adds [`[[export-destination]]`](#export-destination). The app tells the program its manifest's `api` when it starts it ([protocol](protocol.md#api-mode)) |
+| `api` | yes | The manifest format it was written for. This version reads `1` to `5`; a higher one is refused as written for a newer RAWmakase. `2` adds [`[[mask-generator]]`](#mask-generator); `3` adds [`[[source]]`](#source), [`[[retouch-generator]]`](#retouch-generator) and the `secret` setting control, with API 2's framing and handle rules; `4` adds [`[[export-destination]]`](#export-destination); `5` adds [`[[filter]]`](#filter). The app tells the program its manifest's `api` when it starts it ([protocol](protocol.md#api-mode)) |
 | `authors` | no | Names |
 | `license` | no | An SPDX expression |
 | `repository` | no | `https://github.com/<owner>/<repo>` |
@@ -386,3 +386,27 @@ Its program may start on demand or with the app. A destination that writes
 outside the exported files (a gallery's pages beside them) should say so with
 `files = "any"` in [`[access]`](#access), and one that uploads with
 `network = true`.
+
+## `[[filter]]`
+
+From `api = 5`; a manifest with `api < 5` that declares one is refused.
+Extensions declaring only `[[filter]]` entries need no `[program]` table. See
+the [filter guide](filters.md) for the pixel contract, `FilterCtx`, std430
+parameter layout, WGSL hardening, and CPU WASM sandbox rules.
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `id` | yes | Lowercase letters, digits and hyphens, unique within the extension; saved as `<extension>/<id>` |
+| `name` | yes | Shown in Develop's Filters picker and cards |
+| `description` | no | Shown in Preferences > Extensions and filter pickers |
+| `stage` | yes | `"display"` (after per-pixel develop, before sharpening/detail) or `"finish"` (after vignette/grain, before resize/output encoding) |
+| `scope` | no | `"global"` (default), `"mask"`, or `"both"` |
+| `mask-blend` | conditional | `"auto"` or `"kernel"`. Forbidden when `scope = "global"`; required explicitly when `scope` allows masks and any pass has `reach > 0` |
+| `hdr` | no | `false` (default) or `true`. Filters with `hdr = false` are skipped in both the HDR master and SDR rendition of an HDR edit |
+| `params-version` | no | Integer `>= 1` (default `1`), passed to optional WASM `migrate_params` |
+| `gpu` | yes | Relative package path to the WGSL kernel (`.wgsl`, ≤ 1 MiB) |
+| `cpu` | yes | Relative package path to the CPU WASM kernel (`.wasm`, ≤ 16 MiB) |
+| `kind` / `reach` | shorthand | Single-pass shorthand (`"point"` or `"neighbourhood"`, `reach` 1..=16); mutually exclusive with `buffers` and `[[filter.pass]]` |
+| `buffers` | no | Up to 4 distinct named RGBA `f32` intermediate buffers (excluding `"src"` and `"dst"`) for multi-pass filters |
+| `pass` (`[[filter.pass]]`) | multi-pass | 1..=8 ordered passes forming an acyclic DAG (`entry`, `kind`, `reach`, `scale-div` ∈ `{1, 2, 4, 8}`, 1..=3 `inputs`, 1 `output`; final pass writes `"dst"`). Total effective full-resolution reach ≤ 128 px per axis |
+| `param` (`[[filter.param]]`) | no | Up to 64 ordered host-drawn parameters: `slider`, `number`, `angle`, `toggle`, `choice`, `segmented`, `color`, or `curve` (max 4 curves), plus optional `section` and `visible-when` |

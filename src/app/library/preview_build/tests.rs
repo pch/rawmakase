@@ -301,6 +301,7 @@ fn a_cancel_seen_after_the_render_still_stores_nothing() {
         kind: PreviewKind::Standard,
         edge: 2048,
         ticket: None,
+        filters: None,
     };
     let outcome = build_one(
         &item,
@@ -1087,6 +1088,7 @@ fn a_photo_too_large_for_a_jpeg_fails_with_why() {
         kind: PreviewKind::OneToOne,
         edge: 0,
         ticket: None,
+        filters: None,
     };
     let outcome = build_one(
         &item,
@@ -1325,6 +1327,7 @@ fn a_jpeg_preview_renders_from_the_file() -> anyhow::Result<()> {
         kind: PreviewKind::Standard,
         edge: 2048,
         ticket: None,
+        filters: None,
     };
     let preview = render(&item, &ExportBackend::cpu_only(), Cancel::NEVER)?;
     assert_eq!(preview.dimensions(), (48, 32));

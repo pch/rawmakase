@@ -324,7 +324,11 @@ pub(crate) fn supported(r: &Recipe) -> bool {
 /// light with its own recipe (`quality::hdr_file_recipe`), as `render_hdr` renders
 /// it; `PreviewRenderer::render_hdr_file` gives the port nothing else of one. Other
 /// rendered files have no master.
-pub(crate) fn supported_hdr(r: &Recipe, metadata: &crate::camera_data::Metadata) -> bool {
+pub(crate) fn supported_hdr(
+    r: &Recipe,
+    metadata: &crate::camera_data::Metadata,
+    filters: &crate::develop::filters::ResolvedFilters,
+) -> bool {
     r.hdr.is_active()
         && (metadata.hdr_source.is_some() || !metadata.is_rendered())
         // The post-crop vignette and grain of a master render on the CPU only.
@@ -333,7 +337,9 @@ pub(crate) fn supported_hdr(r: &Recipe, metadata: &crate::camera_data::Metadata)
         // So does its Defringe, which reads the luminance around each pixel.
         && r.effects.defringe == [0.; 2]
         // A master with masks renders on the CPU only.
-        && !r.masks.iter().any(crate::model::masks::MaskGroup::is_active)
+        && crate::develop::masks::active_masks(&r.masks, filters)
+            .next()
+            .is_none()
         // So does its Point Color.
         && r.point_colors.is_empty()
         // `r` is resolved: its look's settings are its own already.
@@ -361,8 +367,12 @@ fn hdr_tone_table(
 /// (resolved with HDR on), or `None` when the GPU port does not cover it
 /// ([`supported_hdr`]). The pass writes the master before its limit: linear
 /// ProPhoto, 1 = graphics white, not negative, as `CurveSet`'s `HdrFinish` does.
-pub(crate) fn pixel_params_hdr(im: Source, r: &Recipe) -> Option<PixelParams> {
-    if !supported_hdr(r, &im.metadata) {
+pub(crate) fn pixel_params_hdr(
+    im: Source,
+    r: &Recipe,
+    filters: &crate::develop::filters::ResolvedFilters,
+) -> Option<PixelParams> {
+    if !supported_hdr(r, &im.metadata, filters) {
         return None;
     }
     let profile = r.profile.as_ref()?;

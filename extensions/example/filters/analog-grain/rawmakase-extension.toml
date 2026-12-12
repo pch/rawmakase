@@ -1,0 +1,40 @@
+[extension]
+id = "dev.rawmakase.example-analog-grain"
+name = "Analog Grain (Example)"
+version = "0.1.0"
+rawmakase = ">=0.12.1, <1.0"
+api = 5
+description = "Reference finish-stage grain filter with a luminance response curve (test-only, never bundled)."
+
+[[filter]]
+id = "film-grain"
+name = "Analog Grain"
+description = "Deterministic silver-halide grain modulated by an editable luminance response curve."
+stage = "finish"
+scope = "both"
+mask-blend = "auto"
+hdr = true
+params-version = 1
+kind = "point"
+gpu = "filters/grain.wgsl"
+cpu = "filters/grain.wasm"
+
+[[filter.param]]
+id = "amount"
+name = "Amount"
+control = { slider = [0.0, 100.0] }
+default = 30.0
+step = 1.0
+unit = "%"
+
+[[filter.param]]
+id = "monochrome"
+name = "Monochrome"
+control = "toggle"
+default = true
+
+[[filter.param]]
+id = "response"
+name = "Tone Response"
+control = "curve"
+default = [[0.0, 0.2], [0.5, 1.0], [1.0, 0.15]]

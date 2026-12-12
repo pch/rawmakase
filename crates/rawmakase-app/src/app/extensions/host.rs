@@ -348,8 +348,8 @@ pub struct Extension {
     /// When it was last busy (a request sent, or still being worked on at a
     /// poll): an `on-demand` program is stopped [`IDLE_STOP`] after this.
     last_active: Instant,
-    /// The manifest's and program's modification times, for developer mode.
-    mtimes: (Option<std::time::SystemTime>, Option<std::time::SystemTime>),
+    /// The manifest's, program's, and filter kernels' modification times, for developer mode.
+    mtimes: Vec<Option<std::time::SystemTime>>,
 }
 
 impl Extension {
@@ -539,6 +539,8 @@ pub struct Host {
     app: semver::Version,
     wake: Option<session::Wake>,
     pub extensions: Vec<Extension>,
+    /// Compiled pure-data `[[filter]]` runtime shared with Develop, previews, and exports.
+    pub filters: super::filters::FilterHost,
     /// The `session` number the next start sends.
     pub next_number: u64,
     /// The ticket the next [`Call`] gets.
@@ -617,6 +619,7 @@ impl Host {
             app: app_version(),
             wake: None,
             extensions: Vec::new(),
+            filters: super::filters::FilterHost::new(),
             next_number: 1,
             lost: Vec::new(),
             next_ticket: 1,
@@ -942,10 +945,11 @@ impl Host {
                         .program
                         .as_ref()
                         .map(|p| rawmakase_extensions::program_file(&developer.path, p));
-                    let problem = program
-                        .as_ref()
-                        .filter(|p| !p.is_file() && !self.overridden())
-                        .map(|p| format!("{} isn't built yet", p.display()));
+                    let problem = super::filters::developer_extension_problem(
+                        &manifest,
+                        &developer.path,
+                        self.overridden(),
+                    );
                     found.push((
                         manifest,
                         Origin::Developer,
@@ -1028,7 +1032,7 @@ impl Host {
                         self.lost.append(&mut old.lost);
                     }
                     changed = true;
-                    let mtimes = mtimes(&dir, program.as_deref());
+                    let mtimes = mtimes(&dir, program.as_deref(), &manifest.filters);
                     Extension {
                         manifest,
                         origin,
@@ -1070,6 +1074,9 @@ impl Host {
         self.extensions = kept;
         for index in 0..self.extensions.len() {
             self.sync_secrets(index);
+        }
+        if self.filters.sync_from_extensions(&self.extensions) {
+            changed = true;
         }
         if changed {
             self.revision += 1;
@@ -1436,14 +1443,16 @@ impl Host {
     /// its page is open.
     pub fn reload_changed_folders(&mut self) {
         let changed = self.extensions.iter().any(|e| {
-            e.origin == Origin::Developer && mtimes(&e.dir, e.program.as_deref()) != e.mtimes
+            e.origin == Origin::Developer
+                && mtimes(&e.dir, e.program.as_deref(), &e.manifest.filters) != e.mtimes
         });
         if changed {
             for e in &mut self.extensions {
-                if e.origin == Origin::Developer && mtimes(&e.dir, e.program.as_deref()) != e.mtimes
+                if e.origin == Origin::Developer
+                    && mtimes(&e.dir, e.program.as_deref(), &e.manifest.filters) != e.mtimes
                 {
                     Self::end(e, ErrorCode::Cancelled);
-                    e.mtimes = mtimes(&e.dir, e.program.as_deref());
+                    e.mtimes = mtimes(&e.dir, e.program.as_deref(), &e.manifest.filters);
                     // Taken for a new extension by `reload`.
                     e.dir = PathBuf::new();
                 }
@@ -1932,6 +1941,7 @@ impl Host {
         } else {
             Self::end(e, ErrorCode::Disabled)
         };
+        self.filters.sync_from_extensions(&self.extensions);
         self.revision += 1;
         Ok(outcomes)
     }
@@ -3254,6 +3264,7 @@ fn placeholder(id: &str, name: &str) -> Manifest {
         mask_generators: Vec::new(),
         sources: Vec::new(),
         retouch_generators: Vec::new(),
+        filters: Vec::new(),
         export_destinations: Vec::new(),
     }
 }
@@ -3325,16 +3336,23 @@ fn keep_midi_for_its_devices(store: &Store) -> Result<(), String> {
     .map_err(|e| format!("MIDI wasn't kept on for its devices: {e}"))
 }
 
-/// The manifest's and the program's modification times.
+/// The manifest's, program's, and filter kernels' modification times.
 fn mtimes(
     dir: &Path,
     program: Option<&Path>,
-) -> (Option<std::time::SystemTime>, Option<std::time::SystemTime>) {
+    filters: &[rawmakase_extensions::protocol::manifest::Filter],
+) -> Vec<Option<std::time::SystemTime>> {
     let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    (
-        modified(&dir.join(rawmakase_extensions::protocol::manifest::FILE)),
-        program.and_then(modified),
-    )
+    let mut out = Vec::with_capacity(2 + filters.len() * 2);
+    out.push(modified(
+        &dir.join(rawmakase_extensions::protocol::manifest::FILE),
+    ));
+    out.push(program.and_then(modified));
+    for f in filters {
+        out.push(modified(&dir.join(&f.gpu)));
+        out.push(modified(&dir.join(&f.cpu)));
+    }
+    out
 }
 
 /// This build's version, as manifests' `rawmakase` ranges are checked against.

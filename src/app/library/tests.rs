@@ -602,6 +602,7 @@ fn photo_cells_preserve_texture_proportions_at_different_grid_widths() {
                     in_collections: Vec::new(),
                     remove_from: None,
                     editors: std::sync::Arc::from(Vec::new()),
+                    filter_badge: None,
                 };
                 photo_cell(ui, &photo, Some(&texture), shown, width);
             });

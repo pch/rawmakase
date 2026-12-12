@@ -36,18 +36,53 @@ pub struct PreviewDefaults {
 pub struct SavedRecipe {
     recipe: Arc<Recipe>,
     identity: u64,
+    filters: Option<Arc<crate::develop::filters::ResolvedFilters>>,
 }
 
 impl EditSource {
     /// The source of a saved RAWmakase recipe.
     pub fn saved(recipe: Recipe) -> Self {
+        Self::saved_with_filters(recipe, None)
+    }
+    /// The source of a saved RAWmakase recipe with captured resolved extension
+    /// filters (`None` when the recipe uses no filters, preserving existing
+    /// preview cache tags bit-identically).
+    pub(crate) fn saved_with_filters(
+        recipe: Recipe,
+        filters: Option<&crate::app::extensions::filters::FilterHost>,
+    ) -> Self {
+        let resolved = if recipe.has_filters() {
+            filters.map(|host| host.resolve(&recipe))
+        } else {
+            None
+        };
+        Self::saved_with_resolved(recipe, resolved)
+    }
+    /// The source of a saved RAWmakase recipe tagged with an already-resolved
+    /// filter plan (captured when the Develop render ran, so a mid-render
+    /// extension reload never tags old pixels under a new kernel's digest).
+    pub(crate) fn saved_with_resolved(
+        recipe: Recipe,
+        filters: Option<Arc<crate::develop::filters::ResolvedFilters>>,
+    ) -> Self {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         crate::model::stored_recipe::to_text(&recipe).hash(&mut h);
+        let filters = if recipe.has_filters() { filters } else { None };
         Self::Recipe(SavedRecipe {
             recipe: Arc::new(recipe),
             identity: h.finish(),
+            filters,
         })
+    }
+    /// Captured resolved extension filters for this edit, if any.
+    pub(crate) fn resolved_filters(
+        &self,
+    ) -> Option<&Arc<crate::develop::filters::ResolvedFilters>> {
+        match self {
+            Self::Recipe(saved) => saved.filters.as_ref(),
+            _ => None,
+        }
     }
     /// The saved recipe this source holds, for tests.
     #[cfg(any(test, feature = "test-support"))]
@@ -59,9 +94,16 @@ impl EditSource {
     }
     /// The source of the edit the catalog's previews render a photo with.
     pub fn of(edit: crate::catalog::PreviewEdit) -> Option<Self> {
+        Self::of_with_filters(edit, None)
+    }
+    /// Like [`Self::of`], attaching a resolved filter cache tag when `recipe.has_filters()`.
+    pub(crate) fn of_with_filters(
+        edit: crate::catalog::PreviewEdit,
+        filters: Option<&crate::app::extensions::filters::FilterHost>,
+    ) -> Option<Self> {
         use crate::catalog::PreviewEdit;
         match edit {
-            PreviewEdit::Saved(Ok(recipe)) => Some(Self::saved(*recipe)),
+            PreviewEdit::Saved(Ok(recipe)) => Some(Self::saved_with_filters(*recipe, filters)),
             PreviewEdit::Saved(Err(why)) => Some(Self::Unreadable(why)),
             PreviewEdit::Lightroom(text) => Some(Self::Lightroom(text)),
             PreviewEdit::None => None,
@@ -110,6 +152,9 @@ impl EditSource {
                 }
                 if saved.recipe.infrared_dust.enabled {
                     crate::develop::retouch::infrared::rendered().hash(&mut h);
+                }
+                if let Some(filters) = &saved.filters {
+                    ("extension filters", filters.cache_key()).hash(&mut h);
                 }
             }
             Self::Unreadable(why) => ("unreadable", why).hash(&mut h),

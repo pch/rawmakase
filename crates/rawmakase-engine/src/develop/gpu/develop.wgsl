@@ -2288,6 +2288,13 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
             rgb = lab_to_srgb(lab);
         }
     }
+    if V_LINEAR_REC2020 {
+        return vec3<f32>(
+            0.627403896 * rgb.x + 0.329283038 * rgb.y + 0.043313066 * rgb.z,
+            0.069097289 * rgb.x + 0.919540395 * rgb.y + 0.011362316 * rgb.z,
+            0.016391439 * rgb.x + 0.088013308 * rgb.y + 0.895595253 * rgb.z,
+        );
+    }
     // Single-pass dual output: write ProPhoto judged values into the second half of `output`
     // before Visualize Range (which only grays the shown sRGB frame).
     if V_JUDGED {

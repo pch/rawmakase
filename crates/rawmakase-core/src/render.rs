@@ -327,6 +327,12 @@ impl Renderer {
         cancel: Cancel<'_>,
     ) -> Result<Frame> {
         recipe.validate()?;
+        if recipe.0.has_active_filters() {
+            return Err(Error::new(
+                crate::ErrorKind::Unsupported,
+                "Extension filters are not supported by rawmakase-core",
+            ));
+        }
         let (part, draft) = Part::draft(image, recipe, view)?;
         let (pixels, gpu) = self.pixels(image, recipe, part, cancel)?;
         Ok(Frame::new(pixels, view, draft, gpu))
@@ -348,6 +354,12 @@ impl Renderer {
         cancel: Cancel<'_>,
     ) -> Result<Frame> {
         recipe.validate()?;
+        if recipe.0.has_active_filters() {
+            return Err(Error::new(
+                crate::ErrorKind::Unsupported,
+                "Extension filters are not supported by rawmakase-core",
+            ));
+        }
         let started = Instant::now();
         let (pixels, gpu) = self.pixels(image, recipe, Part::full(view)?, cancel)?;
         self.rendered(image, view, started);

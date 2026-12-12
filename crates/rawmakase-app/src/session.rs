@@ -326,6 +326,7 @@ mod known_groups {
                                 | SettingGroup::HighDynamicRange
                                 | SettingGroup::NegativeConversion
                                 | SettingGroup::InfraredDustRemoval
+                                | SettingGroup::ExtensionFilters
                         )
                     })
                     .collect::<Vec<_>>()
@@ -558,6 +559,13 @@ pub struct Session {
         skip_serializing_if = "Option::is_none"
     )]
     pub copy_infrared_dust: Option<bool>,
+    /// Whether Copy Settings includes Extension Filters, apart from `copy_groups`.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub copy_extension_filters: Option<bool>,
     /// Develop's Presets panel shows its presets as a list of names rather than
     /// as thumbnails of the photo.
     #[serde(
@@ -755,6 +763,12 @@ impl Session {
             GroupInclusion::Excluded
         };
         groups.set(SettingGroup::InfraredDustRemoval, inclusion);
+        let inclusion = if self.copy_extension_filters.unwrap_or(true) {
+            GroupInclusion::Included
+        } else {
+            GroupInclusion::Excluded
+        };
+        groups.set(SettingGroup::ExtensionFilters, inclusion);
         Some(groups)
     }
     /// The Thumbnail Cache size in MiB, or the default when none in

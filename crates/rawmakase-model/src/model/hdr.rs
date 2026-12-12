@@ -512,9 +512,13 @@ pub fn check_hdr_file(r: &super::recipe::Recipe, m: &crate::camera_data::Metadat
         ("Red Eye", !r.red_eye.is_blank()),
         (
             "Masks",
-            r.masks
-                .iter()
-                .any(crate::model::masks::MaskGroup::is_active),
+            r.masks.iter().any(|m| {
+                m.is_active()
+                    || (!m.hidden
+                        && !m.components.is_empty()
+                        && m.amount > 0.
+                        && m.has_enabled_filters())
+            }),
         ),
     ];
     if let Some((name, _)) = refused.iter().find(|(_, used)| *used) {

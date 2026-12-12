@@ -47,6 +47,9 @@ pub(crate) struct Variant {
     /// output alongside sRGB in the second half of `output` (`output[3*n..6*n]`) in a
     /// single pass.
     pub(crate) judged: bool,
+    /// When true (and `!hdr`), stops before output encoding and writes unclipped linear
+    /// Rec. 2020 D65 for `display`-stage extension filters.
+    pub(crate) linear_rec2020: bool,
 }
 impl Variant {
     /// Everything.
@@ -59,6 +62,7 @@ impl Variant {
         hdr: false,
         output_space: OutputSpace::Srgb,
         judged: false,
+        linear_rec2020: false,
     };
     /// An HDR master's: what an HDR edit uses (`model::hdr::check_recipe`).
     #[cfg(test)]
@@ -70,6 +74,7 @@ impl Variant {
         hdr: true,
         output_space: OutputSpace::Srgb,
         judged: false,
+        linear_rec2020: false,
     };
     /// Numeric code for `OutputSpace` matching `develop.wgsl` and `export_finish.wgsl`.
     pub(crate) const fn output_space_code(space: OutputSpace) -> u32 {
@@ -82,7 +87,7 @@ impl Variant {
     /// The WGSL constants `develop.wgsl` reads.
     pub(crate) fn constants(self) -> String {
         format!(
-            "const V_MASKS: bool = {};\nconst V_COLOR: bool = {};\nconst V_LOCAL: bool = {};\nconst V_DEHAZE: bool = {};\nconst V_HDR: bool = {};\nconst V_OUTPUT_SPACE: u32 = {}u;\nconst V_JUDGED: bool = {};\n",
+            "const V_MASKS: bool = {};\nconst V_COLOR: bool = {};\nconst V_LOCAL: bool = {};\nconst V_DEHAZE: bool = {};\nconst V_HDR: bool = {};\nconst V_OUTPUT_SPACE: u32 = {}u;\nconst V_JUDGED: bool = {};\nconst V_LINEAR_REC2020: bool = {};\n",
             self.masks,
             self.color,
             self.local,
@@ -90,6 +95,7 @@ impl Variant {
             self.hdr,
             Self::output_space_code(self.output_space),
             self.judged,
+            self.linear_rec2020,
         )
     }
     /// What a pass with `params` needs in `output_space`.
@@ -110,6 +116,7 @@ impl Variant {
             hdr: at(slot::HDR),
             output_space,
             judged: false,
+            linear_rec2020: false,
         }
     }
 }
@@ -530,7 +537,35 @@ impl Processor {
         params: &PixelParams,
         encoder: &mut wgpu::CommandEncoder,
     ) -> (wgpu::Buffer, wgpu::Buffer) {
-        self.record_develop_with(input, params, params.space, None, false, false, encoder)
+        self.record_develop_with(
+            input,
+            params,
+            params.space,
+            None,
+            false,
+            false,
+            false,
+            encoder,
+        )
+    }
+    /// Records the develop pass writing unclipped linear Rec. 2020 D65 for
+    /// `display`-stage extension filters.
+    pub(super) fn record_develop_linear_rec2020(
+        &mut self,
+        input: Input,
+        params: &PixelParams,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> (wgpu::Buffer, wgpu::Buffer) {
+        self.record_develop_with(
+            input,
+            params,
+            crate::color::OutputSpace::Srgb,
+            None,
+            false,
+            false,
+            true,
+            encoder,
+        )
     }
     /// Single-pass dual-output develop: writes sRGB into `into[0..3*n]` and ProPhoto
     /// (for histogram / clipping judgment) into `into[3*n..6*n]` in one compute dispatch.
@@ -548,6 +583,7 @@ impl Processor {
             Some(into),
             false,
             true,
+            false,
             encoder,
         )
     }
@@ -562,7 +598,16 @@ impl Processor {
         into: Option<&wgpu::Buffer>,
         encoder: &mut wgpu::CommandEncoder,
     ) -> (wgpu::Buffer, wgpu::Buffer) {
-        self.record_develop_with(input, params, space, into, into.is_some(), false, encoder)
+        self.record_develop_with(
+            input,
+            params,
+            space,
+            into,
+            into.is_some(),
+            false,
+            false,
+            encoder,
+        )
     }
     #[allow(clippy::too_many_arguments)]
     fn record_develop_with(
@@ -573,6 +618,7 @@ impl Processor {
         into: Option<&wgpu::Buffer>,
         paired: bool,
         judged: bool,
+        linear_rec2020: bool,
         encoder: &mut wgpu::CommandEncoder,
     ) -> (wgpu::Buffer, wgpu::Buffer) {
         let device = &self.device;
@@ -641,7 +687,11 @@ impl Processor {
         let color = color.unwrap_or_else(|| developer.input_buffer(device, 4));
         let output = into.cloned().unwrap_or(output);
         let mut variant = Variant::of_in(params, space);
-        variant.judged = judged && space == crate::color::OutputSpace::Srgb && !variant.hdr;
+        variant.linear_rec2020 = linear_rec2020 && !variant.hdr;
+        variant.judged = judged
+            && !variant.linear_rec2020
+            && space == crate::color::OutputSpace::Srgb
+            && !variant.hdr;
         let pipeline = developer.pipeline(device, variant);
         let queue = &self.queue;
         let params_buffer = developer.input(device, queue, 0, bytemuck::cast_slice(&params.params));
