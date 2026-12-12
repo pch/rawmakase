@@ -6,9 +6,7 @@
 //! Shift+Z or the toolbar shows or hides it. While it is on, a small lens rides
 //! beside the pointer wherever the lens itself isn't shown, so turning it on
 //! away from the photo visibly does something. The toolbar's
-//! menu, or the wheel over the photo at Fit, sets its level (zoomed in, the wheel
-//! pans). It renders in its own lane of the
-//! renderer: only a region a little larger than the circle, at full resolution, so
+//! menu sets its level. It renders in its own lane of the renderer: only a region a little larger than the circle, at full resolution, so
 //! small pointer moves need no new render. Until that render lands, the fitted
 //! preview is magnified in its place.
 use crate::app::Editor;
@@ -20,7 +18,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use std::{path::PathBuf, sync::Arc};
 
 /// Screen pixels per image pixel the magnifier offers, as its menu names them (1×
-/// is 100%, whatever the view's zoom); the wheel steps through them.
+/// is 100%, whatever the view's zoom).
 const LEVELS: [(f32, &str); 3] = [(1., "1×"), (2., "2×"), (4., "4×")];
 /// The toolbar's loupe control: its button, and its level menu naming the level
 /// or, short of room, a chevron alone.
@@ -36,52 +34,18 @@ const DIAMETER: f32 = 240.;
 const MARGIN: f32 = 1.6;
 
 /// Whether the magnifier is shown, and at what level.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::app) struct Magnifier {
     pub(in crate::app) on: bool,
-    /// Index into `LEVELS`.
+    /// Index into [`LEVELS`].
     level: usize,
-    /// Wheel notches scrolled towards the next level.
-    wheel: f32,
     /// Turned on since the photo views last drew: the cue waits a frame, until
     /// they have shown whether the lens is out under the pointer.
     fresh: bool,
 }
-impl Default for Magnifier {
-    fn default() -> Self {
-        Self {
-            on: false,
-            level: 0,
-            wheel: 0.,
-            fresh: false,
-        }
-    }
-}
 impl Magnifier {
     pub(in crate::app) fn level(&self) -> f32 {
         LEVELS[self.level].0
-    }
-    /// The wheel over the photo this frame steps the level.
-    pub(in crate::app) fn read_wheel(&mut self, ui: &egui::Ui) {
-        let lines: f32 = ui
-            .input(crate::app::develop::tools::brush_scroll::Scroll::read)
-            .iter()
-            .map(|s| s.lines)
-            .sum();
-        if lines != 0. {
-            self.scroll(lines);
-        }
-    }
-    /// A wheel scroll of `lines` notches: a whole notch either way steps the level.
-    fn scroll(&mut self, lines: f32) {
-        self.wheel += lines;
-        if self.wheel >= 1. {
-            self.level = (self.level + 1).min(LEVELS.len() - 1);
-            self.wheel = 0.;
-        } else if self.wheel <= -1. {
-            self.level = self.level.saturating_sub(1);
-            self.wheel = 0.;
-        }
     }
 }
 
@@ -450,12 +414,10 @@ impl Editor {
             if usable {
                 let menu = menu.on_hover_text(format!("Magnifier level: {}", LEVELS[level].1));
                 egui::Popup::menu(&menu).show(|ui| {
-                    crate::app::ui::widgets::menu_width(ui, 120.);
+                    crate::app::ui::widgets::menu_width(ui, 0.);
                     ui.spacing_mut().item_spacing.y = 0.;
                     for (i, (_, name)) in LEVELS.iter().enumerate() {
-                        // Its percentage in the shortcut's column, as the zoom's.
-                        let percent = format!("{:.0}%", LEVELS[i].0 * 100.);
-                        if menu_item(ui, name, &percent, true, i == level) {
+                        if menu_item(ui, name, "", true, i == level) {
                             self.view.magnifier.level = i;
                             if !self.view.magnifier.on {
                                 self.toggle_magnifier();
@@ -550,10 +512,6 @@ impl Editor {
         let recipe = self.effective_recipe();
         let g = Geometry::new(&image, &recipe, 0);
         let size = [g.width, g.height];
-        // Zoomed in, the wheel pans instead.
-        if !self.view.zoom.on {
-            self.view.magnifier.read_wheel(ui);
-        }
         let level = self.view.magnifier.level();
         let Some(aim) = Aim::new(pos, rect, size, level, ui.ctx().pixels_per_point()) else {
             return;

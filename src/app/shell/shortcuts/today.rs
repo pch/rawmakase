@@ -178,7 +178,7 @@ pub(super) const DEVELOP: &[Shortcut] = &[
     ),
     ("Cmd+wheel / pinch", "Zoom in / out at the pointer"),
     ("drag / scroll", "Pan when zoomed in"),
-    ("Shift+Z", "Magnifier over the photo; wheel: magnification"),
+    ("Shift+Z", "Magnifier over the photo"),
     ("Left / Right", "Previous / next photo"),
     ("Cmd+A", "Select all in the filmstrip, for Sync"),
     ("Cmd+D", "Select none in the filmstrip"),

@@ -526,7 +526,7 @@ impl<
         &mut self,
         ui: &mut egui::Ui,
         zoom: &mut Zoom,
-        magnifier: Option<&mut crate::app::view::magnifier::Magnifier>,
+        magnifier: Option<&crate::app::view::magnifier::Magnifier>,
         backdrop: Backdrop,
     ) -> Action {
         let palette = theme::palette(ui.ctx());
@@ -729,7 +729,6 @@ impl<
         }
         // The magnifier over the photo, at any zoom; hidden while a drag pans,
         // when the cue beside the pointer stays away too.
-        let zoomed = zoom.on && zoomable;
         if magnifier.is_some() && response.dragged() {
             crate::app::view::magnifier::hide_cue(ui.ctx());
         }
@@ -738,10 +737,6 @@ impl<
                 .zip(response.hover_pos())
                 .filter(|(at, p)| at.contains(*p) && rect.contains(*p))
         {
-            // Zoomed in, the wheel pans instead.
-            if !zoomed {
-                magnifier.read_wheel(ui);
-            }
             let level = magnifier.level();
             let size = regions
                 .full
