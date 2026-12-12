@@ -3326,7 +3326,7 @@ pub(in crate::app) fn text_tabs<T: PartialEq + Copy>(
 }
 /// Corner radius for a control of this height, shared by segmented
 /// controls and action buttons so they read as one family.
-fn control_radius(height: f32) -> f32 {
+pub(in crate::app) fn control_radius(height: f32) -> f32 {
     (height * 0.27).round()
 }
 /// Padding each side of a label: roomy when there is space, never below the

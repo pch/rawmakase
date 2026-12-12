@@ -161,6 +161,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     w,
                 );
             });
+            // Wider than the gap under the tab line, so the tab line and Point
+            // Color's dropper read with what they choose, not with this switch.
+            ui.add_space(space::L);
             if view.mixer_tab == MixerTab::PointColor {
                 crate::app::develop::panels::point_color_panel::point_color_panel(
                     ui,

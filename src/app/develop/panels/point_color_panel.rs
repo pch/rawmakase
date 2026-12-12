@@ -7,7 +7,10 @@ use crate::app::develop::state::{PointColorView, Tool, ViewState};
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, radius, role, space, text};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::{set_edit_context, slider_with};
+use crate::app::ui::widgets::{
+    TRACK_HEIGHT, TRACK_INSET, TRACK_TARGET, control_radius, set_edit_context, slider_with,
+    target_track_width,
+};
 use crate::model::point_color::{Handle, MAX_SWATCHES, PointColor, Range};
 use crate::model::recipe::Recipe;
 use crate::{
@@ -210,7 +213,10 @@ fn shift_rail(swatch: &PointColor, c: usize) -> (Color32, Color32) {
         .into()
 }
 
-/// The dropper and the swatches. Returns whether the dropper was clicked.
+/// The dropper and the swatches. The swatches sit on a track centred on the
+/// column, as the Color Mixer's colors and the Tone Curve's curves do, and the
+/// dropper sits just before the track, as the Tone Curve's targeted tool does.
+/// Returns whether the dropper was clicked.
 fn swatch_row(
     ui: &mut egui::Ui,
     step: &mut StepName,
@@ -218,13 +224,45 @@ fn swatch_row(
     pc: &mut PointColorView,
     picking: bool,
 ) -> bool {
+    /// The dropper's side, as the Tone Curve's targeted tool's.
+    const BUTTON: f32 = 22.;
     let palette = theme::palette(ui.ctx());
-    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.), Sense::hover());
+    let (row, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), TRACK_HEIGHT),
+        Sense::hover(),
+    );
+    // The dots' middle line, not the track's, which also has room for marks
+    // under them.
+    let middle = row.top() + TRACK_INSET + TRACK_TARGET.x / 2.;
+    // Centred on the column; where the panel is narrow the track moves right to
+    // leave the dropper room on the column's left edge, and narrows its cells
+    // if it still doesn't fit.
+    let full = target_track_width(MAX_SWATCHES);
+    let track_left = (row.center().x - full / 2.).max(row.left() + BUTTON + space::S);
+    let track = Rect::from_min_size(
+        Pos2::new(track_left, row.top()),
+        Vec2::new(full.min(row.right() - track_left), TRACK_HEIGHT),
+    );
+    let pitch = (track.width() - 2. * TRACK_INSET) / MAX_SWATCHES as f32;
+    ui.painter().rect_filled(
+        track,
+        control_radius(track.height()),
+        palette.tone(Tone::CARD),
+    );
     let dropper = Rect::from_center_size(
-        Pos2::new(row.left() + 13., row.center().y),
-        Vec2::new(26., 20.),
+        Pos2::new(track.left() - space::S - BUTTON / 2., middle),
+        Vec2::splat(BUTTON),
     );
     let response = ui.interact(dropper, ui.id().with("point-color-dropper"), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Checkbox,
+            enabled,
+            picking,
+            "Point Color dropper",
+        )
+    });
     if picking || response.hovered() {
         ui.painter().rect_filled(
             dropper,
@@ -247,30 +285,36 @@ fn swatch_row(
     let toggle = response
         .on_hover_text("Point Color dropper: click a color in the photo to add a swatch")
         .clicked();
-    let swatches_left = row.left() + 32.;
-    let pitch = ((row.right() - swatches_left) / MAX_SWATCHES as f32).min(24.);
-    let dot = if pitch < 20. { 6.5 } else { 8. };
-    let empty_dot = if pitch < 20. { 5.5 } else { 7. };
-    let ring = if pitch < 20. { 8.5 } else { 10.5 };
     let mut delete = None;
     for slot in 0..MAX_SWATCHES {
-        let center = Pos2::new(swatches_left + pitch * (slot as f32 + 0.5), row.center().y);
+        let center = Pos2::new(
+            track.left() + TRACK_INSET + pitch * (slot as f32 + 0.5),
+            middle,
+        );
+        // The Color Mixer's sizes: a 5 pt dot, ringed at 8.5 pt when chosen.
         let Some(swatch) = list.get(slot) else {
-            ui.painter().circle_stroke(
-                center,
-                empty_dot,
-                Stroke::new(1., palette.tone(Tone::HOVER)),
-            );
+            ui.painter()
+                .circle_stroke(center, 4.5, Stroke::new(1., palette.tone(Tone::HOVER)));
             continue;
         };
-        let rect = Rect::from_center_size(center, Vec2::splat(pitch));
+        let rect = Rect::from_center_size(center, Vec2::new(pitch, TRACK_TARGET.y));
         let response = ui.interact(rect, ui.id().with(("swatch", slot)), Sense::click());
-        ui.painter()
-            .circle_filled(center, dot, display(swatch.source_prophoto()));
-        if pc.selected == Some(slot) {
+        let is_selected = pc.selected == Some(slot);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::RadioButton,
+                enabled,
+                is_selected,
+                format!("Swatch {}", slot + 1),
+            )
+        });
+        let color = display(swatch.source_prophoto());
+        ui.painter().circle_filled(center, 5., color);
+        if is_selected {
             ui.painter()
-                .circle_stroke(center, ring, Stroke::new(1.5, palette.tone(Tone::TEXT)));
+                .circle_stroke(center, 8.5, Stroke::new(1.5, color.gamma_multiply(0.7)));
         }
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked() {
             pc.selected = Some(slot);
         }

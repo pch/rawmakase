@@ -4068,6 +4068,106 @@ fn grading_views_centre_and_caption_tools_end_on_the_column() {
     assert!(ends.iter().all(|x| (x - ends[0]).abs() < 0.5), "{ends:?}");
 }
 
+/// Point Color's swatches sit on a track centred on the column, as the Color
+/// Mixer's colors do, with the dropper just before the track, at the default
+/// and narrowest panel widths.
+#[test]
+fn point_color_swatches_centre_on_the_column_with_the_dropper_before_them() {
+    use crate::app::develop::state::MixerTab;
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    use crate::app::ui::design::space;
+    use crate::app::ui::widgets::{TRACK_INSET, TRACK_TARGET, target_track_width};
+    use crate::model::point_color::{MAX_SWATCHES, PointColor};
+    for panel in [ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        e.view.mixer_tab = MixerTab::PointColor;
+        let points = e.core.document.edit.setup_mut();
+        points
+            .point_colors
+            .push(PointColor::sampled([0.35, 0.45, 0.55]));
+        let mut tree = None;
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(panel, 2000.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _side = crate::app::ui::widgets::SectionSide::enter(
+                        ui,
+                        crate::app::ui::widgets::SectionGroup::DevelopRight,
+                    );
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        controls_with_open(&mut e, ui, &["Color Mixer"]);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            tree = output.platform_output.accesskit_update;
+        }
+        let tree = tree.expect("accesskit is on");
+        let bounds = |label: &str| {
+            let b = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label))
+                .and_then(|(_, n)| n.bounds())
+                .unwrap_or_else(|| panic!("no {label:?} at {panel} pt"));
+            Rect::from_min_max(
+                Pos2::new(b.x0 as f32, b.y0 as f32),
+                Pos2::new(b.x1 as f32, b.y1 as f32),
+            )
+        };
+        // The Mixer | Point Color switch spans the column, its segments inset
+        // in its track.
+        let (column_left, column_right) = (
+            bounds("Mixer").left() - space::XXS,
+            bounds("Point Color").right() + space::XXS,
+        );
+        let full = target_track_width(MAX_SWATCHES);
+        let first = bounds("Swatch 1");
+        // A swatch's rect is its cell, which starts the track's inset in.
+        let track_left = first.left() - TRACK_INSET;
+        if column_right - column_left >= full + 2. * (22. + space::S) {
+            let expected = (column_left + column_right) / 2. - full / 2.;
+            assert!(
+                (track_left - expected).abs() < 0.5,
+                "the track starts at {track_left:.1}, not centred at {expected:.1}, \
+                 in a {panel} pt panel"
+            );
+            assert!((first.width() - TRACK_TARGET.x).abs() < 0.5, "{first:?}");
+        }
+        let dropper = bounds("Point Color dropper");
+        assert!(
+            (dropper.right() + space::S - track_left).abs() < 0.5,
+            "the dropper ends at {:.1}, not {:.1} before the track at {track_left:.1}, \
+             in a {panel} pt panel",
+            dropper.right(),
+            space::S
+        );
+        assert!(
+            dropper.left() >= column_left - 0.5,
+            "the dropper starts at {:.1}, before the column at {column_left:.1}, \
+             in a {panel} pt panel",
+            dropper.left()
+        );
+        let last = first.right() + (MAX_SWATCHES - 1) as f32 * first.width();
+        assert!(
+            last + TRACK_INSET <= column_right + 0.5,
+            "the track ends at {:.1}, past the column at {column_right:.1}, in a {panel} pt panel",
+            last + TRACK_INSET
+        );
+        assert!(
+            (dropper.center().y - first.center().y).abs() < 0.5,
+            "the dropper's middle {:.1} is off the swatches' {:.1}",
+            dropper.center().y,
+            first.center().y
+        );
+    }
+}
+
 /// Color Grading's views with Shadows and Global edited, in the 3-Way view and
 /// with Global's wheel open, at the default and narrowest panel widths, for
 /// judging the track against the Tone Curve's ([`crate::app::ui::shots`]).
