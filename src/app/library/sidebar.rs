@@ -6,7 +6,7 @@ use super::tree::{FolderFilter, FolderNode, TreeAction, TreeView, folder_tree_ro
 use super::{Action, LibraryCore, LibraryHost, LibraryUi, collections, volumes};
 use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::section;
+use crate::app::ui::widgets::{HeaderButton, section, section_with, section_with_button};
 use crate::catalog::RootId;
 use eframe::egui::{self, Vec2};
 use std::collections::{HashMap, HashSet};
@@ -305,7 +305,8 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                                 self.filter()
                             }
                         });
-                        section(ui, "Folders", |ui| {
+                        ui.add_space(space::L);
+                        if section_with(ui, "Folders", HeaderButton::Add("Add Folder…"), |ui| {
                             // Lightroom-style volume headers with an attached light.
                             let anchors =
                                 self.anchors().into_iter().map(|(.., path)| path).collect();
@@ -553,85 +554,53 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                                 self.click_folder(&key, click, &rows);
                             }
                             if self.session.roots().is_empty() {
-                                empty_note(ui, "No folders yet");
+                                empty_note(ui, "No folders yet", egui::Sense::hover());
                             } else if filter.as_ref().is_some_and(|f| f.matches.is_empty()) {
-                                empty_note(ui, "No matching folders");
+                                empty_note(ui, "No matching folders", egui::Sense::hover());
                             }
-                            ui.add_space(space::XL);
-                            if add_row(ui, "Add Folder…")
-                        .on_hover_text(
-                            "Add a folder of photos to this catalog. Photos stay where they are.",
-                        )
-                        .clicked()
-                    {
-                        action = Action::AddFolder;
-                    }
-                            if add_row(ui, "Import Photos…")
-                        .on_hover_text(
-                            "Copy photos from a card or folder into the library, and add them \
-                             to this catalog.",
-                        )
-                        .clicked()
-                    {
-                        action = Action::ImportPhotos;
-                    }
-                        });
-                        section(ui, "Collections", |ui| {
-                            let tree = &trees.collections;
-                            let mut asked = None;
-                            for node in tree.iter() {
-                                let collection = self.filters.collection;
-                                if let Some(row) = collections::collection_row(
-                                    ui,
-                                    node,
-                                    0,
-                                    &mut self.expanded,
-                                    collection,
-                                ) {
+                        }) {
+                            action = Action::AddFolder;
+                        }
+                        ui.add_space(space::L);
+                        let enabled = ui.is_enabled();
+                        let mut asked = None;
+                        let add_collection = section_with_button(
+                            ui,
+                            "Collections",
+                            HeaderButton::Add("New Collection…"),
+                            |ui| {
+                                let tree = &trees.collections;
+                                for node in tree.iter() {
+                                    let collection = self.filters.collection;
+                                    if let Some(row) = collections::collection_row(
+                                        ui,
+                                        node,
+                                        0,
+                                        &mut self.expanded,
+                                        collection,
+                                    ) {
+                                        asked = Some(row);
+                                    }
+                                }
+                                if let Some(row) = collections::top_level_drop(ui) {
                                     asked = Some(row);
                                 }
-                            }
-                            if let Some(row) = collections::top_level_drop(ui) {
-                                asked = Some(row);
-                            }
-                            if tree.is_empty() {
-                                empty_note(ui, "No collections");
-                            }
-                            ui.add_space(space::XL);
-                            if add_row(ui, "Create Collection…")
-                        .on_hover_text(
-                            "A collection of the photos you choose; with photos selected, of those",
-                        )
-                        .clicked()
-                    {
-                        asked = Some(collections::RowAction::Create {
-                            set: false,
-                            parent: None,
+                                if tree.is_empty() {
+                                    // Non-focusable click sense so right-click opens the menu
+                                    // without putting an empty-state note in the Tab ring.
+                                    let note = empty_note(ui, "No collections", egui::Sense::CLICK);
+                                    crate::app::ui::widgets::context_menu(&note, |ui| {
+                                        collection_create_menu(ui, enabled, &mut asked);
+                                    });
+                                }
+                            },
+                        );
+                        egui::Popup::menu(&add_collection).show(|ui| {
+                            collection_create_menu(ui, enabled, &mut asked);
                         });
-                    }
-                            ui.add_space(space::S);
-                            if add_row(ui, "Create Collection Set…")
-                                .on_hover_text("A set holds collections and other sets")
-                                .clicked()
-                            {
-                                asked = Some(collections::RowAction::Create {
-                                    set: true,
-                                    parent: None,
-                                });
-                            }
-                            ui.add_space(space::S);
-                            if add_row(ui, "Create Smart Collection…")
-                                .on_hover_text(
-                                    "A collection of the photos its rules match, kept up to date",
-                                )
-                                .clicked()
-                            {
-                                asked = Some(collections::RowAction::CreateSmart(None));
-                            }
-                            if let Some(row) = asked {
-                                self.collection_row_action(row);
-                            }
-                        });
+                        if enabled && let Some(row) = asked {
+                            self.collection_row_action(row);
+                        }
                     });
             });
         action
@@ -674,62 +643,53 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         }
     }
 }
-/// A section's note that it is empty, inset as its rows' names are.
-fn empty_note(ui: &mut egui::Ui, text: &str) {
+/// A section's note that it is empty, lined up with its header and rows.
+fn empty_note(ui: &mut egui::Ui, text: &str, sense: egui::Sense) -> egui::Response {
     let palette = theme::palette(ui.ctx());
-    ui.add_space(space::XS);
-    ui.horizontal(|ui| {
-        ui.add_space(space::L);
-        ui.label(
-            egui::RichText::new(text)
-                .size(text::SMALL)
-                .color(palette.tone(Tone::FAINT)),
-        );
-    });
-}
-/// A full-width "+ label" button under a panel's list: outlined, so it reads
-/// as an action rather than another row.
-fn add_row(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let palette = theme::palette(ui.ctx());
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.), egui::Sense::click());
-    let hovered = response.hovered();
-    ui.painter().rect(
-        rect,
-        6.,
-        palette.tone(if hovered { Tone::FIELD } else { Tone::BAR }),
-        egui::Stroke::new(
-            1.,
-            palette.tone(if hovered {
-                Tone::PRESSED
-            } else {
-                Tone::OUTLINE
-            }),
-        ),
-        egui::StrokeKind::Inside,
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), crate::app::ui::design::size::ROW),
+        sense,
     );
-    let color = palette.tone(if hovered { Tone::STRONG } else { Tone::SOFT });
-    let text = ui.painter().layout_no_wrap(
-        label.to_string(),
-        egui::FontId::proportional(text::LABEL),
-        color,
-    );
-    // The icon and label centred together.
-    let width = 13. + 6. + text.size().x;
-    let left = rect.center().x - width / 2.;
-    crate::app::ui::icons::paint_at(
-        ui.painter(),
-        crate::app::ui::icons::Icon::Add,
-        egui::pos2(left + 6.5, rect.center().y),
-        13.,
-        color,
-    );
-    ui.painter().galley(
-        egui::pos2(left + 19., rect.center().y - text.size().y / 2.),
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    ui.painter().text(
+        egui::pos2(rect.left() + 10., rect.center().y),
+        egui::Align2::LEFT_CENTER,
         text,
-        color,
+        egui::FontId::proportional(text::SMALL),
+        palette.tone(Tone::FAINT),
     );
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    response
+}
+/// The Collections header's `+` menu: creates a collection, set or smart
+/// collection at the top level.
+fn collection_create_menu(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    asked: &mut Option<collections::RowAction>,
+) {
+    use crate::app::ui::widgets::{menu_item, menu_width};
+    menu_width(ui, 220.);
+    ui.spacing_mut().item_spacing.y = 0.;
+    // No shortcut shown here: Cmd/Ctrl+N creates a collection in Library but a
+    // Snapshot in Develop, where this sidebar is also shown.
+    if menu_item(ui, "Create Collection…", "", enabled, false) {
+        *asked = Some(collections::RowAction::Create {
+            set: false,
+            parent: None,
+        });
+        ui.close();
+    }
+    if menu_item(ui, "Create Collection Set…", "", enabled, false) {
+        *asked = Some(collections::RowAction::Create {
+            set: true,
+            parent: None,
+        });
+        ui.close();
+    }
+    if menu_item(ui, "Create Smart Collection…", "", enabled, false) {
+        *asked = Some(collections::RowAction::CreateSmart(None));
+        ui.close();
+    }
 }
 /// A Catalog panel row: name on the left, photo count right-aligned.
 fn source_row(ui: &mut egui::Ui, name: &str, count: usize, active: bool) -> egui::Response {
