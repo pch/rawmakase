@@ -826,6 +826,8 @@ impl Editor {
         // Last, after whatever else this frame opened or asked: see its docs.
         self.develop_key_steps(&ctx, typing);
         self.develop_rotate_keys(&ctx);
+        // After the photo views and every key that may turn the magnifier on.
+        self.magnifier_cue(&ctx);
         // A press that ran neither of two commands on one key says so.
         for report in FrameKeys::of(&ctx).take_reports() {
             self.core.messages.warn(report);

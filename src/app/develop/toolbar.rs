@@ -583,6 +583,15 @@ mod view_tests {
         }
     }
 
+    /// Both parts of the magnifier's split button read as buttons: the loupe
+    /// and the level drop-down, whose label is painted rather than given.
+    #[test]
+    fn the_magnifiers_level_reads_as_a_button() {
+        let mut t = Toolbar::new(1300., Compare::Off);
+        assert!(t.button("Magnifier").is_some());
+        assert!(t.button("Magnifier level").is_some());
+    }
+
     /// Short of room, Undo and Redo move to the photo menu before Before's
     /// drop-down does, so a narrow toolbar keeps it.
     #[test]
@@ -1030,6 +1039,55 @@ fn shots_of_the_develop_toolbar_views() {
             },
         );
     }
+}
+
+/// The magnifier's split button, joined as Before's is: off and on, wide with
+/// its level and narrow with the chevron alone, for `RAWMAKASE_UI_SHOTS`
+/// ([`crate::app::ui::shots`]).
+#[test]
+fn shots_of_the_magnifier_control() {
+    use crate::app::develop::before_after::Axis;
+    for (name, width, on) in [
+        ("develop-toolbar-magnifier-off", 1300., false),
+        ("develop-toolbar-magnifier-on", 1300., true),
+        ("develop-toolbar-magnifier-narrow", 460., true),
+    ] {
+        crate::app::ui::shots::shot(
+            name,
+            egui::vec2(width, 64.),
+            move |e, _| {
+                e.set_compare(Compare::Split(Axis::LeftRight));
+                if on {
+                    e.toggle_magnifier();
+                }
+            },
+            move |e, ctx| {
+                crate::app::ui::shots::panel(ctx, width - 16., |ui| {
+                    ui.set_height(48.);
+                    e.toolbar(ui);
+                });
+            },
+        );
+    }
+}
+
+/// The magnifier's level menu open, for `RAWMAKASE_UI_SHOTS`
+/// ([`crate::app::ui::shots`]).
+#[test]
+fn shots_of_the_magnifier_menu() {
+    crate::app::ui::shots::shot_clicking(
+        "develop-toolbar-magnifier-menu",
+        egui::vec2(1300., 220.),
+        &["Magnifier level"],
+        None,
+        |e, _| e.toggle_magnifier(),
+        |e, ctx| {
+            crate::app::ui::shots::panel(ctx, 1284., |ui| {
+                ui.set_height(204.);
+                e.toolbar(ui);
+            });
+        },
+    );
 }
 
 /// The hover tips of Before and its drop-down, labelled and as icons, for

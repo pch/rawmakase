@@ -1,9 +1,13 @@
 //! The magnifier, Aperture's loupe (named apart from Lightroom's Loupe view, the
-//! Library's single photo): a lens that follows the pointer over the fitted photo
-//! in Develop or the Library's Loupe and shows what is under it at 100% or more, so
-//! focus and noise can be checked without zooming in and losing the framing. Shift+Z
-//! or the toolbar shows or hides it; the toolbar's menu or the wheel over the photo
-//! sets its level. It renders in its own lane of the
+//! Library's single photo): a lens that follows the pointer over the photo in
+//! Develop or the Library's Loupe and shows what is under it at 100% or more, so
+//! focus and noise can be checked without zooming in and losing the framing. It
+//! works at any zoom; its level is in image pixels, not relative to the view's.
+//! Shift+Z or the toolbar shows or hides it. While it is on, a small lens rides
+//! beside the pointer wherever the lens itself isn't shown, so turning it on
+//! away from the photo visibly does something. The toolbar's
+//! menu, or the wheel over the photo at Fit, sets its level (zoomed in, the wheel
+//! pans). It renders in its own lane of the
 //! renderer: only a region a little larger than the circle, at full resolution, so
 //! small pointer moves need no new render. Until that render lands, the fitted
 //! preview is magnified in its place.
@@ -15,13 +19,13 @@ use crate::{camera_data::CameraImage, develop::Geometry, model::recipe::Recipe};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use std::{path::PathBuf, sync::Arc};
 
-/// Screen pixels per image pixel the magnifier offers, as its menu names them; the
-/// wheel steps through them.
-const LEVELS: [(f32, &str); 3] = [(1., "100%"), (2., "200%"), (4., "400%")];
+/// Screen pixels per image pixel the magnifier offers, as its menu names them (1×
+/// is 100%, whatever the view's zoom); the wheel steps through them.
+const LEVELS: [(f32, &str); 3] = [(1., "1×"), (2., "2×"), (4., "4×")];
 /// The toolbar's loupe control: its button, and its level menu naming the level
 /// or, short of room, a chevron alone.
 const BUTTON_WIDTH: f32 = 32.;
-const LEVEL_WIDTH: f32 = 58.;
+const LEVEL_WIDTH: f32 = 44.;
 const LEVEL_NARROW_WIDTH: f32 = 22.;
 pub(in crate::app) const CONTROLS_WIDTH: f32 = BUTTON_WIDTH + 1. + LEVEL_WIDTH;
 pub(in crate::app) const CONTROLS_NARROW_WIDTH: f32 = BUTTON_WIDTH + 1. + LEVEL_NARROW_WIDTH;
@@ -39,6 +43,9 @@ pub(in crate::app) struct Magnifier {
     level: usize,
     /// Wheel notches scrolled towards the next level.
     wheel: f32,
+    /// Turned on since the photo views last drew: the cue waits a frame, until
+    /// they have shown whether the lens is out under the pointer.
+    fresh: bool,
 }
 impl Default for Magnifier {
     fn default() -> Self {
@@ -46,6 +53,7 @@ impl Default for Magnifier {
             on: false,
             level: 0,
             wheel: 0.,
+            fresh: false,
         }
     }
 }
@@ -181,8 +189,8 @@ fn paint_body(painter: &egui::Painter, centre: Pos2, radius: f32) {
     painter.rect_filled(heel, corner, BODY);
 }
 
-/// The glass's rim, its depth, the level in the heel as Aperture wrote it ("100
-/// ▾") and the resize grip in its corner, drawn over the glass.
+/// The glass's rim, its depth, the level in the heel as the toolbar names it
+/// ("2× ▾") and the resize grip in its corner, drawn over the glass.
 fn paint_trim(painter: &egui::Painter, centre: Pos2, radius: f32, level: f32) {
     let outer = radius + BEZEL;
     // The glass sits below the body: shade fading in towards its rim.
@@ -199,7 +207,7 @@ fn paint_trim(painter: &egui::Painter, centre: Pos2, radius: f32, level: f32) {
     painter.text(
         corner - Vec2::new(30., 13.),
         egui::Align2::RIGHT_CENTER,
-        format!("{:.0} ▾", level * 100.),
+        format!("{level:.0}× ▾"),
         egui::FontId::proportional(text::SMALL),
         ink,
     );
@@ -279,6 +287,53 @@ impl Aim {
     }
 }
 
+/// Marks this frame as one the cue beside the pointer stays away in: the lens
+/// itself shows, or the photo view keeps the pointer for something else (a
+/// tool, Before/After, a drag that pans), where the cue would only get in the
+/// way.
+pub(in crate::app) fn hide_cue(ctx: &egui::Context) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("magnifier-cue-hidden"), frame));
+}
+pub(in crate::app) fn cue_hidden_this_frame(ctx: &egui::Context) -> bool {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::new("magnifier-cue-hidden"))) == Some(frame)
+}
+
+/// The cue beside the pointer: the loupe in miniature, its charcoal body and
+/// squared heel around a glass with a glint, to the right of the pointer's
+/// arrow and level with it: in the hovered control's own row, clear of the
+/// tooltips that open above it (the photo toolbar's) or below it.
+fn paint_cue(ctx: &egui::Context, pointer: Pos2) {
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::new("magnifier-cue"),
+    ));
+    let radius = 8.;
+    let outer = radius + 3.5;
+    let centre = pointer + Vec2::new(30., 6.);
+    let heel = Rect::from_min_max(centre, centre + Vec2::splat(outer));
+    let heel_corner = egui::CornerRadius {
+        se: 4,
+        ..Default::default()
+    };
+    let below = Vec2::new(0., 1.5);
+    let shade = Color32::from_black_alpha(90);
+    painter.circle_filled(centre + below, outer + 1., shade);
+    painter.rect_filled(heel.translate(below).expand(1.), heel_corner, shade);
+    painter.circle_filled(centre, outer, BODY);
+    painter.rect_filled(heel, heel_corner, BODY);
+    painter.circle_filled(centre, radius, Color32::from_gray(150));
+    painter.circle_stroke(centre, radius, Stroke::new(1., Color32::from_gray(22)));
+    // A glint across the glass's upper left.
+    let glint = Rect::from_center_size(centre + Vec2::new(-2.5, -2.5), Vec2::new(5., 3.));
+    painter.add(egui::Shape::ellipse_filled(
+        glint.center(),
+        glint.size() / 2.,
+        Color32::from_white_alpha(170),
+    ));
+}
+
 /// Draws the lens at `pos`, aimed by `aim` at `level`: the `sharp` region (its
 /// texture and `[x, y, w, h]` in image pixels) when it covers the lens, the whole
 /// `fitted` preview of the photo of `size` image pixels meanwhile; then its bezel.
@@ -328,40 +383,79 @@ pub(in crate::app) fn paint_lens(
     }
     paint_trim(&painter, pos, radius, level);
     ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+    hide_cue(ui.ctx());
 }
 
 impl Editor {
-    /// The toolbar's loupe control, one split button as Aperture's loupe carries
-    /// its level: the icon shows or hides the magnifier, the menu beside it sets the
-    /// level, which it names when `wide`. Choosing a level shows the magnifier.
-    /// Zoomed in it does nothing, as the photo is already magnified: both parts are
-    /// disabled. Laid out right to left.
+    /// The toolbar's loupe control, one split button as Before's is, and as
+    /// Aperture's loupe carries its level: the loupe shows or hides the
+    /// magnifier, the drop-down joined to it sets the level, which it names when
+    /// `wide`. Choosing a level shows the magnifier. Both parts are disabled when
+    /// there is nothing to magnify. Laid out right to left.
     pub(in crate::app) fn magnifier_controls(
         &mut self,
         ui: &mut egui::Ui,
         wide: bool,
         height: f32,
     ) {
-        use crate::app::ui::widgets::{menu_item, toolbar_action_sized};
+        use crate::app::ui::design::Tone;
+        use crate::app::ui::icons::{self, Icon};
+        use crate::app::ui::widgets::{Joined, menu_item, named, toolbar_segment};
         let level = self.view.magnifier.level;
         let blocked = self.magnifier_blocked();
         let usable = blocked.is_none();
         let why = blocked.unwrap_or_default();
+        let on = usable && self.view.magnifier.on;
+        let palette = crate::app::ui::theme::palette(ui.ctx());
+        // As `toolbar_segment` tints its own text and icons.
+        let ink = |r: &egui::Response| {
+            palette.tone(if !usable {
+                Tone::OUTLINE_STRONG
+            } else if r.hovered() {
+                Tone::STRONG
+            } else {
+                Tone::LABEL
+            })
+        };
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 1.;
-            let (label, width) = if wide {
-                (format!("{} ▾", LEVELS[level].1), LEVEL_WIDTH)
+            // The drop-down, on the right: the level and a chevron, or short of
+            // room the chevron alone, as Before's.
+            let width = if wide {
+                LEVEL_WIDTH
             } else {
-                ("▾".to_owned(), LEVEL_NARROW_WIDTH)
+                LEVEL_NARROW_WIDTH
             };
-            let menu = toolbar_action_sized(ui, &label, Vec2::new(width, height), false, usable, 0);
+            let size = Vec2::new(width, height);
+            let menu = toolbar_segment(ui, "", size, false, usable, 0, Joined::Right);
+            let color = ink(&menu);
+            let chevron = if wide {
+                ui.painter().text(
+                    menu.rect.center() - Vec2::new(6., 0.),
+                    egui::Align2::CENTER_CENTER,
+                    LEVELS[level].1,
+                    egui::FontId::proportional(text::LABEL),
+                    color,
+                );
+                Pos2::new(menu.rect.right() - 10., menu.rect.center().y)
+            } else {
+                menu.rect.center()
+            };
+            icons::paint_at(ui.painter(), Icon::ChevronDown, chevron, 11., color);
+            // Its label is painted, so `toolbar_segment` gave it no role.
+            menu.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, usable, "Magnifier level")
+            });
+            let menu = named(menu, "Magnifier level");
             if usable {
-                let menu = menu.on_hover_text("Magnifier level");
+                let menu = menu.on_hover_text(format!("Magnifier level: {}", LEVELS[level].1));
                 egui::Popup::menu(&menu).show(|ui| {
                     crate::app::ui::widgets::menu_width(ui, 120.);
                     ui.spacing_mut().item_spacing.y = 0.;
                     for (i, (_, name)) in LEVELS.iter().enumerate() {
-                        if menu_item(ui, name, "", true, i == level) {
+                        // Its percentage in the shortcut's column, as the zoom's.
+                        let percent = format!("{:.0}%", LEVELS[i].0 * 100.);
+                        if menu_item(ui, name, &percent, true, i == level) {
                             self.view.magnifier.level = i;
                             if !self.view.magnifier.on {
                                 self.toggle_magnifier();
@@ -373,14 +467,13 @@ impl Editor {
             } else {
                 menu.on_hover_text(why);
             }
-            let button = toolbar_action_sized(
-                ui,
-                "",
-                Vec2::new(BUTTON_WIDTH, height),
-                usable && self.view.magnifier.on,
-                usable,
-                4,
-            );
+            let size = Vec2::new(BUTTON_WIDTH, height);
+            // The magnifying glass, as before the split button.
+            let button = toolbar_segment(ui, "", size, on, usable, 4, Joined::Left);
+            button.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::Button, usable, on, "Magnifier")
+            });
+            let button = named(button, "Magnifier");
             if !usable {
                 button.on_hover_text(why);
             } else if button
@@ -391,13 +484,10 @@ impl Editor {
             }
         });
     }
-    /// Why the magnifier can't be used now, if it can't: it works over the fitted
-    /// photo, from full-resolution pixels (the edit's, or in the Library's Loupe the
-    /// file's or an offline RAW's 1:1 preview).
+    /// Why the magnifier can't be used now, if it can't: it reads full-resolution
+    /// pixels (the edit's, or in the Library's Loupe the file's or an offline RAW's
+    /// 1:1 preview), at any zoom.
     pub(in crate::app) fn magnifier_blocked(&self) -> Option<&'static str> {
-        if self.view.zoom.on {
-            return Some("Fit the photo to use the magnifier · Z or Cmd+1");
-        }
         // The Loupe's own view magnifies the file, or an offline RAW's 1:1 preview.
         let nothing = self.core.module == crate::app::Module::Library
             && self.library_host_ref().is_some_and(|l| {
@@ -410,13 +500,46 @@ impl Editor {
         if self.magnifier_blocked().is_some() {
             return;
         }
-        self.view.magnifier.on = !self.view.magnifier.on;
-        if !self.view.magnifier.on {
+        let magnifier = &mut self.view.magnifier;
+        magnifier.on = !magnifier.on;
+        magnifier.fresh = magnifier.on;
+        if !magnifier.on {
             self.preview.magnifier.clear();
         }
     }
-    /// Draws the magnifier over the fitted photo at `rect`, when it is on and the
-    /// pointer is over the photo, and asks for its region.
+    /// Once a frame, after the photo views: while the magnifier is on, a small
+    /// lens beside the pointer wherever the lens itself isn't drawn, in the
+    /// views it works in (Develop and the Library's Loupe) and not over a
+    /// dialog, so a key or button pressed away from the photo visibly does
+    /// something. Not where the photo view keeps the pointer for something
+    /// else (see [`hide_cue`]).
+    pub(in crate::app) fn magnifier_cue(&mut self, ctx: &egui::Context) {
+        let magnifier = &mut self.view.magnifier;
+        if !magnifier.on {
+            return;
+        }
+        if std::mem::take(&mut magnifier.fresh) {
+            ctx.request_repaint();
+            return;
+        }
+        let in_view = match self.core.module {
+            crate::app::Module::Develop => true,
+            crate::app::Module::Library => self.library_host_ref().is_some_and(|l| l.loupe_open()),
+        };
+        if !in_view
+            || self.magnifier_blocked().is_some()
+            || self.workspace_modal()
+            || cue_hidden_this_frame(ctx)
+        {
+            return;
+        }
+        if let Some(pointer) = ctx.pointer_latest_pos() {
+            paint_cue(ctx, pointer);
+        }
+    }
+    /// Draws the magnifier over the photo at `rect` (the whole photo's place,
+    /// beyond the view when zoomed in), when it is on and the pointer is over the
+    /// photo, and asks for its region.
     pub(in crate::app) fn magnifier_ui(&mut self, ui: &egui::Ui, hover: Option<Pos2>, rect: Rect) {
         let Some(pos) = hover.filter(|p| rect.contains(*p)) else {
             return;
@@ -427,7 +550,10 @@ impl Editor {
         let recipe = self.effective_recipe();
         let g = Geometry::new(&image, &recipe, 0);
         let size = [g.width, g.height];
-        self.view.magnifier.read_wheel(ui);
+        // Zoomed in, the wheel pans instead.
+        if !self.view.zoom.on {
+            self.view.magnifier.read_wheel(ui);
+        }
         let level = self.view.magnifier.level();
         let Some(aim) = Aim::new(pos, rect, size, level, ui.ctx().pixels_per_point()) else {
             return;
@@ -549,16 +675,14 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::develop::state::Tool;
     use crate::camera_data::Metadata;
 
-    /// Hovering the fitted photo with the magnifier on renders the region under it
-    /// in the magnifier's lane, which then covers the circle; off or zoomed in,
-    /// nothing is asked for.
-    #[test]
-    fn hovering_renders_the_region_under_the_magnifier() {
-        let ctx = egui::Context::default();
+    /// An editor in Develop with an 800-pixel square photo open, its preview
+    /// drawn.
+    fn developing(ctx: &egui::Context) -> Editor {
         let mut editor = Editor::with_context(
-            &ctx,
+            ctx,
             None,
             crate::app::preferences::session::Session::default(),
             None,
@@ -590,11 +714,24 @@ mod tests {
             )
             .into(),
         );
-        let frame = |editor: &mut Editor, events: Vec<egui::Event>| {
+        editor
+    }
+
+    /// Hovering the fitted photo with the magnifier on renders the region under it
+    /// in the magnifier's lane, which then covers the circle; zoomed in it does
+    /// the same, and off nothing is asked for.
+    #[test]
+    fn hovering_renders_the_region_under_the_magnifier() {
+        let ctx = egui::Context::default();
+        let mut editor = developing(&ctx);
+        // Time goes on from frame to frame, so the glide into a zoom ends.
+        let started = std::time::Instant::now();
+        let frame_sized = |editor: &mut Editor, events: Vec<egui::Event>, side: f32| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(side))),
                     events,
+                    time: Some(started.elapsed().as_secs_f64()),
                     ..Default::default()
                 },
                 |ui| {
@@ -603,6 +740,7 @@ mod tests {
             );
             output.textures_delta.clear();
         };
+        let frame = |editor: &mut Editor, events| frame_sized(editor, events, 200.);
         let hover = || vec![egui::Event::PointerMoved(Pos2::new(100., 100.))];
         frame(&mut editor, hover());
         assert!(editor.preview.magnifier.submitted.is_none());
@@ -631,17 +769,153 @@ mod tests {
         );
         assert_eq!(editor.preview.magnifier.task.id(), id);
 
-        // Zoomed in, the magnifier is not drawn and asks for nothing.
+        // Zoomed in, the magnifier still asks for the region under the pointer,
+        // once the zoom's glide has ended. In a window large enough that the
+        // minimap leaves room beside it.
         editor.preview.magnifier.clear();
         editor.view.zoom.on = true;
-        frame(&mut editor, hover());
-        frame(&mut editor, hover());
-        assert!(editor.preview.magnifier.submitted.is_none());
+        let centre = || vec![egui::Event::PointerMoved(Pos2::new(300., 300.))];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while editor.preview.magnifier.submitted.is_none() && std::time::Instant::now() < deadline {
+            frame_sized(&mut editor, centre(), 600.);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(editor.preview.magnifier.submitted.is_some());
 
         // Off, what it showed is dropped.
-        editor.view.zoom.on = false;
         editor.toggle_magnifier();
         assert!(editor.preview.magnifier.texture.is_none());
+    }
+
+    /// Over the photo, the cue beside the pointer stays away while the lens
+    /// shows, and while the lens is withheld because the view keeps the pointer
+    /// for something else: a tool, Before/After or the camera's thumbnail.
+    #[test]
+    fn the_cue_stays_off_the_photo_while_a_tool_or_before_after_has_it() {
+        let ctx = egui::Context::default();
+        let mut editor = developing(&ctx);
+        editor.toggle_magnifier();
+        let hidden = |editor: &mut Editor, at: Pos2| {
+            let mut hidden = false;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+                    events: vec![egui::Event::PointerMoved(at)],
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.viewport_ui(ui);
+                    hidden = cue_hidden_this_frame(ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            hidden
+        };
+        let photo = Pos2::new(100., 100.);
+        // The first frame lays the view out to be hovered.
+        hidden(&mut editor, photo);
+        assert!(hidden(&mut editor, photo), "the lens shows");
+        editor.view.set_tool(Tool::Crop);
+        assert!(hidden(&mut editor, photo), "Crop has the pointer");
+        editor.view.set_tool(Tool::None);
+        editor.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
+        hidden(&mut editor, photo);
+        assert!(hidden(&mut editor, photo), "Before is shown");
+        editor.view.compare = crate::app::develop::before_after::Compare::CameraThumbnail;
+        hidden(&mut editor, photo);
+        assert!(
+            hidden(&mut editor, photo),
+            "the camera's thumbnail is shown"
+        );
+        editor.view.compare = crate::app::develop::before_after::Compare::Off;
+        // Away from the view, it shows.
+        assert!(!hidden(&mut editor, Pos2::new(500., 500.)));
+    }
+
+    /// Zoomed in, Shift+Z or the button still turns the magnifier on and off.
+    #[test]
+    fn the_magnifier_turns_on_zoomed_in() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        editor.view.zoom.on = true;
+        assert_eq!(editor.magnifier_blocked(), None);
+        editor.toggle_magnifier();
+        assert!(editor.view.magnifier.on);
+        editor.toggle_magnifier();
+        assert!(!editor.view.magnifier.on);
+    }
+
+    /// While the magnifier is on, a small lens rides beside the pointer: from
+    /// the frame after it is turned on, for as long as it stays on, and in
+    /// Develop, not the Library's grid. Off, it goes at once.
+    #[test]
+    fn the_magnifier_cues_beside_the_pointer_while_on() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        editor.core.module = crate::app::Module::Develop;
+        // Only the cue draws circles in these frames.
+        let cue_shapes = |editor: &mut Editor, time: f64| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events: vec![egui::Event::PointerMoved(Pos2::new(50., 50.))],
+                    ..Default::default()
+                },
+                |ui| editor.magnifier_cue(ui.ctx()),
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter(|s| matches!(s.shape, egui::Shape::Circle(_)))
+                .count()
+        };
+        assert_eq!(cue_shapes(&mut editor, 0.), 0);
+        editor.toggle_magnifier();
+        // The frame it is turned on in waits; the next shows it, and it stays.
+        assert_eq!(cue_shapes(&mut editor, 0.1), 0);
+        assert!(cue_shapes(&mut editor, 0.2) > 0);
+        assert!(cue_shapes(&mut editor, 10.) > 0);
+        // Not in the Library's grid, where there is no photo to magnify.
+        editor.core.module = crate::app::Module::Library;
+        assert_eq!(cue_shapes(&mut editor, 10.1), 0);
+        editor.core.module = crate::app::Module::Develop;
+        assert!(cue_shapes(&mut editor, 10.2) > 0);
+
+        editor.toggle_magnifier();
+        assert_eq!(cue_shapes(&mut editor, 10.3), 0);
+    }
+
+    /// The cue beside the pointer over the toolbar's magnifier control, on.
+    #[test]
+    fn shots_magnifier_cue() {
+        crate::app::ui::shots::shot_clicking(
+            "magnifier_cue",
+            Vec2::new(700., 120.),
+            &[],
+            Some("Magnifier"),
+            |e, _| {
+                e.core.module = crate::app::Module::Develop;
+                e.toggle_magnifier();
+            },
+            |e, ctx| {
+                crate::app::ui::shots::panel(ctx, 684., |ui| {
+                    ui.set_height(104.);
+                    e.toolbar(ui);
+                });
+                e.magnifier_cue(ctx);
+            },
+        );
     }
 
     /// The region is wider than the circle, stays put for small moves, and stays
