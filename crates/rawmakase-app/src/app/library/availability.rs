@@ -82,4 +82,13 @@ impl Availability {
         self.available = available;
         self.forget_count();
     }
+    /// Queues `available` as an already-completed background check so the next
+    /// non-blocking [`Self::poll`] receives it deterministically.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn queue_result_for_tests(&mut self, available: HashSet<PathBuf>) {
+        let (tx, rx) = channel();
+        let _ = tx.send(available);
+        self.checking = Some(rx);
+        self.forget_count();
+    }
 }

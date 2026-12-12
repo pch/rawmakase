@@ -32,6 +32,7 @@ impl Editor {
             return;
         }
         library.save_metadata_to_files(&ids);
+        self.take_library_messages();
     }
 
     /// Top-bar progress and Stop button while a manual Save Metadata to Files
@@ -95,6 +96,7 @@ impl Editor {
         use crate::app::library::CopyAction;
         use crate::app::library::{FileRequest, PreviewsRequest, outbox::Request};
         while let Some(request) = self.core.library.as_mut().and_then(|l| l.next_request()) {
+            self.take_library_messages();
             // Each of these opens a window: a confirmation, a folder to choose, a
             // name to type.
             let dialog = matches!(
@@ -192,6 +194,7 @@ impl Editor {
                 }) => self.name_new_folder(root, parent, name, photos, inside),
             }
         }
+        self.take_library_messages();
     }
     /// Whether the People view shows over the Library, hiding the photos the
     /// selection holds: what acts on them (keys, the menu bar's items) does
@@ -320,6 +323,7 @@ impl Editor {
             if let Some(mut library) = self.library_host() {
                 library.selection_keys(ctx);
             }
+            self.take_library_messages();
             return;
         }
         // With a brush tool open, [ and ] size the brush instead of rating the
@@ -370,6 +374,7 @@ impl Editor {
         {
             library.selection_keys(ctx);
         }
+        self.take_library_messages();
     }
     /// How fast the Library renders edited previews and builds editable
     /// previews: at full pace only with the Library in front and nothing else
@@ -470,6 +475,7 @@ impl Editor {
         if stack_bursts && let Some(library) = &mut self.core.library {
             library.make_import_stacks();
         }
+        self.take_library_messages();
         self.poll_preview_builds();
         self.compare_one_to_one();
         self.poll_editable_builds();
@@ -570,6 +576,7 @@ impl Editor {
         if let Some(at) = people_due {
             self.schedule_at(at);
         }
+        self.take_library_messages();
         self.egui_views = Default::default();
         self.tick_visible_before_frame();
         self.themes.apply_if_dirty(&ctx);
@@ -645,6 +652,7 @@ impl Editor {
         } else {
             crate::app::library::Action::None
         };
+        self.take_library_messages();
         if self.core.chrome.shown(self.core.module) {
             self.workspace_bar(ui, sidebar_shown);
         }
@@ -755,6 +763,7 @@ impl Editor {
         if self.core.chrome.hidden(self.core.module) {
             title_bar_pad(ui);
         }
+        self.take_library_messages();
         self.library_requests(&ctx);
         self.tick_visible_after_frame();
         // Strictly view-driven: opens the folder-sync review modal once ready.
@@ -777,6 +786,7 @@ impl Editor {
             if let Some(library) = &mut self.core.library {
                 library.finish_ready_reread(reread, abort_reason);
             }
+            self.take_library_messages();
         }
         if let Some(library) = &mut self.core.library
             && let Some(edited) = library.take_reread_finished()
@@ -800,10 +810,11 @@ impl Editor {
         self.edit_in_window(&ctx);
         self.file_op_window(&ctx);
         // Opened from the sidebar in either module, with or without photos.
-        if let Some(asked) = self
+        let collection_asked = self
             .library_host()
-            .and_then(|mut l| l.collection_dialog_window(&ctx))
-        {
+            .and_then(|mut l| l.collection_dialog_window(&ctx));
+        self.take_library_messages();
+        if let Some(asked) = collection_asked {
             self.create_collection_of_copies(asked);
         }
         self.shortcuts_window(&ctx);
@@ -1690,6 +1701,7 @@ impl Editor {
                     library.step_keyword_set(next);
                 }
             }
+            self.take_library_messages();
         }
         // The catalog's sidebar, drawn before the bar, asked for this.
         let mut action = sidebar;
@@ -1707,6 +1719,7 @@ impl Editor {
                 crate::app::library::Action::None
             });
         }
+        self.take_library_messages();
         let develops = self.core.library.as_ref().and_then(|l| l.loupe_develops());
         if develops != self.core.loupe_tried() {
             self.core.set_loupe_tried(None);
@@ -1733,6 +1746,7 @@ impl Editor {
                 "the view changed what the filmstrip shows",
             );
         }
+        self.take_library_messages();
         self.library_action(action, &ctx);
     }
     /// Does what the Library's grid, filmstrip or sidebar asked, unless a
@@ -1916,6 +1930,7 @@ impl Editor {
                     self.view.backdrop,
                 );
                 let develops = l.loupe_develops();
+                self.take_library_messages();
                 if let Some(id) = develops {
                     self.loupe_viewport(ui, id);
                 } else if loupe && self.view.zoom.on {
@@ -2029,6 +2044,7 @@ impl Editor {
                         quick = crate::app::library::batch::quick_develop(ui, presets, count)
                     }));
                 }
+                self.take_library_messages();
                 if let Some(request) = quick {
                     self.quick_develop_request(request);
                 }
@@ -2537,7 +2553,6 @@ impl Editor {
         let current = self.core.document.catalog_photo;
         let modifiers = ui.input(|i| i.modifiers);
         let mut strip_outcome = None;
-        let mut messages = crate::app::shell::messages::Messages::default();
         if let Some(mut library) = self.library_host() {
             let strip = library.filmstrip_panel(
                 ui,
@@ -2545,9 +2560,6 @@ impl Editor {
                 crate::app::library::Module::Develop,
                 Some(buttons),
             );
-            if strip.metadata_changed {
-                messages.absorb(&mut library.messages);
-            }
             let selected = matches!(
                 strip.pick,
                 Some(crate::app::library::Pick::Show(id))
@@ -2555,7 +2567,7 @@ impl Editor {
             );
             strip_outcome = Some((strip, selected));
         }
-        self.core.messages.absorb(&mut messages);
+        self.take_library_messages();
         if let Some((strip, selected)) = strip_outcome {
             if let Some(click) = strip.transfer {
                 self.transfer_clicked(click);
