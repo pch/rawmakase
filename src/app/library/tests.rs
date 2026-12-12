@@ -3198,6 +3198,236 @@ fn loupe_says_no_failure_over_a_photo_prepared_ahead() -> Result<()> {
     Ok(())
 }
 
+/// The Loupe draws its preview one texel to one screen pixel, on whole pixels,
+/// at any display scale. Drawn larger and shrunk by linear filtering, or
+/// centred half a pixel off, it would look soft beside the same photo at 100%.
+#[test]
+fn loupe_draws_a_jpeg_texel_for_pixel_on_whole_screen_pixels() -> Result<()> {
+    let mut cases = vec![];
+    for ppp in [1., 1.5] {
+        for screen in [[700., 500.], [701., 499.], [777., 523.]] {
+            cases.push(([1500, 1000], ppp, screen));
+        }
+    }
+    // A panorama at 1.5x, fitted by its short side, which is a fraction of a
+    // pixel shorter than the view: that fraction is no reason to scale it.
+    cases.push(([3000, 1000], 1.5, [1432., 433.]));
+    for (photo, ppp, screen) in cases {
+        {
+            let directory = tempfile::tempdir()?;
+            let folder = directory.path().join("photos");
+            std::fs::create_dir(&folder)?;
+            image::RgbImage::from_pixel(photo[0], photo[1], image::Rgb([200, 120, 40]))
+                .save(folder.join("a.jpg"))?;
+            let path = directory.path().join("library.rawmakase");
+            Catalog::create(&path)?.add_folder(&folder)?;
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            let mut library = Library::load(&path, ctx.clone())?;
+            library.wait_for_availability();
+            let first = library.session.photos()[0].id;
+            library.select(Some(first));
+            library.open_loupe();
+            let frame = |library: &mut Library| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            screen.into(),
+                        )),
+                        // A GPU's, rather than the 2048 px egui assumes by default.
+                        max_texture_side: Some(8192),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        library.grid(ui, &mut Default::default(), true, None, Default::default());
+                    },
+                );
+                output.textures_delta.clear();
+                output.shapes
+            };
+            // A new scale takes effect a frame late: the preview for the view
+            // as measured then is asked for again, the first staying until it
+            // comes.
+            frame(&mut library);
+            library.ui.loupe.wait(&ctx);
+            let started = std::time::Instant::now();
+            let shapes = loop {
+                let shapes = frame(&mut library);
+                let view = library.loupe_view();
+                let (w, h) = crate::develop::quality::fit_size(
+                    photo[0],
+                    photo[1],
+                    [view.x as u32, view.y as u32],
+                );
+                if library.ui.loupe.texture_size() == Some([w as usize, h as usize]) {
+                    break shapes;
+                }
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(20),
+                    "{ppp}x in {screen:?}: no {w} × {h} preview"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                library.ui.loupe.poll_now(&ctx);
+            };
+            let texture = library.ui.loupe.texture().expect("shown");
+            let size = texture.size();
+            let corners: Vec<egui::Pos2> = shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Mesh(m) if m.texture_id == texture.id() => {
+                        Some(m.vertices.clone())
+                    }
+                    _ => None,
+                })
+                .flatten()
+                .map(|v| v.pos)
+                .collect();
+            assert!(
+                !corners.is_empty(),
+                "{ppp}x in {screen:?}: the photo is drawn"
+            );
+            let min = corners
+                .iter()
+                .fold(egui::pos2(f32::INFINITY, f32::INFINITY), |a, p| a.min(*p));
+            let max = corners
+                .iter()
+                .fold(egui::pos2(f32::NEG_INFINITY, f32::NEG_INFINITY), |a, p| {
+                    a.max(*p)
+                });
+            let at = min * ppp;
+            let drawn = (max - min) * ppp;
+            assert!(
+                (at.x - at.x.round()).abs() < 1e-3 && (at.y - at.y.round()).abs() < 1e-3,
+                "{ppp}x in {screen:?}: drawn at {at:?} pixels"
+            );
+            assert!(
+                (drawn.x - size[0] as f32).abs() < 1e-3 && (drawn.y - size[1] as f32).abs() < 1e-3,
+                "{ppp}x in {screen:?}: a {size:?} preview drawn {drawn:?} pixels"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Compare and Survey draw each photo's preview one texel to one screen pixel,
+/// on whole pixels, at any display scale, as the Loupe does. Made at the next
+/// step of 512 pixels up and shrunk by linear filtering, it would look soft.
+#[test]
+fn compare_and_survey_draw_jpegs_texel_for_pixel_on_whole_screen_pixels() -> Result<()> {
+    for survey in [false, true] {
+        for ppp in [1., 1.5] {
+            for screen in [[1800., 1000.], [1801., 999.]] {
+                let directory = tempfile::tempdir()?;
+                let folder = directory.path().join("photos");
+                std::fs::create_dir(&folder)?;
+                for (name, size) in [("a.jpg", [3000, 2000]), ("b.jpg", [2000, 3000])] {
+                    image::RgbImage::from_pixel(size[0], size[1], image::Rgb([200, 120, 40]))
+                        .save(folder.join(name))?;
+                }
+                let path = directory.path().join("library.rawmakase");
+                Catalog::create(&path)?.add_folder(&folder)?;
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(ppp);
+                let mut library = Library::load(&path, ctx.clone())?;
+                library.wait_for_availability();
+                let ids = ids_of(&library);
+                library.click(ids[0], egui::Modifiers::NONE);
+                library.click(ids[1], egui::Modifiers::COMMAND);
+                library.click(ids[0], egui::Modifiers::NONE);
+                if survey {
+                    library.open_survey();
+                } else {
+                    library.open_compare();
+                }
+                let case = format!("survey {survey}, {ppp}x in {screen:?}");
+                let frame = |library: &mut Library| {
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                screen.into(),
+                            )),
+                            max_texture_side: Some(8192),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            library.grid(
+                                ui,
+                                &mut Default::default(),
+                                true,
+                                None,
+                                Default::default(),
+                            );
+                        },
+                    );
+                    output.textures_delta.clear();
+                    output.shapes
+                };
+                // Each screen preview drawn: its size in texels, and where it
+                // is drawn and how large, in screen pixels.
+                let drawn = |shapes: Vec<egui::epaint::ClippedShape>| {
+                    let textures = ctx.tex_manager();
+                    let textures = textures.read();
+                    shapes
+                        .into_iter()
+                        .filter_map(|s| match s.shape {
+                            egui::Shape::Mesh(m) => Some(m),
+                            _ => None,
+                        })
+                        .filter_map(|m| {
+                            let meta = textures.meta(m.texture_id)?;
+                            (meta.name == "library-screen-preview").then_some((meta.size, m))
+                        })
+                        .map(|(size, m)| {
+                            let min = m
+                                .vertices
+                                .iter()
+                                .fold(egui::pos2(f32::INFINITY, f32::INFINITY), |a, v| {
+                                    a.min(v.pos)
+                                });
+                            let max =
+                                m.vertices.iter().fold(
+                                    egui::pos2(f32::NEG_INFINITY, f32::NEG_INFINITY),
+                                    |a, v| a.max(v.pos),
+                                );
+                            (size, min * ppp, (max - min) * ppp)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                frame(&mut library);
+                let started = std::time::Instant::now();
+                let shown = loop {
+                    library.poll_previews();
+                    let shown = drawn(frame(&mut library));
+                    let pending = library.screen.has_pending();
+                    if shown.len() == 2 && !pending {
+                        break shown;
+                    }
+                    assert!(
+                        started.elapsed() < std::time::Duration::from_secs(20),
+                        "{case}: {} previews drawn",
+                        shown.len()
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                };
+                for (size, at, drawn) in shown {
+                    assert!(
+                        (at.x - at.x.round()).abs() < 1e-3 && (at.y - at.y.round()).abs() < 1e-3,
+                        "{case}: drawn at {at:?} pixels"
+                    );
+                    assert!(
+                        (drawn.x - size[0] as f32).abs() < 1e-3
+                            && (drawn.y - size[1] as f32).abs() < 1e-3,
+                        "{case}: a {size:?} preview drawn {drawn:?} pixels"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn loupe_shows_a_jpeg_at_the_size_of_the_view() -> Result<()> {
     let directory = tempfile::tempdir()?;
@@ -3227,9 +3457,14 @@ fn loupe_shows_a_jpeg_at_the_size_of_the_view() -> Result<()> {
     });
     output.textures_delta.clear();
     library.ui.loupe.wait(&ctx);
-    // A 1200 px wide view asks for the next step up, 1536 px; never more.
+    // The photo fitted in the view, in pixels, as a Fit render would be.
     assert_eq!(library.ui.loupe.state, loupe::State::Ready);
-    assert_eq!(library.ui.loupe.texture_size(), Some([1536, 1024]));
+    let view = library.loupe_view();
+    let (w, h) = crate::develop::quality::fit_size(3000, 2000, [view.x as u32, view.y as u32]);
+    assert_eq!(
+        library.ui.loupe.texture_size(),
+        Some([w as usize, h as usize])
+    );
     // The next photo replaces it; a damaged file says why.
     library.step(selection::Step::By(1), false);
     let mut output = ctx.run_ui(input(), |ui| {
@@ -3497,6 +3732,175 @@ fn moving_on_with_the_magnifier_lets_the_last_photos_decode_go() -> Result<()> {
     library.step(selection::Step::By(1), false);
     frame(&mut library, egui::Event::PointerGone);
     assert!(!library.ui.loupe.regions.holds());
+    Ok(())
+}
+/// A window being resized asks for the photo shown at each size it passes;
+/// the next photo along is prepared again only once the photo shown is ready
+/// at the new size, not at every size passed on the way.
+#[test]
+fn loupe_prepares_the_next_photo_once_a_resize_is_shown() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    for name in ["a.jpg", "b.jpg"] {
+        image::RgbImage::from_pixel(3000, 2000, image::Rgb([200, 120, 40]))
+            .save(folder.join(name))?;
+    }
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let first = library.session.photos()[0].id;
+    library.select(Some(first));
+    library.open_loupe();
+    let frame = |library: &mut Library, width: f32| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(ui, &mut Default::default(), true, None, Default::default());
+            },
+        );
+        output.textures_delta.clear();
+        let view = library.loupe_view();
+        [view.x as u32, view.y as u32]
+    };
+    frame(&mut library, 1200.);
+    library.ui.loupe.wait(&ctx);
+    let before = frame(&mut library, 1200.);
+    assert_eq!(library.ui.loupe.ahead_view(), Some(before));
+    // Resized: the photo shown is asked for at the new size, the next one
+    // not yet.
+    for width in [1250., 1300.] {
+        let during = frame(&mut library, width);
+        assert_ne!(during, before);
+        assert_eq!(library.ui.loupe.ahead_view(), Some(before));
+    }
+    let started = std::time::Instant::now();
+    let after = loop {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.ui.loupe.poll_now(&ctx);
+        let after = frame(&mut library, 1300.);
+        if library.ui.loupe.ahead_view() != Some(before) {
+            break after;
+        }
+    };
+    assert_eq!(library.ui.loupe.ahead_view(), Some(after));
+    Ok(())
+}
+/// An offline photo resized keeps its own preview on screen when reading
+/// its stored preview again for the new size fails: it does not drop back to
+/// the grid's smaller preview, or to nothing.
+#[test]
+fn loupe_keeps_an_offline_photo_shown_when_a_resize_fails() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    image::RgbImage::from_pixel(3000, 2000, image::Rgb([200, 120, 40]))
+        .save(folder.join("a.jpg"))?;
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let id = library.session.photos()[0].id;
+    library.select(Some(id));
+    library.open_loupe();
+    // The textures drawn in a frame of the given width.
+    let frame = |library: &mut Library, width: f32| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(ui, &mut Default::default(), true, None, Default::default());
+            },
+        );
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .map(|clipped| clipped.shape.texture_id())
+            .collect::<Vec<_>>()
+    };
+    frame(&mut library, 1200.);
+    library.ui.loupe.wait(&ctx);
+    assert_eq!(library.ui.loupe.state, loupe::State::Ready);
+    let own = library.ui.loupe.texture().expect("shown").id();
+    assert!(frame(&mut library, 1200.).contains(&own));
+    // Offline, with a stored preview that can no longer be read.
+    library.availability.set_available(Default::default());
+    library.set_loupe_stored(Some((id, "gone".into())));
+    frame(&mut library, 1250.);
+    let started = std::time::Instant::now();
+    while !matches!(library.ui.loupe.state, loupe::State::Failed(_)) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.ui.loupe.poll_now(&ctx);
+    }
+    assert!(frame(&mut library, 1250.).contains(&own));
+    Ok(())
+}
+/// A photo that can't be read, in a window being resized, is not read again
+/// at each size it passes; moving to another photo and back reads it again.
+#[test]
+fn loupe_reads_a_damaged_photo_once_while_resizing() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    std::fs::write(folder.join("a.jpg"), b"not a jpeg")?;
+    image::RgbImage::from_pixel(300, 200, image::Rgb([200, 120, 40])).save(folder.join("b.jpg"))?;
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let first = library.session.photos()[0].id;
+    library.select(Some(first));
+    library.open_loupe();
+    let frame = |library: &mut Library, width: f32| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(ui, &mut Default::default(), true, None, Default::default());
+            },
+        );
+        output.textures_delta.clear();
+    };
+    frame(&mut library, 1200.);
+    library.ui.loupe.wait(&ctx);
+    assert!(matches!(library.ui.loupe.state, loupe::State::Failed(_)));
+    frame(&mut library, 1200.);
+    let asked = library.ui.loupe.tickets();
+    for width in [1250., 1300., 1350.] {
+        frame(&mut library, width);
+        assert!(matches!(library.ui.loupe.state, loupe::State::Failed(_)));
+    }
+    assert_eq!(library.ui.loupe.tickets(), asked);
+    // Away and back, it is read again.
+    library.step(selection::Step::By(1), false);
+    frame(&mut library, 1350.);
+    library.ui.loupe.wait(&ctx);
+    library.step(selection::Step::By(-1), false);
+    frame(&mut library, 1350.);
+    assert_eq!(library.ui.loupe.state, loupe::State::Loading);
     Ok(())
 }
 #[test]

@@ -311,7 +311,7 @@ mod tests {
         // and a second adapter seeing an already-consumed buffer returns None
         // instead of panicking.
         let mut screen_buf = RgbBuffer::from_rgb_image(&im);
-        let screen_key = (p1.id, p1.path.clone(), 512, 0);
+        let screen_key = (p1.id, p1.path.clone(), [512, 512], 0);
         let screen_id = gpu
             .screen_texture(&ctx, &screen_key, &mut screen_buf)
             .expect("initial screen upload")
