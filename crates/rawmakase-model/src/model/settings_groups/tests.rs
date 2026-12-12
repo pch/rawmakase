@@ -418,19 +418,20 @@ fn rendered_target_keeps_embedded_profile_when_syncing_from_none_profile() {
         source: crate::camera_data::Source::Rendered,
         ..Default::default()
     };
-    let source_raw = camera("Fujifilm", "X100F");
     let source = Recipe {
         profile: None,
+        profile_amount: 0.5,
         exposure: 0.5,
         ..Default::default()
     };
-    let to = Recipe::for_new_rendered(&rendered);
+    let mut to = Recipe::for_new_rendered(&rendered);
+    to.profile_amount = 1.2;
     assert!(
         to.profile.is_some(),
         "for_new_rendered must seed an embedded profile"
     );
     let out = transfer(
-        from(&source, &source_raw),
+        from(&source, &rendered),
         &to,
         &GroupSelection::default(),
         Target {
@@ -440,7 +441,9 @@ fn rendered_target_keeps_embedded_profile_when_syncing_from_none_profile() {
         &crate::lens::lensfun::installed::Handle::none(),
     );
     assert_eq!(out.recipe.profile, to.profile);
+    assert_eq!(out.recipe.profile_amount, 1.2);
     assert_eq!(out.recipe.exposure, 0.5);
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
 }
 
 #[test]
