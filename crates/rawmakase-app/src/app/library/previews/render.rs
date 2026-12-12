@@ -60,7 +60,7 @@ impl Within {
     }
 }
 /// What a render of `source` without an AI Denoise result shows.
-pub fn plain_of(source: &EditSource) -> PreviewAi {
+pub(crate) fn plain_of(source: &EditSource) -> PreviewAi {
     if source.renders_ai() {
         PreviewAi::Plain
     } else {
@@ -69,7 +69,7 @@ pub fn plain_of(source: &EditSource) -> PreviewAi {
 }
 /// The file at `path` as it is now and the finished AI Denoise result for it in
 /// `ai`, when `source` renders AI Denoise and there is one.
-pub fn finished_entry(
+pub(crate) fn finished_entry(
     path: &Path,
     source: &EditSource,
     ai: Option<&AiCache>,
@@ -86,7 +86,7 @@ pub fn finished_entry(
 /// The tags a preview of `source` at `path` may be kept under, in the order it is
 /// looked for: the plain render of an edit with AI Denoise only while no finished
 /// result is there to render from instead. An offline photo shows whichever it has.
-pub fn preview_tags(path: &Path, source: &EditSource, ai: Option<&AiCache>) -> Vec<String> {
+pub(crate) fn preview_tags(path: &Path, source: &EditSource, ai: Option<&AiCache>) -> Vec<String> {
     if !source.renders_ai() {
         return vec![source.preview_tag(PreviewAi::Off)];
     }
@@ -165,7 +165,7 @@ fn develop_with_ai(
 }
 /// `path` developed with `edit` (see [`EditSource::recipe`]), as large as `within` allows:
 /// a RAW from the fast half-size decode, a JPEG, PNG or TIFF from the file.
-pub fn develop_quickly(
+pub(crate) fn develop_quickly(
     path: &Path,
     libraries: &crate::libraries::Libraries,
     edit: Option<&EditSource>,
