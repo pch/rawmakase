@@ -539,6 +539,7 @@ impl TextureKey {
 pub(crate) struct SampleKey {
     image: ImageKey,
     size: [u32; 2],
+    crop: [u32; 4],
     region: [u32; 4],
     spread: u32,
     recipe: Recipe,
@@ -568,6 +569,7 @@ impl SampleKey {
         Self {
             image,
             size: [g.width, g.height],
+            crop: g.crop().map(f32::to_bits),
             region,
             spread: spread.to_bits(),
             recipe: stage_recipes(r).samples,

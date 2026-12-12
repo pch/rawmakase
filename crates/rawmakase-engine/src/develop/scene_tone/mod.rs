@@ -57,6 +57,16 @@ pub(crate) fn needs_haze(r: &Recipe) -> bool {
             .any(|m| m.is_active() && m.adjust.dehaze != 0.)
 }
 impl SceneTone {
+    /// Inert placeholder carrying only `haze` until [`Self::new`] builds the real tables
+    /// once with the final measures.
+    pub(crate) fn placeholder(haze: Option<Dehazing>) -> Self {
+        Self {
+            global: GlobalTone::placeholder(),
+            dehaze: 0.,
+            haze,
+            hdr: false,
+        }
+    }
     /// A converted negative's stage ([`crate::develop::negative::renders_as_print`])
     /// leaves out the default white point and black, and renders through the print
     /// curve prepared from the frame's measures ([`mod@print`]); its controls work as on

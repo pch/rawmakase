@@ -2,9 +2,11 @@
 //! Recipes with a camera profile are ported (every photo has one once resolved); the
 //! rest return `None` and render on the CPU, which stays the reference.
 use super::{Camera, CurveSet, Source, camera_stage};
+use crate::camera_profiles::CameraProfile;
 use crate::develop::local_tone::LocalToneMap;
 use crate::model::recipe::Recipe;
 use std::ops::Range;
+use std::sync::{Arc, Mutex, Weak};
 
 /// Named slots of the parameter array and their ranges in it. `wgsl_prelude` turns them
 /// into `P_*` index constants for the shader.
@@ -245,12 +247,125 @@ pub(crate) fn wgsl_prelude() -> String {
             )
         }
 }
+/// Flattened immutable tables belonging to one [`CameraProfile`] (plus the constant
+/// local-contrast table), built once per `Arc<CameraProfile>` so slider drags do not
+/// flatten or re-upload hundreds of kilobytes of static profile LUTs on every tick.
+pub(crate) struct StaticProfileTables {
+    pub(crate) data: Vec<f32>,
+    hue: [f32; 5],
+    hue2: f32,
+    pub(crate) look: [f32; 5],
+    pub(crate) enh: [f32; 5],
+    enh_curve: f32,
+    tone: f32,
+    tone_count: f32,
+    local_tone: f32,
+    pub(crate) tone_uniform: bool,
+}
+
+impl StaticProfileTables {
+    fn build(profile: &CameraProfile) -> Self {
+        let t = profile.gpu_tables(5000.);
+        let mut data = Vec::new();
+        let push = |data: &mut Vec<f32>, values: &mut dyn Iterator<Item = f32>| -> f32 {
+            let at = data.len();
+            data.extend(values);
+            at as f32
+        };
+        let push_table =
+            |data: &mut Vec<f32>, table: Option<&crate::camera_profiles::Table>| -> [f32; 5] {
+                let Some(tbl) = table else {
+                    return [-1., 0., 0., 0., 0.];
+                };
+                let offset = push(data, &mut tbl.data().iter().flatten().copied());
+                let [a, b, c] = tbl.dims();
+                [
+                    offset,
+                    a as f32,
+                    b as f32,
+                    c as f32,
+                    tbl.srgb() as u8 as f32,
+                ]
+            };
+        let hue = push_table(&mut data, t.hue.map(|h| h.0));
+        let hue2 = match t.hue.and_then(|h| h.1) {
+            Some(tbl) => push(&mut data, &mut tbl.data().iter().flatten().copied()),
+            None => -1.,
+        };
+        let look = push_table(&mut data, t.look);
+        let enh = push_table(&mut data, t.enhanced);
+        let enh_curve = match t.enhanced_curve {
+            Some(curve) => push(&mut data, &mut curve.values().iter().copied()),
+            None => -1.,
+        };
+        let tone = push(&mut data, &mut t.tone.iter().flatten().copied());
+        let tone_count = t.tone.len() as f32;
+        let tone_uniform = t.tone.len() >= 2 && {
+            let denom = (t.tone.len() - 1) as f32;
+            t.tone
+                .iter()
+                .enumerate()
+                .all(|(i, pt)| (pt[0] - i as f32 / denom).abs() <= 1e-6)
+        };
+        let local_tone = push(
+            &mut data,
+            &mut crate::develop::basic_tone::gpu_tables().into_iter(),
+        );
+        Self {
+            data,
+            hue,
+            hue2,
+            look,
+            enh,
+            enh_curve,
+            tone,
+            tone_count,
+            local_tone,
+            tone_uniform,
+        }
+    }
+
+    fn for_profile(profile: &Arc<CameraProfile>) -> Arc<Self> {
+        static CACHE: Mutex<Vec<(Weak<CameraProfile>, Arc<StaticProfileTables>)>> =
+            Mutex::new(Vec::new());
+        let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|(weak, _)| weak.strong_count() > 0);
+        if let Some(i) = guard
+            .iter()
+            .position(|(weak, _)| weak.as_ptr() == Arc::as_ptr(profile))
+        {
+            let entry = guard.remove(i);
+            let res = entry.1.clone();
+            guard.insert(0, entry);
+            return res;
+        }
+        drop(guard);
+        let built = Arc::new(Self::build(profile));
+        let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|(weak, _)| weak.strong_count() > 0);
+        if let Some((_, existing)) = guard
+            .iter()
+            .find(|(weak, _)| weak.as_ptr() == Arc::as_ptr(profile))
+        {
+            return existing.clone();
+        }
+        guard.insert(0, (Arc::downgrade(profile), built.clone()));
+        guard.truncate(8);
+        built
+    }
+}
+
 pub(crate) struct PixelParams {
     pub(crate) params: Vec<f32>,
+    /// Immutable prefix of the `tables` GPU buffer (cached per `Arc<CameraProfile>`),
+    /// occupying indices `0..static_len()`.
+    pub(crate) static_tables: Option<Arc<StaticProfileTables>>,
+    /// Per-render dynamic tables appended right after [`Self::static_tables`].
     pub(crate) tables: Vec<f32>,
     /// Mask weights, four bytes per word, `MASK_WORDS` words per pixel; empty
-    /// without masks.
-    pub(crate) weights: Vec<u32>,
+    /// without masks. Shared via `Arc` from [`crate::develop::masks::MaskWeights::packed`]
+    /// so slider ticks avoid repacking and re-uploading unchanged mask buffers.
+    pub(crate) weights: Arc<Vec<u32>>,
     /// The Shadows/Highlights map's grids, which the shader reads from a buffer of their
     /// own (`LOCAL_A` offsets into it; Clarity's into `tables`).
     pub(crate) grid: Option<crate::develop::local_tone::MapGrid>,
@@ -268,8 +383,9 @@ impl PixelParams {
     pub(crate) fn with(values: &[(Range<usize>, &[f32])]) -> Self {
         let mut p = Self {
             params: vec![0.; slot::HEADER],
+            static_tables: None,
             tables: Vec::new(),
-            weights: Vec::new(),
+            weights: Arc::default(),
             grid: None,
             color: None,
             space: crate::color::OutputSpace::Srgb,
@@ -278,6 +394,37 @@ impl PixelParams {
             p.set(at.clone(), v);
         }
         p
+    }
+    /// Number of floats in the static profile-table prefix.
+    pub(crate) fn static_tables_len(&self) -> usize {
+        self.static_tables.as_ref().map_or(0, |s| s.data.len())
+    }
+    /// Static profile-table prefix slice.
+    pub(crate) fn static_tables_slice(&self) -> &[f32] {
+        self.static_tables.as_ref().map_or(&[], |s| &s.data)
+    }
+    /// Total number of floats across static + dynamic tables.
+    pub(crate) fn tables_len(&self) -> usize {
+        self.static_tables_len() + self.tables.len()
+    }
+    /// Contiguous copy of static + dynamic tables (for paths that upload in one slice).
+    pub(crate) fn tables_all(&self) -> Vec<f32> {
+        let mut out = Vec::with_capacity(self.tables_len());
+        out.extend_from_slice(self.static_tables_slice());
+        out.extend_from_slice(&self.tables);
+        out
+    }
+    /// Borrows a sub-slice of the combined `(static_tables || tables)` space when it
+    /// falls wholly inside either half.
+    #[cfg(test)]
+    pub(crate) fn table_slice(&self, start: usize, len: usize) -> &[f32] {
+        let slen = self.static_tables_len();
+        if start + len <= slen {
+            &self.static_tables_slice()[start..start + len]
+        } else {
+            let dyn_start = start - slen;
+            &self.tables[dyn_start..dyn_start + len]
+        }
     }
     /// Sets the slot `at` (one of [`slot`]'s) to `values`, which must fill it.
     fn set(&mut self, at: Range<usize>, values: &[f32]) {
@@ -289,20 +436,9 @@ impl PixelParams {
     }
     /// Appends a table and returns its offset as a parameter value.
     fn push(&mut self, values: impl IntoIterator<Item = f32>) -> f32 {
-        let at = self.tables.len();
+        let at = self.tables_len();
         self.tables.extend(values);
         at as f32
-    }
-    fn table(&mut self, at: Range<usize>, table: Option<&crate::camera_profiles::Table>) {
-        let Some(t) = table else {
-            return self.set(at, &[-1., 0., 0., 0., 0.]);
-        };
-        let offset = self.push(t.data().iter().flatten().copied());
-        let [a, b, c] = t.dims();
-        self.set(
-            at,
-            &[offset, a as f32, b as f32, c as f32, t.srgb() as u8 as f32],
-        );
     }
 }
 /// Whether the GPU port renders this (resolved) recipe's SDR rendition. An HDR edit
@@ -362,13 +498,21 @@ fn hdr_tone_table(
 /// ([`supported_hdr`]). The pass writes the master before its limit: linear
 /// ProPhoto, 1 = graphics white, not negative, as `CurveSet`'s `HdrFinish` does.
 pub(crate) fn pixel_params_hdr(im: Source, r: &Recipe) -> Option<PixelParams> {
+    pixel_params_hdr_with(im, r, None)
+}
+/// As [`pixel_params_hdr`], optionally accelerating the local Laplacian filter via `filter`.
+pub(crate) fn pixel_params_hdr_with(
+    im: Source,
+    r: &Recipe,
+    filter: Option<&mut crate::develop::local_tone::LaplacianFn<'_>>,
+) -> Option<PixelParams> {
     if !supported_hdr(r, &im.metadata) {
         return None;
     }
     let profile = r.profile.as_ref()?;
     let tone = profile.hdr_tone().ok()?;
     let camera = camera_stage(&im.metadata, r);
-    let lut = CurveSet::for_image(im, r, camera, false);
+    let lut = CurveSet::for_image_with(im, r, camera, false, filter);
     let gains: Vec<f32> = lut.scene.global.hdr_gains()?.to_vec();
     let finish = lut.hdr.as_ref()?.gpu();
     let contrast = finish
@@ -465,13 +609,21 @@ pub(crate) fn pixel_params_hdr(im: Source, r: &Recipe) -> Option<PixelParams> {
 /// Parameters for `im`'s per-pixel stage with the resolved recipe `r`, or `None` when
 /// the GPU port does not cover it.
 pub(crate) fn pixel_params(im: Source, r: &Recipe) -> Option<PixelParams> {
+    pixel_params_with(im, r, None)
+}
+/// As [`pixel_params`], optionally accelerating the local Laplacian filter via `filter`.
+pub(crate) fn pixel_params_with(
+    im: Source,
+    r: &Recipe,
+    filter: Option<&mut crate::develop::local_tone::LaplacianFn<'_>>,
+) -> Option<PixelParams> {
     if !supported(r) {
         return None;
     }
     let camera = camera_stage(&im.metadata, r);
     fill(
         r,
-        CurveSet::for_image(im, r, camera, masks_need_map(r)),
+        CurveSet::for_image_with(im, r, camera, masks_need_map(r), filter),
         camera,
     )
 }
@@ -577,10 +729,12 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     if camera.negative.is_some_and(|n| !n.on_gpu()) {
         return None;
     }
+    let static_tables = StaticProfileTables::for_profile(profile);
     let mut p = PixelParams {
         params: vec![0.; slot::HEADER],
+        static_tables: Some(static_tables.clone()),
         tables: Vec::new(),
-        weights: Vec::new(),
+        weights: Arc::default(),
         grid: None,
         color: None,
         space: crate::color::OutputSpace::Srgb,
@@ -593,12 +747,8 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     );
     p.set(slot::WB, &r.wb);
     let t = profile.gpu_tables(r.temperature);
-    p.table(slot::HUE, t.hue.map(|h| h.0));
-    let hue2 = match t.hue.and_then(|h| h.1) {
-        Some(table) => p.push(table.data().iter().flatten().copied()),
-        None => -1.,
-    };
-    p.set(slot::HUE2, &[hue2]);
+    p.set(slot::HUE, &static_tables.hue);
+    p.set(slot::HUE2, &[static_tables.hue2]);
     p.set(slot::HUE_WEIGHT, &[t.hue.map_or(0., |h| h.2)]);
     p.set(slot::PROFILE_SCALE, &[t.exposure_scale]);
     p.set(slot::CALIBRATION, lut.calibration.matrix.as_flattened());
@@ -655,13 +805,9 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
             p.set(slot::HAZE_RENDERED, &[0.]);
         }
     }
-    p.table(slot::LOOK, t.look);
-    p.table(slot::ENH, t.enhanced);
-    let curve = match t.enhanced_curve {
-        Some(curve) => p.push(curve.values().iter().copied()),
-        None => -1.,
-    };
-    p.set(slot::ENH_CURVE, &[curve]);
+    p.set(slot::LOOK, &static_tables.look);
+    p.set(slot::ENH, &static_tables.enh);
+    p.set(slot::ENH_CURVE, &[static_tables.enh_curve]);
     p.set(slot::RAW_SATURATION, &[lut.raw_saturation]);
     let raw_vibrance = match &lut.raw_vibrance {
         Some(v) => p.push(v.factors.iter().flatten().copied()),
@@ -669,9 +815,8 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     };
     p.set(slot::RAW_VIBRANCE, &[raw_vibrance]);
     p.set(slot::ENH_CHANNELS, &[-1.; 3]);
-    let tone = p.push(t.tone.iter().flatten().copied());
-    p.set(slot::TONE, &[tone]);
-    p.set(slot::TONE_COUNT, &[t.tone.len() as f32]);
+    p.set(slot::TONE, &[static_tables.tone]);
+    p.set(slot::TONE_COUNT, &[static_tables.tone_count]);
     p.set(slot::PROFILE_TONE, &[!lut.print as u8 as f32]);
     p.set(slot::RENDERED_TONE, &[lut.rendered_tone as u8 as f32]);
     p.set(slot::EXPOSURE_EV, &[r.exposure + r.camera_exposure]);
@@ -684,8 +829,7 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
         None => -1.,
     };
     p.set(slot::BASIC, &[basic]);
-    let tone = p.push(crate::develop::basic_tone::gpu_tables());
-    p.set(slot::LOCAL_TONE, &[tone]);
+    p.set(slot::LOCAL_TONE, &[static_tables.local_tone]);
     p.set(slot::LOCAL_PIVOT, &[lut.photo.contrast_pivot]);
     p.set(slot::LEVELS, &[r.black_point, r.white_point, r.midtone]);
     let e = &r.effects;
@@ -792,31 +936,17 @@ impl PixelParams {
             let masks = self.push(crate::develop::scene_tone::gpu_mask_table());
             self.set(slot::SCENE_TABLES, &[masks]);
         }
-        let pixels = w.data.len() / n;
-        self.weights = vec![0; pixels * words];
-        for (i, pixel) in w.data.chunks_exact(n).enumerate() {
-            for (k, v) in pixel.iter().enumerate() {
-                self.weights[i * words + k / 4] |= u32::from(*v) << (8 * (k % 4));
-            }
+        // Only local Temperature/Tint modify S1 camera color; masks that leave S1 alone
+        // can reuse the kept camera-color buffer on the GPU just like unmasked edits.
+        if w.uses(&[local::slot::TEMPERATURE, local::slot::TINT]) {
+            self.color = None;
         }
+        self.weights = w.packed();
         true
     }
     /// Replaces only the packed per-pixel mask weights for a new band of the same
     /// photo and recipe, reusing the mask header and tables installed by [`Self::set_masks`].
     pub(crate) fn update_mask_weights(&mut self, w: &crate::develop::masks::MaskWeights) {
-        let n = w.groups();
-        if n == 0 {
-            self.weights.clear();
-            return;
-        }
-        let words = n.div_ceil(4);
-        let pixels = w.data.len() / n;
-        self.weights.clear();
-        self.weights.resize(pixels * words, 0);
-        for (i, pixel) in w.data.chunks_exact(n).enumerate() {
-            for (k, v) in pixel.iter().enumerate() {
-                self.weights[i * words + k / 4] |= u32::from(*v) << (8 * (k % 4));
-            }
-        }
+        self.weights = w.packed();
     }
 }

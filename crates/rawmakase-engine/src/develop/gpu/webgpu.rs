@@ -80,7 +80,8 @@ struct WebGpuPresenter {
     scratch: Option<wgpu::Buffer>,
     /// The photo's ProPhoto render, which the histogram counts in Melissa RGB.
     judged: Option<wgpu::Buffer>,
-    no_lut: wgpu::Buffer,
+    no_lut: wgpu::TextureView,
+    lut_sampler: wgpu::Sampler,
     histogram: wgpu::Buffer,
     histogram_staging: wgpu::Buffer,
     stand_in_plain: wgpu::TextureView,
@@ -115,7 +116,16 @@ impl WebGpuPresenter {
                     },
                     count: None,
                 },
-                storage(4, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 storage(5, false),
                 wgpu::BindGroupLayoutEntry {
                     binding: 6,
@@ -137,6 +147,12 @@ impl WebGpuPresenter {
                         format: wgpu::TextureFormat::Rgba8Unorm,
                         view_dimension: wgpu::TextureViewDimension::D2,
                     },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -175,11 +191,27 @@ impl WebGpuPresenter {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let no_lut = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("WebGPU empty monitor LUT"),
-            size: 16,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
+        let no_lut = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("WebGPU empty monitor LUT"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let lut_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("WebGPU monitor LUT sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
         });
         let stand_in_plain = device
             .create_texture(&wgpu::TextureDescriptor {
@@ -205,6 +237,7 @@ impl WebGpuPresenter {
             scratch: None,
             judged: None,
             no_lut,
+            lut_sampler,
             histogram,
             histogram_staging,
             stand_in_plain,
@@ -499,7 +532,7 @@ impl WebGpuProcessor {
             && h <= limits.max_texture_dimension_2d
             && n * 12 <= limits.max_storage_buffer_binding_size
             && n * 12 <= limits.max_buffer_size
-            && (params.tables.len() as u64 * 4) <= limits.max_storage_buffer_binding_size
+            && (params.tables_len() as u64 * 4) <= limits.max_storage_buffer_binding_size
             && n * 44 <= 512 * 1024 * 1024
     }
 
@@ -544,18 +577,12 @@ impl WebGpuProcessor {
             0,
             bytemuck::cast_slice(&params.params),
         );
-        let tables = self.developer.input(
-            &self.device,
-            &self.queue,
-            1,
-            bytemuck::cast_slice(&params.tables),
-        );
-        let weights = self.developer.input(
-            &self.device,
-            &self.queue,
-            2,
-            bytemuck::cast_slice(&params.weights),
-        );
+        let tables = self
+            .developer
+            .upload_tables(&self.device, &self.queue, params);
+        let weights = self
+            .developer
+            .upload_weights(&self.device, &self.queue, &params.weights);
         let grid = self
             .developer
             .grid(&self.device, &self.queue, params.grid.as_ref());
@@ -713,7 +740,7 @@ impl WebGpuProcessor {
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
-                        resource: self.presenter.no_lut.as_entire_binding(),
+                        resource: wgpu::BindingResource::TextureView(&self.presenter.no_lut),
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
@@ -736,6 +763,10 @@ impl WebGpuProcessor {
                         resource: wgpu::BindingResource::TextureView(
                             &self.presenter.stand_in_plain,
                         ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: wgpu::BindingResource::Sampler(&self.presenter.lut_sampler),
                     },
                 ],
             })

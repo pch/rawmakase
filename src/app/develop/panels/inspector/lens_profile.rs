@@ -20,7 +20,7 @@ enum Pick<'a> {
 /// Draws the menus, or the profile in use as text when nothing fits.
 pub(super) fn profile_menus(ui: &mut egui::Ui, r: &mut Recipe, m: Option<&Metadata>, view: &View) {
     let lensfun: Vec<&Lens> = match (m, &view.db) {
-        (Some(m), Some(db)) if !m.is_rendered() => choices(db, m),
+        (Some(m), Some(db)) if !m.is_rendered() => choices(view, db, m),
         _ => Vec::new(),
     };
     let chosen = r.lens_profile_choice.lensfun().cloned();

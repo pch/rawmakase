@@ -246,6 +246,29 @@ uniform! {
     }
 }
 
+uniform! {
+    /// `Params` in `local_laplacian.wgsl`: batched local Laplacian filter passes for
+    /// [`crate::develop::local_tone::MapBase`].
+    LocalLaplacianParams {
+        src_w: u32,
+        src_h: u32,
+        dst_w: u32,
+        dst_h: u32,
+        src_off: u32,
+        dst_off: u32,
+        src_stride: u32,
+        dst_stride: u32,
+        aux_off: u32,
+        count: u32,
+        sym: u32,
+        pad0: u32,
+        first: f32,
+        step: f32,
+        inv_step: f32,
+        neg_half_inv_sigma2: f32,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,6 +367,14 @@ mod tests {
         let (members, size) = shader_params(include_str!("pyramid.wgsl"));
         assert_eq!(members, rust_fields(PyramidParams::FIELDS));
         assert_eq!(size, std::mem::size_of::<PyramidParams>());
+        assert_eq!(size % 16, 0);
+    }
+
+    #[test]
+    fn local_laplacian_params_match_the_shader() {
+        let (members, size) = shader_params(include_str!("local_laplacian.wgsl"));
+        assert_eq!(members, rust_fields(LocalLaplacianParams::FIELDS));
+        assert_eq!(size, std::mem::size_of::<LocalLaplacianParams>());
         assert_eq!(size % 16, 0);
     }
 }

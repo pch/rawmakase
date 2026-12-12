@@ -632,15 +632,13 @@ impl Editor {
                 Picture::upload(slot, ctx, name, image);
             }
             crate::app::worker::PreviewSurface::GpuLease { sdr, hdr, .. } => {
-                if let Some((id, size)) = self.presentation.present_lease(&sdr) {
+                if let Some(sdr) = self.presentation.present_lease(sdr) {
                     let hdr = hdr.and_then(|h| {
-                        let (id, size) = self.presentation.present_lease(&h.texture)?;
+                        let lease = self.presentation.present_lease(h.texture)?;
                         Some(crate::app::develop::state::PresentedHdr::from_lease(
-                            id,
-                            size,
+                            lease,
                             h.job.headroom,
                             h.job.marks,
-                            h.texture,
                         ))
                     });
                     let before = self.preview.side_mut(side);
@@ -649,7 +647,7 @@ impl Editor {
                     } else {
                         &mut before.texture
                     };
-                    *slot = Some(Picture::presented_lease(id, size, sdr, hdr));
+                    *slot = Some(Picture::presented_lease(sdr, hdr));
                 }
             }
             crate::app::worker::PreviewSurface::ReadbackRgba8 {

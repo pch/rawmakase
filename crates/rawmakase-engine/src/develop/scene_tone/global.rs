@@ -222,6 +222,29 @@ fn apply_luma_linear_curve(p: [f32; 3], curve: &[f32; Y_SAMPLES]) -> [f32; 3] {
     p.map(|v| (v * gain).min(1.))
 }
 impl GlobalTone {
+    /// Inert placeholder used while `CurveSet` defers building the real scene-tone
+    /// tables until final post-shift measures are ready.
+    pub(crate) fn placeholder() -> Self {
+        Self {
+            top: 0.,
+            black_key: 0.,
+            black_point: false,
+            rendered: false,
+            whites: 0.,
+            blacks: 0.,
+            rows: Box::new([[0.; U_SAMPLES]; SLIDERS]),
+            white: [0.; U_SAMPLES],
+            tail: Box::new([0.; T_SAMPLES]),
+            toe: None,
+            linear_below: 0.,
+            neg_whites: None,
+            default_black: None,
+            blacks_curve: None,
+            shadow_black: None,
+            hdr: None,
+            print: None,
+        }
+    }
     /// For the sensor's white, the photo's maximum, the level positive Whites stretches
     /// toward (`PhotoMeasures::whites_top`) and the white point (log2, at the render's
     /// Exposure), Whites and Blacks (−1 to 1), the photo's black key (log2 of its darkest

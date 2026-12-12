@@ -350,20 +350,27 @@ impl Renderer {
         recipe.validate()?;
         let started = Instant::now();
         let (pixels, gpu) = self.pixels(image, recipe, Part::full(view)?, cancel)?;
-        self.rendered(image, view, started);
+        self.rendered(image, view, started, gpu);
         Ok(Frame::new(pixels, view, false, gpu))
     }
 
     /// Records a full frame of `view` started at `started`, which the draft
     /// rule reads.
-    fn rendered(&mut self, image: &Image, view: View, started: Instant) {
+    fn rendered(&mut self, image: &Image, view: View, started: Instant, gpu: bool) {
+        let same_view = self.last.as_ref().is_some_and(|(shown, at)| {
+            std::ptr::eq(shown.as_ptr(), Arc::as_ptr(image.camera())) && *at == view
+        });
         // A frame read back is finished when it returns; turning it into RGBA
         // is the caller's, and quick.
         let drafts = match view {
             View::Region(_) => &mut self.region,
             View::Full | View::Fit(_) => &mut self.fit,
         };
-        drafts.rendered(started.elapsed(), true);
+        if same_view || !gpu {
+            drafts.rendered(started.elapsed(), true);
+        } else {
+            drafts.rendered_cold(started.elapsed(), true);
+        }
         self.last = Some((Arc::downgrade(image.camera()), view));
     }
 

@@ -129,10 +129,15 @@ pub(crate) fn render_base(
     )?;
     let backend = &mut *stages.backend;
     if backend.has_gpu()
-        && let Some(mut params) = pixel_params::pixel_params(im, &base).map(|mut p| {
-            p.space = space;
-            p
-        })
+        && let Some(mut params) = {
+            let mut gpu_laplacian = |logs: &[f32], w: usize, h: usize, levels: usize, sym: bool| {
+                backend.local_laplacian(logs, w, h, levels, sym)
+            };
+            pixel_params::pixel_params_with(im, &base, Some(&mut gpu_laplacian)).map(|mut p| {
+                p.space = space;
+                p
+            })
+        }
         && params.set_masks(im, &base, weights.as_deref())
         && let Some(out) = backend.develop(&samples, &params, cancel)
     {
@@ -171,9 +176,14 @@ pub(crate) fn render_display(
     base.sharpening = 0.;
     base.validate()?;
     let im = toned.source();
-    let params = match stages.hdr {
-        Some(_) => pixel_params::pixel_params_hdr(im, &base),
-        None => pixel_params::pixel_params(im, &base),
+    let params = {
+        let mut gpu_laplacian = |logs: &[f32], w: usize, h: usize, levels: usize, sym: bool| {
+            stages.backend.local_laplacian(logs, w, h, levels, sym)
+        };
+        match stages.hdr {
+            Some(_) => pixel_params::pixel_params_hdr_with(im, &base, Some(&mut gpu_laplacian)),
+            None => pixel_params::pixel_params_with(im, &base, Some(&mut gpu_laplacian)),
+        }
     };
     let Some(mut params) = params else {
         return Ok(None);

@@ -6,10 +6,79 @@ use crate::app::shell::host::Wake;
 use crate::app::shell::messages_state::Level;
 use crate::app::task::lifecycle::Stopping;
 use crate::app::worker::Event;
+use crate::camera_data::Metadata;
+use crate::lens::lensfun::choice::{frame_size, photo_of};
 use crate::lens::lensfun::installed::{self, Manifest};
+use crate::lens::lensfun::matching;
 use crate::lensfun_install::{self as install, Installed, Progress, Source};
-use std::sync::{Arc, atomic::Ordering, mpsc::Sender};
+use std::sync::{Arc, Weak, atomic::Ordering, mpsc::Sender};
 use std::time::{Duration, Instant};
+
+/// Cached Lensfun matching results for one photo against one installed database,
+/// so Develop's inspector does not re-scan and sort the database on every `egui`
+/// repaint frame while dragging sliders.
+#[derive(Clone)]
+struct PhotoMatch {
+    /// Usable lens indexes into `installed::Installed::db.lenses` (`matching::choices`,
+    /// filtered to `lens.refusal().is_none()`).
+    choices: Arc<[usize]>,
+    /// Result of [`matching::find`] for the same photo and database.
+    outcome: matching::Outcome,
+    /// Crop factor reported by [`matching::find`].
+    crop: Option<f32>,
+}
+
+impl PhotoMatch {
+    /// Computes both [`matching::choices`] and [`matching::find`] for `m` in `db`.
+    fn compute(db: &installed::Installed, m: &Metadata) -> Self {
+        let photo = photo_of(m, frame_size(m));
+        let choices: Arc<[usize]> = matching::choices(&db.db, &photo)
+            .1
+            .into_iter()
+            .filter(|&i| db.db.lenses[i].refusal().is_none())
+            .collect();
+        let found = matching::find(&db.db, &photo);
+        Self {
+            choices,
+            outcome: found.outcome,
+            crop: found.crop,
+        }
+    }
+}
+
+/// Owned key matching every field [`photo_of`] reads from [`Metadata`].
+#[derive(Clone, PartialEq, Eq)]
+struct PhotoKey {
+    make: String,
+    model: String,
+    lens: String,
+    focal: u32,
+    focal_35mm: u32,
+    frame: [u32; 2],
+    sensor_crop: Option<u32>,
+}
+
+impl PhotoKey {
+    fn of(m: &Metadata) -> Self {
+        let frame = frame_size(m);
+        let photo = photo_of(m, frame);
+        Self {
+            make: photo.make.to_owned(),
+            model: photo.model.to_owned(),
+            lens: photo.lens.to_owned(),
+            focal: photo.focal.to_bits(),
+            focal_35mm: photo.focal_35mm.to_bits(),
+            frame: frame.map(f32::to_bits),
+            sensor_crop: photo.sensor_crop.map(f32::to_bits),
+        }
+    }
+}
+
+struct CachedMatch {
+    db: Weak<installed::Installed>,
+    key: PhotoKey,
+    matched: PhotoMatch,
+}
 
 /// What a job does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +127,8 @@ pub struct Lensfun {
     source: Option<Source>,
     /// Lens Corrections suggests Lensfun profiles (a preference, on by default).
     pub suggest: bool,
+    /// Last photo's Lensfun choices and match result for the installed database.
+    cached_match: std::cell::RefCell<Option<CachedMatch>>,
 }
 
 impl Job {
@@ -115,6 +186,38 @@ impl Lensfun {
             None => self.installed.as_ref()?.get(),
             Some(dir) => installed::load(dir).ok().map(Arc::new),
         }
+    }
+    /// Cached Lensfun usable lens choices, [`matching::Outcome`], and crop factor
+    /// for photo `m` against `db`.
+    pub fn match_for(
+        &self,
+        db: &Arc<installed::Installed>,
+        m: &Metadata,
+    ) -> (Arc<[usize]>, matching::Outcome, Option<f32>) {
+        let key = PhotoKey::of(m);
+        if let Some(cached) = self.cached_match.borrow().as_ref()
+            && cached.db.strong_count() > 0
+            && std::ptr::eq(cached.db.as_ptr(), Arc::as_ptr(db))
+            && cached.key == key
+        {
+            return (
+                Arc::clone(&cached.matched.choices),
+                cached.matched.outcome.clone(),
+                cached.matched.crop,
+            );
+        }
+        let matched = PhotoMatch::compute(db, m);
+        let result = (
+            Arc::clone(&matched.choices),
+            matched.outcome.clone(),
+            matched.crop,
+        );
+        *self.cached_match.borrow_mut() = Some(CachedMatch {
+            db: Arc::downgrade(db),
+            key,
+            matched,
+        });
+        result
     }
     pub fn running(&self) -> Option<Job> {
         self.running.as_ref().map(|r| r.job)
@@ -225,6 +328,7 @@ impl Lensfun {
         }
         self.running = None;
         self.seen.set(None);
+        *self.cached_match.borrow_mut() = None;
         Some(match result {
             Ok(Done::Installed(Installed::New(m))) => {
                 self.latest = Some(self.latest.unwrap_or(m.version).max(m.version));
@@ -356,5 +460,50 @@ mod tests {
         l.start(Job::Install, tx, crate::app::shell::host::noop_wake());
         let stopping = l.stop();
         assert_eq!(stopping.len(), 1);
+    }
+
+    /// Repeated inspector frames reuse the cached Lensfun match without re-sorting
+    /// the database, and invalidate when the photo's camera/lens/frame or the
+    /// database `Arc` changes.
+    #[test]
+    fn photo_match_caches_per_database_and_photo_and_invalidates_on_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut l = Lensfun::in_folder(dir.path().to_path_buf(), archive("good.tar.bz2"));
+        let (g, job, result) = run(&mut l, Job::Install);
+        assert!(l.finished(g, job, result).is_some());
+        let db1 = l.database().expect("installed test database");
+        let mut m = Metadata {
+            make: "Nikon".into(),
+            model: "Z f".into(),
+            lens_model: "NIKKOR Z 24-70mm f/4 S".into(),
+            focal: 50.,
+            width: 6000,
+            height: 4000,
+            ..Default::default()
+        };
+        let first = l.match_for(&db1, &m);
+        let second = l.match_for(&db1, &m);
+        assert!(
+            Arc::ptr_eq(&first.0, &second.0),
+            "identical (db, photo) must reuse cached choices slice"
+        );
+        let expected = PhotoMatch::compute(&db1, &m);
+        assert_eq!(first.0, expected.choices);
+        assert_eq!(first.1, expected.outcome);
+        assert_eq!(first.2, expected.crop);
+        // Changing a matched metadata field invalidates the cache.
+        m.focal = 35.;
+        let moved = l.match_for(&db1, &m);
+        assert!(
+            !Arc::ptr_eq(&first.0, &moved.0),
+            "changed focal length must recompute"
+        );
+        // A newly loaded database Arc invalidates the cache too.
+        let db2 = l.database().expect("second load of database");
+        let reloaded = l.match_for(&db2, &m);
+        assert!(
+            !Arc::ptr_eq(&moved.0, &reloaded.0),
+            "new database Arc must recompute"
+        );
     }
 }

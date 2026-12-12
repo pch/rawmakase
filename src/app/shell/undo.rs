@@ -52,6 +52,7 @@ impl Editor {
         self.core.document.edit.finish_gesture();
         self.sync_turn_state();
         self.sync_undo();
+        self.flush_deferred_library_thumbnail();
     }
     /// Waits while Sync writes edits, which Undo could otherwise race.
     /// In AI Retouch, the area painted and not sent comes first: its newest

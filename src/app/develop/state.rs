@@ -19,7 +19,7 @@ pub(in crate::app) struct PresentedHdr {
     /// The clipping warning's and Visualize HDR's marks drawn into it, if any.
     pub marks: Option<crate::develop::HdrMarks>,
     /// Keeps the HDR pooled texture leased while displayed.
-    _lease: Option<crate::develop::gpu::TextureLease>,
+    _lease: Option<crate::app::shell::presentation::PresentedLease>,
 }
 impl PresentedHdr {
     /// What it was presented for: its headroom and the marks drawn into it.
@@ -30,15 +30,13 @@ impl PresentedHdr {
         }
     }
     pub(in crate::app) fn from_lease(
-        id: egui::TextureId,
-        size: [usize; 2],
+        lease: crate::app::shell::presentation::PresentedLease,
         headroom: f32,
         marks: Option<crate::develop::HdrMarks>,
-        lease: crate::develop::gpu::TextureLease,
     ) -> Self {
         Self {
-            id,
-            size,
+            id: lease.id,
+            size: lease.size,
             headroom,
             marks,
             _lease: Some(lease),
@@ -70,7 +68,7 @@ pub(in crate::app) struct Picture {
     handle: Option<egui::TextureHandle>,
     /// Keeps a GPU-presented texture leased while this `Picture` is displayed so
     /// the engine's presenter never overwrites it while in use.
-    _lease: Option<crate::develop::gpu::TextureLease>,
+    _lease: Option<crate::app::shell::presentation::PresentedLease>,
     /// The HDR master's preview of the same view, presented with it on the GPU.
     hdr: Option<PresentedHdr>,
     /// The quarter turns and flips it was rendered with, when known: until a
@@ -78,16 +76,14 @@ pub(in crate::app) struct Picture {
     pub(in crate::app) orientation: Option<Orientation>,
 }
 impl Picture {
-    /// A GPU-presented texture backed by an owned [`crate::develop::gpu::TextureLease`].
+    /// A GPU-presented texture backed by an owned [`crate::app::shell::presentation::PresentedLease`].
     pub(in crate::app) fn presented_lease(
-        id: egui::TextureId,
-        size: [usize; 2],
-        lease: crate::develop::gpu::TextureLease,
+        lease: crate::app::shell::presentation::PresentedLease,
         hdr: Option<PresentedHdr>,
     ) -> Self {
         Self {
-            id,
-            size,
+            id: lease.id,
+            size: lease.size,
             handle: None,
             _lease: Some(lease),
             hdr,
@@ -241,6 +237,14 @@ pub(in crate::app) struct PreviewState {
     /// with, when known: the edit opened, Develop's latest render of it, or
     /// what the Library was asked to render while the Crop tool was open.
     pub(in crate::app) library_thumbnail: Option<crate::model::recipe::Recipe>,
+    /// True when a whole-photo render deferred its 640 px Library thumbnail
+    /// during an interactive editing gesture and no subsequent render or
+    /// background Library request has caught up yet.
+    pub(in crate::app) deferred_library_thumbnail: bool,
+    /// Render ID of the latest job that requested a Fit Library thumbnail
+    /// (`thumbnail == true` without a photo-replacing overlay), used to avoid
+    /// re-scheduling if a GPU `CachedHit::Lease` returns `thumbnail: None`.
+    pub(in crate::app) thumbnail_requested: Option<u64>,
     /// What a held slider label shows in place of the edit.
     pub(in crate::app) peek: crate::app::develop::peek::Peek,
     /// Before's render, while it shows beside the edit.
@@ -293,6 +297,8 @@ impl Default for PreviewState {
             region_straighten: None,
             opened_orientation: None,
             library_thumbnail: None,
+            deferred_library_thumbnail: false,
+            thumbnail_requested: None,
             peek: Default::default(),
             before: Default::default(),
             reference: Default::default(),
@@ -664,6 +670,8 @@ impl PreviewState {
         self.region_straighten = None;
         self.opened_orientation = None;
         self.library_thumbnail = None;
+        self.deferred_library_thumbnail = false;
+        self.thumbnail_requested = None;
         self.peek = Default::default();
         self.before.clear();
         self.magnifier.clear();

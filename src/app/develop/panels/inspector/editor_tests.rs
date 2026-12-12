@@ -550,6 +550,7 @@ fn lens_corrections_shot(name: &str, m: Metadata, on: bool, file: bool) {
     let mut view = crate::app::develop::state::ViewState::default();
     let lensfun = super::lensfun::View {
         db: None,
+        matched: None,
         running: None,
         progress: None,
         failure: None,
@@ -700,6 +701,7 @@ fn the_files_lens_correction_switch_turns_it_off_and_on() {
         let mut view = crate::app::develop::state::ViewState::default();
         let lensfun = super::lensfun::View {
             db: None,
+            matched: None,
             running: None,
             progress: None,
             failure: None,

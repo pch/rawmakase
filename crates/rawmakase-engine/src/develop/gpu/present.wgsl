@@ -32,7 +32,7 @@ struct Params {
 @group(0) @binding(1) var<storage, read_write> scratch: array<f32>;
 @group(0) @binding(2) var<storage, read> weights: array<f32>;
 @group(0) @binding(3) var<uniform> p: Params;
-@group(0) @binding(4) var<storage, read> lut: array<f32>;
+@group(0) @binding(4) var lut_tex: texture_3d<f32>;
 @group(0) @binding(5) var<storage, read_write> histogram: array<atomic<u32>>;
 @group(0) @binding(6) var shown: texture_storage_2d<rgba8unorm, write>;
 // The developed samples' positions, as `develop.wgsl` reads them: below `OUTSIDE`
@@ -40,6 +40,7 @@ struct Params {
 @group(0) @binding(7) var<storage, read> positions: array<f32>;
 @group(0) @binding(8) var<storage, read> judged: array<f32>;
 @group(0) @binding(9) var plain_out: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(10) var lut_sampler: sampler;
 const OUTSIDE: f32 = -1e38;
 // The `OutputSpace` code of ProPhoto, in which a judged render is encoded.
 const PROPHOTO: u32 = 2u;
@@ -405,21 +406,13 @@ fn spatial_apply(color: vec3<f32>, s: SpatialSample, space: u32) -> vec3<f32> {
     }
     return clamp(c + vec3(noise), vec3(0.0), vec3(1.0));
 }
-// The monitor profile as a lattice over 8-bit input, `lut_size` points per axis at
-// equal byte steps, interpolated trilinearly.
-fn lut_at(r: u32, g: u32, b: u32) -> vec3<f32> {
-    let i = 3u * ((r * p.lut_size + g) * p.lut_size + b);
-    return vec3(lut[i], lut[i + 1u], lut[i + 2u]);
-}
+// The monitor profile as a 3D Rgba8Unorm lattice over 8-bit input, `lut_size`
+// points per axis at equal byte steps (blue along X, green along Y, red along Z),
+// interpolated trilinearly by the texture unit.
 fn monitor(bytes: vec3<f32>) -> vec3<f32> {
-    let pos = bytes / 255.0 * f32(p.lut_size - 1u);
-    let i = min(vec3<u32>(floor(pos)), vec3(p.lut_size - 2u));
-    let f = pos - vec3<f32>(i);
-    let c00 = mix(lut_at(i.x, i.y, i.z), lut_at(i.x + 1u, i.y, i.z), f.x);
-    let c10 = mix(lut_at(i.x, i.y + 1u, i.z), lut_at(i.x + 1u, i.y + 1u, i.z), f.x);
-    let c01 = mix(lut_at(i.x, i.y, i.z + 1u), lut_at(i.x + 1u, i.y, i.z + 1u), f.x);
-    let c11 = mix(lut_at(i.x, i.y + 1u, i.z + 1u), lut_at(i.x + 1u, i.y + 1u, i.z + 1u), f.x);
-    return floor(mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + 0.5);
+    let n = f32(p.lut_size);
+    let uvw = (vec3(bytes.b, bytes.g, bytes.r) / 255.0 * (n - 1.0) + 0.5) / n;
+    return floor(textureSampleLevel(lut_tex, lut_sampler, uvw, 0.0).rgb * 255.0 + 0.5);
 }
 // The histogram's bins as this workgroup counts them: per channel 256 levels, then
 // the clipped highlights and shadows (`Histogram`), added to `histogram` once per
@@ -449,12 +442,34 @@ fn count(romm: vec3<f32>) {
 fn inside(i: u32) -> bool {
     return positions[2u * i] > OUTSIDE;
 }
+// Vertical Gaussian blur + unsharp mask applied in registers when `p.sharpen == 2u`,
+// avoiding a separate `sharpen` pass that writes and re-reads the full `pixels` buffer.
+fn sharpen_vertical(
+    bx: u32,
+    by: u32,
+    color: vec3<f32>,
+    scratch_offset: u32,
+    space: u32,
+) -> vec3<f32> {
+    let r = p.radius;
+    var vblur = 0.0;
+    for (var k = 0u; k <= 2u * r; k++) {
+        let sy = u32(clamp(i32(by) + i32(k) - i32(r), 0, i32(p.height) - 1));
+        vblur += scratch[scratch_offset + sy * p.width + bx] * weights[k];
+    }
+    let d = luminance(color, space) - vblur;
+    let delta = sharpen_delta(d, p.amount, p.threshold, p.halo, p.dark);
+    return clamp(color + vec3(delta), vec3(0.0), vec3(1.0));
+}
 fn finish_pixel(x: u32, y: u32, counting: bool) {
     let bx = p.crop_x + x;
     let by = p.crop_y + y;
     let i = by * p.width + bx;
     let photo = inside(i);
     var color = rgb(i);
+    if p.sharpen == 2u {
+        color = sharpen_vertical(bx, by, color, 0u, p.output_space);
+    }
     var sp = SpatialSample(0.0, 0.0);
     if p.effects != 0u {
         sp = spatial_sample(p.origin_x + bx, p.origin_y + by);
@@ -467,7 +482,11 @@ fn finish_pixel(x: u32, y: u32, counting: bool) {
         romm = clamp(color, vec3(0.0), vec3(1.0));
     } else if p.judge != 0u {
         if p.judge == 2u {
-            romm = rgb(p.width * p.height + i);
+            let n = p.width * p.height;
+            romm = rgb(n + i);
+            if p.sharpen == 2u {
+                romm = sharpen_vertical(bx, by, romm, n, PROPHOTO);
+            }
         } else {
             romm = vec3(judged[3u * i], judged[3u * i + 1u], judged[3u * i + 2u]);
         }
@@ -519,6 +538,9 @@ fn judge_only(
                 let i = by * p.width + bx;
                 if inside(i) {
                     var romm = rgb(i);
+                    if p.sharpen == 2u {
+                        romm = sharpen_vertical(bx, by, romm, 0u, PROPHOTO);
+                    }
                     if p.effects != 0u {
                         let sp = spatial_sample(p.origin_x + bx, p.origin_y + by);
                         romm = spatial_apply(romm, sp, PROPHOTO);
