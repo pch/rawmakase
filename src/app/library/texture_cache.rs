@@ -22,6 +22,8 @@ pub(super) struct LibraryTextureCache {
     screen: HashMap<ScreenKey, (u64, egui::TextureHandle)>,
     screen_revision: u64,
     zoom_region: Option<(u64, egui::TextureHandle)>,
+    /// The Loupe magnifier's 1:1 region.
+    lens_region: Option<(u64, egui::TextureHandle)>,
     /// Compare's 1:1 regions, the select's and the candidate's.
     compare_regions: [Option<(u64, egui::TextureHandle)>; 2],
 }
@@ -154,10 +156,12 @@ impl LibraryTextureCache {
         self.screen.get(key).map(|(_, t)| t)
     }
 
-    /// Drops the Loupe 1:1 region GPU texture whenever `regions.region` was
-    /// released, cleared or replaced. Needs no [`egui::Context`].
+    /// Drops the Loupe 1:1 region GPU textures, the view's and the lens's,
+    /// whenever `regions.region` or `regions.lens` was released, cleared or
+    /// replaced. Needs no [`egui::Context`].
     pub(super) fn prune_zoom(&mut self, regions: &Regions) {
-        prune_region(&mut self.zoom_region, regions);
+        prune_region(&mut self.zoom_region, regions.region.as_ref());
+        prune_region(&mut self.lens_region, regions.lens.as_ref());
     }
 
     /// Returns the GPU texture for the Loupe's 1:1 region buffer, uploading on
@@ -172,10 +176,19 @@ impl LibraryTextureCache {
         region_texture(&mut self.zoom_region, ctx, "library-loupe-region", buf)
     }
 
+    /// [`Self::zoom_texture`] for the Loupe magnifier's region, `regions.lens`.
+    pub(super) fn lens_texture(
+        &mut self,
+        ctx: &egui::Context,
+        buf: &mut RgbBuffer,
+    ) -> Option<&egui::TextureHandle> {
+        region_texture(&mut self.lens_region, ctx, "library-loupe-lens", buf)
+    }
+
     /// [`Self::prune_zoom`] for Compare's photo on `side` (0 the select, 1 the
     /// candidate).
     pub(super) fn prune_compare_zoom(&mut self, side: usize, regions: &Regions) {
-        prune_region(&mut self.compare_regions[side], regions);
+        prune_region(&mut self.compare_regions[side], regions.region.as_ref());
     }
 
     /// [`Self::zoom_texture`] for Compare's photo on `side`.
@@ -199,9 +212,12 @@ impl LibraryTextureCache {
     }
 }
 
-/// Drops the texture in `slot` unless it is of `regions`' current region.
-fn prune_region(slot: &mut Option<(u64, egui::TextureHandle)>, regions: &Regions) {
-    let current = regions.region.as_ref().map(|(buf, _)| buf.generation());
+/// Drops the texture in `slot` unless it is of the `current` region.
+fn prune_region(
+    slot: &mut Option<(u64, egui::TextureHandle)>,
+    current: Option<&(RgbBuffer, [f32; 4])>,
+) {
+    let current = current.map(|(buf, _)| buf.generation());
     if slot.as_ref().map(|(g, _)| *g) != current {
         *slot = None;
     }
@@ -295,7 +311,7 @@ mod tests {
         // and a second adapter seeing an already-consumed buffer returns None
         // instead of panicking.
         let mut screen_buf = RgbBuffer::from_rgb_image(&im);
-        let screen_key = (p1.id, p1.path.clone(), 512, 0);
+        let screen_key = (p1.id, p1.path.clone(), [512, 512], 0);
         let screen_id = gpu
             .screen_texture(&ctx, &screen_key, &mut screen_buf)
             .expect("initial screen upload")

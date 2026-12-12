@@ -129,10 +129,33 @@ impl Zoom {
     /// Screen rectangle of a whole photo of `size` image pixels laid out in `area`:
     /// fitted in Fit, otherwise `level` screen pixels per image pixel around `pan`,
     /// centred when smaller than `area`. `ppp` is pixels per point.
+    ///
+    /// A photo larger than the view fits at the size its Fit render comes out at
+    /// ([`crate::develop::quality::fit_size`]), with its corner on a whole screen
+    /// pixel, so the render is drawn one texel to one pixel. Off by a fraction of a
+    /// pixel in place or size, it would be softened throughout, as linear filtering
+    /// averages neighbouring pixels.
     pub fn photo_rect(&self, area: Rect2, size: [f32; 2], ppp: f32) -> Rect2 {
         if !self.on {
             let k = (area.width() / size[0]).min(area.height() / size[1]);
-            return Rect2::from_center_size(area.center(), [size[0] * k, size[1] * k]);
+            // A photo no larger than the view is scaled up to fill it.
+            let reduced = ppp > 0. && k * ppp < 1.;
+            if !reduced {
+                return Rect2::from_center_size(area.center(), [size[0] * k, size[1] * k]);
+            }
+            let (w, h) = crate::develop::quality::fit_size(
+                size[0].round() as u32,
+                size[1].round() as u32,
+                [(area.width() * ppp) as u32, (area.height() * ppp) as u32],
+            );
+            let drawn = [w as f32 / ppp, h as f32 / ppp];
+            let center = area.center();
+            let snap = |v: f32| (v * ppp).round() / ppp;
+            let min = [
+                snap(center[0] - drawn[0] / 2.),
+                snap(center[1] - drawn[1] / 2.),
+            ];
+            return Rect2::from_min_size(min, drawn);
         }
         let scale = self.level / ppp;
         let size = [size[0] * scale, size[1] * scale];

@@ -8,7 +8,11 @@ use crate::app::Module;
 use crate::app::develop::state::Tool;
 use crate::app::ui::design::{Tone, radius};
 use crate::app::{Editor, history::Step, ui::theme};
-use crate::develop::targeted::{DRAG_RATE, HslChannel, Target, TargetSample, TargetWeights};
+use crate::color::curve::MAX_POINTS;
+use crate::develop::targeted::{
+    CurveMode, DRAG_RATE, HslChannel, Target, TargetAction, TargetSample, TargetWeights,
+    curve_input_value,
+};
 use crate::model::recipe::Recipe;
 use crate::model::recipe::Treatment;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
@@ -19,6 +23,8 @@ use rawmakase_cancel::Cancel;
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) struct TargetDrag {
     target: Target,
+    /// Which curve in the Tone Curve panel was open when the drag started.
+    curve_mode: CurveMode,
     /// Where it started, in the photo's screen rectangle (0–1).
     at: [f32; 2],
     /// The edit when it started, which the sliders move from.
@@ -27,9 +33,23 @@ pub(in crate::app) struct TargetDrag {
     last: Recipe,
     /// Points dragged up (down is negative).
     travel: f32,
-    /// How the drag is shared among the sliders, once the sample is in.
-    weights: Option<TargetWeights>,
+    /// How the drag moves its controls, once the sample is in.
+    action: Option<TargetAction>,
+    /// For a Tone Curve drag, the sampled pixel's input on `curve_mode`'s curve
+    /// (0–1), once the sample is in. The panel marks it there for the whole drag,
+    /// wherever the pointer goes.
+    grabbed: Option<f32>,
     pointer: Pointer,
+}
+
+/// A Tone Curve drag under way, as the panel shows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app) struct CurveGrab {
+    /// The curve that was open when the drag started.
+    pub(in crate::app) mode: CurveMode,
+    /// The grabbed pixel's input on that curve, 0–1.
+    pub(in crate::app) input: f32,
+    pub(in crate::app) action: TargetAction,
 }
 
 /// Whether the drag's button is still down.
@@ -42,13 +62,21 @@ enum Pointer {
 impl TargetDrag {
     /// The sliders the drag moves, for the panel to highlight, once known.
     pub(in crate::app) fn weights(&self) -> Option<&TargetWeights> {
-        self.weights.as_ref().filter(|w| !w.is_empty())
+        self.action.as_ref().and_then(TargetAction::weights)
     }
 }
 
 impl Editor {
+    /// Which curve is open in the Tone Curve panel.
+    pub(in crate::app) fn active_curve_mode(&self) -> CurveMode {
+        if self.view.parametric_curve {
+            CurveMode::Parametric
+        } else {
+            CurveMode::Point(self.view.selected_curve.min(3))
+        }
+    }
     /// Opens the tool for `target`, or puts it away when it is open, and shows the
-    /// sliders it moves.
+    /// controls it moves.
     pub(in crate::app) fn toggle_targeted(&mut self, target: Target) {
         if !self.targeted_available(target) {
             let text: String = match target {
@@ -60,7 +88,8 @@ impl Editor {
         }
         self.view.toggle(Tool::Targeted(target));
         match target {
-            Target::ToneCurve => self.view.parametric_curve = true,
+            // Keep whichever curve (Parametric or Point, and its channel) is open.
+            Target::ToneCurve => {}
             Target::Hsl(channel) => {
                 self.view.mixer_tab = crate::app::develop::state::MixerTab::Mixer;
                 self.view.mixer_color = false;
@@ -82,12 +111,12 @@ impl Editor {
             Target::BlackWhite => black_white,
         }
     }
-    /// Whether the sliders `target` moves are on show: the parametric curve, or the
-    /// HSL view with its channel.
+    /// Whether the controls `target` moves are on show: either curve in the Tone
+    /// Curve panel, or the HSL view with its channel.
     fn targeted_shown(&self, target: Target) -> bool {
         let v = &self.view;
         match target {
-            Target::ToneCurve => v.parametric_curve,
+            Target::ToneCurve => true,
             Target::Hsl(channel) => {
                 v.mixer_tab == crate::app::develop::state::MixerTab::Mixer
                     && !v.mixer_color
@@ -116,12 +145,11 @@ impl Editor {
             Tool::Targeted(target) => Some(target),
             _ => None,
         };
-        if self
-            .view
-            .targeted
-            .as_ref()
-            .is_some_and(|d| Some(d.target) != current)
-        {
+        let curve_mode = self.active_curve_mode();
+        if self.view.targeted.as_ref().is_some_and(|d| {
+            Some(d.target) != current
+                || (d.target == Target::ToneCurve && d.curve_mode != curve_mode)
+        }) {
             self.view.targeted = None;
             self.core.document.targeted_pick.invalidate();
         }
@@ -165,11 +193,13 @@ impl Editor {
     fn start_targeted_drag(&mut self, target: Target, at: [f32; 2]) {
         self.view.targeted = Some(TargetDrag {
             target,
+            curve_mode: self.active_curve_mode(),
             at,
             start: self.core.document.edit.recipe().clone(),
             last: self.core.document.edit.recipe().clone(),
             travel: 0.,
-            weights: None,
+            action: None,
+            grabbed: None,
             pointer: Pointer::Down,
         });
         let Some(im) = self.core.document.full().cloned() else {
@@ -223,13 +253,13 @@ impl Editor {
             return;
         }
         drag.travel += up;
-        if let Some(weights) = drag.weights.filter(|w| !w.is_empty()) {
+        if let Some(action) = drag.action.filter(|a| !a.is_empty()) {
             let start = drag.start.clone();
             let amount = drag.travel * DRAG_RATE;
             let mut draft = self.core.document.edit.recipe().clone();
-            weights.apply(&start, amount, &mut draft);
+            action.apply(&start, amount, &mut draft);
             if draft != *self.core.document.edit.recipe() {
-                let (name, value) = weights.step(&draft);
+                let (name, value) = action.step(&draft);
                 self.edit_gesture(
                     crate::app::develop::gestures::id::TARGETED_DRAG,
                     crate::app::develop::gestures::HoldKind::Pointer,
@@ -251,7 +281,7 @@ impl Editor {
     /// one still waiting is finished when the sample arrives.
     fn release_targeted(&mut self) {
         match &mut self.view.targeted {
-            Some(drag) if drag.weights.is_none() => drag.pointer = Pointer::Released,
+            Some(drag) if drag.action.is_none() => drag.pointer = Pointer::Released,
             _ => {
                 self.view.targeted = None;
                 self.release_gesture(crate::app::develop::gestures::id::TARGETED_DRAG);
@@ -288,25 +318,34 @@ impl Editor {
                 return;
             }
         };
-        let weights = TargetWeights::new(drag.target, &sample, sampled);
-        if weights.is_empty() {
-            self.core
+        let action = TargetAction::new(drag.target, drag.curve_mode, &sample, sampled);
+        match action {
+            TargetAction::CurveFull => self.core.messages.warn(format!(
+                "The curve already has {MAX_POINTS} points: drag on a tone near one to move it"
+            )),
+            _ if action.is_empty() => self
+                .core
                 .messages
-                .warn("Nothing to adjust there: drag over a colored area");
+                .warn("Nothing to adjust there: drag over a colored area"),
+            _ => {}
         }
-        drag.weights = Some(weights);
+        drag.action = Some(action);
+        drag.grabbed = (drag.target == Target::ToneCurve)
+            .then(|| curve_input_value(sample.curve_input, drag.curve_mode, sampled));
         if drag.pointer == Pointer::Released {
             let drag = self.view.targeted.take().expect("checked above");
             if drag.travel != 0.
-                && !weights.is_empty()
+                && !action.is_empty()
                 && *self.core.document.edit.recipe() == drag.start
             {
                 let mut adjusted = drag.start.clone();
-                weights.apply(&drag.start, drag.travel * DRAG_RATE, &mut adjusted);
-                let (name, value) = weights.step(&adjusted);
-                self.change_edit(Some(Step::new(name, value)), |r| {
-                    weights.apply(&drag.start, drag.travel * DRAG_RATE, r);
-                });
+                action.apply(&drag.start, drag.travel * DRAG_RATE, &mut adjusted);
+                if adjusted != drag.start {
+                    let (name, value) = action.step(&adjusted);
+                    self.change_edit(Some(Step::new(name, value)), |r| {
+                        action.apply(&drag.start, drag.travel * DRAG_RATE, r);
+                    });
+                }
             }
         }
     }
@@ -317,6 +356,15 @@ impl Editor {
             .as_ref()
             .and_then(|d| d.weights())
             .copied()
+    }
+    /// A Tone Curve drag whose sample is in, for the panel to mark what it holds.
+    pub(in crate::app) fn targeted_curve_grab(&self) -> Option<CurveGrab> {
+        let d = self.view.targeted.as_ref()?;
+        Some(CurveGrab {
+            mode: d.curve_mode,
+            input: d.grabbed?,
+            action: d.action?,
+        })
     }
 }
 
@@ -567,6 +615,7 @@ mod tests {
     fn a_drag_released_before_its_sample_is_applied_when_it_arrives() {
         let ctx = egui::Context::default();
         let mut e = editor(&ctx);
+        e.view.parametric_curve = true;
         e.toggle_targeted(Target::ToneCurve);
         assert!(e.view.parametric_curve);
         let before = e.core.document.edit.recipe().clone();
@@ -590,6 +639,7 @@ mod tests {
     fn travel_before_the_sample_lands_when_released_without_moving_again() {
         let ctx = egui::Context::default();
         let mut e = editor(&ctx);
+        e.view.parametric_curve = true;
         e.toggle_targeted(Target::ToneCurve);
         e.start_targeted_drag(Target::ToneCurve, [0.75, 0.5]);
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.drag_targeted(25.));
@@ -658,13 +708,14 @@ mod tests {
         assert!(e.view.targeted.is_none());
         e.toggle_targeted(Target::BlackWhite);
         assert_eq!(e.view.tool(), Tool::Targeted(Target::BlackWhite));
-        // Hiding the sliders a tool moves puts it away, and another target drops a
-        // drag still waiting for its sample.
+        // Switching between Parametric and Point curves keeps the Tone Curve
+        // targeted tool open; another target drops a drag still waiting for its sample.
         e.core.document.edit.setup_mut().effects.monochrome = false;
+        e.view.parametric_curve = true;
         e.toggle_targeted(Target::ToneCurve);
         e.view.parametric_curve = false;
         e.keep_targeted_tool();
-        assert_eq!(e.view.tool(), Tool::None);
+        assert_eq!(e.view.tool(), Tool::Targeted(Target::ToneCurve));
         e.toggle_targeted(Target::Hsl(HslChannel::Hue));
         e.view.mixer_adjust = 3;
         e.start_targeted_drag(Target::Hsl(HslChannel::Hue), [0.25, 0.5]);
@@ -702,5 +753,123 @@ mod tests {
         assert_eq!(e.view.tool(), Tool::Targeted(Target::BlackWhite));
         press(&mut e, egui::Key::Escape, egui::Modifiers::NONE);
         assert_eq!(e.view.tool(), Tool::None);
+    }
+
+    /// The Tone Curve marks what a drag took hold of for the whole drag: the
+    /// pixel it started on, not the one the pointer has since moved over.
+    #[test]
+    fn a_tone_curve_drag_holds_the_tone_it_started_on() {
+        let ctx = egui::Context::default();
+        let mut e = editor(&ctx);
+        e.view.parametric_curve = true;
+        e.toggle_targeted(Target::ToneCurve);
+        let grabbed_at = |e: &mut Editor, at: [f32; 2]| {
+            e.start_targeted_drag(Target::ToneCurve, at);
+            wait_for_sample(&ctx, e);
+            e.targeted_curve_grab().expect("the sample is in")
+        };
+        let left = grabbed_at(&mut e, [0.25, 0.5]).input;
+        e.release_targeted();
+        let grab = grabbed_at(&mut e, [0.75, 0.5]);
+        assert_eq!(grab.mode, CurveMode::Parametric);
+        assert!((grab.input - left).abs() > 0.05, "{} {left}", grab.input);
+        // The pointer moves over the other half as the drag goes on.
+        e.view.readout.at = Some([0.25, 0.5]);
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.drag_targeted(-25.));
+        assert_eq!(e.targeted_curve_grab().map(|g| g.input), Some(grab.input));
+        e.release_targeted();
+        assert_eq!(e.targeted_curve_grab(), None);
+    }
+
+    /// A full point curve with no point near the photo's tone says so and moves
+    /// nothing, not the point nearest where a new one would go.
+    #[test]
+    fn a_full_point_curve_moves_nothing_far_from_its_points() {
+        let ctx = egui::Context::default();
+        let mut e = editor(&ctx);
+        e.core.document.edit.setup_mut().curve.points = (0..MAX_POINTS - 1)
+            .map(|i| i as f32 / 255.)
+            .chain([1.])
+            .map(|x| [x, x])
+            .collect();
+        let before = e.core.document.edit.recipe().clone();
+        e.toggle_targeted(Target::ToneCurve);
+        e.start_targeted_drag(Target::ToneCurve, [0.75, 0.5]);
+        wait_for_sample(&ctx, &mut e);
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.drag_targeted(-40.));
+        e.release_targeted();
+        assert_eq!(*e.core.document.edit.recipe(), before);
+        assert!(
+            e.core.messages.line().contains("already has 32 points"),
+            "{}",
+            e.core.messages.line()
+        );
+    }
+
+    #[test]
+    fn targeted_tone_curve_keeps_point_curve_and_edits_active_channel() {
+        let ctx = egui::Context::default();
+        let mut e = editor(&ctx);
+        // Point curve (RGB) is open by default; clicking TAT must not switch to Parametric.
+        assert!(!e.view.parametric_curve);
+        assert_eq!(e.view.selected_curve, 0);
+        e.toggle_targeted(Target::ToneCurve);
+        assert!(!e.view.parametric_curve);
+        assert_eq!(e.view.tool(), Tool::Targeted(Target::ToneCurve));
+
+        // Drag up on the gray right half: adds a point on the RGB curve and lifts it.
+        let before = e.core.document.edit.recipe().clone();
+        e.start_targeted_drag(Target::ToneCurve, [0.75, 0.5]);
+        wait_for_sample(&ctx, &mut e);
+        assert!(
+            e.targeted_curve_grab()
+                .and_then(|g| g.action.point_curve())
+                .is_some()
+        );
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.drag_targeted(25.));
+        e.release_targeted();
+
+        let r = e.core.document.edit.recipe().clone();
+        assert_eq!(r.curve.points.len(), 3, "{:?}", r.curve.points);
+        let added = r.curve.points[1];
+        assert!(added[1] > added[0] + 0.08, "point lifted: {added:?}");
+        assert_eq!(r.effects.parametric, [0.; 4]);
+        assert_eq!(r.effects.channels, before.effects.channels);
+        let (steps, applied) = e.core.document.edit.history().steps();
+        assert_eq!(applied, 1);
+        assert_eq!(steps[0].name, "Point Curve");
+        assert!(steps[0].value.starts_with("RGB "), "{}", steps[0].value);
+
+        // Dragging again at the same spot moves that existing point rather than adding another.
+        e.start_targeted_drag(Target::ToneCurve, [0.75, 0.5]);
+        wait_for_sample(&ctx, &mut e);
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.drag_targeted(-25.));
+        e.release_targeted();
+        let r2 = e.core.document.edit.recipe();
+        assert_eq!(r2.curve.points.len(), 3, "{:?}", r2.curve.points);
+        assert!(
+            (r2.curve.points[1][1] - added[0]).abs() < 2. / 255.,
+            "{:?} vs {:?}",
+            r2.curve.points[1],
+            added
+        );
+
+        // Switching to the Red channel keeps TAT active and edits only the Red curve.
+        e.view.selected_curve = 1;
+        e.keep_targeted_tool();
+        assert_eq!(e.view.tool(), Tool::Targeted(Target::ToneCurve));
+        let rgb_before = e.core.document.edit.recipe().curve.clone();
+        e.start_targeted_drag(Target::ToneCurve, [0.25, 0.5]);
+        wait_for_sample(&ctx, &mut e);
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.drag_targeted(25.));
+        e.release_targeted();
+        let r3 = e.core.document.edit.recipe();
+        assert_eq!(r3.curve, rgb_before);
+        assert_eq!(r3.effects.channels[0].points.len(), 3);
+        assert_eq!(r3.effects.channels[1].points.len(), 2);
+        assert_eq!(r3.effects.channels[2].points.len(), 2);
+        let (steps, applied) = e.core.document.edit.history().steps();
+        assert_eq!(applied, 3);
+        assert!(steps[2].value.starts_with("Red "), "{}", steps[2].value);
     }
 }

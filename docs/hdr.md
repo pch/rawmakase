@@ -657,11 +657,14 @@ as those do: a mask over the whole frame renders the global slider's master
 (`develop::quality::hdr` tests). Range masks (Color Range, Luminance Range)
 select from the SDR rendition, as the mask overlay shows them, so the master adjusts
 the pixels its SDR rendition adjusts. In Camera Raw 18.7's HDR renders of a
-whole-frame mask on synthetic patches, a mask's Exposure, Shadows and Texture render as
-their global sliders do (median 0.000–0.039 stop), and Temp is a gain of the scene at
-every level. RAWmakase's mask Exposure matches Camera Raw's to 0.001 stop and Texture
-to the global slider's own error (0.027); mask Shadows is 0.061 stop off, twice the
-global slider's 0.030, and Temp's strength is SDR's, as far from Camera Raw's in SDR.
+whole-frame mask on synthetic patches, a mask's Exposure and Texture render as their
+global sliders do (median 0.000–0.001 stop), its Shadows +50 is 0.039 stop from the
+global +50 (Camera Raw's mask curve, below), and Temp is a gain of the scene at every
+level. RAWmakase's mask Exposure matches Camera Raw's to 0.001 stop and Texture
+to the global slider's own error (0.027). Its mask Shadows was 0.061 stop off, twice the
+global slider's 0.030, for want of Camera Raw's mask curve, which it now takes
+(`masks::local::mask_tone`, below). Temp's strength is SDR's, as far from Camera Raw's
+in SDR.
 
 A mask's own operators render in the master where Camera Raw's HDR render of them
 was measured and RAWmakase's comes as close to it as its SDR render comes to Camera
@@ -685,6 +688,12 @@ Raw's SDR one ([record](records/hdr-stage1-results.md#masks)):
   shape (`scene_tone::global`'s `HDR_MASK_WHITES_SHAPE`) times 0.874 of the largest
   change SDR's mask curve makes at that setting, still rising at 16 times white where
   SDR's curve falls.
+- **Highlights**: the global slider's operator (the saturating lift for positive, the
+  SDR rule's pull for negative), at the mask's value through Camera Raw's mask curve
+  (`masks::local::mask_tone`, which a mask's Shadows takes too: ±25, ±50 and ±75 apply
+  about 0.32, 0.59 and 0.81 of ±100), in SDR and HDR; the mask's Amount scales the value
+  before the curve and a partial weight after it
+  ([record](records/hdr-stage1-results.md#mask-highlights)).
 
 Blacks and Hue in an active mask refuse the master by name ("A mask's
 Blacks …"), and so does Saturation above +50. Camera Raw's HDR mask Blacks
@@ -692,9 +701,7 @@ Blacks …"), and so does Saturation above +50. Camera Raw's HDR mask Blacks
 than its SDR one. SDR's mask Saturation brightens saturated colors (×1.11 in value at
 +50, Camera Raw's ×1.004), which white's clip hides in SDR; the master's own operator
 misses above white at +75 and +100 on six photos. Hue is SDR's Oklab
-rotation, further from Camera Raw above white than the SDR rendition is below it. A mask's
-Highlights is refused too: the global slider's HDR rendering was measured without
-masks. A mask's Clarity renders where, with the photo's own and a look's, every
+rotation, further from Camera Raw above white than the SDR rendition is below it. A mask's Clarity renders where, with the photo's own and a look's, every
 pixel stays from 0 to +50, the global slider's range: it adds to the photo's in the
 global slider's stage. The check is conservative, taking each mask's Clarity at its
 Amount as reaching every pixel. A mask's Dehaze renders from 0 up to +100 with the
@@ -714,7 +721,7 @@ print, [negative conversion](negative-conversion.md#limits)), Whites above
 +50, Refine Saturation below 50%, a point curve (the master's or a
 channel's) whose last point is left of white and which, continued from it, passes 1.06
 at white in the curve's encoding (`hdr_curve::LEFT_END_MEASURED`), Clarity beyond ±50, Dehaze below −50, a darkening vignette's Highlights,
-a mask's Blacks, Hue or Highlights, a mask's Saturation above +50, a mask's Clarity outside 0 to +50 with the photo's own, a mask's negative Dehaze or Dehaze above +100 with the photo's own, a look that sets any of these ("Clarity beyond ±50, which the look sets, …"; Adobe
+a mask's Blacks or Hue, a mask's Saturation above +50, a mask's Clarity outside 0 to +50 with the photo's own, a mask's negative Dehaze or Dehaze above +100 with the photo's own, a look that sets any of these ("Clarity beyond ±50, which the look sets, …"; Adobe
 Vivid's Clarity +10 and Adobe Landscape's Highlights −12 render), and ordinary tone curves unlike the measured family. The edit stays valid and keeps HDR on, so nothing is downgraded:
 its SDR rendition renders all of it, and the reason is shown where the master is
 asked for.

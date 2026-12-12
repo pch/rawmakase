@@ -122,25 +122,32 @@ impl ToneCurve {
     /// Moves point `i` to `p`, kept between its neighbours' inputs (an end
     /// point keeps its input unless the curve is natural); false, with
     /// nothing changed, when there is no point `i`.
+    ///
+    /// The input stays at least 0.0005 from each neighbour's. Where the
+    /// neighbours leave less room than that (which [`Self::validate`]'s
+    /// [`MIN_INPUT_SPACING`] allows), the point can still move towards that
+    /// room but no further than its own input, which is already valid.
     pub fn move_point(&mut self, i: usize, p: [f32; 2]) -> bool {
         if i >= self.points.len() {
             return false;
         }
         let last = self.points.len() - 1;
+        let own = self.points[i][0];
+        let between = |lo: f32, hi: f32| p[0].clamp(lo.min(own), hi.max(own));
         let x = if i == 0 {
             if self.natural {
-                p[0].clamp(0., self.points[1][0] - 0.0005)
+                between(0., self.points[1][0] - 0.0005)
             } else {
                 0.
             }
         } else if i == last {
             if self.natural {
-                p[0].clamp(self.points[last - 1][0] + 0.0005, 1.)
+                between(self.points[last - 1][0] + 0.0005, 1.)
             } else {
                 1.
             }
         } else {
-            p[0].clamp(
+            between(
                 self.points[i - 1][0] + 0.0005,
                 self.points[i + 1][0] - 0.0005,
             )
@@ -510,6 +517,50 @@ fn refine(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Neighbours closer than `move_point`'s 0.0005 margin, which `validate`
+    /// allows, leave the point movable towards the room there is and keep the
+    /// curve valid; they don't panic.
+    #[test]
+    fn moving_a_point_between_close_neighbours_keeps_the_curve_valid() {
+        let dense = |points: Vec<[f32; 2]>| {
+            let curve = ToneCurve {
+                points,
+                smooth: true,
+                natural: true,
+            };
+            curve.validate().unwrap();
+            curve
+        };
+        let cases = [
+            // Interior: neighbours 0.00099 apart.
+            (
+                dense(vec![
+                    [0., 0.],
+                    [0.5, 0.5],
+                    [0.500495, 0.6],
+                    [0.50099, 0.7],
+                    [1., 1.],
+                ]),
+                2,
+            ),
+            // The black end, with the next point 0.000495 in.
+            (dense(vec![[0., 0.], [0.000495, 0.1], [1., 1.]]), 0),
+            // The white end, with the point before it 0.000495 short.
+            (dense(vec![[0., 0.], [0.999505, 0.9], [1., 1.]]), 2),
+        ];
+        for (curve, i) in cases {
+            for x in [0., 0.5, 1.] {
+                let mut moved = curve.clone();
+                assert!(moved.move_point(i, [x, 0.3]));
+                moved.validate().unwrap();
+                assert_eq!(moved.points[i][1], 0.3);
+            }
+            // A vertical drag keeps the point's own input.
+            let mut lifted = curve.clone();
+            lifted.move_point(i, [curve.points[i][0], 0.3]);
+            assert_eq!(lifted.points[i][0], curve.points[i][0]);
+        }
+    }
     #[test]
     fn a_table_serializes_as_its_samples_and_reads_back_only_whole() {
         let lut = CurveLut::from_fn(|i| i as f32 / 4096.);

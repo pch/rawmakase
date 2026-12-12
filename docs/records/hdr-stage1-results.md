@@ -2046,11 +2046,12 @@ patches (and ΔE_ITP means):
 | Saturation +50 | 0.059 (10.6) | refused | |
 | Highlights −50 | 0.115 (8.1) | refused | |
 
-- A mask's Exposure, Shadows and Texture are their global sliders in Camera Raw's
-  HDR render too. RAWmakase's mask renders Exposure to 0.001 stop and Texture to the
+- A mask's Exposure and Texture are their global sliders in Camera Raw's HDR render
+  too, and its Shadows nearly (0.039 stop at +50, the mask curve). RAWmakase's mask renders Exposure to 0.001 stop and Texture to the
   global operator's own error (Texture's flat patches carry the global Texture's
   error); its Shadows is 0.061 stop off, twice the global slider's 0.030 (Camera Raw's
-  own mask and global Shadows differ by 0.039).
+  own mask and global Shadows differ by 0.039): Camera Raw's mask curve, which
+  RAWmakase's mask Shadows takes since 2026-12-11 ([Mask Highlights](#mask-highlights)).
 - A mask's Temp is a gain of the scene in Camera Raw's HDR render, the same from 0.01
   to 8 times white (red ×1.12, blue ×0.84 at +30), as RAWmakase renders it; RAWmakase's
   local Temp is weaker (red ×1.015, blue ×0.92), as in SDR, where its mask is 0.064
@@ -2274,6 +2275,109 @@ at +60 to 1.1 at +100 (`scene_tone::hdr_mask_dehaze`), so everything that render
 before renders as it did. Mask Saturation above +50 stays refused. SDR renders don't
 change (the six photos' and the patches' SDR renders and SDR renditions of every mask
 Saturation and Dehaze capture and of global Dehaze, 114 of 114 renders and 114 of 114 renditions, bit-identical to `main`'s).
+
+### Mask Highlights
+
+Measured 2026-12-11 after global Highlights came to render at both signs. Lightroom
+Classic 16.0.1 (Camera Raw 19.0.1) rendered the 13 public photos (Adobe Standard, HDR
+limit 4 and SDR) with a mask over the whole frame (a linear gradient whose full end lies
+beyond the top edge, as `scripts/corpus/scene-tone-tables.py` writes) at Highlights ±25,
+±50, ±75 and ±100, and with a gradient rising across the frame, from the bottom edge to
+the top, at ±100.
+
+**The mask is the global slider through a curve.** At ±100 Camera Raw's mask renders its
+global ±100 exactly (0.000 stop apart above and below white, HDR and SDR). Below white,
+where its global Highlights is linear in the slider, the mask's effect over its ±100
+effect is the share of the global slider it applies, the same on every photo (their
+middle half within 0.002), in HDR and SDR and at both signs:
+
+| Mask value | ±25 | ±50 | ±75 | ±100 |
+| --- | --- | --- | --- | --- |
+| Share of the global ±100 | 0.318 | 0.586 | 0.811 | 1 |
+
+`s·(1 + 0.35·(1 − |s|))` passes within 0.005 of those points and rises throughout
+(`masks::local::mask_tone`). **A partial weight scales it after the curve**: down the gradient, in ten bands from full weight to none, Camera Raw's effect
+over its whole-frame ±100's is RAWmakase's linear weighting's within 0.011 on average,
+against 0.034 for the curve taken after the weight.
+
+RAWmakase's mask rendered its global slider at the mask's own value, the same at ±100
+and short at the others. With the curve (measured with the cubic through the points,
+`s + 0.344·s(1 − s) − 0.075·s(1 − s)(s − ½)`, within 0.005 of the curve above), in SDR
+and HDR (effect error, median / p95, HDR
+above white; SDR below white, the rule's bar, in brackets):
+
+| Mask | Validation, before | Validation, with the curve | Holdout, before | Holdout, with the curve |
+| --- | --- | --- | --- | --- |
+| +25 | 0.083 / 0.191 (0.014 / 0.051) | 0.063 / 0.191 (0.010 / 0.032) | 0.105 / 0.157 (0.009 / 0.047) | 0.046 / 0.131 (0.011 / 0.033) |
+| −25 | 0.055 / 0.148 (0.017 / 0.065) | 0.032 / 0.101 (0.012 / 0.037) | 0.065 / 0.080 (0.008 / 0.059) | 0.058 / 0.078 (0.007 / 0.032) |
+| +50 | 0.106 / 0.269 (0.023 / 0.063) | 0.076 / 0.190 (0.017 / 0.056) | 0.225 / 0.366 (0.016 / 0.060) | 0.084 / 0.228 (0.021 / 0.061) |
+| −50 | 0.066 / 0.202 (0.028 / 0.105) | 0.058 / 0.179 (0.023 / 0.071) | 0.076 / 0.101 (0.015 / 0.099) | 0.095 / 0.140 (0.013 / 0.061) |
+| +75 | 0.121 / 0.313 (0.028 / 0.075) | 0.109 / 0.262 (0.024 / 0.075) | 0.202 / 0.306 (0.025 / 0.078) | 0.083 / 0.207 (0.028 / 0.084) |
+| −75 | 0.099 / 0.212 (0.036 / 0.118) | 0.079 / 0.232 (0.032 / 0.104) | 0.110 / 0.131 (0.021 / 0.112) | 0.127 / 0.190 (0.018 / 0.088) |
+
+±100 is the global slider's (validation +100 0.119 / 0.273, −100 0.097 / 0.269), and the
+gradient at ±100 is unchanged by the curve (validation +100 0.089 / 0.244, −100 0.060 /
+0.252; holdout 0.131 / 0.206 and 0.105 / 0.167). HDR below white is within 0.003 stop of
+SDR. The curve takes 9 of the 12 partial values closer to Camera Raw above white and
+tightens SDR's bar on most; the holdout's −50 and −75 move 0.02 stop the other way, the
+global negative rule's own miss. Above white the mask stays 2 to 8 times SDR's error
+below white, as the global slider does.
+
+**Decision, 2026-12-11: a mask's Highlights renders in the HDR master, as the global
+slider through Camera Raw's mask curve, in SDR too** ([Decisions](#decisions)).
+
+**A mask's Shadows takes the same curve (2026-12-11).** Lightroom Classic rendered a
+whole-frame mask's Shadows at ±25 to ±100, and the global Shadows at ±50 and ±100, on
+13 public photos in SDR (in HDR on three, below). The global Shadows is linear in its slider below white (±50 is
+0.494 and 0.510 of ±100); the mask's effect over its ±100's, below white where the
+mask's ±100 moves a pixel by 0.05 stop or more, medians over the photos (middle half
+within 0.004):
+
+| Mask value | ±25 | ±50 | ±75 |
+| --- | --- | --- | --- |
+| Shadows, negative | 0.311 | 0.578 | 0.806 |
+| Shadows, positive | 0.328 | 0.597 | 0.818 |
+| Highlights | 0.318 | 0.586 | 0.811 |
+| `s·(1 + 0.35·(1 − s))` | 0.316 | 0.588 | 0.816 |
+
+The mask's +100 is the global +100 (0.014 stop apart); its −100 is 0.108 stop from the
+global −100, a gap the curve leaves. RAWmakase's mask Shadows, its global slider at the
+mask's value, through the curve (SDR effect error below white, median / p95, medians over
+the 13 photos; the global slider's own at the same value in brackets):
+
+| Mask | Before | With the curve |
+| --- | --- | --- |
+| −100 | 0.096 / 1.153 | 0.096 / 1.153 (0.059 / 0.378) |
+| −75 | 0.093 / 0.927 | 0.077 / 0.871 |
+| −50 | 0.088 / 0.682 | 0.057 / 0.596 (0.030 / 0.181) |
+| −25 | 0.061 / 0.359 | 0.032 / 0.276 |
+| +25 | 0.066 / 0.300 | 0.026 / 0.227 |
+| +50 | 0.085 / 0.469 | 0.045 / 0.381 (0.031 / 0.256) |
+| +75 | 0.078 / 0.563 | 0.056 / 0.473 |
+| +100 | 0.066 / 0.536 | 0.066 / 0.536 (0.057 / 0.458) |
+
+Every partial value comes closer, the ±25s to the global slider's own error. The curve
+also accounts for the [Masks](#masks) probe's gap: Camera Raw's mask Shadows +50 is its
+global +59. One function, `masks::local::mask_tone`, maps both sliders.
+
+**HDR, a mask's Amount and overlapping masks (2026-12-11).** Lightroom Classic rendered
+three of the photos (the Z 8's, the Z f's and the A7R III's) with a whole-frame mask's
+Shadows at ±50 and ±100 in HDR, and in SDR at ±100 with the mask's Amount at 50 and as two
+identical whole-frame masks at ±25 each. Below white:
+
+- In HDR the mask's ±50 applies 0.576–0.582 and 0.596–0.602 of its ±100, as in SDR.
+- At Amount 50 the mask's ±100 renders as its ±50 (0.576–0.582 and 0.601–0.602 of its
+  ±100): Camera Raw scales the slider by the Amount before its curve. So does RAWmakase
+  since (`LocalDeltas::delta`); it had applied 0.5 of ±100. Effect error, median over the
+  photos, at −100 and +100: 0.168 and 0.137 before, 0.116 and 0.097 after, each photo's
+  now its mask ±50's.
+- Two overlapping ±25 masks render as one ±50 mask (the same shares to the third
+  decimal): Camera Raw adds overlapping masks' values before its curve. RAWmakase curves
+  each mask's and adds them, 0.63 of ±100 where both reach in full, since a soft mask's
+  weight scales after the curve (the gradient above): a sum before the curve would need
+  each pixel's coverage beside its summed value. On these photos the 0.04 more lands
+  closer to Camera Raw's render (0.090 and 0.071, against 0.116 and 0.097 for one ±50
+  mask), RAWmakase's mask Shadows falling short of Camera Raw's there.
 
 ### The last refusals on photos (2026-11-13)
 
@@ -2501,6 +2605,11 @@ stay refused.
   the photo's own exposure and below white it is SDR's
   ([Highlights and Shadows](#highlights-and-shadows)). As for positive Highlights, a
   master refused for it loses more than it renders wrong.
+- **A mask's Highlights renders though it misses that rule** (2026-12-11). Camera Raw's
+  mask is its global slider through a curve, so RAWmakase's renders that operator, with
+  the global slider's errors above white (2 to 8 times SDR's below it), and below white
+  it is SDR's ([Mask Highlights](#mask-highlights)). A mask's Shadows takes the same
+  curve.
 - **The SDR rendition is the edit with HDR off.** Camera Raw's own is a local tone
   map of the HDR master ([SDR rendition](#sdr-rendition)); the SDR rendition sliders
   never change the master, which renders with them; the SDR rendition doesn't render

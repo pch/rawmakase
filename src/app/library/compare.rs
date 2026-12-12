@@ -724,7 +724,7 @@ impl<
             // An error come in since the last frame counts too, and one
             // still on its way would come in after the rebuild.
             pane.regions.poll();
-            let failing = pane.regions.error.is_some() || pane.regions.pending;
+            let failing = pane.regions.error.is_some() || pane.regions.pending();
             if pane.regions.photo == Some(id) && failing {
                 pane.regions.release();
             }
@@ -889,7 +889,7 @@ impl<
                 );
                 match &pane.regions.error {
                     Some(e) => Some(format!("Zoom unavailable: {e}")),
-                    None if pane.regions.pending || at.is_none() => Some("Loading…".to_owned()),
+                    None if pane.regions.pending() || at.is_none() => Some("Loading…".to_owned()),
                     None => None,
                 }
             }

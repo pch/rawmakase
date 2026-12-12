@@ -35,8 +35,9 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # Budget ceiling for `rawmakase-app`'s owned public items; tightened to the
 # measured count (+ small cross-platform margin for OS-specific `platform`
 # items) so it acts as a ratchet as internal submodules narrow behind frontend
-# adapters.
-APP_ITEM_BUDGET = 4245
+# adapters. Raised for extension filters and the Loupe magnifier's own lane on
+# the zoom reader (`Regions::lens`, `request_lens` and `release_lens`).
+APP_ITEM_BUDGET = 4249
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (

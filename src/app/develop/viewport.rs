@@ -382,6 +382,10 @@ impl Editor {
             && self.view.compare == before_after::Compare::CameraThumbnail
         {
             self.camera_thumbnail_ui(ui, whole);
+            // No lens over the camera's thumbnail, and no cue in its place.
+            if self.view.magnifier.on && (response.hovered() || response.dragged()) {
+                crate::app::view::magnifier::hide_cue(ui.ctx());
+            }
             self.reference_sample_points(ui);
             // The reference's panel beside it renders as beside the edit.
             if self.two_up() {
@@ -469,9 +473,13 @@ impl Editor {
         // zooming and panning scale images that are already there instead of showing
         // a stale region alone until the next render lands.
         let now = ui.input(|i| i.time);
-        let target = match &zoomed {
-            Some(g) => self.photo_rect(area, g, ppp),
-            None => {
+        let target = match (&zoomed, &geometry) {
+            // At Fit, the photo is laid out from the image its render is sized
+            // from, so it is drawn at the render's size: a half-size decode,
+            // cropped, can round to another shape than the photo's own size does.
+            (Some(_), Some(g)) if !self.view.zoom.on => self.photo_rect(area, g, ppp),
+            (Some(g), _) => self.photo_rect(area, g, ppp),
+            (None, _) => {
                 let size = texture.size_vec2();
                 let k = (available.x / size.x).min(available.y / size.y);
                 Rect::from_center_size(area.center(), size * k)
@@ -499,14 +507,15 @@ impl Editor {
                     from.max.lerp(target.max, ease),
                 )
             }
-            // Zoomed in, the photo sits on whole screen pixels: at 1.5x scaling a
-            // pointer step is a pixel and a half, and a photo drawn between
-            // pixels softens every other frame of a drag.
-            None if self.view.zoom.on => {
+            // At rest the photo sits on whole screen pixels. Drawn between pixels,
+            // linear filtering averages each pair of neighbours: a Fit centred in a
+            // view with an odd number of pixels to spare would look soft, and at
+            // 1.5x scaling, where a pointer step is a pixel and a half, a slow drag
+            // would soften every other frame.
+            None => {
                 let snap = |v: f32| (v * ppp).round() / ppp;
                 target.translate(Pos2::new(snap(target.min.x), snap(target.min.y)) - target.min)
             }
-            None => target,
         };
         self.view.shown_rect = Some(rect);
         crate::app::shell::lights::light(ui.ctx(), rect.intersect(panes.after.clip));
@@ -824,16 +833,19 @@ impl Editor {
                 egui::CursorIcon::ZoomIn
             });
         }
-        // The magnifier over the fitted edit, in Develop or the Library's Loupe,
-        // when no tool owns the pointer.
-        if self.view.magnifier.on
-            && !self.view.zoom.on
-            && self.view.zoom_anim.is_none()
+        // The magnifier over the edit at any zoom, in Develop or the Library's
+        // Loupe, when no tool owns the pointer and it isn't on the minimap.
+        // Where the view keeps the pointer for something else, the cue beside
+        // the pointer stays away too.
+        let lens_free = self.view.zoom_anim.is_none()
             && self.view.compare == before_after::Compare::Off
             && self.view.is(Tool::None)
-            && !response.dragged()
-        {
+            && !response.dragged();
+        if self.view.magnifier.on && lens_free && !on_minimap {
             self.magnifier_ui(ui, response.hover_pos(), rect);
+        } else if self.view.magnifier.on && !lens_free && (response.hovered() || response.dragged())
+        {
+            crate::app::view::magnifier::hide_cue(ui.ctx());
         }
         // Lightroom: a click zooms in keeping the clicked point under the
         // pointer; the next click returns to Fit.

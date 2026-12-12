@@ -7,7 +7,8 @@
 //! - Exposure scales linear light with the global Exposure; Color tints it.
 //! - Whites and Blacks add to the global sliders in the scene tone stage.
 //! - Highlights, Shadows and Dehaze add to the global sliders in the scene tone stage,
-//!   Contrast runs the global curve after the profile, at the pixel's slider values.
+//!   Shadows and Highlights through Camera Raw's mask curve ([`mask_tone`]); Contrast
+//!   runs the global curve after the profile, at the pixel's slider values.
 //! - Texture and Clarity scale the local-contrast detail of the camera image.
 //! - Hue and Saturation rotate and scale Oklab chroma after the color mixer.
 //! - Sharpness and Noise change the finishing sharpening and noise reduction.
@@ -47,6 +48,19 @@ pub(crate) type LocalDelta = [f32; LEN];
 const MIRED: f32 = 50e-6;
 const TINT: f32 = 50.;
 
+/// A mask's Shadows or Highlights, times its Amount, as the global slider value it
+/// applies. Camera Raw maps a mask's tone sliders through a curve of its own, after the
+/// mask's Amount and before its weight: ±25, ±50 and ±75 apply about 0.32, 0.59 and 0.81
+/// of ±100, Shadows and Highlights alike, the same on every photo measured, in HDR and SDR
+/// (docs/records/hdr-stage1-results.md#mask-highlights). Past ±100 (an Amount above 100)
+/// it continues along the identity.
+pub(crate) fn mask_tone(v: f32) -> f32 {
+    v * (1. + MASK_TONE_BOW * (1. - v.abs()).max(0.))
+}
+/// How far [`mask_tone`] bows above the identity: ±50 applies 1 + 0.35 / 2 times itself,
+/// 0.59 of ±100.
+const MASK_TONE_BOW: f32 = 0.35;
+
 /// A mask's adjustment as the slider changes the renderer applies.
 pub(crate) trait LocalDeltas {
     /// The adjustment as slider values, times `amount`.
@@ -59,8 +73,6 @@ impl LocalDeltas for LocalAdjust {
         d[slot::TINT] = self.tint;
         d[slot::EXPOSURE] = self.exposure;
         d[slot::CONTRAST] = self.contrast;
-        d[slot::HIGHLIGHTS] = self.highlights;
-        d[slot::SHADOWS] = self.shadows;
         d[slot::WHITES] = self.whites;
         d[slot::BLACKS] = self.blacks;
         d[slot::TEXTURE] = self.texture;
@@ -80,7 +92,11 @@ impl LocalDeltas for LocalAdjust {
                 d[slot::COLOR + c] = gain.max(0.05).log2();
             }
         }
-        d.map(|v| v * amount)
+        let mut d = d.map(|v| v * amount);
+        // Camera Raw takes the Amount before its curve: Shadows +100 at Amount 50 is +50.
+        d[slot::HIGHLIGHTS] = mask_tone(self.highlights * amount);
+        d[slot::SHADOWS] = mask_tone(self.shadows * amount);
+        d
     }
 }
 /// Adds `weight` times `delta` to `sum`.
@@ -298,6 +314,47 @@ mod tests {
         d[slot::SATURATION] = 0.5;
         assert_eq!(desaturate_hdr(&d, p), p);
     }
+    #[test]
+    // 0.318 is a measured ratio, not 1/π.
+    #[allow(clippy::approx_constant)]
+    fn a_masks_tone_follows_camera_raws_curve() {
+        // Camera Raw's mask Highlights and Shadows over their ±100, measured below white
+        // (Shadows 0.311–0.328, 0.578–0.597, 0.806–0.818).
+        for (v, want) in [(0.25f32, 0.318f32), (0.5, 0.586), (0.75, 0.811), (1., 1.)] {
+            assert!((mask_tone(v) - want).abs() < 0.005, "{v}: {}", mask_tone(v));
+            assert_eq!(mask_tone(-v), -mask_tone(v));
+        }
+        assert_eq!(mask_tone(0.), 0.);
+        // Rising throughout, and along the identity past ±100 (an Amount above 100).
+        let mut last = -3f32;
+        for i in -200..=200 {
+            let v = mask_tone(i as f32 / 100.);
+            assert!(v > last, "{i}");
+            last = v;
+        }
+        assert_eq!(mask_tone(1.5), 1.5);
+        // Both tone sliders, and nothing else, go through it.
+        let d = LocalAdjust {
+            highlights: 0.5,
+            shadows: -0.5,
+            exposure: 0.5,
+            ..Default::default()
+        }
+        .delta(1.);
+        assert_eq!(d[slot::HIGHLIGHTS], mask_tone(0.5));
+        assert_eq!(d[slot::SHADOWS], mask_tone(-0.5));
+        assert_eq!(d[slot::EXPOSURE], 0.5);
+        // The Amount comes first, as in Camera Raw: +100 at Amount 50 is a mask's +50.
+        let d = LocalAdjust {
+            shadows: 1.,
+            highlights: -1.,
+            ..Default::default()
+        }
+        .delta(0.5);
+        assert_eq!(d[slot::SHADOWS], mask_tone(0.5));
+        assert_eq!(d[slot::HIGHLIGHTS], mask_tone(-0.5));
+    }
+
     #[test]
     fn deltas_scale_with_amount_and_neutral_color_adds_nothing() {
         let a = LocalAdjust {

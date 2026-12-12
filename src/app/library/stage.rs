@@ -51,11 +51,9 @@ impl<
         let image_area = image_area(rect);
         let (texture, note) =
             self.stage_preview(ui.ctx(), photo, image_area, preview_slot, screen_slot);
+        let ppp = ui.ctx().pixels_per_point();
         let shown = texture.map(|texture| {
-            let size = texture.size_vec2();
-            let scale = (image_area.width() / size.x).min(image_area.height() / size.y);
-            let at =
-                zoomed.unwrap_or_else(|| Rect::from_center_size(image_area.center(), size * scale));
+            let at = zoomed.unwrap_or_else(|| fitted_rect(image_area, texture.size_vec2(), ppp));
             let uv = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
             ui.painter()
                 .with_clip_rect(image_area)
@@ -106,11 +104,12 @@ impl<
             };
             return (stand_in, Some(note.into()));
         }
-        let edge = (area.width().max(area.height()) * ctx.pixels_per_point()) as u32;
+        let ppp = ctx.pixels_per_point();
+        let view = [(area.width() * ppp) as u32, (area.height() * ppp) as u32];
         // A JPEG, TIFF or PNG without an edit looks as its file does: the grid's
         // preview of it will do. A photo developed is rendered, so its current
         // edit always shows.
-        if edge <= GRID_EDGE && stand_in.is_some() && !self.develops(photo) {
+        if view[0].max(view[1]) <= GRID_EDGE && stand_in.is_some() && !self.develops(photo) {
             return (stand_in, None);
         }
         let stamp = self.edit_stamp(ctx, photo.id);
@@ -125,7 +124,7 @@ impl<
             super::core::edit_source_with_filters(catalog, photo.id, Some(extension_filters))
                 .or_else(|| Some(EditSource::Defaults(defaults.clone())))
         };
-        match core.screen.get_in(screen_slot, photo, edge, stamp, edit) {
+        match core.screen.get_in(screen_slot, photo, view, stamp, edit) {
             Shown::Ready(key, buffer) => {
                 let texture = ui
                     .gpu
@@ -162,6 +161,28 @@ impl<
     }
 }
 
+/// Where a preview `size` texels big is drawn, fitted in `area` at `ppp`
+/// pixels per point.
+///
+/// A preview that fits `area`, filling it to within a pixel on one side, is the
+/// one made for it: it is drawn one texel to one screen pixel, on whole pixels,
+/// as a fraction of a pixel off in size or place, linear filtering would soften
+/// it. Each side is measured on its own; the view's fraction of a pixel on its
+/// short side is no reason to scale. A stand-in of another size (the grid's
+/// preview, or one from before the window was resized) is scaled to fit.
+pub(super) fn fitted_rect(area: Rect, size: Vec2, ppp: f32) -> Rect {
+    let view = area.size() * ppp;
+    let fits = size.x <= view.x + 1. && size.y <= view.y + 1.;
+    let fills = size.x >= view.x - 1. || size.y >= view.y - 1.;
+    let scale = if fits && fills {
+        1. / ppp
+    } else {
+        (area.width() / size.x).min(area.height() / size.y)
+    };
+    let fit = Rect::from_center_size(area.center(), size * scale);
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    fit.translate(egui::pos2(snap(fit.min.x), snap(fit.min.y)) - fit.min)
+}
 /// Whether a tile `rect` big has room for a caption; one too small shows the
 /// photo alone.
 fn captioned(rect: Rect) -> bool {

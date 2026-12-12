@@ -33,7 +33,37 @@ pub fn render_edited_with_ai(
     entry: &rawmakase_decode::ai::cache::AiEntry,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
-    develop_with_ai(path, libraries, file, source, entry, 640, cancel)
+    develop_with_ai(
+        path,
+        libraries,
+        file,
+        source,
+        entry,
+        Within::Edge(640),
+        cancel,
+    )
+}
+/// How large a preview is made.
+#[derive(Clone, Copy, Debug)]
+pub enum Within {
+    /// Its long edge at most this many pixels.
+    Edge(u32),
+    /// Fitted in a view this many pixels in size, as a Fit render is
+    /// ([`crate::develop::quality::fit_edge`]): the photo's size once cropped
+    /// decides which side of the view it fills.
+    View([u32; 2]),
+}
+impl Within {
+    /// The long edge a render of `image` with `recipe` is made within.
+    fn edge(self, image: &crate::camera_data::CameraImage, recipe: &Recipe) -> anyhow::Result<u32> {
+        match self {
+            Self::Edge(edge) => Ok(edge),
+            Self::View(view) => {
+                let (width, height) = crate::develop::quality::rendered_size(image, recipe, 0)?;
+                Ok(crate::develop::quality::fit_edge(width, height, view))
+            }
+        }
+    }
 }
 /// What a render of `source` without an AI Denoise result shows.
 pub fn plain_of(source: &EditSource) -> PreviewAi {
@@ -79,7 +109,7 @@ fn finished_ai(path: &Path, ai: Option<&AiCache>) -> Option<(crate::storage::Ide
     let key = crate::ai_denoise::finished(ai?, &file)?;
     Some((file, key))
 }
-/// `path` developed with `source` within `edge` pixels for a preview, and what it
+/// `path` developed with `source` for a preview, as large as `within` allows, and what it
 /// shows of AI Denoise: an edit with it on renders from a finished result of the
 /// installed model when `ai` has one for the file, decoding the photo at full size;
 /// otherwise from the half-size decode, without it, as [`develop_quickly`] does.
@@ -87,23 +117,23 @@ pub fn develop_for_preview(
     path: &Path,
     libraries: &crate::libraries::Libraries,
     source: &EditSource,
-    edge: u32,
+    within: Within,
     ai: Option<&AiCache>,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<(image::RgbImage, PreviewAi)> {
     if let Some((file, entry)) = finished_entry(path, source, ai) {
         return Ok((
-            develop_with_ai(path, libraries, &file, source, &entry, edge, cancel)?,
+            develop_with_ai(path, libraries, &file, source, &entry, within, cancel)?,
             PreviewAi::Finished,
         ));
     }
     Ok((
-        develop_quickly(path, libraries, Some(source), edge, cancel)?,
+        develop_quickly(path, libraries, Some(source), within, cancel)?,
         plain_of(source),
     ))
 }
 /// The RAW at `path`, the version `file` names, decoded at full size and rendered
-/// with `source` and AI Denoise's finished result `entry` within `edge` pixels. A
+/// with `source` and AI Denoise's finished result `entry`, as large as `within` allows. A
 /// file changed meanwhile fails: the result is of the version it was made for.
 fn develop_with_ai(
     path: &Path,
@@ -111,7 +141,7 @@ fn develop_with_ai(
     file: &crate::storage::Identity,
     source: &EditSource,
     entry: &rawmakase_decode::ai::cache::AiEntry,
-    edge: u32,
+    within: Within,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
     use rawmakase_decode::ai::denoise::{ModelOutput, assemble};
@@ -134,6 +164,7 @@ fn develop_with_ai(
     if let Some(filters) = source.resolved_filters() {
         renderer.set_filters(filters.clone());
     }
+    let edge = within.edge(&plain, &recipe)?;
     let rendered = renderer.render(&plain, &recipe, edge, None, cancel)?;
     anyhow::ensure!(
         crate::storage::Identity::read(path)? == *file,
@@ -141,17 +172,18 @@ fn develop_with_ai(
     );
     rgb(rendered)
 }
-/// `path` developed with `edit` (see [`EditSource::recipe`]) within `edge` pixels:
+/// `path` developed with `edit` (see [`EditSource::recipe`]), as large as `within` allows:
 /// a RAW from the fast half-size decode, a JPEG, PNG or TIFF from the file.
 pub fn develop_quickly(
     path: &Path,
     libraries: &crate::libraries::Libraries,
     edit: Option<&EditSource>,
-    edge: u32,
+    within: Within,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
     let (image, recipe) = open_quickly(path, libraries, edit, cancel)?;
     let filters = edit.and_then(EditSource::resolved_filters);
+    let edge = within.edge(&image, &recipe)?;
     finish_quickly_with_filters(&image, &recipe, filters.map(|f| f.as_ref()), edge, cancel)
 }
 /// `path` opened for a quick render, with the recipe `edit` gives it: a RAW from

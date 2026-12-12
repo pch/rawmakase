@@ -478,7 +478,10 @@ fn the_tone_curve_toolbar_fits_the_narrowest_panel() {
                             &mut step,
                             &mut recipe,
                             &mut view,
-                            || [[0; 256]; 3],
+                            || super::panels::tone_curve::CurveBackdrop {
+                                histogram: [[0; 256]; 3],
+                                hover_rgb: None,
+                            },
                             None,
                             &[],
                         );
@@ -779,7 +782,10 @@ fn the_point_curve_menu_copies_pastes_and_resets_channels() {
                     step,
                     recipe,
                     view,
-                    || [[0; 256]; 3],
+                    || super::panels::tone_curve::CurveBackdrop {
+                        histogram: [[0; 256]; 3],
+                        hover_rgb: None,
+                    },
                     None,
                     &[],
                 );
@@ -875,7 +881,10 @@ fn pasting_the_same_curve_leaves_no_history_step_and_does_not_name_the_next_edit
                     &mut step,
                     &mut draft,
                     &mut e.view,
-                    || [[0; 256]; 3],
+                    || super::panels::tone_curve::CurveBackdrop {
+                        histogram: [[0; 256]; 3],
+                        hover_rgb: None,
+                    },
                     None,
                     &[],
                 );
@@ -968,7 +977,10 @@ fn clicking_the_curve_well_to_dismiss_its_menu_does_not_add_a_point() {
                     &mut step,
                     recipe,
                     &mut view,
-                    || [[0; 256]; 3],
+                    || super::panels::tone_curve::CurveBackdrop {
+                        histogram: [[0; 256]; 3],
+                        hover_rgb: None,
+                    },
                     None,
                     &[],
                 );
@@ -1053,7 +1065,10 @@ fn right_clicking_a_point_curve_point_removes_it_without_the_menu() {
                     &mut step,
                     recipe,
                     &mut view,
-                    || [[0; 256]; 3],
+                    || super::panels::tone_curve::CurveBackdrop {
+                        histogram: [[0; 256]; 3],
+                        hover_rgb: None,
+                    },
                     None,
                     &[],
                 );
@@ -1121,7 +1136,10 @@ fn shots_of_the_point_curve_and_its_menu() {
                     &mut Default::default(),
                     &mut recipe,
                     &mut e.view,
-                    || [[0; 256]; 3],
+                    || super::panels::tone_curve::CurveBackdrop {
+                        histogram: [[0; 256]; 3],
+                        hover_rgb: None,
+                    },
                     None,
                     &[],
                 );
@@ -1151,6 +1169,72 @@ fn shots_of_the_point_curve_and_its_menu() {
                             curve_menu_items(ui, 2, menu.any_changed, menu);
                         });
                     });
+            },
+        );
+    }
+}
+
+#[test]
+fn shots_of_tone_curve_hover_indicator() {
+    use crate::app::develop::state::Tool;
+    use crate::app::develop::tools::targeted_tool::CurveGrab;
+    use crate::develop::targeted::Target;
+    use crate::develop::targeted::{CurveMode, TargetAction, TargetWeights};
+    // Dragging in the Lights while the pointer is over a dark pixel.
+    let lights = CurveGrab {
+        mode: CurveMode::Parametric,
+        input: 0.62,
+        action: TargetAction::Sliders(TargetWeights {
+            target: Target::ToneCurve,
+            shares: [0., 0., 1., 0., 0., 0., 0., 0.],
+        }),
+    };
+    for (name, parametric, channel, hover_rgb, grab) in [
+        ("tone-curve-hover-rgb", false, 0, [0.42, 0.42, 0.42], None),
+        ("tone-curve-hover-green", false, 2, [0.3, 0.55, 0.25], None),
+        (
+            "tone-curve-hover-parametric",
+            true,
+            0,
+            [0.62, 0.62, 0.62],
+            None,
+        ),
+        (
+            "tone-curve-drag-parametric",
+            true,
+            0,
+            [0.2, 0.2, 0.2],
+            Some(lights),
+        ),
+    ] {
+        crate::app::ui::shots::shot(
+            name,
+            Vec2::new(320., 560.),
+            move |e, _| {
+                e.view.parametric_curve = parametric;
+                e.view.selected_curve = channel;
+                e.view.set_tool(Tool::Targeted(Target::ToneCurve));
+            },
+            move |e, ctx| {
+                let mut recipe = crate::model::recipe::Recipe::default();
+                recipe.curve.points = vec![[0., 0.], [0.3, 0.22], [0.7, 0.8], [1., 1.]];
+                recipe.effects.channels[1].points =
+                    vec![[0., 0.], [0.35, 0.25], [0.7, 0.82], [1., 1.]];
+                recipe.effects.parametric = [0., -0.2, 0.35, 0.];
+                crate::app::ui::shots::panel(ctx, 300., |ui| {
+                    super::panels::tone_curve::show(
+                        ui,
+                        &mut Default::default(),
+                        &mut recipe,
+                        &mut e.view,
+                        || super::panels::tone_curve::CurveBackdrop {
+                            histogram: [[0; 256]; 3],
+                            hover_rgb: Some(hover_rgb),
+                        },
+                        grab,
+                        &[],
+                    );
+                });
             },
         );
     }

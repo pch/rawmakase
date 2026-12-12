@@ -15,7 +15,7 @@ use crate::app::worker::latest::Latest;
 use crate::camera_data::CameraImage;
 use crate::model::panels::{Panel, PanelState};
 use crate::model::recipe::Recipe;
-use crate::rendered::Histogram;
+use crate::rendered::{Histogram, Rendered};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -61,9 +61,17 @@ impl PartialEq for Key {
     }
 }
 
+/// The measured Tone Curve input: its histogram and the rendered `CurveInput`
+/// frame it was counted from, so hovering over the photo can place the pointer's
+/// tone on the curve without rendering again.
+struct CurveInput {
+    histogram: Histogram,
+    frame: Rendered,
+}
+
 struct Measured {
     key: Key,
-    histogram: Histogram,
+    input: CurveInput,
 }
 
 struct Job {
@@ -162,10 +170,18 @@ impl CurveHistograms {
             }
         }
     }
-    /// Asks for `key`'s histogram and returns what shows meanwhile: `key`'s own, or
-    /// an earlier edit's of the same photo while it renders; `None` before any of
-    /// this photo, and after a failure.
-    pub fn shown(&mut self, key: Key, image: Arc<CameraImage>) -> Option<&Histogram> {
+    /// Asks for `key`'s input and returns what shows meanwhile: `key`'s own
+    /// histogram, or an earlier edit's of the same photo while it renders;
+    /// `None` before any of this photo, and after a failure.
+    ///
+    /// The frame beside it is `key`'s own and only its own, for reading the
+    /// pixel under the pointer: an earlier edit's may be cropped, rotated or
+    /// exposed differently, so its pixels don't sit under the pointer.
+    pub fn shown(
+        &mut self,
+        key: Key,
+        image: Arc<CameraImage>,
+    ) -> Option<(&Histogram, Option<&Rendered>)> {
         self.collect();
         // Another photo's is never shown, so it isn't kept either.
         if self
@@ -175,8 +191,11 @@ impl CurveHistograms {
         {
             self.measured = None;
         }
+        let current = self.measured.as_ref().is_some_and(|m| m.key == key);
         self.request(key, image);
-        self.measured.as_ref().map(|m| &m.histogram)
+        self.measured
+            .as_ref()
+            .map(|m| (&m.input.histogram, current.then_some(&m.input.frame)))
     }
     /// Sets whether the Tone Curve histogram is currently shown. When hidden
     /// (`false`: panel closed, Develop left, photo closed or still opening),
@@ -217,16 +236,16 @@ fn publish(done: &Mutex<Option<Outcome>>, job: &Job, result: Result<Measured, St
     }
 }
 
-/// The histogram of what the curves take in, of the photo and edit `job` names.
+/// The histogram and frame of what the curves take in, of the photo and edit `job` names.
 fn render(job: &Job) -> anyhow::Result<Measured> {
     let recipe = job.key.recipe.checked()?;
     let cancel = rawmakase_cancel::Cancel::new(&job.cancel);
     let ai = job.key.ai.as_ref();
-    let histogram =
-        crate::develop::quality::curve_input_histogram(&job.image, &recipe, ai, EDGE, cancel)?;
+    let frame = crate::develop::quality::curve_input_frame(&job.image, &recipe, ai, EDGE, cancel)?;
+    let histogram = frame.histogram();
     Ok(Measured {
         key: job.key.clone(),
-        histogram,
+        input: CurveInput { histogram, frame },
     })
 }
 
@@ -272,7 +291,14 @@ mod tests {
         histogram.bins[0][level] = 1;
         Measured {
             key: key.clone(),
-            histogram,
+            input: CurveInput {
+                histogram,
+                frame: Rendered {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![[level as f32 / 255.; 3]],
+                },
+            },
         }
     }
 
@@ -360,13 +386,38 @@ mod tests {
         *h.done.lock().unwrap() = Some((1, Ok(measured(&a, 1))));
         assert!(h.shown(b.clone(), image.clone()).is_none());
         *h.done.lock().unwrap() = Some((2, Ok(measured(&b, 2))));
-        assert_eq!(h.shown(b, image.clone()).unwrap().bins[0][2], 1);
+        assert_eq!(h.shown(b, image.clone()).unwrap().0.bins[0][2], 1);
         // Back to A: B's stays meanwhile.
-        assert_eq!(h.shown(a, image).unwrap().bins[0][2], 1);
+        assert_eq!(h.shown(a, image).unwrap().0.bins[0][2], 1);
         // A replaced photo is another photo.
         let replaced = photo();
         let other = Key::new(&replaced, &Recipe::default(), None);
         assert!(h.shown(other, replaced).is_none());
+    }
+
+    /// Only the asked-for edit's own frame is handed out for reading the pixel
+    /// under the pointer: an earlier edit's (another crop, say) stands in for the
+    /// histogram alone while the new one renders.
+    #[test]
+    fn only_the_edits_own_frame_is_read_under_the_pointer() {
+        let image = photo();
+        let mut h = CurveHistograms::new(crate::app::shell::host::noop_wake());
+        let _ = h.worker.stop();
+        let a = Key::new(&image, &Recipe::default(), None);
+        h.shown(a.clone(), image.clone());
+        *h.done.lock().unwrap() = Some((1, Ok(measured(&a, 1))));
+        assert!(h.shown(a, image.clone()).unwrap().1.is_some());
+        let cropped = Recipe {
+            crop: [0., 0., 0.5, 1.],
+            ..Default::default()
+        };
+        let b = Key::new(&image, &cropped, None);
+        let (histogram, frame) = h.shown(b.clone(), image.clone()).unwrap();
+        assert_eq!(histogram.bins[0][1], 1, "A's histogram stands in");
+        assert!(frame.is_none(), "but not A's pixels");
+        *h.done.lock().unwrap() = Some((2, Ok(measured(&b, 2))));
+        let (_, frame) = h.shown(b, image).unwrap();
+        assert_eq!(frame.unwrap().pixels[0], [2. / 255.; 3]);
     }
 
     /// Hiding the panel cancels the render and lets go of the photo's key,

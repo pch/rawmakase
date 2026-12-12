@@ -2816,6 +2816,49 @@ fn a_looks_parametric_curve_follows_the_users() {
     }
 }
 
+/// The point curves take in what the look's parametric curve leaves, at the
+/// Profile Amount, so the Tone Curve's hover mark and targeted point sit where the
+/// render reads the pixel.
+#[test]
+fn point_curve_inputs_follow_the_looks_parametric_curve() {
+    use crate::develop::parametric::curve;
+    let mut m = fixture().metadata;
+    m.cam_xyz = [
+        [1.1434, -0.4948, -0.121],
+        [-0.3746, 1.2042, 0.1903],
+        [-0.0666, 0.1479, 0.52],
+    ];
+    let mut look = crate::camera_profiles::CameraProfile::creative_for_test(&m);
+    let settings = &mut look.enhanced.as_mut().unwrap().settings;
+    settings.parametric = [0., -0.15, -0.2, -0.33];
+    settings.splits = [0.25, 0.5, 0.75];
+    let mut r = Recipe {
+        profile: Some(std::sync::Arc::new(look)),
+        ..Default::default()
+    };
+    r.effects.parametric = [0., 0.3, 0., 0.];
+    let user = curve([0., 0.3, 0., 0.], [0.25, 0.5, 0.75]).unwrap();
+    let own = curve([0., -0.15, -0.2, -0.33], [0.25, 0.5, 0.75]).unwrap();
+    let (rgb, channels) = point_curve_inputs([0.5; 3], &r);
+    let expected = own.eval(user.eval(0.5));
+    assert!((rgb[1] - expected).abs() < 1e-3, "{rgb:?} {expected}");
+    // No RGB curve: the channel curves take in the same.
+    assert_eq!(rgb, channels);
+    // At Profile Amount 0 the look's curve is gone.
+    r.profile_amount = 0.;
+    let (rgb, _) = point_curve_inputs([0.5; 3], &r);
+    assert!((rgb[1] - user.eval(0.5)).abs() < 1e-3, "{rgb:?}");
+    // Between and above, the look's curve is the one the render applies.
+    for amount in [0.4, 1.6] {
+        r.profile_amount = amount;
+        let rendered = parametric_curve(&r.with_profile_adjustments()).unwrap();
+        for x in [0.1, 0.5, 0.9] {
+            let (rgb, _) = point_curve_inputs([x; 3], &r);
+            assert_eq!(rgb, rendered.apply([x; 3]), "{amount} {x}");
+        }
+    }
+}
+
 #[test]
 fn measured_manual_vignetting_darkens_the_photo_not_the_crop() {
     let mut im = fixture();

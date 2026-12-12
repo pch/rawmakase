@@ -21,23 +21,25 @@ use std::sync::{
     mpsc::{Receiver, channel},
 };
 
-/// Views are rendered in steps of this many pixels, so resizing the window
-/// a little does not render the photo again.
-const EDGE_STEP: u32 = 512;
 /// Prepared neighbours kept, in bytes; the oldest go first.
 const PREFETCHED_BYTES: usize = 64 << 20;
 
-/// A preview as asked for: photo, file (photo ids can be reused), edge and
-/// the monitor profile it is converted to.
-type Key = (PhotoId, PathBuf, u32, DisplayProfile);
+/// A preview as asked for: photo, file (photo ids can be reused), the view's
+/// size in pixels and the monitor profile it is converted to.
+type Key = (PhotoId, PathBuf, [u32; 2], DisplayProfile);
+/// What a request reads, whatever the view's size: the photo, its file, the
+/// display profile and, for an offline RAW, its stored preview's identity.
+type Source = (PhotoId, PathBuf, DisplayProfile, Option<String>);
 
 struct Job {
     ticket: u64,
     /// A neighbour prepared ahead, kept under this key.
     ahead: Option<Key>,
     path: PathBuf,
-    /// Longest side, in pixels, of the image wanted.
-    edge: u32,
+    /// The size in pixels of the view the image is fitted in. The preview is
+    /// made at exactly the size it is drawn at, so it is drawn one texel to one
+    /// screen pixel: shrunk by the GPU's linear filtering, it would look soft.
+    view: [u32; 2],
     /// For an offline RAW: the identity of its stored Standard preview, read
     /// from the preview cache instead of the file.
     stored: Option<String>,
@@ -75,6 +77,9 @@ pub(super) struct Loupe {
     ticket: u64,
     /// What the current ticket asked for.
     requested: Option<Key>,
+    /// What the texture shown was asked for as: unlike `requested` while a
+    /// resize of the photo shown is made, the old size staying on screen.
+    shown: Option<Key>,
     cancel: Arc<AtomicBool>,
     texture: Option<egui::TextureHandle>,
     /// The size of the image shown, and of the view in pixels, for its Fit.
@@ -86,6 +91,12 @@ pub(super) struct Loupe {
     pub state: State,
     /// The photo's failure, until the Library says it in the top bar.
     unreported: Option<String>,
+    /// What the current ticket reads.
+    reading: Option<Source>,
+    /// What failed to be read. A window resized over it does not read it
+    /// again at each size; moving to another photo and back, a save of the
+    /// file or a reset does.
+    failed: Option<Source>,
     /// The monitor profile the preview and the zoomed region are converted to.
     display: DisplayProfile,
     /// The file shown was saved again: made again, the one shown staying.
@@ -116,7 +127,9 @@ impl Loupe {
                         None => crate::raster::decode(&job.path),
                     };
                     image.map(|image| {
-                        let mut shown = thumbnails::downscale(&image, job.edge);
+                        let (width, height) = image.dimensions();
+                        let edge = crate::develop::quality::fit_edge(width, height, job.view);
+                        let mut shown = thumbnails::downscale(&image, edge);
                         job.display.convert(&mut shown);
                         Prepared {
                             full: image.dimensions(),
@@ -142,6 +155,7 @@ impl Loupe {
             results,
             ticket: 0,
             requested: None,
+            shown: None,
             cancel: Default::default(),
             texture: None,
             full: None,
@@ -149,21 +163,30 @@ impl Loupe {
             before_click: None,
             state: State::Loading,
             unreported: None,
+            reading: None,
+            failed: None,
             display: DisplayProfile::default(),
             stale: false,
             ahead_generation: 0,
         }
     }
-    /// A new request: the earlier one's result, and its failure not yet
-    /// said, are dropped.
+    /// A new request: the earlier one's result, and its failure, are dropped.
     fn next_ticket(&mut self) {
         self.ticket += 1;
         self.unreported = None;
+        self.failed = None;
     }
-    /// Asks for `photo` at `edge` pixels, unless that is already on its way;
-    /// from its stored preview with that identity when `stored` says so.
-    fn request(&mut self, ctx: &egui::Context, photo: &Photo, edge: u32, stored: Option<String>) {
-        let wanted = key(photo, edge, &self.display);
+    /// Asks for `photo` fitted in a view `view` pixels in size, unless that is
+    /// already on its way; from its stored preview with that identity when
+    /// `stored` says so.
+    fn request(
+        &mut self,
+        ctx: &egui::Context,
+        photo: &Photo,
+        view: [u32; 2],
+        stored: Option<String>,
+    ) {
+        let wanted = key(photo, view, &self.display);
         let asked = self.requested.as_ref() == Some(&wanted) && !std::mem::take(&mut self.stale);
         if asked && self.state == State::Ready {
             return;
@@ -178,10 +201,10 @@ impl Loupe {
             self.show(ctx, prepared);
             return;
         }
-        if asked {
+        let source = (photo.id, photo.path.clone(), self.display.clone(), stored);
+        if asked || self.failed.as_ref() == Some(&source) {
             return;
         }
-        let edge = wanted.2;
         let same_photo = self.requested.as_ref().is_some_and(|r| r.0 == photo.id);
         self.requested = Some(wanted);
         // Moving on cancels the photo being prepared; its result is dropped.
@@ -197,15 +220,27 @@ impl Loupe {
             ticket: self.ticket,
             ahead: None,
             path: photo.path.clone(),
-            edge,
-            stored,
+            view,
+            stored: source.3.clone(),
             display: self.display.clone(),
             cancel: self.cancel.clone(),
         });
+        self.reading = Some(source);
+    }
+    /// Whether the photo shown is the one asked for last, at the size asked
+    /// for: not while a resize of it is made, which a window dragged asks for
+    /// frame after frame.
+    fn shows_as_asked(&self) -> bool {
+        self.state == State::Ready && self.shown == self.requested
+    }
+    /// Whether the texture held shows photo `id`. It stays on screen while a
+    /// resize of the photo is made, and also if that resize fails.
+    fn holds(&self, id: PhotoId) -> bool {
+        self.texture.is_some() && self.shown.as_ref().is_some_and(|shown| shown.0 == id)
     }
     /// Prepares `photo`, the next one along, unless it is ready or on its way.
-    fn prepare_ahead(&mut self, photo: &Photo, edge: u32) {
-        let wanted = key(photo, edge, &self.display);
+    fn prepare_ahead(&mut self, photo: &Photo, view: [u32; 2]) {
+        let wanted = key(photo, view, &self.display);
         if self.ahead_requested.as_ref() == Some(&wanted)
             || self.prefetched.iter().any(|(k, _)| *k == wanted)
         {
@@ -216,15 +251,16 @@ impl Loupe {
         self.ahead_requested = Some(wanted.clone());
         self.ahead.submit(Job {
             ticket: self.ahead_generation,
-            ahead: Some(wanted.clone()),
+            ahead: Some(wanted),
             path: photo.path.clone(),
-            edge: wanted.2,
+            view,
             stored: None,
             display: self.display.clone(),
             cancel: self.ahead_cancel.clone(),
         });
     }
     fn show(&mut self, ctx: &egui::Context, Prepared { image, full }: Prepared) {
+        self.shown = self.requested.clone();
         self.full = Some(full);
         let size = [image.width() as usize, image.height() as usize];
         self.texture = Some(ctx.load_texture(
@@ -246,6 +282,7 @@ impl Loupe {
         self.ahead_generation += 1;
         if self.requested.as_ref().is_some_and(|key| key.1 == path) {
             self.stale = true;
+            self.failed = None;
             self.regions.release();
         }
     }
@@ -273,6 +310,7 @@ impl Loupe {
         self.prefetched.clear();
         self.regions.release();
         self.requested = None;
+        self.shown = None;
         self.full = None;
         self.texture = None;
         self.state = State::Loading;
@@ -282,6 +320,11 @@ impl Loupe {
     /// The photo's failure, once, for the top bar.
     pub(super) fn take_failure(&mut self) -> Option<String> {
         self.unreported.take()
+    }
+    /// How many requests have been made, each with a ticket.
+    #[cfg(test)]
+    pub(super) fn tickets(&self) -> u64 {
+        self.ticket
     }
     fn poll(&mut self, ctx: &egui::Context) {
         self.regions.poll();
@@ -308,6 +351,7 @@ impl Loupe {
                 Ok(prepared) => self.show(ctx, prepared),
                 Err(e) => {
                     self.unreported = Some(e.clone());
+                    self.failed = self.reading.clone();
                     self.state = State::Failed(e);
                 }
             }
@@ -342,6 +386,11 @@ impl Loupe {
     #[cfg(test)]
     pub(super) fn texture_size(&self) -> Option<[usize; 2]> {
         self.texture.as_ref().map(|t| t.size())
+    }
+    /// The size of the view the next photo along was last asked for at.
+    #[cfg(test)]
+    pub(super) fn ahead_view(&self) -> Option<[u32; 2]> {
+        self.ahead_requested.as_ref().map(|key| key.2)
     }
 }
 
@@ -416,13 +465,8 @@ pub(super) fn paint_region(
 pub(super) fn awaits_size(loading: bool, available: bool, failed: bool) -> bool {
     loading || !available && !failed
 }
-fn key(photo: &Photo, edge: u32, display: &DisplayProfile) -> Key {
-    (
-        photo.id,
-        photo.path.clone(),
-        edge.div_ceil(EDGE_STEP).max(1) * EDGE_STEP,
-        display.clone(),
-    )
+fn key(photo: &Photo, view: [u32; 2], display: &DisplayProfile) -> Key {
+    (photo.id, photo.path.clone(), view, display.clone())
 }
 
 impl<
@@ -476,8 +520,8 @@ impl<
     /// and the magnifier, is the editor's (`Editor::library_loupe_toolbar`), drawn
     /// below it first.
     /// With the `magnifier` on, its lens reads the file's full-resolution pixels
-    /// (an offline RAW's 1:1 preview) through the zoomed view's region reader,
-    /// idle at Fit.
+    /// (an offline RAW's 1:1 preview) around the pointer at any zoom, through
+    /// the zoomed view's region reader in a lane of its own.
     pub(super) fn loupe(
         &mut self,
         ui: &mut egui::Ui,
@@ -517,7 +561,8 @@ impl<
             .size()
             * ppp;
         let available = self.is_available(&photo.path);
-        let edge = (rect.width().max(rect.height()) * ppp) as u32;
+        let view = self.ui.loupe.view;
+        let view = [view.x as u32, view.y as u32];
         // An offline RAW with a stored Standard preview shows it.
         let stored = self
             .loupe_stored
@@ -527,11 +572,12 @@ impl<
         if let Some(identity) = stored.clone() {
             self.ui
                 .loupe
-                .request(ui.ctx(), &photo, edge, Some(identity));
+                .request(ui.ctx(), &photo, view, Some(identity));
         } else if available {
-            self.ui.loupe.request(ui.ctx(), &photo, edge, None);
-            // Once this photo is ready, the next one along is prepared.
-            if self.ui.loupe.state == State::Ready
+            self.ui.loupe.request(ui.ctx(), &photo, view, None);
+            // Once this photo is ready at this size, the next one along is
+            // prepared at it, not at each size a window being resized passes.
+            if self.ui.loupe.shows_as_asked()
                 && let Some(next) = self
                     .navigate(photo.id, self.loupe_direction)
                     .filter(|n| *n != photo.id)
@@ -540,7 +586,7 @@ impl<
                 // A photo developed opens through Develop's pipeline instead.
                 && !self.develops(&next)
             {
-                self.ui.loupe.prepare_ahead(&next, edge);
+                self.ui.loupe.prepare_ahead(&next, view);
             }
         } else if self.ui.loupe.requested.is_some() {
             self.ui.loupe.reset();
@@ -555,16 +601,10 @@ impl<
         self.commit_preview_slot(super::PreviewSlot::Loupe, 0);
         self.sync_textures(ui.ctx());
         let inset = rect.shrink(crate::app::shell::workspace::PHOTO_MARGIN);
-        // Until its own preview is in, the grid's stands in, enlarged.
-        let own = available
-            || stored.is_some()
-                && self.ui.loupe.state == State::Ready
-                && self
-                    .ui
-                    .loupe
-                    .requested
-                    .as_ref()
-                    .is_some_and(|r| r.0 == photo.id);
+        // Until its own preview is in, the grid's stands in, enlarged. An
+        // offline RAW's stored preview read for an earlier size stays, even if
+        // reading it again for this one failed.
+        let own = available || stored.is_some() && self.ui.loupe.holds(photo.id);
         let texture = self
             .ui
             .loupe
@@ -572,11 +612,9 @@ impl<
             .clone()
             .filter(|_| own)
             .or_else(|| self.texture(&photo).cloned());
-        let fit = texture.as_ref().map(|t| {
-            let size = t.size_vec2();
-            let scale = (inset.width() / size.x).min(inset.height() / size.y);
-            egui::Rect::from_center_size(inset.center(), size * scale)
-        });
+        let fit = texture
+            .as_ref()
+            .map(|t| super::stage::fitted_rect(inset, t.size_vec2(), ppp));
         // A click zooms in at the point clicked, and back; a drag pans. The
         // second click of a double-click is not another toggle, and zooming
         // in starts on the photo, not in the margin around it.
@@ -659,6 +697,9 @@ impl<
             let stored = stored.as_deref().filter(|_| !available);
             regions.request(photo.id, &photo.path, stored, zoom.pan, size, zoom.level);
         }
+        if magnifier.is_none() {
+            regions.release_lens();
+        }
         gpu.prune_zoom(regions);
         let painter = ui.painter().with_clip_rect(rect);
         let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
@@ -676,43 +717,7 @@ impl<
         {
             paint_region(&painter, region, at, *part);
         }
-        // The magnifier at Fit, over the photo.
-        if let Some(magnifier) = magnifier.filter(|_| !zoom.on && zoomable)
-            && let Some((fitted, pos)) = fit
-                .zip(response.hover_pos())
-                .filter(|(f, p)| f.contains(*p))
-        {
-            magnifier.read_wheel(ui);
-            let level = magnifier.level();
-            let size = regions
-                .full
-                .filter(|_| regions.photo == Some(photo.id))
-                .or(lib_ui.loupe.full.map(|(w, h)| [w, h]));
-            if let Some(size) = size
-                && let Some(aim) =
-                    crate::app::view::magnifier::Aim::new(pos, fitted, size, level, ppp)
-            {
-                let [x, y, w, h] = aim.region(size);
-                let centre = [
-                    (x as f32 + w as f32 / 2.) / size[0] as f32,
-                    (y as f32 + h as f32 / 2.) / size[1] as f32,
-                ];
-                let stored = stored.as_deref().filter(|_| !available);
-                regions.request(photo.id, &photo.path, stored, centre, [w, h], 1.);
-                gpu.prune_zoom(regions);
-                let [fw, fh] = size.map(|v| v as f32);
-                let sharp = regions
-                    .region
-                    .as_mut()
-                    .filter(|_| regions.photo == Some(photo.id))
-                    .and_then(|(buf, [rx, ry, rw, rh])| {
-                        let t = gpu.zoom_texture(ui.ctx(), buf)?;
-                        Some((t.id(), [*rx * fw, *ry * fh, *rw * fw, *rh * fh]))
-                    });
-                let preview = texture.as_ref().map(|t| t.id());
-                crate::app::view::magnifier::paint_lens(ui, pos, &aim, level, sharp, preview, size);
-            }
-        }
+        // Before the magnifier, which hides the pointer under its lens.
         let pannable = shown
             .is_some_and(|at| at.width() > rect.width() + 0.5 || at.height() > rect.height() + 0.5);
         if zoom.on && zoomable && pannable {
@@ -722,10 +727,55 @@ impl<
                 egui::CursorIcon::Grab
             });
         }
+        // The magnifier over the photo, at any zoom; hidden while a drag pans,
+        // when the cue beside the pointer stays away too.
+        let zoomed = zoom.on && zoomable;
+        if magnifier.is_some() && response.dragged() {
+            crate::app::view::magnifier::hide_cue(ui.ctx());
+        }
+        if let Some(magnifier) = magnifier.filter(|_| zoomable && !response.dragged())
+            && let Some((photo_at, pos)) = shown
+                .zip(response.hover_pos())
+                .filter(|(at, p)| at.contains(*p) && rect.contains(*p))
+        {
+            // Zoomed in, the wheel pans instead.
+            if !zoomed {
+                magnifier.read_wheel(ui);
+            }
+            let level = magnifier.level();
+            let size = regions
+                .full
+                .filter(|_| regions.photo == Some(photo.id))
+                .or(lib_ui.loupe.full.map(|(w, h)| [w, h]));
+            if let Some(size) = size
+                && let Some(aim) =
+                    crate::app::view::magnifier::Aim::new(pos, photo_at, size, level, ppp)
+            {
+                let [x, y, w, h] = aim.region(size);
+                let centre = [
+                    (x as f32 + w as f32 / 2.) / size[0] as f32,
+                    (y as f32 + h as f32 / 2.) / size[1] as f32,
+                ];
+                let stored = stored.as_deref().filter(|_| !available);
+                regions.request_lens(photo.id, &photo.path, stored, centre, [w, h]);
+                gpu.prune_zoom(regions);
+                let [fw, fh] = size.map(|v| v as f32);
+                let sharp = regions
+                    .lens
+                    .as_mut()
+                    .filter(|_| regions.photo == Some(photo.id))
+                    .and_then(|(buf, [rx, ry, rw, rh])| {
+                        let t = gpu.lens_texture(ui.ctx(), buf)?;
+                        Some((t.id(), [*rx * fw, *ry * fh, *rw * fw, *rh * fh]))
+                    });
+                let preview = texture.as_ref().map(|t| t.id());
+                crate::app::view::magnifier::paint_lens(ui, pos, &aim, level, sharp, preview, size);
+            }
+        }
         let note = match (&self.ui.loupe.state, available, texture.is_some()) {
             _ if zoom.on && stored.is_some() => match &self.ui.loupe.regions.error {
                 Some(e) => format!("Zoom unavailable offline: {e}"),
-                None if self.ui.loupe.regions.pending || full.is_none() => "Loading…".into(),
+                None if self.ui.loupe.regions.pending() || full.is_none() => "Loading…".into(),
                 None => "Offline: showing the 1:1 preview".into(),
             },
             (_, false, true) => {
@@ -736,7 +786,9 @@ impl<
                 "Zoom unavailable: {}",
                 self.ui.loupe.regions.error.clone().unwrap_or_default()
             ),
-            _ if zoom.on && (self.ui.loupe.regions.pending || full.is_none()) => "Loading…".into(),
+            _ if zoom.on && (self.ui.loupe.regions.pending() || full.is_none()) => {
+                "Loading…".into()
+            }
             (State::Loading, ..) => "Loading…".into(),
             // A failure is said in the top bar.
             (State::Ready | State::Failed(_), ..) => String::new(),

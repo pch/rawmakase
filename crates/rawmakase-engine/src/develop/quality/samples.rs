@@ -226,9 +226,9 @@ pub fn targeted_sample(
     )?;
     // The luma of the three channels the curves take in (Rec. 601 weights, as
     // Refine Saturation's): the mean's luma is the pixels' mean luma.
-    let [red, green, blue] = tone;
     Ok(develop::targeted::TargetSample {
-        tone: 0.299 * red + 0.587 * green + 0.114 * blue,
+        tone: develop::targeted::curve_luma(tone),
+        curve_input: tone,
         mixer,
         color,
     })
@@ -330,23 +330,23 @@ pub fn render_stage_sized(
         cancel,
     )
 }
-/// The histogram of what the tone curves take in ([`PixelOutput::CurveInput`]), for
-/// the Tone Curve panel: the whole photo within `max_edge`, reduced to twice that
-/// edge first as [`render_hdr_preview`] reduces it (from the image Infrared Dust
-/// Removal healed, [`healed_preview`]), with lens corrections, retouching
-/// and masks as the render applies them. An HDR edit's is its SDR rendition's, whose
+/// The whole photo within `max_edge` at [`PixelOutput::CurveInput`], for the
+/// Tone Curve panel's histogram and hover indicator: reduced to twice that edge
+/// first as [`render_hdr_preview`] reduces it (from the image Infrared Dust
+/// Removal healed, [`healed_preview`]), with lens corrections, retouching and
+/// masks as the render applies them. An HDR edit's is its SDR rendition's, whose
 /// curves work on the same encoded values. The tone curves themselves change
 /// nothing here, so their settings may be left out of a cache's key.
 ///
 /// [`PixelOutput::CurveInput`]: develop::pipeline::PixelOutput::CurveInput
 /// [`render_hdr_preview`]: super::render_hdr_preview
-pub fn curve_input_histogram(
+pub fn curve_input_frame(
     im: &CameraImage,
     r: &ValidRecipe,
     ai: Option<&develop::AiSource>,
     max_edge: u32,
     cancel: Cancel<'_>,
-) -> Result<crate::rendered::Histogram> {
+) -> Result<crate::rendered::Rendered> {
     let reduce = max_edge.saturating_mul(2);
     let reduced = healed_preview(im, r, reduce, cancel)?;
     let ai = ai.filter(|a| a.fits(im)).map(|a| a.reduced(reduce));
@@ -356,15 +356,27 @@ pub fn curve_input_histogram(
     let g = Geometry::new(&source.image, r, max_edge);
     let scale = reduced.photo_scale();
     let (toned, tonal) = local_stage(&source.image, &source, r, scale, cancel, None, None)?;
-    let out = develop::pipeline::stage_samples(
+    develop::pipeline::stage_samples(
         &toned,
         &tonal,
         &g,
         [0, 0, g.width, g.height],
         develop::pipeline::PixelOutput::CurveInput,
         cancel,
-    )?;
-    Ok(out.histogram())
+    )
+}
+/// The histogram of what the tone curves take in ([`PixelOutput::CurveInput`]), for
+/// the Tone Curve panel; see [`curve_input_frame`].
+///
+/// [`PixelOutput::CurveInput`]: develop::pipeline::PixelOutput::CurveInput
+pub fn curve_input_histogram(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&develop::AiSource>,
+    max_edge: u32,
+    cancel: Cancel<'_>,
+) -> Result<crate::rendered::Histogram> {
+    Ok(curve_input_frame(im, r, ai, max_edge, cancel)?.histogram())
 }
 /// The mean of 5×5 output pixels around (`u`, `v`) at each of `outputs`' stages.
 fn stage_means<const N: usize>(
