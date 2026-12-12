@@ -413,6 +413,37 @@ fn profile_and_white_balance_are_resolved_for_the_target_camera() {
 }
 
 #[test]
+fn rendered_target_keeps_embedded_profile_when_syncing_from_none_profile() {
+    let rendered = Metadata {
+        source: crate::camera_data::Source::Rendered,
+        ..Default::default()
+    };
+    let source_raw = camera("Fujifilm", "X100F");
+    let source = Recipe {
+        profile: None,
+        exposure: 0.5,
+        ..Default::default()
+    };
+    let to = Recipe::for_new_rendered(&rendered);
+    assert!(
+        to.profile.is_some(),
+        "for_new_rendered must seed an embedded profile"
+    );
+    let out = transfer(
+        from(&source, &source_raw),
+        &to,
+        &GroupSelection::default(),
+        Target {
+            metadata: &rendered,
+            profiles: &[],
+        },
+        &crate::lens::lensfun::installed::Handle::none(),
+    );
+    assert_eq!(out.recipe.profile, to.profile);
+    assert_eq!(out.recipe.exposure, 0.5);
+}
+
+#[test]
 fn upright_moves_its_mode_and_guided_needs_this_photos_guides() {
     let m = camera("Fujifilm", "X100F");
     let target = Target {

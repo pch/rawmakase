@@ -3762,10 +3762,15 @@ impl Editor {
             );
             prev_open = outcome.open;
             if outcome.close_other_groups {
+                let has_mask_filters = draft
+                    .masks
+                    .get(m)
+                    .is_some_and(|mask| !mask.filters.is_empty());
                 close_other_local_groups(
                     ui,
                     crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY,
                     true,
+                    has_mask_filters,
                 );
             }
             if let Some(crate::app::develop::panels::inspector::FilterUiAction::EnableExtension(
@@ -3776,6 +3781,10 @@ impl Editor {
             }
         }
 
+        let has_mask_filters = draft
+            .masks
+            .get(m)
+            .is_some_and(|mask| !mask.filters.is_empty());
         let a = &mut draft.masks[m].adjust;
         // If Slider Keys moved a slider in a folded subsection, open that
         // subsection so the active slider is visible (respecting Solo Mode).
@@ -3785,7 +3794,7 @@ impl Editor {
         {
             widgets::set_section_open(ui, group.key, true);
             if widgets::solo_mode_active(ui) {
-                close_other_local_groups(ui, group.key, filters_shown);
+                close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
             }
         }
         for (g, group) in LOCAL_GROUPS.iter().enumerate() {
@@ -3797,8 +3806,14 @@ impl Editor {
                 .sliders
                 .iter()
                 .any(|&id| id.value_mut(a).abs() > f32::EPSILON);
-            let reset_clicked =
-                adjustment_group_header(ui, group, &mut open, edited, filters_shown);
+            let reset_clicked = adjustment_group_header(
+                ui,
+                group,
+                &mut open,
+                edited,
+                filters_shown,
+                has_mask_filters,
+            );
             if reset_clicked {
                 for &id in group.sliders {
                     *id.value_mut(a) = 0.;
@@ -4142,9 +4157,15 @@ const LOCAL_GROUPS: [LocalGroup; 4] = {
     ]
 };
 /// Closes every mask adjustment subsection except `keep`, for Solo Mode.
-/// Only touches `"Mask: Filters"` when that subsection is actually shown so
-/// masks without filter extensions never pollute the collapsed set.
-fn close_other_local_groups(ui: &egui::Ui, keep: &str, filters_shown: bool) {
+/// Only touches `"Mask: Filters"` when that subsection is actually shown; on
+/// empty masks, only clears any explicit expansion so Solo Mode does not
+/// pollute `collapsed` and defeat the non-empty-open default on filtered masks.
+fn close_other_local_groups(
+    ui: &egui::Ui,
+    keep: &str,
+    filters_shown: bool,
+    has_mask_filters: bool,
+) {
     for group in LOCAL_GROUPS {
         if group.key != keep {
             widgets::set_section_open(ui, group.key, false);
@@ -4152,7 +4173,11 @@ fn close_other_local_groups(ui: &egui::Ui, keep: &str, filters_shown: bool) {
     }
     let filters_key = crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY;
     if filters_shown && keep != filters_key {
-        widgets::set_section_open_explicit(ui, filters_key, false);
+        if has_mask_filters {
+            widgets::set_section_open_explicit(ui, filters_key, false);
+        } else {
+            widgets::clear_section_expanded(ui, filters_key);
+        }
     }
 }
 /// Collapsible subsection header for a [`LocalGroup`] inside the mask
@@ -4165,6 +4190,7 @@ fn adjustment_group_header(
     open: &mut bool,
     edited: bool,
     filters_shown: bool,
+    has_mask_filters: bool,
 ) -> bool {
     let title = group.title;
     let palette = theme::palette(ui.ctx());
@@ -4203,7 +4229,7 @@ fn adjustment_group_header(
                 let next = !solo_on;
                 widgets::set_solo_mode(ui, next);
                 if next {
-                    close_other_local_groups(ui, group.key, filters_shown);
+                    close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
                 }
                 ui.close();
             }
@@ -4213,7 +4239,7 @@ fn adjustment_group_header(
         *open = !*open;
         widgets::set_section_open(ui, group.key, *open);
         if *open && widgets::solo_mode_active(ui) {
-            close_other_local_groups(ui, group.key, filters_shown);
+            close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
         }
     }
     let hovered = toggle.hovered();

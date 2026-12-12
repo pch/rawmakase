@@ -5480,7 +5480,8 @@ fn mask_filters_sit_above_tone_with_unified_header_quick_add_and_solo_mode() {
                         .extensions
                         .filters
                         .register_for_test(desc_opt.take().unwrap(), None);
-                    e.core.document.edit.setup_mut().masks = vec![brush_mask("Face")];
+                    e.core.document.edit.setup_mut().masks =
+                        vec![brush_mask("Face"), brush_mask("Sky")];
                     e.view.set_tool(crate::app::develop::state::Tool::Mask);
                     e.select_mask(Some(0), Some(0));
                     e
@@ -5528,7 +5529,8 @@ fn mask_filters_sit_above_tone_with_unified_header_quick_add_and_solo_mode() {
         tone_rect.right() - 2.0
     );
 
-    // 3. Clicking the header `+` button and picking a filter adds it and auto-opens Filters.
+    // 3. Clicking the header `+` button and picking a filter adds it and auto-opens Filters
+    //    without pinning `"Mask: Filters"` into `expanded` for empty masks.
     h.get_by_label("Add Filter").click();
     h.run_steps(4);
     h.get_by_label("Even Skin Tone  (Finish)").click();
@@ -5540,6 +5542,65 @@ fn mask_filters_sit_above_tone_with_unified_header_quick_add_and_solo_mode() {
     assert!(
         h.query_by_label("Reset Filters").is_some(),
         "Reset Filters button must appear once a filter is added"
+    );
+
+    // 3b. Switching to a second empty mask keeps Filters collapsed with its `+` quick-add.
+    h.state_mut()
+        .as_mut()
+        .unwrap()
+        .select_mask(Some(1), Some(0));
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("+ Add Filter").is_none(),
+        "empty Mask 2 must still start with Filters collapsed after quick-add on Mask 1"
+    );
+    assert!(h.query_by_label("Add Filter").is_some());
+
+    // 3c. Enabling Solo Mode from Tone on empty Mask 2 must not pollute `collapsed` with
+    //     `"Mask: Filters"`, so switching back to filtered Mask 1 still shows Filters open
+    //     once Solo Mode is turned off.
+    let tone_pos = h.get_by_label("Tone").rect().center();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: tone_pos,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: tone_pos,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    h.get_by_label("Solo Mode").click();
+    h.run_steps(4);
+    // Turn Solo Mode back off before switching to Mask 1.
+    let tone_pos = h.get_by_label("Tone").rect().center();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: tone_pos,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: tone_pos,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    h.get_by_label("Solo Mode").click();
+    h.run_steps(4);
+
+    h.state_mut()
+        .as_mut()
+        .unwrap()
+        .select_mask(Some(0), Some(0));
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Evenness").is_some(),
+        "filtered Mask 1 must still open Filters after Solo Mode ran on empty Mask 2"
     );
 
     // 4. Solo Mode: right-clicking Filters -> Solo Mode collapses Tone, Color, Presence, Detail.

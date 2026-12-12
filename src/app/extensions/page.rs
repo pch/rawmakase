@@ -722,12 +722,7 @@ impl Editor {
                             ui.end_row();
                         }
                         fact(ui, "Access");
-                        let access_text = if m.program.is_some() {
-                            access(m)
-                        } else {
-                            "Sandboxed filters only (no external program)".into()
-                        };
-                        hint(ui, &access_text);
+                        hint(ui, &access(m));
                         ui.end_row();
                     });
                 ui.add_space(space::L);
@@ -735,25 +730,7 @@ impl Editor {
                 // listed for its id: a file or a fork may claim the id.
                 let listed = matches!(&offer, Offered::Github(offer)
                     if github::official(&m.extension.id, &offer.repository));
-                let (trust, color) = match (listed, m.program.is_some()) {
-                    (true, true) => (OFFICIAL.to_string(), palette.tone(Tone::MUTED)),
-                    (false, true) => (
-                        format!("{NOT_REVIEWED} Install it only if you trust its author."),
-                        palette.warning(),
-                    ),
-                    (true, false) => (
-                        "Official: RAWmakase lists this extension. Its filters run in RAWmakase's \
-                         sandbox with no external program."
-                            .into(),
-                        palette.tone(Tone::MUTED),
-                    ),
-                    (false, false) => (
-                        "Not reviewed: its filters run in RAWmakase's sandbox with no external \
-                         program. Install it only if you trust its author."
-                            .into(),
-                        palette.warning(),
-                    ),
-                };
+                let (trust, color) = trust_notice(listed, m.program.is_some(), true, palette);
                 ui.label(egui::RichText::new(trust).size(text::LABEL).color(color));
                 ui.add_space(space::XXL);
                 ui.horizontal(|ui| {
@@ -1128,10 +1105,13 @@ impl Editor {
             });
         }
         form_row(ui, "Access", |ui| hint(ui, &access(m)));
+        let has_program = m.program.is_some();
         if official(e) {
-            form_row(ui, "Official", |ui| hint(ui, OFFICIAL));
+            let (text, _) = trust_notice(true, has_program, false, theme::palette(ui.ctx()));
+            form_row(ui, "Official", |ui| hint(ui, &text));
         } else if *origin == Origin::Installed {
-            form_row(ui, "Not reviewed", |ui| hint(ui, NOT_REVIEWED));
+            let (text, _) = trust_notice(false, has_program, false, theme::palette(ui.ctx()));
+            form_row(ui, "Not reviewed", |ui| hint(ui, &text));
         }
         for a in &m.control_adapters {
             // An externally launched adapter's program is started by its
@@ -1550,8 +1530,49 @@ fn number_control(
     ((dragged && r.drag_stopped()) || r.changed()).then(|| Value::from(v))
 }
 
+/// Shared trust copy for both the install dialog and Preferences > Extensions > About.
+fn trust_notice(
+    listed: bool,
+    has_program: bool,
+    install_prompt: bool,
+    palette: theme::Palette,
+) -> (String, egui::Color32) {
+    match (listed, has_program) {
+        (true, true) => (OFFICIAL.to_string(), palette.tone(Tone::MUTED)),
+        (false, true) => (
+            if install_prompt {
+                format!("{NOT_REVIEWED} Install it only if you trust its author.")
+            } else {
+                NOT_REVIEWED.to_string()
+            },
+            palette.warning(),
+        ),
+        (true, false) => (
+            "Official: RAWmakase lists this extension. Its filters run in RAWmakase's \
+             sandbox with no external program."
+                .into(),
+            palette.tone(Tone::MUTED),
+        ),
+        (false, false) => (
+            if install_prompt {
+                "Not reviewed: its filters run in RAWmakase's sandbox with no external \
+                 program. Install it only if you trust its author."
+                    .into()
+            } else {
+                "Not reviewed: its filters run in RAWmakase's sandbox with no external \
+                 program."
+                    .into()
+            },
+            palette.warning(),
+        ),
+    }
+}
+
 /// What a manifest declares it reaches, in words.
 fn access(m: &rawmakase_extensions::Manifest) -> String {
+    if m.program.is_none() {
+        return "Sandboxed filters only (no external program)".into();
+    }
     let a = &m.access;
     let mut out = vec![match a.files {
         Files::Photos => "the photos RAWmakase hands it".to_string(),

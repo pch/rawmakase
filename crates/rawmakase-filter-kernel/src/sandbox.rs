@@ -224,6 +224,37 @@ impl WorkerSlot {
         })
     }
 
+    /// Frees any cached guest buffers that are smaller than the upcoming pass's
+    /// required sizes before allocating larger ones, preventing transient
+    /// two-generation memory spikes inside the 64 MiB WASM linear memory limit.
+    fn free_undersized_bufs(&mut self, buf_bytes: u32, mask_bytes: Option<u32>) -> Result<()> {
+        let buf_bytes = buf_bytes.max(16);
+        for idx in 0..self.buf_ptrs.len() {
+            if self.buf_ptrs[idx] != 0 && self.buf_caps[idx] < buf_bytes {
+                let ptr = self.buf_ptrs[idx];
+                let cap = self.buf_caps[idx];
+                self.buf_ptrs[idx] = 0;
+                self.buf_caps[idx] = 0;
+                self.dealloc
+                    .call(&mut self.store, (ptr, cap, 16))
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+            }
+        }
+        if let Some(mb) = mask_bytes {
+            let mb = mb.max(4);
+            if self.mask_ptr != 0 && self.mask_cap < mb {
+                let ptr = self.mask_ptr;
+                let cap = self.mask_cap;
+                self.mask_ptr = 0;
+                self.mask_cap = 0;
+                self.dealloc
+                    .call(&mut self.store, (ptr, cap, 16))
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+            }
+        }
+        Ok(())
+    }
+
     fn ensure_buf(&mut self, idx: usize, bytes: u32) -> Result<u32> {
         let bytes = bytes.max(16);
         if self.buf_caps[idx] < bytes {
@@ -311,34 +342,56 @@ impl SlotPool {
         }
     }
 
-    fn acquire(
-        &self,
+    fn acquire<'a>(
+        &'a self,
         engine: &Engine,
         module: &Module,
         concurrency_cap: usize,
-    ) -> Result<WorkerSlot> {
+    ) -> Result<SlotGuard<'a>> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let cap = concurrency_cap.clamp(1, guard.max_slots);
         loop {
             if guard.in_use < cap {
                 if let Some(slot) = guard.idle.pop() {
                     guard.in_use += 1;
-                    return Ok(slot);
+                    return Ok(SlotGuard {
+                        pool: self,
+                        slot: Some(slot),
+                        keep: false,
+                    });
                 }
                 if guard.created < guard.max_slots {
                     guard.created += 1;
                     guard.in_use += 1;
                     drop(guard);
-                    match WorkerSlot::new(engine, module) {
-                        Ok(slot) => return Ok(slot),
-                        Err(e) => {
-                            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                            g.created -= 1;
-                            g.in_use -= 1;
-                            self.cvar.notify_all();
-                            return Err(e);
+                    // Release both `created` and `in_use` if `WorkerSlot::new`
+                    // returns `Err` or unwinds on panic.
+                    struct ReservationGuard<'a> {
+                        pool: &'a SlotPool,
+                        armed: bool,
+                    }
+                    impl Drop for ReservationGuard<'_> {
+                        fn drop(&mut self) {
+                            if self.armed {
+                                let mut g =
+                                    self.pool.state.lock().unwrap_or_else(|e| e.into_inner());
+                                g.created = g.created.saturating_sub(1);
+                                g.in_use = g.in_use.saturating_sub(1);
+                                self.pool.cvar.notify_all();
+                            }
                         }
                     }
+                    let mut reservation = ReservationGuard {
+                        pool: self,
+                        armed: true,
+                    };
+                    let slot = WorkerSlot::new(engine, module)?;
+                    reservation.armed = false;
+                    return Ok(SlotGuard {
+                        pool: self,
+                        slot: Some(slot),
+                        keep: false,
+                    });
                 }
             }
             guard = self.cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
@@ -351,11 +404,47 @@ impl SlotPool {
         if let Some(s) = slot {
             guard.idle.push(s);
         } else {
-            // Slot was poisoned by a trap/OOM/cancel: drop it so a fresh clean instance
-            // will be created on next use.
+            // Slot was poisoned by a trap/OOM/cancel/panic: drop it so a fresh
+            // clean instance will be created on next use.
             guard.created = guard.created.saturating_sub(1);
         }
         self.cvar.notify_all();
+    }
+}
+
+/// RAII lease for an acquired [`WorkerSlot`]. Defaults to discarding the slot
+/// (`keep = false`) so any error, cancellation, or panic unwind automatically
+/// decrements `in_use`/`created` and notifies waiters. Call [`SlotGuard::keep`]
+/// only after the tile succeeds cleanly.
+struct SlotGuard<'a> {
+    pool: &'a SlotPool,
+    slot: Option<WorkerSlot>,
+    keep: bool,
+}
+
+impl SlotGuard<'_> {
+    fn slot_mut(&mut self) -> &mut WorkerSlot {
+        self.slot.as_mut().expect("slot guard still holds slot")
+    }
+
+    fn keep(&mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        if self.keep
+            && let Some(mut slot) = self.slot.take()
+        {
+            slot.store.data_mut().cancel = Arc::new(AtomicBool::new(false));
+            self.pool.release(Some(slot));
+        } else {
+            // Drop any poisoned slot before releasing its counter so guest
+            // memory is freed immediately.
+            let _ = self.slot.take();
+            self.pool.release(None);
+        }
     }
 }
 
@@ -537,8 +626,16 @@ impl WasmFilterKernel {
         if w == 0 || h == 0 {
             return Ok(Vec::new());
         }
-        let tile_size = args.tile_size.max(64);
         let (halo_x, halo_y, align) = compute_halo(args.passes, args.render_scale);
+        // For large halos (> 128 px, up to 280 px), halve the core tile edge so
+        // haloed interior tiles stay <= 704x704 (~7.56 MiB/buf) and leave >30 MiB
+        // of headroom inside the 64 MiB WASM linear-memory limit even for 3-input
+        // masked composite passes.
+        let tile_size = if halo_x.max(halo_y) > 128 {
+            args.tile_size.clamp(64, 128)
+        } else {
+            args.tile_size.max(64)
+        };
         let mut dst = vec![0.0f32; w * h * 4];
 
         // Lightweight epoch watcher: keeps ticking engine epoch every ~1 ms once `cancel`
@@ -680,6 +777,17 @@ impl WasmFilterKernel {
         if args.cancel.load(Ordering::Relaxed) {
             return Err(KernelFault::Cancelled);
         }
+        // Acquire a concurrency-capped worker slot BEFORE allocating host
+        // `tile_src`/`tile_mask` buffers so blocked Rayon threads never pin
+        // hundreds of MiB of idle haloed tile copies on high-core CPUs.
+        let mut slot_guard = self
+            .pool
+            .acquire(&self.engine, &self.module, concurrency_cap)
+            .map_err(|e| KernelFault::TrapOrFuel(format!("worker init failed: {e}")))?;
+        if args.cancel.load(Ordering::Relaxed) {
+            return Err(KernelFault::Cancelled);
+        }
+
         let mut tile_src = vec![0.0f32; tw * th * 4];
         for y in 0..th {
             let s_off = ((top + y) * args.width + left) * 4;
@@ -699,255 +807,242 @@ impl WasmFilterKernel {
         let mut bufs: Vec<Option<PassBuf>> = vec![None; args.num_buffers.max(4) + 1];
         bufs[0] = Some((tile_src, tw, th, 1));
 
-        let mut slot = self
-            .pool
-            .acquire(&self.engine, &self.module, concurrency_cap)
-            .map_err(|e| KernelFault::TrapOrFuel(format!("worker init failed: {e}")))?;
+        let slot = slot_guard.slot_mut();
+        let map_guest_err = |e: anyhow::Error| {
+            if args.cancel.load(Ordering::Relaxed) {
+                KernelFault::Cancelled
+            } else {
+                KernelFault::TrapOrFuel(e.to_string())
+            }
+        };
+        slot.store.data_mut().cancel = args.cancel.clone();
+        slot.store
+            .set_fuel(10_000_000)
+            .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
+        slot.store.set_epoch_deadline(1);
+        let params_ptr = slot
+            .ensure_params(args.params_bytes.len() as u32)
+            .map_err(map_guest_err)?;
+        slot.memory
+            .write(&mut slot.store, params_ptr as usize, args.params_bytes)
+            .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
 
-        let result = (|| -> Result<Vec<f32>, KernelFault> {
-            let map_guest_err = |e: anyhow::Error| {
-                if args.cancel.load(Ordering::Relaxed) {
-                    KernelFault::Cancelled
-                } else {
-                    KernelFault::TrapOrFuel(e.to_string())
-                }
-            };
-            slot.store.data_mut().cancel = args.cancel.clone();
+        let mut final_buf = Vec::new();
+        let abs_left = args.origin[0] as usize + left;
+        let abs_top = args.origin[1] as usize + top;
+
+        for (pass_idx, pass) in args.passes.iter().enumerate() {
+            if args.cancel.load(Ordering::Relaxed) {
+                return Err(KernelFault::Cancelled);
+            }
+            // Replenish allocator fuel before every pass so a heavy prior pass never
+            // starves guest `dealloc`/`alloc` during buffer resizing.
             slot.store
                 .set_fuel(10_000_000)
                 .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
             slot.store.set_epoch_deadline(1);
-            let params_ptr = slot
-                .ensure_params(args.params_bytes.len() as u32)
+            let (eff_div, active_reach) =
+                eff_div_and_reach(pass.scale_div, pass.reach, args.render_scale);
+            let pw = tw.div_ceil(eff_div as usize);
+            let ph = th.div_ceil(eff_div as usize);
+            let p_bytes = (pw * ph * 4 * 4) as u32;
+            let mask_bytes = tile_mask.as_ref().map(|_| (pw * ph * 4) as u32);
+            slot.free_undersized_bufs(p_bytes, mask_bytes)
                 .map_err(map_guest_err)?;
-            slot.memory
-                .write(&mut slot.store, params_ptr as usize, args.params_bytes)
-                .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
 
-            let mut final_buf = Vec::new();
-            let abs_left = args.origin[0] as usize + left;
-            let abs_top = args.origin[1] as usize + top;
-
-            for (pass_idx, pass) in args.passes.iter().enumerate() {
-                if args.cancel.load(Ordering::Relaxed) {
-                    return Err(KernelFault::Cancelled);
-                }
-                // Replenish allocator fuel before every pass so a heavy prior pass never
-                // starves guest `dealloc`/`alloc` during buffer resizing.
-                slot.store
-                    .set_fuel(10_000_000)
-                    .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
-                slot.store.set_epoch_deadline(1);
-                let (eff_div, active_reach) =
-                    eff_div_and_reach(pass.scale_div, pass.reach, args.render_scale);
-                let pw = tw.div_ceil(eff_div as usize);
-                let ph = th.div_ceil(eff_div as usize);
-                let p_bytes = (pw * ph * 4 * 4) as u32;
-
-                let mut in_ptrs = [0u32; 3];
-                for (k, &buf_id) in pass.inputs.iter().enumerate() {
-                    let (bdata, bw, bh, bdiv) = bufs
-                        .get(buf_id)
-                        .and_then(Option::as_ref)
-                        .ok_or_else(|| KernelFault::TrapOrFuel("missing input buffer".into()))?;
-                    let resampled: std::borrow::Cow<'_, [f32]> = if *bdiv == eff_div {
-                        std::borrow::Cow::Borrowed(bdata.as_slice())
-                    } else if eff_div > *bdiv {
-                        let ratio = (eff_div / *bdiv) as usize;
-                        let (ds, _, _) = downsample_rgba(bdata, *bw, *bh, ratio);
-                        std::borrow::Cow::Owned(ds)
-                    } else {
-                        let ratio = (*bdiv / eff_div) as usize;
-                        std::borrow::Cow::Owned(upsample_rgba(bdata, *bw, *bh, pw, ph, ratio))
-                    };
-                    let ptr = slot.ensure_buf(k, p_bytes).map_err(map_guest_err)?;
-                    slot.memory
-                        .write(
-                            &mut slot.store,
-                            ptr as usize,
-                            bytemuck::cast_slice(&resampled),
-                        )
-                        .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
-                    in_ptrs[k] = ptr;
-                }
-                let out_ptr = slot.ensure_buf(3, p_bytes).map_err(map_guest_err)?;
-
-                let mask_ptr = if let Some(ref tm) = tile_mask {
-                    let m_bytes = (pw * ph * 4) as u32;
-                    let ptr = slot.ensure_mask(m_bytes).map_err(map_guest_err)?;
-                    if eff_div == 1 {
-                        slot.memory
-                            .write(&mut slot.store, ptr as usize, bytemuck::cast_slice(tm))
-                            .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
-                    } else {
-                        let (dm, _, _) = downsample_mask(tm, tw, th, eff_div as usize);
-                        slot.memory
-                            .write(&mut slot.store, ptr as usize, bytemuck::cast_slice(&dm))
-                            .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
-                    }
-                    ptr
+            let mut in_ptrs = [0u32; 3];
+            for (k, &buf_id) in pass.inputs.iter().enumerate() {
+                let (bdata, bw, bh, bdiv) = bufs
+                    .get(buf_id)
+                    .and_then(Option::as_ref)
+                    .ok_or_else(|| KernelFault::TrapOrFuel("missing input buffer".into()))?;
+                let resampled: std::borrow::Cow<'_, [f32]> = if *bdiv == eff_div {
+                    std::borrow::Cow::Borrowed(bdata.as_slice())
+                } else if eff_div > *bdiv {
+                    let ratio = (eff_div / *bdiv) as usize;
+                    let (ds, _, _) = downsample_rgba(bdata, *bw, *bh, ratio);
+                    std::borrow::Cow::Owned(ds)
                 } else {
-                    0
+                    let ratio = (*bdiv / eff_div) as usize;
+                    std::borrow::Cow::Owned(upsample_rgba(bdata, *bw, *bh, pw, ph, ratio))
                 };
-
-                let (rx, ry) = match pass.kind {
-                    FilterPassKind::Point => (0, 0),
-                    FilterPassKind::Horizontal => (active_reach, 0),
-                    FilterPassKind::Vertical => (0, active_reach),
-                    FilterPassKind::Neighbourhood => (active_reach, active_reach),
-                };
-                let ctx = FilterCtx {
-                    origin: [
-                        (abs_left / eff_div as usize) as u32,
-                        (abs_top / eff_div as usize) as u32,
-                    ],
-                    buf_size: [pw as u32, ph as u32],
-                    full_size: [
-                        args.full_size[0].div_ceil(eff_div),
-                        args.full_size[1].div_ceil(eff_div),
-                    ],
-                    photo_size: args.photo_size,
-                    scale: args.render_scale / eff_div as f32,
-                    render_scale: args.render_scale,
-                    nominal_scale: 1.0 / pass.scale_div as f32,
-                    reach_x: rx,
-                    reach_y: ry,
-                    seed: args.seed,
-                    is_hdr: u32::from(args.is_hdr),
-                    is_masked: u32::from(tile_mask.is_some()),
-                    mask_amount: args.mask_amount,
-                    pass_index: pass_idx as u32,
-                    filter_index: args.filter_index,
-                    _pad: 0,
-                };
+                let ptr = slot.ensure_buf(k, p_bytes).map_err(map_guest_err)?;
                 slot.memory
                     .write(
                         &mut slot.store,
-                        slot.ctx_ptr as usize,
-                        bytemuck::bytes_of(&ctx),
+                        ptr as usize,
+                        bytemuck::cast_slice(&resampled),
                     )
                     .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
+                in_ptrs[k] = ptr;
+            }
+            let out_ptr = slot.ensure_buf(3, p_bytes).map_err(map_guest_err)?;
 
-                let taps = match pass.kind {
-                    FilterPassKind::Point => 1u64,
-                    FilterPassKind::Horizontal | FilterPassKind::Vertical => {
-                        (2 * active_reach + 1) as u64
-                    }
-                    FilterPassKind::Neighbourhood => {
-                        let d = (2 * active_reach + 1) as u64;
-                        d * d
-                    }
-                };
-                let fuel = (pw as u64 * ph as u64 * (4_000 + taps * 400)).max(10_000_000);
-                slot.store
-                    .set_fuel(fuel)
-                    .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
-                slot.store.set_epoch_deadline(1);
-                if args.cancel.load(Ordering::Relaxed) {
-                    return Err(KernelFault::Cancelled);
-                }
-
-                let rc = slot.apply_pass.call(
-                    &mut slot.store,
-                    (
-                        pass_idx as u32,
-                        slot.ctx_ptr,
-                        params_ptr,
-                        in_ptrs[0],
-                        in_ptrs[1],
-                        in_ptrs[2],
-                        mask_ptr,
-                        out_ptr,
-                    ),
-                );
-                let rc = match rc {
-                    Ok(v) => v,
-                    Err(e) => {
-                        if args.cancel.load(Ordering::Relaxed) {
-                            return Err(KernelFault::Cancelled);
-                        }
-                        return Err(KernelFault::TrapOrFuel(format!("WASM trap: {e}")));
-                    }
-                };
-                if rc != 0 {
-                    return Err(KernelFault::TrapOrFuel(format!(
-                        "pass {pass_idx} returned error code {rc}"
-                    )));
-                }
-
-                let mut out_host = vec![0.0f32; pw * ph * 4];
-                slot.memory
-                    .read(
-                        &slot.store,
-                        out_ptr as usize,
-                        bytemuck::cast_slice_mut(&mut out_host),
-                    )
-                    .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
-
-                if pass.output == usize::MAX {
-                    if eff_div > 1 {
-                        final_buf = upsample_rgba(&out_host, pw, ph, tw, th, eff_div as usize);
-                    } else {
-                        final_buf = out_host;
-                    }
+            let mask_ptr = if let Some(ref tm) = tile_mask {
+                let m_bytes = (pw * ph * 4) as u32;
+                let ptr = slot.ensure_mask(m_bytes).map_err(map_guest_err)?;
+                if eff_div == 1 {
+                    slot.memory
+                        .write(&mut slot.store, ptr as usize, bytemuck::cast_slice(tm))
+                        .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
                 } else {
-                    bufs[pass.output] = Some((out_host, pw, ph, eff_div));
+                    let (dm, _, _) = downsample_mask(tm, tw, th, eff_div as usize);
+                    slot.memory
+                        .write(&mut slot.store, ptr as usize, bytemuck::cast_slice(&dm))
+                        .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
                 }
+                ptr
+            } else {
+                0
+            };
+
+            let (rx, ry) = match pass.kind {
+                FilterPassKind::Point => (0, 0),
+                FilterPassKind::Horizontal => (active_reach, 0),
+                FilterPassKind::Vertical => (0, active_reach),
+                FilterPassKind::Neighbourhood => (active_reach, active_reach),
+            };
+            let ctx = FilterCtx {
+                origin: [
+                    (abs_left / eff_div as usize) as u32,
+                    (abs_top / eff_div as usize) as u32,
+                ],
+                buf_size: [pw as u32, ph as u32],
+                full_size: [
+                    args.full_size[0].div_ceil(eff_div),
+                    args.full_size[1].div_ceil(eff_div),
+                ],
+                photo_size: args.photo_size,
+                scale: args.render_scale / eff_div as f32,
+                render_scale: args.render_scale,
+                nominal_scale: 1.0 / pass.scale_div as f32,
+                reach_x: rx,
+                reach_y: ry,
+                seed: args.seed,
+                is_hdr: u32::from(args.is_hdr),
+                is_masked: u32::from(tile_mask.is_some()),
+                mask_amount: args.mask_amount,
+                pass_index: pass_idx as u32,
+                filter_index: args.filter_index,
+                _pad: 0,
+            };
+            slot.memory
+                .write(
+                    &mut slot.store,
+                    slot.ctx_ptr as usize,
+                    bytemuck::bytes_of(&ctx),
+                )
+                .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
+
+            let taps = match pass.kind {
+                FilterPassKind::Point => 1u64,
+                FilterPassKind::Horizontal | FilterPassKind::Vertical => {
+                    (2 * active_reach + 1) as u64
+                }
+                FilterPassKind::Neighbourhood => {
+                    let d = (2 * active_reach + 1) as u64;
+                    d * d
+                }
+            };
+            let fuel = (pw as u64 * ph as u64 * (4_000 + taps * 400)).max(10_000_000);
+            slot.store
+                .set_fuel(fuel)
+                .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
+            slot.store.set_epoch_deadline(1);
+            if args.cancel.load(Ordering::Relaxed) {
+                return Err(KernelFault::Cancelled);
             }
 
-            // Crop core, verify finite RGB, and apply host `auto` mask blend if requested.
-            let tile_src = &bufs[0].as_ref().unwrap().0;
-            let mut core = vec![0.0f32; ow * oh * 4];
-            let auto_blend = args.mask_blend == MaskBlend::Auto && tile_mask.is_some();
-            let amount_clamped = args.mask_amount.clamp(0.0, 1.0);
-            for y in 0..oh {
-                let row_in_tile = (crop_y + y) * tw + crop_x;
-                for x in 0..ow {
-                    let ti = (row_in_tile + x) * 4;
-                    let oi = (y * ow + x) * 4;
-                    let (mut r, mut g, mut b) =
-                        (final_buf[ti], final_buf[ti + 1], final_buf[ti + 2]);
+            let rc = slot.apply_pass.call(
+                &mut slot.store,
+                (
+                    pass_idx as u32,
+                    slot.ctx_ptr,
+                    params_ptr,
+                    in_ptrs[0],
+                    in_ptrs[1],
+                    in_ptrs[2],
+                    mask_ptr,
+                    out_ptr,
+                ),
+            );
+            let rc = match rc {
+                Ok(v) => v,
+                Err(e) => {
+                    if args.cancel.load(Ordering::Relaxed) {
+                        return Err(KernelFault::Cancelled);
+                    }
+                    return Err(KernelFault::TrapOrFuel(format!("WASM trap: {e}")));
+                }
+            };
+            if rc != 0 {
+                return Err(KernelFault::TrapOrFuel(format!(
+                    "pass {pass_idx} returned error code {rc}"
+                )));
+            }
+
+            let mut out_host = vec![0.0f32; pw * ph * 4];
+            slot.memory
+                .read(
+                    &slot.store,
+                    out_ptr as usize,
+                    bytemuck::cast_slice_mut(&mut out_host),
+                )
+                .map_err(|e| KernelFault::TrapOrFuel(e.to_string()))?;
+
+            if pass.output == usize::MAX {
+                if eff_div > 1 {
+                    final_buf = upsample_rgba(&out_host, pw, ph, tw, th, eff_div as usize);
+                } else {
+                    final_buf = out_host;
+                }
+            } else {
+                bufs[pass.output] = Some((out_host, pw, ph, eff_div));
+            }
+        }
+
+        // Crop core, verify finite RGB, and apply host `auto` mask blend if requested.
+        let tile_src = &bufs[0].as_ref().unwrap().0;
+        let mut core = vec![0.0f32; ow * oh * 4];
+        let auto_blend = args.mask_blend == MaskBlend::Auto && tile_mask.is_some();
+        let amount_clamped = args.mask_amount.clamp(0.0, 1.0);
+        for y in 0..oh {
+            let row_in_tile = (crop_y + y) * tw + crop_x;
+            for x in 0..ow {
+                let ti = (row_in_tile + x) * 4;
+                let oi = (y * ow + x) * 4;
+                let (mut r, mut g, mut b) = (final_buf[ti], final_buf[ti + 1], final_buf[ti + 2]);
+                if !r.is_finite() || !g.is_finite() || !b.is_finite() {
+                    return Err(KernelFault::NonFinite);
+                }
+                if auto_blend {
+                    let m = (tile_mask.as_ref().unwrap()[row_in_tile + x] * amount_clamped)
+                        .clamp(0.0, 1.0);
+                    let blend = |s: f32, d: f32| {
+                        if m == 0.0 {
+                            s
+                        } else if m == 1.0 {
+                            d
+                        } else {
+                            s * (1.0 - m) + d * m
+                        }
+                    };
+                    r = blend(tile_src[ti], r);
+                    g = blend(tile_src[ti + 1], g);
+                    b = blend(tile_src[ti + 2], b);
                     if !r.is_finite() || !g.is_finite() || !b.is_finite() {
                         return Err(KernelFault::NonFinite);
                     }
-                    if auto_blend {
-                        let m = (tile_mask.as_ref().unwrap()[row_in_tile + x] * amount_clamped)
-                            .clamp(0.0, 1.0);
-                        let blend = |s: f32, d: f32| {
-                            if m == 0.0 {
-                                s
-                            } else if m == 1.0 {
-                                d
-                            } else {
-                                s * (1.0 - m) + d * m
-                            }
-                        };
-                        r = blend(tile_src[ti], r);
-                        g = blend(tile_src[ti + 1], g);
-                        b = blend(tile_src[ti + 2], b);
-                        if !r.is_finite() || !g.is_finite() || !b.is_finite() {
-                            return Err(KernelFault::NonFinite);
-                        }
-                    }
-                    core[oi] = r;
-                    core[oi + 1] = g;
-                    core[oi + 2] = b;
-                    core[oi + 3] = 1.0;
                 }
+                core[oi] = r;
+                core[oi + 1] = g;
+                core[oi + 2] = b;
+                core[oi + 3] = 1.0;
             }
-            Ok(core)
-        })();
-
-        // Return clean slot to pool; discard slot if a trap/cancel occurred so no
-        // corrupted guest heap state survives into later renders.
-        match &result {
-            Ok(_) => {
-                slot.store.data_mut().cancel = Arc::new(AtomicBool::new(false));
-                self.pool.release(Some(slot));
-            }
-            Err(_) => self.pool.release(None),
         }
-        result
+        // Tile succeeded cleanly: keep the healthy slot in the pool on drop.
+        slot_guard.keep();
+        Ok(core)
     }
 }
 

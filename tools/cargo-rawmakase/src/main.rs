@@ -200,6 +200,27 @@ fn build(dir: &Path, strict: bool, extra: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Returns `true` when `cargo_toml` defines a package (`[package]`) with a
+/// `cdylib` library target under `[lib]` (ignoring `#` comments and virtual
+/// workspace roots).
+fn has_cdylib_target(cargo_toml: &str) -> bool {
+    let mut has_package = false;
+    let mut in_lib = false;
+    let mut has_cdylib = false;
+    for raw_line in cargo_toml.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            has_package |= line == "[package]";
+            in_lib = line == "[lib]";
+            continue;
+        }
+        if in_lib && (line.contains("\"cdylib\"") || line.contains("'cdylib'")) {
+            has_cdylib = true;
+        }
+    }
+    has_package && has_cdylib
+}
+
 /// Extracts quoted member paths from `[workspace] members = [...]` in `Cargo.toml`.
 fn parse_workspace_members(cargo_toml: &str) -> Vec<String> {
     let mut in_workspace = false;
@@ -208,11 +229,13 @@ fn parse_workspace_members(cargo_toml: &str) -> Vec<String> {
     for raw_line in cargo_toml.lines() {
         let line = raw_line.split('#').next().unwrap_or("").trim();
         if line.starts_with('[') && line.ends_with(']') {
-            if collecting {
+            if collecting && buf.contains('[') {
                 break;
             }
-            in_workspace = line == "[workspace]";
-            continue;
+            if !collecting {
+                in_workspace = line == "[workspace]";
+                continue;
+            }
         }
         if !in_workspace {
             continue;
@@ -262,22 +285,38 @@ fn parse_workspace_members(cargo_toml: &str) -> Vec<String> {
 }
 
 /// Discovers Cargo crate directories under `dir` that declare a `cdylib` library target
-/// (either the root `Cargo.toml` or immediate workspace member directories).
+/// (either the root `Cargo.toml` or workspace member directories, including `/*` globs).
 fn find_cdylib_crates(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut crates = Vec::new();
     let root_toml = dir.join("Cargo.toml");
     if root_toml.is_file() {
         let text = std::fs::read_to_string(&root_toml).map_err(|e| e.to_string())?;
-        if text.contains("cdylib") {
+        if has_cdylib_target(&text) {
             crates.push(dir.to_path_buf());
         }
-        // Check workspace members (e.g. `filter/` or `filters/skin/`) when root is a workspace.
+        // Check workspace members (e.g. `filter/` or `filters/*`) when root is a workspace.
+        let mut candidate_dirs = Vec::new();
         for member in parse_workspace_members(&text) {
-            let member_dir = dir.join(member);
+            if let Some(prefix) = member.strip_suffix("/*") {
+                let parent = dir.join(prefix);
+                if let Ok(entries) = std::fs::read_dir(&parent) {
+                    let mut subdirs: Vec<PathBuf> = entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.is_dir())
+                        .collect();
+                    subdirs.sort();
+                    candidate_dirs.extend(subdirs);
+                }
+            } else {
+                candidate_dirs.push(dir.join(member));
+            }
+        }
+        for member_dir in candidate_dirs {
             let member_toml = member_dir.join("Cargo.toml");
             if member_dir != dir && member_toml.is_file() {
                 let mtext = std::fs::read_to_string(&member_toml).map_err(|e| e.to_string())?;
-                if mtext.contains("cdylib") {
+                if has_cdylib_target(&mtext) && !crates.contains(&member_dir) {
                     crates.push(member_dir);
                 }
             }
@@ -337,7 +376,9 @@ fn build_filter_wasm(dir: &Path, m: &Manifest, extra: &[String]) -> Result<()> {
         emitted_wasms.push(built);
     }
 
-    if m.filters.len() == 1 && emitted_wasms.len() == 1 {
+    let unique_dests: std::collections::BTreeSet<&str> =
+        m.filters.iter().map(|f| f.cpu.as_str()).collect();
+    if unique_dests.len() == 1 && emitted_wasms.len() == 1 {
         let dest = dir.join(&m.filters[0].cpu);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -351,7 +392,8 @@ fn build_filter_wasm(dir: &Path, m: &Manifest, extra: &[String]) -> Result<()> {
         })?;
     } else {
         // Match each emitted `.wasm` by file stem against each filter's `cpu` stem or
-        // snake_case filter id (supporting multi-filter workspace extensions).
+        // snake_case filter id (supporting multi-filter workspace extensions). Refuse
+        // unmatched filters instead of silently leaving a stale `.wasm` on disk.
         for filter in &m.filters {
             let dest = dir.join(&filter.cpu);
             let dest_stem = dest
@@ -360,20 +402,28 @@ fn build_filter_wasm(dir: &Path, m: &Manifest, extra: &[String]) -> Result<()> {
                 .unwrap_or("")
                 .replace('-', "_");
             let id_stem = filter.id.replace('-', "_");
-            if let Some(src) = emitted_wasms.iter().find(|p| {
+            let Some(src) = emitted_wasms.iter().find(|p| {
                 let s = p
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
                     .replace('-', "_");
                 s == dest_stem || s == id_stem
-            }) {
-                if let Some(parent) = dest.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                std::fs::copy(src, &dest)
-                    .map_err(|e| format!("copying {} to {}: {e}", src.display(), dest.display()))?;
+            }) else {
+                let emitted: Vec<String> = emitted_wasms
+                    .iter()
+                    .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(String::from))
+                    .collect();
+                return Err(format!(
+                    "filter '{}' (cpu = '{}') did not match any built .wasm artifact (expected stem '{}' or '{}', built: {:?})",
+                    filter.id, filter.cpu, dest_stem, id_stem, emitted
+                ));
+            };
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
+            std::fs::copy(src, &dest)
+                .map_err(|e| format!("copying {} to {}: {e}", src.display(), dest.display()))?;
         }
     }
     Ok(())
@@ -867,5 +917,42 @@ mod tests {
             .install(&path, &source, &semver::Version::new(0, 4, 0))
             .unwrap();
         assert!(installed.dir.join("icons/fill.svg").is_file());
+    }
+
+    #[test]
+    fn workspace_cdylib_discovery_handles_comments_next_line_arrays_and_globs() {
+        let dir = tempfile::tempdir().unwrap();
+        // Virtual workspace mentioning "cdylib" in a comment, with `members =` on one line
+        // and the array starting on the next line, plus a `filters/*` glob.
+        let root_toml = r#"# Note: child filter crates build as cdylib
+[workspace]
+members =
+["program", "filters/*"]
+"#;
+        std::fs::write(dir.path().join("Cargo.toml"), root_toml).unwrap();
+        assert!(!has_cdylib_target(root_toml));
+        assert_eq!(
+            parse_workspace_members(root_toml),
+            vec!["program".to_string(), "filters/*".to_string()]
+        );
+
+        let prog = dir.path().join("program");
+        std::fs::create_dir_all(&prog).unwrap();
+        std::fs::write(
+            prog.join("Cargo.toml"),
+            "[package]\nname = \"prog\"\nversion = \"0.1.0\"\n# not a cdylib\n",
+        )
+        .unwrap();
+
+        let filt = dir.path().join("filters/skin");
+        std::fs::create_dir_all(&filt).unwrap();
+        std::fs::write(
+            filt.join("Cargo.toml"),
+            "[package]\nname = \"skin\"\nversion = \"0.1.0\"\n[lib]\ncrate-type = [\"cdylib\"]\n",
+        )
+        .unwrap();
+
+        let found = find_cdylib_crates(dir.path()).unwrap();
+        assert_eq!(found, vec![filt]);
     }
 }

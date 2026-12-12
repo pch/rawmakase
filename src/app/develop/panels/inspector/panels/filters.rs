@@ -134,7 +134,10 @@ pub(in crate::app) fn show_mask_filters(
     {
         step.name(format!("Add Mask Filter {}", desc.spec.name), String::new());
         open = true;
-        widgets::set_section_open_explicit(ui, MASK_FILTERS_SECTION_KEY, true);
+        // Adding a filter makes `has_filters == true`, so clearing any prior
+        // collapse override opens this mask's Filters subsection without
+        // forcing empty masks across the session to start expanded.
+        widgets::clear_section_collapsed(ui, MASK_FILTERS_SECTION_KEY);
         if widgets::solo_mode_active(ui) {
             close_other_groups = true;
         }

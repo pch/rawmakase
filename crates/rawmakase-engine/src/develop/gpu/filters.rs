@@ -162,7 +162,12 @@ pub(crate) fn fits_filters_for_limits(
 
     let mut has_auto_blend = false;
     let mut has_masked = false;
-    let mut max_inter_bytes: u64 = 0;
+    // `GpuFilterRunner` retains `inter[0..4]`, `resampled[0..3]`, `dst_small`,
+    // `sep_rgba`, and `sep_mask` across all filters in a submission, so size
+    // each slot to the maximum demanded across the entire filter list.
+    let mut inter_sizes = [0u64; 4];
+    let mut resample_slots = [0u64; 3];
+    let mut dst_small_bytes: u64 = 0;
     let mut max_sep_rgba_bytes: u64 = 0;
     let mut max_sep_mask_bytes: u64 = 0;
     let mut total_work: u64 = 0;
@@ -174,10 +179,7 @@ pub(crate) fn fits_filters_for_limits(
                 has_auto_blend = true;
             }
         }
-        let mut inter_sizes = [0u64; 4];
         let mut buf_divs = [1u32; 5]; // slot 0 = src (div 1), slots 1..=4 = intermediates
-        let mut resample_slots = [0u64; 3];
-        let mut dst_small_bytes: u64 = 0;
         for pass in &filter.passes {
             let (eff_div, _) = eff_div_and_reach(pass.scale_div, pass.reach, render_scale);
             let pw = u64::from(width.div_ceil(eff_div));
@@ -220,15 +222,13 @@ pub(crate) fn fits_filters_for_limits(
                     .saturating_mul(u64::from(pass.kind.max_gpu_iters())),
             );
         }
-        let resample_bytes: u64 = resample_slots.iter().copied().sum();
-        let filter_extra = inter_sizes
-            .iter()
-            .copied()
-            .sum::<u64>()
-            .saturating_add(resample_bytes)
-            .saturating_add(dst_small_bytes);
-        max_inter_bytes = max_inter_bytes.max(filter_extra);
     }
+    let max_inter_bytes = inter_sizes
+        .iter()
+        .copied()
+        .sum::<u64>()
+        .saturating_add(resample_slots.iter().copied().sum::<u64>())
+        .saturating_add(dst_small_bytes);
 
     if let Some(cap) = max_work
         && total_work > cap
