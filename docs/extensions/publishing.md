@@ -52,8 +52,7 @@ follow the examples in `extensions/example/src/masks.rs`,
 - `SHA256SUMS`, listing every other file in `sha256sum`'s format.
 
 `<target>` is `<os>-<arch>` as RAWmakase's releases name them (`linux-x86_64`,
-`linux-aarch64`, `macos-aarch64`, `macos-x86_64`, `windows-x86_64`,
-`windows-aarch64`), this computer's unless `--target` says otherwise, or `any`
+`linux-aarch64`, `macos-aarch64`, `windows-x86_64`, `windows-aarch64`), this computer's unless `--target` says otherwise, or `any`
 for an extension without a program. The tool checks the package as RAWmakase
 on its target will before it says it is done, a package for another platform
 included: a Windows package must hold the program with `.exe`, any other

@@ -120,10 +120,9 @@
 
       <div class="platform-grid">
         <article class="platform" data-os="mac">
-          <h3>macOS <span>15 Sequoia or newer</span></h3>
+          <h3>macOS <span>15 Sequoia or newer, Apple Silicon</span></h3>
           <ul class="files">
             <li><a href="{{ $dl }}rawmakase-v{{ $v }}-macos-arm64.dmg"><b>Apple Silicon</b><code>rawmakase-v{{ $v }}-macos-arm64.dmg</code>{{ partial "icon.html" "download-simple" }}</a></li>
-            <li><a href="{{ $dl }}rawmakase-v{{ $v }}-macos-x86_64.dmg"><b>Intel</b><code>rawmakase-v{{ $v }}-macos-x86_64.dmg</code>{{ partial "icon.html" "download-simple" }}</a></li>
             <li><button type="button" class="copy" data-copy="brew install --cask pch/tap/rawmakase" aria-label="Copy Homebrew install command"><b>Homebrew</b><code>brew install --cask pch/tap/rawmakase</code>{{ partial "icon.html" "copy-simple" }}<span class="copied" aria-live="polite"></span></button></li>
           </ul>
           <p class="note">Signed and notarized. Open the DMG and drag RAWmakase into Applications.</p>
@@ -192,9 +191,7 @@
       card.classList.add("yours");
       var btn = document.getElementById("primary-download");
       if (os === "mac") {
-        var arm = true;
-        try { var c = document.createElement("canvas").getContext("webgl"); var r = c && c.getParameter(c.getExtension("WEBGL_debug_renderer_info").UNMASKED_RENDERER_WEBGL); if (r && /Intel/.test(r)) arm = false; } catch (e) {}
-        btn.href = "{{ $dl }}rawmakase-v{{ $v }}-macos-" + (arm ? "arm64" : "x86_64") + ".dmg";
+        btn.href = "{{ $dl }}rawmakase-v{{ $v }}-macos-arm64.dmg";
         btn.firstChild.textContent = "Download for macOS ";
       } else if (os === "linux") {
         btn.firstChild.textContent = "Download for Linux ";

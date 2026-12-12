@@ -50,7 +50,7 @@ jobs:
         run: |
           gem install native-packages --version 0.10.0 --no-document
           native-packages validate
-          # Recipe-only preparation downloads and checks both published DMGs.
+          # Recipe-only preparation downloads and checks the published DMG.
           native-packages prepare "${RELEASE_TAG#v}" --output dist/homebrew-recipes
       - name: Audit and install the cask
         env:

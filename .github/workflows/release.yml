@@ -303,9 +303,8 @@ jobs:
           test -s compiled-icon/Assets.car
       - name: Render the flat icns icon
         run: |
-          # Build the architecture-independent flat icon once on Apple Silicon;
-          # Homebrew dropped Intel macOS bottles, so installing librsvg on
-          # macos-15-intel would compile its dependency tree from source.
+          # Build the flat icon once on macOS 26 beside Assets.car so the
+          # macOS 15 build job does not need Homebrew.
           brew install librsvg
           python3 -c 'from pathlib import Path; import sys; sys.path.insert(0, "packaging/macos"); import bundle; bundle.install_flat_icon(Path("."), Path("compiled-icon"))'
           test -s compiled-icon/rawmakase.icns
@@ -318,20 +317,10 @@ jobs:
           if-no-files-found: error
 
   macos:
-    name: macOS (${{ matrix.arch }})
+    name: macOS (arm64)
     needs: [prepare, macos-icon]
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-            target: macos-arm64
-          - runner: macos-15-intel
-            arch: x86_64
-            target: macos-amd64
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       MACOSX_DEPLOYMENT_TARGET: '15.0'
@@ -398,44 +387,36 @@ jobs:
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-app-${{ matrix.target }}
+          name: macos-app-macos-arm64
           path: ${{ runner.temp }}/RAWmakase.app.tar
           if-no-files-found: error
           retention-days: 7
       # Published with the other release-* artifacts; none for older sources.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-rmext-${{ matrix.target }}
+          name: release-rmext-macos-arm64
           path: dist/rmext/*
           if-no-files-found: ignore
 
   # Signing and notarization are their own job, so re-running a failed
-  # notarization does not rebuild the app (about 30 minutes on Intel).
+  # notarization does not rebuild the app.
   macos-sign:
-    name: macOS sign and notarize (${{ matrix.arch }})
+    name: macOS sign and notarize (arm64)
     needs: [prepare, macos]
-    # Each DMG is verified on its own architecture, including running the CLI.
-    runs-on: ${{ matrix.runner }}
+    # Verify the DMG on its target architecture, including running the CLI.
+    runs-on: macos-15
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-            target: macos-arm64
-          - runner: macos-15-intel
-            arch: x86_64
-            target: macos-amd64
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: macos-arm64
+      ARCH: arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: macos-app-${{ matrix.target }}
+          name: macos-app-macos-arm64
           path: ${{ runner.temp }}/app
       - name: Unpack the app
         run: |
@@ -452,25 +433,22 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          TARGET: ${{ matrix.target }}
         run: |
           for key in APPLE_CERTIFICATE_P12 APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
             test -n "${!key}" || { echo "Missing repository secret: $key" >&2; exit 1; }
           done
           gem install native-packages --version 0.10.0 --no-document
-          # The cask is rendered later, once both DMGs exist.
+          # The cask is rendered later, once the DMG is signed and notarized.
           SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           export SOURCE_DATE_EPOCH
           ruby packaging/macos/signing-diagnostics.rb build --version "$VERSION" --target "$TARGET" --defer-recipes --output "$RUNNER_TEMP/macos-packages"
           mkdir -p dist/upload
           cp "$RUNNER_TEMP/macos-packages/packages/$TARGET/dmg/"*.dmg dist/upload/
       - name: Verify the finished download
-        env:
-          ARCH: ${{ matrix.arch }}
         run: bash packaging/macos/verify.sh "dist/upload/rawmakase-v$VERSION-macos-$ARCH.dmg" "$ARCH"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-${{ matrix.target }}
+          name: release-macos-arm64
           path: dist/upload/*
           if-no-files-found: error
 
@@ -591,7 +569,7 @@ jobs:
           if-no-files-found: error
 
   # native-packages' shared workflow turns the Linux archives into DEB, RPM and
-  # AppImage packages and renders the Homebrew cask from the notarized DMGs,
+  # AppImage packages and renders the Homebrew cask from the notarized DMG,
   # then checks the packages install and run, all before anything is published.
   package-inputs:
     name: Gather packaging inputs

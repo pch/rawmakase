@@ -201,7 +201,6 @@ jobs:
           - { os: ubuntu-latest, target: linux-x86_64 }
           - { os: ubuntu-24.04-arm, target: linux-aarch64 }
           - { os: macos-15, target: macos-aarch64 }
-          - { os: macos-15-intel, target: macos-x86_64 }
           - { os: windows-2025, target: windows-x86_64 }
           - { os: windows-11-arm, target: windows-aarch64 }
     runs-on: ${{ matrix.os }}
