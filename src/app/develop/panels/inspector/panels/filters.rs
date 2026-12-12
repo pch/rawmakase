@@ -25,6 +25,21 @@ pub(in crate::app) enum FilterUiAction {
     EnableExtension(String),
 }
 
+/// Section persistence key for the Masking panel's Filters subsection.
+pub(in crate::app) const MASK_FILTERS_SECTION_KEY: &str = "Mask: Filters";
+
+/// Result of drawing the Masking panel's Filters subsection.
+#[derive(Default)]
+pub(in crate::app) struct MaskFiltersOutcome {
+    /// Whether the subsection body was rendered expanded (used by the Mask
+    /// drawer to size the vertical gap before `Tone`).
+    pub open: bool,
+    /// Whether Solo Mode should close the other mask adjustment groups.
+    pub close_other_groups: bool,
+    /// Optional non-recipe action requested by a filter card.
+    pub action: Option<FilterUiAction>,
+}
+
 /// Draws Develop's right-column **Filters** section (global filters).
 /// Hidden when no global filter extensions are enabled and the photo has no
 /// saved global filter instances.
@@ -79,6 +94,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
 }
 
 /// Draws the Masking panel's collapsible **Filters** subsection for `mask_index`.
+/// Defaults to collapsed when the mask has no filters (with a compact `+`
+/// quick-add button in the header bar) and open when the mask already has
+/// filters, unless the user explicitly toggled it.
 pub(in crate::app) fn show_mask_filters(
     ui: &mut egui::Ui,
     step: &mut StepName,
@@ -87,29 +105,57 @@ pub(in crate::app) fn show_mask_filters(
     host: &FilterHost,
     notices: &[FilterNotice],
     palette: &Palette,
-) -> Option<FilterUiAction> {
-    let mask = r.masks.get(mask_index)?;
-    let has_available = host.has_any_enabled_for(FilterScope::Mask);
-    if !has_available && mask.filters.is_empty() {
-        return None;
+) -> MaskFiltersOutcome {
+    let Some(mask) = r.masks.get(mask_index) else {
+        return MaskFiltersOutcome::default();
+    };
+    let available = host.available_for_scope(FilterScope::Mask);
+    let has_filters = !mask.filters.is_empty();
+    if available.is_empty() && !has_filters {
+        return MaskFiltersOutcome::default();
     }
 
-    let key = "Mask: Filters";
-    let mut open = widgets::section_is_open(ui, key);
-    let has_filters = !mask.filters.is_empty();
-    let header_reset = mask_filters_header(ui, &mut open, has_filters, palette);
-    if header_reset && let Some(m) = r.masks.get_mut(mask_index) {
-        let mask_name = m.name.clone();
+    let at_limit = mask.filters.len() >= MAX_MASK_FILTERS;
+    let can_add = !available.is_empty() && !at_limit;
+    let mut open = widgets::section_is_open_or(ui, MASK_FILTERS_SECTION_KEY, has_filters);
+    let header = mask_filters_header(
+        ui,
+        &mut open,
+        has_filters,
+        can_add,
+        &available,
+        ui.make_persistent_id(("mask-header-add-filter", mask_index)),
+        palette,
+    );
+    let mut close_other_groups = header.close_other_groups;
+    if let Some(desc) = header.picked
+        && let Some(m) = r.masks.get_mut(mask_index)
+        && add_mask_filter(m, &desc).is_ok()
+    {
+        step.name(format!("Add Mask Filter {}", desc.spec.name), String::new());
+        open = true;
+        widgets::set_section_open_explicit(ui, MASK_FILTERS_SECTION_KEY, true);
+        if widgets::solo_mode_active(ui) {
+            close_other_groups = true;
+        }
+    }
+    if header.reset
+        && let Some(m) = r.masks.get_mut(mask_index)
+    {
+        let mask_name = m.display_name(mask_index);
         m.filters.clear();
         step.name(format!("{mask_name}: Reset Filters"), String::new());
     }
     if !open {
-        return None;
+        return MaskFiltersOutcome {
+            open: false,
+            close_other_groups,
+            action: None,
+        };
     }
 
     let mut action = None;
     ui.add_space(space::XS);
-    let available = host.available_for_scope(FilterScope::Mask);
     let at_limit = r
         .masks
         .get(mask_index)
@@ -141,17 +187,32 @@ pub(in crate::app) fn show_mask_filters(
             palette,
         );
     }
-    action
+    MaskFiltersOutcome {
+        open: true,
+        close_other_groups,
+        action,
+    }
+}
+
+struct MaskHeaderOutcome {
+    reset: bool,
+    picked: Option<FilterDescriptor>,
+    close_other_groups: bool,
 }
 
 fn mask_filters_header(
     ui: &mut egui::Ui,
     open: &mut bool,
     has_filters: bool,
+    can_add: bool,
+    available: &[FilterDescriptor],
+    add_popup_id: egui::Id,
     palette: &Palette,
-) -> bool {
+) -> MaskHeaderOutcome {
+    use crate::app::develop::tools::mask_tool::focus_ring;
+    use crate::app::ui::icons::{self, Icon};
+
     let title = "Filters";
-    let key = "Mask: Filters";
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), size::CONTROL + 2.),
         Sense::hover(),
@@ -163,13 +224,31 @@ fn mask_filters_header(
             Vec2::splat(22.),
         )
     });
-    let toggle_right = reset_rect.map_or(rect.right(), |r| r.left());
+    // When collapsed and filters can be added, show a compact `+` button in the
+    // header bar so adding a mask filter takes one click without expanding first.
+    let add_rect = (!*open && can_add).then(|| {
+        let center_x = reset_rect.map_or(rect.right() - 13., |r| r.left() - 13.);
+        Rect::from_center_size(Pos2::new(center_x, rect.center().y), Vec2::splat(22.))
+    });
+    let trailing_left = add_rect
+        .map(|r| r.left())
+        .or_else(|| reset_rect.map(|r| r.left()));
+    let toggle_right = trailing_left.unwrap_or(rect.right());
     let toggle_rect = Rect::from_min_max(rect.min, Pos2::new(toggle_right, rect.bottom()));
     let toggle = widgets::named(
         ui.interact(toggle_rect, id.with("toggle"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand),
         title,
     );
+    let add = add_rect.map(|r| {
+        let tip = "Add Filter";
+        widgets::named(
+            ui.interact(r, id.with("add"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand),
+            tip,
+        )
+        .on_hover_text(tip)
+    });
     let reset = reset_rect.map(|r| {
         let tip = "Reset Filters";
         widgets::named(
@@ -179,35 +258,92 @@ fn mask_filters_header(
         )
         .on_hover_text(tip)
     });
+
+    let mut close_other_groups = false;
+    if widgets::in_section_side(ui) {
+        widgets::context_menu(&toggle, |ui| {
+            widgets::menu_width(ui, 160.);
+            let solo_on = widgets::solo_mode_active(ui);
+            if widgets::menu_item(ui, "Solo Mode", "", true, solo_on) {
+                let next = !solo_on;
+                widgets::set_solo_mode(ui, next);
+                if next {
+                    close_other_groups = true;
+                }
+                ui.close();
+            }
+        });
+    }
     if toggle.clicked() && !widgets::context_clicked(&toggle) {
         *open = !*open;
-        widgets::set_section_open(ui, key, *open);
+        widgets::set_section_open_explicit(ui, MASK_FILTERS_SECTION_KEY, *open);
+        if *open && widgets::solo_mode_active(ui) {
+            close_other_groups = true;
+        }
     }
+
+    let hovered = toggle.hovered();
     ui.painter().rect_filled(
         rect,
         radius::CONTROL,
-        if toggle.hovered() {
-            palette.tone(Tone::CARD)
-        } else {
-            Color32::TRANSPARENT
-        },
+        palette.tone(if hovered { Tone::RAISED } else { Tone::CARD }),
     );
-    let arrow = if *open { "▾" } else { "▸" };
+    focus_ring(ui, rect, &toggle);
+    let chevron = if *open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    icons::paint_at(
+        ui.painter(),
+        chevron,
+        Pos2::new(rect.left() + 11., rect.center().y),
+        11.,
+        palette.tone(if hovered { Tone::TEXT } else { Tone::MUTED }),
+    );
     ui.painter().text(
-        Pos2::new(rect.left() + space::XS, rect.center().y),
+        Pos2::new(rect.left() + 23., rect.center().y),
         egui::Align2::LEFT_CENTER,
-        format!("{arrow} {title}"),
-        egui::FontId::proportional(text::BODY),
-        palette.tone(if has_filters { Tone::TEXT } else { Tone::SOFT }),
+        title,
+        egui::FontId::proportional(text::LABEL),
+        palette.tone(if hovered { Tone::BRIGHT } else { Tone::STRONG }),
     );
+    if has_filters && let Some(left) = trailing_left {
+        ui.painter()
+            .circle_filled(Pos2::new(left - 8., rect.center().y), 2.5, palette.accent());
+    }
+
+    let mut picked = None;
+    if let (Some(r), Some(resp)) = (add_rect, &add) {
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(r, radius::CONTROL, palette.tone(Tone::OUTLINE));
+        }
+        focus_ring(ui, r, resp);
+        icons::paint_at(
+            ui.painter(),
+            Icon::Add,
+            r.center(),
+            11.,
+            palette.tone(if resp.hovered() {
+                Tone::STRONG
+            } else {
+                Tone::SECONDARY
+            }),
+        );
+        egui::Popup::menu(resp).id(add_popup_id).show(|ui| {
+            picked = filter_picker_menu_items(ui, available);
+        });
+    }
     if let (Some(r), Some(resp)) = (reset_rect, &reset) {
         if resp.hovered() {
             ui.painter()
                 .rect_filled(r, radius::CONTROL, palette.tone(Tone::OUTLINE));
         }
-        crate::app::ui::icons::paint_at(
+        focus_ring(ui, r, resp);
+        icons::paint_at(
             ui.painter(),
-            crate::app::ui::icons::Icon::Reset,
+            Icon::Reset,
             r.center(),
             11.,
             palette.tone(if resp.hovered() {
@@ -217,7 +353,32 @@ fn mask_filters_header(
             }),
         );
     }
-    reset.is_some_and(|r| r.clicked())
+    MaskHeaderOutcome {
+        reset: reset.is_some_and(|r| r.clicked()),
+        picked,
+        close_other_groups,
+    }
+}
+
+fn filter_picker_menu_items(
+    ui: &mut egui::Ui,
+    available: &[FilterDescriptor],
+) -> Option<FilterDescriptor> {
+    let mut picked = None;
+    ui.set_min_width(200.);
+    for desc in available {
+        let stage = match desc.spec.stage {
+            rawmakase_extensions::protocol::manifest::FilterStage::Display => "Display",
+            rawmakase_extensions::protocol::manifest::FilterStage::Finish => "Finish",
+        };
+        let label = format!("{}  ({stage})", desc.spec.name);
+        let resp = ui.button(&label).on_hover_text(&desc.extension_name);
+        if resp.clicked() {
+            picked = Some(desc.clone());
+            ui.close();
+        }
+    }
+    picked
 }
 
 fn add_filter_picker(
@@ -238,19 +399,7 @@ fn add_filter_picker(
         );
         if can_add {
             egui::Popup::menu(&btn).id(popup_id).show(|ui| {
-                ui.set_min_width(200.);
-                for desc in available {
-                    let stage = match desc.spec.stage {
-                        rawmakase_extensions::protocol::manifest::FilterStage::Display => "Display",
-                        rawmakase_extensions::protocol::manifest::FilterStage::Finish => "Finish",
-                    };
-                    let label = format!("{}  ({stage})", desc.spec.name);
-                    let resp = ui.button(&label).on_hover_text(&desc.extension_name);
-                    if resp.clicked() {
-                        picked = Some(desc.clone());
-                        ui.close();
-                    }
-                }
+                picked = filter_picker_menu_items(ui, available);
             });
         } else if at_limit {
             ui.label(

@@ -66,11 +66,13 @@ acyclic DAG over up to 4 named RGBA `f32` intermediate `buffers` plus reserved
 
 - Pass `kind`: `"point"` (`reach == 0`), `"horizontal"` / `"vertical"`
   (`1 <= reach <= 32`), or `"neighbourhood"` (`1 <= reach <= 16`).
-- `scale-div`: `1`, `2`, `4`, or `8`. The host downsamples inputs with an exact
-  in-bounds box average (never padding odd edges with white or black) and
+- `scale-div`: `1`, `2`, `4`, `8`, or `16`. The host downsamples inputs with an
+  exact in-bounds box average (never padding odd edges with white or black) and
   upsamples with pixel-center bilinear interpolation identically on CPU and GPU.
-- Total DAG-propagated effective full-resolution reach is capped at `128` pixels
-  per axis.
+- Total DAG-propagated effective full-resolution reach is capped at `280` pixels
+  per axis (providing up to `256` pixels of spatial radius plus `24` pixels of
+  headroom for bilinear upsampling margins, such as `23 px` from `scale-div = 16`
+  to `1`).
 - **Boundary semantics:** samples outside `[0, buf_size - 1]` are clamped to the
   nearest edge pixel for both color and mask buffers.
 
@@ -149,6 +151,44 @@ saved recipe is left untouched and the filter is marked Failed.
   with `wasm_relaxed_simd` disabled, Cranelift NaN canonicalization, per-tile
   fuel caps, 64 MiB per-worker memory cap, epoch cancellation (`< 15 ms`), and
   host finiteness verification.
+
+## Combining a `[program]` and `[[filter]]` in one extension
+
+An extension can ship both a native `[program]` (for example, `[[mask-generator]]`
+or `[[command]]`) and one or more `[[filter]]` entries in the same
+`rawmakase-extension.toml` and `.rmext` package (`<id>-<version>-<target>.rmext`).
+`cargo rawmakase build` builds the native binary with `cargo build --release --bins`
+and builds the `cdylib` filter crate(s) with `--lib --target wasm32-unknown-unknown`.
+
+Two Cargo layouts are supported:
+
+1. **Single package** (one `Cargo.toml` with both `[[bin]]` and `[lib] crate-type = ["cdylib"]`):
+   Put native-only dependencies (`ort`, `image`, etc.) under a target-gated table
+   so they are not compiled for `wasm32-unknown-unknown`:
+
+   ```toml
+   [lib]
+   crate-type = ["cdylib"]
+
+   [dependencies]
+   rawmakase-extension = "0.12"
+
+   [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+   ort = "..."
+   image = "..."
+   ```
+
+   `rawmakase_extension::export_filter!` automatically gates its `extern "C"`
+   exports behind `#[cfg(target_arch = "wasm32")]`, so `src/lib.rs` stays
+   unit-testable on the host with `cargo test` without needing
+   `#![cfg(target_arch = "wasm32")]`.
+
+2. **Cargo workspace** (recommended when `[program]` uses a `build.rs` or when
+   shipping multiple filters):
+   Declare `[workspace] members = ["program", "filter"]` in the root `Cargo.toml`.
+   `cargo rawmakase build` discovers each `cdylib` workspace member, builds it for
+   `wasm32-unknown-unknown`, and copies emitted `.wasm` files matching each
+   filter's `cpu` filename or snake_case `id`.
 
 ## Author workflow and reference examples
 

@@ -1189,34 +1189,48 @@ fn describe(manifest: &rawmakase_extensions::Manifest, official: bool) {
     if let Some(repository) = &e.repository {
         println!("  Source: {repository}");
     }
-    let a = &manifest.access;
-    let mut access = vec![match a.files {
-        rawmakase_extensions::protocol::manifest::Files::Photos => {
-            "the photos RAWmakase hands it".to_string()
+    if manifest.program.is_some() {
+        let a = &manifest.access;
+        let mut access = vec![match a.files {
+            rawmakase_extensions::protocol::manifest::Files::Photos => {
+                "the photos RAWmakase hands it".to_string()
+            }
+            rawmakase_extensions::protocol::manifest::Files::Any => "any file".to_string(),
+        }];
+        if a.network {
+            access.push("the network".into());
         }
-        rawmakase_extensions::protocol::manifest::Files::Any => "any file".to_string(),
-    }];
-    if a.network {
-        access.push("the network".into());
+        access.extend(a.devices.iter().map(|d| format!("{d} devices")));
+        println!("  Declares access to: {}", access.join(", "));
+    } else {
+        println!("  Declares access to: sandboxed filters only (no external program)");
     }
-    access.extend(a.devices.iter().map(|d| format!("{d} devices")));
-    println!("  Declares access to: {}", access.join(", "));
-    let contributions = manifest.contributions();
+    let contributions = manifest.display_contributions();
     if !contributions.is_empty() {
         println!("  Adds: {}", contributions.join(", "));
     }
-    println!("{}", trust(official));
+    println!("{}", trust(official, manifest.program.is_some()));
 }
 
 /// What `extensions install` says of the package's trust: an official one
 /// ([`rawmakase_extensions::github::official`]) comes from the repository
 /// RAWmakase lists for it; anything else is not reviewed.
-fn trust(official: bool) -> &'static str {
-    if official {
-        "Official: RAWmakase lists this extension, and this copy comes from the repository listed \
-         for it. It runs with your permissions."
-    } else {
-        "Not reviewed: an extension runs with your permissions and can do anything you can."
+fn trust(official: bool, has_program: bool) -> &'static str {
+    match (official, has_program) {
+        (true, true) => {
+            "Official: RAWmakase lists this extension, and this copy comes from the repository listed \
+             for it. It runs with your permissions."
+        }
+        (false, true) => {
+            "Not reviewed: an extension runs with your permissions and can do anything you can."
+        }
+        (true, false) => {
+            "Official: RAWmakase lists this extension, and this copy comes from the repository listed \
+             for it. Its filters run in RAWmakase's sandbox with no external program."
+        }
+        (false, false) => {
+            "Not reviewed: its filters run in RAWmakase's sandbox with no external program."
+        }
     }
 }
 

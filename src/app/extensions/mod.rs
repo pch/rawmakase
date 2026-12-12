@@ -112,9 +112,9 @@ pub(in crate::app) mod viewer_input;
 pub(in crate::app) use destinations::{Destination, option_values};
 pub(in crate::app) use devices::Devices;
 pub(in crate::app) use host::*;
-#[cfg(test)]
-pub(in crate::app) use page::AVAILABLE;
 pub(in crate::app) use page::Page;
 pub(in crate::app) use page::Section;
+#[cfg(test)]
+pub(in crate::app) use page::{AVAILABLE, Offered};
 pub(in crate::app) use page::{FormOf, SettingForm, same_value, setting_help, setting_shown};
 pub(crate) use types::{Done, PathTarget};

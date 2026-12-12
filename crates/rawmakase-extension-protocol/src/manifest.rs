@@ -649,6 +649,22 @@ impl Manifest {
             .collect()
     }
 
+    /// Human-readable list of every contribution declared by this manifest, including
+    /// in-process `[[filter]]` entries (unlike [`Self::contributions`], which lists only
+    /// contributions served by `[program]` over `Hello`).
+    pub fn display_contributions(&self) -> Vec<String> {
+        let mut list = self.contributions();
+        for f in &self.filters {
+            let scope = match f.scope {
+                FilterScope::Global => "global",
+                FilterScope::Mask => "mask",
+                FilterScope::Both => "global, mask",
+            };
+            list.push(format!("filter/{} ({scope})", f.id));
+        }
+        list
+    }
+
     /// Whether the app's program supervision starts it: a program serving
     /// anything other than externally launched adapters.
     pub fn runs_in_app(&self) -> bool {
@@ -1940,6 +1956,16 @@ output = "dst"
         assert_eq!(m.filters.len(), 2);
         assert_eq!(m.filters[0].effective_reach(), (0, 0));
         assert_eq!(m.filters[1].effective_reach(), (50, 50));
+        // `contributions()` stays scoped to `[program]` contributions for Hello;
+        // `display_contributions()` appends filters for install/update prompts.
+        assert!(m.contributions().is_empty());
+        assert_eq!(
+            m.display_contributions(),
+            vec![
+                "filter/film-grain (global, mask)".to_string(),
+                "filter/even-tone (mask)".to_string(),
+            ]
+        );
 
         // api < 5 refused
         assert!(Manifest::parse(&valid_multi.replace("api = 5", "api = 4")).is_err());
@@ -1950,7 +1976,7 @@ output = "dst"
             Manifest::parse(&valid_multi.replace("scope = \"both\"", "scope = \"global\""))
                 .is_err()
         );
-        // effective reach > 128 refused (scale-div=8, reach=16 => 16*8+8 = 136 > 128)
+        // effective reach > 280 refused (scale-div=16, reach=17 => 17*16 + 23 = 295 > 280)
         let over_reach = r#"
 [extension]
 id = "dev.jane.big"
@@ -1970,8 +1996,8 @@ buffers = ["b"]
 [[filter.pass]]
 entry = "p1"
 kind = "horizontal"
-reach = 16
-scale-div = 8
+reach = 17
+scale-div = 16
 inputs = ["src"]
 output = "b"
 
@@ -1982,10 +2008,9 @@ scale-div = 1
 inputs = ["b"]
 output = "dst"
 "#;
-        assert!(Manifest::parse(over_reach).is_err());
-        // scale-div=8, reach=15 => 15*8 + (8 + 4 - 1) = 131 > 128 (rejected)
-        assert!(Manifest::parse(&over_reach.replace("reach = 16", "reach = 15")).is_err());
-        // scale-div=8, reach=14 => 14*8 + (8 + 4 - 1) = 123 <= 128 (allowed)
-        assert!(Manifest::parse(&over_reach.replace("reach = 16", "reach = 14")).is_ok());
+        let err = Manifest::parse(over_reach).unwrap_err().to_string();
+        assert!(err.contains("upsample margin"), "unexpected error: {err}");
+        // scale-div=16, reach=16 => 16*16 + (16 + 8 - 1) = 279 <= 280 (allowed)
+        assert!(Manifest::parse(&over_reach.replace("reach = 17", "reach = 16")).is_ok());
     }
 }

@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 /// Bumped whenever host WGSL wrapper, bindings, SDK math helpers, resampling
 /// kernels, loop hardening, or WASM ABI changes.
-pub const FILTER_INTERFACE_VERSION: u32 = 1;
+pub const FILTER_INTERFACE_VERSION: u32 = 2;
 
 /// Computes the canonical 32-byte SHA-256 digest of a filter's interface version,
 /// manifest specification, raw `.wasm` bytes, and raw `.wgsl` bytes.

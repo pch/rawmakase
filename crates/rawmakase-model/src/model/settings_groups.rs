@@ -720,6 +720,16 @@ pub fn transfer(
                 ));
             }
         }
+    } else if selection.contains(SettingGroup::TreatmentAndProfile)
+        && !separate
+        && from.profile.is_none()
+        && m.is_rendered()
+        && to.profile.is_some()
+    {
+        // A rendered target (JPEG/PNG/TIFF) keeps its Embedded profile rather than
+        // dropping to `profile: None` when syncing from an unprofiled source edit.
+        recipe.profile = to.profile.clone();
+        recipe.profile_amount = to.profile_amount;
     }
     // A Custom lens profile this camera can't use (not imported, or made for a smaller
     // sensor) is kept as the edit names it, and said, as on import.

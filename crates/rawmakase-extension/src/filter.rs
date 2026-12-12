@@ -278,23 +278,27 @@ pub unsafe fn dealloc_bytes(ptr: u32, bytes: u32, align: u32) {
 #[macro_export]
 macro_rules! export_filter {
     ($params_ty:ty, $apply_fn:path) => {
+        #[cfg(target_arch = "wasm32")]
         #[unsafe(no_mangle)]
         pub extern "C" fn rawmakase_filter_abi() -> u32 {
             $crate::filter::ABI_VERSION
         }
 
+        #[cfg(target_arch = "wasm32")]
         #[unsafe(no_mangle)]
         pub extern "C" fn alloc(bytes: u32, align: u32) -> u32 {
             // SAFETY: delegates to global allocator wrapper for host-managed buffers.
             unsafe { $crate::filter::alloc_bytes(bytes, align) }
         }
 
+        #[cfg(target_arch = "wasm32")]
         #[unsafe(no_mangle)]
         pub extern "C" fn dealloc(ptr: u32, bytes: u32, align: u32) {
             // SAFETY: host frees exact ptr/bytes/align allocated via `alloc`.
             unsafe { $crate::filter::dealloc_bytes(ptr, bytes, align) }
         }
 
+        #[cfg(target_arch = "wasm32")]
         #[unsafe(no_mangle)]
         pub extern "C" fn apply_pass(
             pass_index: u32,
@@ -325,6 +329,20 @@ macro_rules! export_filter {
                 $apply_fn(pass_index, ctx, params, in0, in1, in2, mask, out)
             }
         }
+
+        // Keep `$params_ty` and `$apply_fn` type-checked on host targets (`cargo test`)
+        // without emitting 32-bit pointer casts or C symbols into native binaries.
+        #[cfg(not(target_arch = "wasm32"))]
+        const _: fn(
+            u32,
+            &$crate::filter::FilterCtx,
+            &$params_ty,
+            &[[f32; 4]],
+            Option<&[[f32; 4]]>,
+            Option<&[[f32; 4]]>,
+            Option<&[f32]>,
+            &mut [[f32; 4]],
+        ) -> i32 = $apply_fn;
     };
 }
 

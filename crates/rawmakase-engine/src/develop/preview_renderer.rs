@@ -630,7 +630,7 @@ impl PreviewRenderer {
         // may finish on the CPU, doesn't take that away.
         let used_gpu = self.backend.used_gpu;
         let prophoto = self.judging(judge);
-        self.backend.used_gpu |= used_gpu;
+        self.backend.used_gpu = used_gpu;
         let prophoto = prophoto?.into_pixels()?;
         anyhow::ensure!(
             (prophoto.width, prophoto.height) == (pixels.width, pixels.height),

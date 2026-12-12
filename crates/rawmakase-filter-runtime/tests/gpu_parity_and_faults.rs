@@ -1057,3 +1057,321 @@ fn gpu_mask_auto_blend_dual_plane_finish_and_multiframe_has_no_buffer_aliasing()
         );
     }
 }
+
+/// Verifies `scale-div = 16` separable GPU downsampling (`downsample_rgba_h`/`v` and
+/// `extract_mask_h`/`downsample_mask_v`) matches CPU box downsampling on odd dimensions.
+#[test]
+fn gpu_scale_div_16_separable_downsample_matches_cpu() {
+    let Ok(proc) = rawmakase_engine::develop::gpu::Processor::new(&Options::default()) else {
+        return;
+    };
+    struct Div16Cpu;
+    impl CpuFilterKernel for Div16Cpu {
+        fn apply_tiled(
+            &self,
+            args: CpuApplyArgs<'_>,
+            _cancel: Cancel<'_>,
+        ) -> Result<Vec<f32>, FilterFault> {
+            let (eff_div, active_reach) = eff_div_and_reach(16, 4, args.render_scale);
+            let (ds_src, dw, dh) = if eff_div > 1 {
+                downsample_rgba(args.src, args.width, args.height, eff_div as usize)
+            } else {
+                (args.src.to_vec(), args.width, args.height)
+            };
+            let ds_mask = args.mask.map(|m| {
+                if eff_div > 1 {
+                    downsample_mask(m, args.width, args.height, eff_div as usize).0
+                } else {
+                    m.to_vec()
+                }
+            });
+            let r = active_reach as isize;
+            let mut h_buf = vec![0.0f32; dw * dh * 4];
+            for y in 0..dh {
+                for x in 0..dw {
+                    let mut acc = [0.0f32; 3];
+                    let mut wsum = 0.0f32;
+                    for dx in -r..=r {
+                        let sx = (x as isize + dx).clamp(0, dw as isize - 1) as usize;
+                        let idx = y * dw + sx;
+                        let w = ds_mask.as_ref().map_or(1.0, |m| m[idx]);
+                        for c in 0..3 {
+                            acc[c] += ds_src[idx * 4 + c] * w;
+                        }
+                        wsum += w;
+                    }
+                    let o = (y * dw + x) * 4;
+                    if wsum > 1e-5 {
+                        for c in 0..3 {
+                            h_buf[o + c] = acc[c] / wsum;
+                        }
+                    } else {
+                        h_buf[o..(o + 3)].copy_from_slice(&ds_src[o..(o + 3)]);
+                    }
+                    h_buf[o + 3] = 1.0;
+                }
+            }
+            let up = if eff_div > 1 {
+                upsample_rgba(&h_buf, dw, dh, args.width, args.height, eff_div as usize)
+            } else {
+                h_buf
+            };
+            let mut out = vec![0.0f32; args.width * args.height * 4];
+            for i in 0..(args.width * args.height) {
+                let m = args.mask.map_or(1.0, |ms| ms[i]);
+                let t = (m * args.mask_amount * 0.5).clamp(0.0, 1.0);
+                for c in 0..3 {
+                    out[i * 4 + c] = args.src[i * 4 + c] * (1.0 - t) + up[i * 4 + c] * t;
+                }
+                out[i * 4 + 3] = 1.0;
+            }
+            Ok(out)
+        }
+    }
+
+    let spec = Filter {
+        id: "div16-blur".into(),
+        name: "Div16 Blur".into(),
+        description: None,
+        stage: FilterStage::Display,
+        scope: FilterScope::Mask,
+        mask_blend: Some(ProtoMaskBlend::Kernel),
+        hdr: false,
+        params_version: 1,
+        kind: None,
+        reach: None,
+        entry: None,
+        gpu: "div16.wgsl".into(),
+        cpu: "div16.wasm".into(),
+        buffers: vec!["h".into()],
+        passes: vec![
+            FilterPass {
+                entry: "blur_h".into(),
+                kind: FilterPassKind::Horizontal,
+                reach: 4,
+                scale_div: 16,
+                inputs: vec!["src".into()],
+                output: "h".into(),
+            },
+            FilterPass {
+                entry: "composite".into(),
+                kind: FilterPassKind::Point,
+                reach: 0,
+                scale_div: 1,
+                inputs: vec!["src".into(), "h".into()],
+                output: "dst".into(),
+            },
+        ],
+        params: vec![],
+    };
+    let wgsl = r#"
+fn blur_h(xy: vec2<u32>) -> vec4<f32> {
+    let r = i32(ctx.reach_x);
+    var acc = vec3<f32>(0.0);
+    var wsum = 0.0;
+    for (var dx = -r; dx <= r; dx++) {
+        let w = sample_mask(dx, 0);
+        acc += sample_in0(dx, 0).rgb * w;
+        wsum += w;
+    }
+    if wsum > 1e-5 {
+        return vec4<f32>(acc / wsum, 1.0);
+    }
+    return vec4<f32>(sample_in0(0, 0).rgb, 1.0);
+}
+fn composite(xy: vec2<u32>) -> vec4<f32> {
+    let s = sample_in0(0, 0).rgb;
+    let b = sample_in1(0, 0).rgb;
+    let m = sample_mask(0, 0);
+    let t = clamp(m * ctx.mask_amount * 0.5, 0.0, 1.0);
+    return vec4<f32>(mix(s, b, t), 1.0);
+}
+"#;
+    let gpu_program = compile_filter_wgsl(&spec, wgsl).expect("div16 WGSL compiles");
+    let resolved_filter = ResolvedFilter {
+        instance_id: "div16-inst".into(),
+        extension_id: "dev.test.div16".into(),
+        filter_id: "div16-blur".into(),
+        filter_name: "Div16 Blur".into(),
+        stage: ModelStage::Display,
+        mask_group: Some(0),
+        mask_amount: 1.0,
+        mask_blend: MaskBlend::Kernel,
+        seed: 1,
+        hdr: false,
+        content_digest: [0x16; 32],
+        params_bytes: Arc::from([0u8; 4].as_slice()),
+        num_buffers: 1,
+        passes: vec![
+            ResolvedPass {
+                kind: EnginePassKind::Horizontal,
+                reach: 4,
+                scale_div: 16,
+                inputs: vec![0],
+                output: 1,
+            },
+            ResolvedPass {
+                kind: EnginePassKind::Point,
+                reach: 0,
+                scale_div: 1,
+                inputs: vec![0, 1],
+                output: usize::MAX,
+            },
+        ],
+        cpu: Arc::new(Div16Cpu),
+        gpu: Arc::new(gpu_program),
+        gpu_disabled: false,
+    };
+
+    let (im, mut r) = synthetic_profiled_photo(197, 131, 1.0);
+    r.masks.push(MaskGroup {
+        name: "Radial".into(),
+        components: vec![MaskComponent {
+            shape: MaskShape::Radial {
+                center: [0.5, 0.5],
+                radii: [0.4, 0.4],
+                angle: 0.0,
+                feather: 0.4,
+            },
+            op: MaskOp::Add,
+            invert: false,
+            opacity: 1.0,
+            invert_after: false,
+        }],
+        amount: 1.0,
+        ..Default::default()
+    });
+    let filters = Arc::new(ResolvedFilters {
+        is_hdr_edit: false,
+        display: vec![resolved_filter],
+        finish: Vec::new(),
+        notices: Vec::new(),
+        cache_key: [0x16; 32],
+        gpu_disabler: None,
+    });
+    let mut gpu = PreviewRenderer::with_processor(Ok(proc));
+    let mut cpu = PreviewRenderer::default();
+    gpu.set_filters(filters.clone());
+    cpu.set_filters(filters);
+
+    let display = Display {
+        slot: Slot::Whole,
+        clipping: ClipOverlay::NONE,
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: true,
+    };
+    let Output::Frame(frame) = gpu
+        .render_to(&im, &r, 0, None, Cancel::NEVER, Some(&display))
+        .expect("GPU div16 render")
+    else {
+        panic!("expected GPU Frame for scale-div=16 filter");
+    };
+    let (gw, gh, gpu_rgba) = frame.pixels.expect("gpu pixels");
+    let Output::Pixels(cpu_rendered, _) = cpu
+        .render_to(&im, &r, 0, None, Cancel::NEVER, None)
+        .expect("CPU div16 render")
+    else {
+        panic!("expected CPU Pixels");
+    };
+    let cpu_rgb8 = cpu_rendered.rgb8();
+    let mut max_diff = 0i32;
+    for i in 0..(gw * gh) as usize {
+        for c in 0..3 {
+            let d = (gpu_rgba[i * 4 + c] as i32 - cpu_rgb8[i * 3 + c] as i32).abs();
+            max_diff = max_diff.max(d);
+        }
+    }
+    assert!(
+        max_diff <= 2,
+        "scale-div=16 separable downsample GPU vs CPU max 8-bit diff = {max_diff}"
+    );
+}
+
+/// Verifies a rendered SDR file (`Source::Rendered` + `Recipe::for_rendered`) with a
+/// masked extension filter executes on the GPU (`Output::Frame`) and matches CPU.
+#[test]
+fn gpu_rendered_sdr_jpeg_with_masked_filter_runs_on_gpu_and_matches_cpu() {
+    let Ok(proc) = rawmakase_engine::develop::gpu::Processor::new(&Options::default()) else {
+        return;
+    };
+    let (mut im, _) = synthetic_profiled_photo(131, 97, 1.0);
+    im.metadata.source = rawmakase_model::camera_data::Source::Rendered;
+    im.metadata.cam_xyz = [[0.0; 3]; 3];
+    let mut r = Recipe::for_rendered(&im.metadata);
+    r.masks.push(MaskGroup {
+        name: "Skin".into(),
+        components: vec![MaskComponent {
+            shape: MaskShape::Radial {
+                center: [0.5, 0.5],
+                radii: [0.35, 0.35],
+                angle: 0.0,
+                feather: 0.5,
+            },
+            op: MaskOp::Add,
+            invert: false,
+            opacity: 1.0,
+            invert_after: false,
+        }],
+        amount: 1.0,
+        ..Default::default()
+    });
+    let filters = Arc::new(ResolvedFilters {
+        is_hdr_edit: false,
+        display: vec![gain_resolved_filter(
+            "rendered-masked",
+            ModelStage::Display,
+            1.2,
+            Some(0),
+            true,
+            0x71,
+        )],
+        finish: Vec::new(),
+        notices: Vec::new(),
+        cache_key: [0x71; 32],
+        gpu_disabler: None,
+    });
+    let mut gpu = PreviewRenderer::with_processor(Ok(proc));
+    let mut cpu = PreviewRenderer::default();
+    gpu.set_filters(filters.clone());
+    cpu.set_filters(filters);
+
+    let display = Display {
+        slot: Slot::Whole,
+        clipping: ClipOverlay::NONE,
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: true,
+    };
+    let Output::Frame(frame) = gpu
+        .render_to(&im, &r, 0, None, Cancel::NEVER, Some(&display))
+        .expect("GPU rendered SDR render")
+    else {
+        panic!("expected GPU Frame for rendered SDR JPEG with masked filter");
+    };
+    let (gw, gh, gpu_rgba) = frame.pixels.expect("gpu pixels");
+    let Output::Pixels(cpu_rendered, _) = cpu
+        .render_to(&im, &r, 0, None, Cancel::NEVER, None)
+        .expect("CPU rendered SDR render")
+    else {
+        panic!("expected CPU Pixels");
+    };
+    let cpu_rgb8 = cpu_rendered.rgb8();
+    let mut max_diff = 0i32;
+    for i in 0..(gw * gh) as usize {
+        for c in 0..3 {
+            let d = (gpu_rgba[i * 4 + c] as i32 - cpu_rgb8[i * 3 + c] as i32).abs();
+            max_diff = max_diff.max(d);
+        }
+    }
+    assert!(
+        max_diff <= 2,
+        "rendered SDR JPEG GPU vs CPU max 8-bit diff = {max_diff}"
+    );
+}

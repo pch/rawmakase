@@ -616,6 +616,43 @@ fn shots_of_extension_filters_panel() {
             editor.export_windows(ctx);
         },
     );
+
+    // 6. Filter-only extension install confirmation dialog.
+    shots::shot(
+        "extension-filters-install-offer",
+        egui::vec2(520., 400.),
+        |editor, _| {
+            let manifest = rawmakase_extensions::protocol::manifest::Manifest::parse(
+                r#"[extension]
+id = "dev.jane.skin-retouch"
+name = "Skin Retouch"
+version = "0.2.0"
+rawmakase = ">=0.13"
+api = 5
+authors = ["Jane Doe"]
+description = "Frequency-separation skin smoothing filter for Develop masks."
+
+[[filter]]
+id = "skin-smooth"
+name = "Skin Smooth"
+stage = "finish"
+scope = "mask"
+kind = "point"
+mask-blend = "auto"
+gpu = "filters/skin.wgsl"
+cpu = "filters/skin.wasm"
+"#,
+            )
+            .unwrap();
+            editor.extension_page.offer = Some(crate::app::extensions::Offered::File {
+                path: std::path::PathBuf::from("/tmp/dev.jane.skin-retouch-0.2.0.rmext"),
+                manifest: Box::new(manifest),
+            });
+        },
+        |editor, ctx| {
+            editor.draw_extension_offer_for_test(ctx);
+        },
+    );
 }
 
 #[test]

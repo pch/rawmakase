@@ -294,6 +294,7 @@ struct SlotPool {
 struct SlotPoolState {
     idle: Vec<WorkerSlot>,
     created: usize,
+    in_use: usize,
     max_slots: usize,
 }
 
@@ -303,28 +304,40 @@ impl SlotPool {
             state: Mutex::new(SlotPoolState {
                 idle: Vec::new(),
                 created: 0,
+                in_use: 0,
                 max_slots: max_slots.max(1),
             }),
             cvar: Condvar::new(),
         }
     }
 
-    fn acquire(&self, engine: &Engine, module: &Module) -> Result<WorkerSlot> {
+    fn acquire(
+        &self,
+        engine: &Engine,
+        module: &Module,
+        concurrency_cap: usize,
+    ) -> Result<WorkerSlot> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let cap = concurrency_cap.clamp(1, guard.max_slots);
         loop {
-            if let Some(slot) = guard.idle.pop() {
-                return Ok(slot);
-            }
-            if guard.created < guard.max_slots {
-                guard.created += 1;
-                drop(guard);
-                match WorkerSlot::new(engine, module) {
-                    Ok(slot) => return Ok(slot),
-                    Err(e) => {
-                        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                        g.created -= 1;
-                        self.cvar.notify_one();
-                        return Err(e);
+            if guard.in_use < cap {
+                if let Some(slot) = guard.idle.pop() {
+                    guard.in_use += 1;
+                    return Ok(slot);
+                }
+                if guard.created < guard.max_slots {
+                    guard.created += 1;
+                    guard.in_use += 1;
+                    drop(guard);
+                    match WorkerSlot::new(engine, module) {
+                        Ok(slot) => return Ok(slot),
+                        Err(e) => {
+                            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                            g.created -= 1;
+                            g.in_use -= 1;
+                            self.cvar.notify_all();
+                            return Err(e);
+                        }
                     }
                 }
             }
@@ -334,6 +347,7 @@ impl SlotPool {
 
     fn release(&self, slot: Option<WorkerSlot>) {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.in_use = guard.in_use.saturating_sub(1);
         if let Some(s) = slot {
             guard.idle.push(s);
         } else {
@@ -341,7 +355,7 @@ impl SlotPool {
             // will be created on next use.
             guard.created = guard.created.saturating_sub(1);
         }
-        self.cvar.notify_one();
+        self.cvar.notify_all();
     }
 }
 
@@ -603,7 +617,23 @@ impl WasmFilterKernel {
                         let tw = right - left;
                         let th = bottom - top;
 
-                        match self.run_tile(&args, left, top, tw, th, ox - left, oy - top, ow, oh) {
+                        let concurrency_cap = if halo_x.max(halo_y) > 128 {
+                            4
+                        } else {
+                            MAX_WORKER_SLOTS
+                        };
+                        match self.run_tile(
+                            &args,
+                            left,
+                            top,
+                            tw,
+                            th,
+                            ox - left,
+                            oy - top,
+                            ow,
+                            oh,
+                            concurrency_cap,
+                        ) {
                             Ok(core) => Some((ox, ow, core)),
                             Err(f) => {
                                 record_fault(&first_fault, &faulted, f);
@@ -645,6 +675,7 @@ impl WasmFilterKernel {
         crop_y: usize,
         ow: usize,
         oh: usize,
+        concurrency_cap: usize,
     ) -> Result<Vec<f32>, KernelFault> {
         if args.cancel.load(Ordering::Relaxed) {
             return Err(KernelFault::Cancelled);
@@ -670,7 +701,7 @@ impl WasmFilterKernel {
 
         let mut slot = self
             .pool
-            .acquire(&self.engine, &self.module)
+            .acquire(&self.engine, &self.module, concurrency_cap)
             .map_err(|e| KernelFault::TrapOrFuel(format!("worker init failed: {e}")))?;
 
         let result = (|| -> Result<Vec<f32>, KernelFault> {

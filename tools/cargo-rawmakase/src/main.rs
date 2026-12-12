@@ -184,66 +184,195 @@ fn cargo(dir: &Path, args: &[&str]) -> Result<()> {
 fn build(dir: &Path, strict: bool, extra: &[String]) -> Result<()> {
     let m = manifest(dir)?;
     if m.program.is_some() {
-        let mut args = vec!["build", "--release"];
+        let mut args = vec!["build", "--release", "--bins"];
         args.extend(extra.iter().map(String::as_str));
         cargo(dir, &args)?;
     }
     if !m.filters.is_empty() {
-        build_filter_wasm(dir, &m, extra)?;
+        // Forward extra Cargo flags to the WASM build only for filter-only extensions;
+        // on combined `[program]` + `[[filter]]` extensions, extra flags like `--target`,
+        // `--bin`, or native `--features` belong to the host `[program]` build.
+        let wasm_extra = if m.program.is_some() { &[][..] } else { extra };
+        build_filter_wasm(dir, &m, wasm_extra)?;
         validate_filters_cpu(dir, &m)?;
         validate_filters_wgsl(dir, strict)?;
     }
     Ok(())
 }
 
-fn build_filter_wasm(dir: &Path, m: &Manifest, extra: &[String]) -> Result<()> {
-    let cargo_toml = dir.join("Cargo.toml");
-    if cargo_toml.is_file() {
-        let toml_text = std::fs::read_to_string(&cargo_toml).map_err(|e| e.to_string())?;
-        if toml_text.contains("cdylib") {
-            let cargo_bin = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-            let mut cmd = std::process::Command::new(cargo_bin);
-            cmd.args([
-                "build",
-                "--lib",
-                "--release",
-                "--target",
-                "wasm32-unknown-unknown",
-                "--message-format=json-render-diagnostics",
-            ])
-            .args(extra)
-            .current_dir(dir)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::inherit());
-            if std::env::var_os("RUSTFLAGS").is_none() {
-                cmd.env("RUSTFLAGS", "-C target-feature=+simd128");
+/// Extracts quoted member paths from `[workspace] members = [...]` in `Cargo.toml`.
+fn parse_workspace_members(cargo_toml: &str) -> Vec<String> {
+    let mut in_workspace = false;
+    let mut collecting = false;
+    let mut buf = String::new();
+    for raw_line in cargo_toml.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            if collecting {
+                break;
             }
-            let output = cmd.output().map_err(|e| format!("cargo: {e}"))?;
-            if !output.status.success() {
-                return Err("cargo build --release --target wasm32-unknown-unknown failed".into());
-            }
-            if m.filters.len() == 1 {
-                let mut built: Option<PathBuf> = None;
-                for line in String::from_utf8_lossy(&output.stdout).lines() {
-                    if !line.contains("\"compiler-artifact\"") {
-                        continue;
-                    }
-                    for path in extract_json_string_array(line, "\"filenames\"") {
-                        if path.ends_with(".wasm") {
-                            built = Some(PathBuf::from(path));
-                        }
-                    }
+            in_workspace = line == "[workspace]";
+            continue;
+        }
+        if !in_workspace {
+            continue;
+        }
+        if !collecting {
+            if let Some(rest) = line.strip_prefix("members")
+                && let Some(after_eq) = rest.trim_start().strip_prefix('=')
+            {
+                collecting = true;
+                buf.push_str(after_eq);
+                if after_eq.contains(']') {
+                    break;
                 }
-                let built = built.ok_or_else(|| {
-                    "cargo build did not emit a .wasm cdylib artifact for this filter".to_string()
-                })?;
-                let dest = dir.join(&m.filters[0].cpu);
+            }
+        } else {
+            buf.push_str(line);
+            if line.contains(']') {
+                break;
+            }
+        }
+    }
+    let Some(open) = buf.find('[') else {
+        return Vec::new();
+    };
+    let mut chars = buf[open + 1..].chars();
+    let mut out = Vec::new();
+    while let Some(c) = chars.next() {
+        match c {
+            ']' => break,
+            '"' | '\'' => {
+                let quote = c;
+                let mut s = String::new();
+                for ch in chars.by_ref() {
+                    if ch == quote {
+                        break;
+                    }
+                    s.push(ch);
+                }
+                if !s.is_empty() {
+                    out.push(s);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Discovers Cargo crate directories under `dir` that declare a `cdylib` library target
+/// (either the root `Cargo.toml` or immediate workspace member directories).
+fn find_cdylib_crates(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut crates = Vec::new();
+    let root_toml = dir.join("Cargo.toml");
+    if root_toml.is_file() {
+        let text = std::fs::read_to_string(&root_toml).map_err(|e| e.to_string())?;
+        if text.contains("cdylib") {
+            crates.push(dir.to_path_buf());
+        }
+        // Check workspace members (e.g. `filter/` or `filters/skin/`) when root is a workspace.
+        for member in parse_workspace_members(&text) {
+            let member_dir = dir.join(member);
+            let member_toml = member_dir.join("Cargo.toml");
+            if member_dir != dir && member_toml.is_file() {
+                let mtext = std::fs::read_to_string(&member_toml).map_err(|e| e.to_string())?;
+                if mtext.contains("cdylib") {
+                    crates.push(member_dir);
+                }
+            }
+        }
+    }
+    Ok(crates)
+}
+
+fn build_filter_wasm(dir: &Path, m: &Manifest, extra: &[String]) -> Result<()> {
+    let cdylib_crates = find_cdylib_crates(dir)?;
+    if cdylib_crates.is_empty() {
+        return Ok(());
+    }
+    let cargo_bin = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut emitted_wasms: Vec<PathBuf> = Vec::new();
+    for crate_dir in &cdylib_crates {
+        let mut cmd = std::process::Command::new(&cargo_bin);
+        cmd.args([
+            "build",
+            "--lib",
+            "--release",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--message-format=json-render-diagnostics",
+        ])
+        .args(extra)
+        .current_dir(crate_dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit());
+        if std::env::var_os("RUSTFLAGS").is_none() {
+            cmd.env("RUSTFLAGS", "-C target-feature=+simd128");
+        }
+        let output = cmd.output().map_err(|e| format!("cargo: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "cargo build --lib --release --target wasm32-unknown-unknown failed in {}",
+                crate_dir.display()
+            ));
+        }
+        let mut built: Option<PathBuf> = None;
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if !line.contains("\"compiler-artifact\"") {
+                continue;
+            }
+            for path in extract_json_string_array(line, "\"filenames\"") {
+                if path.ends_with(".wasm") {
+                    built = Some(PathBuf::from(path));
+                }
+            }
+        }
+        let built = built.ok_or_else(|| {
+            format!(
+                "cargo build did not emit a .wasm cdylib artifact in {}",
+                crate_dir.display()
+            )
+        })?;
+        emitted_wasms.push(built);
+    }
+
+    if m.filters.len() == 1 && emitted_wasms.len() == 1 {
+        let dest = dir.join(&m.filters[0].cpu);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::copy(&emitted_wasms[0], &dest).map_err(|e| {
+            format!(
+                "copying {} to {}: {e}",
+                emitted_wasms[0].display(),
+                dest.display()
+            )
+        })?;
+    } else {
+        // Match each emitted `.wasm` by file stem against each filter's `cpu` stem or
+        // snake_case filter id (supporting multi-filter workspace extensions).
+        for filter in &m.filters {
+            let dest = dir.join(&filter.cpu);
+            let dest_stem = dest
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .replace('-', "_");
+            let id_stem = filter.id.replace('-', "_");
+            if let Some(src) = emitted_wasms.iter().find(|p| {
+                let s = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .replace('-', "_");
+                s == dest_stem || s == id_stem
+            }) {
                 if let Some(parent) = dest.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-                std::fs::copy(&built, &dest).map_err(|e| {
-                    format!("copying {} to {}: {e}", built.display(), dest.display())
-                })?;
+                std::fs::copy(src, &dest)
+                    .map_err(|e| format!("copying {} to {}: {e}", src.display(), dest.display()))?;
             }
         }
     }
@@ -582,7 +711,7 @@ fn dev(dir: &Path, data_dir: Option<PathBuf>) -> Result<()> {
     std::fs::copy(dir.join(manifest::FILE), staged.join(manifest::FILE))
         .map_err(|e| e.to_string())?;
     if let Some(program) = &manifest.program {
-        cargo(dir, &["build"])?;
+        cargo(dir, &["build", "--bins"])?;
         let target = rawmakase_extensions::current_target();
         let built = dir
             .join("target/debug")

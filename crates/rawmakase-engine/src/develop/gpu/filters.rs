@@ -18,8 +18,9 @@ use wgpu::util::DeviceExt;
 
 /// Preview working-set VRAM budget for GPU extension filters (calibrated in Phase 0).
 pub(crate) const PREVIEW_FILTER_VRAM_CAP: u64 = 512 << 20;
-/// Export band working-set VRAM budget for GPU extension filters (calibrated in Phase 0).
-pub(crate) const EXPORT_FILTER_VRAM_CAP: u64 = 300 << 20;
+/// Export band working-set VRAM budget for GPU extension filters (sized for 24–60 MP
+/// banded exports with up to 280 px effective reach).
+pub(crate) const EXPORT_FILTER_VRAM_CAP: u64 = 384 << 20;
 /// Maximum `pixels * RM_MAX_ITERS` work budget per preview submission on the shared UI device.
 pub(crate) const MAX_PREVIEW_FILTER_WORK: u64 = 12_000_000_000;
 /// Bit set in the GPU fault atomic when a shader exceeds its `RM_MAX_ITERS` loop budget.
@@ -162,6 +163,8 @@ pub(crate) fn fits_filters_for_limits(
     let mut has_auto_blend = false;
     let mut has_masked = false;
     let mut max_inter_bytes: u64 = 0;
+    let mut max_sep_rgba_bytes: u64 = 0;
+    let mut max_sep_mask_bytes: u64 = 0;
     let mut total_work: u64 = 0;
 
     for filter in filters.display.iter().chain(&filters.finish) {
@@ -172,7 +175,9 @@ pub(crate) fn fits_filters_for_limits(
             }
         }
         let mut inter_sizes = [0u64; 4];
-        let mut resample_bytes: u64 = 0;
+        let mut buf_divs = [1u32; 5]; // slot 0 = src (div 1), slots 1..=4 = intermediates
+        let mut resample_slots = [0u64; 3];
+        let mut dst_small_bytes: u64 = 0;
         for pass in &filter.passes {
             let (eff_div, _) = eff_div_and_reach(pass.scale_div, pass.reach, render_scale);
             let pw = u64::from(width.div_ceil(eff_div));
@@ -181,17 +186,47 @@ pub(crate) fn fits_filters_for_limits(
             if pbytes > max_binding {
                 return false;
             }
-            if pass.output != usize::MAX && pass.output >= 1 && pass.output <= 4 {
-                inter_sizes[pass.output - 1] = inter_sizes[pass.output - 1].max(pbytes);
+            for (slot_i, &inp_idx) in pass.inputs.iter().take(3).enumerate() {
+                let sdiv = buf_divs.get(inp_idx).copied().unwrap_or(1);
+                if sdiv != eff_div {
+                    resample_slots[slot_i] = resample_slots[slot_i].max(pbytes);
+                    if sdiv < eff_div && eff_div / sdiv >= 8 {
+                        let sh = u64::from(height.div_ceil(sdiv));
+                        let sep = pw.saturating_mul(sh).saturating_mul(16);
+                        if sep > max_binding {
+                            return false;
+                        }
+                        max_sep_rgba_bytes = max_sep_rgba_bytes.max(sep);
+                    }
+                }
             }
-            resample_bytes =
-                resample_bytes.max(pbytes.saturating_mul(pass.inputs.len().min(3) as u64));
+            if filter.mask_group.is_some() && eff_div >= 8 {
+                let sep_m = pw.saturating_mul(u64::from(height)).saturating_mul(4);
+                if sep_m > max_binding {
+                    return false;
+                }
+                max_sep_mask_bytes = max_sep_mask_bytes.max(sep_m);
+            }
+            if pass.output == usize::MAX {
+                if eff_div > 1 {
+                    dst_small_bytes = dst_small_bytes.max(pbytes);
+                }
+            } else if pass.output >= 1 && pass.output <= 4 {
+                inter_sizes[pass.output - 1] = inter_sizes[pass.output - 1].max(pbytes);
+                buf_divs[pass.output] = eff_div;
+            }
             total_work = total_work.saturating_add(
                 pw.saturating_mul(ph)
                     .saturating_mul(u64::from(pass.kind.max_gpu_iters())),
             );
         }
-        let filter_extra = inter_sizes.iter().copied().sum::<u64>() + resample_bytes;
+        let resample_bytes: u64 = resample_slots.iter().copied().sum();
+        let filter_extra = inter_sizes
+            .iter()
+            .copied()
+            .sum::<u64>()
+            .saturating_add(resample_bytes)
+            .saturating_add(dst_small_bytes);
         max_inter_bytes = max_inter_bytes.max(filter_extra);
     }
 
@@ -210,7 +245,7 @@ pub(crate) fn fits_filters_for_limits(
         if raw > max_binding || f32_plane > max_binding {
             return false;
         }
-        raw + f32_plane
+        raw + f32_plane + max_sep_mask_bytes
     } else {
         0
     };
@@ -218,6 +253,7 @@ pub(crate) fn fits_filters_for_limits(
     let total_vram = base_rgba
         .saturating_mul(ping_pong_slots)
         .saturating_add(max_inter_bytes)
+        .saturating_add(max_sep_rgba_bytes)
         .saturating_add(mask_bytes);
     total_vram <= vram_cap_bytes
 }
@@ -227,8 +263,12 @@ struct BridgePipelines {
     rgb3_to_rgba4: wgpu::ComputePipeline,
     rgba4_to_rgb3: wgpu::ComputePipeline,
     downsample_rgba: wgpu::ComputePipeline,
+    downsample_rgba_h: wgpu::ComputePipeline,
+    downsample_rgba_v: wgpu::ComputePipeline,
     upsample_rgba: wgpu::ComputePipeline,
     extract_mask: wgpu::ComputePipeline,
+    extract_mask_h: wgpu::ComputePipeline,
+    downsample_mask_v: wgpu::ComputePipeline,
     mask_auto_blend: wgpu::ComputePipeline,
 }
 
@@ -290,8 +330,12 @@ impl BridgePipelines {
             rgb3_to_rgba4: make("rgb3_to_rgba4"),
             rgba4_to_rgb3: make("rgba4_to_rgb3"),
             downsample_rgba: make("downsample_rgba"),
+            downsample_rgba_h: make("downsample_rgba_h"),
+            downsample_rgba_v: make("downsample_rgba_v"),
             upsample_rgba: make("upsample_rgba"),
             extract_mask: make("extract_mask"),
+            extract_mask_h: make("extract_mask_h"),
+            downsample_mask_v: make("downsample_mask_v"),
             mask_auto_blend: make("mask_auto_blend"),
         }
     }
@@ -319,8 +363,10 @@ pub(crate) struct GpuFilterRunner {
     inter: [Option<wgpu::Buffer>; 4],
     resampled: [Option<wgpu::Buffer>; 3],
     dst_small: Option<wgpu::Buffer>,
+    sep_rgba: Option<wgpu::Buffer>,
     raw_mask: Option<wgpu::Buffer>,
     f32_mask: Option<wgpu::Buffer>,
+    sep_mask: Option<wgpu::Buffer>,
     /// 4-byte `atomic<u32>` fault buffer written by filter passes.
     fault_buf: wgpu::Buffer,
     /// Double-buffered 4-byte `MAP_READ` staging buffers (slot 0 for preview, 0/1 for export).
@@ -407,8 +453,10 @@ impl GpuFilterRunner {
             inter: Default::default(),
             resampled: Default::default(),
             dst_small: None,
+            sep_rgba: None,
             raw_mask: None,
             f32_mask: None,
+            sep_mask: None,
             fault_buf,
             fault_staging: [
                 make_staging("Extension filter fault staging 0"),
@@ -424,8 +472,10 @@ impl GpuFilterRunner {
         self.inter = Default::default();
         self.resampled = Default::default();
         self.dst_small = None;
+        self.sep_rgba = None;
         self.raw_mask = None;
         self.f32_mask = None;
+        self.sep_mask = None;
     }
 
     pub(crate) fn has_disabled_digest(&self, filters: &ResolvedFilters) -> bool {
@@ -778,28 +828,85 @@ impl GpuFilterRunner {
                                 wgpu::BufferUsages::STORAGE,
                             );
                             if sdiv < eff_div {
-                                self.dispatch_bridge(
-                                    device,
-                                    encoder,
-                                    &self.bridge.downsample_rgba,
-                                    &BridgeParams {
-                                        width: sw,
-                                        height: sh,
-                                        dst_width: pw,
-                                        dst_height: ph,
-                                        scale_div: eff_div / sdiv,
-                                        ..Default::default()
-                                    },
-                                    None,
-                                    Some(&src_buf),
-                                    None,
-                                    None,
-                                    None,
-                                    Some(&tmp),
-                                    None,
-                                    pw,
-                                    ph,
-                                );
+                                let k = eff_div / sdiv;
+                                if k >= 8 {
+                                    // Separable H-box then V-box keeps memory access coalesced
+                                    // and is algebraically identical to 2D box averaging.
+                                    let sep = Self::ensure_buf(
+                                        device,
+                                        &mut self.sep_rgba,
+                                        "Filter separable downsample rgba",
+                                        u64::from(pw) * u64::from(sh) * 16,
+                                        wgpu::BufferUsages::STORAGE,
+                                    );
+                                    self.dispatch_bridge(
+                                        device,
+                                        encoder,
+                                        &self.bridge.downsample_rgba_h,
+                                        &BridgeParams {
+                                            width: sw,
+                                            height: sh,
+                                            dst_width: pw,
+                                            dst_height: sh,
+                                            scale_div: k,
+                                            ..Default::default()
+                                        },
+                                        None,
+                                        Some(&src_buf),
+                                        None,
+                                        None,
+                                        None,
+                                        Some(&sep),
+                                        None,
+                                        pw,
+                                        sh,
+                                    );
+                                    self.dispatch_bridge(
+                                        device,
+                                        encoder,
+                                        &self.bridge.downsample_rgba_v,
+                                        &BridgeParams {
+                                            width: pw,
+                                            height: sh,
+                                            dst_width: pw,
+                                            dst_height: ph,
+                                            scale_div: k,
+                                            ..Default::default()
+                                        },
+                                        None,
+                                        Some(&sep),
+                                        None,
+                                        None,
+                                        None,
+                                        Some(&tmp),
+                                        None,
+                                        pw,
+                                        ph,
+                                    );
+                                } else {
+                                    self.dispatch_bridge(
+                                        device,
+                                        encoder,
+                                        &self.bridge.downsample_rgba,
+                                        &BridgeParams {
+                                            width: sw,
+                                            height: sh,
+                                            dst_width: pw,
+                                            dst_height: ph,
+                                            scale_div: k,
+                                            ..Default::default()
+                                        },
+                                        None,
+                                        Some(&src_buf),
+                                        None,
+                                        None,
+                                        None,
+                                        Some(&tmp),
+                                        None,
+                                        pw,
+                                        ph,
+                                    );
+                                }
                             } else {
                                 self.dispatch_bridge(
                                     device,
@@ -842,30 +949,86 @@ impl GpuFilterRunner {
                                 wgpu::BufferUsages::STORAGE,
                             );
                             if last_f32_mask != Some((slot, eff_div)) {
-                                self.dispatch_bridge(
-                                    device,
-                                    encoder,
-                                    &self.bridge.extract_mask,
-                                    &BridgeParams {
-                                        width: run.width,
-                                        height: run.height,
-                                        dst_width: pw,
-                                        dst_height: ph,
-                                        scale_div: eff_div,
-                                        mask_groups: mask_groups as u32,
-                                        mask_slot: slot as u32,
-                                        ..Default::default()
-                                    },
-                                    None,
-                                    None,
-                                    None,
-                                    Some(raw),
-                                    None,
-                                    None,
-                                    Some(&f32_buf),
-                                    pw,
-                                    ph,
-                                );
+                                if eff_div >= 8 {
+                                    let sep = Self::ensure_buf(
+                                        device,
+                                        &mut self.sep_mask,
+                                        "Filter separable downsample mask",
+                                        u64::from(pw) * u64::from(run.height) * 4,
+                                        wgpu::BufferUsages::STORAGE,
+                                    );
+                                    self.dispatch_bridge(
+                                        device,
+                                        encoder,
+                                        &self.bridge.extract_mask_h,
+                                        &BridgeParams {
+                                            width: run.width,
+                                            height: run.height,
+                                            dst_width: pw,
+                                            dst_height: run.height,
+                                            scale_div: eff_div,
+                                            mask_groups: mask_groups as u32,
+                                            mask_slot: slot as u32,
+                                            ..Default::default()
+                                        },
+                                        None,
+                                        None,
+                                        None,
+                                        Some(raw),
+                                        None,
+                                        None,
+                                        Some(&sep),
+                                        pw,
+                                        run.height,
+                                    );
+                                    self.dispatch_bridge(
+                                        device,
+                                        encoder,
+                                        &self.bridge.downsample_mask_v,
+                                        &BridgeParams {
+                                            width: pw,
+                                            height: run.height,
+                                            dst_width: pw,
+                                            dst_height: ph,
+                                            scale_div: eff_div,
+                                            ..Default::default()
+                                        },
+                                        None,
+                                        None,
+                                        None,
+                                        Some(&sep),
+                                        None,
+                                        None,
+                                        Some(&f32_buf),
+                                        pw,
+                                        ph,
+                                    );
+                                } else {
+                                    self.dispatch_bridge(
+                                        device,
+                                        encoder,
+                                        &self.bridge.extract_mask,
+                                        &BridgeParams {
+                                            width: run.width,
+                                            height: run.height,
+                                            dst_width: pw,
+                                            dst_height: ph,
+                                            scale_div: eff_div,
+                                            mask_groups: mask_groups as u32,
+                                            mask_slot: slot as u32,
+                                            ..Default::default()
+                                        },
+                                        None,
+                                        None,
+                                        None,
+                                        Some(raw),
+                                        None,
+                                        None,
+                                        Some(&f32_buf),
+                                        pw,
+                                        ph,
+                                    );
+                                }
                                 last_f32_mask = Some((slot, eff_div));
                             }
                             (f32_buf, false)

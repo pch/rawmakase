@@ -237,6 +237,37 @@ fn downsample_rgba(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(16, 16)
+fn downsample_rgba_h(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= p.dst_width || id.y >= p.height {
+        return;
+    }
+    let k = p.scale_div;
+    let x0 = id.x * k;
+    let x1 = min(x0 + k, p.width);
+    let row = id.y * p.width;
+    var acc = vec4<f32>(0.0);
+    for (var x = x0; x < x1; x++) {
+        acc += in_rgba[row + x];
+    }
+    out_rgba[id.y * p.dst_width + id.x] = acc / f32(x1 - x0);
+}
+
+@compute @workgroup_size(16, 16)
+fn downsample_rgba_v(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= p.dst_width || id.y >= p.dst_height {
+        return;
+    }
+    let k = p.scale_div;
+    let y0 = id.y * k;
+    let y1 = min(y0 + k, p.height);
+    var acc = vec4<f32>(0.0);
+    for (var y = y0; y < y1; y++) {
+        acc += in_rgba[y * p.width + id.x];
+    }
+    out_rgba[id.y * p.dst_width + id.x] = acc / f32(y1 - y0);
+}
+
+@compute @workgroup_size(16, 16)
 fn upsample_rgba(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= p.dst_width || id.y >= p.dst_height {
         return;
@@ -289,6 +320,37 @@ fn extract_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let avg = sum / f32((x1 - x0) * (y1 - y0));
     out_u32[id.y * p.dst_width + id.x] = bitcast<u32>(avg);
+}
+
+@compute @workgroup_size(16, 16)
+fn extract_mask_h(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= p.dst_width || id.y >= p.height {
+        return;
+    }
+    let k = p.scale_div;
+    let x0 = id.x * k;
+    let x1 = min(x0 + k, p.width);
+    let row = id.y * p.width;
+    var sum = 0.0;
+    for (var x = x0; x < x1; x++) {
+        sum += read_interleaved_mask_u8(row + x);
+    }
+    out_u32[id.y * p.dst_width + id.x] = bitcast<u32>(sum / f32(x1 - x0));
+}
+
+@compute @workgroup_size(16, 16)
+fn downsample_mask_v(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= p.dst_width || id.y >= p.dst_height {
+        return;
+    }
+    let k = p.scale_div;
+    let y0 = id.y * k;
+    let y1 = min(y0 + k, p.height);
+    var sum = 0.0;
+    for (var y = y0; y < y1; y++) {
+        sum += bitcast<f32>(in_u32[y * p.width + id.x]);
+    }
+    out_u32[id.y * p.dst_width + id.x] = bitcast<u32>(sum / f32(y1 - y0));
 }
 
 @compute @workgroup_size(16, 16)

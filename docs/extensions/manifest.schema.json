@@ -566,7 +566,7 @@
         },
         "scale-div": {
           "default": 1,
-          "description": "Resolution divisor (`1`, `2`, `4`, or `8`).",
+          "description": "Resolution divisor (`1`, `2`, `4`, `8`, or `16`).",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"

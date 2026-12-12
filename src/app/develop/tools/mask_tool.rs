@@ -3739,7 +3739,44 @@ impl Editor {
         );
         ui.add_space(space::M);
 
-        let a = &mut mask.adjust;
+        let filter_host = self.core.extensions.filters.clone();
+        let filter_notices = self.core.filter_notices.clone();
+        let palette = theme::palette(ui.ctx());
+        let filters_shown = filter_host
+            .has_any_enabled_for(rawmakase_extensions::protocol::manifest::FilterScope::Mask)
+            || draft
+                .masks
+                .get(m)
+                .is_some_and(|mask| !mask.filters.is_empty());
+        let mut enable_ext = None;
+        let mut prev_open = false;
+        if filters_shown {
+            let outcome = crate::app::develop::panels::inspector::show_mask_filters(
+                ui,
+                &mut step,
+                m,
+                &mut draft,
+                &filter_host,
+                &filter_notices,
+                &palette,
+            );
+            prev_open = outcome.open;
+            if outcome.close_other_groups {
+                close_other_local_groups(
+                    ui,
+                    crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY,
+                    true,
+                );
+            }
+            if let Some(crate::app::develop::panels::inspector::FilterUiAction::EnableExtension(
+                ext_id,
+            )) = outcome.action
+            {
+                enable_ext = Some(ext_id);
+            }
+        }
+
+        let a = &mut draft.masks[m].adjust;
         // If Slider Keys moved a slider in a folded subsection, open that
         // subsection so the active slider is visible (respecting Solo Mode).
         if let Some(id) = reveal
@@ -3748,12 +3785,11 @@ impl Editor {
         {
             widgets::set_section_open(ui, group.key, true);
             if widgets::solo_mode_active(ui) {
-                close_other_local_groups(ui, group.key);
+                close_other_local_groups(ui, group.key, filters_shown);
             }
         }
-        let mut prev_open = false;
         for (g, group) in LOCAL_GROUPS.iter().enumerate() {
-            if g > 0 {
+            if g > 0 || filters_shown {
                 ui.add_space(if prev_open { space::M } else { space::XS });
             }
             let mut open = widgets::section_is_open(ui, group.key);
@@ -3761,7 +3797,8 @@ impl Editor {
                 .sliders
                 .iter()
                 .any(|&id| id.value_mut(a).abs() > f32::EPSILON);
-            let reset_clicked = adjustment_group_header(ui, group, &mut open, edited);
+            let reset_clicked =
+                adjustment_group_header(ui, group, &mut open, edited, filters_shown);
             if reset_clicked {
                 for &id in group.sliders {
                     *id.value_mut(a) = 0.;
@@ -3782,32 +3819,6 @@ impl Editor {
                         color_hue,
                     );
                 }
-            }
-        }
-        let filter_host = self.core.extensions.filters.clone();
-        let filter_notices = self.core.filter_notices.clone();
-        let palette = theme::palette(ui.ctx());
-        let mut enable_ext = None;
-        if filter_host
-            .has_any_enabled_for(rawmakase_extensions::protocol::manifest::FilterScope::Mask)
-            || draft
-                .masks
-                .get(m)
-                .is_some_and(|mask| !mask.filters.is_empty())
-        {
-            ui.add_space(if prev_open { space::M } else { space::XS });
-            if let Some(crate::app::develop::panels::inspector::FilterUiAction::EnableExtension(
-                ext_id,
-            )) = crate::app::develop::panels::inspector::show_mask_filters(
-                ui,
-                &mut step,
-                m,
-                &mut draft,
-                &filter_host,
-                &filter_notices,
-                &palette,
-            ) {
-                enable_ext = Some(ext_id);
             }
         }
         let dragging_slider = !drag_before && crate::app::ui::widgets::slider_drag_active(ui.ctx());
@@ -3912,7 +3923,7 @@ fn component_name(k: usize, c: &MaskComponent) -> String {
     row_name(&format!("{op}{kind}"), inverted)
 }
 /// The outline of a control the keyboard is on, as Library's filters draw it.
-pub(super) fn focus_ring(ui: &egui::Ui, rect: Rect, response: &egui::Response) {
+pub(in crate::app) fn focus_ring(ui: &egui::Ui, rect: Rect, response: &egui::Response) {
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect,
@@ -4131,11 +4142,17 @@ const LOCAL_GROUPS: [LocalGroup; 4] = {
     ]
 };
 /// Closes every mask adjustment subsection except `keep`, for Solo Mode.
-fn close_other_local_groups(ui: &egui::Ui, keep: &str) {
+/// Only touches `"Mask: Filters"` when that subsection is actually shown so
+/// masks without filter extensions never pollute the collapsed set.
+fn close_other_local_groups(ui: &egui::Ui, keep: &str, filters_shown: bool) {
     for group in LOCAL_GROUPS {
         if group.key != keep {
             widgets::set_section_open(ui, group.key, false);
         }
+    }
+    let filters_key = crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY;
+    if filters_shown && keep != filters_key {
+        widgets::set_section_open_explicit(ui, filters_key, false);
     }
 }
 /// Collapsible subsection header for a [`LocalGroup`] inside the mask
@@ -4147,6 +4164,7 @@ fn adjustment_group_header(
     group: &LocalGroup,
     open: &mut bool,
     edited: bool,
+    filters_shown: bool,
 ) -> bool {
     let title = group.title;
     let palette = theme::palette(ui.ctx());
@@ -4185,7 +4203,7 @@ fn adjustment_group_header(
                 let next = !solo_on;
                 widgets::set_solo_mode(ui, next);
                 if next {
-                    close_other_local_groups(ui, group.key);
+                    close_other_local_groups(ui, group.key, filters_shown);
                 }
                 ui.close();
             }
@@ -4195,7 +4213,7 @@ fn adjustment_group_header(
         *open = !*open;
         widgets::set_section_open(ui, group.key, *open);
         if *open && widgets::solo_mode_active(ui) {
-            close_other_local_groups(ui, group.key);
+            close_other_local_groups(ui, group.key, filters_shown);
         }
     }
     let hovered = toggle.hovered();

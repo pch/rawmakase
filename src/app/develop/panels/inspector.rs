@@ -25,7 +25,9 @@ mod ai_denoise;
 mod lens_profile;
 mod lensfun;
 mod panels;
-pub(in crate::app) use panels::filters::{FilterUiAction, show_mask_filters};
+pub(in crate::app) use panels::filters::{
+    FilterUiAction, MASK_FILTERS_SECTION_KEY, show_mask_filters,
+};
 mod profile_offer;
 /// What the community profile offer says when a profile can be downloaded, for tests.
 #[cfg(test)]

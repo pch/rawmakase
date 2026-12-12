@@ -408,5 +408,5 @@ parameter layout, WGSL hardening, and CPU WASM sandbox rules.
 | `cpu` | yes | Relative package path to the CPU WASM kernel (`.wasm`, ≤ 16 MiB) |
 | `kind` / `reach` | shorthand | Single-pass shorthand (`"point"` or `"neighbourhood"`, `reach` 1..=16); mutually exclusive with `buffers` and `[[filter.pass]]` |
 | `buffers` | no | Up to 4 distinct named RGBA `f32` intermediate buffers (excluding `"src"` and `"dst"`) for multi-pass filters |
-| `pass` (`[[filter.pass]]`) | multi-pass | 1..=8 ordered passes forming an acyclic DAG (`entry`, `kind`, `reach`, `scale-div` ∈ `{1, 2, 4, 8}`, 1..=3 `inputs`, 1 `output`; final pass writes `"dst"`). Total effective full-resolution reach ≤ 128 px per axis |
+| `pass` (`[[filter.pass]]`) | multi-pass | 1..=8 ordered passes forming an acyclic DAG (`entry`, `kind`, `reach`, `scale-div` ∈ `{1, 2, 4, 8, 16}`, 1..=3 `inputs`, 1 `output`; final pass writes `"dst"`). Total effective full-resolution reach ≤ 280 px per axis (256 px spatial radius + 24 px upsampling headroom) |
 | `param` (`[[filter.param]]`) | no | Up to 64 ordered host-drawn parameters: `slider`, `number`, `angle`, `toggle`, `choice`, `segmented`, `color`, or `curve` (max 4 curves), plus optional `section` and `visible-when` |

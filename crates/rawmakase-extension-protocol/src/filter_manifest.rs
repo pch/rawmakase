@@ -19,8 +19,10 @@ pub const MAX_PASS_INPUTS: usize = 3;
 pub const MAX_REACH_1D: u32 = 32;
 /// Maximum reach for a 2D (`neighbourhood`) pass at its own scale.
 pub const MAX_REACH_2D: u32 = 16;
-/// Maximum total effective full-resolution reach (x or y) across a filter's DAG.
-pub const MAX_EFFECTIVE_REACH: u32 = 128;
+/// Maximum total effective full-resolution reach (x or y) across a filter's DAG
+/// (`256 px` usable spatial radius + `24 px` headroom for `scale-div = 16 -> 1`
+/// bilinear upsample margins).
+pub const MAX_EFFECTIVE_REACH: u32 = 280;
 /// Maximum parameters declared on one filter.
 pub const MAX_FILTER_PARAMS: usize = 64;
 /// Maximum `curve` parameters declared on one filter (keeps packed params ≤ 8 KiB).
@@ -94,7 +96,7 @@ pub struct FilterPass {
     /// Neighbourhood radius at this pass's own scale (0 for `point`).
     #[serde(default)]
     pub reach: u32,
-    /// Resolution divisor (`1`, `2`, `4`, or `8`).
+    /// Resolution divisor (`1`, `2`, `4`, `8`, or `16`).
     #[serde(default = "default_one")]
     pub scale_div: u32,
     /// Input buffer names (`"src"` or a buffer written by an earlier pass), 1..=3 entries.
@@ -311,27 +313,48 @@ impl Filter {
     /// Computes total effective full-resolution `(reach_x, reach_y)` via DAG propagation
     /// across all passes (including bilinear upsample margins when `scale-div` decreases).
     pub fn effective_reach(&self) -> (u32, u32) {
+        self.effective_reach_with_margin().0
+    }
+
+    /// Like [`Self::effective_reach`], also returning the total bilinear upsample margin
+    /// contributed to the winning axis so validation errors can explain it clearly.
+    pub(crate) fn effective_reach_with_margin(&self) -> ((u32, u32), u32) {
         let passes = self.effective_passes();
         let mut dep: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
+        let mut margin: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
         let mut div: BTreeMap<&str, u32> = BTreeMap::new();
         dep.insert("src", (0, 0));
+        margin.insert("src", (0, 0));
         div.insert("src", 1);
 
         let mut max_rx = 0u32;
         let mut max_ry = 0u32;
+        let mut max_mx = 0u32;
+        let mut max_my = 0u32;
         for pass in &passes {
             let mut in_rx = 0u32;
             let mut in_ry = 0u32;
+            let mut in_mx = 0u32;
+            let mut in_my = 0u32;
             for inp in &pass.inputs {
                 let (rx, ry) = dep.get(inp.as_str()).copied().unwrap_or((0, 0));
+                let (mx, my) = margin.get(inp.as_str()).copied().unwrap_or((0, 0));
                 let src_div = div.get(inp.as_str()).copied().unwrap_or(1);
                 let up_margin = if pass.scale_div < src_div {
                     src_div + (src_div / 2) - pass.scale_div
                 } else {
                     0
                 };
-                in_rx = in_rx.max(rx.saturating_add(up_margin));
-                in_ry = in_ry.max(ry.saturating_add(up_margin));
+                let cand_x = rx.saturating_add(up_margin);
+                if cand_x > in_rx {
+                    in_rx = cand_x;
+                    in_mx = mx.saturating_add(up_margin);
+                }
+                let cand_y = ry.saturating_add(up_margin);
+                if cand_y > in_ry {
+                    in_ry = cand_y;
+                    in_my = my.saturating_add(up_margin);
+                }
             }
             let full_r = pass.reach.saturating_mul(pass.scale_div);
             let (add_x, add_y) = match pass.kind {
@@ -342,21 +365,46 @@ impl Filter {
             };
             let out_rx = in_rx.saturating_add(add_x);
             let out_ry = in_ry.saturating_add(add_y);
-            max_rx = max_rx.max(out_rx);
-            max_ry = max_ry.max(out_ry);
+            if out_rx > max_rx {
+                max_rx = out_rx;
+                max_mx = in_mx;
+            }
+            if out_ry > max_ry {
+                max_ry = out_ry;
+                max_my = in_my;
+            }
             dep.insert(pass.output.as_str(), (out_rx, out_ry));
+            margin.insert(pass.output.as_str(), (in_mx, in_my));
             div.insert(pass.output.as_str(), pass.scale_div);
         }
 
         let (mut fx, mut fy) = dep.get("dst").copied().unwrap_or((0, 0));
+        let (mut fmx, mut fmy) = margin.get("dst").copied().unwrap_or((0, 0));
         if let Some(&dst_div) = div.get("dst")
             && dst_div > 1
         {
             let final_up = dst_div + (dst_div / 2) - 1;
             fx = fx.saturating_add(final_up);
             fy = fy.saturating_add(final_up);
+            fmx = fmx.saturating_add(final_up);
+            fmy = fmy.saturating_add(final_up);
         }
-        (fx.max(max_rx), fy.max(max_ry))
+        let (final_x, final_mx) = if fx >= max_rx {
+            (fx, fmx)
+        } else {
+            (max_rx, max_mx)
+        };
+        let (final_y, final_my) = if fy >= max_ry {
+            (fy, fmy)
+        } else {
+            (max_ry, max_my)
+        };
+        let winning_margin = if final_x >= final_y {
+            final_mx
+        } else {
+            final_my
+        };
+        ((final_x, final_y), winning_margin)
     }
 }
 
@@ -461,9 +509,9 @@ fn validate_one_filter(filter: &Filter) -> Result<(), Invalid> {
                 pass.entry
             ));
         }
-        if !matches!(pass.scale_div, 1 | 2 | 4 | 8) {
+        if !matches!(pass.scale_div, 1 | 2 | 4 | 8 | 16) {
             return fail(format!(
-                "pass {idx}: scale-div {} must be 1, 2, 4, or 8",
+                "pass {idx}: scale-div {} must be 1, 2, 4, 8, or 16",
                 pass.scale_div
             ));
         }
@@ -529,10 +577,15 @@ fn validate_one_filter(filter: &Filter) -> Result<(), Invalid> {
         }
     }
 
-    let (eff_rx, eff_ry) = filter.effective_reach();
+    let ((eff_rx, eff_ry), up_margin) = filter.effective_reach_with_margin();
     if eff_rx > MAX_EFFECTIVE_REACH || eff_ry > MAX_EFFECTIVE_REACH {
+        let note = if up_margin > 0 {
+            format!(" (includes {up_margin} px bilinear upsample margin)")
+        } else {
+            String::new()
+        };
         return fail(format!(
-            "effective full-res reach ({eff_rx}, {eff_ry}) exceeds maximum {MAX_EFFECTIVE_REACH} px"
+            "effective full-res reach ({eff_rx}, {eff_ry}) exceeds maximum {MAX_EFFECTIVE_REACH} px{note}"
         ));
     }
 
@@ -790,8 +843,8 @@ buffers = ["dead_buf"]
 [[filter.pass]]
 entry = "p0"
 kind = "horizontal"
-reach = 32
-scale-div = 8
+reach = 20
+scale-div = 16
 inputs = ["src"]
 output = "dead_buf"
 
