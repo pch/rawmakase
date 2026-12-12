@@ -8,7 +8,7 @@ RAWmakase is a fast, non-destructive RAW photo developer for Linux, macOS and Wi
 
 <p align="center">
   <a href="https://github.com/pch/rawmakase/releases/latest"><strong>⬇ Download the latest version</strong></a><br>
-  <sub>macOS (Apple Silicon, Intel) · Linux (.deb, .rpm, Arch) · Windows (x86_64, ARM64) · <a href="#install">install notes</a></sub>
+  <sub>macOS (Apple Silicon) · Linux (.deb, .rpm, Arch) · Windows (x86_64, ARM64) · <a href="#install">install notes</a></sub>
 </p>
 
 It is a personal project in active development. It develops photos from almost every current camera, including monochrome DNGs (such as the Leica Monochrom's), linear DNGs (such as iPhone ProRAW) and Lightroom's HDR and panorama merges; the exceptions are Sigma's Foveon cameras, GoPro's GPR files, the Pentax K-3 Mark III Monochrome's PEFs (its DNGs open), and Adobe's older lossy DNGs (JPEG-compressed, as Adobe DNG Converter's "lossy compression" writes them). Rendering aims for close, not exact, Lightroom parity; see [parity gaps](docs/records/parity-gaps.md).
@@ -33,7 +33,7 @@ It is a personal project in active development. It develops photos from almost e
 - **Keyboard shortcuts**: Lightroom's, each one changeable in Preferences > Shortcuts or in a `keymap.toml`; see [keyboard shortcuts](docs/shortcuts.md).
 - **Extensions**: add commands, panels, control adapters, mask generators, retouch generators and photo sources (watched folders, tethering), written in Rust with the extension SDK and packaged with `cargo rawmakase`. MIDI, MCP and AI Masks are bundled; others install from Preferences > Extensions. See [extensions](docs/extensions/overview.md).
 - **External control**: [MIDI controllers](docs/midi.md), [scripts](docs/automation.md), and an [MCP server](docs/mcp.md) for agents to adjust the running editor, inspect previews, save and export.
-- **Updates**: the app checks GitHub for new releases; the Apple Silicon and Windows installer builds update themselves, other installs are pointed at the release page.
+- **Updates**: the app checks GitHub for new releases; the macOS DMG and Windows installer builds update themselves, other installs are pointed at the release page.
 
 ## Install
 
@@ -64,7 +64,7 @@ Omarchy makes windows slightly transparent by default, which changes how photos 
 o.window("^RAWmakase$", { tag = "-default-opacity", opacity = "1 1" })
 ```
 
-### macOS (15 or newer)
+### macOS (15 or newer, Apple Silicon)
 
 Install with Homebrew:
 
@@ -76,7 +76,7 @@ Update with `brew upgrade --cask rawmakase`.
 
 Or install the DMG directly:
 
-Choose `rawmakase-v<version>-macos-arm64.dmg` for Apple Silicon or `rawmakase-v<version>-macos-x86_64.dmg` for Intel. Open the DMG, drag **RAWmakase** into **Applications**, and launch it there. Release DMGs are signed and notarized and carry the ONNX Runtime library that subject, sky and background selection and AI Denoise need; Homebrew is not required.
+Download `rawmakase-v<version>-macos-arm64.dmg`. Open the DMG, drag **RAWmakase** into **Applications**, and launch it there. Release DMGs are signed and notarized and carry the ONNX Runtime library that subject, sky and background selection and AI Denoise need; Homebrew is not required.
 
 ### Linux (x86_64 and aarch64)
 
@@ -112,7 +112,7 @@ HEIC photos (from phones) are decoded by Windows itself, which needs Microsoft's
 
 ### Updates and verification
 
-RAWmakase checks GitHub for a newer release after launch and once an hour, and shows a notice when one is out (turn the check off in Preferences). The Apple Silicon DMG and the Windows installer download and install the update themselves; Intel Macs, the Linux tarball and AppImage, the Windows archive and package-managed installs (Homebrew, DEB, RPM, Arch) are pointed at the release page or their package manager. Settings and catalogs are kept separately from the installed application, so reinstalling over an old version loses nothing.
+RAWmakase checks GitHub for a newer release after launch and once an hour, and shows a notice when one is out (turn the check off in Preferences). The macOS DMG and the Windows installer download and install the update themselves; the Linux tarball and AppImage, the Windows archive and package-managed installs (Homebrew, DEB, RPM, Arch) are pointed at the release page or their package manager. Settings and catalogs are kept separately from the installed application, so reinstalling over an old version loses nothing.
 
 Each release includes `SHA256SUMS`. After downloading it beside your package, verify downloaded files on Linux with `sha256sum --ignore-missing -c SHA256SUMS`. On macOS, use `shasum -a 256 <downloaded-file>` and compare the result with that file's entry in `SHA256SUMS`.
 
@@ -266,7 +266,7 @@ Tests that need a real file system other than the one the repository is on are i
 
 GPU tests are ignored as well; run them with `cargo test -p rawmakase-engine --lib gpu -- --ignored` on a machine with a compute adapter. The GPU parity workflow runs them on a macOS runner for pull requests that touch the renderer, the model's color, profile, optics or preview-overlay maths, or wgpu, and weekly on main.
 
-Application CI runs the checks `make check` runs, on Linux, Windows and macOS, plus a release build, an Arch package build and a `cargo deny` license and advisory audit. Website-only pushes and pull requests run the Hugo build instead; edits to its workflow also run the workflow linter. A stable `vX.Y.Z` tag on `main` matching `Cargo.toml` builds both macOS DMGs, the Linux packages and the Windows installer. Publication waits for Apple notarization and package checks, then refreshes the website's download links. See [packaging/RELEASING.md](packaging/RELEASING.md) for credentials, rehearsal runs, supported systems and the AUR pause.
+Application CI runs the checks `make check` runs, on Linux, Windows and macOS, plus a release build, an Arch package build and a `cargo deny` license and advisory audit. Website-only pushes and pull requests run the Hugo build instead; edits to its workflow also run the workflow linter. A stable `vX.Y.Z` tag on `main` matching `Cargo.toml` builds the macOS DMG, the Linux packages and the Windows installers. Publication waits for Apple notarization and package checks, then refreshes the website's download links. See [packaging/RELEASING.md](packaging/RELEASING.md) for credentials, rehearsal runs, supported systems and the AUR pause.
 
 The RAW decoders have fuzz targets (`fuzz/`: `open`, `preview` and `decode` of `rawmakase-raw`), run nightly by the Fuzz RAW decoders workflow, seeded only from the repository's synthetic DNGs. Locally: `cargo +nightly fuzz run open` from the repository root, with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz).
 

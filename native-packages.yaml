@@ -37,15 +37,12 @@ libraries:
   libXrandr.so.2: {deb: libxrandr2, rpm: libXrandr}
   libEGL.so.1: {deb: libegl1, rpm: libglvnd-egl}
   libGL.so.1: {deb: libgl1, rpm: libglvnd-glx}
-# The Homebrew cask is rendered once both DMGs are signed and notarized. The
-# release workflow gathers them beside the Linux archives in dist/.
+# The Homebrew cask is rendered once the DMG is signed and notarized. The
+# release workflow gathers it beside the Linux archives in dist/.
 assets:
   MACOS_ARM64:
     file: rawmakase-@TAG@-macos-arm64.dmg
     local: dist/rawmakase-@TAG@-macos-arm64.dmg
-  MACOS_X86_64:
-    file: rawmakase-@TAG@-macos-x86_64.dmg
-    local: dist/rawmakase-@TAG@-macos-x86_64.dmg
 templates:
   homebrew/rawmakase.rb: packaging/homebrew/rawmakase.rb.in
 repositories:
@@ -70,16 +67,6 @@ targets:
     native:
       command: [ruby, packaging/macos/dmg.rb, '@PAYLOAD@', '@PACKAGE@']
       output: 'rawmakase-v@VERSION@-macos-arm64.dmg'
-  macos-amd64:
-    platform: macos
-    arch: amd64
-    formats: [dmg]
-    input:
-      kind: directory
-      local: dist/RAWmakase.app
-    native:
-      command: [ruby, packaging/macos/dmg.rb, '@PAYLOAD@', '@PACKAGE@']
-      output: 'rawmakase-v@VERSION@-macos-x86_64.dmg'
   # packaging/windows/stage.ps1 prepares dist/windows on the Windows runner.
   windows-amd64:
     platform: windows

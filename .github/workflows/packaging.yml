@@ -26,7 +26,7 @@ on:
         type: string
         required: true
       source-artifact:
-        description: Artifact holding the Linux archives and both DMGs
+        description: Artifact holding the Linux archives and the macOS DMG
         type: string
         required: true
 
@@ -88,7 +88,7 @@ jobs:
       - name: Check the macOS packaging tools
         run: |
           gem install native-packages --version 0.10.0 --no-document
-          native-packages doctor --target macos-arm64 --target macos-amd64 --defer-recipes
+          native-packages doctor --target macos-arm64 --defer-recipes
 
   # The release's Windows job, from this checkout: MSVC build, the Inno Setup
   # installer through native-packages, then a silent install and uninstall.

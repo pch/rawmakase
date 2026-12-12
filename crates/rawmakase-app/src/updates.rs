@@ -3,10 +3,10 @@
 //! installs it with rollback. RAWmakase keeps its configuration, its HTTP
 //! client and the notice (`app::shell::updates`).
 //!
-//! The Apple Silicon disk image and the Windows installer update themselves.
-//! Intel Macs, the Linux tarball (which bundles libraries beside the
-//! executable), the Windows archive and package-managed installs are told
-//! about a release and pointed at its page.
+//! The macOS disk image and the Windows installer update themselves.
+//! The Linux tarball (which bundles libraries beside the executable),
+//! the Windows archive and package-managed installs are told about a
+//! release and pointed at its page.
 use anyhow::Result;
 pub use fastframe_update::{Launch, Prepared, Release, Unsupported, Updater};
 use fastframe_update::{MacConfig, MacTarget, Request, Response, Transport, UpdateConfig};
@@ -55,14 +55,9 @@ pub fn intercept() -> Launch {
     fastframe_update::intercept(&config())
 }
 
-/// How this copy was installed, by the updater's rules, on every Mac,
-/// including the Intel ones that aren't offered updates.
+/// How this copy was installed, by the updater's rules.
 pub fn installation() -> Result<fastframe_update::Installation, Unsupported> {
-    let config = UpdateConfig {
-        mac_target: MacTarget::Universal,
-        ..config()
-    };
-    Updater::new(config, UreqTransport::new()).installation()
+    updater().installation()
 }
 
 pub fn updater() -> Updater {

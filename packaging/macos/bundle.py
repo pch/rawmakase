@@ -190,8 +190,7 @@ def main():
             plistlib.dump(metadata, handle)
     # Ad-hoc signatures allow local verification; release signing replaces them.
     # Signing the main executable can validate its enclosing bundle, so sign
-    # every nested library and program first (Intel libraries may arrive
-    # unsigned).
+    # every nested library and program first.
     signing_order = [path for path in copies.values() if path != executable]
     signing_order.extend(programs)
     signing_order.append(executable)
