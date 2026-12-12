@@ -24,5 +24,10 @@ rayon.workspace = true
 serde = { version = "1", features = ["derive"] }
 toml.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# The buffer a header read in pieces is read into, mapped so that the parts
+# not read take no memory.
+memmap2 = "0.9"
+
 [lints]
 workspace = true
