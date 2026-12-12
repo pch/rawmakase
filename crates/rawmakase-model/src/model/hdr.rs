@@ -333,19 +333,16 @@ fn unmeasured(r: &super::recipe::Recipe) -> Option<&'static str> {
 /// Exposure, Contrast, Shadows, Texture, Color, Sharpness and Noise. Camera Raw 18.7's
 /// HDR Whites and Blacks in a mask follow neither the SDR mask's curves nor the global
 /// sliders' (docs/records/hdr-stage1-results.md#masks); SDR's Hue rotation is further
-/// from Camera Raw's above white than the SDR rendition is below it; the global
-/// Highlights' HDR rendering was measured without masks. A mask's Saturation, Clarity
+/// from Camera Raw's above white than the SDR rendition is below it. A mask's Highlights
+/// renders as the global slider through Camera Raw's mask curve, as its Shadows and SDR's do
+/// (docs/records/hdr-stage1-results.md#mask-highlights). A mask's Saturation, Clarity
 /// and Dehaze are bounded
 /// ([`masked_saturation_measured`], [`masked_clarity_measured`],
 /// [`masked_dehaze_measured`]).
 fn unrendered_mask_slider(a: &crate::model::masks::LocalAdjust) -> Option<&'static str> {
-    [
-        ("Highlights", a.highlights),
-        ("Blacks", a.blacks),
-        ("Hue", a.hue),
-    ]
-    .into_iter()
-    .find_map(|(name, v)| (v != 0.).then_some(name))
+    [("Blacks", a.blacks), ("Hue", a.hue)]
+        .into_iter()
+        .find_map(|(name, v)| (v != 0.).then_some(name))
 }
 
 /// The most Saturation (0 to 1) the masks add to a pixel in the HDR master, which
@@ -717,9 +714,9 @@ mod tests {
         effects.effects.vignette_style = crate::model::effects::VignetteStyle::HighlightPriority;
         effects.effects.vignette = 0.5;
         assert!(check_recipe(&effects).is_ok());
-        // A mask renders with Temp, Tint, Exposure, Contrast, Shadows, Texture, Color,
-        // Sharpness, Noise and Clarity (in the global slider's range); any other slider
-        // refuses the master by its name (docs/hdr.md#masks).
+        // A mask renders with Temp, Tint, Exposure, Contrast, Highlights, Shadows,
+        // Texture, Color, Sharpness, Noise and Clarity (in the global slider's range); any
+        // other slider refuses the master by its name (docs/hdr.md#masks).
         let mut masked = r.clone();
         masked.masks = vec![crate::model::masks::MaskGroup {
             components: vec![crate::model::masks::MaskComponent::new(
@@ -732,6 +729,7 @@ mod tests {
                 temperature: 0.2,
                 tint: -0.1,
                 exposure: 0.7,
+                highlights: -0.6,
                 shadows: 0.4,
                 texture: -0.3,
                 contrast: 0.3,
@@ -745,8 +743,7 @@ mod tests {
         }];
         assert!(check_recipe(&masked).is_ok());
         type Slider = fn(&mut crate::model::masks::LocalAdjust);
-        let refused: [(&str, Slider); 6] = [
-            ("Highlights", |a| a.highlights = -0.2),
+        let refused: [(&str, Slider); 5] = [
             ("Blacks", |a| a.blacks = -0.2),
             ("Clarity", |a| a.clarity = -0.2),
             ("Dehaze", |a| a.dehaze = -0.2),

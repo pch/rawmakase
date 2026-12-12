@@ -523,9 +523,11 @@ fn full_frame_mask_equals_the_global_slider() {
                 highlights: -0.4,
                 ..Default::default()
             },
+            // A mask's Shadows and Highlights are the global sliders through Camera Raw's
+            // mask curve.
             Recipe {
-                shadows: 0.5,
-                highlights: -0.4,
+                shadows: crate::develop::masks::local::mask_tone(0.5),
+                highlights: crate::develop::masks::local::mask_tone(-0.4),
                 ..base.clone()
             },
         ),
@@ -578,15 +580,18 @@ fn full_frame_mask_equals_the_global_slider() {
     }
 }
 /// Black adaptation follows Shadows only where a mask contributes, including a
-/// mask cancelling a positive global adjustment. Camera Raw full-frame probes
-/// match global Shadows with both Auto and None default-black rendering.
+/// mask cancelling a positive global adjustment (a mask's −50 is the global −59, through
+/// Camera Raw's mask curve). Camera Raw full-frame probes match global Shadows with both
+/// Auto and None default-black rendering.
 #[test]
 fn masked_shadows_adapts_black_locally_and_can_cancel_global_shadows() {
+    use crate::develop::masks::local::mask_tone;
     let im = image(120, 80);
     let base = Recipe::with_profiles(&im.metadata, &[]);
     for (global, local) in [
         (0., 1.),
         (0.5, -0.5),
+        (mask_tone(0.5), -0.5),
         (0., 0.37),
         (0., -1.),
         (-0.5, -0.3),
@@ -612,8 +617,9 @@ fn masked_shadows_adapts_black_locally_and_can_cancel_global_shadows() {
             masks: vec![mask],
             ..recipe.clone()
         };
+        // A mask's Shadows adds to the global slider through Camera Raw's mask curve.
         let combined = Recipe {
-            shadows: global + local,
+            shadows: global + mask_tone(local),
             ..base.clone()
         };
         let a = crate::develop::render(&im, &masked.checked().unwrap(), 0, Cancel::NEVER).unwrap();
@@ -738,8 +744,9 @@ fn mask_exposure_keeps_shadows_base_on_the_measured_map() {
         }],
         ..base.clone()
     };
+    // A mask's Shadows is the global slider through Camera Raw's mask curve.
     let global_sh = Recipe {
-        shadows: 0.25,
+        shadows: crate::develop::masks::local::mask_tone(0.25),
         ..base.clone()
     };
     let out = |r: &Recipe| {

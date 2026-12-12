@@ -1276,13 +1276,13 @@ mod tests {
     }
 
     /// A mask renders in the master (docs/hdr.md#masks): over the whole frame, its
-    /// Exposure, Shadows, Clarity, Dehaze and Texture render the master the global slider
-    /// renders, above
-    /// white too, and half a frame's mask changes only its half; its Contrast and Color
-    /// leave light above white alone, its Whites lifts light above white too, and
-    /// Sharpness and Noise leave tone alone; negative Saturation renders too. Blacks,
-    /// Hue, Highlights and Saturation above +50 refuse the master by name, and the GPU
-    /// leaves a masked master to the CPU.
+    /// Exposure, Shadows, Highlights, Clarity, Dehaze and Texture render the master the
+    /// global slider renders (Shadows and Highlights through Camera Raw's mask curve),
+    /// above white too, and half a frame's mask changes only its half; its Contrast and
+    /// Color leave light above white alone, its Whites lifts light above white too, and
+    /// Sharpness and Noise leave tone alone; negative Saturation renders too. Blacks, Hue
+    /// and Saturation above +50 refuse the master by name, and the GPU leaves a masked
+    /// master to the CPU.
     #[test]
     fn a_mask_renders_in_the_master_with_the_global_sliders_it_shares() -> Result<()> {
         use crate::develop::pipeline::pixel_params::supported_hdr;
@@ -1336,10 +1336,24 @@ mod tests {
             (
                 LocalAdjust {
                     shadows: 0.5,
+                    highlights: -0.5,
+                    ..Default::default()
+                },
+                // Shadows and Highlights through Camera Raw's mask curve.
+                Recipe {
+                    shadows: crate::develop::masks::local::mask_tone(0.5),
+                    highlights: crate::develop::masks::local::mask_tone(-0.5),
+                    ..base.clone()
+                },
+            ),
+            (
+                // Positive Highlights, HDR's saturating lift, at the curve's value too.
+                LocalAdjust {
+                    highlights: 0.5,
                     ..Default::default()
                 },
                 Recipe {
-                    shadows: 0.5,
+                    highlights: crate::develop::masks::local::mask_tone(0.5),
                     ..base.clone()
                 },
             ),
@@ -1508,13 +1522,6 @@ mod tests {
                 "Saturation",
                 LocalAdjust {
                     saturation: 0.6,
-                    ..Default::default()
-                },
-            ),
-            (
-                "Highlights",
-                LocalAdjust {
-                    highlights: -0.3,
                     ..Default::default()
                 },
             ),
