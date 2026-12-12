@@ -10,7 +10,7 @@ use crate::app::shell::frame_keys::FrameKeys;
 use crate::app::shell::lights::Lights;
 use crate::app::shell::messages::Topic;
 use crate::app::shell::panels::WorkspacePanel;
-use crate::app::ui::design::{self, Tone, inset, space, text};
+use crate::app::ui::design::{self, Tone, inset, radius, size, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{TOP_BAR_SEGMENTS, segment_bar};
 use crate::app::work::{AUTO_SYNC, FILE_CHANGE, FOLDER_CHANGE, OUTPUT, SENDING, SIDECAR_SAVE};
@@ -1192,7 +1192,7 @@ impl Editor {
             self.catalog_dialog(CatalogDialog::Folder(FolderAction::Add), ctx);
             ui.close();
         }
-        if menu_row(ui, Icon::Export, "Import Photos…", location.is_some())
+        if menu_row(ui, Icon::Import, "Import Photos…", location.is_some())
             .on_hover_text("Copy photos from a card or folder into the library")
             .clicked()
         {
@@ -1772,8 +1772,8 @@ impl Editor {
         }
     }
     /// The catalog's sidebar, on the left in both modules: its folders and
-    /// collections, with the Library's Export… at the foot.
-    fn library_left_panel(&mut self, ui: &mut egui::Ui) -> crate::app::library::Action {
+    /// collections, with Import… and Export… pinned at the foot.
+    pub(super) fn library_left_panel(&mut self, ui: &mut egui::Ui) -> crate::app::library::Action {
         let palette = theme::palette(ui.ctx());
         let mut action = crate::app::library::Action::None;
         egui::Panel::left("library-sidebar")
@@ -1788,18 +1788,78 @@ impl Editor {
             .show(ui, |ui| {
                 let busy = self.core.activity.is_busy();
                 let _side = crate::app::ui::widgets::SectionSide::enter(ui, crate::app::ui::widgets::SectionGroup::LibraryLeft);
-                // Preferences and the shortcuts at the foot, with the Library's
-                // Export… for the photos selected; Develop's toolbar has its own.
-                // First, so Report an Issue stays clickable while the rest of
-                // the sidebar is disabled.
+                // Import… and Export… above Preferences, shortcuts and Report
+                // an Issue at the foot. Drawn first so Report an Issue stays
+                // clickable while the rest of the sidebar is disabled.
+                let mut import = false;
                 let mut export = false;
                 // The People view hides the photos chosen, as the menu bar's
                 // Export… and its key know.
                 let hidden = self.people_hides_photos();
+                let can_export = match self.core.module {
+                    Module::Library => !hidden,
+                    Module::Develop => {
+                        self.core.document.catalog_photo.is_some()
+                            || self.core.document.path.is_some()
+                    }
+                };
                 egui::Panel::bottom("library-export")
-                    .frame(egui::Frame::new().inner_margin(design::margin(0., space::M)))
+                    .frame(egui::Frame::new().inner_margin(egui::Margin {
+                        left: 0,
+                        right: 0,
+                        top: 0,
+                        bottom: space::M as i8,
+                    }))
                     .show_separator_line(false)
                     .show(ui, |ui| {
+                        if self.core.library.is_some() {
+                            let (line_rect, _) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), space::HAIR),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().line_segment(
+                                [line_rect.left_center(), line_rect.right_center()],
+                                egui::Stroke::new(space::HAIR, palette.tone(Tone::CARD)),
+                            );
+                            ui.add_space(space::M);
+                            egui::Frame::new()
+                                .inner_margin(design::margin(inset::SIDEBAR_ROWS, 0.))
+                                .show(ui, |ui| {
+                                    let width = ((ui.available_width() - space::S) / 2.).max(0.);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = space::S;
+                                        import = sidebar_footer_button(
+                                            ui,
+                                            "Import…",
+                                            crate::app::ui::icons::Icon::Import,
+                                            width,
+                                            !busy,
+                                        )
+                                        .on_hover_text(if cfg!(target_os = "macos") {
+                                            "Copy photos from a card or folder into the library · ⇧⌘I"
+                                        } else {
+                                            "Copy photos from a card or folder into the library · Ctrl+Shift+I"
+                                        })
+                                        .clicked();
+                                        export = sidebar_footer_button(
+                                            ui,
+                                            "Export…",
+                                            crate::app::ui::icons::Icon::Export,
+                                            width,
+                                            !busy && can_export,
+                                        )
+                                        .on_hover_text(if cfg!(target_os = "macos") {
+                                            "Export the selected photos · ⇧⌘E"
+                                        } else {
+                                            "Export the selected photos · Ctrl+Shift+E"
+                                        })
+                                        .clicked();
+                                    });
+                                });
+                            ui.add_space(space::S);
+                        } else {
+                            ui.add_space(space::M);
+                        }
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.;
                             ui.add_enabled_ui(!busy, |ui| {
@@ -1809,28 +1869,6 @@ impl Editor {
                             });
                             ui.add_space(space::XS);
                             self.report_issue_button(ui);
-                            if self.core.library.is_some() && self.core.module == Module::Library {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if busy {
-                                            ui.disable();
-                                        }
-                                        export = crate::app::ui::widgets::action_button(
-                                            ui,
-                                            "Export…",
-                                            Some(crate::app::ui::icons::Icon::Export),
-                                            !hidden,
-                                        )
-                                        .on_hover_text(if cfg!(target_os = "macos") {
-                                            "Export the selected photos · ⇧⌘E"
-                                        } else {
-                                            "Export the selected photos · Ctrl+Shift+E"
-                                        })
-                                        .clicked();
-                                    },
-                                );
-                            }
                         });
                     });
                 // Drawn before the bar, which disables what follows it.
@@ -1865,7 +1903,10 @@ impl Editor {
                 egui::Frame::new()
                     .inner_margin(design::margin(inset::SIDEBAR_ROWS, 0.))
                     .show(ui, |ui| self.catalog_switcher(ui, Some(ui.available_width())));
-                if export && !hidden {
+                if import && !busy {
+                    action.then(crate::app::library::Action::ImportPhotos);
+                }
+                if export && !busy && can_export {
                     self.open_export_dialog();
                 }
                 if let Some(mut library) = self.library_host() {
@@ -3241,6 +3282,72 @@ fn menu_row(
         egui::Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(text::BODY),
+        color,
+    );
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+/// A quiet full-width-split button in the catalog sidebar's footer
+/// (`Import…` and `Export…`): icon and label centred together.
+fn sidebar_footer_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: crate::app::ui::icons::Icon,
+    width: f32,
+    enabled: bool,
+) -> egui::Response {
+    let palette = theme::palette(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(width, size::FIELD),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let (fill, stroke, ink) = if !enabled {
+        (Tone::BAR, Tone::CARD, Tone::DISABLED)
+    } else if pressed {
+        (Tone::HOVER, Tone::PRESSED, Tone::STRONG)
+    } else if hovered {
+        (Tone::RAISED, Tone::PRESSED, Tone::STRONG)
+    } else {
+        (Tone::CARD, Tone::OUTLINE, Tone::TEXT)
+    };
+    ui.painter().rect(
+        rect,
+        radius::CONTROL,
+        palette.tone(fill),
+        egui::Stroke::new(space::HAIR, palette.tone(stroke)),
+        egui::StrokeKind::Inside,
+    );
+    let color = palette.tone(ink);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.into(), egui::FontId::proportional(text::LABEL), color);
+    let icon_size = 13.;
+    let gap = space::XS;
+    let content = icon_size + gap + galley.size().x;
+    let left = rect.center().x - content / 2.;
+    crate::app::ui::icons::paint_at(
+        ui.painter(),
+        icon,
+        Pos2::new(left + icon_size / 2., rect.center().y),
+        icon_size,
+        color,
+    );
+    ui.painter().galley(
+        Pos2::new(
+            left + icon_size + gap,
+            rect.center().y - galley.size().y / 2.,
+        ),
+        galley,
         color,
     );
     if enabled {
