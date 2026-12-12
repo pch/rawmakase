@@ -483,12 +483,15 @@ fn pressing_alt_after_dragging_past_the_top_responds_immediately() {
     );
 }
 
-/// The Input and Output captions share one vertical middle with their fields,
-/// both before and after a point is selected.
+/// Before a point is selected the row under the point curve holds a hint and
+/// no fields; once one is, the Input and Output captions share one vertical
+/// middle with their fields, on the hint's line, so nothing below moves.
 #[test]
-fn point_curve_input_and_output_labels_align_with_their_fields() {
+fn point_curve_input_and_output_replace_the_hint_on_its_line() {
+    const HINT: &str = "Select a point to type its values";
     let mut h = CurveHarness::new();
     let area = h.area();
+    let mut hint_y = None;
     for select in [false, true] {
         if select {
             h.click(on_screen(area, 0.5, 0.5), egui::Modifiers::NONE);
@@ -516,60 +519,51 @@ fn point_curve_input_and_output_labels_align_with_their_fields() {
         output.textures_delta.clear();
         let tree = output.platform_output.accesskit_update.expect("on");
         let mid_y = |role: egui::accesskit::Role, label: &str| {
-            let b = tree
-                .nodes
+            tree.nodes
                 .iter()
                 .map(|(_, n)| n)
                 .find(|n| {
                     n.role() == role && (n.label() == Some(label) || n.value() == Some(label))
                 })
                 .and_then(|n| n.bounds())
-                .unwrap_or_else(|| panic!("no {role:?} {label:?} (selected={select})"));
-            (b.y0 + b.y1) / 2.
+                .map(|b| (b.y0 + b.y1) / 2.)
         };
-        let input_label = mid_y(egui::accesskit::Role::Label, "Input");
-        let output_label = mid_y(egui::accesskit::Role::Label, "Output");
+        let label = egui::accesskit::Role::Label;
+        if !select {
+            assert!(
+                mid_y(label, "Input").is_none(),
+                "no fields before a selection"
+            );
+            hint_y = Some(mid_y(label, HINT).expect("the hint"));
+            continue;
+        }
         assert!(
-            (input_label - output_label).abs() <= 0.5,
-            "Input ({input_label}) and Output ({output_label}) labels misaligned (selected={select})"
+            mid_y(label, HINT).is_none(),
+            "the hint gives way to the fields"
         );
-        if select {
-            let field_mid_y = |label: &str| {
-                let b = tree
-                    .nodes
-                    .iter()
-                    .map(|(_, n)| n)
-                    .find(|n| n.role() != egui::accesskit::Role::Label && n.label() == Some(label))
-                    .and_then(|n| n.bounds())
-                    .unwrap_or_else(|| panic!("no field {label:?}"));
-                (b.y0 + b.y1) / 2.
-            };
-            let input_field = field_mid_y("Input");
-            let output_field = field_mid_y("Output");
-            assert!(
-                (input_label - input_field).abs() <= 1.0,
-                "Input label ({input_label}) off field middle ({input_field})"
-            );
-            assert!(
-                (output_label - output_field).abs() <= 1.0,
-                "Output label ({output_label}) off field middle ({output_field})"
-            );
-        } else {
-            let dashes: Vec<f64> = tree
+        let input_label = mid_y(label, "Input").expect("Input");
+        let output_label = mid_y(label, "Output").expect("Output");
+        let hint = hint_y.expect("drawn first");
+        assert!(
+            (input_label - output_label).abs() <= 0.5 && (input_label - hint).abs() <= 0.5,
+            "Input ({input_label}), Output ({output_label}) and the hint ({hint}) misaligned"
+        );
+        let field_mid_y = |label: &str| {
+            let b = tree
                 .nodes
                 .iter()
                 .map(|(_, n)| n)
-                .filter(|n| n.role() == egui::accesskit::Role::Button && n.label() == Some("–"))
-                .filter_map(|n| n.bounds())
-                .map(|b| (b.y0 + b.y1) / 2.)
-                .collect();
-            assert_eq!(dashes.len(), 2, "two blank fields");
-            for field in dashes {
-                assert!(
-                    (input_label - field).abs() <= 1.0,
-                    "Input label ({input_label}) off blank field middle ({field})"
-                );
-            }
+                .find(|n| n.role() != egui::accesskit::Role::Label && n.label() == Some(label))
+                .and_then(|n| n.bounds())
+                .unwrap_or_else(|| panic!("no field {label:?}"));
+            (b.y0 + b.y1) / 2.
+        };
+        for (caption, y) in [("Input", input_label), ("Output", output_label)] {
+            let field = field_mid_y(caption);
+            assert!(
+                (y - field).abs() <= 1.0,
+                "{caption} label ({y}) off field middle ({field})"
+            );
         }
     }
 }
@@ -617,6 +611,7 @@ fn a_panel_header_switch_turns_the_panel_off_and_on_without_opening_it() {
                 &mut Default::default(),
                 "Tone Curve",
                 state,
+                false,
                 |ui, _| {
                     ui.label("contents");
                 },

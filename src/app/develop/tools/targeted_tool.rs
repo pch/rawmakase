@@ -393,24 +393,29 @@ pub(in crate::app) fn target_button(
     } else {
         Tone::LABEL
     });
-    target_icon(ui.painter(), rect.center(), rect.height() * 0.32, ink);
+    target_icon(ui.painter(), rect.center(), TARGET_ICON, ink);
     response.clicked()
 }
 
-/// A target with up and down arrows, `radius` points across its ring.
-fn target_icon(painter: &egui::Painter, c: Pos2, radius: f32, ink: Color32) {
-    let stroke = Stroke::new(1.3, ink);
-    painter.circle_stroke(c, radius, stroke);
-    painter.circle_filled(c, 1.4, ink);
-    let arrow = radius * 0.55;
+/// The target's size, as tall as the panels' 14 pt icons with its arrows.
+const TARGET_ICON: f32 = 14.;
+
+/// A target with up and down arrows, `size` points tall from tip to tip, drawn
+/// with about the stroke of the icon font's glyphs at that size.
+fn target_icon(painter: &egui::Painter, c: Pos2, size: f32, ink: Color32) {
+    let half = size / 2.;
+    let radius = half * 0.56;
+    let arrow = half * 0.3;
+    painter.circle_stroke(c, radius, Stroke::new(size / 12., ink));
+    painter.circle_filled(c, size / 12., ink);
     for dir in [-1., 1.] {
-        let tip = c + Vec2::new(0., dir * (radius + arrow + 1.));
+        let tip = c + Vec2::new(0., dir * half);
         let base = tip - Vec2::new(0., dir * arrow);
         painter.add(egui::Shape::convex_polygon(
             vec![
                 tip,
-                base + Vec2::new(arrow * 0.8, 0.),
-                base - Vec2::new(arrow * 0.8, 0.),
+                base + Vec2::new(arrow * 0.9, 0.),
+                base - Vec2::new(arrow * 0.9, 0.),
             ],
             ink,
             Stroke::NONE,

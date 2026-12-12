@@ -2769,9 +2769,15 @@ impl Editor {
                             });
                     }
                 } else {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.add_enabled_ui(enabled, |ui| self.with_peek(ui, |e, ui| e.controls(ui)));
-                    });
+                    ui.add_enabled_ui(enabled, |ui| self.edit_tabs(ui));
+                    // Each tab keeps its own scroll position.
+                    egui::ScrollArea::vertical()
+                        .id_salt(("edit-panel", self.view.edit_tab.label()))
+                        .show(ui, |ui| {
+                            ui.add_enabled_ui(enabled, |ui| {
+                                self.with_peek(ui, |e, ui| e.controls(ui))
+                            });
+                        });
                 }
             });
     }

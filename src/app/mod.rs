@@ -529,6 +529,9 @@ impl Editor {
                 backdrop: crate::app::view::backdrop::Backdrop::from_key(
                     session.backdrop.as_deref(),
                 ),
+                edit_tab_style: crate::app::ui::widgets::TabStyle::from_key(
+                    session.edit_tab_style.as_deref(),
+                ),
                 zoom,
                 // The level the view last drew at, so the first frame doesn't
                 // take the restored level for a change and render again.
@@ -677,6 +680,7 @@ impl Editor {
                 preset_list: self.core.presets.view == crate::app::presets::PresetView::List,
                 look_list: self.core.looks.view == crate::app::presets::PresetView::List,
                 backdrop: self.view.backdrop.key().map(str::to_owned),
+                edit_tab_style: self.view.edit_tab_style.key().map(str::to_owned),
                 minimap_corner: Some(self.view.minimap.corner.key().into()),
                 crop_guides: crate::app::develop::tools::crop_tool::guides_to_session(
                     self.view.crop_guides,

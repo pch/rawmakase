@@ -1,8 +1,8 @@
 //! The Basic panel: Auto, Treatment, Profile (with its imports, the community
 //! profile offer and Fit Camera Look), White Balance, Tone and Presence.
 use super::super::{
-    SWITCH, SWITCH_TRACK_INSET, basic_control, eyedropper_icon, profile_menu, profile_offer,
-    stacked_control, subheading, switch_row,
+    basic_control, captioned_control, eyedropper_icon, profile_menu, profile_offer, subheading,
+    subheading_shown_as, subheading_tool_rect, switch_row,
 };
 use super::Action;
 use crate::app::develop::clipping;
@@ -11,11 +11,9 @@ use crate::app::develop::profile_download::Offer;
 use crate::app::develop::state::{AltView, Tool, ViewState};
 use crate::app::develop::step_name::StepName;
 use crate::app::presets::profile_manager::MenuChoices;
-use crate::app::ui::design::{Tone, size, space};
+use crate::app::ui::design::{Tone, role, size, space};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::{
-    SliderEvent, adjustment_section, control_left, slider_with, toolbar_action_sized,
-};
+use crate::app::ui::widgets::{SliderEvent, adjustment_section, control_left, slider_with};
 use crate::app::worker::AutoKind;
 use crate::camera_data::Metadata;
 use crate::camera_profiles::{CameraProfile, Groups};
@@ -85,9 +83,10 @@ pub(in crate::app::develop::panels::inspector) fn show(
     let rendered = metadata.is_some_and(|m| m.is_rendered());
     let mut actions = Vec::new();
     if adjustment_section(ui, step, "Basic", |ui, step| {
-        // Lightroom's Treatment, above the profile, as a Black & White switch; V
-        // turns it too. HDR's switch shares the row, as Lightroom's HDR button
-        // shares Treatment's.
+        // Lightroom's Treatment and HDR, as two toggles right after the Profile
+        // caption's word, where the eye starts: like a profile, each sets how
+        // the whole photo is rendered, a choice to begin with rather than a
+        // tool, which the caption's end is for. V turns Black & White too.
         // A conversion waiting for the photo to decode shows as made.
         let shown = pending_treatment.unwrap_or_else(|| r.treatment());
         let mut treatment = shown;
@@ -96,63 +95,47 @@ pub(in crate::app::develop::panels::inspector) fn show(
         let raw = Metadata::default();
         let hdr_photo = metadata.filter(|m| !m.is_rendered() || m.hdr_source.is_some());
         let offers_hdr = metadata.is_none() || hdr_photo.is_some();
-        ui.add_space(space::S);
-        let (row, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), size::FIELD), Sense::hover());
-        let black_white = treatment == Treatment::BlackWhite;
-        if labelled_switch(
-            ui,
-            row,
-            false,
-            black_white,
-            "Black & White",
-            "Convert the photo to black and white · V",
-        ) {
-            treatment = if black_white {
-                Treatment::Color
-            } else {
-                Treatment::BlackWhite
-            };
-        }
-        if offers_hdr
-            && labelled_switch(
-                ui,
-                row,
-                true,
-                r.hdr.enabled,
-                "HDR",
-                "Edit in HDR: highlights above white are kept for HDR exports. \
-                 The photo is shown as its SDR rendition.",
-            )
-        {
-            r.hdr.enabled = !r.hdr.enabled;
-        }
-        if treatment != shown {
-            actions.push(Action::Treatment(treatment));
-        }
-        if offers_hdr {
-            let mut visualize = view.visualize_hdr;
-            hdr_options(
-                ui,
-                r,
-                &mut view.sdr_preview,
-                &mut visualize,
-                hdr_photo.unwrap_or(&raw),
-                hdr,
-                hdr_second,
-            );
-            view.set_visualize_hdr(visualize);
-        } else {
-            // Beside a reference photo in HDR, still say what it shows.
-            second_side_note(ui, false, hdr_second);
-        }
         let old_profile = r.profile.clone();
         // Without a profile the matrix path renders through the DNG default look.
         let matrix = "Default (camera matrix)";
-        stacked_control(ui, "Profile", |ui| {
-            // Browse looks sits at the drop-down's right, as wide as it is tall.
+        captioned_control(ui, "Profile", |ui, heading| {
+            let caption_y = heading.center().y;
+            let black_white = treatment == Treatment::BlackWhite;
+            let (on, rect) = caption_toggle(
+                ui,
+                caption_value_start(ui, heading, "Profile"),
+                caption_y,
+                black_white,
+                "B&W",
+                "Black & White",
+                "Convert the photo to black and white · V",
+            );
+            if on != black_white {
+                treatment = if on {
+                    Treatment::BlackWhite
+                } else {
+                    Treatment::Color
+                };
+            }
+            if offers_hdr {
+                // Nearer B&W than B&W is to the caption, so the two read as
+                // one pair of choices; their fills, when on, just apart.
+                let (on, _) = caption_toggle(
+                    ui,
+                    rect.right() + space::XXS + space::S,
+                    caption_y,
+                    r.hdr.enabled,
+                    "HDR",
+                    "HDR",
+                    "Edit in HDR: highlights above white are kept for HDR exports. \
+                     The photo is shown as its SDR rendition.",
+                );
+                r.hdr.enabled = on;
+            }
+            // Browse looks sits at the drop-down's right, its icon ending the
+            // row on the column's right edge, where the slider values end.
             let side = crate::app::ui::widgets::DROPDOWN_HEIGHT;
-            let browse = side + ui.spacing().item_spacing.x;
+            let browse = BROWSE_ICON + space::L + ui.spacing().item_spacing.x;
             let menu_width = (ui.available_width() - browse).max(0.);
             ui.allocate_ui(Vec2::new(menu_width, side), |ui| {
                 crate::app::ui::widgets::named_menu(crate::app::ui::widgets::dropdown(ui, "camera-profile")
@@ -246,6 +229,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     }
                     }), "Profile");
             });
+            ui.add_space(space::L);
             if browse_looks_button(ui, side)
                 .on_hover_text("Browse looks: every profile and look as a thumbnail of this photo")
                 .clicked()
@@ -328,8 +312,27 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 actions.push(Action::ProfileChanged(old_profile));
             }
         }
-        // White balance is its own group below the profile, as in Lightroom.
-        ui.add_space(space::L);
+        if treatment != shown {
+            actions.push(Action::Treatment(treatment));
+        }
+        if offers_hdr {
+            let mut visualize = view.visualize_hdr;
+            hdr_options(
+                ui,
+                r,
+                &mut view.sdr_preview,
+                &mut visualize,
+                hdr_photo.unwrap_or(&raw),
+                hdr,
+                hdr_second,
+            );
+            view.set_visualize_hdr(visualize);
+        } else {
+            // Beside a reference photo in HDR, still say what it shows.
+            second_side_note(ui, false, hdr_second);
+        }
+        // White balance is its own group below the profile, as in Lightroom; its
+        // caption parts it from the profile as Tone's does from it.
         let as_shot = metadata.map(|m| {
             let mut shot = r.clone();
             shot.reset_white_balance(m);
@@ -339,7 +342,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
         // A monochrome photo has no white balance: Lightroom disables it.
         let white_balance = basic_keys::enabled(ParameterId::Temperature, photo);
         ui.add_enabled_ui(white_balance, |ui| {
-            stacked_control(ui, "White balance", |ui| {
+            // The preset is a quiet choice on the caption line, not a field of
+            // its own: Temp and Tint are the white balance, and the preset names
+            // or resets what they hold. It follows the caption's word, as
+            // Profile's B&W and HDR do, and the selector, a tool, ends the line.
+            {
                 // A rendered file's white balance is relative Temp and Tint, which
                 // Auto records too; As Shot is 0 and 0.
                 let (current, as_shot) = if rendered {
@@ -365,20 +372,49 @@ pub(in crate::app::develop::panels::inspector) fn show(
                         .find(|w| near((w.values().temperature, w.values().tint)))
                         .map_or("Custom", NamedWhiteBalance::name)
                 };
-                // The selector shares the caption line above the full-width menu.
-                let rect = Rect::from_center_size(
-                    Pos2::new(
-                        ui.max_rect().right() - 13.,
-                        ui.max_rect().top() - 15.,
-                    ),
-                    Vec2::new(26., 20.),
-                );
+                let painter = ui.painter().clone();
+                let width = |text: &str, font: egui::FontId| {
+                    painter
+                        .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+                        .size()
+                        .x
+                };
+                // The preset as the caption drop-down draws it, and the
+                // selector after it with its gap.
+                let preset = width(selected, role::VALUE.font()) + 14. + space::XS + 2. * space::S;
+                let selector = 14. + space::S + space::XS;
+                // Where the caption, the preset and the selector don't all fit,
+                // the caption is Lightroom's "WB", so the preset keeps its name.
+                let full = "White balance";
+                let shown = if width(&full.to_uppercase(), role::CAPTION.font())
+                    + space::S
+                    + preset
+                    + selector
+                    <= ui.available_width()
+                {
+                    full
+                } else {
+                    "WB"
+                };
+                let heading = subheading_shown_as(ui, full, shown);
+                // The selector at the caption's end, unframed until it is pointed
+                // at or picking, as Profile's toggles are.
+                let rect = subheading_tool_rect(heading);
                 let response = ui.interact(rect, ui.id().with("wb-selector"), Sense::click());
+                let enabled = ui.is_enabled();
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        enabled,
+                        "White balance selector",
+                    )
+                });
                 let picking = view.is(Tool::WhiteBalance);
-                if picking || response.hovered() {
+                let hovered = ui.is_enabled() && response.hovered();
+                if picking || hovered {
                     ui.painter().rect_filled(
                         rect,
-                        3.,
+                        crate::app::ui::design::radius::CONTROL,
                         palette.tone(if picking {
                             Tone::PRESSED
                         } else {
@@ -386,7 +422,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
                         }),
                     );
                 }
-                eyedropper_icon(ui.painter(), rect.center(), picking || response.hovered());
+                eyedropper_icon(ui.painter(), rect.center(), picking || hovered);
                 if response
                     .on_hover_text(
                         "White balance selector (W): click a neutral area of the photo",
@@ -395,10 +431,25 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 {
                     view.toggle(Tool::WhiteBalance);
                 }
-                crate::app::ui::widgets::named_menu(crate::app::ui::widgets::dropdown(ui, "white-balance")
-                    .width(ui.available_width())
+                // The preset's word starts where Profile's B&W does after its
+                // caption, its frame reaching back by its padding, and is cut
+                // short at the selector in a narrow panel.
+                let room = Rect::from_x_y_ranges(
+                    caption_value_start(ui, heading, shown) - space::S..=rect.left() - space::XS,
+                    heading.center().y - 10.0..=heading.center().y + 10.,
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(room)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                crate::app::ui::widgets::named_menu(crate::app::ui::widgets::caption_dropdown(ui, "white-balance")
                     .selected_text(selected)
                     .show_ui(ui, |ui| {
+                        // Wider than the choice it opens from, for the names of
+                        // the lights.
+                        ui.set_min_width(140.);
                         if ui
                             .selectable_label(selected == "As Shot", "As Shot")
                             .clicked()
@@ -452,7 +503,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
                             egui::Button::selectable(selected == "Custom", "Custom"),
                         );
                     }), "White balance");
-            });
+                    },
+                );
+            }
             let moved = view.slider_keys.moved();
             let selected = &mut view.selected_setting;
             if rendered {
@@ -485,14 +538,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 } else {
                     format!("Set the tone sliders automatically · {shortcut}")
                 };
-                let auto = toolbar_action_sized(
-                    ui,
-                    "Auto",
-                    Vec2::new(52., size::CONTROL + 2.),
-                    false,
-                    auto_ready && !auto_in_effect,
-                    0,
-                );
+                let auto = ui
+                    .add_enabled_ui(auto_ready && !auto_in_effect, |ui| {
+                        crate::app::ui::widgets::text_button(ui, "Auto")
+                    })
+                    .inner;
                 if auto.on_hover_text(tip).clicked() {
                     actions.push(Action::Auto(AutoKind::Settings));
                 }
@@ -626,55 +676,81 @@ fn hdr_options(
     second_side_note(ui, r.hdr.is_active(), second);
 }
 
-/// A caption followed by its switch, in `row`: at its start, or at its end when
-/// `at_end`. Both are clickable. Returns whether it was clicked; the caller turns
-/// it.
-fn labelled_switch(
+/// Where a choice on a caption line starts its word: a gap after the caption
+/// `shown` on `heading`, so it reads as the caption's value.
+fn caption_value_start(ui: &egui::Ui, heading: Rect, shown: &str) -> f32 {
+    let caption = ui
+        .painter()
+        .layout_no_wrap(
+            shown.to_uppercase(),
+            role::CAPTION.font(),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size()
+        .x;
+    heading.left() + caption + space::XL
+}
+
+/// A toggle named `text` whose word starts at `start` on a caption line
+/// centred on `y`, its fill reaching [`space::S`] past the word on each side,
+/// as Tone's Auto's does:
+/// bright on a pressed fill when on, otherwise a word in the slider labels'
+/// tone, which the capitals of the caption beside it set apart. `name` is what
+/// a screen reader hears. Returns the toggle's new state and its rect.
+fn caption_toggle(
     ui: &mut egui::Ui,
-    row: Rect,
-    at_end: bool,
+    start: f32,
+    y: f32,
     on: bool,
-    label: &str,
+    text: &str,
+    name: &str,
     tip: &str,
-) -> bool {
+) -> (bool, Rect) {
+    use crate::app::ui::design::radius;
     let palette = theme::palette(ui.ctx());
     let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        egui::FontId::proportional(crate::app::ui::design::text::SMALL),
-        palette.tone(Tone::SOFT),
+        text.to_owned(),
+        role::CONTROL_LABEL.font(),
+        palette.tone(role::CONTROL_LABEL.tone),
     );
-    let width = galley.size().x + space::S + SWITCH.x;
-    // At the end, the switch's track, narrower than its slot, ends where the
-    // values and drop-downs above do.
-    let left = if at_end {
-        row.right() - width + SWITCH_TRACK_INSET
-    } else {
-        row.left()
-    };
-    let rect = Rect::from_min_size(Pos2::new(left, row.top()), Vec2::new(width, row.height()));
-    let id = ui.id().with(("labelled-switch", label));
+    let rect = Rect::from_min_max(
+        Pos2::new(start - space::S, y - 10.),
+        Pos2::new(start + galley.size().x + space::S, y + 10.),
+    );
     let response = ui
-        .interact(rect, id, Sense::click())
-        .on_hover_text(tip)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let ink = if !ui.is_enabled() {
+        .interact(rect, ui.id().with(("caption-toggle", name)), Sense::click())
+        .on_hover_text(tip);
+    let enabled = ui.is_enabled();
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, name));
+    let hovered = enabled && response.hovered();
+    // Unframed when off, as Tone's Auto is, so the caption line holds one
+    // filled shape at most: a toggle that is on.
+    if on || hovered {
+        ui.painter().rect_filled(
+            rect,
+            radius::CONTROL,
+            palette.tone(if on { Tone::PRESSED } else { Tone::OUTLINE }),
+        );
+    }
+    let ink = if !enabled {
         Tone::DISABLED
-    } else if on || response.hovered() {
-        Tone::BRIGHT
+    } else if on || hovered {
+        Tone::STRONG
     } else {
-        Tone::SOFT
+        role::CONTROL_LABEL.tone
     };
     ui.painter().galley_with_override_text_color(
-        Pos2::new(rect.left(), rect.center().y - galley.size().y / 2.),
+        rect.center() - galley.size() / 2.,
         galley,
         palette.tone(ink),
     );
-    let slot = Rect::from_min_size(
-        Pos2::new(rect.right() - SWITCH.x, rect.center().y - SWITCH.y / 2.),
-        SWITCH,
-    );
-    let switch = crate::app::ui::widgets::switch_in(ui, slot, id.with("switch"), on, label);
-    response.clicked() || switch.clicked()
+    if enabled {
+        response
+            .clone()
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    (on != (enabled && response.clicked()), rect)
 }
 
 /// What each side beside the edit shows (`second`), named, unless neither it nor
@@ -735,20 +811,26 @@ fn presentation_note(shown: &crate::app::develop::hdr_preview::Presentation) -> 
     }
 }
 
-/// The square button beside the Profile drop-down that opens the Looks tab,
-/// `side` points across: the drop-down's height.
-fn browse_looks_button(ui: &mut egui::Ui, side: f32) -> egui::Response {
+/// How wide the Browse looks icon is drawn.
+const BROWSE_ICON: f32 = 14.;
+/// The button beside the Profile drop-down that opens the Looks tab: its icon
+/// in a slot `height` points tall, unframed until it is pointed at, so the
+/// drop-down is the row's one field. Its fill reaches [`space::S`] past the
+/// icon, as the caption tools' do.
+fn browse_looks_button(ui: &mut egui::Ui, height: f32) -> egui::Response {
     use crate::app::ui::design::radius;
     use crate::app::ui::icons::{Icon, paint_at};
     let palette = theme::palette(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click());
+    let (slot, _) = ui.allocate_exact_size(Vec2::new(BROWSE_ICON, height), Sense::hover());
+    let side = BROWSE_ICON + 2. * space::S;
+    let rect = Rect::from_center_size(slot.center(), Vec2::splat(side));
+    let response = ui.interact(rect, ui.id().with("browse-looks"), Sense::click());
     let enabled = ui.is_enabled();
     let hovered = enabled && response.hovered();
-    ui.painter().rect_filled(
-        rect,
-        radius::CONTROL,
-        palette.tone(if hovered { Tone::RAISED } else { Tone::CARD }),
-    );
+    if hovered {
+        ui.painter()
+            .rect_filled(rect, radius::CONTROL, palette.tone(Tone::FIELD));
+    }
     let tint = palette.tone(if !enabled {
         Tone::DISABLED
     } else if hovered {
@@ -756,7 +838,7 @@ fn browse_looks_button(ui: &mut egui::Ui, side: f32) -> egui::Response {
     } else {
         Tone::SECONDARY
     });
-    paint_at(ui.painter(), Icon::Looks, rect.center(), 14., tint);
+    paint_at(ui.painter(), Icon::Looks, rect.center(), BROWSE_ICON, tint);
     let response = crate::app::ui::widgets::named(response, "Browse looks");
     if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)

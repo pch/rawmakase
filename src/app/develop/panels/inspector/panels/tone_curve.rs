@@ -1,7 +1,7 @@
 //! The Tone Curve panel: Parametric and Point curves, Refine Saturation and
 //! Levels.
 use super::super::{
-    PanelSwitch, highlight_targeted, stacked_control, subheading, targeted_shortcut,
+    PanelSwitch, control_row, folding_subheading, highlight_targeted, subheading, targeted_shortcut,
 };
 use super::Action;
 use crate::app::develop::panels::curve_menu::CurveChoice;
@@ -9,12 +9,12 @@ use crate::app::develop::state::{Tool, ViewState};
 use crate::app::develop::step_name::StepName;
 use crate::app::develop::tools::targeted_tool::CurveGrab;
 use crate::app::develop::tools::targeted_tool::target_button;
-use crate::app::ui::design::space;
+use crate::app::ui::design::{role, space};
 use crate::app::ui::widgets::PhotoMarks;
 use crate::app::ui::widgets::{
-    CURVE_CHANNEL_NAMES, CURVE_CHANNELS_WIDTH, CurveMenu, CurveMenuChoice, curve_channels,
-    parametric_curve_ui, segmented, segments_fit, setting_slider, slider, switched_section,
-    tone_curve_ui,
+    CURVE_CHANNEL_NAMES, CURVE_TARGETS_WIDTH, CurveMenu, CurveMenuChoice, CurveTarget,
+    TRACK_HEIGHT, TRACK_INSET, TRACK_TARGET, curve_targets, labeled_setting_slider,
+    parametric_curve_ui, set_edit_context, setting_slider, slider, switched_section, tone_curve_ui,
 };
 use crate::color::curve::ToneCurve;
 use crate::develop::targeted::{CurveMode, Target, curve_input_value};
@@ -46,15 +46,83 @@ pub(in crate::app::develop::panels::inspector) fn show(
     saved_curves: &[SavedCurve],
 ) -> Vec<Action> {
     let mut actions = Vec::new();
-    let mut switch = PanelSwitch::new(r, Panel::ToneCurve);
-    if switched_section(ui, step, "Tone Curve", &mut switch.state, |ui, step| {
-        // One toolbar: the targeted tool, the curve's kind and, for the point
-        // curve, its channel as colored dots at the end (or on a second row
-        // when the panel is too narrow to fit both side by side).
-        let mut channels_below = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = space::S;
-            let (button, _) = ui.allocate_exact_size(Vec2::new(22., 22.), Sense::hover());
+    let mut switch = PanelSwitch::new(ui, r, Panel::ToneCurve);
+    if switched_section(
+        ui,
+        step,
+        "Tone Curve",
+        &mut switch.state,
+        switch.edited,
+        |ui, step| {
+            // One toolbar: the targeted tool just before which curve to edit, then
+            // the chosen curve's name where the row has room.
+            let parametric_edited = r.effects.parametric.iter().any(|v| *v != 0.);
+            let [rgb, red, green, blue] = point_curves(r).map(|c| *c != ToneCurve::default());
+            let selected = if view.parametric_curve {
+                CurveTarget::Parametric
+            } else {
+                CurveTarget::Point(view.selected_curve)
+            };
+            let (row, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), TRACK_HEIGHT),
+                Sense::hover(),
+            );
+            // The dots' middle line, not the row's, which also holds the marks.
+            let middle = row.top() + TRACK_INSET + TRACK_TARGET.x / 2.;
+            const BUTTON: f32 = 22.;
+            // The targets centred over the graph, as the Color Mixer's and Color
+            // Grading's are over what they choose. Where the panel is narrow they
+            // move right to leave the tool room on the column's left edge.
+            let picker_left =
+                (row.center().x - CURVE_TARGETS_WIDTH / 2.).max(row.left() + BUTTON + space::S);
+            // The tool first, as in Lightroom, right against the targets so the
+            // centred group reads as one, but outside the track so it isn't read
+            // as one of the targets.
+            let button = egui::Rect::from_center_size(
+                egui::pos2(picker_left - space::S - BUTTON / 2., middle),
+                Vec2::splat(BUTTON),
+            );
+            let picker_rect = egui::Rect::from_min_size(
+                egui::pos2(picker_left, row.top()),
+                Vec2::new(CURVE_TARGETS_WIDTH, row.height()),
+            );
+            let picker = ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(picker_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Min)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.;
+                    curve_targets(ui, selected, [parametric_edited, rgb, red, green, blue])
+                },
+            );
+            let shown = match picker.inner.unwrap_or(selected) {
+                CurveTarget::Parametric => "Parametric",
+                CurveTarget::Point(c) => CURVE_CHANNEL_NAMES[c],
+            };
+            match picker.inner {
+                Some(CurveTarget::Parametric) => view.parametric_curve = true,
+                Some(CurveTarget::Point(channel)) => {
+                    view.parametric_curve = false;
+                    view.selected_curve = channel;
+                }
+                None => {}
+            }
+            // The chosen curve's name, where the row has room for it.
+            let name_left = picker_rect.right() + space::M;
+            let name_right = row.right();
+            let palette = crate::app::ui::theme::palette(ui.ctx());
+            let galley = ui.painter().layout_no_wrap(
+                shown.to_string(),
+                role::CONTROL_LABEL.font(),
+                palette.tone(role::CONTROL_LABEL.tone),
+            );
+            if name_left + galley.size().x <= name_right {
+                ui.painter().galley(
+                    egui::pos2(name_left, middle - galley.size().y / 2.),
+                    galley,
+                    palette.tone(role::CONTROL_LABEL.tone),
+                );
+            }
             let tip = if view.parametric_curve {
                 format!(
                     "Targeted adjustment: drag up or down on the photo to move the region of the tone curve there · {}",
@@ -67,189 +135,163 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     targeted_shortcut("T")
                 )
             };
-            if target_button(
-                ui,
-                button,
-                view.is(Tool::Targeted(Target::ToneCurve)),
-                &tip,
-            ) {
+            if target_button(ui, button, view.is(Tool::Targeted(Target::ToneCurve)), &tip) {
                 actions.push(Action::Targeted(Target::ToneCurve));
             }
-            // The channels' room is kept first when both fit on one row; in a
-            // narrow panel they move below so the segments and dots never
-            // overflow past the scroll bar.
-            let inline_channels = !view.parametric_curve && {
-                let room_with_dots = (ui.available_width() - CURVE_CHANNELS_WIDTH - space::S).max(0.);
-                // A child that allocates nothing in the row, so measuring
-                // doesn't move the cursor and shrink the segments' room.
-                let probe = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
-                    ui.cursor().min,
-                    Vec2::new(room_with_dots, button.height()),
-                )));
-                segments_fit(&probe, &["Parametric", "Point"])
-            };
-            channels_below = !view.parametric_curve && !inline_channels;
-            let room = if inline_channels {
-                ui.available_width() - CURVE_CHANNELS_WIDTH - space::S
-            } else {
-                ui.available_width()
-            };
-            ui.allocate_ui(Vec2::new(room.max(0.), button.height()), |ui| {
-                segmented(
+            ui.add_space(space::S);
+            let backdrop = backdrop();
+            if view.parametric_curve {
+                let moving = targeted
+                    .and_then(|g| g.action.weights().copied())
+                    .filter(|w| w.target == Target::ToneCurve);
+                let hover = backdrop
+                    .hover_rgb
+                    .map(|rgb| curve_input_value(rgb, CurveMode::Parametric, r));
+                let (marks, _) = photo_marks(hover, targeted, CurveMode::Parametric, None);
+                parametric_curve_ui(
                     ui,
-                    &mut view.parametric_curve,
-                    &[(true, "Parametric"), (false, "Point")],
-                    room.min(132.),
+                    &mut r.effects,
+                    &backdrop.histogram,
+                    moving.and_then(|w| (0..4).find(|i| w.shares[*i] > 0.)),
+                    marks,
                 );
-            });
-            if inline_channels {
-                // At the row's end, in RGB, R, G, B order.
-                ui.add_space((ui.available_width() - CURVE_CHANNELS_WIDTH).max(0.));
-                ui.spacing_mut().item_spacing.x = 0.;
-                curve_channels(ui, &mut view.selected_curve);
-            }
-        });
-        if channels_below {
-            ui.add_space(space::XS);
-            ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - CURVE_CHANNELS_WIDTH).max(0.));
-                ui.spacing_mut().item_spacing.x = 0.;
-                curve_channels(ui, &mut view.selected_curve);
-            });
-        }
-        ui.add_space(space::M);
-        let backdrop = backdrop();
-        if view.parametric_curve {
-            let moving = targeted
-                .and_then(|g| g.action.weights().copied())
-                .filter(|w| w.target == Target::ToneCurve);
-            let hover = backdrop
-                .hover_rgb
-                .map(|rgb| curve_input_value(rgb, CurveMode::Parametric, r));
-            let (marks, _) = photo_marks(hover, targeted, CurveMode::Parametric, None);
-            parametric_curve_ui(
-                ui,
-                &mut r.effects,
-                &backdrop.histogram,
-                moving.and_then(|w| (0..4).find(|i| w.shares[*i] > 0.)),
-                marks,
-            );
-            subheading(ui, "Region");
-            // Lightroom lists them lightest first.
-            for (i, id) in ParameterId::PARAMETRIC.into_iter().enumerate().rev() {
-                let row = ui.push_id(("parametric", i), |ui| {
-                    setting_slider(ui, step, id, id.value_mut(r), 0.)
-                });
-                highlight_targeted(ui, row.response.rect, moving.map_or(0., |w| w.shares[i]));
-            }
-        } else {
-            let menu = CurveMenu {
-                any_changed: point_curves(r).iter().any(|c| **c != ToneCurve::default()),
-                copied: view.copied_curve.as_ref().map(|(from, _)| *from),
-            };
-            let channel = view.selected_curve;
-            let mode = CurveMode::Point(channel);
-            let hover = backdrop
-                .hover_rgb
-                .map(|rgb| curve_input_value(rgb, mode, r));
-            let (marks, active_point) =
-                photo_marks(hover, targeted, mode, Some(point_curves(r)[channel]));
-            let chosen = ui
-                .push_id(channel, |ui| {
-                    tone_curve_ui(
-                        ui,
-                        point_curves(r)[channel],
-                        &backdrop.histogram,
-                        channel,
-                        menu,
-                        marks,
-                        active_point,
-                    )
-                })
-                .inner;
-            if let Some(choice) = chosen {
-                curve_menu_choice(step, r, view, choice);
-            }
-            // Lightroom's Point Curve menu: the built-in curves, saved ones, Save….
-            use crate::presets::curves::ShownCurve;
-            let chosen = ShownCurve::of(r, saved_curves);
-            let shown = chosen.name(saved_curves).to_string();
-            stacked_control(ui, "Point Curve", |ui| {
-                crate::app::ui::widgets::named_menu(
-                    crate::app::ui::widgets::dropdown(ui, "point-curve")
-                        .width(ui.available_width())
-                        .selected_text(&shown)
-                        .show_ui(ui, |ui| {
-                            use crate::presets::curves::BuiltinCurve;
-                            for curve in BuiltinCurve::ALL {
+                subheading(ui, "Region");
+                // Lightroom lists them lightest first.
+                for (i, id) in ParameterId::PARAMETRIC.into_iter().enumerate().rev() {
+                    let row = ui.push_id(("parametric", i), |ui| {
+                        setting_slider(ui, step, id, id.value_mut(r), 0.)
+                    });
+                    highlight_targeted(ui, row.response.rect, moving.map_or(0., |w| w.shares[i]));
+                }
+            } else {
+                let menu = CurveMenu {
+                    any_changed: point_curves(r).iter().any(|c| **c != ToneCurve::default()),
+                    copied: view.copied_curve.as_ref().map(|(from, _)| *from),
+                };
+                let channel = view.selected_curve;
+                let mode = CurveMode::Point(channel);
+                let hover = backdrop
+                    .hover_rgb
+                    .map(|rgb| curve_input_value(rgb, mode, r));
+                let (marks, active_point) =
+                    photo_marks(hover, targeted, mode, Some(point_curves(r)[channel]));
+                let chosen = ui
+                    .push_id(channel, |ui| {
+                        tone_curve_ui(
+                            ui,
+                            point_curves(r)[channel],
+                            &backdrop.histogram,
+                            channel,
+                            menu,
+                            marks,
+                            active_point,
+                        )
+                    })
+                    .inner;
+                if let Some(choice) = chosen {
+                    curve_menu_choice(step, r, view, choice);
+                }
+                // Lightroom's Point Curve menu: the built-in curves, saved ones, Save….
+                use crate::presets::curves::ShownCurve;
+                let chosen = ShownCurve::of(r, saved_curves);
+                let shown = chosen.name(saved_curves).to_string();
+                ui.add_space(space::S);
+                control_row(ui, "Preset", |ui| {
+                    crate::app::ui::widgets::named_menu(
+                        crate::app::ui::widgets::dropdown(ui, "point-curve")
+                            .width(ui.available_width())
+                            .selected_text(&shown)
+                            .show_ui(ui, |ui| {
+                                use crate::presets::curves::BuiltinCurve;
+                                for curve in BuiltinCurve::ALL {
+                                    if ui
+                                        .selectable_label(
+                                            chosen == ShownCurve::Builtin(curve),
+                                            curve.name(),
+                                        )
+                                        .clicked()
+                                    {
+                                        actions.push(Action::Curve(CurveChoice::Builtin(curve)));
+                                    }
+                                }
+                                if !saved_curves.is_empty() {
+                                    ui.separator();
+                                }
+                                for (i, saved) in saved_curves.iter().enumerate() {
+                                    if ui
+                                        .selectable_label(
+                                            chosen == ShownCurve::Saved(i),
+                                            &saved.name,
+                                        )
+                                        .clicked()
+                                    {
+                                        actions
+                                            .push(Action::Curve(CurveChoice::Saved(saved.clone())));
+                                    }
+                                }
+                                ui.separator();
                                 if ui
-                                    .selectable_label(
-                                        chosen == ShownCurve::Builtin(curve),
-                                        curve.name(),
+                                    .selectable_label(false, "Save…")
+                                    .on_hover_text(
+                                        "Save the RGB, Red, Green and Blue curves under a name",
                                     )
                                     .clicked()
                                 {
-                                    actions.push(Action::Curve(CurveChoice::Builtin(curve)));
+                                    actions.push(Action::Curve(CurveChoice::Save));
                                 }
-                            }
-                            if !saved_curves.is_empty() {
-                                ui.separator();
-                            }
-                            for (i, saved) in saved_curves.iter().enumerate() {
-                                if ui
-                                    .selectable_label(chosen == ShownCurve::Saved(i), &saved.name)
-                                    .clicked()
-                                {
-                                    actions.push(Action::Curve(CurveChoice::Saved(saved.clone())));
-                                }
-                            }
-                            ui.separator();
-                            if ui
-                                .selectable_label(false, "Save…")
-                                .on_hover_text(
-                                    "Save the RGB, Red, Green and Blue curves under a name",
-                                )
-                                .clicked()
-                            {
-                                actions.push(Action::Curve(CurveChoice::Save));
-                            }
-                        }),
-                    "Point Curve",
-                );
-            });
-            // Lightroom's Refine Saturation, under the RGB point curve it acts on;
-            // the channel curves keep the same height so nothing below moves.
-            subheading(ui, "Refine");
-            // Camera Raw renders 101–200 as 100: shown there, and kept as imported
-            // until the slider is moved.
-            let mut shown = r.curve_saturation.min(1.);
-            let before = shown;
-            ui.add_enabled_ui(view.selected_curve == 0, |ui| {
-                setting_slider(ui, step, ParameterId::CurveSaturation, &mut shown, 1.);
-            });
-            if shown != before {
-                r.curve_saturation = shown;
+                            }),
+                        "Point Curve",
+                    );
+                });
+                // Lightroom's Refine Saturation acts on the RGB point curve alone. It
+                // stays, disabled, under the channel curves, so nothing below moves
+                // between channels. One slider needs no caption of its own, so its
+                // label carries the whole name.
+                // Camera Raw renders 101–200 as 100: shown there, and kept as imported
+                // until the slider is moved.
+                set_edit_context(ui, "Tone Curve");
+                let mut shown = r.curve_saturation.min(1.);
+                let before = shown;
+                ui.add_enabled_ui(view.selected_curve == 0, |ui| {
+                    labeled_setting_slider(
+                        ui,
+                        step,
+                        ParameterId::CurveSaturation,
+                        "Refine Saturation",
+                        &mut shown,
+                        1.,
+                    );
+                })
+                .response
+                .on_disabled_hover_text("Refine Saturation acts on the RGB curve");
+                if shown != before {
+                    r.curve_saturation = shown;
+                }
             }
-        }
-        subheading(ui, "Levels");
-        slider(
-            ui,
-            step,
-            "Black point",
-            &mut r.black_point,
-            0. ..=r.white_point - 0.01,
-            0.,
-        );
-        slider(
-            ui,
-            step,
-            "White point",
-            &mut r.white_point,
-            r.black_point + 0.01..=1.,
-            1.,
-        );
-        setting_slider(ui, step, ParameterId::Midtone, &mut r.midtone, 1.);
-    }) {
+            // Levels has no Lightroom counterpart, so it folds away under its
+            // caption, open while it holds an edit.
+            let levels_edited = r.black_point != 0. || r.white_point != 1. || r.midtone != 1.;
+            if folding_subheading(ui, "Levels", levels_edited) {
+                slider(
+                    ui,
+                    step,
+                    "Black point",
+                    &mut r.black_point,
+                    0. ..=r.white_point - 0.01,
+                    0.,
+                );
+                slider(
+                    ui,
+                    step,
+                    "White point",
+                    &mut r.white_point,
+                    r.black_point + 0.01..=1.,
+                    1.,
+                );
+                setting_slider(ui, step, ParameterId::Midtone, &mut r.midtone, 1.);
+            }
+        },
+    ) {
         r.black_point = 0.;
         r.white_point = 1.;
         r.midtone = 1.;

@@ -429,3 +429,53 @@ fn a_tools_drawer_keeps_the_adjustments_width() {
         assert_eq!(width(&mut e), edit, "after {tool:?}");
     }
 }
+
+/// Develop's History tab beside the edit panel, and the Library's right
+/// panel, for judging their panels' headers against the edit panel's
+/// ([`crate::app::ui::shots`]).
+#[test]
+fn shots_of_the_side_panels() -> anyhow::Result<()> {
+    use crate::app::shell::panels::DevelopTab;
+    let window = |e: &mut Editor, ctx: &egui::Context| {
+        let mut ui = egui::Ui::new(
+            ctx.clone(),
+            egui::Id::new("side-panels-shot"),
+            egui::UiBuilder::new()
+                .layer_id(egui::LayerId::background())
+                .max_rect(ctx.content_rect()),
+        );
+        e.draw(&mut ui);
+    };
+    crate::app::ui::shots::shot(
+        "side-panels-develop-history",
+        egui::vec2(1400., 800.),
+        |e, _| {
+            e.core.module = Module::Develop;
+            e.onboarding.visible = false;
+            e.core.document.metadata = Some(blue_image().metadata.clone());
+            e.core.document.set_image(blue_image());
+            e.core.document.edit.change(None, |r| r.exposure = 0.5);
+            e.core.document.edit.change(None, |r| r.contrast = 10.);
+            e.set_develop_tab(DevelopTab::History);
+            e.open_develop_tabs();
+        },
+        window,
+    );
+    let (dir, _, _) = editor_with_catalog(&["one.ARW", "two.ARW", "three.ARW"])?;
+    let catalog = dir.path().join("test.rawmakase");
+    crate::app::ui::shots::shot(
+        "side-panels-library",
+        egui::vec2(1400., 800.),
+        |e, ctx| {
+            let mut library =
+                crate::app::library::Library::load(&catalog, ctx.clone()).expect("the catalog");
+            let first = library.session.photos().first().map(|p| p.id);
+            library.select(first);
+            e.set_library(library);
+            e.core.module = Module::Library;
+            e.onboarding.visible = false;
+        },
+        window,
+    );
+    Ok(())
+}

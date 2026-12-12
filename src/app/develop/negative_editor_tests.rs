@@ -107,8 +107,7 @@ fn expand_negative(ctx: &egui::Context) {
 }
 
 /// The bottommost node called `label` in `update`: the Negative panel's, which sits
-/// last in Develop (below Calibration), where another panel has a control of the same
-/// name.
+/// last on Develop's Light tab, where another panel has a control of the same name.
 fn node(update: &egui::accesskit::TreeUpdate, label: &str) -> egui::accesskit::Node {
     update
         .nodes
@@ -886,14 +885,14 @@ fn negative_panel_sits_at_the_bottom_and_starts_collapsed() {
     let ctx = egui::Context::default();
     let mut editor = editor_with_scan_collapsed(&ctx, false, true);
     let collapsed = controls_frame(&ctx, &mut editor, vec![]);
-    // Negative's Reset button sits below Calibration's Reset button.
-    let cal_y = node(&collapsed, "Reset Calibration").bounds().unwrap().y0;
+    // Negative's Reset button sits last on the Light tab, below Tone Curve's.
+    let curve_y = node(&collapsed, "Reset Tone Curve").bounds().unwrap().y0;
     let neg_y = node(&collapsed, "Reset Negative").bounds().unwrap().y0;
     assert!(
-        neg_y > cal_y,
-        "Negative ({neg_y}) should sit below Calibration ({cal_y})"
+        neg_y > curve_y,
+        "Negative ({neg_y}) should sit below Tone Curve ({curve_y})"
     );
-    // Collapsed by default: the Film switch's "Off" option is not shown below Calibration.
+    // Collapsed by default: the Film switch's "Off" option is not shown below it.
     let off_below_neg = collapsed
         .nodes
         .iter()

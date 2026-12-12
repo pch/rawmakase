@@ -118,16 +118,19 @@ impl Effects {
     /// The Effects panel's reset: post-crop vignette and grain at their defaults. Other
     /// panels' settings and the grain seed are kept.
     pub fn reset_post_crop(&mut self) {
-        let d = Effects::default();
-        self.vignette = d.vignette;
-        self.vignette_midpoint = d.vignette_midpoint;
-        self.vignette_roundness = d.vignette_roundness;
-        self.vignette_feather = d.vignette_feather;
-        self.vignette_highlights = d.vignette_highlights;
-        self.vignette_style = d.vignette_style;
-        self.grain = d.grain;
-        self.grain_size = d.grain_size;
-        self.grain_roughness = d.grain_roughness;
+        self.copy_post_crop(&Effects::default());
+    }
+    /// Sets the Effects panel's settings, post-crop vignetting and grain, to `src`'s.
+    pub fn copy_post_crop(&mut self, src: &Effects) {
+        self.vignette = src.vignette;
+        self.vignette_midpoint = src.vignette_midpoint;
+        self.vignette_roundness = src.vignette_roundness;
+        self.vignette_feather = src.vignette_feather;
+        self.vignette_highlights = src.vignette_highlights;
+        self.vignette_style = src.vignette_style;
+        self.grain = src.grain;
+        self.grain_size = src.grain_size;
+        self.grain_roughness = src.grain_roughness;
     }
     pub fn validate(&self) -> Result<()> {
         for c in &self.channels {

@@ -582,6 +582,15 @@ pub struct Session {
         skip_serializing_if = "Option::is_none"
     )]
     pub backdrop: Option<String>,
+    /// How the edit panel's tabs show, by `app::ui::widgets::TabStyle::key`;
+    /// none, or a name this version does not know, is words that turn to icons
+    /// in a narrow panel.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edit_tab_style: Option<String>,
     /// The zoom level a click on the photo zooms to, in screen pixels per
     /// image pixel (1 is 100%): the level last chosen, zoomed in or not. None
     /// is 100%.

@@ -81,7 +81,7 @@ impl Editor {
                      the next ones are quick"
                 .to_owned(),
         };
-        // Reserve the left side of the band for the "MASKING" caption.
+        // Reserve the left side of the header for the "Masking" title.
         let right_band = egui::Rect::from_min_max(
             egui::pos2((header.left() + 76.).min(header.right()), header.top()),
             egui::pos2(

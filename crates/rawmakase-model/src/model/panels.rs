@@ -89,66 +89,95 @@ impl Panel {
         }
         a == b
     }
-    /// Sets this panel's settings in `r` to the values of `defaults`.
-    fn bypass(self, r: &mut Recipe, defaults: &Recipe) {
-        let (e, d) = (&mut r.effects, &defaults.effects);
+    /// Whether `r` holds settings of this panel other than those of `defaults`,
+    /// such as the open photo's raw defaults.
+    pub fn is_edited(self, r: &Recipe, defaults: &Recipe) -> bool {
+        let mut x = r.clone();
+        self.copy_settings(&mut x, defaults);
+        x != *r
+    }
+    /// Sets this panel's settings in `r` to those of `src`. This is the one list of
+    /// the settings each switch covers.
+    fn copy_settings(self, r: &mut Recipe, src: &Recipe) {
+        let (e, s) = (&mut r.effects, &src.effects);
         match self {
             Panel::ToneCurve => {
-                r.curve = defaults.curve.clone();
-                r.curve_saturation = defaults.curve_saturation;
-                e.channels = d.channels.clone();
-                e.parametric = d.parametric;
-                e.splits = d.splits;
+                r.curve = src.curve.clone();
+                r.curve_saturation = src.curve_saturation;
+                e.channels = s.channels.clone();
+                e.parametric = s.parametric;
+                e.splits = s.splits;
             }
             Panel::ColorMixer => {
-                r.hsl = defaults.hsl;
-                r.point_colors = defaults.point_colors.clone();
+                r.hsl = src.hsl;
+                r.point_colors = src.point_colors.clone();
             }
-            Panel::BlackWhiteMix => e.gray_mix = d.gray_mix,
-            Panel::ColorGrading => super::color_grading::set_defaults(r, defaults),
+            Panel::BlackWhiteMix => e.gray_mix = s.gray_mix,
+            Panel::ColorGrading => super::color_grading::set_defaults(r, src),
             Panel::Detail => {
-                r.sharpening = 0.;
-                r.sharpening_radius = defaults.sharpening_radius;
-                r.sharpening_detail = defaults.sharpening_detail;
-                r.sharpening_masking = defaults.sharpening_masking;
-                r.noise_luma = 0.;
-                r.noise_chroma = 0.;
-                // Off. The recipe this works on is a copy (`as_rendered`,
-                // `holds_change`): the edit keeps its Amount for when the panel is on.
-                r.ai_denoise = defaults.ai_denoise;
-                e.luma_detail = d.luma_detail;
-                e.luma_contrast = d.luma_contrast;
-                e.chroma_detail = d.chroma_detail;
-                e.chroma_smoothness = d.chroma_smoothness;
+                r.sharpening = src.sharpening;
+                r.sharpening_radius = src.sharpening_radius;
+                r.sharpening_detail = src.sharpening_detail;
+                r.sharpening_masking = src.sharpening_masking;
+                r.noise_luma = src.noise_luma;
+                r.noise_chroma = src.noise_chroma;
+                r.ai_denoise = src.ai_denoise;
+                e.luma_detail = s.luma_detail;
+                e.luma_contrast = s.luma_contrast;
+                e.chroma_detail = s.chroma_detail;
+                e.chroma_smoothness = s.chroma_smoothness;
             }
             // The correction a camera stores in its RAW stays: Lightroom applies it
             // outside the panel's controls (inferred; not yet measured).
             Panel::LensCorrections => {
-                r.lens_file_correction = defaults.lens_file_correction;
-                r.lens_profile = false;
-                r.lens_profile_choice = defaults.lens_profile_choice.clone();
-                r.lens_ca = false;
-                r.lens_distortion = defaults.lens_distortion;
-                r.lens_vignetting = defaults.lens_vignetting;
-                r.lens_manual_distortion = defaults.lens_manual_distortion;
-                e.defringe = [0.; 2];
-                e.defringe_ranges = d.defringe_ranges;
-                e.lens_vignette = 0.;
-                e.lens_vignette_midpoint = d.lens_vignette_midpoint;
+                r.lens_file_correction = src.lens_file_correction;
+                r.lens_profile = src.lens_profile;
+                r.lens_profile_choice = src.lens_profile_choice.clone();
+                r.lens_ca = src.lens_ca;
+                r.lens_distortion = src.lens_distortion;
+                r.lens_vignetting = src.lens_vignetting;
+                r.lens_manual_distortion = src.lens_manual_distortion;
+                e.defringe = s.defringe;
+                e.defringe_ranges = s.defringe_ranges;
+                e.lens_vignette = s.lens_vignette;
+                e.lens_vignette_midpoint = s.lens_vignette_midpoint;
             }
             Panel::Transform => {
-                r.transform = defaults.transform;
-                r.upright = defaults.upright.clone();
-                r.constrain_crop = defaults.constrain_crop;
+                r.transform = src.transform;
+                r.upright = src.upright.clone();
+                r.constrain_crop = src.constrain_crop;
             }
-            Panel::Effects => e.reset_post_crop(),
+            Panel::Effects => e.copy_post_crop(s),
             Panel::Calibration => {
-                e.calibration = d.calibration;
-                e.shadow_tint = d.shadow_tint;
+                e.calibration = s.calibration;
+                e.shadow_tint = s.shadow_tint;
+            }
+            Panel::SpotRemoval => r.retouch = src.retouch.clone(),
+            Panel::RedEye => r.red_eye = src.red_eye.clone(),
+            Panel::Masks => r.masks = src.masks.clone(),
+        }
+    }
+    /// Sets this panel's settings in `r` to the values of `defaults`, with its
+    /// amounts at zero: a panel switched off neither sharpens, reduces noise nor
+    /// corrects the lens, whatever the defaults say.
+    fn bypass(self, r: &mut Recipe, defaults: &Recipe) {
+        self.copy_settings(r, defaults);
+        match self {
+            Panel::Detail => {
+                r.sharpening = 0.;
+                r.noise_luma = 0.;
+                r.noise_chroma = 0.;
+            }
+            Panel::LensCorrections => {
+                r.lens_profile = false;
+                r.lens_ca = false;
+                r.effects.defringe = [0.; 2];
+                r.effects.lens_vignette = 0.;
             }
             Panel::SpotRemoval => r.retouch.clear(),
             Panel::RedEye => r.red_eye.clear(),
             Panel::Masks => r.masks.clear(),
+            _ => {}
         }
     }
 }
@@ -216,6 +245,29 @@ mod tests {
         assert!(Panel::Detail.holds_change(&before, &after));
         assert!(!after.as_rendered().ai_denoise.renders());
         assert_eq!(after.ai_denoise.amount, 0.8);
+    }
+    /// A panel is edited by a change to its own settings only, measured against the
+    /// photo's defaults rather than the engine's: a raw photo's default Color noise
+    /// reduction is not an edit.
+    #[test]
+    fn a_panel_is_edited_only_by_its_own_settings() {
+        let defaults = Recipe {
+            noise_chroma: 0.25,
+            ..Recipe::default()
+        };
+        let mut r = defaults.clone();
+        assert!(Panel::ALL.iter().all(|p| !p.is_edited(&r, &defaults)));
+        r.exposure = 0.5;
+        assert!(Panel::ALL.iter().all(|p| !p.is_edited(&r, &defaults)));
+        r.sharpening = 0.6;
+        let edited: Vec<_> = Panel::ALL
+            .into_iter()
+            .filter(|p| p.is_edited(&r, &defaults))
+            .collect();
+        assert_eq!(edited, [Panel::Detail]);
+        // A switched-off panel's settings still count: they come back with it.
+        r.panels.set(Panel::Detail, PanelState::Off);
+        assert!(Panel::Detail.is_edited(&r, &defaults));
     }
     #[test]
     fn a_change_inside_one_panel_is_held_by_that_panel_alone() {

@@ -5,20 +5,40 @@
 //! action: Download & Apply, or Apply when it is installed already. Nothing is
 //! fetched or changed until that is clicked; the editor (`app::develop::profile_download`)
 //! does it.
-use super::lensfun::{band, note, warning};
+use super::lensfun::{band_with, note, warning};
 use crate::app::develop::profile_download::{Offer, OfferAction, Offered};
-use crate::app::ui::design::{Tone, radius, size, space, text};
+use crate::app::ui::design::{Tone, role, space, text};
 use crate::app::ui::theme;
 use crate::camera_profiles::catalogue::Status;
 use eframe::egui;
 
-/// What the offer says when a profile can be downloaded: that one is available.
-pub(super) const AVAILABLE: &str = "A free profile made for this camera is available.";
+/// The offer's action while a profile can be downloaded.
+pub(super) const DOWNLOAD: &str = "Download & Apply";
 
-/// The offer on its band, labelled "Community". Returns what was clicked.
+/// The offer on its band, under "Free profile for this camera" with Dismiss at
+/// that line's end. Returns what was clicked.
 pub(super) fn card(ui: &mut egui::Ui, offer: &Offer) -> Option<OfferAction> {
     let mut action = None;
-    band(ui, "Community", |ui| action = contents(ui, offer));
+    let mut dismissed = false;
+    // One Dismiss for the camera; none while one of its profiles downloads,
+    // which keeps the offer up.
+    let running_here = offer
+        .running
+        .is_some_and(|(id, ..)| offer.profiles.iter().any(|p| p.entry.profile.id == id));
+    let label = if offer.profiles.len() > 1 {
+        "Free profiles for this camera"
+    } else {
+        "Free profile for this camera"
+    };
+    band_with(
+        ui,
+        label,
+        |ui| dismissed = !running_here && dismiss(ui),
+        |ui| action = contents(ui, offer),
+    );
+    if dismissed {
+        action = Some(OfferAction::Dismiss);
+    }
     action
 }
 
@@ -35,15 +55,6 @@ fn contents(ui: &mut egui::Ui, offer: &Offer) -> Option<OfferAction> {
                 action = Some(clicked);
             }
         });
-    }
-    // One Dismiss for the camera, under the last profile's action; none while one
-    // of its profiles downloads, which keeps the offer up.
-    let running_here = offer
-        .running
-        .is_some_and(|(id, ..)| offer.profiles.iter().any(|p| p.entry.profile.id == id));
-    ui.add_space(space::XXS);
-    if !running_here && ui.vertical_centered(dismiss).inner {
-        action = Some(OfferAction::Dismiss);
     }
     action
 }
@@ -81,7 +92,6 @@ fn profile(ui: &mut egui::Ui, offered: &Offered, offer: &Offer) -> Option<OfferA
     match &offered.status {
         Status::Installed(_) => {
             note(ui, "It is in your profile library.");
-            ui.add_space(space::S);
             primary(ui, "Apply", true)
                 .on_hover_text("Use this installed profile for this photo")
                 .clicked()
@@ -98,19 +108,16 @@ fn profile(ui: &mut egui::Ui, offered: &Offered, offer: &Offer) -> Option<OfferA
             None
         }
         Status::Available => {
-            note(
-                ui,
-                if another {
-                    "Another profile is downloading; this one can follow when it finishes."
-                } else {
-                    AVAILABLE
-                },
-            );
-            ui.add_space(space::S);
+            if another {
+                note(
+                    ui,
+                    "Another profile is downloading; this one can follow when it finishes.",
+                );
+            }
             let label = if offered.failure.is_some() {
                 "Retry".to_string()
             } else {
-                "Download & Apply".to_string()
+                DOWNLOAD.to_string()
             };
             primary(ui, &label, !another)
                 .on_hover_text(
@@ -122,16 +129,14 @@ fn profile(ui: &mut egui::Ui, offered: &Offered, offer: &Offer) -> Option<OfferA
     }
 }
 
-/// The profile's name. The band's label is drawn at this line's top in the same
-/// size, so the two read as one line.
+/// The profile's name, as a value under the band's label.
 fn heading(ui: &mut egui::Ui, offered: &Offered) {
     let palette = theme::palette(ui.ctx());
     ui.add(
         egui::Label::new(
             egui::RichText::new(&offered.entry.profile.name)
-                .size(text::SMALL)
-                .strong()
-                .color(palette.tone(Tone::STRONG)),
+                .size(role::VALUE.size)
+                .color(palette.tone(role::VALUE.tone)),
         )
         .wrap(),
     );
@@ -204,34 +209,16 @@ fn downloading(ui: &mut egui::Ui, done: u64, total: u64) -> bool {
     .inner
 }
 
-/// The offer's one action, in the accent color across the card's width.
+/// The offer's one action, in the accent color, as wide as its label, as
+/// Lensfun's Use is.
 fn primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
-    let palette = theme::palette(ui.ctx());
-    let fill = if enabled {
-        palette.accent()
-    } else {
-        palette.tone(Tone::RAISED)
-    };
-    // Justified and centred: the button spans the card, its label in the middle.
-    ui.vertical_centered_justified(|ui| {
-        ui.add_enabled(
-            enabled,
-            egui::Button::new(
-                egui::RichText::new(label)
-                    .size(text::SMALL)
-                    .color(palette.on_accent()),
-            )
-            .fill(fill)
-            .corner_radius(radius::CONTROL)
-            .min_size(egui::vec2(0., size::FIELD)),
-        )
-    })
-    .inner
+    ui.add_enabled_ui(enabled, |ui| super::lensfun::accent_button(ui, label))
+        .inner
 }
 
 /// A quiet text button: hides the offer for this camera, also after a restart.
 fn dismiss(ui: &mut egui::Ui) -> bool {
-    quiet(ui, "Dismiss")
+    crate::app::ui::widgets::text_button(ui, "Dismiss")
         .on_hover_text(
             "Hide this offer for this camera. Profile › Show community profiles for this camera brings it back.",
         )
