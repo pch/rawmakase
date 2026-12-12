@@ -7,31 +7,42 @@ use super::Action;
 use crate::app::develop::panels::curve_menu::CurveChoice;
 use crate::app::develop::state::{Tool, ViewState};
 use crate::app::develop::step_name::StepName;
+use crate::app::develop::tools::targeted_tool::CurveGrab;
 use crate::app::develop::tools::targeted_tool::target_button;
 use crate::app::ui::design::space;
+use crate::app::ui::widgets::PhotoMarks;
 use crate::app::ui::widgets::{
     CURVE_CHANNEL_NAMES, CURVE_CHANNELS_WIDTH, CurveMenu, CurveMenuChoice, curve_channels,
     parametric_curve_ui, segmented, segments_fit, setting_slider, slider, switched_section,
     tone_curve_ui,
 };
 use crate::color::curve::ToneCurve;
-use crate::develop::targeted::{Target, TargetWeights};
+use crate::develop::targeted::{CurveMode, Target, curve_input_value};
 use crate::model::panels::Panel;
 use crate::model::params::ParameterId;
 use crate::model::recipe::Recipe;
 use crate::presets::curves::SavedCurve;
 use eframe::egui::{self, Sense, Vec2};
 
-/// Draws the panel over `histogram`, of what the curves take in, asked for only
-/// while the panel is open. `targeted` is what a Targeted Adjustment Tool drag is
-/// moving, `saved_curves` the Point Curve menu's own.
+/// What the Tone Curve panel draws behind its curve: the input histogram and,
+/// while the pointer hovers over the photo, the encoded RGB entering the curves
+/// there.
+pub(in crate::app::develop::panels::inspector) struct CurveBackdrop {
+    pub histogram: [[u32; 256]; 3],
+    pub hover_rgb: Option<[f32; 3]>,
+}
+
+/// Draws the panel over `backdrop` (the curve input histogram and optional
+/// photo-hover pixel), asked for only while the panel is open. `targeted` is
+/// the Targeted Adjustment Tool drag under way,
+/// `saved_curves` the Point Curve menu's own.
 pub(in crate::app::develop::panels::inspector) fn show(
     ui: &mut egui::Ui,
     step: &mut StepName,
     r: &mut Recipe,
     view: &mut ViewState,
-    histogram: impl FnOnce() -> [[u32; 256]; 3],
-    targeted: Option<TargetWeights>,
+    backdrop: impl FnOnce() -> CurveBackdrop,
+    targeted: Option<CurveGrab>,
     saved_curves: &[SavedCurve],
 ) -> Vec<Action> {
     let mut actions = Vec::new();
@@ -44,11 +55,23 @@ pub(in crate::app::develop::panels::inspector) fn show(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = space::S;
             let (button, _) = ui.allocate_exact_size(Vec2::new(22., 22.), Sense::hover());
+            let tip = if view.parametric_curve {
+                format!(
+                    "Targeted adjustment: drag up or down on the photo to move the region of the tone curve there · {}",
+                    targeted_shortcut("T")
+                )
+            } else {
+                let channel_name = CURVE_CHANNEL_NAMES[view.selected_curve.min(3)];
+                format!(
+                    "Targeted adjustment: drag up or down on the photo to adjust the {channel_name} curve there · {}",
+                    targeted_shortcut("T")
+                )
+            };
             if target_button(
                 ui,
                 button,
                 view.is(Tool::Targeted(Target::ToneCurve)),
-                &format!("Targeted adjustment: drag up or down on the photo to move the region of the tone curve there · {}", targeted_shortcut("T")),
+                &tip,
             ) {
                 actions.push(Action::Targeted(Target::ToneCurve));
             }
@@ -95,13 +118,21 @@ pub(in crate::app::develop::panels::inspector) fn show(
             });
         }
         ui.add_space(space::M);
+        let backdrop = backdrop();
         if view.parametric_curve {
-            let moving = targeted.filter(|w| w.target == Target::ToneCurve);
+            let moving = targeted
+                .and_then(|g| g.action.weights().copied())
+                .filter(|w| w.target == Target::ToneCurve);
+            let hover = backdrop
+                .hover_rgb
+                .map(|rgb| curve_input_value(rgb, CurveMode::Parametric, r));
+            let (marks, _) = photo_marks(hover, targeted, CurveMode::Parametric, None);
             parametric_curve_ui(
                 ui,
                 &mut r.effects,
-                &histogram(),
+                &backdrop.histogram,
                 moving.and_then(|w| (0..4).find(|i| w.shares[*i] > 0.)),
+                marks,
             );
             subheading(ui, "Region");
             // Lightroom lists them lightest first.
@@ -117,9 +148,23 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 copied: view.copied_curve.as_ref().map(|(from, _)| *from),
             };
             let channel = view.selected_curve;
+            let mode = CurveMode::Point(channel);
+            let hover = backdrop
+                .hover_rgb
+                .map(|rgb| curve_input_value(rgb, mode, r));
+            let (marks, active_point) =
+                photo_marks(hover, targeted, mode, Some(point_curves(r)[channel]));
             let chosen = ui
                 .push_id(channel, |ui| {
-                    tone_curve_ui(ui, point_curves(r)[channel], &histogram(), channel, menu)
+                    tone_curve_ui(
+                        ui,
+                        point_curves(r)[channel],
+                        &backdrop.histogram,
+                        channel,
+                        menu,
+                        marks,
+                        active_point,
+                    )
                 })
                 .inner;
             if let Some(choice) = chosen {
@@ -274,4 +319,126 @@ fn curve_menu_choice(
         }
     };
     step.name("Point Curve".into(), value);
+}
+
+/// Where the photo shows on the open curve (`mode`, whose points are `curve` on
+/// a point curve), and which of its points a drag has lit. The guide follows
+/// the pixel under the pointer (`hover`) throughout. So does the dot, except
+/// during a targeted drag on this curve, when it stays on the tone the drag took
+/// hold of. On a point curve, once the drag's point is on the curve, the point
+/// itself is lit in place of the dot.
+fn photo_marks(
+    hover: Option<f32>,
+    grab: Option<CurveGrab>,
+    mode: CurveMode,
+    curve: Option<&ToneCurve>,
+) -> (PhotoMarks, Option<usize>) {
+    let Some(grab) = grab.filter(|g| g.mode == mode) else {
+        return (
+            PhotoMarks {
+                guide: hover,
+                dot: hover,
+            },
+            None,
+        );
+    };
+    let Some(point) = grab.action.point_curve() else {
+        let marks = PhotoMarks {
+            guide: hover,
+            dot: Some(grab.input),
+        };
+        return (marks, None);
+    };
+    // A point the drag adds isn't on the curve until the drag moves it.
+    let placed = curve
+        .and_then(|c| c.points.get(point.point_index))
+        .is_some_and(|p| (p[0] - point.input).abs() < 1e-6);
+    let marks = PhotoMarks {
+        guide: hover,
+        dot: (!placed).then_some(point.input),
+    };
+    (marks, placed.then_some(point.point_index))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::develop::targeted::{PointCurveDrag, TargetAction, TargetWeights};
+
+    fn region_grab(input: f32) -> CurveGrab {
+        CurveGrab {
+            mode: CurveMode::Parametric,
+            input,
+            action: TargetAction::Sliders(TargetWeights {
+                target: Target::ToneCurve,
+                shares: [0., 0., 1., 0., 0., 0., 0., 0.],
+            }),
+        }
+    }
+
+    fn point_grab(input: f32, point_index: usize, added: bool) -> CurveGrab {
+        CurveGrab {
+            mode: CurveMode::Point(0),
+            input,
+            action: TargetAction::PointCurve(PointCurveDrag {
+                channel: 0,
+                input,
+                start_output: input,
+                point_index,
+                added,
+            }),
+        }
+    }
+
+    #[test]
+    fn without_a_drag_both_marks_follow_the_pointer() {
+        let (marks, lit) = photo_marks(Some(0.3), None, CurveMode::Parametric, None);
+        assert_eq!((marks.guide, marks.dot, lit), (Some(0.3), Some(0.3), None));
+    }
+
+    #[test]
+    fn a_parametric_drags_dot_stays_on_what_it_grabbed() {
+        for hover in [Some(0.1), Some(0.9), None] {
+            let (marks, lit) =
+                photo_marks(hover, Some(region_grab(0.6)), CurveMode::Parametric, None);
+            assert_eq!(marks.guide, hover);
+            assert_eq!(marks.dot, Some(0.6));
+            assert_eq!(lit, None);
+        }
+    }
+
+    #[test]
+    fn a_point_drag_lights_its_point_once_placed_and_marks_the_spot_before() {
+        let placed = ToneCurve {
+            points: vec![[0., 0.], [0.6, 0.7], [1., 1.]],
+            ..Default::default()
+        };
+        let (marks, lit) = photo_marks(
+            Some(0.2),
+            Some(point_grab(0.6, 1, true)),
+            CurveMode::Point(0),
+            Some(&placed),
+        );
+        assert_eq!((marks.guide, marks.dot, lit), (Some(0.2), None, Some(1)));
+        // Not moved yet: the curve has no point there, and index 1 is its white
+        // end, which mustn't light.
+        let (marks, lit) = photo_marks(
+            Some(0.2),
+            Some(point_grab(0.6, 1, true)),
+            CurveMode::Point(0),
+            Some(&ToneCurve::default()),
+        );
+        assert_eq!((marks.guide, marks.dot, lit), (Some(0.2), Some(0.6), None));
+    }
+
+    #[test]
+    fn a_drag_on_another_curve_leaves_the_marks_to_the_pointer() {
+        let (marks, lit) = photo_marks(
+            Some(0.3),
+            Some(region_grab(0.6)),
+            CurveMode::Point(1),
+            Some(&ToneCurve::default()),
+        );
+        assert_eq!((marks.guide, marks.dot, lit), (Some(0.3), Some(0.3), None));
+    }
 }

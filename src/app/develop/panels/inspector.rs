@@ -847,6 +847,8 @@ impl Editor {
         };
         let mut requests = panels::Requests::default();
         let mut draft = self.begin_draft();
+        let curve_grab = self.targeted_curve_grab();
+        let hover_at = self.view.readout.at;
         let mut step = crate::app::develop::step_name::StepName::default();
         let mut curve_histogram_drawn = false;
         crate::app::ui::widgets::take_peeked(ui);
@@ -872,14 +874,18 @@ impl Editor {
                 r,
                 view,
                 || {
-                    curve_histogram_due
-                        .and_then(|(key, image)| {
-                            curve_histogram_drawn = true;
-                            curve_histograms.shown(key, image).map(|h| h.bins)
-                        })
-                        .unwrap_or(output_histogram)
+                    let shown = curve_histogram_due.and_then(|(key, image)| {
+                        curve_histogram_drawn = true;
+                        curve_histograms.shown(key, image)
+                    });
+                    panels::tone_curve::CurveBackdrop {
+                        histogram: shown.map_or(output_histogram, |(histogram, _)| histogram.bins),
+                        hover_rgb: shown.and_then(|(_, frame)| {
+                            crate::app::develop::sample_points::color_at(frame?, hover_at?)
+                        }),
+                    }
                 },
-                targeted,
+                curve_grab,
                 &saved_curves,
             ));
             requests.add(panels::mixer::show(

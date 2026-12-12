@@ -246,6 +246,15 @@ impl Enhanced {
             ..self.clone()
         }
     }
+    /// The look's parametric curve sliders at a Profile Amount, as
+    /// [`Self::at_amount`] scales them, without rebuilding the rest of the look.
+    pub fn parametric_at(&self, amount: f32) -> [f32; 4] {
+        let parametric = self.settings.parametric;
+        if self.amount.is_none() || amount == 1. {
+            return parametric;
+        }
+        parametric.map(|v| LookSettings::scale_slider(v, amount))
+    }
     /// The look's HSV table in HDR, as Camera Raw 18.7 applies a look's table there:
     /// as the DNG SDK applies an HDR profile's (a 3D table on overrange-encoded
     /// values), unclipped.
