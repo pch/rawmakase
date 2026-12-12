@@ -79,7 +79,7 @@ impl<
         ui: &mut egui::Ui,
         zoom: &mut crate::app::view::navigator::Zoom,
         chrome: bool,
-        magnifier: Option<&mut crate::app::view::magnifier::Magnifier>,
+        magnifier: Option<&crate::app::view::magnifier::Magnifier>,
         backdrop: crate::app::view::backdrop::Backdrop,
     ) -> Action {
         self.sync_ui();

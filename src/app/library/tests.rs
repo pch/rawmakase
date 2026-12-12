@@ -3555,7 +3555,7 @@ fn the_loupes_own_view_magnifies_from_the_full_resolution_file() -> Result<()> {
     assert!(library.loupe_develops().is_none());
     assert!(library.loupe_zoomable());
     let mut zoom = crate::app::view::navigator::Zoom::default();
-    let mut magnifier = crate::app::view::magnifier::Magnifier::default();
+    let magnifier = crate::app::view::magnifier::Magnifier::default();
     let mut frame = |library: &mut Library, lens: bool| {
         ctx.run_ui(
             egui::RawInput {
@@ -3571,7 +3571,7 @@ fn the_loupes_own_view_magnifies_from_the_full_resolution_file() -> Result<()> {
                     ui,
                     &mut zoom,
                     true,
-                    lens.then_some(&mut magnifier),
+                    lens.then_some(&magnifier),
                     Default::default(),
                 );
             },
@@ -3625,8 +3625,8 @@ fn zoomed_in_the_loupes_lens_reads_its_own_region() -> Result<()> {
     let mut zoom = crate::app::view::navigator::Zoom::default();
     zoom.on = true;
     zoom.level = 4.;
-    let mut magnifier = crate::app::view::magnifier::Magnifier::default();
-    let mut frame = |library: &mut Library, zoom: &mut crate::app::view::navigator::Zoom| {
+    let magnifier = crate::app::view::magnifier::Magnifier::default();
+    let frame = |library: &mut Library, zoom: &mut crate::app::view::navigator::Zoom| {
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -3637,13 +3637,13 @@ fn zoomed_in_the_loupes_lens_reads_its_own_region() -> Result<()> {
                 ..Default::default()
             },
             |ui| {
-                library.grid(ui, zoom, true, Some(&mut magnifier), Default::default());
+                library.grid(ui, zoom, true, Some(&magnifier), Default::default());
             },
         );
         output.textures_delta.clear();
         output.platform_output.cursor_icon
     };
-    let mut settle = |library: &mut Library, zoom: &mut crate::app::view::navigator::Zoom| {
+    let settle = |library: &mut Library, zoom: &mut crate::app::view::navigator::Zoom| {
         frame(library, zoom);
         library.ui.loupe.wait(&ctx);
         for _ in 0..3 {
@@ -3695,7 +3695,7 @@ fn moving_on_with_the_magnifier_lets_the_last_photos_decode_go() -> Result<()> {
     library.select(Some(first));
     library.open_loupe();
     let mut zoom = crate::app::view::navigator::Zoom::default();
-    let mut magnifier = crate::app::view::magnifier::Magnifier::default();
+    let magnifier = crate::app::view::magnifier::Magnifier::default();
     let mut frame = |library: &mut Library, pointer: egui::Event| {
         ctx.run_ui(
             egui::RawInput {
@@ -3707,13 +3707,7 @@ fn moving_on_with_the_magnifier_lets_the_last_photos_decode_go() -> Result<()> {
                 ..Default::default()
             },
             |ui| {
-                library.grid(
-                    ui,
-                    &mut zoom,
-                    true,
-                    Some(&mut magnifier),
-                    Default::default(),
-                );
+                library.grid(ui, &mut zoom, true, Some(&magnifier), Default::default());
             },
         )
         .textures_delta

@@ -510,10 +510,7 @@ static DEVELOP: &[Row] = &[
         "Zoom in / out at the pointer",
     ),
     row(&[Text("drag"), Text("scroll")], "Pan when zoomed in"),
-    row(
-        &[Keys(&b::MAGNIFIER)],
-        "Magnifier over the photo; wheel: magnification",
-    ),
+    row(&[Keys(&b::MAGNIFIER)], "Magnifier over the photo"),
     row(
         &[Keys(&b::PREVIOUS), Keys(&b::NEXT)],
         "Previous / next photo",

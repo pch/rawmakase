@@ -1907,7 +1907,7 @@ impl Editor {
         ) {
             (Some(core), Some(lib_ui)) if !core.session.photos().is_empty() => {
                 let mut l = crate::app::library::LibraryHost { core, ui: lib_ui };
-                let magnifier = magnify.then_some(&mut self.view.magnifier);
+                let magnifier = magnify.then_some(&self.view.magnifier);
                 let action = l.grid(
                     ui,
                     &mut self.view.zoom,
