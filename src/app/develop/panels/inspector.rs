@@ -7,7 +7,7 @@ use crate::app::develop::state::Tool;
 use crate::app::develop::step_name::StepName;
 use crate::app::develop::tools::crop_tool::{Guide, GuideShow, Ruler};
 use crate::app::shell::dialogs::FileDialog;
-use crate::app::ui::design::{Tone, button, inset, radius, size, space, text};
+use crate::app::ui::design::{Tone, button, inset, radius, role, size, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{
@@ -26,10 +26,10 @@ mod lens_profile;
 mod lensfun;
 mod panels;
 mod profile_offer;
-/// What the community profile offer says when a profile can be downloaded, for tests.
+/// The community profile offer's action while a profile can be downloaded, for tests.
 #[cfg(test)]
-pub(in crate::app) fn profile_offer_available() -> &'static str {
-    profile_offer::AVAILABLE
+pub(in crate::app) fn profile_offer_download() -> &'static str {
+    profile_offer::DOWNLOAD
 }
 /// Lensfun's terms, for Preferences.
 pub(in crate::app) use lensfun::terms as lensfun_terms;
@@ -739,6 +739,36 @@ impl Editor {
             None => {}
         }
     }
+    /// The edit panel's tabs, above its scroll area.
+    pub(in crate::app) fn edit_tabs(&mut self, ui: &mut egui::Ui) {
+        let labels = EditTab::ALL.map(EditTab::label);
+        let icons = EditTab::ALL.map(EditTab::icon);
+        let current = EditTab::ALL
+            .iter()
+            .position(|&tab| tab == self.view.edit_tab)
+            .unwrap_or(0);
+        let choice = crate::app::ui::widgets::tab_bar(
+            ui,
+            &labels,
+            &icons,
+            current,
+            self.view.edit_tab_style,
+        );
+        if let Some(i) = choice.tab {
+            self.view.edit_tab = EditTab::ALL[i];
+        }
+        if let Some(style) = choice.style {
+            self.set_edit_tab_style(style);
+            ui.ctx().request_repaint();
+        }
+    }
+    /// Shows the edit panel's tabs as `style` from now on, and saves it.
+    fn set_edit_tab_style(&mut self, style: crate::app::ui::widgets::TabStyle) {
+        if style != self.view.edit_tab_style {
+            self.view.edit_tab_style = style;
+            let _ = self.save_session();
+        }
+    }
     pub(in crate::app) fn controls(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
         ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::XS);
@@ -845,6 +875,16 @@ impl Editor {
                 )
             }),
         };
+        // A photo whose raw defaults aren't resolved yet marks no panel.
+        let edited = self
+            .core
+            .document
+            .defaults
+            .as_ref()
+            .map(|d| edited_panels(self.core.document.edit.recipe(), &d.recipe))
+            .unwrap_or_default();
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(edited_panels_id(), edited));
         let mut requests = panels::Requests::default();
         let mut draft = self.begin_draft();
         let curve_grab = self.targeted_curve_grab();
@@ -860,69 +900,82 @@ impl Editor {
             let r = &mut draft;
             let step = &mut step;
             let metadata = metadata.as_ref();
-            requests.add(panels::basic::show(
-                ui,
-                step,
-                r,
-                view,
-                &basic_view,
-                &palette,
-            ));
-            requests.add(panels::tone_curve::show(
-                ui,
-                step,
-                r,
-                view,
-                || {
-                    let shown = curve_histogram_due.and_then(|(key, image)| {
-                        curve_histogram_drawn = true;
-                        curve_histograms.shown(key, image)
-                    });
-                    panels::tone_curve::CurveBackdrop {
-                        histogram: shown.map_or(output_histogram, |(histogram, _)| histogram.bins),
-                        hover_rgb: shown.and_then(|(_, frame)| {
-                            crate::app::develop::sample_points::color_at(frame?, hover_at?)
-                        }),
-                    }
-                },
-                curve_grab,
-                &saved_curves,
-            ));
-            requests.add(panels::mixer::show(
-                ui, step, r, view, &photo, targeted, &palette,
-            ));
-            panels::color_grading::show(ui, step, r, view, grading_document);
-            requests.add(panels::detail::show(ui, step, r, view, &ai_view));
-            requests.add(panels::lens_corrections::show(
-                ui,
-                step,
-                r,
-                view,
-                metadata,
-                &lensfun_view,
-                &palette,
-            ));
-            requests.add(panels::transform::show(
-                ui,
-                step,
-                r,
-                view,
-                metadata,
-                upright_ready,
-                &palette,
-            ));
-            panels::effects::show(ui, step, r, metadata);
-            panels::calibration::show(ui, step, r, metadata);
-            // Kept at the bottom (collapsed by default) so Basic stays first for regular photos.
-            requests.add(panels::negative::show(
-                ui,
-                step,
-                r,
-                view,
-                metadata,
-                &negative_view,
-                &palette,
-            ));
+            let tab = view.edit_tab;
+            if tab == EditTab::Light {
+                requests.add(panels::basic::show(
+                    ui,
+                    step,
+                    r,
+                    view,
+                    &basic_view,
+                    &palette,
+                ));
+                requests.add(panels::tone_curve::show(
+                    ui,
+                    step,
+                    r,
+                    view,
+                    || {
+                        let shown = curve_histogram_due.and_then(|(key, image)| {
+                            curve_histogram_drawn = true;
+                            curve_histograms.shown(key, image)
+                        });
+                        panels::tone_curve::CurveBackdrop {
+                            histogram: shown
+                                .map_or(output_histogram, |(histogram, _)| histogram.bins),
+                            hover_rgb: shown.and_then(|(_, frame)| {
+                                crate::app::develop::sample_points::color_at(frame?, hover_at?)
+                            }),
+                        }
+                    },
+                    curve_grab,
+                    &saved_curves,
+                ));
+                // Last, and closed by default, so Basic and Tone Curve come first
+                // for regular photos.
+                requests.add(panels::negative::show(
+                    ui,
+                    step,
+                    r,
+                    view,
+                    metadata,
+                    &negative_view,
+                    &palette,
+                ));
+            }
+            if tab == EditTab::Color {
+                requests.add(panels::mixer::show(
+                    ui, step, r, view, &photo, targeted, &palette,
+                ));
+                panels::color_grading::show(ui, step, r, view, grading_document);
+                panels::calibration::show(ui, step, r, metadata);
+            }
+            if tab == EditTab::Detail {
+                requests.add(panels::detail::show(ui, step, r, view, &ai_view));
+            }
+            if tab == EditTab::Optics {
+                requests.add(panels::lens_corrections::show(
+                    ui,
+                    step,
+                    r,
+                    view,
+                    metadata,
+                    &lensfun_view,
+                    &palette,
+                ));
+                requests.add(panels::transform::show(
+                    ui,
+                    step,
+                    r,
+                    view,
+                    metadata,
+                    upright_ready,
+                    &palette,
+                ));
+            }
+            if tab == EditTab::Effects {
+                panels::effects::show(ui, step, r, metadata);
+            }
         }
         self.egui_views.detail = true;
         self.egui_views.curve_histogram |= curve_histogram_drawn;
@@ -1210,21 +1263,124 @@ fn hsl_gradient(palette: &theme::Palette, band: usize, channel: usize) -> (Color
         ),
     }
 }
+/// The Color Mixer bands of Calibration's red, green and blue primaries.
+const CALIBRATION_BANDS: [usize; 3] = [0, 3, 5];
+/// Rail colors for slider `kind` (Hue, Saturation) of Calibration's `primary`
+/// (red, green, blue), in the Color Mixer's colors. A Hue rail runs between the
+/// primary's neighbouring bands the way Camera Raw's slider turns it: +100 turns
+/// red toward orange, green toward aqua and blue toward purple, as the engine's
+/// measured calibration changes do.
+fn calibration_gradient(
+    palette: &theme::Palette,
+    primary: usize,
+    kind: usize,
+) -> (Color32, Color32) {
+    hsl_gradient(palette, CALIBRATION_BANDS[primary], kind)
+}
 /// A panel's switch while its section is drawn; a click on it is stored after.
 pub(in crate::app) struct PanelSwitch {
     panel: Panel,
     pub(in crate::app) state: PanelState,
+    /// Whether the panel's settings differ from the photo's defaults, as
+    /// [`Editor::controls`] found them this frame.
+    pub(in crate::app) edited: bool,
 }
 impl PanelSwitch {
-    pub(in crate::app) fn new(r: &Recipe, panel: Panel) -> Self {
+    pub(in crate::app) fn new(ui: &egui::Ui, r: &Recipe, panel: Panel) -> Self {
         Self {
             panel,
             state: r.panels.state(panel),
+            edited: ui.ctx().data(|d| {
+                d.get_temp::<EditedPanels>(edited_panels_id())
+                    .is_some_and(|set| set.0.contains(&panel))
+            }),
         }
     }
     pub(in crate::app) fn finish(self, r: &mut Recipe) {
         r.panels.set(self.panel, self.state);
     }
+}
+/// The edit panel's tabs. Each shows only its own panels, so every panel is a
+/// click away instead of somewhere down one long list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum EditTab {
+    /// Basic, Tone Curve and Negative.
+    #[default]
+    Light,
+    /// Color Mixer or B&W, Color Grading and Calibration.
+    Color,
+    Detail,
+    /// Lens Corrections and Transform.
+    Optics,
+    Effects,
+}
+impl EditTab {
+    pub(in crate::app) const ALL: [EditTab; 5] = [
+        EditTab::Light,
+        EditTab::Color,
+        EditTab::Detail,
+        EditTab::Optics,
+        EditTab::Effects,
+    ];
+    pub(in crate::app) fn label(self) -> &'static str {
+        match self {
+            EditTab::Light => "Light",
+            EditTab::Color => "Color",
+            EditTab::Detail => "Detail",
+            EditTab::Optics => "Optics",
+            EditTab::Effects => "Effects",
+        }
+    }
+    /// The tab's icon, for the tab styles that show one.
+    pub(in crate::app) fn icon(self) -> Icon {
+        match self {
+            EditTab::Light => Icon::Sun,
+            EditTab::Color => Icon::Palette,
+            EditTab::Detail => Icon::Focus,
+            EditTab::Optics => Icon::Aperture,
+            EditTab::Effects => Icon::Sparkles,
+        }
+    }
+}
+#[cfg(test)]
+impl EditTab {
+    /// The tab that shows the section titled `title`.
+    pub(in crate::app) fn showing(title: &str) -> EditTab {
+        match title {
+            "Basic" | "Tone Curve" | "Negative" => EditTab::Light,
+            "Color Mixer" | "B&W" | "Color Grading" | "Calibration" => EditTab::Color,
+            "Detail" => EditTab::Detail,
+            "Lens Corrections" | "Transform" => EditTab::Optics,
+            "Effects" => EditTab::Effects,
+            _ => panic!("no section titled {title:?}"),
+        }
+    }
+}
+/// The panels whose settings differ from the open photo's defaults this frame.
+#[derive(Clone, Default)]
+struct EditedPanels(std::collections::BTreeSet<Panel>);
+fn edited_panels_id() -> egui::Id {
+    egui::Id::new("rawmakase-edited-panels")
+}
+/// The panels with a section in the edit panel whose settings in `r` differ
+/// from `defaults`, the photo's raw defaults.
+fn edited_panels(r: &Recipe, defaults: &Recipe) -> EditedPanels {
+    EditedPanels(
+        [
+            Panel::ToneCurve,
+            Panel::ColorMixer,
+            Panel::BlackWhiteMix,
+            Panel::ColorGrading,
+            Panel::Detail,
+            Panel::LensCorrections,
+            Panel::Transform,
+            Panel::Effects,
+            Panel::Calibration,
+        ]
+        .into_iter()
+        .filter(|p| p.is_edited(r, defaults))
+        .collect(),
+    )
 }
 /// Marks a slider row a Targeted Adjustment Tool drag is moving, more strongly the
 /// larger its `share` of the drag.
@@ -1254,28 +1410,101 @@ fn targeted_shortcut(key: &str) -> String {
         format!("Ctrl+Alt+Shift+{key}")
     }
 }
-/// Group heading with space separating it from the previous adjustments.
-fn subheading(ui: &mut egui::Ui, text: &str) -> Rect {
+/// Group heading with space separating it from the previous adjustments. It
+/// sits nearer the group it names than the group before it.
+pub(in crate::app::develop::panels) fn subheading(ui: &mut egui::Ui, text: &str) -> Rect {
+    subheading_shown_as(ui, text, text)
+}
+/// A [`subheading`] for the group `text` that shows `shown` instead, a shorter
+/// name where the caption line is crowded, as Lightroom's "WB".
+fn subheading_shown_as(ui: &mut egui::Ui, text: &str, shown: &str) -> Rect {
     crate::app::ui::widgets::set_edit_context(ui, text);
-    ui.add_space(space::XXL);
+    if !crate::app::ui::widgets::at_section_start(ui) {
+        ui.add_space(space::L);
+    }
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.), Sense::hover());
+    // A caption under the panel's title: smaller and quieter than the title,
+    // and set apart from the sentence-case slider labels by its capitals.
     ui.painter().text(
         rect.left_center(),
         egui::Align2::LEFT_CENTER,
-        text,
-        egui::FontId::proportional(text::LARGE),
-        theme::palette(ui.ctx()).tone(Tone::BRIGHT),
+        shown.to_uppercase(),
+        role::CAPTION.font(),
+        theme::palette(ui.ctx()).tone(role::CAPTION.tone),
     );
-    ui.add_space(space::M);
+    ui.add_space(space::XS);
     rect
 }
+/// A [`subheading`] that folds the controls under it: a click on its row opens
+/// or closes them, and a chevron at its end says which. It starts open when
+/// `edited`, so folding never hides an edit the photo opens with. Returns
+/// whether it is open.
+fn folding_subheading(ui: &mut egui::Ui, text: &str, edited: bool) -> bool {
+    let id = ui.id().with(("folding-subheading", text));
+    let open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(edited);
+    let row = subheading(ui, text);
+    let response = ui
+        .interact(row, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, text)
+    });
+    let palette = theme::palette(ui.ctx());
+    icons::paint_at(
+        ui.painter(),
+        if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        },
+        subheading_tool_rect(row).center(),
+        12.,
+        palette.tone(if response.hovered() {
+            Tone::SOFT
+        } else {
+            Tone::DISABLED
+        }),
+    );
+    let open = open != response.clicked();
+    ui.ctx().data_mut(|d| d.insert_temp(id, open));
+    open
+}
 /// Where a tool button, such as a color selector, sits on a [`subheading`]'s
-/// `row`: at the far right, clear of the heading's text.
-fn subheading_tool_rect(row: Rect) -> Rect {
+/// `row`: at the far right, clear of the heading's text. Its icon ends where
+/// the slider values and switches end; its hover fill reaches past them, as
+/// theirs do.
+pub(in crate::app::develop::panels) fn subheading_tool_rect(row: Rect) -> Rect {
     Rect::from_center_size(
-        Pos2::new(row.right() - 13., row.center().y),
+        Pos2::new(row.right() - 13. + space::S, row.center().y),
         Vec2::new(26., 20.),
     )
+}
+/// A group's [`subheading`] with one full-width row under it, as tall as a
+/// drop-down: Basic's Profile. `add` lays out the row and
+/// gets the caption's row too, for the group's tools at its end.
+fn captioned_control<R>(
+    ui: &mut egui::Ui,
+    caption: &str,
+    add: impl FnOnce(&mut egui::Ui, Rect) -> R,
+) -> R {
+    let heading = subheading(ui, caption);
+    let (row, _) = ui.allocate_exact_size(
+        Vec2::new(
+            ui.available_width(),
+            crate::app::ui::widgets::DROPDOWN_HEIGHT,
+        ),
+        Sense::hover(),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(row)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            add(ui, heading)
+        },
+    )
+    .inner
 }
 /// A caption above a full-width control, such as a drop-down, on the slider grid.
 fn stacked_control<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
@@ -1285,8 +1514,8 @@ fn stacked_control<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui
         row.left_top() + Vec2::new(0., 9.),
         egui::Align2::LEFT_CENTER,
         label,
-        egui::FontId::proportional(text::SMALL),
-        theme::palette(ui.ctx()).tone(Tone::SOFT),
+        role::CONTROL_LABEL.font(),
+        theme::palette(ui.ctx()).tone(role::CONTROL_LABEL.tone),
     );
     let rect = Rect::from_min_max(row.min + Vec2::new(0., 22.), row.max);
     ui.scope_builder(
@@ -1301,11 +1530,6 @@ fn stacked_control<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui
     .inner
 }
 
-/// A row of standalone checkboxes, flush with the headings and slider labels.
-fn checkbox_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.), Sense::hover());
-    row_contents(ui, row, add)
-}
 /// The slot a panel switch is drawn in.
 const SWITCH: Vec2 = Vec2::new(26., 20.);
 /// The space between the slot's ends and the 20 pt track drawn in it.
@@ -1314,20 +1538,26 @@ const SWITCH_TRACK_INSET: f32 = 3.;
 /// An on/off option as a caption with a switch at the row's end. In a narrow
 /// panel a long caption ends in an ellipsis short of the switch, the whole of
 /// it in the row's hover text.
-fn switch_row(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str) {
+pub(in crate::app::develop::panels) fn switch_row(
+    ui: &mut egui::Ui,
+    on: &mut bool,
+    label: &str,
+    tip: &str,
+) {
     let (row, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.), Sense::click());
     let slot = Rect::from_center_size(
         row.right_center() - Vec2::new(SWITCH.x / 2. - SWITCH_TRACK_INSET, 0.),
         SWITCH,
     );
-    let color = theme::palette(ui.ctx()).tone(Tone::SOFT);
+    let color = theme::palette(ui.ctx()).tone(if ui.is_enabled() {
+        role::CONTROL_LABEL.tone
+    } else {
+        Tone::DISABLED
+    });
     let mut job = egui::text::LayoutJob::single_section(
         label.to_owned(),
-        egui::TextFormat::simple(
-            egui::FontId::proportional(crate::app::ui::design::text::SMALL),
-            color,
-        ),
+        egui::TextFormat::simple(role::CONTROL_LABEL.font(), color),
     );
     job.wrap =
         egui::text::TextWrapping::truncate_at_width((slot.left() - space::S - row.left()).max(0.));
@@ -1345,7 +1575,12 @@ fn switch_row(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str) {
     };
     let switch =
         crate::app::ui::widgets::switch_in(ui, slot, response.id.with("switch"), *on, label);
-    if response.on_hover_text(tip).clicked() || switch.clicked() {
+    if response
+        .on_hover_text(&tip)
+        .on_disabled_hover_text(&tip)
+        .clicked()
+        || switch.clicked()
+    {
         *on = !*on;
     }
 }
@@ -1359,8 +1594,8 @@ fn control_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui
         row.left_center(),
         egui::Align2::LEFT_CENTER,
         label,
-        egui::FontId::proportional(text::SMALL),
-        theme::palette(ui.ctx()).tone(Tone::SOFT),
+        role::CONTROL_LABEL.font(),
+        theme::palette(ui.ctx()).tone(role::CONTROL_LABEL.tone),
     );
     let rect = Rect::from_min_max(
         Pos2::new(row.left() + column + LABEL_GAP, row.top()),
@@ -1467,14 +1702,14 @@ const RED_EYE_NOTE: &str = "Fitted to Camera Raw on synthetic eyes. Corrections 
 /// in a narrow panel, it says only `Experimental`.
 fn experimental_tag(ui: &mut egui::Ui, header: Rect, name: &str, note: &str) {
     let palette = theme::palette(ui.ctx());
-    // Where [`crate::app::ui::widgets::panel_caption`] ends its caption.
+    // Where [`crate::app::ui::widgets::panel_caption`] ends its title.
     let caption_end = header.left()
-        + 8.
+        + space::M
         + ui.painter()
             .layout_no_wrap(
-                name.to_uppercase(),
-                egui::FontId::proportional(text::SMALL),
-                palette.tone(Tone::MUTED),
+                name.to_owned(),
+                role::PANEL_TITLE.font(),
+                palette.tone(role::PANEL_TITLE.tone),
             )
             .size()
             .x;
@@ -1974,6 +2209,34 @@ mod editor_tests;
 mod tests {
     use super::*;
 
+    /// Each Calibration primary's Hue rail runs from the hue below the primary to
+    /// the one above it, the way the measured sliders turn it (+100 turns red toward
+    /// orange, green toward aqua and blue toward purple), and its Saturation rail
+    /// from gray to the primary.
+    #[test]
+    fn calibration_rails_turn_each_primary_the_way_its_slider_does() {
+        let palette = theme::Palette::DEFAULT;
+        let hue = |c: Color32| egui::ecolor::Hsva::from(c).h * 360.;
+        // How far `to` lies around the wheel from `from`, in −180°–180°.
+        let turn = |from: f32, to: f32| (to - from + 540.).rem_euclid(360.) - 180.;
+        for (primary, name) in ["red", "green", "blue"].into_iter().enumerate() {
+            let color = band_color(CALIBRATION_BANDS[primary]);
+            let (left, right) = calibration_gradient(&palette, primary, 0);
+            let (l, r) = (turn(hue(color), hue(left)), turn(hue(color), hue(right)));
+            assert!(
+                (-75.0..-10.).contains(&l),
+                "{name} Hue rail starts {l}° away"
+            );
+            assert!((10.0..75.).contains(&r), "{name} Hue rail ends {r}° away");
+            let (gray, full) = calibration_gradient(&palette, primary, 1);
+            assert!(
+                egui::ecolor::Hsva::from(gray).s < 0.1,
+                "{name} Saturation rail starts gray"
+            );
+            assert_eq!(full, color, "{name} Saturation rail ends at the primary");
+        }
+    }
+
     /// The HDR readout's shades stay legible on the panel they're written on: at least
     /// 3:1 against the light palette's panel and surface greys, and the dark one's.
     #[test]
@@ -2145,27 +2408,12 @@ mod tests {
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == "Defringe" => {
+                egui::Shape::Text(t) if t.galley.text() == "DEFRINGE" => {
                     Some(t.galley.rect.translate(t.pos.to_vec2()))
                 }
                 _ => None,
             })
             .expect("the heading's text is drawn");
         assert!(!button.intersects(text), "{button:?} overlaps {text:?}");
-    }
-
-    /// A standalone checkbox lines up with the headings and slider labels at the
-    /// panel's left edge, not with the value column of labelled rows.
-    #[test]
-    fn a_standalone_checkbox_is_flush_with_the_headings() {
-        let ctx = egui::Context::default();
-        let (mut left, mut checkbox) = (f32::NAN, Rect::NOTHING);
-        let mut output = ctx.run_ui(Default::default(), |ui| {
-            ui.set_width(280.);
-            left = ui.max_rect().left();
-            checkbox = checkbox_row(ui, |ui| ui.checkbox(&mut true, "AI Denoise").rect);
-        });
-        output.textures_delta.clear();
-        assert_eq!(checkbox.left(), left, "{checkbox:?}");
     }
 }

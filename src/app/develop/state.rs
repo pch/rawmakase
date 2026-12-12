@@ -397,6 +397,10 @@ pub(in crate::app) struct ViewState {
     /// The open photo's and the reference's sample points, which the
     /// vectorscope marks.
     pub(in crate::app) sample_points: crate::app::develop::sample_points::SamplePoints,
+    /// The edit panel's tab, which decides the panels it shows.
+    pub(in crate::app) edit_tab: crate::app::develop::panels::inspector::EditTab,
+    /// How the edit panel's tabs show, kept in the session.
+    pub(in crate::app) edit_tab_style: crate::app::ui::widgets::TabStyle,
     /// The RGB values under the pointer, shown under the histogram.
     pub(in crate::app) readout: crate::app::develop::readout::Readout,
     /// A drag in the histogram in progress.
@@ -480,6 +484,9 @@ pub(in crate::app) struct ViewState {
     /// part of an edit.
     pub(in crate::app) copied_curve: Option<(usize, crate::color::curve::ToneCurve)>,
     pub(in crate::app) parametric_curve: bool,
+    /// Whether the Color Mixer shows one color's Hue, Saturation and
+    /// Luminance, its first tab and where it opens, rather than one channel
+    /// for every color.
     pub(in crate::app) mixer_color: bool,
     pub(in crate::app) mixer_adjust: usize,
     /// The Color Mixer's tab: the mixer or Point Color.
@@ -526,6 +533,8 @@ impl Default for ViewState {
             viewport: Vec2::ZERO,
             compare: Default::default(),
             histogram_shown: true,
+            edit_tab: Default::default(),
+            edit_tab_style: Default::default(),
             before_view: crate::app::develop::before_after::Compare::BeforeOnly,
             before_peek: None,
             clipping: Default::default(),
@@ -564,7 +573,7 @@ impl Default for ViewState {
             selected_curve: 0,
             copied_curve: None,
             parametric_curve: false,
-            mixer_color: false,
+            mixer_color: true,
             mixer_adjust: 0,
             mixer_tab: MixerTab::Mixer,
             point_color: Default::default(),

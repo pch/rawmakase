@@ -1,9 +1,11 @@
-//! The Color Mixer's Point Color tab: the dropper, up to eight swatches, the selected
-//! swatch's shifts, Variance, Range and hue, saturation and luminance ranges, and
-//! Visualize Range. Each gesture is one History step.
+//! The Color Mixer's Point Color tab: the dropper and up to eight swatches; then
+//! the selected swatch's Range, its hue, saturation and luminance ranges and
+//! Visualize Range, which choose the colors it takes; then under Adjust its
+//! shifts and Variance. Each gesture is one History step.
+use crate::app::develop::panels::inspector::{subheading, subheading_tool_rect, switch_row};
 use crate::app::develop::state::{PointColorView, Tool, ViewState};
 use crate::app::develop::step_name::StepName;
-use crate::app::ui::design::{Tone, radius, text};
+use crate::app::ui::design::{Tone, radius, role, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{set_edit_context, slider_with};
 use crate::model::point_color::{Handle, MAX_SWATCHES, PointColor, Range};
@@ -137,12 +139,36 @@ pub(in crate::app) fn point_color_panel(
         return;
     };
     let swatch = &mut list[i];
-    comparison(ui, swatch);
     ui.push_id(("point-color", i), |ui| {
+        // Choosing which colors the swatch takes comes first, beside the
+        // swatches it refines; what it does to them comes under Adjust.
+        slider_with(
+            ui,
+            step,
+            "Range",
+            &mut swatch.range,
+            0. ..=1.,
+            0.5,
+            None,
+            None,
+        );
+        disclosure(ui, &mut pc.ranges, swatch);
+        if pc.ranges {
+            ranges(ui, step, swatch);
+        }
+        switch_row(
+            ui,
+            &mut pc.visualize,
+            "Visualize Range",
+            "Show the colors this swatch selects; everything else turns gray",
+        );
+        let heading = subheading(ui, "Adjust");
+        comparison(ui, subheading_tool_rect(heading), swatch);
         for (c, name) in ["Hue Shift", "Sat Shift", "Lum Shift"]
             .into_iter()
             .enumerate()
         {
+            let rail = shift_rail(swatch, c);
             slider_with(
                 ui,
                 step,
@@ -151,7 +177,7 @@ pub(in crate::app) fn point_color_panel(
                 -1. ..=1.,
                 0.,
                 None,
-                None,
+                Some(rail),
             );
         }
         slider_with(
@@ -164,25 +190,24 @@ pub(in crate::app) fn point_color_panel(
             None,
             None,
         );
-        slider_with(
-            ui,
-            step,
-            "Range",
-            &mut swatch.range,
-            0. ..=1.,
-            0.5,
-            None,
-            None,
-        );
-        disclosure(ui, &mut pc.ranges);
-        if pc.ranges {
-            ranges(ui, step, swatch);
-        }
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut pc.visualize, "Visualize Range")
-                .on_hover_text("Show the colors this swatch selects; everything else turns gray");
-        });
     });
+}
+
+/// The rail of shift `c` (hue, saturation, luminance): the sampled color as
+/// the swatch turns it at either end of the slider with no other shift, so the
+/// rail shows what that slider alone does and its middle is the sampled color.
+fn shift_rail(swatch: &PointColor, c: usize) -> (Color32, Color32) {
+    let source = swatch.source_prophoto();
+    [-1., 1.]
+        .map(|end| {
+            let mut moved = *swatch;
+            moved.shift[c] = end;
+            display(
+                PointColors::new(std::slice::from_ref(&moved))
+                    .map_or(source, |op| op.apply_prophoto(source)),
+            )
+        })
+        .into()
 }
 
 /// The dropper and the swatches. Returns whether the dropper was clicked.
@@ -276,19 +301,38 @@ fn swatch_row(
     toggle
 }
 
-/// The sampled color beside the color the swatch turns it into.
-fn comparison(ui: &mut egui::Ui, swatch: &PointColor) {
-    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.), Sense::hover());
+/// The sampled color beside the color the swatch turns it into, as a small
+/// chip centred in `slot`, the end of the Adjust caption's row.
+fn comparison(ui: &mut egui::Ui, slot: Rect, swatch: &PointColor) {
     let rect = Rect::from_min_max(
-        Pos2::new(row.left(), row.top() + 2.),
-        Pos2::new(row.right(), row.bottom() - 2.),
+        Pos2::new(slot.right() - 36., slot.center().y - 6.),
+        Pos2::new(slot.right(), slot.center().y + 6.),
     );
     let source = swatch.source_prophoto();
     let adjusted = PointColors::new(std::slice::from_ref(swatch))
         .map_or(source, |op| op.apply_prophoto(source));
     let (left, right) = rect.split_left_right_at_fraction(0.5);
-    ui.painter().rect_filled(left, 0., display(source));
-    ui.painter().rect_filled(right, 0., display(adjusted));
+    let r = radius::SMALL as u8;
+    ui.painter().rect_filled(
+        left,
+        egui::CornerRadius {
+            nw: r,
+            sw: r,
+            ne: 0,
+            se: 0,
+        },
+        display(source),
+    );
+    ui.painter().rect_filled(
+        right,
+        egui::CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: r,
+            se: r,
+        },
+        display(adjusted),
+    );
     ui.interact(rect, ui.id().with("comparison"), Sense::hover())
         .on_hover_text("The sampled color, and the color the swatch turns it into");
 }
@@ -415,25 +459,60 @@ fn range_points(
     }
 }
 
-/// A "Ranges" disclosure row.
-fn disclosure(ui: &mut egui::Ui, open: &mut bool) {
-    ui.horizontal(|ui| {
-        let text = if *open { "▾ Ranges" } else { "▸ Ranges" };
-        if ui
-            .add(
-                egui::Label::new(
-                    egui::RichText::new(text)
-                        .size(text::SMALL)
-                        .color(theme::palette(ui.ctx()).tone(Tone::SOFT)),
-                )
-                .sense(Sense::click()),
-            )
-            .on_hover_text("Hue, Sat and Lum Range")
-            .clicked()
-        {
-            *open = !*open;
-        }
+/// The row that opens and closes the Hue, Sat and Lum ranges: "Ranges" where a
+/// control's label sits, a chevron at the row's end that says whether they're
+/// open, and the whole row a click target. The ranges start folded, as fine
+/// tuning of Range, but a swatch whose ranges differ from a new sample's has
+/// the panels' edited dot after the caption, so folding them hides no edit.
+fn disclosure(ui: &mut egui::Ui, open: &mut bool, swatch: &PointColor) {
+    let palette = theme::palette(ui.ctx());
+    let (row, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.), Sense::click());
+    let response = response
+        .on_hover_text("Hue, Sat and Lum Range: the colors this swatch takes, in detail")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = response.hovered();
+    let caption = ui.painter().layout_no_wrap(
+        "Ranges".to_owned(),
+        role::CONTROL_LABEL.font(),
+        palette.tone(if hovered {
+            Tone::TEXT
+        } else {
+            role::CONTROL_LABEL.tone
+        }),
+    );
+    let caption_rect = Rect::from_min_size(
+        Pos2::new(row.left(), row.center().y - caption.size().y / 2.),
+        caption.size(),
+    );
+    ui.painter()
+        .galley(caption_rect.min, caption, palette.tone(Tone::TEXT));
+    let fresh = PointColor::sampled(swatch.source);
+    let edited = [Range::Hue, Range::Saturation, Range::Luminance]
+        .into_iter()
+        .any(|r| swatch.range_points(r) != fresh.range_points(r));
+    if edited {
+        let dot = Pos2::new(caption_rect.right() + space::S + 3., row.center().y);
+        ui.painter().circle_filled(dot, 3., palette.accent());
+    }
+    // On the column's right edge, as the section headers' chevrons are.
+    crate::app::ui::icons::paint_at(
+        ui.painter(),
+        if *open {
+            crate::app::ui::icons::Icon::ChevronDown
+        } else {
+            crate::app::ui::icons::Icon::ChevronRight
+        },
+        Pos2::new(row.right() - 6., row.center().y),
+        12.,
+        palette.tone(if hovered { Tone::TEXT } else { Tone::SOFT }),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, *open, "Ranges")
     });
+    if response.clicked() {
+        *open = !*open;
+    }
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {

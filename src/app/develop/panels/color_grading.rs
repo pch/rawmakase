@@ -11,10 +11,11 @@
 //! [`color_grading`](crate::model::color_grading). This draws the wheels and turns
 //! egui's input into their facts.
 use crate::app::develop::step_name::StepName;
-use crate::app::ui::design::{Tone, radius, size, space, text};
+use crate::app::ui::design::{Tone, size, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{
-    SliderEvent, SliderStyle, set_edit_context, setting_slider, slider_styled,
+    SliderEvent, SliderStyle, TrackTarget, centred_target_track, set_edit_context, setting_slider,
+    slider_styled,
 };
 use crate::edit_session::color_grading::{
     self as rules, Constraint, HueSat, Pickup, Precision, Region, WheelDrag,
@@ -60,7 +61,7 @@ pub(in crate::app) fn color_grading_ui(
     r: &mut Recipe,
     view: &mut GradingView,
 ) {
-    view_buttons(ui, view);
+    view_buttons(ui, view, r);
     ui.add_space(space::XS);
     match *view {
         GradingView::ThreeWay => three_way(ui, step, r),
@@ -77,63 +78,67 @@ pub(in crate::app) fn color_grading_ui(
     }
 }
 
-fn view_buttons(ui: &mut egui::Ui, view: &mut GradingView) {
+/// The views as a [`centred_target_track`] over the wheels they choose
+/// between, as the Color Mixer chooses its color. A view of one
+/// wheel is marked when that wheel is edited, since the 3-Way view leaves
+/// Global out.
+fn view_buttons(ui: &mut egui::Ui, view: &mut GradingView, r: &Recipe) {
     let palette = theme::palette(ui.ctx());
-    let size = Vec2::new(30., 24.);
-    let gap = 4.;
-    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.), Sense::hover());
-    let total = VIEWS.len() as f32 * (size.x + gap) - gap;
-    let mut x = row.center().x - total / 2.;
-    for option in VIEWS {
+    let targets = VIEWS.map(|option| {
         let name = match option {
             GradingView::ThreeWay => "3-Way",
             GradingView::Single(region) => region.title(),
         };
-        let rect = Rect::from_min_size(Pos2::new(x, row.center().y - size.y / 2.), size);
-        x += size.x + gap;
-        let response = ui
-            .interact(rect, ui.id().with(("grading-view", name)), Sense::click())
-            .on_hover_text(name);
-        let selected = *view == option;
-        if selected || response.hovered() {
-            ui.painter().rect_filled(
-                rect,
-                radius::CONTROL,
-                palette.tone(if selected { Tone::HOVER } else { Tone::OUTLINE }),
-            );
+        TrackTarget {
+            value: option,
+            name,
+            hover: name,
+            edited: match option {
+                GradingView::ThreeWay => false,
+                GradingView::Single(region) => {
+                    let [_, saturation, luminance] = *region.grade(r);
+                    saturation != 0. || luminance != 0.
+                }
+            },
         }
-        let color = palette.tone(if selected || response.hovered() {
-            Tone::STRONG
-        } else {
-            Tone::LABEL
-        });
-        view_icon(ui.painter(), option, rect.center(), color);
-        if response.clicked() {
-            *view = option;
-        }
+    });
+    let chosen = centred_target_track(ui, &targets, *view, view_icon, |_| {
+        palette.tone(Tone::BRIGHT)
+    });
+    if let Some(option) = chosen {
+        *view = option;
     }
 }
 
-/// Lightroom's button glyphs: three small circles, or one filled with the region's tone.
-fn view_icon(painter: &egui::Painter, view: GradingView, c: Pos2, color: Color32) {
-    let stroke = Stroke::new(1., color);
+/// Lightroom's button glyphs: three small circles, or one filled with the
+/// region's tone, at `strength` as [`target_track`](crate::app::ui::widgets::target_track) dims them.
+fn view_icon(painter: &egui::Painter, view: GradingView, c: Pos2, strength: f32) {
+    let palette = theme::palette(painter.ctx());
+    let stroke = Stroke::new(1., palette.tone(Tone::STRONG).gamma_multiply(strength));
     let fill = match view {
         GradingView::ThreeWay => {
-            for offset in [Vec2::new(0., -4.), Vec2::new(-5., 4.), Vec2::new(5., 4.)] {
-                painter.circle_stroke(c + offset, 3.5, stroke);
+            // Inside the selection ring, clear of it.
+            for offset in [Vec2::new(0., -3.), Vec2::new(-3.5, 3.), Vec2::new(3.5, 3.)] {
+                painter.circle_stroke(c + offset, 2.5, stroke);
             }
             return;
         }
         GradingView::Single(Region::Global) => {
-            paint_disc(painter, c, 6., 24, 1);
-            painter.circle_stroke(c, 6., stroke);
+            paint_disc(painter, c, 5., 24, 1);
+            // The hues dim as the other glyphs do.
+            painter.circle_filled(
+                c,
+                5.,
+                Color32::from_black_alpha(((1. - strength) * 255.) as u8),
+            );
+            painter.circle_stroke(c, 5., stroke);
             return;
         }
         GradingView::Single(Region::Shadows) => Tone::BAR,
         GradingView::Single(Region::Midtones) => Tone::FAINT,
         GradingView::Single(Region::Highlights) => Tone::STRONG,
     };
-    painter.circle(c, 6., theme::palette(painter.ctx()).tone(fill), stroke);
+    painter.circle(c, 5., palette.tone(fill).gamma_multiply(strength), stroke);
 }
 
 /// Midtones above, Shadows and Highlights side by side below, each with its numbers.

@@ -21,6 +21,7 @@ fn lensfun_row_stays_inside_a_narrow_panel() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
+    editor.view.edit_tab = crate::app::develop::panels::inspector::EditTab::Optics;
     editor.core.lensfun =
         crate::app::develop::lensfun::Lensfun::in_folder(dir.path().to_path_buf(), archive.clone());
     editor.core.document.metadata = Some(crate::lens::lensfun::fixture::photo());
@@ -118,6 +119,7 @@ fn lensfun_is_offered_downloaded_and_used_in_one_step() -> anyhow::Result<()> {
         crate::app::preferences::session::Session::default(),
         None,
     );
+    editor.view.edit_tab = crate::app::develop::panels::inspector::EditTab::Optics;
     editor.core.lensfun =
         crate::app::develop::lensfun::Lensfun::in_folder(dir.path().to_path_buf(), archive.clone());
     editor.core.document.metadata = Some(crate::lens::lensfun::fixture::photo());

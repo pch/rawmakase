@@ -89,6 +89,54 @@ pub(in crate::app) mod text {
     pub(in crate::app) const DISPLAY: f32 = 26.;
 }
 
+/// What a piece of text in a side panel is for, which sets its size and ink.
+/// Each step down the hierarchy is quieter than the one above it, so a panel
+/// reads title, caption, then its controls, and a control's value reads
+/// before its name.
+pub(in crate::app) mod role {
+    use super::{Tone, text};
+    use eframe::egui::FontId;
+
+    #[derive(Clone, Copy, Debug)]
+    pub(in crate::app) struct TextRole {
+        pub(in crate::app) size: f32,
+        pub(in crate::app) tone: Tone,
+    }
+    impl TextRole {
+        pub(in crate::app) fn font(self) -> FontId {
+            FontId::proportional(self.size)
+        }
+    }
+    /// A panel's title: the strongest text in it.
+    pub(in crate::app) const PANEL_TITLE: TextRole = TextRole {
+        size: text::LARGE,
+        tone: Tone::STRONG,
+    };
+    /// A caption naming a group of controls (Tone, Presence), in capitals.
+    pub(in crate::app) const CAPTION: TextRole = TextRole {
+        size: text::SMALL,
+        tone: Tone::MUTED,
+    };
+    /// A control's name: Exposure, Profile, Black & White.
+    pub(in crate::app) const CONTROL_LABEL: TextRole = TextRole {
+        size: text::LABEL,
+        tone: Tone::LABEL,
+    };
+    /// A line under a control saying what it does or why it shows what it
+    /// does. It starts at the control column, so the label column holds
+    /// only labels, and is a step quieter than a label: as dim as small text
+    /// can be and still read on the panel.
+    pub(in crate::app) const HINT: TextRole = TextRole {
+        size: text::SMALL,
+        tone: Tone::MUTED,
+    };
+    /// A control's value: a slider's number, a drop-down's choice.
+    pub(in crate::app) const VALUE: TextRole = TextRole {
+        size: text::LABEL,
+        tone: Tone::TEXT,
+    };
+}
+
 /// Heights of rows and controls.
 pub(in crate::app) mod size {
     /// A list row: folders, presets, metadata fields.

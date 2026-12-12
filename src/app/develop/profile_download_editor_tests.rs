@@ -42,7 +42,7 @@ fn the_profile_menu_offers_community_profiles_only_for_covered_raw_cameras() {
         assert_eq!(
             labelled(
                 &menu,
-                crate::app::develop::panels::inspector::profile_offer_available()
+                crate::app::develop::panels::inspector::profile_offer_download()
             )
             .is_some(),
             expected,
@@ -68,7 +68,7 @@ fn the_community_offer_sits_under_the_profile_menu_dismisses_and_returns_from_th
         .expect("Profile menu");
     let offer = labelled(
         &tree,
-        crate::app::develop::panels::inspector::profile_offer_available(),
+        crate::app::develop::panels::inspector::profile_offer_download(),
     )
     .expect("the offer");
     let (menu, offer_at) = (profile.bounds().unwrap(), offer.bounds().unwrap());
@@ -95,7 +95,7 @@ fn the_community_offer_sits_under_the_profile_menu_dismisses_and_returns_from_th
     assert!(
         labelled(
             &tree,
-            crate::app::develop::panels::inspector::profile_offer_available()
+            crate::app::develop::panels::inspector::profile_offer_download()
         )
         .is_none()
     );
@@ -109,7 +109,7 @@ fn the_community_offer_sits_under_the_profile_menu_dismisses_and_returns_from_th
     assert!(
         labelled(
             &tree,
-            crate::app::develop::panels::inspector::profile_offer_available()
+            crate::app::develop::panels::inspector::profile_offer_download()
         )
         .is_some()
     );
@@ -138,7 +138,7 @@ fn a_running_community_download_shows_its_progress_and_cancels_from_the_offer() 
     assert!(
         labelled(
             &tree,
-            crate::app::develop::panels::inspector::profile_offer_available()
+            crate::app::develop::panels::inspector::profile_offer_download()
         )
         .is_some()
     );

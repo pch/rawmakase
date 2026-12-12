@@ -3,7 +3,7 @@
 //! install (credit shown first, nothing fetched until the user accepts), the result
 //! being computed, ready, or why there is none. The result arriving is not an edit.
 use super::lensfun::{accent_button, band, note, progress, small, title, warning};
-use super::{checkbox_row, control_row, subheading};
+use super::{control_row, subheading, subheading_tool_rect, switch_row};
 use crate::ai_denoise::State;
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::text;
@@ -45,29 +45,24 @@ pub(super) fn controls(
         // The setting stays as saved, and renders once the photo opens from its
         // original; nothing about it changes meanwhile.
         ui.add_enabled_ui(false, |ui| {
-            checkbox_row(ui, |ui| {
-                let mut on = r.ai_denoise.enabled;
-                ui.checkbox(&mut on, "AI Denoise")
-                    .on_disabled_hover_text(why);
-            });
+            let mut on = r.ai_denoise.enabled;
+            switch_row(ui, &mut on, "Enable AI Denoise", why);
         });
         status(ui, why);
         return None;
     }
-    checkbox_row(ui, |ui| {
-        let mut on = r.ai_denoise.enabled;
-        if ui
-            .checkbox(&mut on, "AI Denoise")
-            .on_hover_text(
-                "Denoise and demosaic the RAW with a neural network (RawNIND). Computed \
-                 once per photo, on this computer. Switching it on sets manual noise \
-                 reduction to 0.",
-            )
-            .changed()
-        {
-            r.switch_ai_denoise(on);
-        }
-    });
+    let mut on = r.ai_denoise.enabled;
+    switch_row(
+        ui,
+        &mut on,
+        "Enable AI Denoise",
+        "Denoise and demosaic the RAW with a neural network (RawNIND). Computed \
+         once per photo, on this computer. Switching it on sets manual noise \
+         reduction to 0.",
+    );
+    if on != r.ai_denoise.enabled {
+        r.switch_ai_denoise(on);
+    }
     ui.add_enabled_ui(r.ai_denoise.enabled, |ui| {
         crate::app::ui::widgets::setting_slider(
             ui,
@@ -171,14 +166,11 @@ fn links(ui: &mut egui::Ui) {
 
 /// The ⓘ beside the heading: the credit, from the manifest's one text.
 fn credit_button(ui: &mut egui::Ui, heading: egui::Rect) {
-    let size = egui::vec2(16., 16.);
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(
-            heading.right() - size.x - 4.,
-            heading.center().y - size.y / 2.,
-        ),
-        size,
-    );
+    // Centred where the other caption tools are, 7 points in from the column's
+    // end, and no wider than reaches it: `put` widens the panel for any part
+    // past it.
+    let rect =
+        egui::Rect::from_center_size(subheading_tool_rect(heading).center(), egui::vec2(14., 16.));
     let response = ui
         .put(
             rect,

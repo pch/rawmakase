@@ -16,17 +16,24 @@ pub(in crate::app::develop::panels::inspector) fn show(
     view: &mut ViewState,
     grading_document: u64,
 ) {
-    let mut switch = PanelSwitch::new(r, Panel::ColorGrading);
-    if switched_section(ui, step, "Color Grading", &mut switch.state, |ui, step| {
-        ui.push_id(grading_document, |ui| {
-            crate::app::develop::panels::color_grading::color_grading_ui(
-                ui,
-                step,
-                r,
-                &mut view.grading,
-            );
-        });
-    }) {
+    let mut switch = PanelSwitch::new(ui, r, Panel::ColorGrading);
+    if switched_section(
+        ui,
+        step,
+        "Color Grading",
+        &mut switch.state,
+        switch.edited,
+        |ui, step| {
+            ui.push_id(grading_document, |ui| {
+                crate::app::develop::panels::color_grading::color_grading_ui(
+                    ui,
+                    step,
+                    r,
+                    &mut view.grading,
+                );
+            });
+        },
+    ) {
         crate::model::color_grading::set_defaults(r, &Recipe::default());
     }
     switch.finish(r);
