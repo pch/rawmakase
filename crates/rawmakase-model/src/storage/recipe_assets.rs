@@ -162,17 +162,24 @@ impl Asset {
     /// `p` as stored: its normalized value, named by that value's bytes. A
     /// profile already normalized is kept as it is, shared.
     pub fn profile(p: &Arc<CameraProfile>) -> Self {
+        // The same profile in memory is named once: recipes share theirs, and
+        // naming one serializes all of it.
+        if let Some(named) = cache_named(p) {
+            return named;
+        }
         let value = if asset::is_normalized(p) {
             p.clone()
         } else {
             Arc::new(asset::normalized(p.as_ref().clone()))
         };
         let canonical = asset::canonical_bytes(&value);
-        Self {
+        let named = Self {
             id: asset_id(AssetKind::Profile, &canonical),
             value: AssetValue::Profile(value),
             canonical: Arc::new(canonical),
-        }
+        };
+        remember_named(p, &named);
+        named
     }
     /// `c` as stored. A calibration is stored as it is read.
     pub fn calibration(c: &Arc<Calibration>) -> Self {
@@ -526,6 +533,49 @@ impl WeakValue {
 struct Cache {
     weak: HashMap<String, WeakValue>,
     recent: VecDeque<(String, AssetValue)>,
+    /// Profiles in memory by address, with the asset each was named as.
+    named: HashMap<usize, Named>,
+}
+/// A profile [`Asset::profile`] named, while it and its stored value live.
+struct Named {
+    profile: Weak<CameraProfile>,
+    id: String,
+    value: Weak<CameraProfile>,
+    canonical: Arc<Vec<u8>>,
+}
+fn cache_named(p: &Arc<CameraProfile>) -> Option<Asset> {
+    let cache = cache();
+    let named = cache.named.get(&(Arc::as_ptr(p) as usize))?;
+    // An address reused by another profile is not the one named.
+    let profile = named.profile.upgrade()?;
+    if !Arc::ptr_eq(&profile, p) {
+        return None;
+    }
+    Some(Asset {
+        id: named.id.clone(),
+        value: AssetValue::Profile(named.value.upgrade()?),
+        canonical: named.canonical.clone(),
+    })
+}
+fn remember_named(p: &Arc<CameraProfile>, asset: &Asset) {
+    let AssetValue::Profile(value) = &asset.value else {
+        return;
+    };
+    let mut cache = cache();
+    if cache.named.len() >= 64 {
+        cache
+            .named
+            .retain(|_, n| n.profile.strong_count() > 0 && n.value.strong_count() > 0);
+    }
+    cache.named.insert(
+        Arc::as_ptr(p) as usize,
+        Named {
+            profile: Arc::downgrade(p),
+            id: asset.id.clone(),
+            value: Arc::downgrade(value),
+            canonical: asset.canonical.clone(),
+        },
+    );
 }
 fn cache() -> std::sync::MutexGuard<'static, Cache> {
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
@@ -571,6 +621,7 @@ pub fn clear_cache() {
     let mut cache = cache();
     cache.weak.clear();
     cache.recent.clear();
+    cache.named.clear();
 }
 
 #[cfg(test)]

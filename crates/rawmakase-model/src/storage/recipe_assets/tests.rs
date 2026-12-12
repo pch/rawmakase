@@ -223,3 +223,19 @@ fn concurrent_cold_reads_share_one_value() {
     });
     assert!(Arc::ptr_eq(&a, &b));
 }
+
+#[test]
+fn a_profile_in_memory_is_named_as_its_value() {
+    let p = unique_profile(0.0137);
+    let first = Asset::profile(&p);
+    let again = Asset::profile(&p);
+    let copy = Asset::profile(&Arc::new(p.as_ref().clone()));
+    assert_eq!(again.id, first.id);
+    assert_eq!(copy.id, first.id);
+    assert_eq!(again.canonical, first.canonical);
+    // Another profile at a freed address is named by its own value.
+    let id = first.id.clone();
+    drop((p, first, again, copy));
+    let other = Asset::profile(&unique_profile(0.0139));
+    assert_ne!(other.id, id);
+}
