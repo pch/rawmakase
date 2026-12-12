@@ -528,11 +528,18 @@ fn sidebar_header_actions_and_footer_layout() -> anyhow::Result<()> {
         "footer actions should sit above utility icons: {import_btn:?} vs {report_btn:?}"
     );
 
-    // In Develop without an open photo, Export… is disabled while Import… stays on.
+    // In Develop, Export… stays disabled until the full image is loaded
+    // (matching Develop's photo menu) while Import… stays enabled.
     e.core.module = Module::Develop;
+    let first_photo = e.core.library.as_ref().unwrap().shown()[0];
+    e.core.document.catalog_photo = Some(first_photo);
     let dev_tree = frame(&mut e, vec![]);
     assert!(!node(&dev_tree, "Import…").is_disabled());
     assert!(node(&dev_tree, "Export…").is_disabled());
+    e.core.document.set_image(blue_image());
+    let dev_ready_tree = frame(&mut e, vec![]);
+    assert!(!node(&dev_ready_tree, "Export…").is_disabled());
+    e.core.document.reset(None);
     e.core.module = Module::Library;
     let tree = frame(&mut e, vec![]);
 

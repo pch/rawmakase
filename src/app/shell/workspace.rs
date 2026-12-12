@@ -1798,10 +1798,10 @@ impl Editor {
                 let hidden = self.people_hides_photos();
                 let can_export = match self.core.module {
                     Module::Library => !hidden,
-                    Module::Develop => {
-                        self.core.document.catalog_photo.is_some()
-                            || self.core.document.path.is_some()
-                    }
+                    // Match Develop's photo menu: wait until the full image is
+                    // loaded so export_scope captures the open edit, not a
+                    // catalog-only fallback.
+                    Module::Develop => self.core.document.full().is_some(),
                 };
                 egui::Panel::bottom("library-export")
                     .frame(egui::Frame::new().inner_margin(egui::Margin {
