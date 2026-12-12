@@ -90,8 +90,8 @@ rawmakase-model = { path = "../rawmakase-model", version = "0.1.0", features = [
 rawmakase-pano = { path = "../rawmakase-pano", version = "0.1.0", features = ["test-support"] }
 rawmakase-extension = { path = "../rawmakase-extension", version = "0.1.0" }
 rawmakase-example = { path = "../../extensions/example", version = "0.1.0" }
-rawmakase-midi = { path = "../../extensions/midi", version = "0.12.1" }
-rawmakase-ai-masks = { path = "../../extensions/ai-masks", version = "0.12.1" }
+rawmakase-midi = { path = "../../extensions/midi", version = "0.13.0" }
+rawmakase-ai-masks = { path = "../../extensions/ai-masks", version = "0.13.0" }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 flate2.workspace = true
 tiff.workspace = true
