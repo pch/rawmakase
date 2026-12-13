@@ -8241,7 +8241,7 @@ fn compare_s_parked_loupe_does_not_wait_on_a_damaged_photo() -> Result<()> {
     for photo in library.session.photos().to_vec() {
         library
             .cache
-            .insert_thumb(photo.path.clone(), &image::RgbImage::new(300, 200));
+            .insert_thumb(photo.path, &image::RgbImage::new(300, 200));
     }
     library.sync_textures(&ctx);
     std::fs::write(&library.photo(ids[0]).unwrap().path, b"not a jpeg")?;
@@ -8923,7 +8923,7 @@ fn compare_s_lens_follows_the_camera_s_thumbnail_until_the_edit_is_drawn() -> Re
     for photo in library.session.photos().to_vec() {
         library
             .cache
-            .insert_thumb(photo.path.clone(), &image::RgbImage::new(300, 200));
+            .insert_thumb(photo.path, &image::RgbImage::new(300, 200));
     }
     library.sync_textures(&ctx);
     let mut zoom = crate::app::view::navigator::Zoom::default();

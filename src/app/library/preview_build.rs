@@ -1,5 +1,6 @@
 //! Build Standard-Sized Previews orchestration and progress bar UI (worker and
 //! queue state live in [`super::preview_build_worker`]).
+use super::people::placing;
 #[cfg(test)]
 use super::preview_build_worker::{
     Builder, Item, JPEG_LIMIT, Outcome, build_one, develop, item_recipe, needs_full, render,
@@ -33,7 +34,6 @@ use crate::raw_defaults::DevelopDefaults;
 #[cfg(test)]
 use crate::session::DEFAULT_STANDARD_SIZE;
 use eframe::egui::{self, Color32, Sense, Vec2};
-use rawmakase_app::app::library::people::placing;
 #[cfg(test)]
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
@@ -492,27 +492,39 @@ impl Editor {
         let Some(library) = self.core.library.as_ref() else {
             return;
         };
-        let jobs = wants
-            .into_iter()
-            .filter(|w| library.photo(w.photo).is_some_and(|p| p.path == w.path))
-            .filter_map(|wanted| {
-                let record = library.session.catalog().edit_record(wanted.photo).ok()?;
-                let now = identity(
-                    &record,
-                    self.core.raw_defaults(),
-                    self.core.profile_library(),
-                    self.core.session.demosaic,
-                );
-                (now == wanted.identity).then(|| placing::Job {
+        let mut jobs = Vec::new();
+        let mut unreadable = Vec::new();
+        let mut stale = Vec::new();
+        for wanted in wants {
+            if !library
+                .photo(wanted.photo)
+                .is_some_and(|p| p.path == wanted.path)
+            {
+                continue;
+            }
+            let Ok(record) = library.session.catalog().edit_record(wanted.photo) else {
+                unreadable.push(wanted);
+                continue;
+            };
+            let now = identity(
+                &record,
+                self.core.raw_defaults(),
+                self.core.profile_library(),
+                self.core.session.demosaic,
+            );
+            if now == wanted.identity {
+                jobs.push(placing::Job {
                     wanted,
                     record,
                     defaults: self.core.raw_defaults().clone(),
                     libraries: self.core.libraries.clone(),
-                })
-            })
-            .collect();
+                });
+            } else {
+                stale.push(wanted.photo);
+            }
+        }
         if let Some(mut host) = self.library_host() {
-            host.place_faces(jobs);
+            host.place_faces(jobs, unreadable, stale);
         }
     }
 

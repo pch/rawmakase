@@ -512,11 +512,11 @@ impl<
                     }
                     let placed = match shows {
                         Some(p) => Some(
-                            magnifier.place_showing(ui, p, read.frame, room, scale, minimap, &eyes),
+                            magnifier.place_showing(ui, p, target.at, room, scale, minimap, &eyes),
                         ),
                         None => {
                             let hover = pointer.filter(|_| pointer_on_photo);
-                            magnifier.place(ui, hover, read.frame, room, scale, minimap, &eyes)
+                            magnifier.place(ui, hover, target.at, room, scale, minimap, &eyes)
                         }
                     };
                     if let Some(placed) = &placed {
@@ -571,7 +571,7 @@ impl<
             magnifier.wait(ui, view, minimap, people);
             return true;
         }
-        let placed = magnifier.place_showing(ui, pointer, read.frame, view, scale, minimap, &eyes);
+        let placed = magnifier.place_showing(ui, pointer, target.at, view, scale, minimap, &eyes);
         let level = magnifier.level_showing(&placed, scale);
         self.paint_hover_lens(ui, &target, &read, &placed, level);
         true
@@ -600,20 +600,10 @@ impl<
             .as_ref()
             .filter(|t| t.pass == pass && t.under == Under::Filmstrip)
     }
-    /// What Track Eyes shows of `target`'s photo, read as `read`: as fractions
-    /// of the image read, which for a RAW's camera preview reaches beyond the
-    /// edit's crop that is drawn.
+    /// What Track Eyes shows of `target`'s photo, read as `read`, as fractions
+    /// of the thumbnail drawn (`target.at`).
     fn hover_lens_eyes(&mut self, magnifier: &Magnifier, target: &Target, read: &Read) -> Eyes {
-        let eyes = self.library_magnifier_eyes(
-            magnifier.tracks_eyes(),
-            target.id,
-            target.at,
-            read.shows(),
-        );
-        match &read.stand_in {
-            Some((framing, _)) => eyes.within(framing.crop),
-            None => eyes,
-        }
+        self.library_magnifier_eyes(magnifier.tracks_eyes(), target.id, target.at, read.shows())
     }
     /// Where the pixels of `target`'s photo come from, and its size, once
     /// known: its 1:1 preview, looked up by the editor on the next frame, and

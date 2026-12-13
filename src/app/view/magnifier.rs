@@ -253,31 +253,6 @@ impl Eyes {
     fn offered(&self) -> bool {
         *self != Eyes::Off
     }
-    /// The eyes placed on a part of a larger image, `[left, top, right,
-    /// bottom]` as fractions of it, placed on the whole of it instead.
-    pub(in crate::app) fn within(self, [l, t, r, b]: [f32; 4]) -> Self {
-        match self {
-            Eyes::Found { photo, at, main } => Eyes::Found {
-                photo,
-                at: at
-                    .into_iter()
-                    .map(
-                        |Eye {
-                             at: [x, y],
-                             face,
-                             id,
-                         }| Eye {
-                            at: [l + x * (r - l), t + y * (b - t)],
-                            face: face * (r - l),
-                            id,
-                        },
-                    )
-                    .collect(),
-                main,
-            },
-            eyes => eyes,
-        }
-    }
 }
 
 /// Whether the magnifier is shown, and at what level.
@@ -3783,7 +3758,7 @@ mod tests {
             // saying the longest reason it gives.
             (
                 "magnifier_eyes_top",
-                Eyes::Missing(rawmakase_app::app::library::people::placing::UNREADABLE),
+                Eyes::Missing(crate::app::library::people::placing::UNREADABLE),
                 [0.5, 0.25],
                 false,
             ),

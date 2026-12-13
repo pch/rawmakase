@@ -25,6 +25,14 @@ const STAMP_AGE: f64 = 0.5;
 #[derive(Debug, Default)]
 pub(super) struct Stamps(HashMap<PhotoId, (u64, f64)>);
 
+impl Stamps {
+    /// Drops the cached edit stamp of photo `id`, so the next read queries the
+    /// catalog at once.
+    pub(super) fn forget(&mut self, id: PhotoId) {
+        self.0.remove(&id);
+    }
+}
+
 impl<
     C: std::ops::DerefMut<Target = super::LibraryCore>,
     U: std::ops::DerefMut<Target = super::LibraryUi>,

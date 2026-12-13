@@ -71,7 +71,7 @@ pub struct Turn {
 }
 impl Turn {
     /// `image` turned and flipped.
-    pub fn apply(self, image: image::RgbImage) -> image::RgbImage {
+    fn apply(self, image: image::RgbImage) -> image::RgbImage {
         use image::imageops;
         let mut image = match self.quarters % 4 {
             1 => imageops::rotate90(&image),

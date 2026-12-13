@@ -3685,8 +3685,8 @@ fn the_magnifier_places_eyes_through_the_edit() -> Result<()> {
 /// pixels isn't placed, and the loupe says why.
 #[test]
 fn the_magnifier_places_eyes_only_through_the_edit_rendered() -> Result<()> {
+    use super::placing::NOT_MEASURED;
     use crate::app::view::magnifier::Eyes;
-    use rawmakase_app::app::library::people::placing::NOT_MEASURED;
     let (_d, path, id) = catalog_of_two_faces()?;
     let ctx = egui::Context::default();
     let mut e = editor_of(&path, &ctx)?;
@@ -3703,6 +3703,19 @@ fn the_magnifier_places_eyes_only_through_the_edit_rendered() -> Result<()> {
     upright.upright.mode = crate::model::transform::UprightMode::Vertical;
     let now = edit_photo(&mut e, id, &upright)?;
     assert_ne!(before, now);
+    // A stale cached 1:1 lookup for the older identity is dropped when
+    // place_faces sees the photo's edit has moved on.
+    e.library_host().unwrap().set_hover_one_to_one(
+        id,
+        crate::app::library::compare::OneToOne {
+            stamp: 0,
+            path,
+            identity: before.clone(),
+            stored: true,
+            framing: None,
+            dimensions: None,
+        },
+    );
     for _ in 0..20 {
         assert_eq!(
             e.library_host().unwrap().library_magnifier_eyes(
@@ -3717,6 +3730,15 @@ fn the_magnifier_places_eyes_only_through_the_edit_rendered() -> Result<()> {
         e.place_faces();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    assert!(
+        e.library_host()
+            .unwrap()
+            .ui
+            .hover_lens
+            .found_photo()
+            .is_none(),
+        "stale 1:1 lookup is invalidated so the view resolves the current edit"
+    );
     assert_eq!(
         eyes_over_render(&mut e, id, shown, &now),
         Eyes::Missing(NOT_MEASURED)

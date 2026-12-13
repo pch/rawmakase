@@ -4,7 +4,6 @@
 //! ([`worker`]); the frontend shows them in the People view and over the Loupe.
 //! Naming, confirming, rejecting, merging and removing people are each one step for
 //! Undo ([`PeopleCommand`]).
-pub mod placing;
 mod scan;
 mod worker;
 

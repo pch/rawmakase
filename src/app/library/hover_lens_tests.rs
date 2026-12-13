@@ -116,7 +116,7 @@ impl Frames {
         for photo in library.session.photos().to_vec() {
             library
                 .cache
-                .insert_thumb(photo.path.clone(), &image::RgbImage::new(300, 200));
+                .insert_thumb(photo.path, &image::RgbImage::new(300, 200));
         }
         library.sync_textures(&self.ctx);
         self.frame(library, egui::Pos2::ZERO);
@@ -315,6 +315,39 @@ fn the_grid_magnifies_a_raw_s_camera_preview_through_its_crop() -> Result<()> {
     frames.frame(&mut library, over_b);
     assert!(!library.ui.hover_lens.regions.holds());
     assert!(library.ui.hover_lens.shown.is_none());
+    Ok(())
+}
+
+/// Parked Track Pointer over a cropped RAW standing in with its camera preview
+/// aims at the centre of the edit's crop (`target.at`) when stepped to without
+/// hovering, not the centre of the uncropped camera preview (`read.frame`).
+#[test]
+fn parked_track_pointer_defaults_to_crop_centre_of_camera_preview() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Track);
+    let (_directory, mut library, _cache) = catalog(&["a.dng"], &frames.ctx)?;
+    let ids = ids(&library);
+    frames.previews(&mut library);
+    library
+        .cache
+        .insert_edited(ids[0], &image::RgbImage::new(150, 200));
+    library.sync_textures(&frames.ctx);
+    library.select(Some(ids[0]));
+    // Pointer stays off the thumbnail: Track Pointer defaults to the crop's centre.
+    frames.frame(&mut library, egui::Pos2::ZERO);
+    let cropped = Framing {
+        crop: [0.5, 0., 1., 1.],
+        ..Framing::default()
+    };
+    found(&mut library, cropped, false);
+    frames.settle(&mut library, egui::Pos2::ZERO);
+    // The centre of the right-half crop is x = 0.75 in the uncropped preview.
+    let c = centre(&library);
+    assert!(
+        (c[0] - 0.75).abs() < 0.05 && (c[1] - 0.5).abs() < 0.05,
+        "expected crop centre (0.75, 0.5) in uncropped preview, got {c:?}"
+    );
     Ok(())
 }
 
@@ -1066,9 +1099,7 @@ fn library_shot(
             let mut library = Library::load(&catalog, ctx.clone()).unwrap();
             library.wait_for_availability();
             for photo in library.session.photos().to_vec() {
-                library
-                    .cache
-                    .insert_thumb(photo.path.clone(), &rings([360, 240]));
+                library.cache.insert_thumb(photo.path, &rings([360, 240]));
             }
             library.ui.hover_lens.regions =
                 Regions::with_previews(crate::app::shell::host::noop_wake(), Previews::new(&cache));

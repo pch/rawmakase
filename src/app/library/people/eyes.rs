@@ -4,9 +4,9 @@
 //! face come first are `rawmakase_faces::eyes`'s.
 use super::super::compare::Framing;
 use super::super::{LibraryCore, LibraryHost, LibraryUi};
+use super::placing::{Job, Placed, Placing, Wanted};
 use crate::app::view::magnifier::{Eye, Eyes};
 use crate::catalog::PhotoId;
-use rawmakase_app::app::library::people::placing::{Job, Placed, Placing, Wanted};
 use std::ops::DerefMut;
 
 /// What a view of the Library's own shows of a photo, which its faces are
@@ -22,7 +22,7 @@ pub(in crate::app) enum Shows<'a> {
     Framed(Framing),
     /// A stored render of the photo's edit, which its preview identity names:
     /// faces are placed through the edit as it was rendered
-    /// ([`rawmakase_app::app::library::people::placing`]).
+    /// ([`super::placing`]).
     Rendered(&'a str),
     /// Nothing faces can be placed on, for the reason given.
     Unplaced(&'static str),
@@ -187,11 +187,30 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
             .map_or_else(Vec::new, Placing::take_wants)
     }
 
-    /// Works out the geometry of the renders `jobs` capture.
-    pub(in crate::app) fn place_faces(&mut self, jobs: Vec<Job>) {
-        let placing = self.placing();
-        for job in jobs {
-            placing.submit(job);
+    /// Works out the geometry of the renders `jobs` capture, records
+    /// `unreadable` renders whose edits couldn't be read, and drops stale
+    /// cached 1:1 lookups for `stale` photos whose edit identity has moved on.
+    pub(in crate::app) fn place_faces(
+        &mut self,
+        jobs: Vec<Job>,
+        unreadable: Vec<Wanted>,
+        stale: Vec<PhotoId>,
+    ) {
+        if !jobs.is_empty() || !unreadable.is_empty() {
+            let placing = self.placing();
+            for job in jobs {
+                placing.submit(job);
+            }
+            for wanted in unreadable {
+                placing.unreadable(wanted);
+            }
+        }
+        for id in stale {
+            self.ui.stamps.forget(id);
+            self.ui.compare.one_to_one.remove(&id);
+            if self.ui.hover_lens.found_photo() == Some(id) {
+                self.ui.hover_lens.forget_one_to_one();
+            }
         }
     }
 }

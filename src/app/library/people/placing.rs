@@ -1,7 +1,7 @@
 //! Where a photo's edit puts the faces found in it, for the Library's own views
 //! (the grid, Survey, the filmstrip and Compare), which show a stored render of
 //! the edit rather than developing the photo. Faces are found in the photo's
-//! embedded preview, upright and uncropped ([People](../../../../../../docs/people.md));
+//! embedded preview, upright and uncropped ([People](../../../../docs/people.md));
 //! a render crops, straightens, turns, transforms and corrects the lens, and
 //! [`EditGeometry`] maps their points through all of it, as Develop maps the open
 //! photo's.
@@ -21,7 +21,7 @@
 //! The thread ends at exit after the photo it is on ([`Placing::stop`]); a
 //! photo whose header can't be read is opened whole, so that wait is at most
 //! one file's read.
-use crate::app::worker::latest::Latest;
+use crate::app::worker::Latest;
 use crate::camera_data::Metadata;
 use crate::catalog::PhotoId;
 use crate::develop::ViewMapping;
@@ -48,23 +48,23 @@ const UNREADABLE_FOR: std::time::Duration = std::time::Duration::from_secs(30);
 /// Why faces can't be placed on a render whose edit still needs the photo's
 /// pixels measured (a copied Straighten Auto, or Upright without its
 /// analysis): Develop measures them once the photo is open.
-pub const NOT_MEASURED: &str = "Not measured: eyes show in Develop";
+pub(in crate::app) const NOT_MEASURED: &str = "Not measured: eyes show in Develop";
 /// Why faces can't be placed on a render whose photo or edit can't be read.
-pub const UNREADABLE: &str = "Edit unreadable: eyes show in Develop";
+pub(in crate::app) const UNREADABLE: &str = "Edit unreadable: eyes show in Develop";
 
 /// A stored render of photo `photo`, at `path`, of the edit its preview
-/// `identity` names ([`super::super::preview_build_worker::identity`]).
+/// `identity` names ([`rawmakase_app::app::library::preview_build_worker::identity`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Wanted {
-    pub photo: PhotoId,
-    pub path: PathBuf,
-    pub identity: String,
+pub(in crate::app) struct Wanted {
+    pub(in crate::app) photo: PhotoId,
+    pub(in crate::app) path: PathBuf,
+    pub(in crate::app) identity: String,
 }
 
 /// What a render's geometry depends on: the photo's metadata and its edit as
 /// the render resolved it.
 #[derive(Debug)]
-pub struct EditGeometry {
+pub(in crate::app) struct EditGeometry {
     metadata: Metadata,
     recipe: Recipe,
 }
@@ -72,14 +72,14 @@ impl EditGeometry {
     /// Where a point of the photo is in the render: from image space (the
     /// camera's default crop, turned upright) to fractions of the rendered
     /// view.
-    pub fn mapping(&self) -> ViewMapping<'_> {
+    pub(in crate::app) fn mapping(&self) -> ViewMapping<'_> {
         ViewMapping::for_metadata(&self.metadata, &self.recipe)
     }
 }
 
 /// Whether the faces can be placed on a render, and how.
 #[derive(Clone, Debug)]
-pub enum Placed {
+pub(in crate::app) enum Placed {
     Ready(Arc<EditGeometry>),
     /// They can't, for the reason given.
     Unplaced(&'static str),
@@ -87,11 +87,11 @@ pub enum Placed {
 
 /// A render's geometry to work out, with what it needs captured on the UI
 /// thread, as the render's own build captures them.
-pub struct Job {
-    pub wanted: Wanted,
-    pub record: EditRecord,
-    pub defaults: Arc<DevelopDefaults>,
-    pub libraries: Libraries,
+pub(in crate::app) struct Job {
+    pub(in crate::app) wanted: Wanted,
+    pub(in crate::app) record: EditRecord,
+    pub(in crate::app) defaults: Arc<DevelopDefaults>,
+    pub(in crate::app) libraries: Libraries,
 }
 
 /// A job as submitted: `renewals` counts the files saved again before it, so
@@ -102,7 +102,7 @@ struct Stamped {
 }
 
 /// The renders' geometry, worked out on a thread of its own.
-pub struct Placing {
+pub(in crate::app) struct Placing {
     worker: Latest<Stamped>,
     done: Receiver<(Wanted, u64, Placed)>,
     /// Answers, newest last, with when an [`UNREADABLE`] one is worked out
@@ -126,12 +126,12 @@ pub struct Placing {
 }
 
 impl Placing {
-    pub fn start(wake: crate::catalog_session::Wake) -> Self {
+    pub(in crate::app) fn start(wake: rawmakase_app::catalog_session::Wake) -> Self {
         Self::with(wake, geometry)
     }
 
     fn with(
-        wake: crate::catalog_session::Wake,
+        wake: rawmakase_app::catalog_session::Wake,
         work: fn(&Job) -> anyhow::Result<Option<EditGeometry>>,
     ) -> Self {
         let (tx, done) = channel();
@@ -167,7 +167,7 @@ impl Placing {
 
     /// The geometry of render `wanted`, once worked out; until then `None`,
     /// and it is wanted.
-    pub fn get(&mut self, wanted: &Wanted) -> Option<Placed> {
+    pub(in crate::app) fn get(&mut self, wanted: &Wanted) -> Option<Placed> {
         self.poll();
         let now = std::time::Instant::now();
         self.kept
@@ -182,13 +182,13 @@ impl Placing {
     }
 
     /// The renders wanted since this was last called.
-    pub fn take_wants(&mut self) -> Vec<Wanted> {
+    pub(in crate::app) fn take_wants(&mut self) -> Vec<Wanted> {
         std::mem::take(&mut self.wants)
     }
 
     /// Works out `job`'s render. A job still waiting in its lane gives way, and
     /// is wanted again the next time a view looks it up.
-    pub fn submit(&mut self, job: Job) {
+    pub(in crate::app) fn submit(&mut self, job: Job) {
         if self.is_asked(&job.wanted) {
             return;
         }
@@ -202,10 +202,24 @@ impl Placing {
         }
     }
 
+    /// Records that render `wanted`'s edit couldn't be read before a job was
+    /// submitted, so views stop waiting on it until [`UNREADABLE_FOR`] passes.
+    pub(in crate::app) fn unreadable(&mut self, wanted: Wanted) {
+        self.asked.retain(|(w, _)| *w != wanted);
+        self.wants.retain(|w| *w != wanted);
+        self.kept.retain(|(w, ..)| *w != wanted);
+        let again = std::time::Instant::now() + self.unreadable_for;
+        self.kept
+            .push_back((wanted, Placed::Unplaced(UNREADABLE), Some(again)));
+        while self.kept.len() > KEPT {
+            self.kept.pop_front();
+        }
+    }
+
     /// Forgets the geometry of the renders of the file at `path`, saved again
     /// by another program: their metadata may have changed, though their
     /// identities haven't. They are worked out again when next looked up.
-    pub fn renew(&mut self, path: &std::path::Path) {
+    pub(in crate::app) fn renew(&mut self, path: &std::path::Path) {
         self.renewals += 1;
         self.renewed.retain(|(p, _)| p != path);
         self.renewed.push((path.to_path_buf(), self.renewals));
@@ -236,7 +250,7 @@ impl Placing {
     }
 
     /// Stops the thread at exit, after the photo it is on.
-    pub fn stop(&mut self) -> crate::app::task::lifecycle::Stopping {
+    pub(in crate::app) fn stop(&mut self) -> rawmakase_app::app::task::lifecycle::Stopping {
         self.worker.stop()
     }
 }
@@ -483,6 +497,28 @@ mod tests {
             })
             .collect();
         assert_eq!(reasons, [UNREADABLE, UNREADABLE, NOT_MEASURED]);
+        placing.stop();
+    }
+
+    /// A render whose edit couldn't be read before submission is recorded as
+    /// unreadable at once (stopping the wait), and wanted again once
+    /// `unreadable_for` has passed.
+    #[test]
+    fn unreadable_records_unplaced_until_retry_window() {
+        let mut placing = Placing::with(Arc::new(|| {}), |_| Ok(None));
+        placing.unreadable_for = Duration::from_millis(50);
+        let wanted = job(1).wanted;
+        assert!(placing.get(&wanted).is_none());
+        assert_eq!(placing.take_wants(), std::slice::from_ref(&wanted));
+        placing.unreadable(wanted.clone());
+        assert!(matches!(
+            placing.get(&wanted),
+            Some(Placed::Unplaced(UNREADABLE))
+        ));
+        assert!(placing.take_wants().is_empty());
+        std::thread::sleep(Duration::from_millis(70));
+        assert!(placing.get(&wanted).is_none());
+        assert_eq!(placing.take_wants(), std::slice::from_ref(&wanted));
         placing.stop();
     }
 }

@@ -795,9 +795,11 @@ impl<
             .as_deref_mut()
             .filter(|m| zoomable && !strip_other && !(m.follows() && response.dragged()))
         {
+            let source =
+                super::zoom::Source::stored_or_file(stored.as_deref().filter(|_| !available));
             let size = regions
                 .full
-                .filter(|_| regions.photo == Some(photo.id))
+                .filter(|_| regions.reads(photo.id, &photo.path, &source))
                 .or(lib_ui.loupe.full.map(|(w, h)| [w, h]));
             // The wheel over the lens sets its level, at any zoom: the Loupe pans
             // by drag alone. Until the photo shows and its size is known, the
@@ -827,20 +829,16 @@ impl<
                             (x as f32 + w as f32 / 2.) / size[0] as f32,
                             (y as f32 + h as f32 / 2.) / size[1] as f32,
                         ];
-                        let source = super::zoom::Source::stored_or_file(
-                            stored.as_deref().filter(|_| !available),
-                        );
                         regions.request_lens(photo.id, &photo.path, &source, centre, [w, h]);
                         gpu.prune_zoom(regions);
                         let [fw, fh] = size.map(|v| v as f32);
-                        let sharp = regions
-                            .lens
-                            .as_mut()
-                            .filter(|_| regions.photo == Some(photo.id))
-                            .and_then(|(buf, [rx, ry, rw, rh])| {
+                        let reads = regions.reads(photo.id, &photo.path, &source);
+                        let sharp = regions.lens.as_mut().filter(|_| reads).and_then(
+                            |(buf, [rx, ry, rw, rh])| {
                                 let t = gpu.lens_texture(ui.ctx(), buf)?;
                                 Some((t.id(), [*rx * fw, *ry * fh, *rw * fw, *rh * fh]))
-                            });
+                            },
+                        );
                         let preview = texture.as_ref().map(|t| t.id());
                         crate::app::view::magnifier::paint_lens(ui, &lens, sharp, preview, size);
                     }

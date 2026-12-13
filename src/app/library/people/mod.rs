@@ -9,6 +9,7 @@
 mod boxes;
 mod crops;
 mod eyes;
+pub(in crate::app) mod placing;
 mod view;
 
 pub(in crate::app) use eyes::Shows;
@@ -31,7 +32,7 @@ pub(in crate::app::library) struct PeopleUi {
     crops: Option<crops::Crops>,
     /// The geometry of the edits the Library's views show rendered, which
     /// Track Eyes places faces through, worked out on a thread of its own.
-    placing: Option<rawmakase_app::app::library::people::placing::Placing>,
+    placing: Option<placing::Placing>,
 }
 
 impl LibraryUi {
