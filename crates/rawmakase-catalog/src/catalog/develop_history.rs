@@ -261,6 +261,20 @@ pub(super) fn decode(data: &[u8], source: &dyn AssetSource) -> Result<Option<Sav
     recipe_assets::reading(source, utf8, || parse(&text))
 }
 
+/// A History as [`Catalog::history_data`] gives it, read on any thread with its
+/// references resolved through `source` ([`Catalog::asset_source`]).
+pub fn decode_history(data: &[u8], source: &dyn AssetSource) -> StoredHistory {
+    stored(decode(data, source))
+}
+
+fn stored(decoded: Result<Option<SavedHistory>>) -> StoredHistory {
+    match decoded {
+        Ok(Some(history)) => StoredHistory::Saved(Box::new(history)),
+        Ok(None) => StoredHistory::Newer,
+        Err(e) => StoredHistory::Unreadable(format!("{e:#}")),
+    }
+}
+
 impl Catalog {
     /// What is stored of the photo's Develop History, in one read: none, the
     /// History, one from a newer release, or one that can't be read and why.
@@ -279,10 +293,14 @@ impl Catalog {
             return StoredHistory::None;
         };
         let source = super::recipe_assets::ReadsSource(&self.db);
-        match decode(&data, &source) {
-            Ok(Some(history)) => StoredHistory::Saved(Box::new(history)),
-            Ok(None) => StoredHistory::Newer,
-            Err(e) => StoredHistory::Unreadable(format!("{e:#}")),
-        }
+        stored(decode(&data, &source))
+    }
+    /// The photo's History as stored, unread, to read with [`decode_history`] and
+    /// to tell whether it changed since.
+    pub fn history_data(&self, id: PhotoId) -> Result<Option<Vec<u8>>> {
+        self.db.read_optional(
+            sql!("SELECT data FROM develop_history WHERE photo=?"),
+            &[&id],
+        )
     }
 }

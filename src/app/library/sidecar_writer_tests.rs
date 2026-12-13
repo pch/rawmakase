@@ -325,7 +325,7 @@ fn read_metadata_from_files_waits_for_in_flight_write_and_produces_no_echo_write
 
     enable_auto(&mut e)?;
     let lib = e.core.library.as_mut().unwrap();
-    lib.read_metadata_from_files(&[a])?;
+    lib.read_metadata_from_files(&[a], Default::default(), Default::default())?;
     wait_until(
         || {
             let lib = e.core.library.as_mut().unwrap();

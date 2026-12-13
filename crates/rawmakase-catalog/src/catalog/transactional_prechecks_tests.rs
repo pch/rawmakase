@@ -787,3 +787,68 @@ fn add_folder_and_remove_folders_serialize_with_concurrent_writer() -> Result<()
     assert_eq!(result?.len(), 1);
     Ok(())
 }
+
+/// A read's write takes the write lock before it checks each photo's edit:
+/// another window saving a photo in between makes that photo skipped and
+/// listed, not the whole read fail on a stale snapshot.
+#[test]
+fn read_metadata_edits_serialize_with_concurrent_writer() -> Result<()> {
+    let (_dir, catalog_path, _folder, photos) = catalog(&["a.ARW", "b.ARW"])?;
+    let (a, file_a) = photos[0].clone();
+    let (b, file_b) = photos[1].clone();
+    let source_a = Identity::read(&file_a)?;
+    let cat = Catalog::open(&catalog_path)?;
+    let states: std::collections::HashMap<_, _> =
+        [(a, cat.edit_state(a)?), (b, cat.edit_state(b)?)].into();
+    let (hit_busy, result) = run_against_immediate_blocker(
+        &catalog_path,
+        cat,
+        move |tx| write_edit_in_tx(tx, a, &source_a, 2.5),
+        move |cat| {
+            let sources = [Identity::read(&file_a)?, Identity::read(&file_b)?];
+            let read = recipe(0.5);
+            let export = ExportOptions::default();
+            let edits: Vec<_> = [(a, &file_a), (b, &file_b)]
+                .into_iter()
+                .zip(&sources)
+                .map(|((id, file), source)| EditToSave {
+                    id,
+                    original: file.into(),
+                    source,
+                    recipe: &read,
+                    export: &export,
+                    history: HistoryUpdate::Keep,
+                })
+                .collect();
+            let reads = vec![
+                (a, file_a.clone(), FileMetadata::default()),
+                (b, file_b.clone(), FileMetadata::default()),
+            ];
+            cat.apply_file_metadata_with_edits(
+                &reads,
+                &[],
+                Merge::Overwrite,
+                None,
+                edits
+                    .iter()
+                    .map(crate::catalog::PreparedEdit::new)
+                    .collect::<Result<_>>()?,
+                &states,
+            )
+        },
+    )?;
+    assert!(
+        hit_busy,
+        "the read's write must wait for the lock: {:?}",
+        result.as_ref().err()
+    );
+    let (report, _) = result?;
+    assert_eq!(report.changed, [photos[0].1.clone()]);
+    let check = Catalog::open(&catalog_path)?;
+    let exposure = |id, file: &Path| -> Result<f32> {
+        Ok(check.load_edit(id, file)?.unwrap().recipe.exposure)
+    };
+    assert_eq!(exposure(a, &photos[0].1)?, 2.5);
+    assert_eq!(exposure(b, &photos[1].1)?, 0.5);
+    Ok(())
+}

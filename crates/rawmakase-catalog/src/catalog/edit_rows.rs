@@ -25,11 +25,11 @@ use anyhow::{Result, ensure};
 /// A change to one photo's edit, checked and ready to write. Only
 /// [`PreparedChange::check_stored`] and [`CheckedNew`] make one, so nothing
 /// unchecked is written.
-pub(super) struct CheckedChange<'a> {
+pub(super) struct CheckedChange {
     id: PhotoId,
-    save: Option<Checked<'a>>,
+    save: Option<Checked>,
 }
-impl CheckedChange<'_> {
+impl CheckedChange {
     /// Notes that the change committed: its mask rasters, profiles and
     /// calibrations are stored.
     pub(super) fn committed(&self) {
@@ -44,20 +44,27 @@ impl CheckedChange<'_> {
 /// checked outside the database transaction. Call
 /// [`PreparedChange::check_stored`] inside a write transaction to verify the
 /// stored edit before writing, without doing any file I/O under the write lock.
-pub(super) struct PreparedChange<'a> {
+pub(super) struct PreparedChange {
     id: PhotoId,
     /// The original's identity as read from disk before the transaction.
     now: Identity,
-    save: Option<Checked<'a>>,
+    save: Option<Checked>,
 }
-impl<'a> PreparedChange<'a> {
+impl PreparedChange {
     pub(super) fn id(&self) -> PhotoId {
         self.id
+    }
+    /// The ids of the profiles and calibrations the edit stores.
+    pub(super) fn asset_ids(&self) -> Vec<String> {
+        self.save
+            .iter()
+            .flat_map(|s| s.recipe_assets.iter().map(|a| a.id.clone()))
+            .collect()
     }
     /// Verifies inside `w`'s transaction that any existing saved edit for this
     /// photo was saved for the same photo and can be read by this release,
     /// resolving stored profile and calibration references through `w`.
-    pub(super) fn check_stored(self, w: &Write<'_>) -> Result<CheckedChange<'a>> {
+    pub(super) fn check_stored(self, w: &Write<'_>) -> Result<CheckedChange> {
         let record = super::edit_records::edit_record(
             w,
             self.id,
@@ -72,13 +79,14 @@ impl<'a> PreparedChange<'a> {
 }
 
 /// A validated edit, as its rows store it.
-struct Checked<'a> {
+struct Checked {
     recipe: String,
     export: String,
     identity: String,
     /// Spots and masks, `None` without any.
     local: Option<String>,
-    history: HistoryUpdate<'a>,
+    /// Whether the History is replaced (by `history_data`, none when empty).
+    replaces_history: bool,
     /// A replaced History with steps, as stored.
     history_data: Option<Vec<u8>>,
     /// The mask rasters the recipe and a replaced History refer to.
@@ -89,10 +97,10 @@ struct Checked<'a> {
 
 /// The edit of a photo that the same transaction adds, checked as a save is,
 /// with no saved edit to replace. Only [`Catalog::check_new_edit`] makes one.
-pub(super) struct CheckedNew(Checked<'static>);
+pub(super) struct CheckedNew(Checked);
 impl CheckedNew {
     /// The change that writes it for photo `id`, once the photo is inserted.
-    pub(super) fn change(self, id: PhotoId) -> CheckedChange<'static> {
+    pub(super) fn change(self, id: PhotoId) -> CheckedChange {
         CheckedChange {
             id,
             save: Some(self.0),
@@ -108,32 +116,8 @@ impl Catalog {
     /// identity stands in for it ([`Original`]). The stored-edit protection
     /// check itself runs inside the write transaction via
     /// [`PreparedChange::check_stored`].
-    pub(super) fn prepare_edit<'a>(
-        &self,
-        change: &EditChange<'_, 'a>,
-    ) -> Result<PreparedChange<'a>> {
-        let e = match change {
-            EditChange::Clear(e) => {
-                let now = check_original_file(e.original, e.source, "cleared")?;
-                return Ok(PreparedChange {
-                    id: e.id,
-                    now,
-                    save: None,
-                });
-            }
-            EditChange::Save(e) => e,
-        };
-        let now = check_original_file(e.original, e.source, "saved")?;
-        // Stored for the file as it is, so a new modification time alone
-        // (issue #870) is taken up by the next save. For a photo whose original
-        // is absent, that is the identity recorded for its editable preview: an
-        // ordinary one, which older releases read as they always have.
-        let save = self.checked(&now, e.recipe, e.export, e.history)?;
-        Ok(PreparedChange {
-            id: e.id,
-            now,
-            save: Some(save),
-        })
+    pub(super) fn prepare_edit(&self, change: &EditChange<'_, '_>) -> Result<PreparedChange> {
+        prepare(change)
     }
     /// Checks the edit of a photo not yet in the catalog, as [`Self::prepare_edit`]
     /// checks a save, for the file `identity` names: the one the edit was
@@ -144,52 +128,95 @@ impl Catalog {
         recipe: &Recipe,
         export: &ExportOptions,
     ) -> Result<CheckedNew> {
-        Ok(CheckedNew(self.checked(
+        Ok(CheckedNew(checked(
             identity,
             recipe,
             export,
             HistoryUpdate::Keep,
         )?))
     }
-    /// A valid edit for the file `identity` names, as its rows store it.
-    fn checked<'a>(
-        &self,
-        identity: &Identity,
-        recipe: &Recipe,
-        export: &ExportOptions,
-        history: HistoryUpdate<'a>,
-    ) -> Result<Checked<'a>> {
-        recipe.validate()?;
-        export.validate()?;
-        let (saved, local) = recipe.split_local();
-        let history_ids = match history {
-            HistoryUpdate::Replace(h) => h.mask_asset_ids(),
-            HistoryUpdate::Keep => Default::default(),
-        };
-        let assets = self.assets_of(recipe.mask_asset_ids().chain(history_ids))?;
-        // The recipe and every History state in the catalog's stored form, each
-        // profile and calibration stored once.
-        let mut storer = crate::model::stored_recipe::Storer::new();
-        let stored = storer.to_stored(&saved).to_text();
-        let history_data = match history {
-            HistoryUpdate::Replace(h) if !h.steps.is_empty() => {
-                Some(super::develop_history::encode(h, &mut storer)?)
-            }
-            _ => None,
-        };
-        Ok(Checked {
-            recipe: stored,
-            export: serde_json::to_string(export)?,
-            identity: serde_json::to_string(identity)?,
-            local: (!local.is_empty())
-                .then(|| serde_json::to_string(&local))
-                .transpose()?,
-            history,
-            history_data,
-            assets,
-            recipe_assets: storer.into_assets(),
-        })
+}
+
+/// A save checked and its History encoded ahead of the write, on any thread
+/// ([`PreparedEdit::new`]), for [`Catalog::apply_file_metadata_with_edits`].
+pub struct PreparedEdit(PreparedChange);
+impl PreparedEdit {
+    /// `edit` checked as [`Catalog::save_edits`] checks it before its write.
+    pub fn new(edit: &super::EditToSave<'_>) -> Result<Self> {
+        prepare(&EditChange::Save(edit)).map(Self)
     }
+    pub fn id(&self) -> PhotoId {
+        self.0.id
+    }
+    pub(super) fn into_change(self) -> PreparedChange {
+        self.0
+    }
+}
+
+/// [`Catalog::prepare_edit`], which reads nothing of the catalog: edits can be
+/// prepared on any thread.
+pub(super) fn prepare(change: &EditChange<'_, '_>) -> Result<PreparedChange> {
+    let e = match change {
+        EditChange::Clear(e) => {
+            let now = check_original_file(e.original, e.source, "cleared")?;
+            return Ok(PreparedChange {
+                id: e.id,
+                now,
+                save: None,
+            });
+        }
+        EditChange::Save(e) => e,
+    };
+    let now = check_original_file(e.original, e.source, "saved")?;
+    // Stored for the file as it is, so a new modification time alone
+    // (issue #870) is taken up by the next save. For a photo whose original
+    // is absent, that is the identity recorded for its editable preview: an
+    // ordinary one, which older releases read as they always have.
+    let save = checked(&now, e.recipe, e.export, e.history)?;
+    Ok(PreparedChange {
+        id: e.id,
+        now,
+        save: Some(save),
+    })
+}
+
+/// A valid edit for the file `identity` names, as its rows store it.
+fn checked<'a>(
+    identity: &Identity,
+    recipe: &Recipe,
+    export: &ExportOptions,
+    history: HistoryUpdate<'a>,
+) -> Result<Checked> {
+    recipe.validate()?;
+    export.validate()?;
+    let (saved, local) = recipe.split_local();
+    let history_ids = match history {
+        HistoryUpdate::Replace(h) => h.mask_asset_ids(),
+        HistoryUpdate::Keep => Default::default(),
+    };
+    let assets = super::mask_assets::assets_of(recipe.mask_asset_ids().chain(history_ids))?;
+    // The recipe and every History state in the catalog's stored form, each
+    // profile and calibration stored once.
+    let mut storer = crate::model::stored_recipe::Storer::new();
+    let stored = storer.to_stored(&saved).to_text();
+    let history_data = match history {
+        HistoryUpdate::Replace(h) if !h.steps.is_empty() => {
+            Some(super::develop_history::encode(h, &mut storer)?)
+        }
+        _ => None,
+    };
+    Ok(Checked {
+        recipe: stored,
+        export: serde_json::to_string(export)?,
+        identity: serde_json::to_string(identity)?,
+        local: (!local.is_empty())
+            .then(|| serde_json::to_string(&local))
+            .transpose()?,
+        replaces_history: matches!(history, HistoryUpdate::Replace(_)),
+        history_data,
+        assets,
+        recipe_assets: storer.into_assets(),
+    })
 }
 
 /// The identity of `original` on disk now, when it is still the photo `source`
@@ -210,11 +237,7 @@ fn check_original_file(original: Original<'_>, source: &Identity, done: &str) ->
 /// catalogs store times ([`rawmakase_model::time::now_text`]); every photo
 /// of one change gets the same. Clearing returns the photo to having no
 /// RAWmakase edit: no recipe, spots, masks or History.
-pub(super) fn write_edit(
-    w: &mut Write<'_>,
-    change: &CheckedChange<'_>,
-    edited_at: &str,
-) -> Result<()> {
+pub(super) fn write_edit(w: &mut Write<'_>, change: &CheckedChange, edited_at: &str) -> Result<()> {
     write_edits(w, std::slice::from_ref(change), edited_at)
 }
 
@@ -222,19 +245,21 @@ pub(super) fn write_edit(
 /// them all or none: a profile or calibration they share is stored once.
 pub(super) fn write_edits(
     w: &mut Write<'_>,
-    changes: &[CheckedChange<'_>],
+    changes: &[CheckedChange],
     edited_at: &str,
 ) -> Result<()> {
     let mut written = std::collections::HashSet::new();
     for change in changes {
-        write_one(w, change, edited_at, &mut written)?;
+        write_edit_sharing(w, change, edited_at, &mut written)?;
     }
     Ok(())
 }
 
-fn write_one(
+/// [`write_edit`], leaving out the profiles and calibrations in `written`,
+/// which this transaction has stored already, and adding the ones it stores.
+pub(super) fn write_edit_sharing(
     w: &mut Write<'_>,
-    change: &CheckedChange<'_>,
+    change: &CheckedChange,
     edited_at: &str,
     written: &mut std::collections::HashSet<String>,
 ) -> Result<()> {
@@ -277,9 +302,9 @@ fn write_one(
             )?;
         }
     }
-    match (e.history, &e.history_data) {
-        (HistoryUpdate::Keep, _) => {}
-        (HistoryUpdate::Replace(_), Some(data)) => {
+    match (e.replaces_history, &e.history_data) {
+        (false, _) => {}
+        (true, Some(data)) => {
             w.execute(
                 sql!(
                     "INSERT INTO develop_history(photo, data) VALUES (?, ?)
@@ -290,7 +315,7 @@ fn write_one(
         }
         // An empty History stores as none (Sync's Undo on a photo that had
         // none, a cleared History).
-        (HistoryUpdate::Replace(_), None) => {
+        (true, None) => {
             w.execute(sql!("DELETE FROM develop_history WHERE photo=?"), &[id])?;
         }
     }
@@ -340,6 +365,19 @@ pub struct EditRowSnapshot {
     pub lightroom_develop: Option<String>,
     pub local_edits: Option<String>,
     pub develop_history: Option<Vec<u8>>,
+}
+
+impl EditRowSnapshot {
+    /// Whether `other` holds the same edit: everything but when it was saved
+    /// and its History.
+    pub(super) fn same_settings(&self, other: &Self) -> bool {
+        self.photo == other.photo
+            && self.recipe == other.recipe
+            && self.export_options == other.export_options
+            && self.identity == other.identity
+            && self.lightroom_develop == other.lightroom_develop
+            && self.local_edits == other.local_edits
+    }
 }
 
 /// Reads photo `id`'s raw edit columns (`photos`, `local_edits`,

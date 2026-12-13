@@ -226,12 +226,13 @@ impl AppCore {
                 })
             }
             Command::Descriptive(change) => {
-                let (values, other, ratings, edits, place) = if redo {
+                let (values, other, ratings, edits, expected, place) = if redo {
                     (
                         &change.after,
                         &change.before,
                         &change.ratings_after,
                         &change.edits_after,
+                        &change.edits_before,
                         &change.place_after,
                     )
                 } else {
@@ -240,14 +241,38 @@ impl AppCore {
                         &change.after,
                         &change.ratings_before,
                         &change.edits_before,
+                        &change.edits_after,
                         &change.place_before,
                     )
                 };
                 let edited_ids: Vec<PhotoId> = edits.iter().map(|e| e.photo).collect();
+                let mut left = Vec::new();
                 let outcome =
                     self.apply_library_core(verb, &change.summary, place, None, |library| {
-                        library.restore_descriptive_with_edits(values, other, ratings, edits)
+                        left = library.restore_descriptive_with_edits(
+                            values, other, ratings, edits, expected,
+                        )?;
+                        Ok(())
                     });
+                // Undo applied only in part says so until dismissed, with the
+                // photos it left.
+                if !left.is_empty()
+                    && let Some(library) = &self.library
+                {
+                    let paths: Vec<String> = left
+                        .iter()
+                        .filter_map(|id| library.photo(*id))
+                        .map(|p| format!("{}: edited since; its edit is kept", p.path.display()))
+                        .collect();
+                    self.messages.fail_with_detail(
+                        format!(
+                            "{verb} {} · Develop edits of {} left as they are",
+                            change.summary,
+                            crate::app::formatting::plural(left.len(), "photo", "photos")
+                        ),
+                        paths.join("\n"),
+                    );
+                }
                 if outcome == CoreUndoOutcome::Applied && !edited_ids.is_empty() {
                     CoreUndoOutcome::AppliedRefreshEdits(edited_ids)
                 } else {

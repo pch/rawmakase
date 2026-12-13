@@ -612,6 +612,621 @@ mod tests {
         Ok(())
     }
 
+    /// Read Metadata from Files gives every photo whose file has develop
+    /// settings a "From Metadata" step in its History at once, opened or not,
+    /// on top of the step it is at, on every read, changed or not, as Lightroom
+    /// does. One Undo takes a read back, History included.
+    #[test]
+    fn every_read_adds_a_from_metadata_step_to_each_photo() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let sidecar = |exposure: &str| {
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                        crs:HasSettings="True" crs:Exposure2012="{exposure}"/>
+                </rdf:RDF>
+            </x:xmpmeta>"#
+            )
+        };
+        let mut paths = Vec::new();
+        for name in ["a", "b"] {
+            let path = photos.join(format!("{name}.dng"));
+            std::fs::copy(&chart, &path)?;
+            std::fs::write(photos.join(format!("{name}.xmp")), sidecar("+0.75"))?;
+            paths.push(path);
+        }
+        let catalog_path = dir.path().join("reread-history.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+        let start = Instant::now();
+        let (mut core, _) = headless_core(start);
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
+        core.replace_library_core(lib);
+        fn library(core: &AppCore) -> &crate::app::library::core::LibraryCore {
+            core.library.as_ref().unwrap()
+        }
+        let id_of = |core: &AppCore, path: &std::path::Path| {
+            library(core)
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == path)
+                .unwrap()
+                .id
+        };
+        let (a, b) = (id_of(&core, &paths[0]), id_of(&core, &paths[1]));
+        // Photo a has an edit of its own, with a History step.
+        let own = crate::model::recipe::Recipe {
+            exposure: -0.5,
+            ..Default::default()
+        };
+        let history = crate::catalog::SavedHistory {
+            origin: Default::default(),
+            steps: vec![crate::catalog::SavedStep {
+                name: "Exposure".into(),
+                value: "-0.50".into(),
+                recipe: own.clone(),
+            }],
+            applied: 1,
+        };
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests()
+            .save_edit(
+                a,
+                &paths[0],
+                &crate::storage::Identity::read(&paths[0])?,
+                &own,
+                &Default::default(),
+                crate::catalog::HistoryUpdate::Replace(&history),
+            )?;
+        let read = |core: &mut AppCore| -> anyhow::Result<()> {
+            core.library.as_mut().unwrap().read_metadata_from_files(
+                &[a, b],
+                Default::default(),
+                Default::default(),
+            )?;
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while core.library.as_ref().unwrap().rereading() {
+                assert!(Instant::now() < deadline, "reread did not finish");
+                let _ = core.tick(HostState::visible_at(Instant::now()));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        };
+        let steps = |core: &AppCore, id| -> Vec<(String, f32)> {
+            let saved = library(core)
+                .session
+                .catalog()
+                .load_history(id)
+                .readable()
+                .unwrap()
+                .unwrap_or_else(|| panic!("no History"));
+            assert_eq!(saved.applied, saved.steps.len());
+            saved
+                .steps
+                .iter()
+                .map(|s| (s.name.clone(), s.recipe.exposure))
+                .collect()
+        };
+        let exposure = |core: &AppCore, id, path: &std::path::Path| {
+            library(core)
+                .session
+                .catalog()
+                .load_edit(id, path)
+                .unwrap()
+                .unwrap()
+                .recipe
+                .exposure
+        };
+        let step = |name: &str, exposure: f32| (name.to_string(), exposure);
+
+        read(&mut core)?;
+        assert_eq!(
+            steps(&core, a),
+            [step("Exposure", -0.5), step("From Metadata", 0.75)]
+        );
+        assert_eq!(steps(&core, b), [step("From Metadata", 0.75)]);
+        assert_eq!(exposure(&core, a, &paths[0]), 0.75);
+        assert_eq!(exposure(&core, b, &paths[1]), 0.75);
+
+        // Read again, unchanged: each photo still gets a step.
+        let _ = core.library.as_mut().unwrap().take_descriptive_done();
+        read(&mut core)?;
+        assert_eq!(
+            steps(&core, a),
+            [
+                step("Exposure", -0.5),
+                step("From Metadata", 0.75),
+                step("From Metadata", 0.75)
+            ]
+        );
+        assert_eq!(steps(&core, b).len(), 2);
+
+        // Photo b is edited after the read, its History left as it was: reading
+        // the file again, unchanged, takes the file's settings again.
+        let edited = crate::model::recipe::Recipe {
+            exposure: -1.,
+            ..Default::default()
+        };
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests()
+            .save_edit(
+                b,
+                &paths[1],
+                &crate::storage::Identity::read(&paths[1])?,
+                &edited,
+                &Default::default(),
+                crate::catalog::HistoryUpdate::Keep,
+            )?;
+        let _ = core.library.as_mut().unwrap().take_descriptive_done();
+        read(&mut core)?;
+        assert_eq!(exposure(&core, b, &paths[1]), 0.75);
+        // The edit made outside History is a step of its own before the read's.
+        assert_eq!(steps(&core, b).len(), 4);
+        assert_eq!(
+            steps(&core, b).last().unwrap(),
+            &step("From Metadata", 0.75)
+        );
+
+        // The file changes; then one Undo takes that read back on both photos.
+        std::fs::write(photos.join("a.xmp"), sidecar("+1.25"))?;
+        std::fs::write(photos.join("b.xmp"), sidecar("+1.25"))?;
+        let _ = core.library.as_mut().unwrap().take_descriptive_done();
+        read(&mut core)?;
+        assert_eq!(exposure(&core, a, &paths[0]), 1.25);
+        assert_eq!(
+            steps(&core, b).last().unwrap(),
+            &step("From Metadata", 1.25)
+        );
+        let done = core.library.as_mut().unwrap().take_descriptive_done();
+        assert_eq!(done.len(), 1);
+        core.library
+            .as_mut()
+            .unwrap()
+            .restore_descriptive_with_edits(
+                &done[0].before,
+                &done[0].after,
+                &done[0].ratings_before,
+                &done[0].edits_before,
+                &done[0].edits_after,
+            )?;
+        assert_eq!(exposure(&core, a, &paths[0]), 0.75);
+        assert_eq!(steps(&core, a).len(), 4);
+        assert_eq!(steps(&core, b).len(), 4);
+
+        // Edited after the files are read, before what they hold is written:
+        // a's History gains a step that leaves its settings as they were, b's
+        // settings change. Both are left as they are then, and listed.
+        core.library.as_mut().unwrap().read_metadata_from_files(
+            &[a, b],
+            Default::default(),
+            Default::default(),
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !core.library.as_mut().unwrap().poll_reread_batch() {
+            assert!(Instant::now() < deadline, "files were not read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let catalog = core
+            .library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests();
+        let mut history = catalog.load_history(a).readable().unwrap().unwrap();
+        let same = history.steps.last().unwrap().recipe.clone();
+        history.steps.push(crate::catalog::SavedStep {
+            name: "Same".into(),
+            value: String::new(),
+            recipe: same.clone(),
+        });
+        history.applied = history.steps.len();
+        catalog.save_edit(
+            a,
+            &paths[0],
+            &crate::storage::Identity::read(&paths[0])?,
+            &same,
+            &Default::default(),
+            crate::catalog::HistoryUpdate::Replace(&history),
+        )?;
+        catalog.save_edit(
+            b,
+            &paths[1],
+            &crate::storage::Identity::read(&paths[1])?,
+            &crate::model::recipe::Recipe {
+                exposure: -2.,
+                ..Default::default()
+            },
+            &Default::default(),
+            crate::catalog::HistoryUpdate::Keep,
+        )?;
+        // The status line says the read is being saved for two frames before
+        // the frame that saves it.
+        let status = |core: &AppCore| {
+            core.core_work_status(crate::app::work_core::Kind::MetadataReread)
+                .map(|w| w.text)
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                status(&core).as_deref(),
+                Some("Saving metadata read from files…")
+            );
+            assert!(core.library.as_mut().unwrap().take_ready_reread().is_none());
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while core.library.as_ref().unwrap().rereading() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            let _ = core.tick(HostState::visible_at(Instant::now()));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(steps(&core, a).split_off(4), [step("Same", 0.75)]);
+        assert_eq!(exposure(&core, b, &paths[1]), -2.);
+        assert_eq!(steps(&core, b).len(), 4);
+        let edited = |path: &std::path::Path| {
+            format!(
+                "{}: edited while its file was read; read it again",
+                path.display()
+            )
+        };
+        let mut left_out = core.library.as_mut().unwrap().take_reread_left_out().0;
+        left_out.sort();
+        assert_eq!(left_out, [edited(&paths[0]), edited(&paths[1])]);
+        assert!(
+            core.messages.line().contains("2 photos left as they were"),
+            "{}",
+            core.messages.line()
+        );
+
+        // While a's file is read, another connection reads other settings
+        // into a's edit and History: a keeps that read's, b gets this one's.
+        core.library.as_mut().unwrap().read_metadata_from_files(
+            &[a, b],
+            Default::default(),
+            Default::default(),
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !core.library.as_mut().unwrap().poll_reread_batch() {
+            assert!(Instant::now() < deadline, "files were not read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let catalog = core
+            .library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests();
+        let other = crate::model::recipe::Recipe {
+            exposure: 3.,
+            ..Default::default()
+        };
+        let mut history = catalog.load_history(a).readable().unwrap().unwrap();
+        history.steps.push(crate::catalog::SavedStep {
+            name: "From Metadata".into(),
+            value: String::new(),
+            recipe: other.clone(),
+        });
+        history.applied = history.steps.len();
+        catalog.save_edit(
+            a,
+            &paths[0],
+            &crate::storage::Identity::read(&paths[0])?,
+            &other,
+            &Default::default(),
+            crate::catalog::HistoryUpdate::Replace(&history),
+        )?;
+        catalog.db_for_tests().execute(
+            "UPDATE photos SET lightroom_develop=? WHERE id=?",
+            rusqlite::params![sidecar("+3.00"), a.0],
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while core.library.as_ref().unwrap().rereading() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            let _ = core.tick(HostState::visible_at(Instant::now()));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(exposure(&core, a, &paths[0]), 3.);
+        assert_eq!(steps(&core, a).last().unwrap(), &step("From Metadata", 3.));
+        assert_eq!(
+            steps(&core, b).last().unwrap(),
+            &step("From Metadata", 1.25)
+        );
+        assert_eq!(
+            core.library.as_mut().unwrap().take_reread_left_out().0,
+            [edited(&paths[0])]
+        );
+
+        // Settings the read can't render are reported, file by file.
+        std::fs::write(
+            photos.join("a.xmp"),
+            sidecar("+1.25").replace(
+                "crs:Exposure2012",
+                r#"crs:WhiteBalance="Unsupported" crs:Exposure2012"#,
+            ),
+        )?;
+        read(&mut core)?;
+        let _ = core.tick(HostState::visible_at(Instant::now()));
+        let detail = core.messages.detail().unwrap_or_default().to_owned();
+        assert!(
+            core.messages
+                .line()
+                .contains("1 file has settings not rendered yet"),
+            "{}",
+            core.messages.line()
+        );
+        assert!(
+            detail.contains("a.xmp") || detail.contains("a.dng"),
+            "{detail}"
+        );
+        assert!(!detail.contains("b.dng"), "{detail}");
+        // Read again untouched, they are reported again.
+        read(&mut core)?;
+        let _ = core.tick(HostState::visible_at(Instant::now()));
+        assert!(
+            core.messages
+                .line()
+                .contains("1 file has settings not rendered yet"),
+            "{}",
+            core.messages.line()
+        );
+
+        // Export options saved while the files are read are kept.
+        core.library.as_mut().unwrap().read_metadata_from_files(
+            &[a, b],
+            Default::default(),
+            Default::default(),
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !core.library.as_mut().unwrap().poll_reread_batch() {
+            assert!(Instant::now() < deadline, "files were not read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let catalog = core
+            .library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests();
+        let saved = catalog.load_edit(a, &paths[0])?.unwrap();
+        catalog.save_edit(
+            a,
+            &paths[0],
+            &crate::storage::Identity::read(&paths[0])?,
+            &saved.recipe,
+            &crate::export_settings::ExportOptions {
+                max_edge: 1234,
+                ..Default::default()
+            },
+            crate::catalog::HistoryUpdate::Keep,
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while core.library.as_ref().unwrap().rereading() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            let _ = core.tick(HostState::visible_at(Instant::now()));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let saved = library(&core)
+            .session
+            .catalog()
+            .load_edit(a, &paths[0])?
+            .unwrap();
+        assert_eq!(saved.export.max_edge, 1234);
+        assert_eq!(
+            core.library.as_mut().unwrap().take_reread_left_out().0,
+            [edited(&paths[0])]
+        );
+
+        // A History this release can't read is left as it is, with its photo.
+        let catalog = core
+            .library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests();
+        catalog.db_for_tests().execute(
+            "UPDATE develop_history SET data=x'00' WHERE photo=?",
+            rusqlite::params![b.0],
+        )?;
+        let before = exposure(&core, b, &paths[1]);
+        read(&mut core)?;
+        assert_eq!(exposure(&core, b, &paths[1]), before);
+        let left_out = core.library.as_mut().unwrap().take_reread_left_out().0;
+        assert_eq!(left_out.len(), 1, "{left_out:?}");
+        assert!(
+            left_out[0].starts_with(&format!(
+                "{}: Its History can't be read",
+                paths[1].display()
+            )),
+            "{left_out:?}"
+        );
+
+        // Undoing a read leaves a photo whose settings were saved since, and
+        // says so until dismissed.
+        std::fs::write(photos.join("a.xmp"), sidecar("+1.50"))?;
+        let _ = core.library.as_mut().unwrap().take_descriptive_done();
+        core.sync_undo_core();
+        read(&mut core)?;
+        assert_eq!(exposure(&core, a, &paths[0]), 1.5);
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests()
+            .save_edit(
+                a,
+                &paths[0],
+                &crate::storage::Identity::read(&paths[0])?,
+                &crate::model::recipe::Recipe {
+                    exposure: 2.,
+                    ..Default::default()
+                },
+                &Default::default(),
+                crate::catalog::HistoryUpdate::Keep,
+            )?;
+        core.sync_undo_core();
+        // The editor applies a read's Undo (headless Undo hands it over).
+        let mut command = core.undo_log.pop_undo().unwrap();
+        assert!(matches!(
+            core.apply_core_command(&mut command, false),
+            crate::app::shell::undo_core::CoreUndoOutcome::AppliedRefreshEdits(_)
+        ));
+        assert_eq!(exposure(&core, a, &paths[0]), 2.);
+        assert!(
+            core.messages
+                .line()
+                .contains("Develop edits of 1 photo left as they are"),
+            "{}",
+            core.messages.line()
+        );
+        assert!(
+            core.messages
+                .detail()
+                .is_some_and(|d| d.contains(&paths[0].display().to_string())),
+            "{:?}",
+            core.messages.detail()
+        );
+
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(())
+    }
+
+    /// A read's Undo leaves a photo the read skipped, its rating too: rated in
+    /// another window while its file was read, it keeps that rating. A photo
+    /// read in part is listed as such, not as left.
+    #[test]
+    fn a_reads_undo_leaves_the_photos_it_skipped() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        for name in ["a.ARW", "b.ARW", "c.ARW"] {
+            std::fs::write(photos.join(name), b"synthetic raw")?;
+        }
+        let catalog_path = dir.path().join("skipped.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+        let (mut core, _) = headless_core(Instant::now());
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
+        core.replace_library_core(lib);
+        let library = core.library.as_mut().unwrap();
+        let id = |library: &crate::LibraryCore, name: &str| {
+            library
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path.ends_with(name))
+                .unwrap()
+                .id
+        };
+        let [a, b, c] = [
+            id(library, "a.ARW"),
+            id(library, "b.ARW"),
+            id(library, "c.ARW"),
+        ];
+        let sidecar = |attrs: &str, body: &str| {
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                        xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" {attrs}>{body}</rdf:Description>
+                </rdf:RDF>
+            </x:xmpmeta>"#
+            )
+        };
+        // a's settings can't be worked out for this synthetic RAW: it is left.
+        std::fs::write(
+            photos.join("a.xmp"),
+            sidecar(
+                r#"xmp:Rating="3" crs:HasSettings="True" crs:Exposure2012="+1.00""#,
+                "",
+            ),
+        )?;
+        std::fs::write(photos.join("b.xmp"), sidecar(r#"xmp:Rating="2""#, ""))?;
+        // c's develop settings can't be read, its rating can: read in part.
+        std::fs::write(
+            photos.join("c.xmp"),
+            sidecar(
+                r#"xmp:Rating="4" crs:HasSettings="True""#,
+                "<crs:ToneCurvePV2012><rdf:Seq><rdf:li>not,a,point</rdf:li></rdf:Seq></crs:ToneCurvePV2012>",
+            ),
+        )?;
+        let rating = |library: &crate::LibraryCore, id: crate::catalog::PhotoId| {
+            library.photo(id).unwrap().rating
+        };
+        library.read_metadata_from_files(&[a, b, c], Default::default(), Default::default())?;
+        while !library.poll_reread_batch() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Another window rates a while its file is read.
+        library
+            .session
+            .catalog_mut_for_tests()
+            .db_for_tests()
+            .execute("UPDATE photos SET rating=5 WHERE id=?", [a.0])?;
+        while library.reread.is_some() {
+            library.poll_reread();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            [rating(library, a), rating(library, b), rating(library, c)],
+            [5, 2, 4]
+        );
+        let (left, partial) = library.take_reread_left_out();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].starts_with(&photos.join("a.ARW").display().to_string()));
+        assert_eq!(partial.len(), 1, "{partial:?}");
+        assert!(partial[0].starts_with(&photos.join("c.ARW").display().to_string()));
+
+        let done = library.take_descriptive_done();
+        assert_eq!(done.len(), 1);
+        library.restore_descriptive_with_edits(
+            &done[0].before,
+            &done[0].after,
+            &done[0].ratings_before,
+            &done[0].edits_before,
+            &done[0].edits_after,
+        )?;
+        assert_eq!(
+            [rating(library, a), rating(library, b), rating(library, c)],
+            [5, 0, 0]
+        );
+
+        // A photo whose write is refused is rolled back, and listed once.
+        library
+            .session
+            .catalog_mut_for_tests()
+            .db_for_tests()
+            .execute_batch(&format!(
+                "CREATE TEMP TRIGGER refuse BEFORE UPDATE OF rating ON photos WHEN NEW.id = {}
+                 BEGIN SELECT RAISE(ABORT, 'refused here'); END;",
+                b.0
+            ))?;
+        std::fs::write(photos.join("b.xmp"), sidecar(r#"xmp:Rating="1""#, ""))?;
+        library.read_metadata_from_files(&[b], Default::default(), Default::default())?;
+        while library.reread.is_some() {
+            library.poll_reread();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(rating(library, b), 0);
+        let detail = library.messages.detail().unwrap_or_default().to_owned();
+        assert_eq!(detail.matches("refused here").count(), 1, "{detail}");
+        let (left, partial) = library.take_reread_left_out();
+        assert!(partial.is_empty());
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].contains("refused here"), "{left:?}");
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(())
+    }
+
     /// Headless `AppCore::tick` flushes a dirty Develop edit before committing
     /// Read Metadata from Files (never deadlocking against deferred autosave),
     /// respects `holds_catalog_writes()`, and aborts cleanly if flushing fails.
@@ -652,10 +1267,11 @@ mod tests {
         // Hold catalog writes while reread finishes reading on the worker:
         // `tick_visible_core` must wait instead of committing under the lock.
         assert!(core.activity.begin_file_change());
-        core.library
-            .as_mut()
-            .unwrap()
-            .read_metadata_from_files(&[first])?;
+        core.library.as_mut().unwrap().read_metadata_from_files(
+            &[first],
+            Default::default(),
+            Default::default(),
+        )?;
         let wait_ready = Instant::now() + Duration::from_secs(10);
         while !core.library.as_ref().unwrap().reread_is_ready() {
             assert!(Instant::now() < wait_ready, "reread worker did not finish");
@@ -684,8 +1300,9 @@ mod tests {
                 .is_none()
         );
 
-        // Release activity: headless tick flushes the dirty -0.5 edit and
-        // commits the sidecar's +1.00 develop edit without deadlocking.
+        // Release activity: headless tick flushes the dirty -0.5 edit without
+        // deadlocking. The sidecar's settings can't be worked out for this
+        // synthetic RAW, so the photo is left with that edit, and listed.
         core.activity.finish_dialog();
         let deadline = Instant::now() + Duration::from_secs(10);
         while core.library.as_ref().unwrap().rereading() {
@@ -695,27 +1312,32 @@ mod tests {
         }
         assert_eq!(
             core.library.as_mut().unwrap().take_reread_finished(),
-            Some(vec![first])
+            Some(Vec::new())
         );
+        let record = core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .edit_record(first)?;
+        assert!(record.recipe.as_deref().is_some_and(|r| r.contains("-0.5")));
+        let left_out = core.library.as_mut().unwrap().take_reread_left_out().0;
+        assert_eq!(left_out.len(), 1, "{left_out:?}");
+        assert!(
+            left_out[0].starts_with(&format!(
+                "{}: its develop settings can't be used",
+                raw_path.display()
+            )),
+            "{left_out:?}"
+        );
+        assert!(core.library.as_mut().unwrap().take_reread_left_out() == Default::default());
         assert!(
             core.library
-                .as_ref()
+                .as_mut()
                 .unwrap()
-                .session
-                .catalog()
-                .edit_record(first)?
-                .lightroom()
-                .is_some_and(|x| x.contains(r#"crs:Exposure2012="+1.00""#))
-        );
-        // The flushed -0.5 edit was captured in `edits_before` of the undo command.
-        let done = core.library.as_mut().unwrap().take_descriptive_done();
-        assert_eq!(done.len(), 1);
-        assert_eq!(done[0].edits_before.len(), 1);
-        assert!(
-            done[0].edits_before[0]
-                .recipe
-                .as_deref()
-                .is_some_and(|r| r.contains("-0.5"))
+                .take_descriptive_done()
+                .is_empty()
         );
 
         // If flushing a dirty Develop edit fails, headless tick aborts reread
@@ -726,10 +1348,11 @@ mod tests {
             .edit
             .save_state_mut()
             .mark_changed_at(Instant::now());
-        core.library
-            .as_mut()
-            .unwrap()
-            .read_metadata_from_files(&[first])?;
+        core.library.as_mut().unwrap().read_metadata_from_files(
+            &[first],
+            Default::default(),
+            Default::default(),
+        )?;
         let deadline = Instant::now() + Duration::from_secs(10);
         while core.library.as_ref().unwrap().rereading() {
             assert!(Instant::now() < deadline, "failed-flush reread deadlocked");

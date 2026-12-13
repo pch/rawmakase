@@ -263,17 +263,23 @@ impl Catalog {
         snapshots: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
     ) -> Result<()> {
-        self.restore_metadata_with_edits(snapshots, other, &[])
+        self.restore_metadata_with_edits(snapshots, other, &[], &[])
+            .map(|_| ())
     }
     /// [`Self::restore_metadata`], also restoring `edits` in the same
     /// transaction when Read Metadata from Files replaced photos' develop
-    /// settings.
+    /// settings: each only while the photo's settings are still its side in
+    /// `expected` (the change's other side), so an edit saved since stays.
+    /// When and how they were saved, and History, are not compared: a local
+    /// edit undone and saved again leaves the read's settings. Returns the
+    /// photos whose edits were left.
     pub fn restore_metadata_with_edits(
         &mut self,
         snapshots: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
         edits: &[super::edit_rows::EditRowSnapshot],
-    ) -> Result<()> {
+        expected: &[super::edit_rows::EditRowSnapshot],
+    ) -> Result<Vec<PhotoId>> {
         self.db.write(|w| {
             for s in snapshots {
                 let now = read(w, s.photo)?;
@@ -388,10 +394,18 @@ impl Catalog {
                 }
                 super::sidecar::enqueue_if_auto(w, &[s.photo], mask)?;
             }
+            let mut left = Vec::new();
             for edit in edits {
+                if let Some(expected) = expected.iter().find(|e| e.photo == edit.photo)
+                    && !super::edit_rows::snapshot_edit_rows(&*w, edit.photo)?
+                        .same_settings(expected)
+                {
+                    left.push(edit.photo);
+                    continue;
+                }
                 super::edit_rows::restore_edit_rows(w, edit)?;
             }
-            Ok(())
+            Ok(left)
         })
     }
     /// A photo's keywords, each with its path from the top, by path.

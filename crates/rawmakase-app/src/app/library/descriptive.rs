@@ -17,14 +17,152 @@ type FilesRead = (
     crate::catalog::SidecarReport,
 );
 
+/// What Read Metadata from Files works out a file's develop settings with, as
+/// Develop opens a photo: the installed camera profiles and lens data, and the
+/// raw defaults.
+#[derive(Clone)]
+struct Converting {
+    libraries: crate::libraries::Libraries,
+    defaults: std::sync::Arc<crate::raw_defaults::DevelopDefaults>,
+    /// Where the catalog's Histories resolve their profiles.
+    assets: crate::storage::recipe_assets::SharedSource,
+}
+
+/// A photo's edit and History with its file's develop settings as a "From
+/// Metadata" step, prepared while its file was read.
+struct Converted {
+    /// The file's settings not rendered yet.
+    warnings: Vec<String>,
+    /// The photo's edit state ([`crate::catalog::Catalog::edit_state`]), read
+    /// before its edit and History were: the read saves `ready` only while
+    /// the photo's edit is still at this state.
+    state: u64,
+    /// The edit and History the read saves, or why there is none (a History
+    /// this release can't read, say).
+    ready: Result<crate::catalog::PreparedEdit, String>,
+}
+
+/// What the read worker gives for one photo: what its files hold, the location
+/// its camera's EXIF gives when its XMP has none, and its develop settings
+/// worked out, when it has any.
+type PhotoRead = (
+    FilesRead,
+    Option<crate::metadata::Location>,
+    Option<Result<Converted, String>>,
+);
+
+/// The History step a read adds to each photo whose file has develop settings.
+const FROM_METADATA: &str = "From Metadata";
+
+/// Why a photo edited while its file was read is left as it was.
+const EDITED_DURING_READ: &str = "edited while its file was read; read it again";
+
+/// What a photo's edit was when the read started, to work out its settings from.
+struct Started {
+    id: PhotoId,
+    record: crate::edits::EditRecord,
+    state: u64,
+    history: Option<Vec<u8>>,
+}
+
+/// `saved` (none: the History is the edit alone) with a "From Metadata" step
+/// from `before` to `after` on top, as a read leaves it.
+fn with_step(
+    saved: Option<crate::catalog::SavedHistory>,
+    before: &crate::model::recipe::Recipe,
+    after: &crate::model::recipe::Recipe,
+) -> crate::catalog::SavedHistory {
+    let saved = saved.unwrap_or_else(|| crate::catalog::SavedHistory {
+        origin: before.clone(),
+        steps: Vec::new(),
+        applied: 0,
+    });
+    let mut history = crate::edit_session::history::History::restored(saved, before);
+    let mut current = before.clone();
+    history.set_always(
+        after,
+        &mut current,
+        crate::edit_session::history::Step::new(FROM_METADATA, ""),
+    );
+    history.saved(&current)
+}
+
+/// Works out the develop settings `packet` give the photo at `path`, and its
+/// edit before, from `started`, as Develop opens a photo not open
+/// ([`super::sync::starting_recipe`]): a RAW's header is all that is read,
+/// unless it lacks what the settings need.
+fn convert(
+    path: &std::path::Path,
+    packet: &str,
+    started: &Started,
+    converting: &Converting,
+) -> Result<Converted> {
+    let identity = crate::storage::Identity::read(path)?;
+    let lenses = &converting.libraries.lenses;
+    let cancel = rawmakase_cancel::Cancel::NEVER;
+    let metadata = match crate::photo::source_metadata(path, lenses) {
+        Ok(metadata) => metadata,
+        Err(_) => crate::photo::open_source(path, lenses, cancel)?
+            .metadata()
+            .clone(),
+    };
+    let (profiles, _) = converting.libraries.profiles.installed(&metadata);
+    let profiles = crate::camera_look::with_default(
+        path,
+        lenses,
+        &converting.libraries.fits,
+        &metadata,
+        profiles,
+        cancel,
+    );
+    let Started {
+        id,
+        record,
+        state,
+        history,
+    } = started;
+    let before = crate::edits::Start::capture(record, path, converting.defaults.clone())?
+        .resolve(&metadata, &profiles)?;
+    let crate::edits::Resolved {
+        recipe: after,
+        warnings,
+        ..
+    } = crate::edits::Start::Lightroom(packet.to_owned()).resolve(&metadata, &profiles)?;
+    // A History this release can't read is left as it is, and so the photo.
+    let ready = (|| {
+        let saved = match history {
+            None => None,
+            Some(data) => crate::catalog::decode_history(data, &converting.assets)
+                .readable()
+                .map_err(|e| e.to_string())?,
+        };
+        let history = with_step(saved, &before.recipe, &after);
+        crate::catalog::PreparedEdit::new(&crate::catalog::EditToSave {
+            id: *id,
+            original: path.into(),
+            source: &identity,
+            recipe: &after,
+            export: &before.export,
+            history: crate::catalog::HistoryUpdate::Replace(&history),
+        })
+        .map_err(|e| format!("{e:#}"))
+    })();
+    Ok(Converted {
+        warnings,
+        state: *state,
+        ready,
+    })
+}
+
 /// Read Metadata from Files while its files are being read.
 pub struct Reread {
     /// What each photo's files hold, with the location its camera's EXIF
     /// gives when its XMP has none.
-    reader:
-        crate::catalog_session::background::Reader<(FilesRead, Option<crate::metadata::Location>)>,
+    reader: crate::catalog_session::background::Reader<PhotoRead>,
     paths: std::collections::HashMap<PhotoId, std::path::PathBuf>,
     read: Vec<(PhotoId, std::path::PathBuf, crate::catalog::FileMetadata)>,
+    /// Each photo's develop settings, worked out, or why they couldn't be.
+    converted: std::collections::HashMap<PhotoId, Result<Converted, String>>,
     /// The locations cameras' EXIF gave, for the photos without one.
     locations: Vec<(PhotoId, crate::metadata::Location)>,
     report: crate::catalog::SidecarReport,
@@ -37,8 +175,15 @@ pub struct Reread {
     /// ([`crate::catalog::Catalog::face_data_deletions`]): deleted since, the files'
     /// face regions are left out.
     deletions: i64,
+    /// The photos whose files' reads have arrived.
+    arrived: std::collections::HashSet<PhotoId>,
+    /// What couldn't be read for each photo: the file and why.
+    problems: Vec<(PhotoId, std::path::PathBuf, String)>,
     /// All background file reads have arrived and are waiting to commit.
     done: bool,
+    /// Frames drawn since `done`: the status line says the read is being
+    /// written before the frame that writes it, which draws nothing until done.
+    shown: u8,
 }
 
 pub use super::undo_commands::DescriptiveCommand;
@@ -160,17 +305,21 @@ impl LibraryCore {
         other: &[MetadataSnapshot],
         ratings: &[Metadata],
     ) -> Result<()> {
-        self.restore_descriptive_with_edits(values, other, ratings, &[])
+        self.restore_descriptive_with_edits(values, other, ratings, &[], &[])
+            .map(|_| ())
     }
     /// [`Self::restore_descriptive`], also restoring raw edit rows when Read
-    /// Metadata from Files replaced photos' develop settings.
+    /// Metadata from Files replaced photos' develop settings, while they are
+    /// still `expected`, the change's other side. Returns the photos whose
+    /// edits were left, as edited since.
     pub(crate) fn restore_descriptive_with_edits(
         &mut self,
         values: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
         ratings: &[Metadata],
         edits: &[EditRowSnapshot],
-    ) -> Result<()> {
+        expected: &[EditRowSnapshot],
+    ) -> Result<Vec<PhotoId>> {
         // A photo removed since (a virtual copy) is left out.
         let values: Vec<MetadataSnapshot> = values
             .iter()
@@ -188,21 +337,32 @@ impl LibraryCore {
             .filter(|e| self.photo(e.photo).is_some())
             .cloned()
             .collect();
-        self.session
-            .restore_descriptive_with_edits(&values, other, &ratings, &edits)?;
+        let left = self
+            .session
+            .restore_descriptive_with_edits(&values, other, &ratings, &edits, expected)?;
         if !edits.is_empty() {
             self.edits_changed(edits.iter().map(|e| e.photo));
         }
         self.resort_by_capture_time();
         self.filter();
         self.ui_signals.fields_reload = true;
-        Ok(())
+        Ok(left)
     }
     /// Lightroom's Read Metadata from Files, for the masters among `ids`:
     /// the files are read in the background, then what they have replaces
     /// the catalog's values, edits included (a location the camera's EXIF
     /// gives only where the catalog has none), as one command.
-    pub fn read_metadata_from_files(&mut self, ids: &[PhotoId]) -> Result<()> {
+    pub fn read_metadata_from_files(
+        &mut self,
+        ids: &[PhotoId],
+        libraries: crate::libraries::Libraries,
+        defaults: std::sync::Arc<crate::raw_defaults::DevelopDefaults>,
+    ) -> Result<()> {
+        let converting = Converting {
+            libraries,
+            defaults,
+            assets: self.session.catalog().asset_source(),
+        };
         let wanted: std::collections::HashSet<PhotoId> = ids.iter().copied().collect();
         let photos: Vec<(PhotoId, std::path::PathBuf)> = self
             .session
@@ -222,6 +382,30 @@ impl LibraryCore {
             return Ok(());
         }
         let deletions = self.session.catalog().face_data_deletions()?;
+        // Each photo's edit now, for its History's step before the file's: one
+        // that can't be read is left out of the read and listed.
+        let catalog = self.session.catalog();
+        let started: std::collections::HashMap<std::path::PathBuf, Started> = photos
+            .iter()
+            .filter_map(|(id, path)| {
+                // Read first: a change made while the rest is read shows.
+                let state = catalog.edit_state(*id).ok()?;
+                let record = catalog.edit_record(*id).ok()?;
+                let history = catalog.history_data(*id).ok()?;
+                Some((
+                    path.clone(),
+                    Started {
+                        id: *id,
+                        record,
+                        state,
+                        history,
+                    },
+                ))
+            })
+            .collect();
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, 8);
         // Pause SidecarWriter immediately (non-blocking) and wait for at most
         // one in-flight sidecar write off the UI thread before reading files.
         self.sidecar_writer.set_paused(true);
@@ -230,9 +414,10 @@ impl LibraryCore {
             std::sync::Arc::new(std::sync::OnceLock::<Result<(), &'static str>>::new());
         self.reread = Some(Reread {
             paths: photos.iter().cloned().collect(),
-            reader: crate::catalog_session::background::Reader::start(
+            reader: crate::catalog_session::background::Reader::start_parallel(
                 photos,
                 self.wake(),
+                workers,
                 move |path| {
                     let waited = wait_result.get_or_init(|| {
                         pause_gate.wait_idle(super::sidecar_writer::PAUSE_WAIT_TIMEOUT)
@@ -240,7 +425,7 @@ impl LibraryCore {
                     if let Err(why) = waited {
                         let mut report = crate::catalog::SidecarReport::default();
                         report.unreadable.push((path.to_path_buf(), (*why).into()));
-                        return ((None, report), None);
+                        return ((None, report), None, None);
                     }
                     let read = crate::catalog_session::reread_file_metadata(path);
                     // The file is opened again only when the camera's counts.
@@ -248,16 +433,28 @@ impl LibraryCore {
                         crate::catalog_session::camera_location(read.0.as_ref(), &read.1, || {
                             crate::catalog_session::exif_location(path)
                         });
-                    (read, location)
+                    let converted = read
+                        .0
+                        .as_ref()
+                        .and_then(|r| r.develop.as_deref())
+                        .zip(started.get(path))
+                        .map(|(packet, start)| {
+                            convert(path, packet, start, &converting).map_err(|e| format!("{e:#}"))
+                        });
+                    (read, location, converted)
                 },
             ),
             read: Vec::new(),
+            converted: Default::default(),
             locations: Vec::new(),
             report: Default::default(),
             place: self.place(),
             generation: self.session.generation(),
             deletions,
+            arrived: Default::default(),
+            problems: Vec::new(),
             done: false,
+            shown: 0,
         });
         Ok(())
     }
@@ -295,9 +492,16 @@ impl LibraryCore {
         };
         if !reread.done {
             let (batch, done) = reread.reader.poll();
-            for (id, ((read, report), location)) in batch {
+            for (id, ((read, report), location, converted)) in batch {
+                reread.arrived.insert(id);
                 if let Some(location) = location {
                     reread.locations.push((id, location));
+                }
+                if let Some(converted) = converted {
+                    reread.converted.insert(id, converted);
+                }
+                for (path, why) in &report.unreadable {
+                    reread.problems.push((id, path.clone(), why.clone()));
                 }
                 reread.report.unreadable.extend(report.unreadable);
                 reread.report.ignored.extend(report.ignored);
@@ -308,6 +512,14 @@ impl LibraryCore {
                 }
             }
             if done {
+                // A photo whose read stopped unexpectedly is left as it was.
+                for (id, path) in &reread.paths {
+                    if !reread.arrived.contains(id) {
+                        let why = "Its read stopped unexpectedly".to_owned();
+                        reread.problems.push((*id, path.clone(), why.clone()));
+                        reread.report.unreadable.push((path.clone(), why));
+                    }
+                }
                 reread.done = true;
             }
         }
@@ -323,11 +535,15 @@ impl LibraryCore {
     /// batches (while [`Self::rereading`] is `false`) before passing it to
     /// [`Self::finish_ready_reread`].
     pub fn take_ready_reread(&mut self) -> Option<Reread> {
-        if self.reread_is_ready() {
-            self.reread.take()
-        } else {
-            None
+        let reread = self.reread.as_mut().filter(|r| r.done)?;
+        // The frame that sees the files read draws the status line before it
+        // knows, and the next draws it saying so: the one after writes.
+        if reread.shown < 2 {
+            reread.shown += 1;
+            (self.wake)();
+            return None;
         }
+        self.reread.take()
     }
     /// Commits a ready Read Metadata from Files batch to the catalog (after
     /// any dirty Develop edit, in-flight autosave, and waiting Auto Sync have
@@ -375,6 +591,9 @@ impl LibraryCore {
             .into_iter()
             .filter(|(id, ..)| self.photo(*id).is_some_and(|p| p.master.is_none()))
             .collect();
+        // The photos the read has values for, whatever else couldn't be read.
+        let had_read: std::collections::HashSet<PhotoId> =
+            read.iter().map(|(id, ..)| *id).collect();
         let ids: Vec<PhotoId> = reread
             .paths
             .keys()
@@ -384,32 +603,99 @@ impl LibraryCore {
         let wanted: std::collections::HashSet<PhotoId> = ids.iter().copied().collect();
         let before = self.session.catalog().metadata_snapshot(&ids)?;
         let ratings_before = self.ratings_by_id(&wanted);
-        let all_edits_before = self.session.catalog().edit_row_snapshots(&ids)?;
         // A location the catalog has, or that was removed, stays.
         let locations: Vec<_> = reread
             .locations
             .into_iter()
             .filter(|(id, _)| self.photo(*id).is_some_and(|p| p.master.is_none()))
             .collect();
-        let mut report = reread.report;
+        let report = reread.report;
         let people = self.people_before();
-        let written =
-            self.session
-                .apply_file_metadata(&ids, &read, &locations, reread.deletions)?;
-        report.unreadable.extend(written.unreadable);
+        // Each photo whose file has develop settings gets them as a step of its
+        // History, "From Metadata", as Lightroom lists every read, changed or
+        // not. A photo that can't get that step is left as it was, and listed.
+        let mut converted = reread.converted;
+        let catalog = self.session.catalog();
+        let mut ready = Vec::new();
+        // Each file's settings not rendered yet, by file.
+        let mut not_rendered = Vec::new();
+        // What each photo's edit must still be when its edit is written.
+        let mut states = std::collections::HashMap::new();
+        let mut left = std::collections::HashSet::new();
+        // Each file left as it was, and why.
+        let mut skipped = Vec::new();
+        // The photos edited since the read started, shown as they are now.
+        let mut stale = Vec::new();
+        for (id, path, _) in read.iter().filter(|(.., r)| r.develop.is_some()) {
+            let why = match converted.remove(id) {
+                Some(Ok(c)) => match c.ready {
+                    Ok(edit) if catalog.edit_state(*id).ok() == Some(c.state) => {
+                        ready.push(edit);
+                        states.insert(*id, c.state);
+                        if !c.warnings.is_empty() {
+                            not_rendered.push((path.clone(), c.warnings));
+                        }
+                        continue;
+                    }
+                    Ok(_) => {
+                        stale.push(*id);
+                        EDITED_DURING_READ.to_owned()
+                    }
+                    Err(why) => why,
+                },
+                Some(Err(why)) => format!("its develop settings can't be used ({why})"),
+                None => "its edit couldn't be read".to_owned(),
+            };
+            skipped.push((path.clone(), why));
+            left.insert(*id);
+        }
+        let read: Vec<_> = read
+            .into_iter()
+            .filter(|(id, ..)| !left.contains(id))
+            .collect();
+        let locations: Vec<_> = locations
+            .into_iter()
+            .filter(|(id, _)| !left.contains(id))
+            .collect();
+        let (written, changes) = self.session.apply_file_metadata_with_edits(
+            &ids,
+            &read,
+            &locations,
+            reread.deletions,
+            ready,
+            &states,
+        )?;
+        // Photos the write left as they were, rolled back or edited meanwhile.
+        let written_left: std::collections::HashSet<PhotoId> = read
+            .iter()
+            .filter(|(_, path, _)| {
+                written.changed.contains(path) || written.unreadable.iter().any(|(p, _)| p == path)
+            })
+            .map(|(id, ..)| *id)
+            .collect();
+        // A photo the write rolled back is listed once, as left as it was.
+        skipped.extend(written.unreadable);
+        skipped.extend(
+            written
+                .changed
+                .into_iter()
+                .map(|path| (path, EDITED_DURING_READ.to_owned())),
+        );
         // The files' face regions may have changed the names suggested for faces.
         self.people_names_changed(people);
-        let all_edits_after = self.session.catalog().edit_row_snapshots(&ids)?;
-        let mut edits_before = Vec::new();
-        let mut edits_after = Vec::new();
-        let mut edited_ids = Vec::new();
-        for (b, a) in all_edits_before.into_iter().zip(all_edits_after) {
-            if b != a {
-                edited_ids.push(a.photo);
-                edits_before.push(b);
-                edits_after.push(a);
-            }
-        }
+        // Undo puts back what the write found, no more: a photo it left alone
+        // keeps what was saved there in between.
+        let (edits_before, edits_after): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
+        let mut edited_ids: Vec<PhotoId> = edits_after.iter().map(|a| a.photo).collect();
+        // A photo left as it was because it was edited meanwhile, in another
+        // window say, is shown as saved there, in Develop too, though it is no
+        // part of this read's Undo.
+        edited_ids.extend(stale);
+        edited_ids.extend(
+            read.iter()
+                .filter(|(_, path, _)| skipped.iter().any(|(p, _)| p == path))
+                .map(|(id, ..)| *id),
+        );
         if !edited_ids.is_empty() {
             self.edits_changed(edited_ids.iter().copied());
         }
@@ -419,18 +705,90 @@ impl LibraryCore {
         let ratings_after = self.ratings_by_id(&wanted);
         let n = ids.len();
         let mut summary = format!("Read metadata from {}", plural(n, "file", "files"));
-        if let Some(problems) = report.summary() {
-            summary.push_str(" · ");
-            summary.push_str(&problems);
+        let mut problems: Vec<String> = report.summary().into_iter().collect();
+        let mut details = report.details();
+        if !not_rendered.is_empty() {
+            let k = not_rendered.len();
+            problems.push(format!(
+                "{} settings not rendered yet",
+                plural(k, "file has", "files have")
+            ));
+            for (path, warnings) in &not_rendered {
+                for w in warnings {
+                    if !details.is_empty() {
+                        details.push('\n');
+                    }
+                    details.push_str(&format!("{}: {w}", path.display()));
+                }
+            }
         }
-        if report.summary().is_some() {
-            self.messages
-                .warn_with_detail(summary.clone(), report.details());
+        if !skipped.is_empty() {
+            problems.push(format!(
+                "{} left as they were",
+                plural(skipped.len(), "photo", "photos")
+            ));
+            for (path, why) in &skipped {
+                if !details.is_empty() {
+                    details.push('\n');
+                }
+                details.push_str(&format!("{}: {why}", path.display()));
+            }
+        }
+        // The photos the read left as they were, and those it read in part,
+        // are listed until the user has seen them, one line each.
+        let mut not_read: std::collections::BTreeMap<std::path::PathBuf, Vec<String>> =
+            Default::default();
+        for (path, why) in &skipped {
+            not_read.entry(path.clone()).or_default().push(why.clone());
+        }
+        let mut in_part: std::collections::BTreeMap<std::path::PathBuf, Vec<String>> =
+            Default::default();
+        for (id, file, why) in &reread.problems {
+            let Some(photo) = reread.paths.get(id) else {
+                continue;
+            };
+            let why = if file == photo {
+                why.clone()
+            } else {
+                format!("{}: {why}", file.display())
+            };
+            let partial = had_read.contains(id) && !left.contains(id) && !written_left.contains(id);
+            if partial {
+                in_part.entry(photo.clone()).or_default().push(why);
+            } else {
+                not_read.entry(photo.clone()).or_default().push(why);
+            }
+        }
+        let lines = |m: std::collections::BTreeMap<std::path::PathBuf, Vec<String>>| {
+            m.into_iter()
+                .map(|(path, why)| format!("{}: {}", path.display(), why.join("; ")))
+                .collect::<Vec<_>>()
+        };
+        self.reread_left_out = (lines(not_read), lines(in_part));
+        if problems.is_empty() {
+            self.messages.done_with_detail(summary.clone(), details);
         } else {
-            self.messages
-                .done_with_detail(summary.clone(), report.details());
+            summary.push_str(" · ");
+            summary.push_str(&problems.join(" · "));
+            self.messages.warn_with_detail(summary.clone(), details);
         }
         self.ui_signals.fields_reload = true;
+        // Undo puts back only the photos the read wrote: one it left keeps
+        // its values, ratings included, whatever is saved there later.
+        let wrote: std::collections::HashSet<PhotoId> = read
+            .iter()
+            .map(|(id, ..)| *id)
+            .chain(locations.iter().map(|(id, _)| *id))
+            .filter(|id| !written_left.contains(id))
+            .collect();
+        let mut before = before;
+        let mut after = after;
+        let mut ratings_before = ratings_before;
+        let mut ratings_after = ratings_after;
+        before.retain(|s| wrote.contains(&s.photo));
+        after.retain(|s| wrote.contains(&s.photo));
+        ratings_before.retain(|m| wrote.contains(&m.0));
+        ratings_after.retain(|m| wrote.contains(&m.0));
         if before != after || ratings_before != ratings_after || !edits_before.is_empty() {
             self.changes.descriptive.push(
                 DescriptiveCommand::new(

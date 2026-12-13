@@ -1251,6 +1251,51 @@ impl Editor {
         self.preview.clear_document();
         self.view.clear_document();
     }
+    /// The photos the last Read Metadata from Files left as they were, and
+    /// those it read in part, with why, until the user closes the list.
+    pub(in crate::app) fn read_metadata_left_out_window(&mut self, ctx: &egui::Context) {
+        let Some(crate::app::Modal::ReadMetadataLeftOut(left, partial)) = &self.modal else {
+            return;
+        };
+        let photos = |n: usize| {
+            if n == 1 {
+                "1 photo".to_string()
+            } else {
+                format!("{n} photos")
+            }
+        };
+        let title = if left.is_empty() {
+            format!("{} read in part", photos(partial.len()))
+        } else {
+            let were = if left.len() == 1 { "wasn't" } else { "weren't" };
+            format!("{} {were} read", photos(left.len()))
+        };
+        let mut detail = String::new();
+        if !left.is_empty() {
+            detail.push_str("Left as they were, with their edits and History:\n");
+            detail.push_str(&left.join("\n"));
+        }
+        if !partial.is_empty() {
+            if !detail.is_empty() {
+                detail.push_str("\n\n");
+            }
+            detail.push_str("Read in part; what couldn't be read was left as it was:\n");
+            detail.push_str(&partial.join("\n"));
+        }
+        if confirm_modal(
+            ctx,
+            "read-metadata-left-out",
+            &title,
+            &detail,
+            false,
+            &[("OK", ())],
+            (),
+        )
+        .is_some()
+        {
+            self.modal = None;
+        }
+    }
     /// Asks before Read Metadata from Files, as Lightroom does: it replaces
     /// the catalog's values, edits included, and a photo's Develop edit where
     /// its file has develop settings.
@@ -1271,9 +1316,9 @@ impl Editor {
             &title,
             "Replaces title, caption, keywords and other metadata in the \
              catalog with the values in the files, including your edits. \
-             Develop settings in a file replace the photo's edit, with its \
-             masks and History. Fields the files don't have are kept. \
-             Virtual copies are not read.",
+             Develop settings in a file replace the photo's edit and masks, \
+             as a \"From Metadata\" step in its History. Fields the files \
+             don't have are kept. Virtual copies are not read.",
             false,
             &[("Cancel", false), ("Read", true)],
             false,
@@ -1281,13 +1326,31 @@ impl Editor {
             return;
         };
         self.modal = None;
-        if !read || !self.ready_for_catalog() {
+        if read {
+            self.read_metadata(&ids);
+        }
+    }
+    /// Read Metadata from Files of `ids`, once the open photo's unsaved edit is
+    /// saved: saved later, it would leave the photo out of the read as edited
+    /// meanwhile.
+    pub(in crate::app) fn read_metadata(&mut self, ids: &[PhotoId]) {
+        if !self.ready_for_catalog() {
             return;
         }
+        if !self.flush() {
+            self.core
+                .messages
+                .fail("Metadata not read: unsaved changes could not be saved first.");
+            return;
+        }
+        let libraries = self.core.libraries.clone();
+        let defaults = self.core.raw_defaults().clone();
         let Some(library) = &mut self.core.library else {
             return;
         };
-        library.read_metadata_from_files(&ids).ok();
+        library
+            .read_metadata_from_files(ids, libraries, defaults)
+            .ok();
         self.core.messages.absorb(&mut library.messages);
     }
     /// Removes virtual copy `id` once confirmed.

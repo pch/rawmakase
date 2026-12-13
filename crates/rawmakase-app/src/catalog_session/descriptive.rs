@@ -126,20 +126,24 @@ impl CatalogSession {
         other: &[MetadataSnapshot],
         ratings: &[(PhotoId, i32, i32, String)],
     ) -> Result<()> {
-        self.restore_descriptive_with_edits(values, other, ratings, &[])
+        self.restore_descriptive_with_edits(values, other, ratings, &[], &[])
+            .map(|_| ())
     }
     /// [`Self::restore_descriptive`], also restoring raw edit rows in the same
-    /// transaction when Read Metadata from Files replaced develop settings.
+    /// transaction when Read Metadata from Files replaced develop settings,
+    /// while they are still `expected`. Returns the photos whose edits were left.
     pub(crate) fn restore_descriptive_with_edits(
         &mut self,
         values: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
         ratings: &[(PhotoId, i32, i32, String)],
         edits: &[EditRowSnapshot],
-    ) -> Result<()> {
+        expected: &[EditRowSnapshot],
+    ) -> Result<Vec<PhotoId>> {
         self.changed();
-        self.catalog
-            .restore_metadata_with_edits(values, other, edits)?;
+        let left = self
+            .catalog
+            .restore_metadata_with_edits(values, other, edits, expected)?;
         self.note_sidecar_dirty();
         if !ratings.is_empty() {
             self.set_ratings(ratings)?;
@@ -150,7 +154,8 @@ impl CatalogSession {
                 ids.push(edit.photo);
             }
         }
-        self.refresh_photos(&ids)
+        self.refresh_photos(&ids)?;
+        Ok(left)
     }
     /// Makes `edit` to the Keyword List; an error means nothing changed.
     /// Every photo that had a keyword the change touched is listed again.
@@ -209,10 +214,44 @@ impl CatalogSession {
         locations: &[(PhotoId, crate::metadata::Location)],
         deletions: i64,
     ) -> Result<SidecarReport> {
+        self.apply_file_metadata_with_edits(
+            ids,
+            read,
+            locations,
+            deletions,
+            Vec::new(),
+            &Default::default(),
+        )
+        .map(|(report, _)| report)
+    }
+    /// [`Self::apply_file_metadata`], saving `ready`, the photos' develop
+    /// settings as converted with their History, in the same transaction
+    /// ([`crate::catalog::Catalog::apply_file_metadata_with_edits`]), and the
+    /// edit rows it changed, before and after.
+    pub(crate) fn apply_file_metadata_with_edits(
+        &mut self,
+        ids: &[PhotoId],
+        read: &[(PhotoId, PathBuf, FileMetadata)],
+        locations: &[(PhotoId, crate::metadata::Location)],
+        deletions: i64,
+        ready: Vec<crate::catalog::PreparedEdit>,
+        states: &std::collections::HashMap<PhotoId, u64>,
+    ) -> Result<(
+        SidecarReport,
+        Vec<(
+            crate::catalog::EditRowSnapshot,
+            crate::catalog::EditRowSnapshot,
+        )>,
+    )> {
         self.changed();
-        let written =
-            self.catalog
-                .apply_file_metadata(read, locations, Merge::Overwrite, Some(deletions))?;
+        let written = self.catalog.apply_file_metadata_with_edits(
+            read,
+            locations,
+            Merge::Overwrite,
+            Some(deletions),
+            ready,
+            states,
+        )?;
         self.refresh_photos(ids)?;
         Ok(written)
     }

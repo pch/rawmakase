@@ -720,7 +720,7 @@ fn reading_metadata_from_files_reads_the_faces_again() -> Result<()> {
     let mut e = editor_of(&path, &ctx)?;
     let library = e.core.library.as_mut().unwrap();
     library.people_data();
-    library.read_metadata_from_files(&ids)?;
+    library.read_metadata_from_files(&ids, Default::default(), Default::default())?;
     while library.reread.is_some() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         library.poll_reread_for_tests();
@@ -751,7 +751,7 @@ fn a_reread_while_face_data_is_deleted_elsewhere_brings_back_no_regions() -> Res
     )?;
     let mut e = editor_of(&path, &ctx)?;
     let library = e.core.library.as_mut().unwrap();
-    library.read_metadata_from_files(&ids)?;
+    library.read_metadata_from_files(&ids, Default::default(), Default::default())?;
     crate::catalog::Catalog::open(&path)?.delete_face_data()?;
     while library.reread.is_some() {
         std::thread::sleep(std::time::Duration::from_millis(5));
