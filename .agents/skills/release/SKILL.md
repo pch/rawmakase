@@ -115,7 +115,7 @@ The release isn't done when the tag is pushed.
 
 Recovering from failures (the details are in `RELEASING.md`):
 
-- **macOS signing or notarization** fails, often on Intel: rerun only the
+- **macOS signing or notarization** fails: rerun only the
   failed jobs (`gh run rerun <id> --failed`), which repeats signing, not the
   build.
 - **Packaging needs a code fix**: fix it on `main` through `ship`, then run

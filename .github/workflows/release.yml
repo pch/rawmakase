@@ -301,27 +301,26 @@ jobs:
             --app-icon RAWmakase --platform macosx --minimum-deployment-target 15.0 \
             --output-partial-info-plist compiled-icon/partial.plist
           test -s compiled-icon/Assets.car
+      - name: Render the flat icns icon
+        run: |
+          # Build the flat icon once on macOS 26 beside Assets.car so the
+          # macOS 15 build job does not need Homebrew.
+          brew install librsvg
+          python3 -c 'from pathlib import Path; import sys; sys.path.insert(0, "packaging/macos"); import bundle; bundle.install_flat_icon(Path("."), Path("compiled-icon"))'
+          test -s compiled-icon/rawmakase.icns
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-icon
-          path: compiled-icon/Assets.car
+          path: |
+            compiled-icon/Assets.car
+            compiled-icon/rawmakase.icns
           if-no-files-found: error
 
   macos:
-    name: macOS (${{ matrix.arch }})
+    name: macOS (arm64)
     needs: [prepare, macos-icon]
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-            target: macos-arm64
-          - runner: macos-15-intel
-            arch: x86_64
-            target: macos-amd64
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       MACOSX_DEPLOYMENT_TARGET: '15.0'
@@ -342,8 +341,6 @@ jobs:
           path: compiled-icon
       - name: Build dependencies and app
         run: |
-          # rsvg-convert renders the flat icon; it is not shipped.
-          brew install librsvg
           rustup toolchain install 1.98.1 --profile minimal
           rustup default 1.98.1
           toolchain_bin=$(dirname "$(rustup which --toolchain 1.98.1 rustc)")
@@ -372,7 +369,7 @@ jobs:
             ai_masks=true
           fi
           cargo build --release --locked --manifest-path release-source/Cargo.toml --target-dir "$GITHUB_WORKSPACE/target" "${packages[@]}"
-          python3 packaging/macos/bundle.py target/release/rawmakase dist/RAWmakase.app "$VERSION" --minimum-macos "$MACOSX_DEPLOYMENT_TARGET" --icon-assets compiled-icon/Assets.car "${programs[@]}"
+          python3 packaging/macos/bundle.py target/release/rawmakase dist/RAWmakase.app "$VERSION" --minimum-macos "$MACOSX_DEPLOYMENT_TARGET" --icon-assets compiled-icon/Assets.car --icon-icns compiled-icon/rawmakase.icns "${programs[@]}"
           # A tar keeps the bundle's symlinks and permissions through the artifact.
           tar -C dist -cf "$RUNNER_TEMP/RAWmakase.app.tar" RAWmakase.app
           mkdir -p dist/rmext
@@ -390,50 +387,42 @@ jobs:
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-app-${{ matrix.target }}
+          name: macos-app-macos-arm64
           path: ${{ runner.temp }}/RAWmakase.app.tar
           if-no-files-found: error
           retention-days: 7
       # Published with the other release-* artifacts; none for older sources.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-rmext-${{ matrix.target }}
+          name: release-rmext-macos-arm64
           path: dist/rmext/*
           if-no-files-found: ignore
 
   # Signing and notarization are their own job, so re-running a failed
-  # notarization does not rebuild the app (about 30 minutes on Intel).
+  # notarization does not rebuild the app.
   macos-sign:
-    name: macOS sign and notarize (${{ matrix.arch }})
+    name: macOS sign and notarize (arm64)
     needs: [prepare, macos]
-    # Each DMG is verified on its own architecture, including running the CLI.
-    runs-on: ${{ matrix.runner }}
+    # Verify the DMG on its target architecture, including running the CLI.
+    runs-on: macos-15
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-            target: macos-arm64
-          - runner: macos-15-intel
-            arch: x86_64
-            target: macos-amd64
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: macos-arm64
+      ARCH: arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: macos-app-${{ matrix.target }}
+          name: macos-app-macos-arm64
           path: ${{ runner.temp }}/app
       - name: Unpack the app
         run: |
           mkdir -p dist
           tar -C dist -xf "$RUNNER_TEMP/app/RAWmakase.app.tar"
-      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
         with:
           ruby-version: '3.3'
       - name: Sign and notarize DMG
@@ -444,25 +433,22 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          TARGET: ${{ matrix.target }}
         run: |
           for key in APPLE_CERTIFICATE_P12 APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
             test -n "${!key}" || { echo "Missing repository secret: $key" >&2; exit 1; }
           done
           gem install native-packages --version 0.10.0 --no-document
-          # The cask is rendered later, once both DMGs exist.
+          # The cask is rendered later, once the DMG is signed and notarized.
           SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           export SOURCE_DATE_EPOCH
           ruby packaging/macos/signing-diagnostics.rb build --version "$VERSION" --target "$TARGET" --defer-recipes --output "$RUNNER_TEMP/macos-packages"
           mkdir -p dist/upload
           cp "$RUNNER_TEMP/macos-packages/packages/$TARGET/dmg/"*.dmg dist/upload/
       - name: Verify the finished download
-        env:
-          ARCH: ${{ matrix.arch }}
         run: bash packaging/macos/verify.sh "dist/upload/rawmakase-v$VERSION-macos-$ARCH.dmg" "$ARCH"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-${{ matrix.target }}
+          name: release-macos-arm64
           path: dist/upload/*
           if-no-files-found: error
 
@@ -534,7 +520,7 @@ jobs:
           cargo build --release --locked --manifest-path release-source/Cargo.toml --target-dir "$env:GITHUB_WORKSPACE\target" @packages
           packaging/windows/stage.ps1 target\release\rawmakase.exe dist\windows -Programs $programs
       - if: steps.source.outputs.windows == 'true'
-        uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
         with:
           ruby-version: ${{ matrix.ruby }}
       - if: steps.source.outputs.windows == 'true'
@@ -583,7 +569,7 @@ jobs:
           if-no-files-found: error
 
   # native-packages' shared workflow turns the Linux archives into DEB, RPM and
-  # AppImage packages and renders the Homebrew cask from the notarized DMGs,
+  # AppImage packages and renders the Homebrew cask from the notarized DMG,
   # then checks the packages install and run, all before anything is published.
   package-inputs:
     name: Gather packaging inputs
@@ -647,7 +633,7 @@ jobs:
       - name: Final checksums
         working-directory: dist
         run: sha256sum -- * > SHA256SUMS
-      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
         with:
           ruby-version: '3.3'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -659,7 +645,7 @@ jobs:
       # checksums.txt and its Ed25519 signature, which the app's updater
       # verifies against assets/update-public-key.hex before installing.
       - name: Sign update manifest
-        uses: crmne/native-packages/.github/actions/sign-release@51500464793687a52be65abb1b4dfc23639e3f48 # v0.12.0
+        uses: crmne/native-packages/.github/actions/sign-release@76cc4b13f7d7cb02bfe69d520b90623bfe9c1f51 # v0.16.1
         with:
           directory: dist
           public-key: release-source/assets/update-public-key.hex
@@ -667,7 +653,7 @@ jobs:
         env:
           RAWMAKASE_UPDATE_SIGNING_KEY: ${{ secrets.RAWMAKASE_UPDATE_SIGNING_KEY }}
       - name: Attest packages
-        uses: crmne/native-packages/.github/actions/attest@51500464793687a52be65abb1b4dfc23639e3f48 # v0.12.0
+        uses: crmne/native-packages/.github/actions/attest@76cc4b13f7d7cb02bfe69d520b90623bfe9c1f51 # v0.16.1
         with:
           subject-path: dist/*
       # Preserve the exact bytes prepared for upload, including the signed

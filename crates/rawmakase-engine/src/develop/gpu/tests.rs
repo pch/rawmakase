@@ -267,10 +267,11 @@ fn gpu_clarity_reconstructs_fine_edges_like_the_cpu() -> Result<()> {
                     }]
                 })
                 .unwrap_or_default();
-            let weights = adjust.map(|adjust| MaskWeights {
-                deltas: vec![adjust.delta(1.)],
-                group_indices: vec![0],
-                data: Arc::new(vec![255; image.pixels.len()]),
+            let weights = adjust.map(|adjust| {
+                MaskWeights::new(
+                    vec![adjust.delta(1.)],
+                    Arc::new(vec![255; image.pixels.len()]),
+                )
             });
             let mut params = pixel_params(source, &recipe).expect("supported recipe");
             if let Some(weights) = &weights {
@@ -409,10 +410,11 @@ fn gpu_measured_tails_match_cpu_globally_and_in_masks() -> Result<()> {
     ] {
         for masked in [false, true] {
             let mut recipe = base.clone();
-            let weights = masked.then(|| MaskWeights {
-                deltas: vec![adjust.delta(1.)],
-                group_indices: vec![0],
-                data: Arc::new(vec![255; image.pixels.len()]),
+            let weights = masked.then(|| {
+                MaskWeights::new(
+                    vec![adjust.delta(1.)],
+                    Arc::new(vec![255; image.pixels.len()]),
+                )
             });
             if masked {
                 recipe.masks = vec![MaskGroup {
@@ -667,8 +669,9 @@ fn a_region_beyond_the_gpu_limits_renders_on_the_cpu_and_keeps_the_gpu() {
     let cancel = AtomicBool::new(false);
     let params = PixelParams {
         params: Vec::new(),
+        static_tables: None,
         tables: Vec::new(),
-        weights: Vec::new(),
+        weights: std::sync::Arc::default(),
         grid: None,
         color: None,
         space: crate::color::OutputSpace::Srgb,
@@ -1794,10 +1797,9 @@ fn gpu_masks_match_cpu_pixel_stage() -> Result<()> {
             ..Default::default()
         },
     ];
-    let weights = MaskWeights {
-        deltas: adjust.iter().map(|a| a.delta(0.9)).collect(),
-        group_indices: (0..adjust.len()).collect(),
-        data: Arc::new(
+    let weights = MaskWeights::new(
+        adjust.iter().map(|a| a.delta(0.9)).collect(),
+        Arc::new(
             (0..n)
                 .flat_map(|i| {
                     [
@@ -1807,7 +1809,7 @@ fn gpu_masks_match_cpu_pixel_stage() -> Result<()> {
                 })
                 .collect(),
         ),
-    };
+    );
     for (m, a) in r.masks.iter_mut().zip(adjust) {
         m.adjust = a;
     }
@@ -1861,6 +1863,16 @@ fn shaders_are_valid_wgsl() {
         output_space: crate::color::OutputSpace::Srgb,
         judged: false,
         linear_rec2020: false,
+        kept_read: true,
+        look: false,
+        enh: false,
+        enh_curve: false,
+        raw_vibrance: false,
+        rendered_tone: false,
+        tex_lut: false,
+        tone_uniform: true,
+        curves: false,
+        clarity: false,
     };
     let dual = super::develop::Variant {
         judged: true,
@@ -4838,6 +4850,14 @@ fn sliced_upload_cancellation_and_prompt_release_lifecycle() -> Result<()> {
     assert_eq!(*parked_buf, buf_a);
     // Switching back to img_a hits the parked buffer without re-uploading.
     assert_eq!(reuse_gpu.photo(&img_a, Cancel::NEVER)?, buf_a);
+    // Cycling through a third image (e.g. level 0 + Fit histogram + reduced draft)
+    // keeps all three resident without evicting and re-uploading the first.
+    let img_c = Arc::new(photo.clone());
+    let buf_b = reuse_gpu.photo(&img_b, Cancel::NEVER)?;
+    let buf_c = reuse_gpu.photo(&img_c, Cancel::NEVER)?;
+    assert_eq!(reuse_gpu.photo(&img_a, Cancel::NEVER)?, buf_a);
+    assert_eq!(reuse_gpu.photo(&img_b, Cancel::NEVER)?, buf_b);
+    assert_eq!(reuse_gpu.photo(&img_c, Cancel::NEVER)?, buf_c);
     // Dropping a Processor while reconfiguring_surface() is held on the same thread
     // must not deadlock on SURFACE.
     {
@@ -5537,8 +5557,7 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
             "{label}: must release GPU-only denoised slot once materialized"
         );
         let resident = r_gpu.gpu().unwrap().resident.as_ref().unwrap();
-        let holds_warm_buf = resident.photo.as_ref().is_some_and(|(_, b)| *b == warm_buf)
-            || resident.parked_photo().is_some_and(|(_, b)| *b == warm_buf);
+        let holds_warm_buf = resident.has_photo_buffer(&warm_buf);
         if label == "Auto Mask brush" {
             assert!(
                 holds_warm_buf,
@@ -7010,6 +7029,294 @@ fn gpu_matches_cpu_for_open_profile_out_of_gamut_clamp() -> Result<()> {
             max_diff < 1e-3,
             "{}: CPU/GPU max_diff={max_diff}",
             recipe.profile.as_ref().unwrap().name
+        );
+    }
+    Ok(())
+}
+
+/// Hardware parity for the 3D `Rgba8Unorm` monitor LUT texture (asymmetric
+/// non-linear R/G/B transform verifying axis order and trilinear interpolation)
+/// and cached parallel `samples` readback on a frame above the parallel threshold.
+#[test]
+#[ignore = "requires a real GPU adapter"]
+fn monitor_lut_3d_texture_and_parallel_samples_readback_match_cpu() -> Result<()> {
+    use crate::camera_data::{CameraImage, Metadata};
+    use crate::develop::{PreviewRenderer, quality::Output};
+    use crate::rendered::ClipOverlay;
+    use std::sync::Arc;
+    let (w, h) = (640u32, 480u32); // 307,200 px >= 256*1024 parallel threshold
+    let metadata = Metadata {
+        cam_xyz: [
+            [0.9269, -0.2012, -0.1107],
+            [-0.3990, 1.1762, 0.2527],
+            [-0.0569, 0.2093, 0.4913],
+        ],
+        width: w,
+        height: h,
+        crop_width: w,
+        crop_height: h,
+        wb: [1.7, 1., 1.6],
+        ..Metadata::default()
+    };
+    let pixels: Vec<[f32; 3]> = (0..w * h)
+        .map(|i| {
+            let x = (i % w) as f32 / (w - 1) as f32;
+            let y = (i / w) as f32 / (h - 1) as f32;
+            [0.02 + 0.9 * x, 0.02 + 0.9 * y, 0.02 + 0.9 * (1. - x) * y]
+        })
+        .collect();
+    let image = Arc::new(CameraImage {
+        width: w,
+        height: h,
+        pixels: pixels.into(),
+        metadata,
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    });
+    let recipe = Recipe {
+        sharpening: 0.,
+        ..Recipe::default()
+    };
+    let transform = |rgb: &mut [u8]| {
+        for p in rgb.as_chunks_mut::<3>().0 {
+            let (r, g, b) = (p[0] as f32 / 255., p[1] as f32 / 255., p[2] as f32 / 255.);
+            // Asymmetric non-linear mapping so swapped U/V/W axes fail immediately.
+            p[0] = ((0.6 * b + 0.4 * r * r) * 255.).round().clamp(0., 255.) as u8;
+            p[1] = ((0.7 * r.powf(1.3) + 0.3 * g) * 255.)
+                .round()
+                .clamp(0., 255.) as u8;
+            p[2] = ((0.5 * g + 0.5 * (1. - b)) * 255.).round().clamp(0., 255.) as u8;
+        }
+    };
+    let lut = Arc::new(MonitorLut::sample(|rgb| {
+        transform(rgb);
+        Ok(())
+    })?);
+    let mut cpu = PreviewRenderer::default();
+    let cpu_out = cpu.render(&image, &recipe, w, None, Cancel::NEVER)?;
+    let cpu_plain = cpu_out.rgb8();
+    let mut cpu_mon = cpu_plain.clone();
+    transform(&mut cpu_mon);
+
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
+    let display = Display {
+        slot: Slot::Whole,
+        clipping: ClipOverlay::NONE,
+        monitor: Some(lut),
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: true,
+        pixels: true,
+    };
+    let Output::Frame(frame) =
+        gpu.render_to(&image, &recipe, w, None, Cancel::NEVER, Some(&display))?
+    else {
+        anyhow::bail!("GPU fell back to CPU: {:?}", gpu.fallback_reason());
+    };
+    let (sw, sh, samples_rgb) = frame.samples.expect("samples requested");
+    assert_eq!((sw, sh), (w, h));
+    let max_plain_diff = samples_rgb
+        .iter()
+        .zip(&cpu_plain)
+        .map(|(&a, &b)| a.abs_diff(b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_plain_diff <= 1,
+        "pre-monitor samples readback drifted from CPU: max_diff={max_plain_diff}"
+    );
+    let (pw, ph, rgba) = frame.pixels.expect("pixels requested");
+    assert_eq!((pw, ph), (w, h));
+    let max_mon_diff = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(cpu_mon.as_chunks::<3>().0)
+        .flat_map(|(g, c)| (0..3).map(move |ch| g[ch].abs_diff(c[ch])))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_mon_diff <= 1,
+        "3D monitor LUT texture drifted from CPU display_transform: max_diff={max_mon_diff}"
+    );
+    Ok(())
+}
+
+/// Packed GPU mask weights are computed lazily once per `MaskWeights` and shared in O(1)
+/// across slider-only `with_deltas` updates when the group count stays unchanged.
+#[test]
+fn mask_weights_packed_caches_and_shares_across_delta_updates() {
+    use crate::develop::masks::MaskWeights;
+    use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape};
+    use std::sync::Arc;
+    let group = |exposure: f32| MaskGroup {
+        adjust: LocalAdjust {
+            exposure,
+            ..Default::default()
+        },
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.2, 0.5],
+            to: [0.8, 0.5],
+        })],
+        ..Default::default()
+    };
+    let deltas = vec![[0f32; 18]; 2];
+    let w1 = MaskWeights::new(deltas, Arc::new(vec![64, 192, 128, 0, 255, 32]));
+    let p1 = w1.packed();
+    let p2 = w1.packed();
+    assert!(Arc::ptr_eq(&p1, &p2), "second packed() call reuses Arc");
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let updated = [group(1.25), group(-0.5)];
+    let w2 = w1.with_deltas(&updated, &empty).unwrap();
+    let p3 = w2.packed();
+    assert!(
+        Arc::ptr_eq(&p1, &p3),
+        "slider-only with_deltas preserves cached packed weights"
+    );
+    assert!(w2.deltas[0].contains(&1.25));
+    assert_eq!(p1.len(), 3);
+}
+
+/// Non-WB masks keep `params.color` intact so the GPU reuses kept S1 camera color
+/// (`V_KEPT_READ`) on slider drags; only masks adjusting local Temperature or Tint
+/// clear `params.color`.
+#[test]
+fn non_wb_masks_keep_s1_color_cache_while_wb_masks_clear_it() {
+    use crate::camera_data::{CameraImage, Metadata};
+    use crate::camera_profiles::CameraProfile;
+    use crate::develop::{
+        masks::MaskWeights,
+        pipeline::{Source, pixel_params::pixel_params},
+        stage_cache::color_recipe,
+    };
+    use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape};
+    use std::sync::Arc;
+    let (w, h) = (16u32, 12u32);
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        crop_width: w,
+        crop_height: h,
+        wb: [1.7, 1., 1.6],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.52],
+        ],
+        ..Metadata::default()
+    };
+    let profile = Arc::new(CameraProfile::camera_matrix_default(&metadata).unwrap());
+    let image = CameraImage {
+        width: w,
+        height: h,
+        pixels: vec![[0.2, 0.3, 0.4]; (w * h) as usize].into(),
+        metadata,
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    let make_recipe = |adjust: LocalAdjust| {
+        let mut r = Recipe {
+            profile: Some(profile.clone()),
+            ..Default::default()
+        };
+        r.masks.push(MaskGroup {
+            adjust,
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.0, 0.5],
+                to: [1.0, 0.5],
+            })],
+            ..Default::default()
+        });
+        r
+    };
+    let exposure_mask = make_recipe(LocalAdjust {
+        exposure: 0.75,
+        contrast: 0.2,
+        ..Default::default()
+    });
+    let mut params = pixel_params(Source::new(&image), &exposure_mask).expect("supported");
+    params.color = Some(color_recipe(&exposure_mask));
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let weights = MaskWeights::new(
+        vec![[0f32; 18]],
+        Arc::new(vec![128u8; (image.width * image.height) as usize]),
+    )
+    .with_deltas(&exposure_mask.masks, &empty)
+    .unwrap();
+    assert!(params.set_masks(Source::new(&image), &exposure_mask, Some(&weights)));
+    assert!(
+        params.color.is_some(),
+        "non-WB mask must preserve kept S1 camera color"
+    );
+
+    let wb_mask = make_recipe(LocalAdjust {
+        temperature: 0.3,
+        ..Default::default()
+    });
+    let mut wb_params = pixel_params(Source::new(&image), &wb_mask).expect("supported");
+    wb_params.color = Some(color_recipe(&wb_mask));
+    let wb_weights = weights.with_deltas(&wb_mask.masks, &empty).unwrap();
+    assert!(wb_params.set_masks(Source::new(&image), &wb_mask, Some(&wb_weights)));
+    assert!(
+        wb_params.color.is_none(),
+        "local WB mask must clear kept S1 camera color"
+    );
+}
+
+/// GPU batched local Laplacian filter matches the CPU reference (`laplacian_filter_cpu`)
+/// for both `laplacian_base` (`sym = false`) and `laplacian_base_sym` (`sym = true`),
+/// across even/odd dimensions, flat/degenerate inputs, and buffer growth/reuse.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn gpu_local_laplacian_matches_cpu_for_base_and_sym_and_buffer_growth() -> Result<()> {
+    use crate::develop::local_tone::laplacian_filter_cpu;
+    let mut gpu = Processor::new(&Default::default())?;
+    let make_logs = |w: usize, h: usize, span: f32| -> Vec<f32> {
+        (0..w * h)
+            .map(|i| {
+                let x = (i % w) as f32 / w.max(1) as f32;
+                let y = (i / w) as f32 / h.max(1) as f32;
+                let step = if x > 0.45 && y > 0.3 { 0.65 } else { 0.1 };
+                let grad = 0.25 * (x * 13.0).sin() * (y * 9.0).cos();
+                -10.0 + (step + grad).clamp(0.0, 1.0) * span
+            })
+            .collect()
+    };
+    let cases = [
+        // Start small with narrow span, then grow both dimensions and span to exercise
+        // buffer reallocation and bind group recreation.
+        (64usize, 48usize, 4usize, false, 6.0f32),
+        (512, 342, 7, false, 16.0),
+        (512, 342, 9, true, 16.0),
+        (333, 217, 6, false, 12.0),
+        (333, 217, 9, true, 12.0),
+        (17, 1, 1, false, 4.0),
+        (1, 1, 1, true, 0.0),
+    ];
+    for (w, h, levels, sym, span) in cases {
+        let logs = make_logs(w, h, span);
+        let cpu = laplacian_filter_cpu(&logs, w, h, levels, sym);
+        let gpu_out = gpu
+            .local_laplacian(&logs, w, h, levels, sym)?
+            .expect("fits on hardware GPU");
+        assert_eq!(gpu_out.len(), cpu.len());
+        let max_diff = gpu_out
+            .iter()
+            .zip(&cpu)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(
+            max_diff < 1e-4,
+            "GPU local_laplacian drifted for {w}x{h} levels={levels} sym={sym}: max_diff={max_diff}"
         );
     }
     Ok(())

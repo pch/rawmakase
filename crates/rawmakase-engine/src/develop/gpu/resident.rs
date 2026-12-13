@@ -14,6 +14,10 @@ use wgpu::util::DeviceExt;
 
 /// Device samples kept, as the stage cache keeps CPU samples.
 const SAMPLES: usize = 4;
+/// Other images kept resident besides the active one: enough for Fit / whole-photo
+/// histogram and a reduced 100% draft to stay parked alongside the full photo so
+/// neither evicts level 0 or its cached samples during 100% slider drags.
+const PARKED: usize = 2;
 
 /// A photo (or pyramid level) supplied to the resident GPU sampling path: either a CPU
 /// image to upload on demand, or an already-resident GPU buffer (for example the
@@ -52,9 +56,10 @@ pub(super) struct Resident {
     /// it was made of (weakly): a pyramid level shares the photo's.
     coverage: Option<(Same<Coverage>, wgpu::Buffer)>,
     pub(super) samples: Vec<(SampleKey, Arc<DeviceSamples>)>,
-    /// The other image's state (Fit renders a pyramid level, 100% the photo), so
-    /// switching views does not upload again.
-    parked: Option<Parked>,
+    /// Other images' state (Fit/histogram pyramid levels, reduced 100% draft, or the
+    /// full photo), most recently parked first, so switching views or measuring the
+    /// whole-photo histogram at 100% does not evict and re-upload the full photo.
+    parked: Vec<Parked>,
 }
 struct Parked {
     photo: (ImageKey, wgpu::Buffer),
@@ -116,7 +121,7 @@ impl Resident {
             photo: None,
             coverage: None,
             samples: Vec::new(),
-            parked: None,
+            parked: Vec::new(),
         }
     }
     pub(super) fn photo_buffer(&self, key: &ImageKey) -> Option<wgpu::Buffer> {
@@ -125,16 +130,19 @@ impl Resident {
         {
             return Some(buf.clone());
         }
-        if let Some(parked) = &self.parked
-            && parked.photo.0 == *key
-        {
-            return Some(parked.photo.1.clone());
-        }
-        None
+        self.parked
+            .iter()
+            .find(|p| p.photo.0 == *key)
+            .map(|p| p.photo.1.clone())
     }
     #[cfg(test)]
     pub(super) fn parked_photo(&self) -> Option<(&ImageKey, &wgpu::Buffer)> {
-        self.parked.as_ref().map(|p| (&p.photo.0, &p.photo.1))
+        self.parked.first().map(|p| (&p.photo.0, &p.photo.1))
+    }
+    #[cfg(test)]
+    pub(super) fn has_photo_buffer(&self, buffer: &wgpu::Buffer) -> bool {
+        self.photo.as_ref().is_some_and(|(_, b)| *b == *buffer)
+            || self.parked.iter().any(|p| p.photo.1 == *buffer)
     }
     pub(super) fn has_sample_buffers(
         &self,
@@ -146,52 +154,56 @@ impl Resident {
                 .iter()
                 .any(|(_, s)| s.pixels == *pixels && s.positions == *positions)
         };
-        matches(&self.samples) || self.parked.as_ref().is_some_and(|p| matches(&p.samples))
+        matches(&self.samples) || self.parked.iter().any(|p| matches(&p.samples))
     }
     fn release(&mut self) -> bool {
         let had = self.photo.is_some()
             || self.coverage.is_some()
             || !self.samples.is_empty()
-            || self.parked.is_some();
+            || !self.parked.is_empty();
         self.photo = None;
         self.coverage = None;
         self.samples.clear();
-        self.parked = None;
+        self.parked.clear();
         had
     }
-    /// Makes `image` current if it is parked, parking the current one. On a miss with
+    /// Makes `key` current if it is parked, parking the current image. On a miss with
     /// no current photo (for example after a cancelled upload or `forget_resident`),
     /// leaves `parked` alone so a retry does not evict a live parked photo.
     fn switch_to(&mut self, key: &ImageKey) -> Switch {
-        if let Some(p) = self.parked.take() {
-            if p.photo.0 == *key {
-                self.parked = self.photo.take().map(|photo| Parked {
-                    photo,
-                    samples: std::mem::take(&mut self.samples),
-                });
-                self.photo = Some(p.photo);
-                self.samples = p.samples;
-                return Switch::Hit;
-            }
-            match self.photo.take() {
-                Some(photo) => {
-                    self.parked = Some(Parked {
+        if let Some(i) = self.parked.iter().position(|p| p.photo.0 == *key) {
+            let hit = self.parked.remove(i);
+            if let Some(photo) = self.photo.take() {
+                self.parked.insert(
+                    0,
+                    Parked {
                         photo,
                         samples: std::mem::take(&mut self.samples),
-                    });
-                    return Switch::Miss { evicted: true };
-                }
-                None => {
-                    self.parked = Some(p);
-                    return Switch::Miss { evicted: false };
-                }
+                    },
+                );
             }
+            self.photo = Some(hit.photo);
+            self.samples = hit.samples;
+            return Switch::Hit;
         }
-        self.parked = self.photo.take().map(|photo| Parked {
-            photo,
-            samples: std::mem::take(&mut self.samples),
-        });
-        Switch::Miss { evicted: false }
+        let Some(photo) = self.photo.take() else {
+            return Switch::Miss { evicted: false };
+        };
+        self.parked.insert(
+            0,
+            Parked {
+                photo,
+                samples: std::mem::take(&mut self.samples),
+            },
+        );
+        let before = self.parked.len();
+        self.parked.retain(|p| !p.photo.0.gone());
+        let mut evicted = self.parked.len() < before;
+        if self.parked.len() > PARKED {
+            self.parked.truncate(PARKED);
+            evicted = true;
+        }
+        Switch::Miss { evicted }
     }
 }
 enum Switch {
@@ -319,11 +331,13 @@ impl Processor {
             Switch::Miss { evicted } => evicted,
         };
         // A photo nothing else holds any more (another photo was opened) is not kept.
-        if resident.parked.as_ref().is_some_and(|p| p.photo.0.gone()) {
-            resident.parked = None;
+        let before = resident.parked.len();
+        resident.parked.retain(|p| !p.photo.0.gone());
+        if resident.parked.len() < before {
             released = true;
         }
         if released {
+            self.forget_gone_develop();
             self.poll_release();
         }
         let buffer = match source {
@@ -357,8 +371,9 @@ impl Processor {
             Switch::Hit => return false,
             Switch::Miss { evicted } => evicted,
         };
-        if resident.parked.as_ref().is_some_and(|p| p.photo.0.gone()) {
-            resident.parked = None;
+        let before = resident.parked.len();
+        resident.parked.retain(|p| !p.photo.0.gone());
+        if resident.parked.len() < before {
             released = true;
         }
         resident.photo = Some((key, buffer));
@@ -388,9 +403,7 @@ impl Processor {
                     dropped_samples = true;
                 }
                 rekeyed = true;
-            } else if let Some(p) = &mut r.parked
-                && p.photo.0 == *old
-            {
+            } else if let Some(p) = r.parked.iter_mut().find(|p| p.photo.0 == *old) {
                 p.photo = (new.clone(), buffer.clone());
                 if !p.samples.is_empty() {
                     p.samples.clear();
@@ -504,8 +517,9 @@ impl Processor {
                 r.samples.clear();
                 released = true;
             }
-            if r.parked.as_ref().is_some_and(|p| p.photo.0 == *image) {
-                r.parked = None;
+            let before = r.parked.len();
+            r.parked.retain(|p| p.photo.0 != *image);
+            if r.parked.len() < before {
                 released = true;
             }
         }
@@ -537,8 +551,9 @@ impl Processor {
                 r.samples.clear();
                 released = true;
             }
-            if r.parked.as_ref().is_some_and(|p| p.photo.0.gone()) {
-                r.parked = None;
+            let before = r.parked.len();
+            r.parked.retain(|p| !p.photo.0.gone());
+            if r.parked.len() < before {
                 released = true;
             }
             if r.coverage.as_ref().is_some_and(|(kept, _)| kept.gone()) {
@@ -550,7 +565,7 @@ impl Processor {
             if r.samples.len() < before {
                 released = true;
             }
-            if let Some(p) = &mut r.parked {
+            for p in &mut r.parked {
                 let before = p.samples.len();
                 p.samples.retain(|(key, _)| !key.gone());
                 if p.samples.len() < before {
@@ -562,6 +577,12 @@ impl Processor {
             released = true;
         }
         if released {
+            if let Some(p) = &mut self.presenter {
+                p.samples_staging = None;
+            }
+            if let Some(ll) = &mut self.local_laplacian {
+                ll.clear_buffers();
+            }
             self.poll_release();
         }
     }

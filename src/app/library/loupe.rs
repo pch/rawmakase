@@ -104,11 +104,19 @@ pub(super) struct Loupe {
     /// Counts what voids the neighbours prepared ahead (a save, a reset), so
     /// one prepared before is dropped when it comes.
     ahead_generation: u64,
+    /// The latest foreground ticket whose result has been queued on `results`,
+    /// whether or not [`Self::poll`] has taken it yet.
+    #[cfg(test)]
+    completed_ticket: Arc<std::sync::atomic::AtomicU64>,
 }
 impl Loupe {
     pub(super) fn new(wake: crate::app::shell::host::Wake) -> Self {
         let (tx, results) = channel();
+        #[cfg(test)]
+        let completed_ticket = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let worker = |tx: std::sync::mpsc::Sender<Done>, wake: crate::app::shell::host::Wake| {
+            #[cfg(test)]
+            let completed_ticket = completed_ticket.clone();
             Latest::new(move |job: Job| {
                 if job.cancel.load(Ordering::Relaxed) {
                     return;
@@ -119,6 +127,10 @@ impl Loupe {
                         ahead: job.ahead.clone(),
                         result,
                     });
+                    #[cfg(test)]
+                    if job.ahead.is_none() {
+                        completed_ticket.store(job.ticket, Ordering::Release);
+                    }
                     wake();
                 };
                 let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -168,6 +180,8 @@ impl Loupe {
             display: DisplayProfile::default(),
             stale: false,
             ahead_generation: 0,
+            #[cfg(test)]
+            completed_ticket,
         }
     }
     /// A new request: the earlier one's result, and its failure, are dropped.
@@ -281,8 +295,9 @@ impl Loupe {
         self.ahead_requested = None;
         self.ahead_generation += 1;
         if self.requested.as_ref().is_some_and(|key| key.1 == path) {
+            self.cancel.store(true, Ordering::Relaxed);
+            self.next_ticket();
             self.stale = true;
-            self.failed = None;
             self.regions.release();
         }
     }
@@ -325,6 +340,23 @@ impl Loupe {
     #[cfg(test)]
     pub(super) fn tickets(&self) -> u64 {
         self.ticket
+    }
+    /// Waits until the current ticket's result has been queued without polling
+    /// it into the Loupe's state.
+    #[cfg(test)]
+    pub(super) fn wait_for_queued_result(&self) {
+        let started = std::time::Instant::now();
+        while self.completed_ticket.load(Ordering::Acquire) != self.ticket
+            && started.elapsed() < std::time::Duration::from_secs(20)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            self.completed_ticket.load(Ordering::Acquire),
+            self.ticket,
+            "Loupe worker did not queue ticket {} in time",
+            self.ticket
+        );
     }
     fn poll(&mut self, ctx: &egui::Context) {
         self.regions.poll();

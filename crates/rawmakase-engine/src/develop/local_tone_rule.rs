@@ -291,17 +291,22 @@ impl RuleStats {
         stats.pix_lo = stats.bot;
         stats.pix_hi = stats.top.max(stats.bot + 1e-3);
         let pix_step = (stats.pix_hi - stats.pix_lo) / LEVELS as f32;
+        let floor = stats.bot.max(stats.q10 - BOTTOM_GAP);
+        let floor_tex = (floor > stats.bot).then(|| {
+            let mut scratch = Vec::new();
+            stats.texture_at(floor, &mut scratch)
+        });
         let mut all = [[0f32; 4]; LEVELS * 2];
         all.par_iter_mut()
             .enumerate()
             .for_each_init(Vec::new, |scratch, (idx, out)| {
                 if idx < LEVELS {
                     let x = stats.lo + (idx as f32 + 0.5) * step;
-                    *out = stats.gain_with_scratch(x, scratch);
+                    *out = stats.gain_with_scratch(x, floor_tex, scratch);
                 } else {
                     let i = idx - LEVELS;
                     let x = stats.pix_lo + (i as f32 + 0.5) * pix_step;
-                    *out = stats.gain_pix_with_scratch(x, scratch);
+                    *out = stats.gain_pix_with_scratch(x, floor_tex, scratch);
                 }
             });
         stats.gains.copy_from_slice(&all[..LEVELS]);
@@ -366,10 +371,11 @@ impl RuleStats {
         ]
     }
     /// Standardised feature vectors for both ensembles at base level `x`, reusing
-    /// [`Self::texture_at`] whenever both read the same `x`.
+    /// [`Self::texture_at`] whenever both read the same `x` (or precomputed `floor_tex`).
     fn both_features_z(
         &self,
         x: f32,
+        floor_tex: Option<(f32, f32)>,
         scratch: &mut Vec<f32>,
     ) -> ([f32; FEATURES], [f32; ext::FEATURES]) {
         let (fine, coarse) = self.texture_at(x, scratch);
@@ -384,7 +390,7 @@ impl RuleStats {
                 f[9] = self.top - floor;
                 (xe, f)
             } else {
-                let (ef, ec) = self.texture_at(xe, scratch);
+                let (ef, ec) = floor_tex.unwrap_or_else(|| self.texture_at(xe, scratch));
                 (xe, self.features_with_tex(xe, floor, ef, ec))
             }
         } else {
@@ -402,8 +408,13 @@ impl RuleStats {
         (z_first, z_ext)
     }
     /// Log2 gain at base level `x`, in [`RuleCurve::ALL`]'s order (each ensemble's mean).
-    fn gain_with_scratch(&self, x: f32, scratch: &mut Vec<f32>) -> [f32; 4] {
-        let (z, z_ext) = self.both_features_z(x, scratch);
+    fn gain_with_scratch(
+        &self,
+        x: f32,
+        floor_tex: Option<(f32, f32)>,
+        scratch: &mut Vec<f32>,
+    ) -> [f32; 4] {
+        let (z, z_ext) = self.both_features_z(x, floor_tex, scratch);
         let [up, down] = ensemble(&z, &W1, &B1, &W2, &B2, &W3, &B3);
         let [shadows_down, highlights_up] = ensemble(
             &z_ext,
@@ -417,8 +428,13 @@ impl RuleStats {
         [up, down, shadows_down, highlights_up]
     }
     /// Pixel-level contrast gain `G_pix(l)` at log2 luminance `x`, in [`RuleCurve::ALL`]'s order.
-    fn gain_pix_with_scratch(&self, x: f32, scratch: &mut Vec<f32>) -> [f32; 4] {
-        let (z, z_ext) = self.both_features_z(x, scratch);
+    fn gain_pix_with_scratch(
+        &self,
+        x: f32,
+        floor_tex: Option<(f32, f32)>,
+        scratch: &mut Vec<f32>,
+    ) -> [f32; 4] {
+        let (z, z_ext) = self.both_features_z(x, floor_tex, scratch);
         let [up, down] = ensemble(&z, &PW1, &PB1, &PW2, &PB2, &PW3, &PB3);
         let [shadows_down, highlights_up] = ensemble(
             &z_ext,

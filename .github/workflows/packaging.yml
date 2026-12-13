@@ -26,7 +26,7 @@ on:
         type: string
         required: true
       source-artifact:
-        description: Artifact holding the Linux archives and both DMGs
+        description: Artifact holding the Linux archives and the macOS DMG
         type: string
         required: true
 
@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
         with:
           ruby-version: '3.3'
       - name: Validate workflows and package configuration
@@ -82,13 +82,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
         with:
           ruby-version: '3.3'
       - name: Check the macOS packaging tools
         run: |
           gem install native-packages --version 0.10.0 --no-document
-          native-packages doctor --target macos-arm64 --target macos-amd64 --defer-recipes
+          native-packages doctor --target macos-arm64 --defer-recipes
 
   # The release's Windows job, from this checkout: MSVC build, the Inno Setup
   # installer through native-packages, then a silent install and uninstall.
@@ -135,7 +135,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --release --locked -p rawmakase -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks
           packaging/windows/stage.ps1 target\release\rawmakase.exe dist\windows -Programs target\release\rawmakase-mcp.exe, target\release\rawmakase-midi.exe, target\release\rawmakase-ai-masks.exe
-      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
         with:
           ruby-version: ${{ matrix.ruby }}
       - name: Installer
@@ -207,7 +207,7 @@ jobs:
   packages:
     permissions:
       contents: write
-    uses: crmne/native-packages/.github/workflows/package.yml@51500464793687a52be65abb1b4dfc23639e3f48 # v0.12.0
+    uses: crmne/native-packages/.github/workflows/package.yml@76cc4b13f7d7cb02bfe69d520b90623bfe9c1f51 # v0.16.1
     with:
       targets: ${{ inputs.version != '' && 'linux-amd64,linux-arm64' || 'linux-amd64' }}
       version: ${{ inputs.version || 'v0.1.8' }}

@@ -261,6 +261,16 @@ impl Geometry {
     pub fn crop(&self) -> [f32; 4] {
         self.crop
     }
+    /// Remaps output `[0..width, 0..height]` onto normalized sub-rectangle `[u0, v0, u1, v1]`
+    /// of this geometry's current output frame, so a reduced preview of a sub-region samples
+    /// the exact coordinates the viewport stretches it over.
+    pub(crate) fn subrect(&mut self, [u0, v0, u1, v1]: [f32; 4], width: u32, height: u32) {
+        let [cl, ct, cr, cb] = self.crop;
+        let (cw, ch) = (cr - cl, cb - ct);
+        self.crop = [cl + u0 * cw, ct + v0 * ch, cl + u1 * cw, ct + v1 * ch];
+        self.width = width;
+        self.height = height;
+    }
     /// Upright followed by the Transform sliders, output to source, in 0–1 coordinates
     /// of the photo as recorded (`width` by `height`). Camera Raw applies both in that
     /// frame, before rotating or flipping the photo, so on a photo turned to portrait

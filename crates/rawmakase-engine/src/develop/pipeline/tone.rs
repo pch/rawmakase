@@ -410,7 +410,18 @@ impl CurveSet {
     /// measured Clarity); built also when `local_tone` (masks change Shadows or
     /// Highlights).
     pub(super) fn for_image(im: Source, r: &Recipe, camera: Camera, local_tone: bool) -> Self {
-        let (mut lut, measured) = Self::measured(im, r, camera);
+        Self::for_image_with(im, r, camera, local_tone, None)
+    }
+    /// As [`Self::for_image`], optionally accelerating the local Laplacian filter via
+    /// `filter` (such as the GPU compute runner).
+    pub(super) fn for_image_with(
+        im: Source,
+        r: &Recipe,
+        camera: Camera,
+        local_tone: bool,
+        mut filter: Option<&mut crate::develop::local_tone::LaplacianFn<'_>>,
+    ) -> Self {
+        let (mut lut, measured) = Self::measured_inner(im, r, camera, false);
         let sliders =
             crate::develop::local_tone::Sliders::of(r, lut.measures.sensor_white + r.exposure);
         let mr = measure_recipe(im, r);
@@ -442,10 +453,14 @@ impl CurveSet {
                                 .collect()
                         });
                         let lum = colors.par_iter().map(|c| scene(*c)).collect();
-                        crate::develop::local_tone::MapBase::new(lum, size)
-                            .with_crop(map_crop)
-                            .with_rendered(map_rendered)
-                            .with_exposure(r.exposure)
+                        crate::develop::local_tone::MapBase::new_with(
+                            lum,
+                            size,
+                            filter.as_deref_mut(),
+                        )
+                        .with_crop(map_crop)
+                        .with_rendered(map_rendered)
+                        .with_exposure(r.exposure)
                     }),
                     None => {
                         let copy = copy.get_or_insert_with(|| MeasuredCopy::for_recipe(im, &mr));
@@ -453,9 +468,11 @@ impl CurveSet {
                         let map_crop =
                             copy.combined_crop(crate::develop::local_tone::active_crop_rect(small));
                         Arc::new(
-                            crate::develop::local_tone::MapBase::of(small, |p| {
-                                scene(scene_color(p, r, &lut, camera, None))
-                            })
+                            crate::develop::local_tone::MapBase::of_with(
+                                small,
+                                |p| scene(scene_color(p, r, &lut, camera, None)),
+                                filter.as_deref_mut(),
+                            )
                             .with_crop(map_crop)
                             .with_rendered(map_rendered)
                             .with_exposure(r.exposure),
@@ -464,11 +481,12 @@ impl CurveSet {
                 }
             });
         lut.local = base.as_ref().map(|base| {
-            crate::develop::local_tone::LocalToneMap::from_base(
+            crate::develop::local_tone::LocalToneMap::from_base_with(
                 base,
                 [im.width, im.height],
                 sliders,
                 local_tone,
+                filter,
             )
         });
         // The dark key moves only the default black, which a print hasn't.
@@ -477,6 +495,8 @@ impl CurveSet {
         // point keys on its sensor's white: Highlights then darkens or lifts them.
         let shift_white =
             r.highlights != 0. && !r.hdr.is_active() && !lut.measures.rendered && !lut.print;
+        let mut adjusted = lut.measures;
+        let mut mask_keys = None;
         if (shift_dark || shift_white)
             && let (Some(map), Some(base)) = (&lut.local, &base)
         {
@@ -654,18 +674,18 @@ impl CurveSet {
                     post_max,
                 }
             });
-            let mut adjusted = lut.measures;
             if shift_dark {
                 adjusted.dark += res.dark_shift;
             }
             if let Some(pm) = res.post_max {
                 adjusted.max = pm.min(adjusted.sensor_white);
             }
-            let haze = lut.scene.haze.take();
-            lut.scene = crate::develop::scene_tone::SceneTone::new(r, &adjusted, haze);
-            if let Some(keys) = res.mask_keys {
-                lut.scene.global.set_shadow_black(r.shadows, &keys);
-            }
+            mask_keys = res.mask_keys;
+        }
+        let haze = lut.scene.haze.take();
+        lut.scene = crate::develop::scene_tone::SceneTone::new(r, &adjusted, haze);
+        if let Some(keys) = mask_keys {
+            lut.scene.global.set_shadow_black(r.shadows, &keys);
         }
         if let Some(path) = crate::develop::rule_dump::path() {
             // Diagnostics, beside the rule's own (`local_tone_rule`): the white curve
@@ -697,18 +717,21 @@ impl CurveSet {
     /// its pivot when the recipe measures it.
     #[cfg(test)]
     pub(super) fn with_photo_measures(im: Source, r: &Recipe, camera: Camera) -> Self {
-        Self::measured(im, r, camera).0
+        Self::measured_inner(im, r, camera, true).0
     }
     /// Curves with the scene tone stage for this image's measures, and Contrast at
     /// its pivot when the recipe measures it, with the stage cache's entry for the
-    /// measures when there is one.
-    fn measured(
+    /// measures when there is one. When `build_scene` is `false`, `lut.scene` holds
+    /// only the dehazing model until [`Self::for_image`] builds
+    /// [`crate::develop::scene_tone::SceneTone`] once with the final post-shift measures.
+    fn measured_inner(
         im: Source,
         r: &Recipe,
         camera: Camera,
+        build_scene: bool,
     ) -> (Self, Option<Arc<crate::develop::scene_tone::Measured>>) {
         let measures_pivot = measures_contrast_pivot(r);
-        let mut lut = Self::new_inner(r, im.metadata.is_rendered(), !measures_pivot);
+        let mut lut = Self::new_inner(r, im.metadata.is_rendered(), !measures_pivot, false);
         let (measures, haze, measured) = cached_photo_measures(im, r, camera);
         let dehazing = haze.as_ref().map(|haze| {
             crate::develop::scene_tone::Dehazing::new(
@@ -717,7 +740,12 @@ impl CurveSet {
                 r.exposure,
             )
         });
-        lut.measure(measures, dehazing, r);
+        if build_scene {
+            lut.measure(measures, dehazing, r);
+        } else {
+            lut.measures = measures;
+            lut.scene = crate::develop::scene_tone::SceneTone::placeholder(dehazing);
+        }
         if measures_pivot {
             lut.photo.contrast_pivot = if im.metadata.is_rendered() {
                 // Rendered files keep their Lightroom-calibrated post-profile pivot,
@@ -782,7 +810,7 @@ impl CurveSet {
             master: None,
             channels: [None, None, None],
             measures: Default::default(),
-            scene: crate::develop::scene_tone::SceneTone::new(r, &Default::default(), None),
+            scene: crate::develop::scene_tone::SceneTone::placeholder(None),
             hdr: None,
             sdr_rendition: None,
             rendered_tone: false,
@@ -790,9 +818,9 @@ impl CurveSet {
         }
     }
     pub(super) fn new_for(r: &Recipe, is_rendered: bool) -> Self {
-        Self::new_inner(r, is_rendered, true)
+        Self::new_inner(r, is_rendered, true, true)
     }
-    fn new_inner(r: &Recipe, is_rendered: bool, build_basic: bool) -> Self {
+    fn new_inner(r: &Recipe, is_rendered: bool, build_basic: bool, build_scene: bool) -> Self {
         let photo = crate::develop::basic_tone::PhotoTone {
             contrast_pivot: crate::develop::basic_tone::TYPICAL_PIVOT,
         };
@@ -839,7 +867,11 @@ impl CurveSet {
             master: (!r.curve.is_identity()).then(|| CurveLut::new(&r.curve)),
             channels: channel_curves(r, hdr.is_none()),
             measures: Default::default(),
-            scene: crate::develop::scene_tone::SceneTone::new(r, &Default::default(), None),
+            scene: if build_scene {
+                crate::develop::scene_tone::SceneTone::new(r, &Default::default(), None)
+            } else {
+                crate::develop::scene_tone::SceneTone::placeholder(None)
+            },
             hdr,
             // Only an HDR edit's SDR rendition keeps them (`Recipe::resolved`).
             sdr_rendition: (!r.hdr.enabled)
@@ -2383,7 +2415,7 @@ mod tests {
         // GPU pixel_params mirrors the exact CPU routing for both rendered and RAW SDR.
         let gpu_ren = super::pixel_params::pixel_params(Source::new(&rendered), &r).unwrap();
         let mixer_at = gpu_ren.get(super::pixel_params::slot::MIXER)[0] as usize;
-        let uploaded_ren = &gpu_ren.tables[mixer_at..mixer_at + expected_ren.delta.len() * 3];
+        let uploaded_ren = gpu_ren.table_slice(mixer_at, expected_ren.delta.len() * 3);
         assert_eq!(uploaded_ren, expected_ren.delta.as_flattened());
         assert_eq!(
             gpu_ren.get(super::pixel_params::slot::RAW_SATURATION)[0],
@@ -2398,7 +2430,7 @@ mod tests {
             0.75
         );
         let vib_at = gpu_raw.get(super::pixel_params::slot::RAW_VIBRANCE)[0] as usize;
-        let uploaded_vib = &gpu_raw.tables[vib_at..vib_at + expected_vib.factors.len() * 2];
+        let uploaded_vib = gpu_raw.table_slice(vib_at, expected_vib.factors.len() * 2);
         assert_eq!(uploaded_vib, expected_vib.factors.as_flattened());
 
         // Contrast pivot stays invariant to RAW SDR Saturation and Vibrance so its cache key

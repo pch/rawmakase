@@ -19,13 +19,33 @@ use std::sync::{Arc, Weak};
 
 /// Weights of the rendered masks over a region: one byte per mask and pixel,
 /// pixel-major, the owning `Recipe::masks` group index for each active slot,
-/// and each mask's slider values times its Amount.
+/// and each mask's slider values times its Amount, with lazily packed GPU words
+/// (`4` mask weights per `u32`) cached across slider edits that only change the
+/// masks' deltas.
 pub(crate) struct MaskWeights {
     pub(crate) deltas: Vec<LocalDelta>,
     pub(crate) group_indices: Vec<usize>,
     pub(crate) data: Arc<Vec<u8>>,
+    packed: Arc<std::sync::OnceLock<Arc<Vec<u32>>>>,
 }
 impl MaskWeights {
+    #[cfg(test)]
+    pub(crate) fn new(deltas: Vec<LocalDelta>, data: Arc<Vec<u8>>) -> Self {
+        let group_indices = (0..deltas.len()).collect();
+        Self::with_groups(deltas, group_indices, data)
+    }
+    pub(crate) fn with_groups(
+        deltas: Vec<LocalDelta>,
+        group_indices: Vec<usize>,
+        data: Arc<Vec<u8>>,
+    ) -> Self {
+        Self {
+            deltas,
+            group_indices,
+            data,
+            packed: Default::default(),
+        }
+    }
     pub(crate) fn groups(&self) -> usize {
         self.deltas.len()
     }
@@ -48,6 +68,38 @@ impl MaskWeights {
         }
         Some(out)
     }
+    /// Packs `self.data` into four 8-bit weights per `u32` for the GPU develop pass,
+    /// caching the result so slider drags reuse the same `Arc<Vec<u32>>` without
+    /// repacking or re-uploading megabytes of unchanged mask weights.
+    pub(crate) fn packed(&self) -> Arc<Vec<u32>> {
+        let n = self.groups();
+        if n == 0 {
+            return Arc::default();
+        }
+        self.packed
+            .get_or_init(|| {
+                let words = n.div_ceil(4);
+                let pixels = self.data.len() / n;
+                let mut out = vec![0u32; pixels * words];
+                let pack_slice = |src: &[u8], dst: &mut [u32]| {
+                    for (pixel, out_words) in src.chunks_exact(n).zip(dst.chunks_exact_mut(words)) {
+                        for (k, v) in pixel.iter().enumerate() {
+                            out_words[k / 4] |= u32::from(*v) << (8 * (k % 4));
+                        }
+                    }
+                };
+                const CHUNK_PIXELS: usize = 65_536;
+                if pixels >= CHUNK_PIXELS * 2 {
+                    out.par_chunks_mut(CHUNK_PIXELS * words)
+                        .zip(self.data.par_chunks(CHUNK_PIXELS * n))
+                        .for_each(|(dst, src)| pack_slice(src, dst));
+                } else {
+                    pack_slice(&self.data, &mut out);
+                }
+                Arc::new(out)
+            })
+            .clone()
+    }
     /// The summed slider values at pixel `i`, or `None` when no mask reaches it.
     pub(crate) fn delta(&self, i: usize) -> Option<LocalDelta> {
         let n = self.deltas.len();
@@ -68,7 +120,13 @@ impl MaskWeights {
         self.deltas.iter().any(|d| super::local::uses(d, slots))
     }
     pub(crate) fn bytes(&self) -> usize {
-        self.data.len() + self.deltas.len() * super::local::LEN * 4
+        let n = self.deltas.len();
+        let packed = self
+            .data
+            .len()
+            .checked_div(n)
+            .map_or(0, |pixels| pixels * n.div_ceil(4) * 4);
+        self.data.len() + packed + n * super::local::LEN * 4
     }
     /// The same weights with the active masks' current slider values and current
     /// `Recipe::masks` indices, which may have changed since the weights were made
@@ -92,6 +150,7 @@ impl MaskWeights {
             deltas,
             group_indices,
             data: self.data.clone(),
+            packed: self.packed.clone(),
         })
     }
 }
@@ -433,11 +492,11 @@ impl Weigher {
                     }
                 });
         }
-        MaskWeights {
-            deltas: self.deltas.clone(),
-            group_indices: self.group_indices.clone(),
-            data: Arc::new(data),
-        }
+        MaskWeights::with_groups(
+            self.deltas.clone(),
+            self.group_indices.clone(),
+            Arc::new(data),
+        )
     }
 }
 /// The linear gradient's transition.

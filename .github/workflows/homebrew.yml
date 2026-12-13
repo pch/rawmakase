@@ -43,14 +43,14 @@ jobs:
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           test "$RELEASE_TAG" = "$latest" || { echo 'Only the latest stable release can update the tap.' >&2; exit 1; }
           git merge-base --is-ancestor "refs/tags/$RELEASE_TAG^{commit}" origin/main
-      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
         with:
           ruby-version: '3.3'
       - name: Prepare and verify the published cask
         run: |
           gem install native-packages --version 0.10.0 --no-document
           native-packages validate
-          # Recipe-only preparation downloads and checks both published DMGs.
+          # Recipe-only preparation downloads and checks the published DMG.
           native-packages prepare "${RELEASE_TAG#v}" --output dist/homebrew-recipes
       - name: Audit and install the cask
         env:

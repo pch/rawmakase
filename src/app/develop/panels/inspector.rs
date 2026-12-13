@@ -749,8 +749,15 @@ impl Editor {
         ui.spacing_mut().interact_size.y = size::ROW;
         ui.add_space(space::S);
         // Lensfun's database as the Lens Corrections panel shows it this frame.
+        let lensfun_db = self.core.lensfun.database();
+        let lensfun_matched = lensfun_db
+            .as_ref()
+            .zip(self.core.document.metadata.as_ref())
+            .filter(|(_, m)| !m.is_rendered())
+            .map(|(db, m)| self.core.lensfun.match_for(db, m));
         let lensfun_view = lensfun::View {
-            db: self.core.lensfun.database(),
+            db: lensfun_db,
+            matched: lensfun_matched,
             running: self.core.lensfun.running(),
             progress: self.core.lensfun.progress(),
             failure: self

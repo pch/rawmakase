@@ -204,11 +204,23 @@ fn render_resident(
         measures: Some(stages.cache.measures.clone()),
         measure_crop: stages.measure_crop,
     };
-    let params = match stages.hdr {
-        Some(_) => {
-            develop::pipeline::pixel_params::pixel_params_hdr(toned.source(), &base, filters)
+    let params = {
+        let mut gpu_laplacian = |logs: &[f32], w: usize, h: usize, levels: usize, sym: bool| {
+            stages.backend.local_laplacian(logs, w, h, levels, sym)
+        };
+        match stages.hdr {
+            Some(_) => develop::pipeline::pixel_params::pixel_params_hdr_with(
+                toned.source(),
+                &base,
+                filters,
+                Some(&mut gpu_laplacian),
+            ),
+            None => develop::pipeline::pixel_params::pixel_params_with(
+                toned.source(),
+                &base,
+                Some(&mut gpu_laplacian),
+            ),
         }
-        None => develop::pipeline::pixel_params::pixel_params(toned.source(), &base),
     };
     let Some(mut params) = params else {
         return Ok(None);
@@ -326,12 +338,152 @@ fn render_resident(
             .map(|f| Rendering::Frame(Box::new(f))),
     })
 }
+/// Output framing for a pyramid-level render: either an integer sub-region of a
+/// whole-frame output (Fit / Fit draft), or a reduced preview of a full-resolution
+/// `region` inside `full` stretched to `output` pixels (100% region draft).
+#[derive(Clone, Copy)]
+pub(crate) enum LevelFrame {
+    Whole {
+        size: (u32, u32),
+        region: [u32; 4],
+    },
+    Subrect {
+        full: (u32, u32),
+        region: [u32; 4],
+        output: (u32, u32),
+    },
+}
+
+struct LevelPlan {
+    geometry: Geometry,
+    base: [u32; 4],
+    mark_region: [u32; 4],
+    spread: f32,
+    finish: develop::gpu::Finish,
+}
+
+fn level_plan(
+    level: &CameraImage,
+    r: &Recipe,
+    filters: &develop::filters::ResolvedFilters,
+    level_scale: f32,
+    frame: LevelFrame,
+) -> Result<LevelPlan> {
+    let mut g = Geometry::new(level, r, 0);
+    match frame {
+        LevelFrame::Whole { size, region } => {
+            let footprint = g.width.max(g.height) as f32 / size.0.max(size.1) as f32;
+            (g.width, g.height) = size;
+            let scale = level_scale / footprint;
+            let sigma = Sharpener::new(r).sigma * scale;
+            let [x, y, w, h] = region;
+            ensure!(
+                w > 0
+                    && h > 0
+                    && x.checked_add(w).is_some_and(|v| v <= size.0)
+                    && y.checked_add(h).is_some_and(|v| v <= size.1),
+                "Invalid viewport region"
+            );
+            let (halo_x, halo_y, align) = pipeline_halo(r, filters, sigma, scale, 0);
+            let base = expand_region(region, [size.0, size.1], halo_x, halo_y, align);
+            let [left, top, _, _] = base;
+            let spread = develop::pipeline::footprint_spread(footprint);
+            let finish = develop::gpu::Finish {
+                sigma,
+                origin: [left, top],
+                full: [size.0, size.1],
+                scale,
+                crop: [x - left, y - top, w, h],
+            };
+            Ok(LevelPlan {
+                geometry: g,
+                base,
+                mark_region: region,
+                spread,
+                finish,
+            })
+        }
+        LevelFrame::Subrect {
+            full: (fw, fh),
+            region: [x, y, w, h],
+            output: (pw, ph),
+        } => {
+            ensure!(
+                w > 0
+                    && h > 0
+                    && pw > 0
+                    && ph > 0
+                    && x.checked_add(w).is_some_and(|v| v <= fw)
+                    && y.checked_add(h).is_some_and(|v| v <= fh),
+                "Invalid viewport region"
+            );
+            let scale_x = pw as f32 / w as f32;
+            let scale_y = ph as f32 / h as f32;
+            let eff_w = (fw as f32 * scale_x).max(pw as f32);
+            let eff_h = (fh as f32 * scale_y).max(ph as f32);
+            let footprint = g.width.max(g.height) as f32 / eff_w.max(eff_h);
+            let scale = level_scale / footprint;
+            let sigma = Sharpener::new(r).sigma * scale;
+            let (halo_x, halo_y, align) = pipeline_halo(r, filters, sigma, scale, 0);
+            let avail_l = ((x as u64 * pw as u64) / w as u64) as u32;
+            let avail_t = ((y as u64 * ph as u64) / h as u64) as u32;
+            let avail_r = (((fw - x - w) as u64 * pw as u64) / w as u64) as u32;
+            let avail_b = (((fh - y - h) as u64 * ph as u64) / h as u64) as u32;
+            let mut halo_l = halo_x.min(avail_l);
+            let mut halo_t = halo_y.min(avail_t);
+            if align > 1 {
+                let raw_ox = (x as f32 * scale_x).round() as u32;
+                let rem_x = raw_ox.saturating_sub(halo_l) % align;
+                if rem_x != 0 {
+                    halo_l = (halo_l + rem_x).min(avail_l);
+                }
+                let raw_oy = (y as f32 * scale_y).round() as u32;
+                let rem_y = raw_oy.saturating_sub(halo_t) % align;
+                if rem_y != 0 {
+                    halo_t = (halo_t + rem_y).min(avail_t);
+                }
+            }
+            let halo_r = halo_x.min(avail_r);
+            let halo_b = halo_y.min(avail_b);
+            let bw = halo_l + pw + halo_r;
+            let bh = halo_t + ph + halo_b;
+            let step_u = (w as f64 / pw as f64) / fw as f64;
+            let step_v = (h as f64 / ph as f64) / fh as f64;
+            let u0 = ((x as f64 / fw as f64) - halo_l as f64 * step_u) as f32;
+            let v0 = ((y as f64 / fh as f64) - halo_t as f64 * step_v) as f32;
+            let u1 = (((x + w) as f64 / fw as f64) + halo_r as f64 * step_u) as f32;
+            let v1 = (((y + h) as f64 / fh as f64) + halo_b as f64 * step_v) as f32;
+            g.subrect([u0, v0, u1, v1], bw, bh);
+            let base = [0, 0, bw, bh];
+            let crop = [halo_l, halo_t, pw, ph];
+            let origin_x = ((x as f32 * scale_x).round() as u32).saturating_sub(halo_l);
+            let origin_y = ((y as f32 * scale_y).round() as u32).saturating_sub(halo_t);
+            let full_w = (eff_w.round() as u32).max(origin_x + bw);
+            let full_h = (eff_h.round() as u32).max(origin_y + bh);
+            let spread = develop::pipeline::footprint_spread(footprint);
+            let finish = develop::gpu::Finish {
+                sigma,
+                origin: [origin_x, origin_y],
+                full: [full_w, full_h],
+                scale,
+                crop,
+            };
+            Ok(LevelPlan {
+                geometry: g,
+                base,
+                mark_region: crop,
+                spread,
+                finish,
+            })
+        }
+    }
+}
+
 /// Fit and zoomed-out previews from a pyramid level (see `pyramid.rs`). Each output
 /// pixel is developed once, from the level sampled over the pixel's footprint, and
 /// radius-based effects are scaled to the output, so the result approximates the
-/// full-resolution render resized to `size` at a fraction of the cost. `full` is the
-/// full-resolution image the level was reduced from; `region` is a rectangle of the
-/// `size` output.
+/// full-resolution render resized to `frame` at a fraction of the cost. `full` is the
+/// full-resolution image the level was reduced from.
 ///
 /// `r` is the recipe resolved for the photo ([`Resolved::recipe`]); the level's own
 /// geometry, footprint and keys are its.
@@ -339,12 +491,11 @@ pub(crate) fn render_level(
     level: &Arc<CameraImage>,
     full: &Retouched,
     r: &Recipe,
-    size: (u32, u32),
-    region: [u32; 4],
+    frame: LevelFrame,
     cancel: Cancel<'_>,
     stages: &mut Stages,
 ) -> Result<Rendering> {
-    render_level_for(level, FullPhoto::Cpu(full), r, size, region, cancel, stages)?
+    render_level_for(level, FullPhoto::Cpu(full), r, frame, cancel, stages)?
         .ok_or_else(|| anyhow::anyhow!("CPU measurement copy unavailable"))
 }
 /// As [`render_level`], accepting [`FullPhoto`] so a Fit level built from a GPU-only
@@ -355,8 +506,7 @@ pub(crate) fn render_level_for(
     level: &Arc<CameraImage>,
     full: FullPhoto<'_>,
     r: &Recipe,
-    size: (u32, u32),
-    region: [u32; 4],
+    frame: LevelFrame,
     cancel: Cancel<'_>,
     stages: &mut Stages,
 ) -> Result<Option<Rendering>> {
@@ -365,42 +515,21 @@ pub(crate) fn render_level_for(
     let (full_w, full_h) = full.dims();
     let level_scale =
         level.width.max(level.height) as f32 / full_w.max(full_h) as f32 * full.photo_scale();
-    let mut g = Geometry::new(level, r, 0);
-    let footprint = g.width.max(g.height) as f32 / size.0.max(size.1) as f32;
-    (g.width, g.height) = size;
-    // Output pixels per pixel of the photo.
-    let scale = level_scale / footprint;
-    let sigma = Sharpener::new(r).sigma * scale;
-    let [x, y, w, h] = region;
-    ensure!(
-        w > 0
-            && h > 0
-            && x.checked_add(w).is_some_and(|v| v <= size.0)
-            && y.checked_add(h).is_some_and(|v| v <= size.1),
-        "Invalid viewport region"
-    );
-    let filters = stages.filters;
-    let (halo_x, halo_y, align) = pipeline_halo(r, filters, sigma, scale, 0);
-    let base = expand_region(region, [size.0, size.1], halo_x, halo_y, align);
-    let [left, top, _, _] = base;
+    let plan = level_plan(level, r, stages.filters, level_scale, frame)?;
     check_cancel(cancel)?;
-    let spread = develop::pipeline::footprint_spread(footprint);
-    let finish = develop::gpu::Finish {
-        sigma,
-        origin: [left, top],
-        full: [size.0, size.1],
-        scale,
-        crop: [x - left, y - top, w, h],
-    };
+    let g = &plan.geometry;
+    let base = plan.base;
+    let spread = plan.spread;
+    let finish = &plan.finish;
     let frame = render_resident(
         ResidentInput::Cpu(level),
         full,
         r,
         level_scale,
-        &g,
+        g,
         base,
         spread,
-        &finish,
+        finish,
         cancel,
         stages,
     )?;
@@ -425,11 +554,11 @@ pub(crate) fn render_level_for(
         &toned,
         &tonal_recipe,
         r,
-        &g,
+        g,
         base,
         photo_size,
         spread,
-        &finish,
+        finish,
         cancel,
         stages,
     )?;
@@ -441,29 +570,30 @@ pub(crate) fn render_level_for(
     }
     let space = stages.space();
     let threshold = stages.judged();
+    let filters = stages.filters;
     let mut notices = Vec::new();
     let (mut out, weights) = develop::render_base(
         &toned,
         &tonal_recipe,
-        &g,
+        g,
         base,
         photo_size,
         spread,
-        scale,
+        finish.scale,
         filters,
         &mut notices,
         cancel,
         Some(stages),
         space,
     )?;
-    sharpen_with_radius(&mut out, r, sigma, weights.as_deref(), space, cancel)?;
+    sharpen_with_radius(&mut out, r, finish.sigma, weights.as_deref(), space, cancel)?;
     local_noise(&mut out, weights.as_deref(), space);
     crate::develop::effects::spatial_finish_scaled(
         &mut out,
         r,
-        [left, top],
-        [size.0, size.1],
-        scale,
+        finish.origin,
+        finish.full,
+        finish.scale,
         space,
     );
     let visualize_range = r
@@ -475,10 +605,10 @@ pub(crate) fn render_level_for(
             &mut out.pixels,
             out.width as usize,
             out.height as usize,
-            [left, top],
-            [size.0, size.1],
+            finish.origin,
+            finish.full,
             photo_size,
-            scale,
+            finish.scale,
             space,
             weights.as_deref(),
             cancel,
@@ -487,9 +617,9 @@ pub(crate) fn render_level_for(
     }
     stages.filter_notices.extend(notices);
     check_cancel(cancel)?;
-    let mut out = crop(out, [x - left, y - top, w, h]);
+    let mut out = crop(out, finish.crop);
     if threshold {
-        develop::threshold::mark_outside(&mut out, level, r, &g, region);
+        develop::threshold::mark_outside(&mut out, level, r, g, plan.mark_region);
     }
     Ok(Some(Rendering::pixels(out)))
 }
@@ -501,39 +631,14 @@ pub(crate) fn render_resident_gpu_level(
     tag: &Arc<develop::stage_cache::GpuImageTag>,
     buffer: wgpu::Buffer,
     r: &Recipe,
-    size: (u32, u32),
-    region: [u32; 4],
+    frame: LevelFrame,
     cancel: Cancel<'_>,
     stages: &mut Stages,
 ) -> Result<Option<Rendering>> {
     check_cancel(cancel)?;
     let level_scale = recovered.photo_scale();
-    let mut g = Geometry::new(recovered, r, 0);
-    let footprint = g.width.max(g.height) as f32 / size.0.max(size.1) as f32;
-    (g.width, g.height) = size;
-    let scale = level_scale / footprint;
-    let sigma = Sharpener::new(r).sigma * scale;
-    let [x, y, w, h] = region;
-    ensure!(
-        w > 0
-            && h > 0
-            && x.checked_add(w).is_some_and(|v| v <= size.0)
-            && y.checked_add(h).is_some_and(|v| v <= size.1),
-        "Invalid viewport region"
-    );
-    let filters = stages.filters;
-    let (halo_x, halo_y, align) = pipeline_halo(r, filters, sigma, scale, 0);
-    let base = expand_region(region, [size.0, size.1], halo_x, halo_y, align);
-    let [left, top, _, _] = base;
+    let plan = level_plan(recovered, r, stages.filters, level_scale, frame)?;
     check_cancel(cancel)?;
-    let spread = develop::pipeline::footprint_spread(footprint);
-    let finish = develop::gpu::Finish {
-        sigma,
-        origin: [left, top],
-        full: [size.0, size.1],
-        scale,
-        crop: [x - left, y - top, w, h],
-    };
     render_resident(
         ResidentInput::Gpu {
             meta: recovered,
@@ -543,10 +648,10 @@ pub(crate) fn render_resident_gpu_level(
         FullPhoto::GpuDenoised { recovered, tag },
         r,
         level_scale,
-        &g,
-        base,
-        spread,
-        &finish,
+        &plan.geometry,
+        plan.base,
+        plan.spread,
+        &plan.finish,
         cancel,
         stages,
     )

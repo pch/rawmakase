@@ -150,7 +150,7 @@ pub(in crate::app) fn adjustment_section(
     title: &str,
     contents: impl FnOnce(&mut egui::Ui, &mut StepName),
 ) -> bool {
-    section_header(ui, title, HeaderButton::Reset, None, true, step, contents)
+    section_header(ui, title, HeaderButton::Reset, None, true, step, contents).clicked()
 }
 /// As [`adjustment_section`], starting collapsed until the user expands it (stored in
 /// [`expanded_sections_id`]).
@@ -160,7 +160,7 @@ pub(in crate::app) fn collapsed_adjustment_section(
     title: &str,
     contents: impl FnOnce(&mut egui::Ui, &mut StepName),
 ) -> bool {
-    section_header(ui, title, HeaderButton::Reset, None, false, step, contents)
+    section_header(ui, title, HeaderButton::Reset, None, false, step, contents).clicked()
 }
 /// Seeds egui's section open/collapsed/solo widget cache from session state.
 pub(in crate::app) fn seed_sections(
@@ -260,6 +260,17 @@ pub(in crate::app) fn section_with(
     button: HeaderButton,
     contents: impl FnOnce(&mut egui::Ui),
 ) -> bool {
+    let response = section_with_button(ui, title, button, contents);
+    button != HeaderButton::None && response.clicked()
+}
+/// As [`section_with`], returning the header button's response so callers can
+/// attach a popup menu or a custom tooltip to it.
+pub(in crate::app) fn section_with_button(
+    ui: &mut egui::Ui,
+    title: &str,
+    button: HeaderButton,
+    contents: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
     debug_assert!(button != HeaderButton::Reset, "Reset names a step");
     // Without Reset the header names no step.
     let mut unnamed = StepName::default();
@@ -285,6 +296,7 @@ pub(in crate::app) fn switched_section(
         step,
         contents,
     )
+    .clicked()
 }
 /// The side of the window a panel is in. Solo Mode is per side, as in Lightroom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -554,7 +566,7 @@ fn section_header(
     default_open: bool,
     step: &mut StepName,
     contents: impl FnOnce(&mut egui::Ui, &mut StepName),
-) -> bool {
+) -> egui::Response {
     let palette = theme::palette(ui.ctx());
     let resettable = button != HeaderButton::None;
     let id = ui.make_persistent_id(("adjustment-section-v3", title));
@@ -614,8 +626,12 @@ fn section_header(
         )
     });
     let end = chevron_rect.map_or(rect.right(), |c| c.left());
-    let reset_rect =
-        Rect::from_center_size(Pos2::new(end - 14., rect.center().y), Vec2::splat(24.));
+    let reset_rect = if sidebar {
+        // Centred on the sidebar's right column of chevrons and counts.
+        Rect::from_center_size(Pos2::new(end - 15.5, rect.center().y), Vec2::splat(22.))
+    } else {
+        Rect::from_center_size(Pos2::new(end - 14., rect.center().y), Vec2::splat(24.))
+    };
     let right = if resettable { reset_rect.left() } else { end };
     let switch_rect =
         Rect::from_center_size(Pos2::new(right - 18., rect.center().y), Vec2::new(26., 20.));
@@ -642,10 +658,12 @@ fn section_header(
         },
     );
     let reset = match button {
-        HeaderButton::Reset => {
-            named(reset, &format!("Reset {title}")).on_hover_text(format!("Reset {title}"))
-        }
-        HeaderButton::Add(what) => reset.on_hover_text(what),
+        HeaderButton::Reset => named(reset, &format!("Reset {title}"))
+            .on_hover_text(format!("Reset {title}"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand),
+        HeaderButton::Add(what) => named(reset, what)
+            .on_hover_text(what)
+            .on_hover_cursor(egui::CursorIcon::PointingHand),
         HeaderButton::None => reset,
     };
     let enabled = switch.as_deref().is_none_or(|s| *s == PanelState::On);
@@ -685,8 +703,15 @@ fn section_header(
         } else {
             Icon::ChevronRight
         };
-        // Ending where the sidebar's counts do, or at the header's right end.
-        let x = chevron_rect.map_or(right - 15.5, |c| c.center().x);
+        // Ending where the sidebar's counts do, or just left of its header button.
+        let x = chevron_rect.map_or(
+            if resettable {
+                right - 10.
+            } else {
+                right - 15.5
+            },
+            |c| c.center().x,
+        );
         let tint = palette.tone(if hovered { Tone::SOFT } else { Tone::DISABLED });
         icons::paint_at(
             ui.painter(),
@@ -697,11 +722,14 @@ fn section_header(
         );
     }
     if resettable {
-        let color = palette.tone(if reset.hovered() {
-            Tone::STRONG
-        } else {
-            Tone::SECONDARY
-        });
+        let popup_open =
+            egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&reset));
+        let lit = reset.hovered() || popup_open;
+        if lit && matches!(button, HeaderButton::Add(_)) {
+            ui.painter()
+                .rect_filled(reset_rect, radius::CONTROL, palette.tone(Tone::RAISED));
+        }
+        let color = palette.tone(if lit { Tone::STRONG } else { Tone::SECONDARY });
         let icon = if matches!(button, HeaderButton::Add(_)) {
             Icon::Add
         } else {
@@ -773,7 +801,7 @@ fn section_header(
                 .show(ui, |ui| contents(ui, step));
         });
     }
-    resettable && reset.clicked()
+    reset
 }
 /// An on/off switch drawn as the panels' is, in a 26 × 20 px slot: what
 /// [`paint_switch`] draws, clickable on its own. Named `label` for screen
@@ -2723,7 +2751,7 @@ pub(in crate::app) struct SegmentStyle {
 }
 /// The Library/Develop switcher in the top bar.
 pub(in crate::app) const TOP_BAR_SEGMENTS: SegmentStyle = SegmentStyle {
-    height: 26.,
+    height: 28.,
     font: 13.,
 };
 /// Toolbar controls, as tall as the toolbar buttons.
@@ -2918,6 +2946,19 @@ fn segment_track(
             egui::StrokeKind::Inside,
         );
     }
+    // Centre on the font's cap height (shared across every segment so baselines
+    // match) rather than the full line box, whose ascent headroom sits above
+    // capitals and would otherwise push labels low inside the pill.
+    let cap = ui.painter().layout_no_wrap(
+        "H".into(),
+        egui::FontId::proportional(font),
+        palette.tone(Tone::BRIGHT),
+    );
+    let cap_center = if cap.mesh_bounds.is_finite() {
+        cap.mesh_bounds.center().y
+    } else {
+        cap.size().y / 2.
+    };
     for (index, label) in labels.iter().enumerate() {
         let rect = segment(index as f32);
         // How much of the pill sits under this label.
@@ -2937,8 +2978,14 @@ fn segment_track(
             egui::FontId::proportional(font),
             palette.tone(Tone::BRIGHT),
         );
-        ui.painter()
-            .galley_with_override_text_color(rect.center() - text.size() / 2., text, color);
+        ui.painter().galley_with_override_text_color(
+            Pos2::new(
+                rect.center().x - text.size().x / 2.,
+                rect.center().y - cap_center,
+            ),
+            text,
+            color,
+        );
     }
     responses
         .into_iter()

@@ -9,7 +9,6 @@ notarization must pass before anything is published. No AUR pushes occur.
 | Platform | Artifact | Requirements |
 | --- | --- | --- |
 | macOS Apple Silicon | `rawmakase-vVERSION-macos-arm64.dmg` | macOS 15+ |
-| macOS Intel | `rawmakase-vVERSION-macos-x86_64.dmg` | macOS 15+ |
 | Debian / Ubuntu x86_64 and arm64 | `.deb` | Ubuntu 24.04+ or Debian 13+ |
 | Fedora x86_64 and aarch64 | `.rpm` | Fedora 43+ |
 | Arch x86_64 | `.pkg.tar.zst` | Current Arch system dependencies |
@@ -104,7 +103,7 @@ The updater looks for `rawmakase-vVERSION-macos-arm64.dmg` and
 `rawmakase-vVERSION-<x86_64|aarch64>-pc-windows-msvc-setup.exe` by name, for
 the architecture of the running executable. A copy the Windows
 installer set up (it writes `rawmakase-installer.txt` beside the executable)
-updates by running the next release's setup program silently. Intel Macs, Linux
+updates by running the next release's setup program silently. Linux
 installs and the Windows archive are shown the release page instead. Never
 rename these assets.
 
@@ -198,12 +197,14 @@ Mac bundling follows any non-system library dependency, rewrites library
 paths, preserves notices and Homebrew source/version metadata, and fails on
 unresolved paths or conflicting library names; today the executable has none.
 `packaging/macos/verify.sh` accepts no bundled library but ONNX Runtime.
-The layered Liquid Glass icon is compiled once with Xcode 26.3 on macOS 26;
-its asset runtime crashes on the macOS 15 runners. Both Mac builds download
-that `Assets.car` and pass it to `bundle.py --icon-assets`. The executables and
-libraries still build on macOS 15, and each app keeps the flat icon for older
-systems. The finished DMG check requires both icons and the layered icon's
-Info.plist entry before accepting the package.
+The layered Liquid Glass icon is compiled once with Xcode 26.3 on macOS 26
+(its asset runtime crashes on the macOS 15 runners), alongside the flat
+`rawmakase.icns` (so the macOS 15 build job does not need Homebrew). The Mac
+build downloads those icon files and passes them to
+`bundle.py --icon-assets --icon-icns`. The executable and libraries still build
+on macOS 15, and the app keeps the flat icon for older systems. The finished DMG
+check requires both icons and the layered icon's Info.plist entry before
+accepting the package.
 Linux bundles any library outside the host's core OS/C++/zlib/graphics set
 with its notice (today none but ONNX Runtime). Application source is attached
 to the release.
@@ -236,11 +237,11 @@ Packaging uses pinned `native-packages` 0.10.0, configured in
 `native-packages.yaml`. The Linux archives are built natively on x86_64 and
 arm64 runners; `packaging/linux/bundle.py` stages each with its private
 libraries. The release then calls `.github/workflows/packaging.yml`, which runs
-native-packages' shared packaging workflow on those archives and both DMGs: it
+native-packages' shared packaging workflow on those archives and the DMG: it
 installs the nFPM version `tool.nfpm` names, builds the DEB, RPM and AppImage
 for each architecture (mapping each host library to its distribution package)
-and renders `packaging/homebrew/rawmakase.rb.in` with the notarized DMGs'
-checksums. The release carries the resulting `rawmakase.rb` cask. The
+and renders `packaging/homebrew/rawmakase.rb.in` with the notarized DMG's
+checksum. The release carries the resulting `rawmakase.rb` cask. The
 AppImage holds the same `contents` as the DEB and RPM plus the runtime's
 licence (`packaging/linux/AppImage-runtime-LICENSE`, for the runtime that
 native-packages version pins; check it when upgrading).
@@ -258,8 +259,8 @@ After GitHub publication, `.github/workflows/homebrew.yml` updates
 `brew install --cask pch/tap/rawmakase` and update with
 `brew upgrade --cask rawmakase`.
 
-The workflow prepares only the recipe from the published release, verifies both
-DMG checksums and renders the checked-in cask template with those hashes. It
+The workflow prepares only the recipe from the published release, verifies the
+DMG checksum and renders the checked-in cask template with that hash. It
 runs Homebrew style and online audits, installs the app on macOS, checks its CLI,
 signature and Gatekeeper acceptance, and uninstalls it before publishing. The
 `homebrew` destination in `native-packages.yaml` maps the recipe to
@@ -314,6 +315,6 @@ CLI and container checks do not validate a real desktop, Metal/Vulkan driver,
 or photo development. Before announcing the first packaged release, test a
 downloaded DMG on a Mac without Homebrew and the Linux packages on real desktops:
 add a photo folder to the Library, preview and edit, import a catalog/profile, export JPEG
-and TIFF, and upgrade while preserving settings. Test both Mac architectures,
+and TIFF, and upgrade while preserving settings. Test Apple Silicon macOS,
 Linux Wayland/X11, and both Windows installers and an in-app update on real x64 and ARM64 PCs. Do not claim older OS compatibility without testing the
 executable and every bundled library against that baseline.

@@ -37,7 +37,7 @@ def nupkg(files):
 def nuget_files(library=b"library"):
     member, _ = onnxruntime.NUGET_LIBRARIES[("macos", "arm64")]
     return {member: library, "LICENSE": b"MIT", "ThirdPartyNotices.txt": b"notices",
-            "runtimes/osx-x64/native/libonnxruntime.dylib": b"other"}
+            "runtimes/linux-x64/native/libonnxruntime.so": b"other"}
 
 
 class FetchTests(unittest.TestCase):

@@ -1,14 +1,13 @@
 # cargo-deny configuration: https://embarkstudios.github.io/cargo-deny/
 
 [graph]
-# The platforms we ship: the two Linux packages, both macOS architectures and
+# The platforms we ship: the two Linux packages, macOS (Apple Silicon) and
 # both Windows installers. Windows and macOS crates are target-specific, so leaving
 # their targets out drops four windows-sys versions and the objc2 bindings from
 # the graph and audits nothing for those builds.
 targets = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
-    "x86_64-apple-darwin",
     "aarch64-apple-darwin",
     "x86_64-pc-windows-msvc",
     "aarch64-pc-windows-msvc",

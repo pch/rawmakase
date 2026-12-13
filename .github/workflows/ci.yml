@@ -239,8 +239,7 @@ jobs:
 
   # Without this job the macOS-only code is compiled for the first time by
   # release.yml, after the release commit is already on main, so a macOS-only
-  # break holds up the release instead of the pull request. Apple Silicon only:
-  # the Intel runner is a second runner for the same sources. fmt is
+  # break holds up the release instead of the pull request. fmt is
   # platform-independent and runs in the lint job.
   check-macos:
     name: Test on macOS

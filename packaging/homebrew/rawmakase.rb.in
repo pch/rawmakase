@@ -1,11 +1,8 @@
 cask "rawmakase" do
-  arch arm: "arm64", intel: "x86_64"
-
   version "@VERSION@"
-  sha256 arm:   "@MACOS_ARM64_SHA256@",
-         intel: "@MACOS_X86_64_SHA256@"
+  sha256 "@MACOS_ARM64_SHA256@"
 
-  url "https://github.com/pch/rawmakase/releases/download/v#{version}/rawmakase-v#{version}-macos-#{arch}.dmg"
+  url "https://github.com/pch/rawmakase/releases/download/v#{version}/rawmakase-v#{version}-macos-arm64.dmg"
   name "RAWmakase"
   desc "Fast, non-destructive RAW photo developer"
   homepage "https://github.com/pch/rawmakase"
@@ -15,6 +12,7 @@ cask "rawmakase" do
     strategy :github_latest
   end
 
+  depends_on arch: :arm64
   depends_on macos: :sequoia
 
   app "RAWmakase.app"

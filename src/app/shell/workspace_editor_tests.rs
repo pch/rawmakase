@@ -429,3 +429,335 @@ fn a_tools_drawer_keeps_the_adjustments_width() {
         assert_eq!(width(&mut e), edit, "after {tool:?}");
     }
 }
+
+/// The sidebar puts `+` on the Folders and Collections headers (aligned on one
+/// right column) and pairs equal-width Import… and Export… buttons in the
+/// footer above the utility icons. Clicking Collections' `+` opens its three
+/// creation choices, and clicking Import… opens Import Photos.
+#[test]
+fn sidebar_header_actions_and_footer_layout() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("Photos.rawmakase");
+    let photos = dir.path().join("rawmakase");
+    std::fs::create_dir(&photos)?;
+    std::fs::write(photos.join("a.ARW"), b"fixture")?;
+    crate::catalog::Catalog::create(&path)?.add_folder(&photos)?;
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.set_library(library::Library::load(&path, ctx.clone())?);
+    e.core.module = Module::Library;
+    e.onboarding.visible = false;
+
+    let frame = |e: &mut Editor, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.))),
+                events,
+                ..Default::default()
+            },
+            |ui| e.draw(ui),
+        );
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.expect("accesskit")
+    };
+    let node = |update: &egui::accesskit::TreeUpdate, label: &str| {
+        update
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.label() == Some(label))
+            .cloned()
+            .unwrap_or_else(|| panic!("no {label}"))
+    };
+
+    frame(&mut e, vec![]);
+    let tree = frame(&mut e, vec![]);
+
+    let add_folder = node(&tree, "Add Folder…").bounds().expect("Add Folder…");
+    let add_col = node(&tree, "New Collection…")
+        .bounds()
+        .expect("New Collection…");
+    // Catalog sits above Folders (a `section` without a header button must render).
+    assert!(
+        add_folder.y0 > 160.,
+        "Folders started too high ({add_folder:?}): Catalog section did not render"
+    );
+    let import_btn = node(&tree, "Import…").bounds().expect("Import…");
+    let export_btn = node(&tree, "Export…").bounds().expect("Export…");
+    let report_btn = node(&tree, "Report an issue")
+        .bounds()
+        .expect("Report an issue");
+
+    // Both header `+` buttons share one right column and identical size.
+    let mid_x = |b: egui::accesskit::Rect| (b.x0 + b.x1) / 2.;
+    assert!(
+        (mid_x(add_folder) - mid_x(add_col)).abs() <= 1.,
+        "header + misaligned: {add_folder:?} vs {add_col:?}"
+    );
+    assert!(
+        ((add_folder.x1 - add_folder.x0) - (add_col.x1 - add_col.x0)).abs() <= 1.,
+        "header + widths differ"
+    );
+
+    // Import… and Export… sit on one row with equal width and height, separated
+    // by `space::S` (6 pt), above the utility icons.
+    assert!(
+        (import_btn.y0 - export_btn.y0).abs() <= 1. && (import_btn.y1 - export_btn.y1).abs() <= 1.,
+        "footer buttons not on one row: {import_btn:?} vs {export_btn:?}"
+    );
+    assert!(
+        ((import_btn.x1 - import_btn.x0) - (export_btn.x1 - export_btn.x0)).abs() <= 1.,
+        "footer buttons not equal width: {import_btn:?} vs {export_btn:?}"
+    );
+    let gap = export_btn.x0 - import_btn.x1;
+    assert!(
+        (gap - crate::app::ui::design::space::S as f64).abs() <= 1.,
+        "footer button gap {gap}, expected {}",
+        crate::app::ui::design::space::S
+    );
+    assert!(
+        import_btn.y1 < report_btn.y0,
+        "footer actions should sit above utility icons: {import_btn:?} vs {report_btn:?}"
+    );
+
+    // In Develop, Export… stays disabled until the full image is loaded
+    // (matching Develop's photo menu) while Import… stays enabled.
+    e.core.module = Module::Develop;
+    let first_photo = e.core.library.as_ref().unwrap().shown()[0];
+    e.core.document.catalog_photo = Some(first_photo);
+    let dev_tree = frame(&mut e, vec![]);
+    assert!(!node(&dev_tree, "Import…").is_disabled());
+    assert!(node(&dev_tree, "Export…").is_disabled());
+    e.core.document.set_image(blue_image());
+    let dev_ready_tree = frame(&mut e, vec![]);
+    assert!(!node(&dev_ready_tree, "Export…").is_disabled());
+    e.core.document.reset(None);
+    e.core.module = Module::Library;
+    let tree = frame(&mut e, vec![]);
+
+    // Clicking Collections' `+` opens its three-item create menu with distinct
+    // AccessKit names from the trigger button.
+    let [down, up] = press_and_release(centre(&node(&tree, "New Collection…")));
+    frame(&mut e, down);
+    frame(&mut e, up);
+    let menu = frame(&mut e, vec![]);
+    assert!(
+        menu.nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Create Collection…")),
+        "Collections + menu did not list Create Collection…"
+    );
+    assert!(
+        menu.nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Create Collection Set…")),
+        "Collections + menu did not list Create Collection Set…"
+    );
+    assert!(
+        menu.nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Create Smart Collection…")),
+        "Collections + menu did not list Create Smart Collection…"
+    );
+    // Choosing Create Collection… opens its dialog (distinct from the trigger).
+    let [down, up] = press_and_release(centre(&node(&menu, "Create Collection…")));
+    frame(&mut e, down);
+    frame(&mut e, up);
+    let dialog_tree = frame(&mut e, vec![]);
+    assert!(
+        e.collection_dialog_open(),
+        "Create Collection… did not open"
+    );
+    // Close the collection dialog so the footer is clickable again.
+    let [down, up] = press_and_release(centre(&node(&dialog_tree, "Cancel")));
+    frame(&mut e, down);
+    frame(&mut e, up);
+    frame(&mut e, vec![]);
+    assert!(!e.collection_dialog_open(), "Cancel did not close dialog");
+
+    // Empty-state notes do not enter the Tab focus ring.
+    let idle_tree = frame(&mut e, vec![]);
+    let no_collections = idle_tree
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.label() == Some("No collections") || n.value() == Some("No collections"))
+        .expect("No collections");
+    assert!(
+        !no_collections.supports_action(egui::accesskit::Action::Focus),
+        "No collections should not be Tab-focusable"
+    );
+
+    // While busy, Import… and Export… disable and an open Collections menu
+    // disables its items, while Report an issue remains enabled.
+    let tree = frame(&mut e, vec![]);
+    let [down, up] = press_and_release(centre(&node(&tree, "New Collection…")));
+    frame(&mut e, down);
+    frame(&mut e, up);
+    e.core.activity.begin_file_change();
+    let busy_tree = frame(&mut e, vec![]);
+    assert!(node(&busy_tree, "Import…").is_disabled());
+    assert!(node(&busy_tree, "Export…").is_disabled());
+    assert!(!node(&busy_tree, "Report an issue").is_disabled());
+    assert!(node(&busy_tree, "Create Collection…").is_disabled());
+    let [down, up] = press_and_release(centre(&node(&busy_tree, "Create Collection…")));
+    frame(&mut e, down);
+    frame(&mut e, up);
+    frame(&mut e, vec![]);
+    assert!(
+        !e.collection_dialog_open(),
+        "Create Collection… acted while busy"
+    );
+    e.core.activity.finish_file_change();
+    // Clicking Import… opens Import Photos once idle.
+    let tree = frame(&mut e, vec![]);
+    let [down, up] = press_and_release(centre(&node(&tree, "Import…")));
+    frame(&mut e, down);
+    frame(&mut e, up);
+    frame(&mut e, vec![]);
+    assert!(
+        e.file_ops.import_open(),
+        "Import… did not open Import Photos"
+    );
+
+    Ok(())
+}
+
+/// Visual shots of the Library sidebar ([`crate::app::ui::shots`]): typical
+/// populated catalog, the Collections `+` popover open, an empty catalog, and
+/// the minimum width with Export… disabled.
+#[test]
+fn shots_of_the_library_sidebar() -> anyhow::Result<()> {
+    use crate::app::shell::workspace::LIBRARY_SIDEBAR_MIN;
+    use crate::catalog::CollectionKind;
+    if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let catalog_path = dir.path().join("Photos.rawmakase");
+    let root = dir.path().join("rawmakase");
+    for sub in [
+        "Canon EOS R8 Mark II",
+        "Hala Koszyki & Łazienki",
+        "Sony 7CR",
+        "A Very Long Folder Name That Ellipsizes Cleanly",
+    ] {
+        let folder = root.join(sub);
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("a.ARW"), b"fixture")?;
+    }
+    let mut catalog = crate::catalog::Catalog::create(&catalog_path)?;
+    catalog.add_folder(&root)?;
+    let set = catalog.create_collection(CollectionKind::Set, "Portfolio", None)?;
+    catalog.create_collection(CollectionKind::Collection, "Favorites", Some(set))?;
+    drop(catalog);
+
+    let empty_path = dir.path().join("Empty.rawmakase");
+    drop(crate::catalog::Catalog::create(&empty_path)?);
+
+    let draw_sidebar =
+        |e: &mut Editor, ctx: &egui::Context| {
+            let mut ui = egui::Ui::new(
+                ctx.clone(),
+                egui::Id::new("sidebar-shot"),
+                egui::UiBuilder::new()
+                    .layer_id(egui::LayerId::background())
+                    .max_rect(ctx.content_rect()),
+            );
+            e.library_left_panel(&mut ui);
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(
+                    crate::app::ui::theme::palette(ctx).tone(crate::app::ui::design::Tone::DEEP),
+                ))
+                .show(&mut ui, |_| {});
+        };
+
+    let load = |e: &mut Editor, ctx: &egui::Context, path: &std::path::Path, module: Module| {
+        let lib = library::Library::load(path, ctx.clone()).expect("catalog");
+        lib.volumes.wait();
+        e.set_library(lib);
+        e.core.module = module;
+        e.onboarding.visible = false;
+    };
+
+    crate::app::ui::shots::shot(
+        "sidebar-typical",
+        egui::vec2(280., 640.),
+        |e, ctx| load(e, ctx, &catalog_path, Module::Library),
+        draw_sidebar,
+    );
+    crate::app::ui::shots::shot_clicking(
+        "sidebar-collections-menu",
+        egui::vec2(300., 640.),
+        &["New Collection…"],
+        None,
+        |e, ctx| load(e, ctx, &catalog_path, Module::Library),
+        draw_sidebar,
+    );
+    crate::app::ui::shots::shot(
+        "sidebar-empty",
+        egui::vec2(280., 520.),
+        |e, ctx| load(e, ctx, &empty_path, Module::Library),
+        draw_sidebar,
+    );
+    crate::app::ui::shots::shot(
+        "sidebar-narrow-disabled",
+        egui::vec2(LIBRARY_SIDEBAR_MIN, 520.),
+        |e, ctx| load(e, ctx, &catalog_path, Module::Develop),
+        |e, ctx| {
+            let mut ui = egui::Ui::new(
+                ctx.clone(),
+                egui::Id::new("sidebar-narrow-shot"),
+                egui::UiBuilder::new()
+                    .layer_id(egui::LayerId::background())
+                    .max_rect(Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(LIBRARY_SIDEBAR_MIN, 520.),
+                    )),
+            );
+            e.library_left_panel(&mut ui);
+        },
+    );
+    crate::app::ui::shots::shot(
+        "top-bar-module-switch",
+        egui::vec2(220., 44.),
+        |_, _| {},
+        |_, ctx| {
+            let mut ui = egui::Ui::new(
+                ctx.clone(),
+                egui::Id::new("module-switch-shot"),
+                egui::UiBuilder::new()
+                    .layer_id(egui::LayerId::background())
+                    .max_rect(ctx.content_rect()),
+            );
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(
+                            crate::app::ui::theme::palette(ctx)
+                                .tone(crate::app::ui::design::Tone::BAR),
+                        )
+                        .inner_margin(crate::app::ui::design::margin_same(0.)),
+                )
+                .show(&mut ui, |ui| {
+                    ui.centered_and_justified(|ui| {
+                        crate::app::ui::widgets::segment_bar(
+                            ui,
+                            ["Library", "Develop"],
+                            Some(0),
+                            &crate::app::ui::widgets::TOP_BAR_SEGMENTS,
+                        );
+                    });
+                });
+        },
+    );
+    Ok(())
+}

@@ -525,15 +525,18 @@ textures are described in [`develop::gpu`](../crates/rawmakase-engine/src/develo
 module docs.
 
 There is no separate draft pipeline. Fit renders the current pipeline from the
-smallest pyramid level at or above the physical viewport size on every change. While
-an edit is slower to present than 40 ms, a reduced render from the pyramid is
-published first as a draft stage: at 100% the region at half resolution or less, and
-for the whole photo at an edge halved until it has at most a megapixel. The
-single-slot mailbox keeps only the latest pending job. An edit of the same document
-and view (`Editor::schedule_edit`, `Task::supersede`) lets the running render finish,
-and its frame shows with the settings it was asked for, so a GPU slower than the
-slider still shows frames during a drag; any other render, and the next view or
-photo, cancels the running ones, and a result older than the one shown is dropped.
+smallest pyramid level at or above the physical viewport size on every change. Once
+two warm full renders take at least 80 ms without an intervening render under 40 ms
+(`develop::draft::Drafts` hysteresis, with cold upload/pan renders never forcing
+drafts on), a reduced render from the pyramid is published first as a draft stage: at 100% the region at half resolution or less, and for the whole photo at an
+edge halved until it has at most a megapixel. The single-slot mailbox keeps only the
+latest pending job. An edit of the same document and view (`Editor::schedule_edit`,
+`Task::supersede`) lets the running render finish, and its frame shows with the
+settings it was asked for, so a GPU slower than the slider still shows frames during
+a drag; any other render, and the next view or photo, cancels the running ones, and
+a result older than the one shown is dropped. While a continuous editing gesture
+(`EditSession::current_gesture`) is active, the 640 px library thumbnail readback and
+SQLite preview store are deferred until the gesture settles.
 
 `develop::PreviewRenderer` owns the optional GPU processor and fallback state.
 The desktop renderer creates it on its worker thread. The engine compiles a GPU
@@ -544,15 +547,20 @@ from wgpu's variables at startup), so a library build without a backend renders
 on the CPU and reads no GPU variable. `develop::gpu::Processor` supports both a
 shared UI device (`Processor::with_device`, which guards submissions and 2 ms
 poll slices with the global `SURFACE` lock for `egui-wgpu` resize safety) and a
-dedicated compute device (`Processor::new`, which bypasses `SURFACE` locking
-and poll slicing). Presented viewport, minimap, and HDR GPU targets are
-returned as ref-counted `gpu::TextureLease` handles (with `gpu::WeakTextureId`
-slot identities) so the pool reclaims a slot only once no frontend holds a
-lease. `app::worker::renderer` emits UI-agnostic `PreviewSurface` frames
-(`CpuRgb8`, `GpuLease`, `ReadbackRgba8`) and `app::develop::hdr_preview`
-produces UI-agnostic `CpuHdrFrame` buffers; `app::shell::presentation` is the
-thin `egui-wgpu` adapter that registers leased textures, uploads CPU HDR
-frames, and garbage-collects expired leases at the start of each frame.
+dedicated compute device (`Processor::new` and `Processor::with_dedicated_device`,
+which bypass `SURFACE` locking and poll slicing). On macOS Metal, the desktop opens
+a second compute `wgpu::Device` on `egui-wgpu`'s adapter (`request_compute_device`)
+and `app::shell::presentation` imports presented `MTLTexture`s zero-copy into the
+UI device, deferring `TextureLease` release via `queue.on_submitted_work_done` so
+the worker pool never overwrites a texture still sampled by the UI. Presented
+viewport, minimap, and HDR GPU targets are returned as ref-counted `gpu::TextureLease`
+handles (with `gpu::WeakTextureId` slot identities) so the pool reclaims a slot only
+once no frontend holds a lease. `app::worker::renderer` emits UI-agnostic
+`PreviewSurface` frames (`CpuRgb8`, `GpuLease`, `ReadbackRgba8`) and
+`app::develop::hdr_preview` produces UI-agnostic `CpuHdrFrame` buffers;
+`app::shell::presentation` is the thin `egui-wgpu` adapter that registers leased
+textures, uploads CPU HDR frames, and garbage-collects expired leases at the start
+of each frame.
 Headless UI tests and the `RenderBackend::Cpu` entry point remain CPU-only. Domain color processing
 and RAW development keep the CPU pipeline as the authoritative reference: the GPU
 preview port covers recipes resolved with a camera profile, and everything else

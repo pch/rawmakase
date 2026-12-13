@@ -3,8 +3,7 @@
 
 The app loads the library lazily, from beside the executable, to run the selection
 model (docs/subject-and-background-masks.md); nothing links it. Every platform
-ships the same release because 1.23.2 is the last one with an official macOS x86_64
-build. Only the library and the notices are taken from the archive.
+ships the same release. Only the library and the notices are taken from the archive.
 
 The release archives come from Microsoft's GitHub releases. When those cannot be
 downloaded (Microsoft took the repository down in November 2026), the same release
@@ -36,10 +35,6 @@ ASSETS = {
         f"onnxruntime-osx-arm64-{VERSION}.tgz",
         "b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856",
         f"lib/libonnxruntime.{VERSION}.dylib", "libonnxruntime.dylib"),
-    ("macos", "x86_64"): (
-        f"onnxruntime-osx-x86_64-{VERSION}.tgz",
-        "d10359e16347b57d9959f7e80a225a5b4a66ed7d7e007274a15cae86836485a6",
-        f"lib/libonnxruntime.{VERSION}.dylib", "libonnxruntime.dylib"),
     ("linux", "x86_64"): (
         f"onnxruntime-linux-x64-{VERSION}.tgz",
         "1fa4dcaef22f6f7d5cd81b28c2800414350c10116f5fdd46a2160082551c5f9b",
@@ -69,9 +64,6 @@ NUGET_LIBRARIES = {
     ("macos", "arm64"): (
         "runtimes/osx-arm64/native/libonnxruntime.dylib",
         "d306d2bc768540766c7ed8a1e0ff05d2870c77a934ebeee4a7bafa1b732ef299"),
-    ("macos", "x86_64"): (
-        "runtimes/osx-x64/native/libonnxruntime.dylib",
-        "8c9c78de65ea3786f987c0d980e9c1b13a3a5fbc6b3e2965ba05b450e6e4c054"),
     ("linux", "x86_64"): (
         "runtimes/linux-x64/native/libonnxruntime.so",
         "13ab8084954fa4a47c777880180b90810d6020f021441395712b48a75b74c68b"),

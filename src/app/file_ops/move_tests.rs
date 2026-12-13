@@ -28,7 +28,13 @@ pub(super) fn editor_with_folders(
         crate::app::preferences::session::Session::default(),
         None,
     );
-    let library = crate::app::library::Library::load(&path, ctx)?;
+    let mut library = crate::app::library::Library::load(&path, ctx)?;
+    // Settle the initial availability scan while all fixture files are online,
+    // without launching background file readers that would race with later
+    // filesystem mutations on Windows.
+    library.reads_suspended = true;
+    library.wait_for_availability();
+    library.reads_suspended = false;
     let ids = library.session.photos().iter().map(|p| p.id).collect();
     e.set_library(library);
     e.core.module = Module::Library;
@@ -357,6 +363,56 @@ fn an_open_edit_that_cant_be_saved_puts_off_the_check_once() -> anyhow::Result<(
             .contains("Unfinished file operations weren't checked"),
         "{}",
         e.core.messages.line()
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_folder_notice_from_poll_does_not_overwrite_later_recovery_failure() -> anyhow::Result<()>
+{
+    let (d, mut e, _) = editor_with_folders(&["a.RAF"])?;
+    crashed_while_making(&d.path().join("test.rawmakase"), "Selects")?;
+    let a = photo(&e, &d, "a.RAF");
+    let file = d.path().join("photos/a.RAF");
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(a);
+    e.core.document.opened_at(file.clone());
+    e.core.document.edit.change(None, |r| r.exposure = 0.8);
+    std::fs::rename(&file, d.path().join("photos/gone.RAF"))?;
+    let library = e.core.library.as_mut().unwrap();
+    library.missing_noted = false;
+    library
+        .availability
+        .queue_result_for_tests(Default::default());
+    let catalog = library.session.catalog().location().clone();
+    e.recover_files_later(catalog);
+    frame(&mut e, Vec::new());
+    assert!(
+        e.core
+            .messages
+            .line()
+            .contains("Unfinished file operations weren't checked"),
+        "{}",
+        e.core.messages.line()
+    );
+    assert!(
+        e.core
+            .messages
+            .has_entry_with("1 folder isn't found on this computer"),
+        "missing-folder warning is still kept"
+    );
+    let entries = e.core.messages.entries();
+    assert!(
+        entries[0]
+            .text
+            .contains("Unfinished file operations weren't checked"),
+        "newer recovery failure stays ahead of earlier availability warning: {entries:?}"
+    );
+    assert!(
+        entries
+            .last()
+            .is_some_and(|entry| entry.text.contains("1 folder isn't found on this computer")),
+        "{entries:?}"
     );
     Ok(())
 }

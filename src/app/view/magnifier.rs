@@ -646,9 +646,8 @@ impl Editor {
                 Picture::upload(&mut self.preview.magnifier.texture, ctx, "magnifier", image);
             }
             crate::app::worker::PreviewSurface::GpuLease { sdr, .. } => {
-                if let Some((id, size)) = self.presentation.present_lease(&sdr) {
-                    self.preview.magnifier.texture =
-                        Some(Picture::presented_lease(id, size, sdr, None));
+                if let Some(sdr) = self.presentation.present_lease(sdr) {
+                    self.preview.magnifier.texture = Some(Picture::presented_lease(sdr, None));
                 }
             }
             crate::app::worker::PreviewSurface::ReadbackRgba8 {

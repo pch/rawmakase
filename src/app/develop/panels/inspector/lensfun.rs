@@ -20,6 +20,8 @@ use std::sync::Arc;
 /// What the panel knows of Lensfun's database this frame.
 pub(in crate::app) struct View {
     pub db: Option<Arc<Installed>>,
+    /// Cached choices, match outcome, and crop factor for the current photo against `db`.
+    pub matched: Option<(Arc<[usize]>, Outcome, Option<f32>)>,
     pub running: Option<Job>,
     pub progress: Option<(u64, u64)>,
     pub failure: Option<String>,
@@ -33,8 +35,12 @@ pub(in crate::app) enum Action {
     Cancel,
 }
 
-/// The lenses a photo may choose from: those fitting its camera and frame.
-pub(super) fn choices<'d>(db: &'d Installed, m: &Metadata) -> Vec<&'d Lens> {
+/// The lenses a photo may choose from: those fitting its camera and frame, using
+/// the per-photo cache on `view` when populated.
+pub(super) fn choices<'d>(view: &View, db: &'d Installed, m: &Metadata) -> Vec<&'d Lens> {
+    if let Some((choices, _, _)) = &view.matched {
+        return choices.iter().map(|&i| &db.db.lenses[i]).collect();
+    }
     let photo = photo_of(m, frame_size(m));
     matching::choices(&db.db, &photo)
         .1
@@ -119,9 +125,16 @@ fn contents(ui: &mut egui::Ui, r: &mut Recipe, m: &Metadata, view: &View) -> Opt
     let Some(db) = &view.db else {
         return download_offer(ui, view);
     };
-    let photo = photo_of(m, frame_size(m));
-    let matched = matching::find(&db.db, &photo);
-    match &matched.outcome {
+    let computed;
+    let (outcome, crop) = match &view.matched {
+        Some((_, outcome, crop)) => (outcome, *crop),
+        None => {
+            let photo = photo_of(m, frame_size(m));
+            computed = matching::find(&db.db, &photo);
+            (&computed.outcome, computed.crop)
+        }
+    };
+    match outcome {
         Outcome::Unique(i) => {
             let lens = &db.db.lenses[*i];
             if let Some(why) = lens.refusal() {
@@ -159,7 +172,7 @@ fn contents(ui: &mut egui::Ui, r: &mut Recipe, m: &Metadata, view: &View) -> Opt
             );
             pick(ui, r, m, db, "lensfun-ambiguous", "Choose a lens…", &lenses);
         }
-        Outcome::UnknownCamera if matched.crop.is_none() => {
+        Outcome::UnknownCamera if crop.is_none() => {
             title(ui, "Unknown camera");
             note(
                 ui,
@@ -169,7 +182,7 @@ fn contents(ui: &mut egui::Ui, r: &mut Recipe, m: &Metadata, view: &View) -> Opt
         Outcome::NoMatch | Outcome::NoLensName | Outcome::UnknownCamera => {
             title(
                 ui,
-                match matched.outcome {
+                match outcome {
                     Outcome::UnknownCamera => "Unknown camera",
                     Outcome::NoLensName => "Lens not named",
                     _ => "No matching profile",
@@ -177,7 +190,7 @@ fn contents(ui: &mut egui::Ui, r: &mut Recipe, m: &Metadata, view: &View) -> Opt
             );
             note(
                 ui,
-                match matched.outcome {
+                match outcome {
                     Outcome::UnknownCamera => {
                         "Lensfun doesn't know this camera; choose the lens used."
                     }
@@ -185,7 +198,7 @@ fn contents(ui: &mut egui::Ui, r: &mut Recipe, m: &Metadata, view: &View) -> Opt
                     _ => "No profile matched this lens's name; choose the lens used.",
                 },
             );
-            let lenses = choices(db, m);
+            let lenses = choices(view, db, m);
             pick(ui, r, m, db, "lensfun-manual", "Choose a lens…", &lenses);
         }
     }
