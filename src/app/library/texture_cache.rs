@@ -26,6 +26,11 @@ pub(super) struct LibraryTextureCache {
     lens_region: Option<(u64, egui::TextureHandle)>,
     /// Compare's 1:1 regions, the select's and the candidate's.
     compare_regions: [Option<(u64, egui::TextureHandle)>; 2],
+    /// Compare's magnifier regions, the select's and the candidate's.
+    compare_lenses: [Option<(u64, egui::TextureHandle)>; 2],
+    /// The magnifier's region over a photo in Survey, the grid or the
+    /// filmstrip.
+    hover_lens: Option<(u64, egui::TextureHandle)>,
 }
 
 impl LibraryTextureCache {
@@ -189,6 +194,7 @@ impl LibraryTextureCache {
     /// candidate).
     pub(super) fn prune_compare_zoom(&mut self, side: usize, regions: &Regions) {
         prune_region(&mut self.compare_regions[side], regions.region.as_ref());
+        prune_region(&mut self.compare_lenses[side], regions.lens.as_ref());
     }
 
     /// [`Self::zoom_texture`] for Compare's photo on `side`.
@@ -204,6 +210,38 @@ impl LibraryTextureCache {
             "library-compare-region",
             buf,
         )
+    }
+
+    /// [`Self::lens_texture`] for Compare's photo on `side`.
+    pub(super) fn compare_lens_texture(
+        &mut self,
+        side: usize,
+        ctx: &egui::Context,
+        buf: &mut RgbBuffer,
+    ) -> Option<&egui::TextureHandle> {
+        region_texture(
+            &mut self.compare_lenses[side],
+            ctx,
+            "library-compare-lens",
+            buf,
+        )
+    }
+
+    /// Drops the texture of the lens over Survey, the grid and the
+    /// filmstrip whenever its region, `regions.lens`, was released, cleared
+    /// or replaced. Needs no [`egui::Context`].
+    pub(super) fn prune_hover_lens(&mut self, regions: &Regions) {
+        prune_region(&mut self.hover_lens, regions.lens.as_ref());
+    }
+
+    /// [`Self::lens_texture`] for the lens over Survey, the grid and the
+    /// filmstrip.
+    pub(super) fn hover_lens_texture(
+        &mut self,
+        ctx: &egui::Context,
+        buf: &mut RgbBuffer,
+    ) -> Option<&egui::TextureHandle> {
+        region_texture(&mut self.hover_lens, ctx, "library-hover-lens", buf)
     }
 
     #[cfg(test)]

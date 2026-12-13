@@ -140,6 +140,10 @@ static LIBRARY: &[Row] = &[
     row(&[Keys(&b::LIBRARY_FIND)], "Search in the Library"),
     row(&[Keys(&b::GRID_CELL_STYLE)], "Cycle the grid cell style"),
     row(
+        &[Keys(&b::MAGNIFIER)],
+        "Magnifier over the thumbnails and the filmstrip",
+    ),
+    row(
         &[Keys(&b::GRID_DELETE)],
         "Move to Trash, or remove from the catalog",
     ),
@@ -227,6 +231,10 @@ static COMPARE: &[Row] = &[
     ),
     row(&[Text("drag")], "Pan"),
     row(
+        &[Keys(&b::MAGNIFIER)],
+        "Magnifier over both photos while focus is linked; wheel: magnification",
+    ),
+    row(
         &[Keys(&b::LIBRARY), Keys(&b::COMPARE_CLOSE)],
         "Back to the grid",
     ),
@@ -239,6 +247,10 @@ static SURVEY: &[Row] = &[
     ),
     row(&[Text("click")], "Make a photo active for rating keys"),
     row(&[Text("Cmd+click")], "Take a photo out"),
+    row(
+        &[Keys(&b::MAGNIFIER)],
+        "Magnifier over the photos; wheel: magnification",
+    ),
     row(
         &[Keys(&b::LIBRARY), Keys(&b::SURVEY_CLOSE)],
         "Back to the grid",

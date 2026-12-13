@@ -123,25 +123,31 @@ impl Picture {
     pub(in crate::app) fn size_vec2(&self) -> Vec2 {
         Vec2::new(self.size[0] as f32, self.size[1] as f32)
     }
-    /// Shows `image` in `slot`, reusing its uploaded texture when it has one.
+    /// Shows `image` in `slot`, sampled smoothly, reusing its uploaded texture
+    /// when it has one.
     pub(in crate::app) fn upload(
         slot: &mut Option<Picture>,
         ctx: &egui::Context,
         name: &str,
         image: egui::ColorImage,
     ) {
+        Self::upload_with(slot, ctx, name, image, egui::TextureOptions::LINEAR);
+    }
+    /// [`Self::upload`], sampled with `options`.
+    pub(in crate::app) fn upload_with(
+        slot: &mut Option<Picture>,
+        ctx: &egui::Context,
+        name: &str,
+        image: egui::ColorImage,
+        options: egui::TextureOptions,
+    ) {
         let size = image.size;
         match slot.as_mut().and_then(|p| p.handle.clone()) {
             Some(mut handle) => {
-                handle.set(image, egui::TextureOptions::LINEAR);
+                handle.set(image, options);
                 *slot = Some(handle.into());
             }
-            None => {
-                *slot = Some(
-                    ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
-                        .into(),
-                )
-            }
+            None => *slot = Some(ctx.load_texture(name, image, options).into()),
         }
         debug_assert_eq!(slot.as_ref().map(|p| p.size), Some(size));
     }

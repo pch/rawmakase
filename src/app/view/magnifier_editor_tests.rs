@@ -103,3 +103,85 @@ fn the_loupes_lens_stays_off_its_minimap() -> anyhow::Result<()> {
     assert!(frame(&mut e, middle));
     Ok(())
 }
+
+/// Zoomed in on a photo the Loupe draws itself, the wheel over the lens steps
+/// the magnifier's level, as at Fit.
+#[test]
+fn zoomed_in_the_wheel_steps_the_loupes_magnifier() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    image::RgbImage::from_fn(3000, 2000, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 90])
+    })
+    .save(folder.join("a.jpg"))?;
+    let path = directory.path().join("library.rawmakase");
+    crate::catalog::Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    let mut library = library::Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let first = library.session.photos()[0].id;
+    library.select(Some(first));
+    library.open_loupe();
+    e.set_library(library);
+    e.core.module = Module::Library;
+    e.toggle_magnifier();
+    // Short of 50%, so 1× still magnifies the view twice.
+    e.view.zoom.on = true;
+    e.view.zoom.level = 0.4;
+    let middle = egui::pos2(600., 400.);
+    // Whether the lens was drawn in a frame with the pointer in the middle
+    // and `events` after it.
+    let frame = |e: &mut Editor, events: Vec<egui::Event>| {
+        let mut lens = false;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events: [vec![egui::Event::PointerMoved(middle)], events].concat(),
+                ..Default::default()
+            },
+            |ui| {
+                e.library_view(ui, false);
+                lens = crate::app::view::magnifier::cue_hidden_this_frame(ui.ctx());
+            },
+        )
+        .textures_delta
+        .clear();
+        lens
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !frame(&mut e, vec![]) {
+        assert!(std::time::Instant::now() < deadline, "the lens shows");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let steps = [
+        (1., 1),
+        (1., 2),
+        (1., 3),
+        (1., 3),
+        (-1., 2),
+        (-1., 1),
+        (-1., 0),
+        (-1., 0),
+    ];
+    for (delta, level) in steps {
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0., delta),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(frame(&mut e, vec![wheel]));
+        assert_eq!(e.view.magnifier.level, level);
+    }
+    Ok(())
+}

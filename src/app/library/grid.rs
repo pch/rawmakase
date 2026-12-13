@@ -1,7 +1,9 @@
-//! The grid, with the filter bar above it and its toolbar below.
+//! The grid, with the filter bar above it and its toolbar below (the
+//! editor's, `Editor::library_grid_toolbar`, which holds the magnifier's
+//! controls).
 use super::Action;
 use super::cell::{self, photo_cell};
-use crate::app::ui::design::{self, Tone, inset, space, text};
+use crate::app::ui::design::{self, Tone, space, text};
 use crate::app::ui::theme;
 use crate::catalog::{Photo, PhotoId};
 use eframe::egui::{self, Vec2};
@@ -11,42 +13,37 @@ impl<
     U: std::ops::DerefMut<Target = super::LibraryUi>,
 > super::LibraryHost<C, U>
 {
-    pub(super) fn grid_toolbar(&mut self, ui: &mut egui::Ui) {
+    /// The grid toolbar's left part: the view buttons, the sort, the cell
+    /// style and the count. The magnifier's controls follow it, and then
+    /// [`Self::grid_toolbar_end`]; the editor lays them out
+    /// (`Editor::library_grid_toolbar`).
+    pub(in crate::app) fn grid_toolbar_start(&mut self, ui: &mut egui::Ui) {
+        self.view_buttons(ui);
+        ui.add_space(space::L);
+        self.sort_menu(ui);
+        ui.add_space(space::L);
+        self.cell_style_menu(ui);
+        ui.add_space(space::L);
+        ui.small(if self.visible.len() == self.session.photos().len() {
+            format!("{} photos", self.session.photos().len())
+        } else {
+            format!(
+                "{} of {} photos",
+                self.visible.len(),
+                self.session.photos().len()
+            )
+        });
+    }
+    /// The grid toolbar's right part, laid out right to left: the
+    /// thumbnails' size.
+    pub(in crate::app) fn grid_toolbar_end(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
-        egui::Frame::new()
-            .fill(palette.tone(Tone::FIELD))
-            .inner_margin(inset::BAR)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    self.view_buttons(ui);
-                    ui.add_space(space::L);
-                    self.sort_menu(ui);
-                    ui.add_space(space::L);
-                    self.cell_style_menu(ui);
-                    ui.add_space(space::L);
-                    ui.small(if self.visible.len() == self.session.photos().len() {
-                        format!("{} photos", self.session.photos().len())
-                    } else {
-                        format!(
-                            "{} of {} photos",
-                            self.visible.len(),
-                            self.session.photos().len()
-                        )
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().slider_width = 110.;
-                        crate::app::ui::widgets::named(
-                            ui.add(
-                                egui::Slider::new(&mut self.ui.thumb_size, 110. ..=360.)
-                                    .show_value(false),
-                            ),
-                            "Thumbnails",
-                        );
-                        ui.label(filter_caption(&palette, "Thumbnails"));
-                    });
-                });
-            });
+        ui.spacing_mut().slider_width = 110.;
+        crate::app::ui::widgets::named(
+            ui.add(egui::Slider::new(&mut self.ui.thumb_size, 110. ..=360.).show_value(false)),
+            "Thumbnails",
+        );
+        ui.label(filter_caption(&palette, "Thumbnails"));
     }
     /// Brings the photos up to date before the filmstrip and the view draw
     /// them, so both show the same order and the same active photo; with the
@@ -74,12 +71,36 @@ impl<
     }
     /// The grid, or the Loupe in its place at the shared `zoom`. `chrome` is
     /// whether the toolbars are drawn: hidden, the view fills the window.
+    /// With the `magnifier` on, its lens is drawn over the photo under the
+    /// pointer, in the view or in the filmstrip drawn before it.
     pub(in crate::app) fn grid(
         &mut self,
         ui: &mut egui::Ui,
         zoom: &mut crate::app::view::navigator::Zoom,
         chrome: bool,
+        mut magnifier: Option<&mut crate::app::view::magnifier::Magnifier>,
+        minimap: crate::app::view::minimap::Corner,
+        backdrop: crate::app::view::backdrop::Backdrop,
+    ) -> Action {
+        let action = self.library_view(
+            ui,
+            zoom,
+            chrome,
+            magnifier.as_deref_mut(),
+            minimap,
+            backdrop,
+        );
+        self.hover_lens_ui(ui, magnifier);
+        action
+    }
+    /// The view [`Self::grid`] shows.
+    fn library_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        zoom: &mut crate::app::view::navigator::Zoom,
+        chrome: bool,
         magnifier: Option<&mut crate::app::view::magnifier::Magnifier>,
+        minimap: crate::app::view::minimap::Corner,
         backdrop: crate::app::view::backdrop::Backdrop,
     ) -> Action {
         self.sync_ui();
@@ -91,24 +112,21 @@ impl<
             return self.people_view(ui, chrome);
         }
         if self.compare_open() {
-            return self.compare(ui, chrome);
+            return self.compare(ui, magnifier, minimap);
         }
         // Compare's 1:1 pixels go once it is left, however it was.
         self.ui.release_compare();
         if self.survey_open() {
-            return self.survey(ui, chrome);
+            return self.survey(ui);
         }
         if self.loupe_open() {
-            return self.loupe(ui, zoom, magnifier, backdrop);
+            return self.loupe(ui, zoom, magnifier, minimap, backdrop);
         }
         let mut action = Action::None;
         if chrome {
+            // Its toolbar is the editor's (`Editor::library_grid_toolbar`),
+            // drawn before it.
             self.filter_bar(ui);
-            // On the photo's backdrop, as the grid above it.
-            egui::Panel::bottom("library-grid-toolbar")
-                .frame(egui::Frame::new().fill(theme::palette(ui.ctx()).photo_backdrop()))
-                .show_separator_line(false)
-                .show(ui, |ui| self.grid_toolbar(ui));
         } else {
             // The window's buttons stay over the hidden bar's row: the grid
             // starts under it, so no cell is under them.
@@ -211,8 +229,15 @@ impl<
                                         remove_from,
                                         editors: self.external_editors.clone(),
                                     };
-                                    let (response, edit) =
+                                    let texture =
+                                        self.drawn_texture(&p).map(|(t, drawn)| (t.id(), drawn));
+                                    let (response, edit, image) =
                                         photo_cell(ui, &p, self.texture(&p), shown, width);
+                                    if response.hovered()
+                                        && let (Some(at), Some(texture)) = (image, texture)
+                                    {
+                                        self.hover_target(ui, &p, at, texture, false);
+                                    }
                                     self.drag_photos(ui, &response, &p);
                                     if reorders
                                         && let Some(dropped) =
@@ -220,12 +245,15 @@ impl<
                                     {
                                         reorder = Some(dropped);
                                     }
-                                    let response = if response.hovered() {
-                                        let text = self.hover_text(&p);
-                                        response.on_hover_text(text)
-                                    } else {
-                                        response
-                                    };
+                                    // The lens over the photo leaves out its tip,
+                                    // which would sit beside it.
+                                    let response =
+                                        if response.hovered() && !self.ui.hover_lens.over(p.id) {
+                                            let text = self.hover_text(&p);
+                                            response.on_hover_text(text)
+                                        } else {
+                                            response
+                                        };
                                     if response.clicked() {
                                         self.click(p.id, ui.input(|i| i.modifiers));
                                     } else if response.secondary_clicked() {

@@ -559,6 +559,7 @@ impl<
         ui: &mut egui::Ui,
         zoom: &mut Zoom,
         magnifier: Option<&mut crate::app::view::magnifier::Magnifier>,
+        minimap: crate::app::view::minimap::Corner,
         backdrop: Backdrop,
     ) -> Action {
         let palette = theme::palette(ui.ctx());
@@ -726,8 +727,9 @@ impl<
             // The image pixels that fill the view at this level.
             let size =
                 [rect.width(), rect.height()].map(|side| (side * ppp / zoom.level).ceil() as u32);
-            let stored = stored.as_deref().filter(|_| !available);
-            regions.request(photo.id, &photo.path, stored, zoom.pan, size, zoom.level);
+            let source =
+                super::zoom::Source::stored_or_file(stored.as_deref().filter(|_| !available));
+            regions.request(photo.id, &photo.path, &source, zoom.pan, size, zoom.level);
         }
         if magnifier.is_none() {
             regions.release_lens();
@@ -759,37 +761,39 @@ impl<
                 egui::CursorIcon::Grab
             });
         }
-        // The magnifier over the photo, at any zoom; hidden while a drag pans,
-        // when the cue beside the pointer stays away too.
-        let zoomed = zoom.on && zoomable;
+        // The magnifier over the photo, at any zoom. One that follows the
+        // pointer hides while a drag pans, when the cue beside the pointer
+        // stays away too; a parked one stays.
         if magnifier.is_some() && response.dragged() {
             crate::app::view::magnifier::hide_cue(ui.ctx());
         }
-        if let Some(magnifier) = magnifier.filter(|_| zoomable && !response.dragged())
-            && let Some((photo_at, pos)) = shown
-                .zip(response.hover_pos())
-                .filter(|(at, p)| at.contains(*p) && rect.contains(*p))
+        if let Some(magnifier) =
+            magnifier.filter(|m| zoomable && !(m.follows() && response.dragged()))
+            && let Some(photo_at) = shown
         {
-            // Zoomed in, the wheel pans instead.
-            if !zoomed {
-                magnifier.read_wheel(ui);
-            }
-            let level = magnifier.level();
             let size = regions
                 .full
                 .filter(|_| regions.photo == Some(photo.id))
                 .or(lib_ui.loupe.full.map(|(w, h)| [w, h]));
-            if let Some(size) = size
-                && let Some(aim) =
-                    crate::app::view::magnifier::Aim::new(pos, photo_at, size, level, ppp)
+            // The wheel over the lens sets its level, at any zoom: the Loupe pans
+            // by drag alone.
+            let placed = size.and_then(|size| {
+                let scale = crate::app::view::magnifier::view_scale(photo_at, size, ppp);
+                let hover = response.hover_pos();
+                let placed = magnifier.place(ui, hover, photo_at, rect, scale, minimap)?;
+                Some((placed, magnifier.level(scale)))
+            });
+            if let Some((size, (placed, level))) = size.zip(placed)
+                && let Some(lens) = placed.lens(photo_at, size, level, ppp)
             {
-                let [x, y, w, h] = aim.region(size);
+                let [x, y, w, h] = lens.region(size);
                 let centre = [
                     (x as f32 + w as f32 / 2.) / size[0] as f32,
                     (y as f32 + h as f32 / 2.) / size[1] as f32,
                 ];
-                let stored = stored.as_deref().filter(|_| !available);
-                regions.request_lens(photo.id, &photo.path, stored, centre, [w, h]);
+                let source =
+                    super::zoom::Source::stored_or_file(stored.as_deref().filter(|_| !available));
+                regions.request_lens(photo.id, &photo.path, &source, centre, [w, h]);
                 gpu.prune_zoom(regions);
                 let [fw, fh] = size.map(|v| v as f32);
                 let sharp = regions
@@ -801,7 +805,7 @@ impl<
                         Some((t.id(), [*rx * fw, *ry * fh, *rw * fw, *rh * fh]))
                     });
                 let preview = texture.as_ref().map(|t| t.id());
-                crate::app::view::magnifier::paint_lens(ui, pos, &aim, level, sharp, preview, size);
+                crate::app::view::magnifier::paint_lens(ui, &lens, sharp, preview, size);
             }
         }
         let note = match (&self.ui.loupe.state, available, texture.is_some()) {

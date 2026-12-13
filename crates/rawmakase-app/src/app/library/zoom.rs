@@ -3,9 +3,20 @@
 //! the image in view is uploaded; the Fit preview, enlarged, fills in around
 //! it.
 //!
-//! Memory is budgeted in three parts. Active: the photo's full decode, held
-//! by the worker while 1:1 is on and dropped when the photo changes or the
-//! Loupe goes back to Fit. In flight: at most one region per lane, the latest
+//! A photo's pixels are read from one [`Source`] at a time: its file, its
+//! stored 1:1 preview, or, while a RAW's 1:1 preview is still being built
+//! for Compare's magnifier, or isn't stored for the magnifier over Survey,
+//! the grid and the filmstrip, the camera's largest embedded preview, turned
+//! as the edit turns the photo. Positions and sizes are in the pixels of the
+//! image that source holds, so a camera preview smaller than the photo is
+//! measured in its own pixels. Asking for another source starts again, and
+//! whatever was on its way from the last one is dropped.
+//!
+//! Memory is budgeted in three parts. Active: the photo's full decode, or
+//! its camera preview, held by the worker while 1:1 is on or the magnifier
+//! reads it, and dropped when the photo or its source changes or neither
+//! needs it. Compare has a reader for each of its two photos; Survey, the
+//! grid and the filmstrip share one for the photo under the magnifier. In flight: at most one region per lane, the latest
 //! asked for. Retained: one region texture, no larger than the view, and with
 //! the magnifier on, one the size of its lens.
 //!
@@ -33,13 +44,62 @@ enum Lane {
     Lens = 1,
 }
 
+/// Where a photo's pixels are read from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The file itself: a JPEG, TIFF or PNG.
+    File,
+    /// The photo's 1:1 preview stored under this identity
+    /// (`preview_build::identity`), for a RAW or an edited photo.
+    Stored(String),
+    /// A RAW's largest embedded preview ([`crate::thumbnail::whole`]),
+    /// turned as its edit turns the photo: the camera's picture, standing in
+    /// while the 1:1 preview of the edit is built. It is upright, but has
+    /// none of the edit's crop, straightening or transforms, and is often
+    /// smaller than the photo.
+    Embedded(Turn),
+}
+
+/// The quarter turns clockwise and the flips an edit makes of the upright
+/// photo (`Recipe::rotation`, `flip_x` and `flip_y`), in that order, as the
+/// renderer's `Geometry` makes them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Turn {
+    pub quarters: u8,
+    pub flip_x: bool,
+    pub flip_y: bool,
+}
+impl Turn {
+    /// `image` turned and flipped.
+    pub fn apply(self, image: image::RgbImage) -> image::RgbImage {
+        use image::imageops;
+        let mut image = match self.quarters % 4 {
+            1 => imageops::rotate90(&image),
+            2 => imageops::rotate180(&image),
+            3 => imageops::rotate270(&image),
+            _ => image,
+        };
+        if self.flip_x {
+            imageops::flip_horizontal_in_place(&mut image);
+        }
+        if self.flip_y {
+            imageops::flip_vertical_in_place(&mut image);
+        }
+        image
+    }
+}
+impl Source {
+    /// The 1:1 preview stored under `identity`, else the file.
+    pub fn stored_or_file(identity: Option<&str>) -> Self {
+        identity.map_or(Self::File, |identity| Self::Stored(identity.into()))
+    }
+}
+
 struct RegionJob {
     ticket: u64,
     lane: Lane,
     path: PathBuf,
-    /// For an offline RAW: the identity of its stored 1:1 preview, read in
-    /// place of the file.
-    stored: Option<String>,
+    source: Source,
     /// The view's centre, as a fraction of the photo's width and height.
     center: [f32; 2],
     /// The view, in pixels.
@@ -67,7 +127,7 @@ struct Done {
 /// The photo the worker keeps decoded at full resolution.
 struct Held {
     path: PathBuf,
-    stored: Option<String>,
+    source: Source,
     image: image::RgbImage,
 }
 
@@ -96,8 +156,8 @@ impl Asked {
 pub struct Regions {
     /// The photo the regions and size below belong to.
     pub photo: Option<PhotoId>,
-    /// The identity of the 1:1 preview they are read from; None for the file.
-    source: Option<String>,
+    /// Where they are read from.
+    source: Source,
     pub full: Option<[u32; 2]>,
     /// The view's region.
     pub region: Option<(RgbBuffer, [f32; 4])>,
@@ -115,9 +175,13 @@ pub struct Regions {
 }
 impl Regions {
     pub fn new(wake: Wake) -> Self {
+        Self::with_previews(wake, crate::catalog_environment::previews().clone())
+    }
+    /// Reading stored 1:1 previews from `cache`, rather than the data
+    /// folder's.
+    pub fn with_previews(wake: Wake, cache: crate::catalog::preview_cache::Previews) -> Self {
         let (tx, results) = channel();
         let mut held: Option<Held> = None;
-        let cache = crate::catalog_environment::previews().clone();
         let worker = Latest::with_lanes(2, move |job: Option<RegionJob>| {
             // None lets the full decode go.
             let Some(job) = job else {
@@ -143,7 +207,7 @@ impl Regions {
         });
         Self {
             photo: None,
-            source: None,
+            source: Source::File,
             full: None,
             region: None,
             lens: None,
@@ -158,10 +222,13 @@ impl Regions {
     pub fn pending(&self) -> bool {
         self.asked[Lane::View as usize].pending
     }
-    /// Whether what is held is `photo`'s, read from its 1:1 preview `stored`
-    /// (its file when None).
-    pub fn reads(&self, photo: PhotoId, stored: Option<&str>) -> bool {
-        self.photo == Some(photo) && self.source.as_deref() == stored
+    /// Where the regions held, or asked for, are read from.
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+    /// Whether what is held is `photo`'s, read from `source`.
+    pub fn reads(&self, photo: PhotoId, source: &Source) -> bool {
+        self.photo == Some(photo) && self.source == *source
     }
     /// Whether a region is held or asked for, with the full decode behind it.
     pub fn holds(&self) -> bool {
@@ -203,19 +270,18 @@ impl Regions {
         }
     }
     /// Asks for the `size` image pixels of `photo` around `center` (fractions
-    /// of the photo) to fill the view, shrunk by `scale` below 1, unless they
-    /// are already on their way; from its stored 1:1 preview with identity
-    /// `stored`, for an offline RAW.
+    /// of the image `source` holds) to fill the view, shrunk by `scale` below 1, unless they
+    /// are already on their way; read from `source`.
     pub fn request(
         &mut self,
         photo: PhotoId,
         path: &std::path::Path,
-        stored: Option<&str>,
+        source: &Source,
         center: [f32; 2],
         size: [u32; 2],
         scale: f32,
     ) {
-        self.request_for(Lane::View, photo, path, stored, center, size, scale);
+        self.request_for(Lane::View, photo, path, source, center, size, scale);
     }
     /// As [`Self::request`], the `size` pixels around `center` under the
     /// magnifier's lens, at 1:1.
@@ -223,11 +289,11 @@ impl Regions {
         &mut self,
         photo: PhotoId,
         path: &std::path::Path,
-        stored: Option<&str>,
+        source: &Source,
         center: [f32; 2],
         size: [u32; 2],
     ) {
-        self.request_for(Lane::Lens, photo, path, stored, center, size, 1.);
+        self.request_for(Lane::Lens, photo, path, source, center, size, 1.);
     }
     #[allow(clippy::too_many_arguments)]
     fn request_for(
@@ -235,16 +301,16 @@ impl Regions {
         lane: Lane,
         photo: PhotoId,
         path: &std::path::Path,
-        stored: Option<&str>,
+        source: &Source,
         center: [f32; 2],
         size: [u32; 2],
         scale: f32,
     ) {
         // Another photo, or the same one read from elsewhere (its file, or a
         // 1:1 preview of another edit), starts again.
-        if self.photo != Some(photo) || self.source.as_deref() != stored {
+        if self.photo != Some(photo) || self.source != *source {
             self.photo = Some(photo);
-            self.source = stored.map(Into::into);
+            self.source = source.clone();
             self.full = None;
             self.region = None;
             self.lens = None;
@@ -271,7 +337,7 @@ impl Regions {
                 ticket: asked.ticket,
                 lane,
                 path: path.into(),
-                stored: stored.map(Into::into),
+                source: source.clone(),
                 center,
                 size,
                 scale: scale.min(1.),
@@ -329,12 +395,12 @@ fn region(
 ) -> anyhow::Result<Region> {
     if !held
         .as_ref()
-        .is_some_and(|h| h.path == job.path && h.stored == job.stored)
+        .is_some_and(|h| h.path == job.path && h.source == job.source)
     {
         // The previous photo's decode goes before the next is made.
         *held = None;
-        let image = match &job.stored {
-            Some(identity) => {
+        let image = match &job.source {
+            Source::Stored(identity) => {
                 use crate::catalog::preview_cache::PreviewKind;
                 cache
                     .open()?
@@ -343,11 +409,12 @@ fn region(
                         anyhow::anyhow!("no 1:1 preview; build one while the photo is online")
                     })?
             }
-            None => crate::raster::decode(&job.path)?,
+            Source::File => crate::raster::decode(&job.path)?,
+            Source::Embedded(turn) => turn.apply(crate::thumbnail::whole(&job.path)?),
         };
         *held = Some(Held {
             path: job.path.clone(),
-            stored: job.stored.clone(),
+            source: job.source.clone(),
             image,
         });
     }
@@ -409,7 +476,7 @@ mod tests {
             ticket: 1,
             lane: Lane::View,
             path: path.clone(),
-            stored: Some(stored.into()),
+            source: Source::Stored(stored.into()),
             center: [0.5, 0.5],
             size: [100, 50],
             scale: 1.,
@@ -446,14 +513,14 @@ mod tests {
         image::RgbImage::new(400, 200).save(&path).unwrap();
         let mut regions = Regions::new(crate::app::shell::host::noop_wake());
         let photo = PhotoId(1);
-        regions.request(photo, &path, None, [0.5, 0.5], [400, 200], 0.25);
-        regions.request_lens(photo, &path, None, [0.25, 0.5], [60, 60]);
+        regions.request(photo, &path, &Source::File, [0.5, 0.5], [400, 200], 0.25);
+        regions.request_lens(photo, &path, &Source::File, [0.25, 0.5], [60, 60]);
         regions.wait();
         let size = |r: &Option<(RgbBuffer, [f32; 4])>| r.as_ref().map(|(b, _)| b.size());
         assert_eq!(size(&regions.region), Some([100, 50]));
         assert_eq!(size(&regions.lens), Some([60, 60]));
         // The lens moves: the view's region stays.
-        regions.request_lens(photo, &path, None, [0.75, 0.5], [60, 60]);
+        regions.request_lens(photo, &path, &Source::File, [0.75, 0.5], [60, 60]);
         assert!(!regions.pending());
         regions.wait();
         assert_eq!(size(&regions.region), Some([100, 50]));
@@ -461,7 +528,7 @@ mod tests {
         assert!((rect[0] + rect[2] / 2. - 0.75).abs() < 0.01);
         regions.release_lens();
         assert!(regions.lens.is_none() && regions.region.is_some());
-        regions.request_lens(photo, &path, None, [0.5, 0.5], [60, 60]);
+        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [60, 60]);
         regions.release();
         assert!(!regions.holds());
     }
@@ -475,12 +542,135 @@ mod tests {
         image::RgbImage::new(64, 32).save(&path).unwrap();
         let mut regions = Regions::new(crate::app::shell::host::noop_wake());
         let photo = PhotoId(1);
-        regions.request(photo, &path, None, [0.5, 0.5], [16, 16], 1.);
+        regions.request(photo, &path, &Source::File, [0.5, 0.5], [16, 16], 1.);
         regions.wait();
         assert_eq!(regions.full, Some([64, 32]));
-        regions.request(photo, &path, Some("edit"), [0.5, 0.5], [16, 16], 1.);
+        regions.request(
+            photo,
+            &path,
+            &Source::Stored("edit".into()),
+            [0.5, 0.5],
+            [16, 16],
+            1.,
+        );
         assert!(regions.pending());
         assert_eq!((regions.full, regions.region.is_some()), (None, false));
+    }
+
+    /// A RAW's camera preview stands in, at its own size and turned as its
+    /// edit turns the photo; the same photo's 1:1 preview, once stored,
+    /// replaces it, and the camera preview's size is not taken for the 1:1
+    /// preview's.
+    #[test]
+    fn a_raw_s_camera_preview_stands_in_until_its_one_to_one_preview_is_stored() {
+        use crate::environment::preview_reads::fixture;
+        let dir = tempfile::tempdir().unwrap();
+        // Red along the top, so the turn can be seen.
+        let preview = image::RgbImage::from_fn(720, 480, |_, y| {
+            image::Rgb(if y < 100 {
+                [230, 20, 20]
+            } else {
+                [20, 20, 230]
+            })
+        });
+        let path = fixture::with_previews(dir.path(), &[preview], None);
+        let cache = dir.path().join("previews.sqlite3");
+        let previews = crate::catalog::preview_cache::Previews::new(&cache);
+        let mut regions = Regions::with_previews(crate::app::shell::host::noop_wake(), previews);
+        let photo = PhotoId(1);
+        let turned = Source::Embedded(Turn {
+            quarters: 1,
+            ..Turn::default()
+        });
+        regions.request_lens(photo, &path, &turned, [0.5, 0.5], [40, 40]);
+        regions.wait();
+        assert!(regions.reads(photo, &turned));
+        assert_eq!(regions.full, Some([480, 720]));
+        // Turned a quarter clockwise, the red top is on the right.
+        let left = regions
+            .lens
+            .as_ref()
+            .expect("the camera preview's pixels")
+            .0
+            .pixels()[0];
+        regions.request_lens(photo, &path, &turned, [0.95, 0.5], [40, 40]);
+        regions.wait();
+        let (right, _) = regions.lens.as_ref().unwrap();
+        assert!(
+            right.pixels()[0] > 150 && left < 100,
+            "{left} then {}",
+            right.pixels()[0]
+        );
+
+        let full = image::RgbImage::from_fn(3000, 2000, |_, _| image::Rgb([90, 90, 90]));
+        PreviewCache::open(&cache)
+            .unwrap()
+            .store_sized(
+                &path,
+                "edit",
+                PreviewKind::OneToOne,
+                &Stamp::read(&path).unwrap(),
+                0,
+                &full,
+            )
+            .unwrap();
+        let stored = Source::Stored("edit".into());
+        regions.request_lens(photo, &path, &stored, [0.5, 0.5], [40, 40]);
+        assert_eq!((regions.full, regions.lens.is_some()), (None, false));
+        regions.wait();
+        assert!(regions.reads(photo, &stored));
+        assert_eq!(regions.full, Some([3000, 2000]));
+    }
+
+    /// A camera preview's pixels that come in after the photo, or its edit's
+    /// turn, changed are dropped: they were read for what is no longer shown.
+    #[test]
+    fn a_stale_camera_preview_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("never-read.dng");
+        let mut regions = Regions::new(crate::app::shell::host::noop_wake());
+        let upright = Source::Embedded(Turn::default());
+        let read = || {
+            Ok(Region {
+                image: image::RgbImage::new(8, 8),
+                rect: [0., 0., 0.5, 0.5],
+                full: [16, 16],
+            })
+        };
+        let stale = |regions: &mut Regions| {
+            let ticket = regions.asked[Lane::Lens as usize].ticket;
+            move || Done {
+                ticket,
+                lane: Lane::Lens,
+                result: read(),
+            }
+        };
+        // The edit turned the photo meanwhile.
+        regions.request_lens(PhotoId(1), &path, &upright, [0.5, 0.5], [8, 8]);
+        let late = stale(&mut regions);
+        let turned = Source::Embedded(Turn {
+            quarters: 3,
+            ..Turn::default()
+        });
+        regions.request_lens(PhotoId(1), &path, &turned, [0.5, 0.5], [8, 8]);
+        regions.receive(late());
+        assert_eq!((regions.full, regions.lens.is_some()), (None, false));
+        // Another photo took its place.
+        let late = stale(&mut regions);
+        regions.request_lens(PhotoId(2), &path, &turned, [0.5, 0.5], [8, 8]);
+        regions.receive(late());
+        assert_eq!((regions.full, regions.lens.is_some()), (None, false));
+        // Its 1:1 preview was stored meanwhile.
+        let late = stale(&mut regions);
+        regions.request_lens(
+            PhotoId(2),
+            &path,
+            &Source::Stored("edit".into()),
+            [0.5, 0.5],
+            [8, 8],
+        );
+        regions.receive(late());
+        assert_eq!((regions.full, regions.lens.is_some()), (None, false));
     }
 
     /// Released, a photo forgets the size and error read for it, which a
@@ -491,14 +681,14 @@ mod tests {
         let path = dir.path().join("a.png");
         image::RgbImage::new(64, 32).save(&path).unwrap();
         let mut regions = Regions::new(crate::app::shell::host::noop_wake());
-        regions.request(PhotoId(1), &path, None, [0.5, 0.5], [16, 16], 1.);
+        regions.request(PhotoId(1), &path, &Source::File, [0.5, 0.5], [16, 16], 1.);
         regions.wait();
         regions.release();
         assert_eq!(regions.full, None);
         regions.request(
             PhotoId(2),
             &dir.path().join("gone.png"),
-            None,
+            &Source::File,
             [0.5, 0.5],
             [16, 16],
             1.,
@@ -517,8 +707,8 @@ mod tests {
         let path = dir.path().join("never-read.png");
         let mut regions = Regions::new(crate::app::shell::host::noop_wake());
         let photo = PhotoId(1);
-        regions.request(photo, &path, None, [0.5, 0.5], [16, 16], 1.);
-        regions.request_lens(photo, &path, None, [0.5, 0.5], [8, 8]);
+        regions.request(photo, &path, &Source::File, [0.5, 0.5], [16, 16], 1.);
+        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [8, 8]);
         let done = |lane: Lane, regions: &Regions, result| Done {
             ticket: regions.asked[lane as usize].ticket,
             lane,
@@ -536,8 +726,8 @@ mod tests {
         assert_eq!(regions.error.as_deref(), Some("unreadable"));
         assert!(regions.lens.is_some() && regions.region.is_none());
 
-        regions.request(photo, &path, None, [0.25, 0.25], [16, 16], 1.);
-        regions.request_lens(photo, &path, None, [0.25, 0.25], [8, 8]);
+        regions.request(photo, &path, &Source::File, [0.25, 0.25], [16, 16], 1.);
+        regions.request_lens(photo, &path, &Source::File, [0.25, 0.25], [8, 8]);
         regions.receive(done(Lane::View, &regions, read()));
         regions.receive(done(Lane::Lens, &regions, Err("unreadable".into())));
         assert_eq!(regions.error, None);
@@ -561,9 +751,9 @@ mod tests {
         regions.worker.submit_to(Lane::View as usize, None);
         started_rx.recv().unwrap();
         let photo = PhotoId(1);
-        regions.request_lens(photo, &path, None, [0.5, 0.5], [8, 8]);
+        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [8, 8]);
         regions.release();
-        regions.request(photo, &path, None, [0.5, 0.5], [16, 16], 1.);
+        regions.request(photo, &path, &Source::File, [0.5, 0.5], [16, 16], 1.);
         let queued = regions.worker.submit_to(Lane::Lens as usize, None);
         assert!(
             matches!(queued, Some(Some(ref job)) if job.cancel.load(Ordering::Relaxed)),

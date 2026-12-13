@@ -88,6 +88,13 @@ pub(in crate::app) fn shot_after(
     let mut harness = egui_kittest::Harness::builder()
         .with_size(size)
         .with_pixels_per_point(2.)
+        // Each texture sampled as its options ask, as in the app: kittest's
+        // predictable filtering draws every texture bilinear, a magnifier's
+        // hard pixels included.
+        .with_render_options(eframe::egui_wgpu::RendererOptions {
+            predictable_texture_filtering: false,
+            ..eframe::egui_wgpu::RendererOptions::PREDICTABLE
+        })
         .wgpu()
         .build_ui_state(
             move |ui, editor: &mut Option<Editor>| {

@@ -12,7 +12,7 @@ pub(in crate::app) use super::preview_build_worker::{
 };
 use super::preview_build_worker::{Files, Op};
 use crate::app::Editor;
-use crate::app::library::compare::OneToOne;
+use crate::app::library::compare::{Framing, OneToOne};
 use crate::app::ui::design::{Tone, radius, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::plural;
@@ -397,6 +397,7 @@ impl Editor {
             .is_some_and(|builder| builder.take_one_to_one_dropped());
         if dropped && let Some(host) = self.library_host() {
             host.ui.forget_compare_one_to_one();
+            host.ui.hover_lens.forget_one_to_one();
         }
         let in_compare = self.core.module == crate::app::Module::Library
             && self.core.library.as_ref().is_some_and(|l| l.compare_open());
@@ -418,55 +419,32 @@ impl Editor {
             return;
         };
         for (id, stamp) in wants {
-            let Some(library) = &self.core.library else {
-                return;
-            };
-            let Some(path) = library.photo(id).map(|p| p.path.clone()) else {
-                continue;
-            };
-            let identity = library.session.catalog().edit_record(id).map(|record| {
-                identity(
-                    &record,
-                    self.core.raw_defaults(),
-                    self.core.profile_library(),
-                    self.core.session.demosaic,
-                )
-            });
-            let found = |identity: String, stored| OneToOne {
-                stamp,
-                path: path.clone(),
-                identity,
-                stored,
-            };
-            let Ok(identity) = identity else {
-                // Unreadable, it can't be built: said once, not asked again.
-                self.core
-                    .messages
-                    .warn("Compare: the photo's edit could not be read");
-                if let Some(mut host) = self.library_host() {
-                    host.set_compare_one_to_one(id, found(String::new(), false), true);
+            let found = match self.look_up_one_to_one(id, stamp) {
+                None => continue,
+                Some(Ok(found)) => found,
+                Some(Err(found)) => {
+                    // Unreadable, it can't be built: said once, not asked again.
+                    self.core
+                        .messages
+                        .warn("Compare: the photo's edit could not be read");
+                    if let Some(mut host) = self.library_host() {
+                        host.set_compare_one_to_one(id, found, true);
+                    }
+                    continue;
                 }
-                continue;
             };
-            let stored = self
-                .core
-                .preview_builds
-                .previews
-                .open()
-                .and_then(|cache| cache.sized_fresh(&path, &identity, PreviewKind::OneToOne, 0))
-                .unwrap_or(false);
             let asked = self
                 .library_host()
-                .is_some_and(|h| h.compare_asked(id, &path, &identity));
+                .is_some_and(|h| h.compare_asked(id, &found.path, &found.identity));
             // A build that fails is said in the top bar, as Build 1:1 Previews says it.
-            let ask = !stored && !asked;
+            let ask = !found.stored && !asked;
             if ask && let Err(e) = self.build_previews(&[id], PreviewKind::OneToOne) {
                 self.core
                     .messages
                     .fail(format!("1:1 preview not built: {e}"));
             }
             if let Some(mut host) = self.library_host() {
-                host.set_compare_one_to_one(id, found(identity, stored), ask);
+                host.set_compare_one_to_one(id, found, ask);
             }
         }
         let building = self
@@ -477,6 +455,85 @@ impl Editor {
         if let Some(host) = self.library_host() {
             host.ui.compare.building = building;
         }
+    }
+
+    /// The magnifier over Survey, the grid or the filmstrip: the 1:1 preview
+    /// of the photo under it is looked up at its edit as it stands, once per
+    /// edit, and never built (see `library::hover_lens`). Call after
+    /// [`Self::compare_one_to_one`], which lets go of 1:1 previews the
+    /// worker has dropped.
+    pub(in crate::app) fn hover_one_to_one(&mut self) {
+        let Some((id, stamp)) = self.library_host_ref().and_then(|h| h.hover_lens_wants()) else {
+            return;
+        };
+        // An edit that can't be read has no 1:1 preview to find: a RAW's
+        // camera preview stands in, upright and uncropped.
+        let Some(Ok(found) | Err(found)) = self.look_up_one_to_one(id, stamp) else {
+            return;
+        };
+        if let Some(mut host) = self.library_host() {
+            host.set_hover_one_to_one(id, found);
+        }
+    }
+
+    /// What the preview cache holds of photo `id`'s 1:1 preview, at its edit
+    /// as it stands (edit stamp `stamp`). It also says how that edit frames
+    /// the photo and the photo's size, which a RAW's camera preview needs to
+    /// stand in for the 1:1 preview. None when the photo isn't in the
+    /// Library. `Err` when the photo's edit can't be read: its 1:1 preview
+    /// can't be built or found, so the result has no identity and isn't
+    /// stored.
+    pub(in crate::app) fn look_up_one_to_one(
+        &self,
+        id: PhotoId,
+        stamp: u64,
+    ) -> Option<Result<OneToOne, OneToOne>> {
+        let library = self.core.library.as_ref()?;
+        let path = library.photo(id)?.path.clone();
+        let record = library.session.catalog().edit_record(id);
+        let identity = record.as_ref().map(|record| {
+            identity(
+                record,
+                self.core.raw_defaults(),
+                self.core.profile_library(),
+                self.core.session.demosaic,
+            )
+        });
+        // A Lightroom edit's framing isn't worked out here, since converting
+        // it needs the RAW's metadata; the raw defaults neither turn nor crop.
+        let framing = record
+            .as_ref()
+            .ok()
+            .filter(|_| crate::storage::is_raw(&path))
+            .and_then(|record| record.saved(&path).ok().flatten())
+            .map_or_else(Framing::default, |saved| Framing::of(&saved.recipe));
+        let dimensions = library
+            .session
+            .catalog()
+            .photo_info(id)
+            .ok()
+            .flatten()
+            .and_then(|info| info.dimensions)
+            .map(|(w, h)| [w, h]);
+        let found = |identity: String, stored| OneToOne {
+            stamp,
+            path: path.clone(),
+            identity,
+            stored,
+            framing,
+            dimensions,
+        };
+        let Ok(identity) = identity else {
+            return Some(Err(found(String::new(), false)));
+        };
+        let stored = self
+            .core
+            .preview_builds
+            .previews
+            .open()
+            .and_then(|cache| cache.sized_fresh(&path, &identity, PreviewKind::OneToOne, 0))
+            .unwrap_or(false);
+        Some(Ok(found(identity, stored)))
     }
 
     /// "Building previews 12 / 150" over a bar, with a button that cancels; after

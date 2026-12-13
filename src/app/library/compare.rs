@@ -3,12 +3,31 @@
 //! shown, Up makes it the select, Down swaps the two. A click makes a photo
 //! active: rating, flag and label keys go to it, and the panels show it.
 //! Both are shown at the size of their half, with their edits (see `stage`).
+//!
+//! The magnifier (`view::magnifier`) works here at any zoom: its lens shows
+//! a photo's 1:1 pixels, read as the zoomed view reads them, from the file of
+//! a JPEG, TIFF or PNG without an edit, else from the 1:1 preview of its edit,
+//! which is built for both photos while the magnifier is on. While a RAW's
+//! is still being built, the lens shows the camera's embedded preview in its
+//! place, through the edit's crop and turn, with a camera mark in its heel
+//! (`view::magnifier::CameraMark`); its level then counts the preview's own
+//! pixels, as it is often much smaller than the photo. Until the screen
+//! preview of the edit comes in, the stage draws the camera's own thumbnail,
+//! which the edit hasn't cropped or turned; over it, the lens reads the
+//! camera's preview upright and whole, as it is drawn, even with a 1:1
+//! preview stored. With focus
+//! linked, the lens over one photo is shown over the same point of the other
+//! too. A parked loupe sits at the same place over each photo as it is seen.
+//! How a photo's 1:1 preview is found (`Editor::look_up_one_to_one`) is
+//! shared with the magnifier over Survey, the grid and the filmstrip, which
+//! looks it up but never builds it (`library::hover_lens`).
 use super::Action;
 use super::grid::filter_caption;
+use super::hover_lens::Drawn;
 use super::loupe::{paint_region, zoomed_rect};
 use super::stage::MARGIN;
-use super::zoom::Regions;
-use crate::app::ui::design::{Tone, inset, space, text};
+use super::zoom::{Regions, Source, Turn};
+use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::view::navigator::Zoom;
@@ -47,12 +66,18 @@ impl Side {
 /// One side's zoom, as Lightroom's Compare zooms each photo in place.
 pub(super) struct Pane {
     pub zoom: Zoom,
-    /// Its photo's pixels in view, read at 1:1.
+    /// Its photo's pixels in view, and under the magnifier, read at 1:1. Its
+    /// full decode is held while it is zoomed in or the magnifier is on.
     pub regions: Regions,
-    /// Where the photo was drawn last frame, to place a click on it.
+    /// Where the photo was drawn last frame at Fit, to place a click on it.
     shown: Option<Rect>,
     /// Dragged this frame, in points, to pan by as it is drawn.
     drag: Vec2,
+    /// What the magnifier reads this frame, and where.
+    pub lens: Option<LensSource>,
+    /// The view's zoom, in screen pixels per image pixel, as the magnifier
+    /// last measured it, once the photo's 1:1 size is known.
+    scale: Option<f32>,
 }
 impl Pane {
     fn new(wake: crate::app::shell::host::Wake) -> Self {
@@ -61,7 +86,99 @@ impl Pane {
             regions: Regions::new(wake),
             shown: None,
             drag: Vec2::ZERO,
+            lens: None,
+            scale: None,
         }
+    }
+}
+
+/// A side's photo as the magnifier reads it this frame: where its 1:1 pixels
+/// come from, where it is drawn and the texture drawn there, which the lens
+/// magnifies until its region comes in.
+pub(super) struct LensSource {
+    id: PhotoId,
+    path: std::path::PathBuf,
+    source: Source,
+    /// While the camera's preview stands in for a RAW's 1:1 preview being
+    /// built: how the edit frames the photo, and the photo's size.
+    stand_in: Option<StandIn>,
+    /// Where the photo is drawn, at Fit or zoomed in.
+    pub at: Rect,
+    /// The part of the pane the photo is seen through.
+    area: Rect,
+    fitted: egui::TextureId,
+}
+
+impl LensSource {
+    /// Where the whole of the image the lens reads lies: where the photo is
+    /// drawn, or for the camera's preview, that widened by the edit's crop.
+    fn frame(&self) -> Rect {
+        self.stand_in
+            .as_ref()
+            .map_or(self.at, |s| s.framing.uncropped(self.at))
+    }
+    /// The part of that image the photo drawn shows, `[x, y, w, h]` in the
+    /// pixels of an image `size` pixels across: all of it, or for the
+    /// camera's preview, the edit's crop.
+    fn shown(&self, size: [u32; 2]) -> [f32; 4] {
+        let [w, h] = size.map(|v| v as f32);
+        match &self.stand_in {
+            Some(s) => {
+                let [l, t, r, b] = s.framing.crop;
+                [l * w, t * h, (r - l) * w, (b - t) * h]
+            }
+            None => [0., 0., w, h],
+        }
+    }
+}
+
+/// A RAW's camera preview standing in for its 1:1 preview in the lens.
+#[derive(Clone, Copy, Debug)]
+struct StandIn {
+    framing: Framing,
+    /// The photo's size, when known, to tell a reduced preview.
+    dimensions: Option<[u32; 2]>,
+}
+
+/// How a photo's edit frames it, as far as the camera's preview standing in
+/// for its 1:1 preview follows: its turn and flips, and its crop.
+/// Straightening, Upright, the Transform sliders and lens corrections are
+/// not followed, so over an angled crop or a transformed photo the lens shows
+/// a point near the one under the pointer, not that point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app) struct Framing {
+    pub turn: Turn,
+    /// Left, top, right and bottom, as fractions of the turned photo
+    /// (`Recipe::crop`).
+    pub crop: [f32; 4],
+}
+impl Default for Framing {
+    fn default() -> Self {
+        Self {
+            turn: Turn::default(),
+            crop: [0., 0., 1., 1.],
+        }
+    }
+}
+impl Framing {
+    pub(in crate::app) fn of(recipe: &crate::model::recipe::Recipe) -> Self {
+        Self {
+            turn: Turn {
+                quarters: recipe.rotation % 4,
+                flip_x: recipe.flip_x,
+                flip_y: recipe.flip_y,
+            },
+            crop: recipe.crop,
+        }
+    }
+    /// Where the whole turned photo lies when its crop is drawn at `shown`.
+    pub(super) fn uncropped(&self, shown: Rect) -> Rect {
+        let [l, t, r, b] = self.crop;
+        let size = Vec2::new(
+            shown.width() / (r - l).max(1e-3),
+            shown.height() / (b - t).max(1e-3),
+        );
+        Rect::from_min_size(shown.min - Vec2::new(l * size.x, t * size.y), size)
     }
 }
 
@@ -76,6 +193,12 @@ pub(in crate::app) struct OneToOne {
     pub identity: String,
     /// Built, for that edit, and kept in the preview cache.
     pub stored: bool,
+    /// How that edit frames the photo, which the camera's preview follows
+    /// while the 1:1 preview is built.
+    pub framing: Framing,
+    /// The photo's size as the camera shows it, before its edit
+    /// (`PhotoInfo::dimensions`), when known.
+    pub dimensions: Option<[u32; 2]>,
 }
 
 pub(super) struct Compare {
@@ -108,6 +231,9 @@ pub(super) struct Compare {
     before_click: Option<([Zoom; 2], f64, Side)>,
     /// The side dragged this frame, whose pan a linked side takes.
     dragged: Option<Side>,
+    /// The magnifier was on as Compare was last drawn: both photos' 1:1
+    /// pixels are read, as when zoomed in.
+    magnifying: bool,
 }
 impl Compare {
     pub(super) fn new(wake: crate::app::shell::host::Wake) -> Self {
@@ -125,6 +251,7 @@ impl Compare {
             wants: Vec::new(),
             before_click: None,
             dragged: None,
+            magnifying: false,
         }
     }
     fn id(&self, side: Side) -> Option<PhotoId> {
@@ -188,12 +315,13 @@ impl Compare {
             self.retry_zoomed();
         }
     }
-    /// The photos zoomed in have their 1:1 previews looked up again, and
-    /// built should one not be there (failed, stopped or discarded).
+    /// The photos zoomed in, or both while the magnifier is on, have their
+    /// 1:1 previews looked up again, and built should one not be there
+    /// (failed, stopped or discarded).
     pub(super) fn retry_zoomed(&mut self) {
         let zoomed: Vec<PhotoId> = [Side::Select, Side::Candidate]
             .into_iter()
-            .filter(|side| self.panes[side.index()].zoom.on)
+            .filter(|side| self.magnifying || self.panes[side.index()].zoom.on)
             .filter_map(|side| self.id(side))
             .collect();
         self.asked.retain(|(id, ..)| !zoomed.contains(id));
@@ -536,27 +664,28 @@ impl<
         }
     }
     /// Compare in place of the grid: the two photos, with a toolbar.
-    pub(super) fn compare(&mut self, ui: &mut egui::Ui, chrome: bool) -> Action {
+    /// Compare's two photos, under its toolbar, which the editor draws
+    /// (`Editor::library_compare_toolbar`) as it holds the magnifier's
+    /// controls. With the `magnifier` on, its lens is drawn over them.
+    pub(super) fn compare(
+        &mut self,
+        ui: &mut egui::Ui,
+        magnifier: Option<&mut crate::app::view::magnifier::Magnifier>,
+        minimap: crate::app::view::minimap::Corner,
+    ) -> Action {
         let palette = theme::palette(ui.ctx());
         if self.keep_compared_shown().is_none() {
             self.close_compare();
             return Action::None;
         }
         self.sync_compare_selection();
-        // On the photo's backdrop, as the view above it.
-        if chrome {
-            egui::Panel::bottom("library-compare-toolbar")
-                .frame(
-                    egui::Frame::new()
-                        .fill(palette.photo_backdrop())
-                        .inner_margin(inset::BAR),
-                )
-                .show_separator_line(false)
-                .show(ui, |ui| self.compare_toolbar(ui));
-            // Done, or a view button, left Compare.
-            if !self.compare_open() {
-                self.ui.release_compare();
-                return Action::None;
+        // Turned on, both photos' 1:1 previews are asked for again, as
+        // zooming in asks for them.
+        let magnifying = magnifier.is_some();
+        if magnifying != self.ui.compare.magnifying {
+            self.ui.compare.magnifying = magnifying;
+            if magnifying {
+                self.ui.compare.retry_zoomed();
             }
         }
         let area = ui.available_rect_before_wrap();
@@ -597,6 +726,9 @@ impl<
         for (side, rect) in panes {
             self.compare_pane(ui, side, rect);
         }
+        if let Some(magnifier) = magnifier {
+            self.compare_lenses(ui, magnifier, minimap);
+        }
         // A linked side takes the dragged side's pan, as kept within its
         // photo: the same point of both stays in the middle, whatever their
         // sizes.
@@ -615,8 +747,10 @@ impl<
         self.commit_screen_slot(super::ScreenSlot::Compare);
         Action::None
     }
-    fn compare_toolbar(&mut self, ui: &mut egui::Ui) {
-        let palette = theme::palette(ui.ctx());
+    /// The toolbar's left part: the view buttons, the select's and
+    /// candidate's commands, and the focus they share. The magnifier's
+    /// controls follow it, and then [`Self::compare_toolbar_end`].
+    pub(in crate::app) fn compare_toolbar_start(&mut self, ui: &mut egui::Ui) {
         let button = |ui: &mut egui::Ui, text: &str, hover: &str, enabled: bool| {
             ui.add_enabled(
                 enabled,
@@ -625,7 +759,7 @@ impl<
             .on_hover_text(hover)
             .clicked()
         };
-        ui.horizontal(|ui| {
+        {
             self.view_buttons(ui);
             ui.add_space(space::L);
             let two = self.ui.compare.candidate.is_some();
@@ -649,16 +783,23 @@ impl<
                 self.ui.compare.copy_zoom(Side::Select);
                 self.ui.compare.retry_zoomed();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if button(ui, "Done", "Back to the grid (Esc)", true) {
-                    self.close_compare();
-                }
-                ui.label(filter_caption(
-                    &palette,
-                    "Left / Right change the candidate",
-                ));
-            });
-        });
+        }
+    }
+    /// The toolbar's right part, laid out right to left: Done, and the keys
+    /// that change the candidate.
+    pub(in crate::app) fn compare_toolbar_end(&mut self, ui: &mut egui::Ui) {
+        let palette = theme::palette(ui.ctx());
+        let done = ui
+            .add(egui::Button::new(egui::RichText::new("Done").size(text::SMALL)).small())
+            .on_hover_text("Back to the grid (Esc)")
+            .clicked();
+        if done {
+            self.close_compare();
+        }
+        ui.label(filter_caption(
+            &palette,
+            "Left / Right change the candidate",
+        ));
     }
     /// Outside the Library, Compare holds none of its 1:1 pixels.
     pub(in crate::app) fn release_compare_zoom(&mut self) {
@@ -718,6 +859,16 @@ impl<
     /// A 1:1 preview of `id` was built, or not: it is looked up again, and a
     /// side that found none reads it again.
     pub(in crate::app) fn compare_one_to_one_built(&mut self, id: PhotoId) {
+        // The lens over Survey, the grid and the filmstrip looks it up again
+        // too, to read it in place of the camera's preview.
+        if self
+            .ui
+            .hover_lens
+            .found_photo()
+            .is_some_and(|found| found == id)
+        {
+            self.ui.hover_lens.forget_one_to_one();
+        }
         let compare = &mut self.ui.compare;
         compare.one_to_one.remove(&id);
         for pane in &mut compare.panes {
@@ -800,6 +951,7 @@ impl<
     /// One photo of the two, fitted to `rect` with its caption below, or
     /// zoomed: its 1:1 pixels in view over its preview enlarged.
     fn compare_pane(&mut self, ui: &mut egui::Ui, side: Side, rect: Rect) {
+        self.ui.compare.panes[side.index()].lens = None;
         let photo = self
             .ui
             .compare
@@ -820,16 +972,28 @@ impl<
         let ppp = ui.ctx().pixels_per_point();
         let area = super::stage::image_area(rect);
         let zoomed = self.ui.compare.panes[i].zoom.on;
+        let magnifying = self.ui.compare.magnifying;
+        // What turns the 1:1 pixels on, for the notes on them.
+        let (verb, again) = if zoomed {
+            ("zooming in", "zoom in again")
+        } else {
+            ("magnifying", "show the magnifier again")
+        };
         // Where the 1:1 pixels come from: the file of a JPEG, TIFF or PNG
-        // without an edit, else the photo's 1:1 preview of its edit.
-        let source = if !zoomed {
+        // without an edit, else the photo's 1:1 preview of its edit. While a
+        // RAW's is built, the lens reads the camera's preview.
+        let mut stand_in = None;
+        // A RAW's size as the camera shows it, once its 1:1 preview is
+        // looked up, for the camera mark.
+        let mut dimensions = None;
+        let source = if !zoomed && !magnifying {
             Err(None)
         } else if !self.is_available(&photo.path) {
             // shortcut: an offline photo doesn't zoom here, even with a 1:1
             // preview stored; reuse the Loupe's `loupe_stored` lookup if asked.
-            Err(Some("Offline: zooming in needs the original".to_owned()))
+            Err(Some(format!("Offline: {verb} needs the original")))
         } else if !self.develops(&photo) {
-            Ok(None)
+            Ok(Source::File)
         } else {
             let stamp = self.edit_stamp(ui.ctx(), photo.id);
             let compare = &mut self.ui.compare;
@@ -838,8 +1002,9 @@ impl<
                 .one_to_one
                 .get(&photo.id)
                 .filter(|found| found.stamp == stamp && found.path == photo.path);
+            dimensions = found.and_then(|found| found.dimensions);
             match found {
-                Some(found) if found.stored => Ok(Some(found.identity.clone())),
+                Some(found) if found.stored => Ok(Source::Stored(found.identity.clone())),
                 Some(found)
                     if !(compare.building
                         && compare.asked.contains(&(
@@ -849,9 +1014,17 @@ impl<
                         ))) =>
                 {
                     // Failed or stopped: the top bar said why.
-                    Err(Some("No 1:1 preview: zoom in again to build it".to_owned()))
+                    Err(Some(format!("No 1:1 preview: {again} to build it")))
                 }
-                Some(_) => Err(Some("Building the 1:1 preview…".to_owned())),
+                Some(found) => {
+                    if magnifying && crate::storage::is_raw(&photo.path) {
+                        stand_in = Some(StandIn {
+                            framing: found.framing,
+                            dimensions: found.dimensions,
+                        });
+                    }
+                    Err(Some("Building the 1:1 preview…".to_owned()))
+                }
                 None => {
                     // Not looked up at this edit yet: the editor does that on
                     // the next frame, which may have no input to come.
@@ -861,32 +1034,34 @@ impl<
             }
         };
         let pane = &mut self.ui.compare.panes[i];
-        if source.is_err() && pane.regions.holds() {
+        if source.is_err() && stand_in.is_none() && pane.regions.holds() {
             pane.regions.release();
+        }
+        if !magnifying {
+            pane.regions.release_lens();
         }
         // A region come in since the last frame, which a wake drew this one
         // for, is shown now.
         pane.regions.poll();
         let full = match &source {
-            Ok(stored) if pane.regions.reads(photo.id, stored.as_deref()) => pane.regions.full,
+            Ok(source) if pane.regions.reads(photo.id, source) => pane.regions.full,
             _ => None,
         };
         let drag = std::mem::take(&mut pane.drag);
-        let at = full.map(|full| zoomed_rect(area, full, ppp, &mut pane.zoom, drag));
+        let at = full
+            .filter(|_| zoomed)
+            .map(|full| zoomed_rect(area, full, ppp, &mut pane.zoom, drag));
         let note = match &source {
-            Ok(stored) => {
+            // At Fit, the magnifier reads them, and its lens stands in from
+            // the photo shown until they come.
+            Ok(_) if !zoomed => None,
+            Ok(source) => {
                 let level = pane.zoom.level;
                 // The image pixels that fill the view at this level.
                 let size =
                     [area.width(), area.height()].map(|side| (side * ppp / level).ceil() as u32);
-                pane.regions.request(
-                    photo.id,
-                    &photo.path,
-                    stored.as_deref(),
-                    pane.zoom.pan,
-                    size,
-                    level,
-                );
+                pane.regions
+                    .request(photo.id, &photo.path, source, pane.zoom.pan, size, level);
                 match &pane.regions.error {
                     Some(e) => Some(format!("Zoom unavailable: {e}")),
                     None if pane.regions.pending() || at.is_none() => Some("Loading…".to_owned()),
@@ -912,8 +1087,44 @@ impl<
         let pane = &mut lib_ui.compare.panes[i];
         // A click places itself on the photo at Fit.
         if at.is_none() {
-            pane.shown = shown;
+            pane.shown = shown.map(|(at, _, _)| at);
         }
+        let read = match (&source, stand_in) {
+            (Ok(source), _) => Some((source.clone(), None)),
+            (Err(_), Some(s)) => Some((Source::Embedded(s.framing.turn), Some(s))),
+            (Err(_), None) => None,
+        };
+        // Until the screen preview of its edit comes in, the stage draws a
+        // developed photo as its file holds it: for a RAW, the camera's own
+        // thumbnail, which the edit hasn't cropped or turned. Over it, a
+        // RAW's lens reads the camera's preview as it is drawn, upright and
+        // whole, and a JPEG, TIFF or PNG with an edit gets none. Not while
+        // the zoomed view reads the 1:1 pixels, as the two read one source.
+        let over_file = matches!(shown, Some((_, _, Drawn::File)))
+            && (!zoomed || source.is_err())
+            && !matches!(source, Ok(Source::File));
+        let read = match read {
+            Some(_) if over_file && !crate::storage::is_raw(&photo.path) => None,
+            Some(_) if over_file => {
+                let s = StandIn {
+                    framing: Framing::default(),
+                    dimensions,
+                };
+                Some((Source::Embedded(s.framing.turn), Some(s)))
+            }
+            read => read,
+        };
+        pane.lens = read
+            .zip(shown)
+            .map(|((source, stand_in), (at, fitted, _))| LensSource {
+                id: photo.id,
+                path: photo.path.clone(),
+                source,
+                stand_in,
+                at,
+                area,
+                fitted,
+            });
         lib_ui.gpu.prune_compare_zoom(i, &pane.regions);
         if source.is_ok()
             && let Some(at) = at
@@ -948,6 +1159,141 @@ impl<
             } else {
                 egui::CursorIcon::Grab
             });
+        }
+    }
+    /// The magnifier over the photos, once both are drawn: under the pointer
+    /// over one photo, and with focus linked over the same point of the
+    /// other; or parked at the same place over each. Each lens reads its
+    /// photo's 1:1 pixels in its own lane, and until they come magnifies the
+    /// photo as shown.
+    fn compare_lenses(
+        &mut self,
+        ui: &egui::Ui,
+        magnifier: &mut crate::app::view::magnifier::Magnifier,
+        minimap: crate::app::view::minimap::Corner,
+    ) {
+        use crate::app::view::magnifier::{
+            CameraMark, Placed, hide_cue, paint_lens_with, view_scale,
+        };
+        let ctx = ui.ctx();
+        let ppp = ctx.pixels_per_point();
+        let lib_ui = &mut *self.ui;
+        let compare = &mut lib_ui.compare;
+        let linked = !compare.unlinked;
+        // Each side that can be magnified, with its photo's 1:1 size. Until
+        // that is known, a pixel of it is read to learn it.
+        let mut ready: [Option<[u32; 2]>; 2] = [None, None];
+        for (pane, ready) in compare.panes.iter_mut().zip(&mut ready) {
+            pane.regions.poll();
+            let Some(lens) = &pane.lens else {
+                pane.scale = None;
+                continue;
+            };
+            match pane
+                .regions
+                .full
+                .filter(|_| pane.regions.reads(lens.id, &lens.source))
+            {
+                Some(full) => {
+                    pane.scale = Some(view_scale(lens.frame(), full, ppp));
+                    *ready = Some(full);
+                }
+                None => {
+                    pane.scale = None;
+                    let (id, path) = (lens.id, lens.path.clone());
+                    let source = lens.source.clone();
+                    pane.regions
+                        .request_lens(id, &path, &source, [0.5, 0.5], [1, 1]);
+                }
+            }
+        }
+        let parked_id = |side: Side| egui::Id::new(("magnifier-parked", side.name()));
+        let mut placed: [Option<Placed>; 2] = [None, None];
+        if magnifier.follows() {
+            // A drag that pans hides the lens, as in the Loupe.
+            let panning = [Side::Select, Side::Candidate]
+                .iter()
+                .any(|side| ctx.is_being_dragged(egui::Id::new(("library-compare", side.name()))));
+            let hover = ctx.pointer_hover_pos();
+            if panning {
+                hide_cue(ctx);
+            } else if let Some(pos) = hover {
+                for side in [Side::Select, Side::Candidate] {
+                    let i = side.index();
+                    let pane = &compare.panes[i];
+                    let (Some(lens), Some(scale)) = (&pane.lens, pane.scale) else {
+                        continue;
+                    };
+                    if !lens.area.contains(pos) || !ui.rect_contains_pointer(lens.area) {
+                        continue;
+                    }
+                    let (at, area) = (lens.at, lens.area);
+                    placed[i] =
+                        magnifier.place_as(ui, parked_id(side), hover, at, area, scale, minimap);
+                    // The other photo's lens, at the same point of it.
+                    let other = &compare.panes[side.other().index()];
+                    if linked
+                        && let Some(shown) = &placed[i]
+                        && let Some(to) = other.lens.as_ref().filter(|_| other.scale.is_some())
+                    {
+                        placed[side.other().index()] = shown.mirrored(at, to.at, to.area);
+                    }
+                    break;
+                }
+            }
+        } else {
+            // Parked over the photo as it is seen, rather than the pane,
+            // which is taller than a landscape photo at Fit: at the same
+            // place it is over the same point of each. Tracking the pointer,
+            // each shows the point of its photo the pointer is on in either.
+            for side in [Side::Select, Side::Candidate] {
+                let pane = &compare.panes[side.index()];
+                if let (Some(lens), Some(scale)) = (&pane.lens, pane.scale) {
+                    let (at, seen) = (lens.at, lens.at.intersect(lens.area));
+                    let hover = ctx
+                        .pointer_hover_pos()
+                        .filter(|_| ui.rect_contains_pointer(seen));
+                    placed[side.index()] =
+                        magnifier.place_as(ui, parked_id(side), hover, at, seen, scale, minimap);
+                }
+            }
+        }
+        for (i, (placed, full)) in placed.iter().zip(ready).enumerate() {
+            let pane = &mut compare.panes[i];
+            let (Some(placed), Some(full), Some(source), Some(scale)) =
+                (placed, full, &pane.lens, pane.scale)
+            else {
+                continue;
+            };
+            let level = magnifier.level(scale);
+            let Some(lens) = placed.lens(source.frame(), full, level, ppp) else {
+                continue;
+            };
+            let [x, y, w, h] = lens.region(full);
+            let centre = [
+                (x as f32 + w as f32 / 2.) / full[0] as f32,
+                (y as f32 + h as f32 / 2.) / full[1] as f32,
+            ];
+            let (id, path, fitted) = (source.id, source.path.clone(), source.fitted);
+            let read = source.source.clone();
+            let shown = source.shown(full);
+            let mark = source.stand_in.map(|s| {
+                CameraMark::new(egui::Id::new(("magnifier-camera", i)), full, s.dimensions)
+            });
+            pane.regions.request_lens(id, &path, &read, centre, [w, h]);
+            lib_ui.gpu.prune_compare_zoom(i, &pane.regions);
+            let [fw, fh] = full.map(|v| v as f32);
+            let reads = pane.regions.reads(id, &read);
+            let sharp =
+                pane.regions
+                    .lens
+                    .as_mut()
+                    .filter(|_| reads)
+                    .and_then(|(buf, [rx, ry, rw, rh])| {
+                        let t = lib_ui.gpu.compare_lens_texture(i, ctx, buf)?;
+                        Some((t.id(), [*rx * fw, *ry * fh, *rw * fw, *rh * fh]))
+                    });
+            paint_lens_with(ui, &lens, sharp, Some((fitted, shown)), full, mark.as_ref());
         }
     }
 }
@@ -997,6 +1343,16 @@ fn focus_lock(ui: &mut egui::Ui, linked: bool) -> egui::Response {
 impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target = super::LibraryUi>>
     super::LibraryHost<C, U>
 {
+    /// The active photo's zoom, in screen pixels per image pixel, as the
+    /// magnifier measures it, else the other's: the toolbar names its level
+    /// by it. None until either photo's 1:1 size is known.
+    pub(in crate::app) fn compare_magnifier_view(&self) -> Option<f32> {
+        let compare = &self.ui.compare;
+        let active = compare.active;
+        compare.panes[active.index()]
+            .scale
+            .or(compare.panes[active.other().index()].scale)
+    }
     /// Compare's select and candidate, and which is active, for the keyboard
     /// shortcut pins.
     // The pins don't run on Windows (`shell::workspace`).
