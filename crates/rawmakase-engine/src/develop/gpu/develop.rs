@@ -1207,9 +1207,7 @@ impl Processor {
         if self.release_resident() {
             released = true;
         }
-        if let Some(ll) = &mut self.local_laplacian
-            && ll.clear_buffers()
-        {
+        if self.local_laplacian.take().is_some() {
             released = true;
         }
         if released {

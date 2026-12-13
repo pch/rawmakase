@@ -589,7 +589,6 @@ impl Editor {
                         && self.preview.thumbnail_requested == Some(id)
                     {
                         self.handoff_deferred_library_thumbnail();
-                        self.preview.deferred_library_thumbnail = false;
                     }
                 }
                 Event::Failed {
