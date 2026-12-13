@@ -945,7 +945,19 @@ fn photos_saved_together_share_one_repaired_profile() -> Result<()> {
             history: HistoryUpdate::Replace(history),
         })
         .collect();
+    // Each attempt to store an asset is counted.
+    cat.db_for_tests().execute_batch(
+        "CREATE TEMP TABLE attempts(id TEXT);
+         CREATE TEMP TRIGGER count_attempts BEFORE INSERT ON recipe_assets
+         BEGIN INSERT INTO attempts VALUES (NEW.id); END;",
+    )?;
     cat.save_edits(&edits)?;
+    let attempts: i64 =
+        cat.db_for_tests()
+            .query_row("SELECT COUNT(*) FROM attempts WHERE id=?", [&id], |r| {
+                r.get(0)
+            })?;
+    assert_eq!(attempts, 1);
     assert_eq!(asset_ids(&f.path)?.len(), 1);
     recipe_assets::clear_cache();
     for (id, file) in &f.photos {

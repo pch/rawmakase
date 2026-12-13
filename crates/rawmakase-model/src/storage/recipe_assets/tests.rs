@@ -232,10 +232,27 @@ fn a_profile_in_memory_is_named_as_its_value() {
     let copy = Asset::profile(&Arc::new(p.as_ref().clone()));
     assert_eq!(again.id, first.id);
     assert_eq!(copy.id, first.id);
-    assert_eq!(again.canonical, first.canonical);
-    // Another profile at a freed address is named by its own value.
-    let id = first.id.clone();
-    drop((p, first, again, copy));
-    let other = Asset::profile(&unique_profile(0.0139));
-    assert_ne!(other.id, id);
+    // Named again from memory, not serialized again.
+    assert!(Arc::ptr_eq(&again.canonical, &first.canonical));
+    assert!(!Arc::ptr_eq(&copy.canonical, &first.canonical));
+}
+
+#[test]
+fn a_name_kept_for_another_profile_at_the_same_address_is_not_used() {
+    let p = unique_profile(0.0141);
+    let other = unique_profile(0.0143);
+    let named = Asset::profile(&other);
+    // As if `other` had been named at `p`'s address before `p` took it.
+    cache().named.insert(
+        Arc::as_ptr(&p) as usize,
+        Named {
+            profile: Arc::downgrade(&other),
+            id: "stale".into(),
+            value: Arc::downgrade(&other),
+            canonical: named.canonical,
+        },
+    );
+    let asset = Asset::profile(&p);
+    assert_ne!(asset.id, "stale");
+    assert_eq!(asset.id, Asset::profile(&Arc::new(p.as_ref().clone())).id);
 }

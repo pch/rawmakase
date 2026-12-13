@@ -63,7 +63,7 @@ pub(super) fn write(w: &mut Write<'_>, assets: &[Asset]) -> Result<()> {
     write_new(w, assets, &mut std::collections::HashSet::new())
 }
 
-/// [`write`], leaving out the assets in `written`, which this transaction has
+/// [`write()`], leaving out the assets in `written`, which this transaction has
 /// already stored or checked, and adding the ones it writes. Many photos saved
 /// together name the same profile, which is then stored and checked once.
 pub(super) fn write_new(
