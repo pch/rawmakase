@@ -122,6 +122,7 @@ impl Editor {
     pub(in crate::app) fn end_command_turn(&mut self) {
         if self.core.end_command_turn_core() {
             self.sync_undo();
+            self.flush_deferred_library_thumbnail();
         }
     }
     /// Ends any timed wheel scroll or control-surface turn on a pointer button
@@ -194,6 +195,7 @@ impl Editor {
     pub(in crate::app) fn tick_gestures(&mut self, host: HostState) {
         if self.core.tick_gestures_core(host) {
             self.sync_undo();
+            self.flush_deferred_library_thumbnail();
         }
     }
     /// Applies an incremental out-of-frame edit belonging to gesture `id`,
@@ -287,6 +289,7 @@ impl Editor {
         if self.core.release_gesture_core(id) {
             self.sync_undo();
         }
+        self.flush_deferred_library_thumbnail();
     }
     /// Cancels gesture `id` (as Escape during a drag does), reverting only if
     /// `id` is the session's active gesture span.
@@ -296,6 +299,7 @@ impl Editor {
             self.schedule_edit();
             true
         } else {
+            self.flush_deferred_library_thumbnail();
             false
         }
     }

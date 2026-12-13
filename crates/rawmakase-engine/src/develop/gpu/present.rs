@@ -269,11 +269,13 @@ enum HdrDone {
     View(Box<Frame>),
 }
 /// The sRGB-to-monitor transform sampled on a lattice of 8-bit values, so the shader
-/// applies it itself. Built once per profile, from the transform the caller supplies
-/// (`color_management::display_transform`), so the engine links no color management.
+/// applies it itself via a 3D `Rgba8Unorm` texture. Built once per profile, from the
+/// transform the caller supplies (`color_management::display_transform`), so the engine
+/// links no color management.
 pub struct MonitorLut {
     size: u32,
-    values: Vec<f32>,
+    /// Packed RGBA8 texels (`size^3 * 4` bytes; blue along X, green along Y, red along Z).
+    rgba: Vec<u8>,
 }
 /// Lattice points per axis: 52 puts one on every fifth 8-bit value.
 const LUT_SIZE: u32 = 52;
@@ -286,9 +288,13 @@ impl MonitorLut {
             .flat_map(|i| [step(i / (n * n)), step(i / n % n), step(i % n)])
             .collect();
         transform(&mut rgb)?;
+        let mut rgba = Vec::with_capacity(n * n * n * 4);
+        for p in rgb.as_chunks::<3>().0 {
+            rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
+        }
         Ok(Self {
             size: LUT_SIZE,
-            values: rgb.into_iter().map(f32::from).collect(),
+            rgba,
         })
     }
 }
@@ -407,12 +413,15 @@ pub(super) struct Presenter {
     /// blur_horizontal, sharpen, present, judge_only.
     pipelines: [wgpu::ComputePipeline; 4],
     reduce: wgpu::ComputePipeline,
+    reduce_sampler: wgpu::Sampler,
     histogram: wgpu::Buffer,
     histogram_staging: wgpu::Buffer,
-    /// Reusable MAP_READ staging buffers for thumbnail and vectorscope readbacks so
-    /// slider drags do not allocate and free staging memory per frame.
+    /// Reusable MAP_READ staging buffers for thumbnail, vectorscope and loupe-sample
+    /// readbacks so slider drags and hover readouts do not allocate and zero-fault
+    /// staging memory on every frame.
     thumbnail_staging: Option<wgpu::Buffer>,
     scope_staging: Option<wgpu::Buffer>,
+    pub(super) samples_staging: Option<wgpu::Buffer>,
     /// Two 1×1 Rgba8Unorm stand-in storage texture views (distinct so bindings 6 and 9
     /// never alias the same write-only texture) bound when an output is unused.
     stand_in: [wgpu::TextureView; 2],
@@ -421,8 +430,8 @@ pub(super) struct Presenter {
     /// retained across unjudged frames so alternating with regions or overlays does
     /// not reallocate it.
     judged: Option<wgpu::Buffer>,
-    lut: Option<(Arc<MonitorLut>, wgpu::Buffer)>,
-    no_lut: wgpu::Buffer,
+    lut: Option<(Arc<MonitorLut>, wgpu::TextureView)>,
+    no_lut: wgpu::TextureView,
     pool: TargetPool<wgpu::Texture>,
     /// `present_hdr.wgsl`'s bindings, encode/blur_horizontal/sharpen/present pipelines,
     /// and 1×1 stand-in storage texture views (`[Rgba16Float, Rgba8Unorm]`) bound when a
@@ -472,12 +481,27 @@ impl Presenter {
                     },
                     count: None,
                 },
-                storage(4, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 storage(5, false),
                 write_texture(6),
                 storage(7, true),
                 storage(8, true),
                 write_texture(9),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let reduce_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -487,13 +511,19 @@ impl Presenter {
                     binding: 0,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
                 write_texture(1),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let pipeline = |source: &str, layout: &wgpu::BindGroupLayout, entry: &str| {
@@ -550,6 +580,12 @@ impl Presenter {
             pipelines: ["blur_horizontal", "sharpen", "present", "judge_only"]
                 .map(|entry| pipeline(&present, &layout, entry)),
             reduce: pipeline(include_str!("reduce.wgsl"), &reduce_layout, "reduce"),
+            reduce_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("Reduce linear sampler"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
             layout,
             reduce_layout,
             histogram: histogram(
@@ -564,16 +600,27 @@ impl Presenter {
             ),
             thumbnail_staging: None,
             scope_staging: None,
+            samples_staging: None,
             stand_in,
             scratch: None,
             judged: None,
             lut: None,
-            no_lut: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("No monitor profile"),
-                size: 16,
-                usage: wgpu::BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            }),
+            no_lut: device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("No monitor profile"),
+                    size: wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D3,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default()),
             pool: TargetPool::default(),
             hdr: None,
         }
@@ -1229,7 +1276,7 @@ impl Processor {
             if let Input::Cpu(samples) = input {
                 let developer = self
                     .developer
-                    .get_or_insert_with(|| super::develop::Developer::new(&device));
+                    .get_or_insert_with(|| super::develop::Developer::new_with_tex(&device, true));
                 developer.upload(&device, samples);
             }
             let buffer = self
@@ -1317,12 +1364,41 @@ impl Processor {
                     .as_ref()
                     .is_some_and(|l| Arc::ptr_eq(&l.0, lut))
                 {
-                    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("Monitor profile"),
-                        contents: bytemuck::cast_slice(&lut.values),
-                        usage: wgpu::BufferUsages::STORAGE,
+                    let n = lut.size;
+                    let tex = device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("Monitor profile 3D LUT"),
+                        size: wgpu::Extent3d {
+                            width: n,
+                            height: n,
+                            depth_or_array_layers: n,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D3,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        view_formats: &[],
                     });
-                    presenter.lut = Some((lut.clone(), buffer));
+                    self.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &tex,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &lut.rgba,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(n * 4),
+                            rows_per_image: Some(n),
+                        },
+                        wgpu::Extent3d {
+                            width: n,
+                            height: n,
+                            depth_or_array_layers: n,
+                        },
+                    );
+                    presenter.lut = Some((lut.clone(), tex.create_view(&Default::default())));
                 }
                 presenter.lut.as_ref().map(|l| l.1.clone())
             }
@@ -1347,7 +1423,11 @@ impl Processor {
                 crop_w: cw,
                 crop_h: ch,
                 radius: radius as u32,
-                sharpen: sharpen as u32,
+                sharpen: if shown && sharpen && !judging {
+                    2
+                } else {
+                    sharpen as u32
+                },
                 amount: recipe.sharpening * sharpener.gain,
                 threshold: sharpener.threshold,
                 clipping: if shown {
@@ -1414,6 +1494,7 @@ impl Processor {
             })
         };
         let lut = lut.unwrap_or_else(|| presenter.no_lut.clone());
+        let lut_sampler = presenter.reduce_sampler.clone();
         let scratch = presenter.scratch.clone().unwrap();
         let histogram = presenter.histogram.clone();
         let layout = presenter.layout.clone();
@@ -1441,31 +1522,52 @@ impl Processor {
                 .as_ref()
                 .filter(|_| !judging && !dual)
                 .unwrap_or(&positions);
-            let buffers = [source, &scratch, &weights, &uniform, &lut, &histogram];
-            let mut entries: Vec<_> = buffers
-                .into_iter()
-                .enumerate()
-                .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                    binding: binding as u32,
-                    resource: buffer.as_entire_binding(),
-                })
-                .collect();
-            entries.push(wgpu::BindGroupEntry {
-                binding: 6,
-                resource: wgpu::BindingResource::TextureView(view),
-            });
-            entries.push(wgpu::BindGroupEntry {
-                binding: 7,
-                resource: positions.as_entire_binding(),
-            });
-            entries.push(wgpu::BindGroupEntry {
-                binding: 8,
-                resource: judged_binding.as_entire_binding(),
-            });
-            entries.push(wgpu::BindGroupEntry {
-                binding: 9,
-                resource: wgpu::BindingResource::TextureView(plain_view),
-            });
+            let entries = [
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: source.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: scratch.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: weights.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&lut),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: histogram.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: positions.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: judged_binding.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(plain_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::Sampler(&lut_sampler),
+                },
+            ];
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Present bindings"),
                 layout: &layout,
@@ -1484,15 +1586,9 @@ impl Processor {
         let photo = presenter.target(&device, Kind::Photo(display.slot), cw, ch);
         let view = photo.texture().create_view(&Default::default());
         if sharpen {
-            record(
-                &mut encoder,
-                &view,
-                &stand_in,
-                true,
-                false,
-                &[&blur, &sharpening],
-                [width, height],
-            );
+            // When ProPhoto is in a separate buffer (`!dual`), sharpen it in-place first
+            // before `blur_horizontal` overwrites `scratch` with the shown plane's blur;
+            // `present` then applies vertical sharpening in registers (`sharpen == 2`).
             if judged.is_some() && !dual {
                 record(
                     &mut encoder,
@@ -1504,6 +1600,15 @@ impl Processor {
                     [width, height],
                 );
             }
+            record(
+                &mut encoder,
+                &view,
+                &stand_in,
+                true,
+                false,
+                &[&blur],
+                [width, height],
+            );
         }
         // Library thumbnails, the vectorscope and loupe samples show the photo without the
         // overlay or monitor profile; when either is active, `present` writes the clean
@@ -1547,6 +1652,10 @@ impl Processor {
                         resource: wgpu::BindingResource::TextureView(
                             &target.texture().create_view(&Default::default()),
                         ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&presenter.reduce_sampler),
                     },
                 ],
             });
@@ -1593,7 +1702,13 @@ impl Processor {
             let source = plain
                 .as_ref()
                 .map_or(photo.texture(), |(lease, _)| lease.texture());
-            readback(&device, &mut encoder, source, "Loupe readback")
+            readback_cached(
+                &device,
+                &mut encoder,
+                source,
+                &mut presenter.samples_staging,
+                "Loupe readback",
+            )
         });
         let shown_pixels = display
             .pixels
@@ -1674,15 +1789,44 @@ impl Processor {
         let rgb = |(tw, th, row, buffer): &(u32, u32, u32, wgpu::Buffer)| -> Result<_> {
             let used = *row as u64 * *th as u64;
             let bytes = buffer.slice(..used).get_mapped_range()?;
-            // Copy out of uncached / write-combining GPU mapped memory in one contiguous
-            // memcpy before stripping alpha in cached RAM.
-            let cached = bytes.to_vec();
-            drop(bytes);
             let (tw_u, th_u, row_u) = (*tw as usize, *th as usize, *row as usize);
-            let mut rgb = Vec::with_capacity(tw_u * th_u * 3);
-            for r in cached.chunks_exact(row_u).take(th_u) {
-                for p in r[..tw_u * 4].as_chunks::<4>().0 {
-                    rgb.extend_from_slice(&[p[0], p[1], p[2]]);
+            let dst_row = tw_u * 3;
+            let mut rgb = vec![0u8; dst_row * th_u];
+            let strip_row = |src: &[u8], line: &mut [u8], out: &mut [u8]| {
+                // Copy one row out of potentially write-combining GPU mapped memory in a
+                // single contiguous memcpy into an L1-sized scratch line before stripping alpha.
+                line.copy_from_slice(src);
+                for (d, s) in out
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .zip(line.as_chunks::<4>().0)
+                {
+                    d[0] = s[0];
+                    d[1] = s[1];
+                    d[2] = s[2];
+                }
+            };
+            // Only dispatch to Rayon for large (1 MP+) full-frame readbacks like loupe
+            // samples; small thumbnails (~640×427) copy in <0.1 ms single-threaded and
+            // avoid global Rayon threadpool wake/contention latency.
+            // Borrow `&[u8]` explicitly so the slice is `Sync` on wasm32 WebGPU where
+            // `wgpu::BufferView` itself is `!Sync`.
+            let raw: &[u8] = &bytes;
+            if tw_u * th_u >= 1_024 * 1024 {
+                use rayon::prelude::*;
+                rgb.par_chunks_exact_mut(dst_row).enumerate().for_each_init(
+                    || vec![0u8; tw_u * 4],
+                    |line, (y, out)| {
+                        let src = &raw[y * row_u..y * row_u + tw_u * 4];
+                        strip_row(src, line, out);
+                    },
+                );
+            } else {
+                let mut line = vec![0u8; tw_u * 4];
+                for (y, out) in rgb.chunks_exact_mut(dst_row).enumerate() {
+                    let src = &raw[y * row_u..y * row_u + tw_u * 4];
+                    strip_row(src, &mut line, out);
                 }
             }
             Ok((*tw, *th, rgb))
@@ -1797,7 +1941,7 @@ impl Processor {
             crop_w: cw,
             crop_h: ch,
             radius: radius as u32,
-            sharpen: sharpen as u32,
+            sharpen: if sharpen { 2 } else { 0 },
             amount: recipe.sharpening * sharpener.gain,
             threshold: sharpener.threshold,
             origin_x: finish.origin[0],
@@ -1837,39 +1981,53 @@ impl Processor {
         let scratch = presenter.scratch.clone().unwrap();
         let histogram_buf = presenter.histogram.clone();
         let [stand_in_shown, stand_in_plain] = presenter.stand_in.clone();
-        let [blur, sharpening, _present, judge_only] = presenter.pipelines.clone();
-        let buffers = [
-            &pixels,
-            &scratch,
-            &weights,
-            &uniform,
-            &presenter.no_lut,
-            &histogram_buf,
+        let [blur, _sharpening, _present, judge_only] = presenter.pipelines.clone();
+        let entries = [
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: pixels.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: scratch.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: weights.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&presenter.no_lut),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: histogram_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(&stand_in_shown),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: positions.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: positions.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(&stand_in_plain),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::Sampler(&presenter.reduce_sampler),
+            },
         ];
-        let mut entries: Vec<_> = buffers
-            .into_iter()
-            .enumerate()
-            .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                binding: binding as u32,
-                resource: buffer.as_entire_binding(),
-            })
-            .collect();
-        entries.push(wgpu::BindGroupEntry {
-            binding: 6,
-            resource: wgpu::BindingResource::TextureView(&stand_in_shown),
-        });
-        entries.push(wgpu::BindGroupEntry {
-            binding: 7,
-            resource: positions.as_entire_binding(),
-        });
-        entries.push(wgpu::BindGroupEntry {
-            binding: 8,
-            resource: positions.as_entire_binding(),
-        });
-        entries.push(wgpu::BindGroupEntry {
-            binding: 9,
-            resource: wgpu::BindingResource::TextureView(&stand_in_plain),
-        });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Judge bindings"),
             layout: &presenter.layout,
@@ -1884,8 +2042,6 @@ impl Processor {
             pass.set_bind_group(0, &group, &[]);
             if sharpen {
                 pass.set_pipeline(&blur);
-                pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
-                pass.set_pipeline(&sharpening);
                 pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
             }
             pass.set_pipeline(&judge_only);
@@ -2036,9 +2192,10 @@ fn readback(
 }
 
 /// Extra GPU memory cap for single-pass dual output (`+12 B/px` in `judged` and
-/// `+4 B/px` in `scratch`, totaling `+16 B/px`). 128 MiB covers up to ~8.39 MP (Fit
-/// previews up through 4K) while keeping huge unresized frames on the two-pass path.
-const MAX_DUAL_EXTRA_BYTES: u64 = 128 * 1024 * 1024;
+/// `+4 B/px` in `scratch`, totaling `+16 B/px`). 256 MiB covers up to ~16.7 MP
+/// (Retina/5K Fit and 100% regions with clipping warnings) while keeping huge
+/// unresized frames on the two-pass path.
+const MAX_DUAL_EXTRA_BYTES: u64 = 256 * 1024 * 1024;
 fn dual_output_allowed(n: u64, limits: &wgpu::Limits) -> bool {
     n.checked_mul(16)
         .is_some_and(|extra| extra <= MAX_DUAL_EXTRA_BYTES)
@@ -2056,15 +2213,15 @@ mod monitor_tests {
         let n = LUT_SIZE as usize;
         let identity = MonitorLut::sample(|_| Ok(()))?;
         assert_eq!(identity.size, LUT_SIZE);
-        assert_eq!(identity.values.len(), n * n * n * 3);
+        assert_eq!(identity.rgba.len(), n * n * n * 4);
         // Red runs slowest, blue fastest, on every fifth 8-bit value.
-        assert_eq!(identity.values[..6], [0., 0., 0., 0., 0., 5.]);
-        assert_eq!(identity.values[identity.values.len() - 3..], [255.; 3]);
+        assert_eq!(identity.rgba[..8], [0, 0, 0, 255, 0, 0, 5, 255]);
+        assert_eq!(identity.rgba[identity.rgba.len() - 4..], [255; 4]);
         let inverted = MonitorLut::sample(|rgb| {
             rgb.iter_mut().for_each(|v| *v = 255 - *v);
             Ok(())
         })?;
-        assert_eq!(inverted.values[..3], [255.; 3]);
+        assert_eq!(inverted.rgba[..4], [255; 4]);
         assert!(MonitorLut::sample(|_| anyhow::bail!("no profile")).is_err());
         Ok(())
     }

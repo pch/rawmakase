@@ -2936,7 +2936,7 @@ fn run_banded_pass(
     };
     params.color = None;
 
-    let tables_bytes = (params.tables.len() as u64 * 4).max(16);
+    let tables_bytes = (params.tables_len() as u64 * 4).max(16);
     let grid_bytes = params
         .grid
         .as_ref()
@@ -3117,12 +3117,13 @@ fn run_banded_pass(
         None
     };
     let mut tables_buf = if !plan.has_masks {
+        let all_tables = params.tables_all();
         Some(GpuExportContext::upload_storage(
             &ctx.device,
             &ctx.queue,
             &mut ctx.buffers.tables,
             "Export develop tables",
-            bytemuck::cast_slice(&params.tables),
+            bytemuck::cast_slice(&all_tables),
         ))
     } else {
         None
@@ -3179,7 +3180,7 @@ fn run_banded_pass(
                         "Mask configuration not supported on GPU".into(),
                     ));
                 }
-                if (params.tables.len() as u64 * 4) > effective_max_binding {
+                if (params.tables_len() as u64 * 4) > effective_max_binding {
                     abort_pending_band(ctx, &mut pending);
                     return Err(GpuFailure::PerPhoto(
                         ExportFallbackKind::ExceedsLimits,
@@ -3193,12 +3194,13 @@ fn run_banded_pass(
                     "Export develop params",
                     bytemuck::cast_slice(&params.params),
                 ));
+                let all_tables = params.tables_all();
                 tables_buf = Some(GpuExportContext::upload_storage(
                     &ctx.device,
                     &ctx.queue,
                     &mut ctx.buffers.tables,
                     "Export develop tables",
-                    bytemuck::cast_slice(&params.tables),
+                    bytemuck::cast_slice(&all_tables),
                 ));
                 masks_initialized = true;
             } else {

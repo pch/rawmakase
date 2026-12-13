@@ -134,6 +134,7 @@ use std::{
 use wgpu::util::DeviceExt;
 mod develop;
 pub mod export;
+mod local_laplacian;
 mod present;
 mod pyramid;
 mod resident;
@@ -326,6 +327,8 @@ pub struct Processor {
     denoised: Option<GpuDenoised>,
     /// Shared GPU Laplacian pyramid pipelines, created on first use.
     pyramid: Option<pyramid::GpuPyramid>,
+    /// GPU batched local Laplacian filter for `MapBase`, created on first use.
+    local_laplacian: Option<local_laplacian::LocalLaplacian>,
     /// The develop pass's camera color kept for its samples (see `develop::Kept`), most
     /// recently used first.
     kept: Vec<develop::Kept>,
@@ -554,12 +557,23 @@ pub fn open(
         info.backend != wgpu::Backend::Gl,
         "OpenGL adapters are not used for compute"
     );
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some(label),
-        required_limits: required_limits(&adapter),
-        ..Default::default()
-    }))?;
+    let (device, queue) = request_compute_device(&adapter, label)?;
     Ok((device, queue, info))
+}
+/// Opens a compute `(wgpu::Device, wgpu::Queue)` on an existing `adapter` with
+/// [`required_limits`]. Used by [`open`] and by frontends that open a second
+/// compute device on the UI's adapter (for example Metal zero-copy texture
+/// sharing without contending on the UI device's locks or command queue).
+pub fn request_compute_device(
+    adapter: &wgpu::Adapter,
+    label: &str,
+) -> Result<(wgpu::Device, wgpu::Queue)> {
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some(label),
+        required_limits: required_limits(adapter),
+        ..Default::default()
+    }))
+    .map_err(Into::into)
 }
 /// Device limits previews need: storage buffers for a whole photo kept on the device
 /// (735 MB for 61 megapixels), up to 2 GB where the adapter allows. The rest are
@@ -592,6 +606,7 @@ impl Drop for Processor {
         self.denoised = None;
         self.resident = None;
         self.pyramid = None;
+        self.local_laplacian = None;
         self.kept.clear();
         self.poll_release();
     }
@@ -808,6 +823,18 @@ impl Processor {
     ) -> Result<Self> {
         Self::init(device, queue, adapter, true)
     }
+    /// Uses a caller-provided compute device and queue that do not drive a window
+    /// surface (for example a second Metal `wgpu::Device` opened from the UI's
+    /// adapter so compute work gets its own `wgpu` locks and `MTLCommandQueue`
+    /// while sharing textures zero-copy). Bypasses the global `SURFACE` lock and
+    /// 2 ms poll slicing (`shared_with_surface = false`).
+    pub fn with_dedicated_device(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        adapter: &wgpu::AdapterInfo,
+    ) -> Result<Self> {
+        Self::init(device, queue, adapter, false)
+    }
     fn init(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -889,6 +916,7 @@ impl Processor {
             resident: None,
             denoised: None,
             pyramid: None,
+            local_laplacian: None,
             kept: Vec::new(),
             name: adapter.name.clone(),
             shared_with_surface,
@@ -915,6 +943,29 @@ impl Processor {
             && bytes <= max_binding
             && image.width.div_ceil(16) <= max_wg
             && image.height.div_ceil(16) <= max_wg
+    }
+
+    /// Runs [`crate::develop::local_tone`]'s local Laplacian filter on the GPU inside
+    /// error scopes. Returns `Ok(None)` when the request exceeds device limits, and
+    /// wraps allocation failures in [`PyramidOutOfMemory`], so callers can fall back
+    /// to the CPU reference without disabling the GPU for later edits.
+    pub(crate) fn local_laplacian(
+        &mut self,
+        logs: &[f32],
+        w: usize,
+        h: usize,
+        levels: usize,
+        sym: bool,
+    ) -> Result<Option<Vec<f32>>> {
+        self.scoped_pyramid(|gpu| {
+            let device = gpu.device.clone();
+            let queue = gpu.queue.clone();
+            let shared = gpu.shared_with_surface;
+            let runner = gpu
+                .local_laplacian
+                .get_or_insert_with(|| local_laplacian::LocalLaplacian::new(&device));
+            runner.run(&device, &queue, shared, logs, w, h, levels, sym)
+        })
     }
 
     /// Runs Color and/or Luminance noise reduction into a fresh device buffer

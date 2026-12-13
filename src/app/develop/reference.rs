@@ -378,6 +378,12 @@ impl Editor {
         if self.view.alt_view.take().is_some() {
             self.schedule();
         }
+        if self.preview.deferred_library_thumbnail
+            && self.core.document.edit.current_gesture().is_none()
+            && !self.preview.task.is_running()
+        {
+            self.handoff_deferred_library_thumbnail();
+        }
         if !self.reference.open {
             return;
         }

@@ -1993,3 +1993,504 @@ fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
     land(&mut e, worker::RenderStage::Fit);
     assert_eq!(e.placeholder_failure(), None, "shown");
 }
+
+/// Active slider drags defer the 640 px library thumbnail readback and SQLite store
+/// until the gesture settles, refreshing the thumbnail cleanly whether the last drag
+/// render lands before or after pointer release.
+#[test]
+fn slider_drag_defers_library_thumbnail_until_gesture_settles() -> anyhow::Result<()> {
+    use crate::app::develop::gestures::{HoldKind, id as gesture_id};
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    std::fs::write(photos.join("a.RAF"), b"fixture")?;
+    std::fs::write(photos.join("b.RAF"), b"fixture-b")?;
+    let path = d.path().join("test.rawmakase");
+    let mut catalog = crate::catalog::Catalog::create(&path)?;
+    catalog.add_folder(&photos)?;
+    drop(catalog);
+    let ctx = egui::Context::default();
+    let (mut e, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(
+        vec![e.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
+    let (taken_tx, taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.core.renderer = worker::holding(taken_tx, release);
+    let library = library::Library::load(&path, ctx.clone())?;
+    let photo = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.path.ends_with("a.RAF"))
+        .unwrap()
+        .id;
+    let photo_b = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.path.ends_with("b.RAF"))
+        .unwrap()
+        .id;
+    e.set_library(library);
+    e.core.document.catalog_photo = Some(photo);
+    e.core.document.opened_at(photos.join("a.RAF"));
+    e.view.viewport = Vec2::new(40., 40.);
+
+    let land = |e: &mut Editor, id: u64, with_thumb: bool| {
+        e.core
+            .tx
+            .send(Event::Rendered {
+                id,
+                pane: worker::Pane::After,
+                preview: worker::PreviewSurface::CpuRgb8 {
+                    image: crate::rendered::Rendered {
+                        width: 1,
+                        height: 1,
+                        pixels: vec![[0.5; 3]],
+                    },
+                    display_rgb: vec![128; 3],
+                    navigator: None,
+                },
+                histogram: Box::new(crate::rendered::Histogram::EMPTY),
+                thumbnail: with_thumb.then(|| image::RgbImage::new(4, 4)),
+                samples: None,
+                scope: None,
+                stage: worker::RenderStage::Fit,
+                status: "ok".into(),
+            })
+            .unwrap();
+        e.events(&ctx);
+    };
+
+    // Case 1: drag render finishes BEFORE pointer release.
+    let g = gesture_id::INSPECTOR;
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.25);
+    let drag_id = e.preview.task.id();
+    assert_eq!(
+        taken.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(drag_id)
+    );
+    assert!(
+        e.preview.deferred_library_thumbnail,
+        "active gesture defers library thumbnail"
+    );
+    land(&mut e, drag_id, false);
+    assert!(
+        !e.core.library.as_ref().unwrap().has_edited_thumbnail(photo),
+        "no library thumbnail stored mid-drag"
+    );
+    // Releasing the gesture schedules the deferred thumbnail refresh.
+    e.release_gesture(g);
+    let refresh_id = e.preview.task.id();
+    assert_ne!(refresh_id, drag_id, "release schedules thumbnail refresh");
+    assert!(
+        e.preview.deferred_library_thumbnail,
+        "deferred debt remains armed until the thumbnail actually lands"
+    );
+    land(&mut e, refresh_id, true);
+    assert!(!e.preview.deferred_library_thumbnail);
+    assert!(
+        e.core.library.as_ref().unwrap().has_edited_thumbnail(photo),
+        "library thumbnail stored once drag settled"
+    );
+
+    // Case 2: pointer releases WHILE the last drag render is still in flight.
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.5);
+    let drag2_id = e.preview.task.id();
+    assert!(e.preview.deferred_library_thumbnail);
+    e.release_gesture(g);
+    assert_eq!(
+        e.preview.task.id(),
+        drag2_id,
+        "release does not cancel the in-flight drag render"
+    );
+    land(&mut e, drag2_id, false);
+    let refresh2_id = e.preview.task.id();
+    assert_ne!(
+        refresh2_id, drag2_id,
+        "landing deferred drag frame after release triggers thumbnail refresh"
+    );
+    land(&mut e, refresh2_id, true);
+    assert!(!e.preview.deferred_library_thumbnail);
+    assert_eq!(
+        e.preview.library_thumbnail.as_ref(),
+        Some(e.core.document.edit.recipe()),
+        "library thumbnail tracks final settled edit"
+    );
+
+    // Case 3: finishing an active gesture via `finish_gesture` (e.g. pressing G)
+    // flushes the deferred thumbnail once the deferred drag frame has landed.
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.75);
+    let drag3_id = e.preview.task.id();
+    assert!(e.preview.deferred_library_thumbnail);
+    land(&mut e, drag3_id, false);
+    e.finish_gesture();
+    let refresh3_id = e.preview.task.id();
+    assert_ne!(
+        refresh3_id, drag3_id,
+        "finish_gesture flushes deferred thumbnail"
+    );
+    land(&mut e, refresh3_id, true);
+    assert!(!e.preview.deferred_library_thumbnail);
+
+    // Case 4: ending a timed control-surface turn via `end_command_turn`
+    // (e.g. clicking before the turn timer expires) flushes the deferred thumbnail.
+    let turn_id = crate::edit_session::GestureId::next();
+    let now = e.now();
+    let deadline = now + std::time::Duration::from_secs(10);
+    let scope = crate::app::shell::commands::types::TurnScope(
+        crate::app::shell::commands::types::Source::Socket,
+        crate::app::shell::commands::types::Param::Setting(
+            crate::model::params::ParameterId::Contrast,
+        ),
+        None,
+        e.core.document.load_id(),
+        0,
+    );
+    e.core.automation.begin_turn(now, scope, turn_id);
+    e.edit_gesture(turn_id, HoldKind::Timed { deadline }, None, |r| {
+        r.contrast = 0.85
+    });
+    let drag4_id = e.preview.task.id();
+    assert!(e.preview.deferred_library_thumbnail);
+    land(&mut e, drag4_id, false);
+    e.end_command_turn();
+    let refresh4_id = e.preview.task.id();
+    assert_ne!(
+        refresh4_id, drag4_id,
+        "end_command_turn flushes deferred thumbnail"
+    );
+    land(&mut e, refresh4_id, true);
+    assert!(!e.preview.deferred_library_thumbnail);
+
+    // Case 5: zooming in during a timed gesture after a deferred Fit render
+    // landed hands the settled edit to Library when the gesture ends.
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .cache
+        .edited_requested
+        .clear();
+    let zoom_turn_id = crate::edit_session::GestureId::next();
+    e.edit_gesture(zoom_turn_id, HoldKind::Timed { deadline }, None, |r| {
+        r.contrast = 0.88
+    });
+    let drag_zoom_id = e.preview.task.id();
+    assert!(e.preview.deferred_library_thumbnail);
+    land(&mut e, drag_zoom_id, false);
+    e.view.zoom.on = true;
+    e.release_gesture(zoom_turn_id);
+    assert!(
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .cache
+            .edited_requested
+            .contains_key(&photo),
+        "ending a gesture after zooming in hands the deferred thumbnail to Library"
+    );
+    assert!(!e.preview.deferred_library_thumbnail);
+    e.view.zoom.on = false;
+
+    // Case 6: Escape cancelling a second drag that returned to its starting recipe
+    // still flushes an earlier unsettled deferred thumbnail.
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.90);
+    let drag6a_id = e.preview.task.id();
+    land(&mut e, drag6a_id, false);
+    e.release_gesture(g);
+    let unsettled_refresh_id = e.preview.task.id();
+    assert_ne!(unsettled_refresh_id, drag6a_id);
+    // Start a second drag before the refresh lands, move, return to 0.90, and cancel.
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.92);
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.90);
+    let drag6b_id = e.preview.task.id();
+    land(&mut e, drag6b_id, false);
+    assert!(!e.cancel_gesture_id(g));
+    let refresh6_id = e.preview.task.id();
+    assert_ne!(
+        refresh6_id, drag6b_id,
+        "cancel_gesture_id returning to starting recipe still flushes earlier deferred thumbnail"
+    );
+    land(&mut e, refresh6_id, true);
+    assert!(!e.preview.deferred_library_thumbnail);
+
+    // Case 6b: if a post-release refresh render requested a thumbnail
+    // (`thumbnail_requested == Some(id)`) and lands with `thumbnail: None`
+    // (simulating GPU `CachedHit::Lease`), `Event::Rendered` must NOT loop
+    // by calling `schedule()` again; it hands the edit to Library and clears
+    // `deferred_library_thumbnail`.
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .cache
+        .edited_requested
+        .clear();
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.62);
+    let drag6c_id = e.preview.task.id();
+    land(&mut e, drag6c_id, false);
+    e.release_gesture(g);
+    let cached_hit_id = e.preview.task.id();
+    assert_eq!(e.preview.thumbnail_requested, Some(cached_hit_id));
+    land(&mut e, cached_hit_id, false);
+    assert_eq!(
+        e.preview.task.id(),
+        cached_hit_id,
+        "thumbnail: None on a thumbnail-requesting render must not loop via schedule()"
+    );
+    assert!(!e.preview.deferred_library_thumbnail);
+    assert!(
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .cache
+            .edited_requested
+            .contains_key(&photo),
+        "fallback hands the settled edit to Library when GPU cache hit omits thumbnail"
+    );
+
+    // Case 6c: with AI Denoise partial (`RenderedAi::Partial`), releasing a drag
+    // and clicking (`on_pointer_button`) must not trigger a re-render loop; the
+    // deferred debt remains armed until AI completes.
+    let ai_image = Arc::clone(e.core.document.full().unwrap());
+    let ai_source =
+        develop::AiSource::recover((*ai_image).clone(), rawmakase_cancel::Cancel::NEVER)?;
+    e.core.document.ai.begin_test_request(&ai_image);
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| {
+        r.switch_ai_denoise(true);
+        r.contrast = 0.68;
+    });
+    e.ai_denoise_update(crate::ai_denoise::Update {
+        plain: Arc::downgrade(&ai_image),
+        state: crate::ai_denoise::State::Partial(ai_source.clone()),
+    });
+    let partial_id = e.preview.task.id();
+    assert!(e.preview.deferred_library_thumbnail);
+    assert_eq!(e.preview.thumbnail_requested, None);
+    land(&mut e, partial_id, false);
+    e.release_gesture(g);
+    assert_eq!(
+        e.preview.task.id(),
+        partial_id,
+        "release during partial AI Denoise does not re-schedule a thumbnail render"
+    );
+    e.on_pointer_button();
+    assert_eq!(
+        e.preview.task.id(),
+        partial_id,
+        "clicking during partial AI Denoise does not trigger a render loop"
+    );
+    assert!(
+        e.preview.deferred_library_thumbnail,
+        "deferred debt stays armed while AI Denoise is partial"
+    );
+    // Completing AI Denoise schedules the final thumbnail-producing render.
+    e.ai_denoise_update(crate::ai_denoise::Update {
+        plain: Arc::downgrade(&ai_image),
+        state: crate::ai_denoise::State::Ready(ai_source),
+    });
+    let ready_id = e.preview.task.id();
+    assert_ne!(ready_id, partial_id);
+    assert_eq!(e.preview.thumbnail_requested, Some(ready_id));
+    land(&mut e, ready_id, true);
+    assert!(!e.preview.deferred_library_thumbnail);
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| {
+        r.switch_ai_denoise(false);
+    });
+    let ai_off_id = e.preview.task.id();
+    land(&mut e, ai_off_id, false);
+    e.release_gesture(g);
+    let ai_off_refresh_id = e.preview.task.id();
+    land(&mut e, ai_off_refresh_id, true);
+
+    // Case 6d: if a release-time thumbnail render reports `Event::Failed`, it
+    // must hand off to Library and clear `deferred_library_thumbnail` without
+    // re-scheduling a retry loop.
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .cache
+        .edited_requested
+        .clear();
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.54);
+    let drag_fail_id = e.preview.task.id();
+    land(&mut e, drag_fail_id, false);
+    e.release_gesture(g);
+    let fail_refresh_id = e.preview.task.id();
+    assert_eq!(e.preview.thumbnail_requested, Some(fail_refresh_id));
+    e.core
+        .tx
+        .send(Event::Failed {
+            id: fail_refresh_id,
+            task: worker::TaskKind::Render(worker::Pane::After),
+            error: "simulated failure".into(),
+        })
+        .unwrap();
+    e.events(&ctx);
+    assert_eq!(
+        e.preview.task.id(),
+        fail_refresh_id,
+        "failed release render must not re-schedule in a loop"
+    );
+    assert!(!e.preview.deferred_library_thumbnail);
+    assert!(
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .cache
+            .edited_requested
+            .contains_key(&photo),
+        "failed release render hands settled recipe to Library"
+    );
+
+    // Case 6e: leaving Before/After for the Library grid hands off a deferred
+    // thumbnail via `left_develop` using the settled recipe.
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .cache
+        .edited_requested
+        .clear();
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.58);
+    let drag_ba_id = e.preview.task.id();
+    land(&mut e, drag_ba_id, false);
+    e.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
+    e.release_gesture(g);
+    assert!(
+        e.preview.deferred_library_thumbnail,
+        "Before/After keeps deferred flag armed until leaving Develop"
+    );
+    e.core.module = crate::app::Module::Library;
+    e.left_develop();
+    assert!(!e.preview.deferred_library_thumbnail);
+    assert!(
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .cache
+            .edited_requested
+            .contains_key(&photo),
+        "leaving Before/After for Library grid hands settled edit to Library"
+    );
+    e.view.compare = crate::app::develop::before_after::Compare::Off;
+    e.core.module = crate::app::Module::Develop;
+
+    // Case 6f: Undo while holding a zoomed drag must not publish the undone edit
+    // to Library before History restores the prior recipe.
+    let prior_recipe = e.core.document.edit.recipe().clone();
+    e.preview.library_thumbnail = Some(prior_recipe.clone());
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .cache
+        .edited_requested
+        .clear();
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.77);
+    let drag_undo_id = e.preview.task.id();
+    land(&mut e, drag_undo_id, false);
+    e.view.zoom.on = true;
+    assert!(e.preview.deferred_library_thumbnail);
+    assert!(e.command_history(false), "undo reverts the held drag");
+    assert_eq!(e.core.document.edit.recipe(), &prior_recipe);
+    assert!(
+        !e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .cache
+            .edited_requested
+            .contains_key(&photo),
+        "undo returning to the already-thumbnailed recipe must not publish the undone edit"
+    );
+    assert!(!e.preview.deferred_library_thumbnail);
+    e.view.zoom.on = false;
+
+    // Case 7: switching to another catalog photo mid-gesture via the real
+    // `develop_catalog_photo` path (which runs `ready_for_catalog` -> `flush()`
+    // before `load_raw`) schedules Library's background edited-thumbnail render
+    // for the departed photo before `clear_document` cancels Develop's render.
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .cache
+        .edited_requested
+        .clear();
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.95);
+    let drag7_id = e.preview.task.id();
+    assert!(e.preview.deferred_library_thumbnail);
+    land(&mut e, drag7_id, false);
+    assert!(
+        !e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .cache
+            .edited_requested
+            .contains_key(&photo),
+        "departed photo should not yet have a background edited-thumbnail request"
+    );
+    e.develop_catalog_photo(photo_b);
+    assert!(
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .cache
+            .edited_requested
+            .contains_key(&photo),
+        "develop_catalog_photo mid-gesture requests Library edited thumbnail for departed photo"
+    );
+
+    // Case 8: releasing a slider and immediately navigating to another catalog photo
+    // before the post-release refresh render lands also hands the thumbnail to Library.
+    let (mut e2, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(
+        vec![e2.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
+    let (taken2_tx, _taken2) = std::sync::mpsc::channel();
+    let (_release2, release2) = std::sync::mpsc::channel();
+    e2.core.renderer = worker::holding(taken2_tx, release2);
+    let library2 = library::Library::load(&path, ctx.clone())?;
+    e2.set_library(library2);
+    e2.core.document.catalog_photo = Some(photo);
+    e2.core.document.opened_at(photos.join("a.RAF"));
+    e2.view.viewport = Vec2::new(40., 40.);
+    e2.preview.library_thumbnail = Some(e2.core.document.edit.recipe().clone());
+    e2.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.42);
+    let drag8_id = e2.preview.task.id();
+    land(&mut e2, drag8_id, false);
+    e2.release_gesture(g);
+    assert!(e2.preview.deferred_library_thumbnail);
+    e2.develop_catalog_photo(photo_b);
+    assert!(
+        e2.core
+            .library
+            .as_ref()
+            .unwrap()
+            .cache
+            .edited_requested
+            .contains_key(&photo),
+        "navigating immediately after release before refresh lands still updates departed photo thumbnail"
+    );
+    Ok(())
+}

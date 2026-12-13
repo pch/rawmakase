@@ -11,7 +11,7 @@ use crate::rendered::Rendered;
 use anyhow::{Context, Result, ensure};
 use rawmakase_cancel::Cancel;
 use std::ops::Range;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Weak, mpsc};
 use wgpu::util::DeviceExt;
 
 /// Invocations per workgroup, as declared in `develop.wgsl`.
@@ -47,6 +47,29 @@ pub(crate) struct Variant {
     /// output alongside sRGB in the second half of `output` (`output[3*n..6*n]`) in a
     /// single pass.
     pub(crate) judged: bool,
+    /// When true, the pass reads cached S1 camera color (`Keep::Read`) and compiles out
+    /// `scene_color`, `negative` and camera-table lookups to cut register pressure.
+    pub(crate) kept_read: bool,
+    /// Profile LookTable (`P_LOOK`).
+    pub(crate) look: bool,
+    /// Enhanced profile / look HSV table (`P_ENH`).
+    pub(crate) enh: bool,
+    /// Enhanced profile / look tone curve (`P_ENH_CURVE`).
+    pub(crate) enh_curve: bool,
+    /// RAW SDR pre-tone-curve Vibrance table (`P_RAW_VIBRANCE`).
+    pub(crate) raw_vibrance: bool,
+    /// PV2012 profile tone curve operator for SDR rendered files (`P_RENDERED_TONE`).
+    pub(crate) rendered_tone: bool,
+    /// Sample `P_LOOK` and `P_ENH` via exact `f32` `textureLoad` on 3D `Rgba32Float`
+    /// textures (`bindings 9..10`) for vectorized 128-bit TMU reads and 3D tiled caching.
+    pub(crate) tex_lut: bool,
+    /// When true, `P_TONE`'s `(x, y)` knots lie on the uniform `[0, 1]` lattice
+    /// `i / (n - 1)`, allowing an O(1) direct index instead of a binary search.
+    pub(crate) tone_uniform: bool,
+    /// Levels, parametric curve, master point curve, or RGB channel curves.
+    pub(crate) curves: bool,
+    /// Clarity map or Clarity curves inside `local_gain`.
+    pub(crate) clarity: bool,
 }
 impl Variant {
     /// Everything.
@@ -59,6 +82,16 @@ impl Variant {
         hdr: false,
         output_space: OutputSpace::Srgb,
         judged: false,
+        kept_read: false,
+        look: true,
+        enh: true,
+        enh_curve: true,
+        raw_vibrance: true,
+        rendered_tone: true,
+        tex_lut: false,
+        tone_uniform: false,
+        curves: true,
+        clarity: true,
     };
     /// An HDR master's: what an HDR edit uses (`model::hdr::check_recipe`).
     #[cfg(test)]
@@ -70,6 +103,16 @@ impl Variant {
         hdr: true,
         output_space: OutputSpace::Srgb,
         judged: false,
+        kept_read: false,
+        look: true,
+        enh: true,
+        enh_curve: true,
+        raw_vibrance: false,
+        rendered_tone: false,
+        tex_lut: false,
+        tone_uniform: false,
+        curves: true,
+        clarity: false,
     };
     /// Numeric code for `OutputSpace` matching `develop.wgsl` and `export_finish.wgsl`.
     pub(crate) const fn output_space_code(space: OutputSpace) -> u32 {
@@ -79,10 +122,61 @@ impl Variant {
             OutputSpace::ProPhoto => 2,
         }
     }
-    /// The WGSL constants `develop.wgsl` reads.
+    /// The WGSL constants (and optional 3D LUT texture bindings) `develop.wgsl` reads.
     pub(crate) fn constants(self) -> String {
+        let lut_helpers = if self.tex_lut {
+            "@group(0) @binding(9) var look_tex: texture_3d<f32>;\n\
+             @group(0) @binding(10) var enh_tex: texture_3d<f32>;\n\
+             fn lookup_tex3d_exact(tex: texture_3d<f32>, dims: vec3<u32>, h: f32, s: f32, v: f32) -> vec3<f32> {\n\
+                 let fx = rem_euclid(h, 1.0) * f32(dims.x);\n\
+                 let fy = clamp(s, 0.0, 1.0) * f32(dims.y - 1u);\n\
+                 let fz = clamp(v, 0.0, 1.0) * f32(dims.z - 1u);\n\
+                 let bx = u32(floor(fx));\n\
+                 let by = u32(floor(fy));\n\
+                 let bz = u32(floor(fz));\n\
+                 let tx = fx - f32(bx);\n\
+                 let ty = fy - f32(by);\n\
+                 let tz = fz - f32(bz);\n\
+                 let x0 = bx % dims.x;\n\
+                 let x1 = select(x0 + 1u, 0u, x0 + 1u >= dims.x);\n\
+                 let y0 = by;\n\
+                 let y1 = min(by + 1u, dims.y - 1u);\n\
+                 let z0 = bz;\n\
+                 let z1 = min(bz + 1u, dims.z - 1u);\n\
+                 let c000 = textureLoad(tex, vec3(y0, x0, z0), 0).xyz;\n\
+                 let c010 = textureLoad(tex, vec3(y1, x0, z0), 0).xyz;\n\
+                 let c100 = textureLoad(tex, vec3(y0, x1, z0), 0).xyz;\n\
+                 let c110 = textureLoad(tex, vec3(y1, x1, z0), 0).xyz;\n\
+                 let c00 = mix(c000, c010, ty);\n\
+                 let c10 = mix(c100, c110, ty);\n\
+                 let lo = mix(c00, c10, tx);\n\
+                 if z0 == z1 {\n\
+                     return lo;\n\
+                 }\n\
+                 let c001 = textureLoad(tex, vec3(y0, x0, z1), 0).xyz;\n\
+                 let c011 = textureLoad(tex, vec3(y1, x0, z1), 0).xyz;\n\
+                 let c101 = textureLoad(tex, vec3(y0, x1, z1), 0).xyz;\n\
+                 let c111 = textureLoad(tex, vec3(y1, x1, z1), 0).xyz;\n\
+                 let c01 = mix(c001, c011, ty);\n\
+                 let c11 = mix(c101, c111, ty);\n\
+                 return mix(lo, mix(c01, c11, tx), tz);\n\
+             }\n\
+             fn lookup_look_sdr(data: i32, dims: vec3<u32>, h: f32, s: f32, v: f32) -> vec3<f32> {\n\
+                 return lookup_tex3d_exact(look_tex, dims, h, s, v);\n\
+             }\n\
+             fn lookup_enh_sdr(data: i32, dims: vec3<u32>, h: f32, s: f32, v: f32) -> vec3<f32> {\n\
+                 return lookup_tex3d_exact(enh_tex, dims, h, s, v);\n\
+             }\n"
+        } else {
+            "fn lookup_look_sdr(data: i32, dims: vec3<u32>, h: f32, s: f32, v: f32) -> vec3<f32> {\n\
+                 return table_lookup(Table(data, dims, false), h, s, v);\n\
+             }\n\
+             fn lookup_enh_sdr(data: i32, dims: vec3<u32>, h: f32, s: f32, v: f32) -> vec3<f32> {\n\
+                 return table_lookup(Table(data, dims, false), h, s, v);\n\
+             }\n"
+        };
         format!(
-            "const V_MASKS: bool = {};\nconst V_COLOR: bool = {};\nconst V_LOCAL: bool = {};\nconst V_DEHAZE: bool = {};\nconst V_HDR: bool = {};\nconst V_OUTPUT_SPACE: u32 = {}u;\nconst V_JUDGED: bool = {};\n",
+            "const V_MASKS: bool = {};\nconst V_COLOR: bool = {};\nconst V_LOCAL: bool = {};\nconst V_DEHAZE: bool = {};\nconst V_HDR: bool = {};\nconst V_OUTPUT_SPACE: u32 = {}u;\nconst V_JUDGED: bool = {};\nconst V_KEPT_READ: bool = {};\nconst V_LOOK: bool = {};\nconst V_ENH: bool = {};\nconst V_ENH_CURVE: bool = {};\nconst V_RAW_VIBRANCE: bool = {};\nconst V_RENDERED_TONE: bool = {};\nconst V_TONE_UNIFORM: bool = {};\nconst V_CURVES: bool = {};\nconst V_CLARITY: bool = {};\n{lut_helpers}",
             self.masks,
             self.color,
             self.local,
@@ -90,13 +184,46 @@ impl Variant {
             self.hdr,
             Self::output_space_code(self.output_space),
             self.judged,
+            self.kept_read,
+            self.look,
+            self.enh,
+            self.enh_curve,
+            self.raw_vibrance,
+            self.rendered_tone,
+            self.tone_uniform,
+            self.curves,
+            self.clarity,
         )
+    }
+    /// Whether `params`'s profile tone curve `(x, y)` knots lie on the uniform
+    /// `i / (n - 1)` grid over `[0, 1]`.
+    pub(crate) fn has_uniform_tone(params: &PixelParams) -> bool {
+        if let Some(st) = &params.static_tables {
+            return st.tone_uniform;
+        }
+        let base = params.get(slot::TONE)[0];
+        let count = params.get(slot::TONE_COUNT)[0];
+        if base < 0. || !base.is_finite() || count < 2. || !count.is_finite() {
+            return false;
+        }
+        let base = base as usize;
+        let n = count as usize;
+        let Some(slice) = params
+            .tables
+            .get(base..base.saturating_add(n.saturating_mul(2)))
+        else {
+            return false;
+        };
+        crate::develop::pipeline::pixel_params::is_uniform_tone_curve((0..n).map(|i| slice[i * 2]))
     }
     /// What a pass with `params` needs in `output_space`.
     pub(super) fn of_in(params: &PixelParams, output_space: OutputSpace) -> Self {
         let set = |at: Range<usize>| params.get(at)[0] != 0.;
         let at = |at: Range<usize>| params.get(at)[0] >= 0.;
         let masks = !params.weights.is_empty();
+        let local = set(slot::LOCAL);
+        let levels = params.get(slot::LEVELS);
+        let channels = params.get(slot::CHANNELS);
         Self {
             masks,
             color: at(slot::MIXER)
@@ -104,15 +231,151 @@ impl Variant {
                 || (at(slot::RGB) && params.get(slot::RGB)[5] != 0.)
                 || at(slot::GRADE)
                 || set(slot::ADJUST),
-            local: set(slot::LOCAL),
+            local,
             // A mask's Dehaze adds to the recipe's.
             dehaze: set(slot::DEHAZE) || masks,
             hdr: at(slot::HDR),
             output_space,
             judged: false,
+            kept_read: false,
+            look: at(slot::LOOK),
+            enh: at(slot::ENH),
+            enh_curve: at(slot::ENH_CURVE),
+            raw_vibrance: at(slot::RAW_VIBRANCE),
+            rendered_tone: set(slot::RENDERED_TONE),
+            tex_lut: false,
+            tone_uniform: Self::has_uniform_tone(params),
+            curves: levels[0] != 0.
+                || levels[1] != 1.
+                || levels[2] != 1.
+                || at(slot::PARAMETRIC_LUT)
+                || at(slot::MASTER)
+                || channels[0] >= 0.
+                || channels[1] >= 0.
+                || channels[2] >= 0.,
+            clarity: local
+                && (params.get(slot::LOCAL_A)[2] >= 0.
+                    || at(slot::CLARITY_MAP)
+                    || at(slot::CLARITY_BASE)
+                    || at(slot::CLARITY_PIX)),
         }
     }
 }
+/// Unfiltered 3D `Rgba32Float` textures for a profile's `P_LOOK` and `P_ENH` HSV LUTs,
+/// cached per [`crate::develop::pipeline::pixel_params::StaticProfileTables`] identity.
+struct ProfileLutTextures {
+    stand_in: wgpu::TextureView,
+    cached: Option<(
+        Weak<crate::develop::pipeline::pixel_params::StaticProfileTables>,
+        Option<wgpu::TextureView>,
+        Option<wgpu::TextureView>,
+    )>,
+}
+
+impl ProfileLutTextures {
+    fn new(device: &wgpu::Device) -> Self {
+        let stand_in = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Profile 3D LUT stand-in"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        Self {
+            stand_in,
+            cached: None,
+        }
+    }
+
+    fn upload_3d(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        data: &[f32],
+        slot_val: [f32; 5],
+        label: &str,
+    ) -> Option<wgpu::TextureView> {
+        if slot_val[0] < 0. {
+            return None;
+        }
+        let off = slot_val[0] as usize;
+        let (h, s, v) = (slot_val[1] as u32, slot_val[2] as u32, slot_val[3] as u32);
+        let max_dim = device.limits().max_texture_dimension_3d;
+        if h == 0 || s == 0 || v == 0 || h > max_dim || s > max_dim || v > max_dim {
+            return None;
+        }
+        let cells = (h as usize) * (s as usize) * (v as usize);
+        let src = data.get(off..off.checked_add(cells * 3)?)?;
+        let mut rgba = Vec::with_capacity(cells * 4);
+        for c in src.as_chunks::<3>().0 {
+            rgba.extend_from_slice(&[c[0], c[1], c[2], 0.0]);
+        }
+        let size = wgpu::Extent3d {
+            width: s,
+            height: h,
+            depth_or_array_layers: v,
+        };
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            tex.as_image_copy(),
+            bytemuck::cast_slice(&rgba),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(s * 16),
+                rows_per_image: Some(h),
+            },
+            size,
+        );
+        Some(tex.create_view(&Default::default()))
+    }
+
+    fn views_for(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        st: Option<&Arc<crate::develop::pipeline::pixel_params::StaticProfileTables>>,
+    ) -> (wgpu::TextureView, wgpu::TextureView, bool) {
+        let Some(st) = st else {
+            return (self.stand_in.clone(), self.stand_in.clone(), false);
+        };
+        if let Some((weak, look, enh)) = &self.cached
+            && weak.as_ptr() == Arc::as_ptr(st)
+            && weak.strong_count() > 0
+        {
+            let ok = (st.look[0] < 0. || look.is_some()) && (st.enh[0] < 0. || enh.is_some());
+            return (
+                look.clone().unwrap_or_else(|| self.stand_in.clone()),
+                enh.clone().unwrap_or_else(|| self.stand_in.clone()),
+                ok,
+            );
+        }
+        let look = Self::upload_3d(device, queue, &st.data, st.look, "Profile Look 3D LUT");
+        let enh = Self::upload_3d(device, queue, &st.data, st.enh, "Profile Enhanced 3D LUT");
+        let ok = (st.look[0] < 0. || look.is_some()) && (st.enh[0] < 0. || enh.is_some());
+        let lv = look.clone().unwrap_or_else(|| self.stand_in.clone());
+        let ev = enh.clone().unwrap_or_else(|| self.stand_in.clone());
+        self.cached = Some((Arc::downgrade(st), look, enh));
+        (lv, ev, ok)
+    }
+}
+
 pub(super) struct Developer {
     pub(super) layout: wgpu::BindGroupLayout,
     /// Develop pipelines compiled so far, one per variant.
@@ -121,6 +384,14 @@ pub(super) struct Developer {
     /// The pass's parameters, tables and mask weights, kept and written in place:
     /// creating a buffer of them per render took about 25 ms on an Intel UHD 620.
     inputs: [Option<wgpu::Buffer>; 5],
+    /// Static profile-table prefix currently resident at offset 0 of `inputs[1]`, so
+    /// slider ticks only upload the small dynamic tail via `queue.write_buffer`.
+    uploaded_static: Option<Weak<crate::develop::pipeline::pixel_params::StaticProfileTables>>,
+    /// Packed mask weights currently resident in `inputs[2]`, so slider drags on a
+    /// masked photo avoid re-uploading tens of megabytes of unchanged mask weights.
+    uploaded_weights: Option<Weak<Vec<u32>>>,
+    /// Unfiltered `Rgba32Float` 3D LUT textures sampled via exact trilinear `textureLoad`.
+    lut_textures: Option<ProfileLutTextures>,
     /// The Shadows/Highlights map's grids on the device, most recently used first: one
     /// per map base, which a slider drag's renders share (`PixelParams::grid`).
     grids: Vec<(crate::develop::local_tone::MapGrid, wgpu::Buffer)>,
@@ -213,7 +484,7 @@ pub(super) fn prepare_kept(
         k.pending = false;
     }
     match &params.color {
-        Some(recipe) if params.weights.is_empty() => {
+        Some(recipe) => {
             let bytes = n * 12;
             let entry = kept
                 .iter()
@@ -259,7 +530,7 @@ pub(super) fn prepare_kept_paired(
     n: u64,
 ) -> (u32, Option<wgpu::Buffer>) {
     match &params.color {
-        Some(recipe) if params.weights.is_empty() => {
+        Some(recipe) => {
             let entry = kept.iter().find(|k| {
                 k.pixels == *pixels && k.positions == *positions && k.color.size() >= n * 12
             });
@@ -285,7 +556,13 @@ impl Developer {
     pub(super) fn create_layouts(
         device: &wgpu::Device,
     ) -> (wgpu::BindGroupLayout, wgpu::PipelineLayout) {
-        let entries: Vec<_> = (0..9)
+        Self::create_layouts_with_tex(device, false)
+    }
+    pub(super) fn create_layouts_with_tex(
+        device: &wgpu::Device,
+        tex_lut: bool,
+    ) -> (wgpu::BindGroupLayout, wgpu::PipelineLayout) {
+        let mut entries: Vec<_> = (0..9)
             .map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::COMPUTE,
@@ -303,6 +580,20 @@ impl Developer {
                 count: None,
             })
             .collect();
+        if tex_lut {
+            for binding in [9u32, 10u32] {
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                });
+            }
+        }
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Develop buffers"),
             entries: &entries,
@@ -335,13 +626,21 @@ impl Developer {
             cache: None,
         })
     }
+    #[cfg(feature = "webgpu")]
     pub(super) fn new(device: &wgpu::Device) -> Self {
-        let (layout, pipeline_layout) = Self::create_layouts(device);
+        Self::new_with_tex(device, false)
+    }
+    pub(super) fn new_with_tex(device: &wgpu::Device, tex_lut: bool) -> Self {
+        let (layout, pipeline_layout) = Self::create_layouts_with_tex(device, tex_lut);
+        let lut_textures = tex_lut.then(|| ProfileLutTextures::new(device));
         Self {
             layout,
             pipelines: Vec::new(),
             pipeline_layout,
             inputs: Default::default(),
+            uploaded_static: None,
+            uploaded_weights: None,
+            lut_textures,
             grids: Vec::new(),
             samples: Vec::new(),
         }
@@ -355,6 +654,11 @@ impl Developer {
     fn sized(&mut self, device: &wgpu::Device, slot: usize, size: u64) -> wgpu::Buffer {
         let kept = &mut self.inputs[slot];
         if kept.as_ref().is_none_or(|b| b.size() < size) {
+            if slot == 1 {
+                self.uploaded_static = None;
+            } else if slot == 2 {
+                self.uploaded_weights = None;
+            }
             *kept = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(
                     [
@@ -371,6 +675,60 @@ impl Developer {
             }));
         }
         kept.clone().expect("created above")
+    }
+    /// Uploads `params.static_tables` (only when changed or the buffer grew) and the
+    /// small dynamic tail `params.tables` into `inputs[1]`.
+    pub(super) fn upload_tables(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        params: &PixelParams,
+    ) -> wgpu::Buffer {
+        let total_bytes = (params.tables_len() as u64 * 4).next_multiple_of(4).max(16);
+        let buffer = self.sized(device, 1, total_bytes);
+        let static_slice = params.static_tables_slice();
+        let static_bytes = (static_slice.len() as u64) * 4;
+        let same_static = match (&self.uploaded_static, &params.static_tables) {
+            (Some(prev), Some(curr)) => {
+                prev.as_ptr() == Arc::as_ptr(curr) && prev.strong_count() > 0
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_static {
+            if !static_slice.is_empty() {
+                queue.write_buffer(&buffer, 0, bytemuck::cast_slice(static_slice));
+            }
+            self.uploaded_static = params.static_tables.as_ref().map(Arc::downgrade);
+        }
+        if !params.tables.is_empty() {
+            queue.write_buffer(&buffer, static_bytes, bytemuck::cast_slice(&params.tables));
+        }
+        buffer
+    }
+    /// Uploads packed mask `weights` into `inputs[2]` only when the `Arc<Vec<u32>>`
+    /// identity changed or the buffer grew.
+    pub(super) fn upload_weights(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        weights: &Arc<Vec<u32>>,
+    ) -> wgpu::Buffer {
+        if weights.is_empty() {
+            return self.input_buffer(device, 2);
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(weights);
+        let size = (bytes.len() as u64).next_multiple_of(4).max(16);
+        let buffer = self.sized(device, 2, size);
+        let same = self
+            .uploaded_weights
+            .as_ref()
+            .is_some_and(|prev| prev.strong_count() > 0 && prev.as_ptr() == Arc::as_ptr(weights));
+        if !same {
+            queue.write_buffer(&buffer, 0, bytes);
+            self.uploaded_weights = Some(Arc::downgrade(weights));
+        }
+        buffer
     }
     /// Input `slot` (parameters, tables, weights) holding `data`: grown when too small,
     /// and written through `queue`, which copies it before the passes of the next
@@ -576,7 +934,9 @@ impl Processor {
         encoder: &mut wgpu::CommandEncoder,
     ) -> (wgpu::Buffer, wgpu::Buffer) {
         let device = &self.device;
-        let developer = self.developer.get_or_insert_with(|| Developer::new(device));
+        let developer = self
+            .developer
+            .get_or_insert_with(|| Developer::new_with_tex(device, true));
         let (w, h) = input.size();
         let n = w as u64 * h as u64;
         let (pixels, positions, output) = match input {
@@ -595,15 +955,17 @@ impl Processor {
             }
         }
         // 1 reads the kept camera color, 2 computes and keeps it, 0 computes it.
+        // (`PixelParams::set_masks` already clears `params.color` when any mask adjusts
+        // local Temperature or Tint, so non-WB masks reuse the kept S1 camera color.)
         let (mode, color) = match &params.color {
-            Some(recipe) if paired && params.weights.is_empty() => {
+            Some(recipe) if paired => {
                 let entry = self.kept.iter().find(|k| {
                     k.pixels == pixels && k.positions == positions && k.color.size() >= n * 12
                 });
                 let step = Keep::paired(entry.map(|k| (k.recipe == *recipe, k.written, k.pending)));
                 (step as u32, entry.map(|k| k.color.clone()))
             }
-            Some(recipe) if params.weights.is_empty() => {
+            Some(recipe) => {
                 let bytes = n * 12;
                 // The entry for these samples, most recently used first.
                 let entry = self
@@ -642,11 +1004,23 @@ impl Processor {
         let output = into.cloned().unwrap_or(output);
         let mut variant = Variant::of_in(params, space);
         variant.judged = judged && space == crate::color::OutputSpace::Srgb && !variant.hdr;
-        let pipeline = developer.pipeline(device, variant);
+        variant.kept_read = mode == Keep::Read as u32 && !variant.hdr;
         let queue = &self.queue;
+        let tex_views = developer.lut_textures.as_mut().map(|lt| {
+            let (look_v, enh_v, ok) = lt.views_for(device, queue, params.static_tables.as_ref());
+            (look_v, enh_v, ok)
+        });
+        if let Some((_, _, ok)) = &tex_views
+            && *ok
+            && !variant.hdr
+            && (variant.look || variant.enh)
+        {
+            variant.tex_lut = true;
+        }
+        let pipeline = developer.pipeline(device, variant);
         let params_buffer = developer.input(device, queue, 0, bytemuck::cast_slice(&params.params));
-        let tables = developer.input(device, queue, 1, bytemuck::cast_slice(&params.tables));
-        let weights = developer.input(device, queue, 2, bytemuck::cast_slice(&params.weights));
+        let tables = developer.upload_tables(device, queue, params);
+        let weights = developer.upload_weights(device, queue, &params.weights);
         let grid = developer.grid(device, queue, params.grid.as_ref());
         let groups = (n as u32).div_ceil(GROUP);
         let max = device.limits().max_compute_workgroups_per_dimension;
@@ -656,7 +1030,7 @@ impl Processor {
             contents: bytemuck::cast_slice(&[n as u32, gx, mode, 0]),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let entries: Vec<_> = [
+        let mut entries: Vec<_> = [
             &pixels,
             &positions,
             &output,
@@ -674,6 +1048,16 @@ impl Processor {
             resource: buffer.as_entire_binding(),
         })
         .collect();
+        if let Some((look_v, enh_v, _)) = &tex_views {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(look_v),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::TextureView(enh_v),
+            });
+        }
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Develop bindings"),
             layout: &developer.layout,
@@ -730,7 +1114,7 @@ impl Processor {
     /// says nothing about the device, which stays in use for the next region.
     pub(crate) fn fits_develop(&self, w: u32, h: u32, params: &PixelParams) -> bool {
         self.fits_develop_extent(w, h)
-            && (params.tables.len() as u64 * 4)
+            && (params.tables_len() as u64 * 4)
                 <= self.device.limits().max_storage_buffer_binding_size
     }
     /// Runs `work` inside validation, internal and memory error scopes; a device error
@@ -821,6 +1205,9 @@ impl Processor {
             released = true;
         }
         if self.release_resident() {
+            released = true;
+        }
+        if self.local_laplacian.take().is_some() {
             released = true;
         }
         if released {
@@ -920,7 +1307,7 @@ mod tests {
             values.extend_from_slice(on);
             let mut p = PixelParams::with(&values);
             if masks {
-                p.weights = vec![1];
+                p.weights = std::sync::Arc::new(vec![1]);
             }
             Variant::of_in(&p, p.space)
         };
@@ -945,5 +1332,54 @@ mod tests {
         assert!(variant(&[(slot::DEHAZE, &[0.3])], false).dehaze);
         let masked = variant(&[], true);
         assert!(masked.masks && masked.dehaze);
+    }
+
+    #[test]
+    fn specialization_detects_uniform_tone_and_inactive_stages() {
+        let mut p = PixelParams::with(&[
+            (slot::LOOK, &[-1., 0., 0., 0., 0.]),
+            (slot::ENH, &[-1., 0., 0., 0., 0.]),
+            (slot::RAW_VIBRANCE, &[-1.]),
+            (slot::ENH_CURVE, &[-1.]),
+            (slot::RENDERED_TONE, &[0.]),
+            (slot::LEVELS, &[0., 1., 1.]),
+            (slot::PARAMETRIC_LUT, &[-1.]),
+            (slot::MASTER, &[-1.]),
+            (slot::CHANNELS, &[-1., -1., -1.]),
+            (slot::LOCAL, &[1.]),
+            (slot::LOCAL_A, &[0., 0., -1.]),
+            (slot::CLARITY_MAP, &[-1.]),
+            (slot::CLARITY_BASE, &[-1., 0., 0.]),
+            (slot::CLARITY_PIX, &[-1., 0., 0.]),
+            (slot::TONE, &[0.]),
+            (slot::TONE_COUNT, &[5.]),
+        ]);
+        p.tables = [0., 0., 0.25, 0.2, 0.5, 0.5, 0.75, 0.8, 1., 1.].to_vec();
+        let v = Variant::of_in(&p, p.space);
+        assert!(!v.look && !v.enh && !v.enh_curve && !v.raw_vibrance && !v.rendered_tone);
+        assert!(!v.tex_lut);
+        assert!(!v.curves);
+        assert!(!v.clarity);
+        assert!(v.tone_uniform);
+        assert!(!v.kept_read);
+
+        // Non-uniform knot falls back to binary search.
+        p.tables[2] = 0.2;
+        assert!(!Variant::has_uniform_tone(&p));
+        // Out-of-bounds or <2 knots never claim uniform.
+        p.tables.truncate(4);
+        assert!(!Variant::has_uniform_tone(&p));
+        p.params[slot::TONE_COUNT].copy_from_slice(&[1.]);
+        assert!(!Variant::has_uniform_tone(&p));
+
+        // Activating any profile table, curve, or clarity slot flips its flag.
+        let with_clarity = PixelParams::with(&[
+            (slot::LOCAL, &[1.]),
+            (slot::LOCAL_A, &[0., 0., -1.]),
+            (slot::CLARITY_MAP, &[0.]),
+            (slot::CLARITY_BASE, &[-1., 0., 0.]),
+            (slot::CLARITY_PIX, &[-1., 0., 0.]),
+        ]);
+        assert!(Variant::of_in(&with_clarity, with_clarity.space).clarity);
     }
 }

@@ -516,7 +516,19 @@ impl Editor {
                                 Some(small) => {
                                     self.refresh_library_thumbnail(ctx, small, request.ai);
                                 }
-                                None => self.ask_library_thumbnail(),
+                                None => {
+                                    self.ask_library_thumbnail();
+                                    if self.preview.deferred_library_thumbnail {
+                                        if self.preview.thumbnail_requested == Some(id) {
+                                            if self.shows_library_edit() {
+                                                self.handoff_deferred_library_thumbnail();
+                                            }
+                                            self.preview.deferred_library_thumbnail = false;
+                                        } else {
+                                            self.flush_deferred_library_thumbnail();
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -573,6 +585,11 @@ impl Editor {
                     }
                     self.preview.task.finish(id);
                     self.preview.stand_in = None;
+                    if self.preview.deferred_library_thumbnail
+                        && self.preview.thumbnail_requested == Some(id)
+                    {
+                        self.handoff_deferred_library_thumbnail();
+                    }
                 }
                 Event::Failed {
                     id,
@@ -932,6 +949,7 @@ impl Editor {
             host.sync_textures(ctx);
         }
         self.preview.library_thumbnail = Some(self.core.document.edit.recipe().clone());
+        self.preview.deferred_library_thumbnail = false;
     }
     /// After a finished whole-photo render with the Crop tool open, asks the
     /// Library to render the edit as the photo's thumbnail when it changed
@@ -957,6 +975,7 @@ impl Editor {
         };
         library.render_edited(id, self.core.document.edit.recipe());
         self.preview.library_thumbnail = Some(self.core.document.edit.recipe().clone());
+        self.preview.deferred_library_thumbnail = false;
     }
 }
 

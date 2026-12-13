@@ -26,6 +26,7 @@ egui = [
     "dep:dispatch2",
     "dep:objc2-app-kit",
     "dep:objc2-core-graphics",
+    "dep:objc2-metal",
     "dep:objc2-quartz-core",
     "dep:wayland-backend",
     "dep:wayland-client",
@@ -192,6 +193,8 @@ block2 = { version = "0.6", optional = true }
 dispatch2 = { version = "0.3", optional = true }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSApplication", "NSCell", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSView", "NSWindow", "objc2-quartz-core"], optional = true }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace"], optional = true }
+# Zero-copy Metal texture import from the dedicated preview compute device into egui's device (src/app/shell/presentation.rs).
+objc2-metal = { version = "0.3", default-features = false, features = ["MTLTexture", "MTLResource"], optional = true }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-graphics"], optional = true }
 # The Trash (src/platform/trash/macos.rs): NSFileManager's trashItemAtURL,
 # and URLForDirectory for whether a volume has one; a drive's name for the

@@ -223,13 +223,17 @@ pub enum RenderEvent {
     },
 }
 
-/// Shared `wgpu` device handed in by a frontend (such as `egui-wgpu`) so previews
+/// `wgpu` device handed in by a frontend (such as `egui-wgpu`) so previews
 /// present directly into textures the frontend can bind without copying.
 #[derive(Clone)]
 pub struct SharedGpuDevice {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter: wgpu::AdapterInfo,
+    /// Whether this device also drives the window surface (requiring the global
+    /// `SURFACE` lock and 2 ms poll slicing). Set to `false` when the frontend
+    /// opened a separate compute `wgpu::Device` on the same GPU adapter.
+    pub shared_with_surface: bool,
 }
 
 #[derive(Clone)]
@@ -345,6 +349,8 @@ struct Shown {
     clipping: crate::rendered::ClipOverlay,
     monitor: Option<PathBuf>,
     navigator: bool,
+    /// Whether this render produced a library thumbnail (`job.thumbnail`).
+    thumbnail: bool,
     overlay: Overlay,
     /// Whether its pixels were judged ([`judged`]).
     judged: bool,
@@ -400,6 +406,7 @@ impl Shown {
             clipping: job.clipping,
             monitor: job.monitor.clone(),
             navigator: job.navigator,
+            thumbnail: job.thumbnail,
             overlay: job.overlay,
             judged: judged(job),
             out,
@@ -430,8 +437,10 @@ impl Shown {
                 histogram,
                 scope,
             } => {
-                // A cached frame kept no loupe samples.
+                // A cached frame kept no loupe samples, and cannot satisfy a thumbnail
+                // refresh when it was rendered without one (e.g. during an active drag).
                 if job.samples
+                    || (job.thumbnail && !self.thumbnail)
                     // Its vectorscope copy, when one is asked for: none is read
                     // back from a kept frame. A region has none: the whole
                     // photo's comes with its histogram.
@@ -680,11 +689,19 @@ fn render(
                 develop::PreviewRenderer::with_gpu(crate::environment::gpu_options())
             }
             RenderBackend::GpuShared(shared) => {
-                develop::PreviewRenderer::with_processor(gpu::Processor::with_device(
-                    shared.device.clone(),
-                    shared.queue.clone(),
-                    &shared.adapter,
-                ))
+                develop::PreviewRenderer::with_processor(if shared.shared_with_surface {
+                    gpu::Processor::with_device(
+                        shared.device.clone(),
+                        shared.queue.clone(),
+                        &shared.adapter,
+                    )
+                } else {
+                    gpu::Processor::with_dedicated_device(
+                        shared.device.clone(),
+                        shared.queue.clone(),
+                        &shared.adapter,
+                    )
+                })
             }
         });
         let t = Instant::now();
@@ -991,11 +1008,15 @@ fn render(
                     // Zooming in goes straight to the full region, over the enlarged Fit.
                     // So does a change of AI Denoise: its reduced preview would need the
                     // same full-size blend as the region, adding only a blurry frame.
+                    let editing = *showing_region
+                        && zoomed
+                            .as_ref()
+                            .is_some_and(|s| s.image.is(&job.image) && s.region == Some(region));
                     let ai_changed = zoomed.as_ref().is_some_and(|s| {
                         !Origin::is_ai(&s.ai, &job.ai)
                             || s.recipe.ai_denoise != job.recipe.ai_denoise
                     });
-                    if drafts && region_drafts.wanted(*showing_region) && !ai_changed {
+                    if drafts && region_drafts.wanted(editing) && !ai_changed {
                         let out = processor.render_region_preview_to(
                             &job.image,
                             &job.recipe,
@@ -1032,7 +1053,12 @@ fn render(
                     )?;
                     // Only a frame presented on the GPU is finished when it returns.
                     if drafts {
-                        region_drafts.rendered(started.elapsed(), matches!(out, Output::Frame(_)));
+                        let finished = matches!(out, Output::Frame(_));
+                        if editing && !ai_changed {
+                            region_drafts.rendered(started.elapsed(), finished);
+                        } else {
+                            region_drafts.rendered_cold(started.elapsed(), finished);
+                        }
                     }
                     out
                 };
@@ -1116,7 +1142,12 @@ fn render(
                 whole.as_ref(),
             )?;
             if drafts {
-                fit_drafts.rendered(started.elapsed(), matches!(out, Output::Frame(_)));
+                let finished = matches!(out, Output::Frame(_));
+                if editing {
+                    fit_drafts.rendered(started.elapsed(), finished);
+                } else {
+                    fit_drafts.rendered_cold(started.elapsed(), finished);
+                }
             }
             let gpu = processor.used_gpu();
             let hdr = hdr_frame(processor, &out, whole.as_ref(), &|p, headroom, display| {

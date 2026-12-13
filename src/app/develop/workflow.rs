@@ -109,6 +109,13 @@ impl Editor {
         if another && let Some(settings) = self.current_settings() {
             self.core.previous_settings = Some(settings);
         }
+        // If Develop navigated away before a deferred Library thumbnail settled
+        // (whether mid-gesture or immediately after release), `clear_document`
+        // below will cancel any Develop render in flight; ask Library's preview
+        // worker to refresh the departed photo's edited thumbnail instead.
+        if another {
+            self.handoff_deferred_library_thumbnail();
+        }
         self.clear_gesture_holds();
         let (id, cancel) = self.core.document.open(photo);
         // The reference photo stays on screen from photo to photo, as
@@ -188,6 +195,14 @@ impl Editor {
     /// Sync to write every step to the other photos; false if either could not be
     /// done, when nothing that waits on it may go on.
     pub(in crate::app) fn flush(&mut self) -> bool {
+        self.flush_inner(true)
+    }
+    /// As [`Self::flush`], without flushing a deferred Library thumbnail (used
+    /// inside Undo/Redo before History restores the target recipe).
+    pub(in crate::app) fn flush_without_thumbnail(&mut self) -> bool {
+        self.flush_inner(false)
+    }
+    fn flush_inner(&mut self, flush_thumbnail: bool) -> bool {
         // A Sync may be writing the open photo: nothing is saved over it until it is
         // done (see `autosave`).
         if self.core.activity.holds_catalog_writes() {
@@ -204,7 +219,11 @@ impl Editor {
         // A slider or histogram drag still held when the photo is left (Left or
         // Right with the button down) is a step of its own, saved with the rest;
         // Auto Sync takes it too.
-        self.finish_gesture();
+        if flush_thumbnail {
+            self.finish_gesture();
+        } else {
+            self.finish_gesture_core();
+        }
         let job = match self.start_save() {
             None => return self.settle_auto_sync(),
             Some(Err(())) => return false,
@@ -460,7 +479,16 @@ impl Editor {
             let visualize = self
                 .visualized_swatch()
                 .and_then(|i| crate::model::point_color::visualize_range(&recipe.point_colors, i));
-            let thumbnail = region.is_none() && self.shows_library_edit() && visualize.is_none();
+            let wants_thumbnail =
+                region.is_none() && self.shows_library_edit() && visualize.is_none();
+            // Defer the 640 px library thumbnail readback, UI texture upload and SQLite
+            // preview store while a continuous drag/gesture is active; it refreshes once
+            // the gesture settles (`flush_deferred_library_thumbnail`).
+            let thumbnail_deferred =
+                wants_thumbnail && self.core.document.edit.current_gesture().is_some();
+            if thumbnail_deferred {
+                self.preview.deferred_library_thumbnail = true;
+            }
             if let Some(list) = visualize {
                 recipe.point_colors = list;
             }
@@ -501,6 +529,11 @@ impl Editor {
                 }
                 Some(_) => crate::app::develop::state::RenderedAi::Partial,
             };
+            // `refresh_library_thumbnail` ignores partial AI Denoise renders, so
+            // skip requesting a thumbnail until AI completes or fails.
+            let thumbnail = wants_thumbnail
+                && !thumbnail_deferred
+                && rendered_ai != crate::app::develop::state::RenderedAi::Partial;
             let (id, cancel) = self.preview.start(
                 let_finish,
                 crate::app::develop::state::Pending {
@@ -519,6 +552,8 @@ impl Editor {
                     clipping: self.sdr_clipping(),
                 },
             );
+            self.preview.thumbnail_requested =
+                (thumbnail && !overlay.replaces_photo()).then_some(id);
             self.request_ai_denoise(&image, &geometry, region);
             // After the view's edge and region above: what the HDR preview is due
             // for reads them.
@@ -549,6 +584,76 @@ impl Editor {
             }
         }
         self.schedule_sides();
+    }
+    /// Schedules a Fit thumbnail refresh after a continuous editing gesture ends if an
+    /// earlier whole-photo render deferred its Library thumbnail while dragging.
+    pub(in crate::app) fn flush_deferred_library_thumbnail(&mut self) {
+        if !self.preview.deferred_library_thumbnail
+            || self.core.document.edit.current_gesture().is_some()
+        {
+            return;
+        }
+        if self.preview.library_thumbnail.as_ref() == Some(self.core.document.edit.recipe()) {
+            self.preview.deferred_library_thumbnail = false;
+            return;
+        }
+        if self.preview.task.is_running() {
+            return;
+        }
+        if self.visualized_swatch().is_some() || self.overlay().replaces_photo() {
+            return;
+        }
+        if self.shows_library_edit() {
+            if let Some(image) = self.core.document.full() {
+                let partial_ai = self
+                    .shown_ai_source(image, &self.core.document.edit.recipe().ai_denoise)
+                    .is_some()
+                    && !self.core.document.ai.is_complete();
+                if !partial_ai {
+                    self.schedule();
+                }
+            }
+            return;
+        }
+        // If the user zoomed in while a deferred Fit thumbnail was outstanding,
+        // Develop no longer renders whole-photo Fit thumbnails; hand the settled
+        // edit to Library's background preview worker instead.
+        if self.view.zoom.on
+            && !self.view.is(crate::app::develop::state::Tool::Crop)
+            && self.core.document.path.is_some()
+            && !self.view.compare.shows_before()
+            && self.core.presets.preview.is_none()
+            && !self.preview.peek.is_peeking()
+        {
+            self.handoff_deferred_library_thumbnail();
+        }
+    }
+    /// Hands a deferred Library thumbnail off to Library's background preview
+    /// worker when Develop is leaving the photo/module or cannot produce a Fit
+    /// thumbnail itself (zoomed in, Before/After -> Library grid, GPU cache hit
+    /// omitting thumbnail, or failed release render).
+    pub(in crate::app) fn handoff_deferred_library_thumbnail(&mut self) {
+        if !self.preview.deferred_library_thumbnail {
+            return;
+        }
+        if self.preview.library_thumbnail.as_ref() == Some(self.core.document.edit.recipe()) {
+            self.preview.deferred_library_thumbnail = false;
+            return;
+        }
+        // `Library::render_edited` reads the original file path, so skip the
+        // handoff for offline editable previews and keep the deferred flag
+        // armed for when Develop next renders Fit from its decoded copy.
+        if self.core.document.from.editable_preview().is_some() {
+            return;
+        }
+        if let (Some(library), Some(id)) =
+            (&mut self.core.library, self.core.document.catalog_photo)
+        {
+            let recipe = self.core.document.edit.recipe();
+            library.render_edited(id, recipe);
+            self.preview.library_thumbnail = Some(recipe.clone());
+            self.preview.deferred_library_thumbnail = false;
+        }
     }
     /// The long edge a Fit render of a photo with geometry `g` needs in the view,
     /// and the one to render at the current zoom.
@@ -633,20 +738,18 @@ impl Editor {
         hdr: Option<crate::app::worker::GpuHdrLease>,
         orientation: Option<Orientation>,
     ) {
-        let Some((id, size)) = self.presentation.present_lease(&sdr) else {
+        let Some(sdr) = self.presentation.present_lease(sdr) else {
             return;
         };
         let hdr = hdr.and_then(|h| {
-            let (id, size) = self.presentation.present_lease(&h.texture)?;
+            let lease = self.presentation.present_lease(h.texture)?;
             Some(crate::app::develop::state::PresentedHdr::from_lease(
-                id,
-                size,
+                lease,
                 h.job.headroom,
                 h.job.marks,
-                h.texture,
             ))
         });
-        let mut picture = Some(Picture::presented_lease(id, size, sdr, hdr));
+        let mut picture = Some(Picture::presented_lease(sdr, hdr));
         oriented(&mut picture, orientation);
         if region {
             self.preview.region = picture;
@@ -656,9 +759,9 @@ impl Editor {
             return;
         }
         if let Some(nav) = navigator.filter(|_| self.fills_navigator())
-            && let Some((nav_id, nav_size)) = self.presentation.present_lease(&nav)
+            && let Some(nav) = self.presentation.present_lease(nav)
         {
-            self.preview.navigator = Some(Picture::presented_lease(nav_id, nav_size, nav, None));
+            self.preview.navigator = Some(Picture::presented_lease(nav, None));
             oriented(&mut self.preview.navigator, orientation);
         }
         self.preview.texture = picture;

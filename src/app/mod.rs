@@ -241,11 +241,41 @@ impl Editor {
         follow_text_scale(&cc.egui_ctx);
         library::remember_drives_in(crate::environment::data_dir().join("drives.json"));
         let render_backend = match &cc.wgpu_render_state {
-            Some(state) => worker::RenderBackend::GpuShared(Box::new(worker::SharedGpuDevice {
-                device: state.device.clone(),
-                queue: state.queue.clone(),
-                adapter: state.adapter.get_info(),
-            })),
+            Some(state) => {
+                // On macOS Metal, open a second `wgpu::Device` + `MTLCommandQueue` on the
+                // same `MTLDevice` so the Develop preview worker does not contend on
+                // `egui-wgpu`'s device locks (`snatchable_lock` / `command_indices`) or
+                // queue behind 120 Hz full-window UI presents, while still sharing presented
+                // `MTLTexture`s zero-copy (`Presentation`).
+                #[cfg(target_os = "macos")]
+                let dedicated = (state.adapter.get_info().backend == wgpu::Backend::Metal)
+                    .then(|| {
+                        crate::develop::gpu::request_compute_device(
+                            &state.adapter,
+                            "RAWmakase preview compute",
+                        )
+                        .ok()
+                    })
+                    .flatten();
+                #[cfg(not(target_os = "macos"))]
+                let dedicated: Option<(wgpu::Device, wgpu::Queue)> = None;
+                match dedicated {
+                    Some((device, queue)) => {
+                        worker::RenderBackend::GpuShared(Box::new(worker::SharedGpuDevice {
+                            device,
+                            queue,
+                            adapter: state.adapter.get_info(),
+                            shared_with_surface: false,
+                        }))
+                    }
+                    None => worker::RenderBackend::GpuShared(Box::new(worker::SharedGpuDevice {
+                        device: state.device.clone(),
+                        queue: state.queue.clone(),
+                        adapter: state.adapter.get_info(),
+                        shared_with_surface: true,
+                    })),
+                }
+            }
             None => worker::RenderBackend::GpuDedicated {
                 present_leases: false,
             },
@@ -438,6 +468,10 @@ impl Editor {
             decode_cache.clone(),
             libraries.clone(),
         );
+        let decoupled_device = matches!(
+            &backend,
+            worker::RenderBackend::GpuShared(shared) if !shared.shared_with_surface
+        );
         let renderer = worker::renderer_with_backend(tx.clone(), wake.clone(), backend);
         let reference_loader =
             worker::reference_loader(tx.clone(), wake.clone(), decode_cache, libraries.clone());
@@ -562,7 +596,10 @@ impl Editor {
                 crate::app::presets::thumbnail_textures::ThumbnailTextures::new(
                     crate::app::presets::thumbnails::Kind::Look,
                 ),
-            presentation: crate::app::shell::presentation::Presentation::new(render_state),
+            presentation: crate::app::shell::presentation::Presentation::new(
+                render_state,
+                decoupled_device,
+            ),
             headroom: Default::default(),
             #[cfg(target_os = "linux")]
             tablet: None,
@@ -785,6 +822,7 @@ impl eframe::App for Editor {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let host = crate::app::shell::workspace::host_state_from_ctx(ctx, false);
         let schedule = self.tick(host);
+        self.presentation.flush_retired();
         crate::app::shell::workspace::apply_tick_schedule(ctx, schedule);
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -811,7 +849,7 @@ impl eframe::App for Editor {
             crate::app::shell::display::HdrDisplay::of(frame, &mut self.headroom);
         self.presentation
             .set_render_state(frame.wgpu_render_state());
-        self.presentation.gc_leases();
+        self.presentation.flush_retired();
         self.view.hdr_shown = false;
         self.draw(ui);
         // Prune GPU/egui texture caches against the core workers' retained buffers.

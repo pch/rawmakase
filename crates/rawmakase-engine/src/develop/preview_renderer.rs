@@ -342,8 +342,7 @@ impl PreviewRenderer {
         image: &CameraImage,
         resolved: &quality::Resolved,
         needed: f32,
-        size: (u32, u32),
-        region: [u32; 4],
+        frame: quality::LevelFrame,
         cancel: Cancel<'_>,
         display: Option<&gpu::Display>,
         hdr: Option<f32>,
@@ -370,8 +369,7 @@ impl PreviewRenderer {
                     &tag,
                     buf,
                     &resolved.recipe,
-                    size,
-                    region,
+                    frame,
                     cancel,
                     &mut stages,
                 )?
@@ -416,8 +414,7 @@ impl PreviewRenderer {
                             tag: &tag,
                         },
                         &resolved.recipe,
-                        size,
-                        region,
+                        frame,
                         cancel,
                         &mut stages,
                     )?
@@ -1014,10 +1011,13 @@ impl PreviewRenderer {
         }
         let size = quality::output_size(full.width, full.height, max_edge);
         let needed = size.0.max(size.1) as f32 * image.width.max(image.height) as f32 / long as f32;
-        let region = [0, 0, size.0, size.1];
-        if let Some(out) = self.render_gpu_denoised_level(
-            image, resolved, needed, size, region, cancel, display, hdr,
-        )? {
+        let frame = quality::LevelFrame::Whole {
+            size,
+            region: [0, 0, size.0, size.1],
+        };
+        if let Some(out) =
+            self.render_gpu_denoised_level(image, resolved, needed, frame, cancel, display, hdr)?
+        {
             return Ok(Some(out));
         }
         let k = Pyramid::level_index(image.width, image.height, needed);
@@ -1032,7 +1032,7 @@ impl PreviewRenderer {
         let mut stages = self.stages(display);
         stages.hdr = hdr;
         let recipe = &resolved.recipe;
-        quality::render_level(&level, &source, recipe, size, region, cancel, &mut stages).map(Some)
+        quality::render_level(&level, &source, recipe, frame, cancel, &mut stages).map(Some)
     }
     /// A 100% `region` at half resolution or less, from the pyramid: immediate
     /// feedback while dragging, before the full-resolution region. The viewport
@@ -1148,14 +1148,16 @@ impl PreviewRenderer {
             k += 1;
         }
         let div = |v: u32| v.div_ceil(1 << k).max(1);
-        let size = (div(full.width), div(full.height));
-        let (px, py) = (x >> k, y >> k);
-        let (pw, ph) = (div(w).min(size.0 - px), div(h).min(size.1 - py));
+        let output = (div(w), div(h));
         let needed = image.width.max(image.height).div_ceil(1 << k) as f32;
-        let region = [px, py, pw, ph];
-        if let Some(out) = self.render_gpu_denoised_level(
-            image, &resolved, needed, size, region, cancel, display, hdr,
-        )? {
+        let frame = quality::LevelFrame::Subrect {
+            full: (full.width, full.height),
+            region,
+            output,
+        };
+        if let Some(out) =
+            self.render_gpu_denoised_level(image, &resolved, needed, frame, cancel, display, hdr)?
+        {
             return Ok(out);
         }
         let level_k = Pyramid::level_index(image.width, image.height, needed);
@@ -1170,7 +1172,7 @@ impl PreviewRenderer {
         let mut stages = self.stages(display);
         stages.hdr = hdr;
         let recipe = &resolved.recipe;
-        quality::render_level(&level, &source, recipe, size, region, cancel, &mut stages)
+        quality::render_level(&level, &source, recipe, frame, cancel, &mut stages)
     }
     /// An HDR file's master on the GPU, as `render_hdr` renders it on the CPU: from
     /// the pseudo-scene of its light, through the same stages as a raw's
@@ -1198,29 +1200,50 @@ impl PreviewRenderer {
         let full = super::Geometry::new(image, &resolved, 0);
         let long = full.width.max(full.height);
         let image_long = image.width.max(image.height);
-        // The light's long edge to reduce to (0 for full size), the output's size and
-        // the part of it rendered.
-        let (edge, size, region) = match part {
+        // The light's long edge to reduce to (0 for full size) and the output framing.
+        let (edge, frame) = match part {
             HdrFilePart::Whole(max_edge) if max_edge > 0 && long > max_edge => {
                 let size = quality::output_size(full.width, full.height, max_edge);
-                (max_edge.saturating_mul(2), size, [0, 0, size.0, size.1])
+                (
+                    max_edge.saturating_mul(2),
+                    quality::LevelFrame::Whole {
+                        size,
+                        region: [0, 0, size.0, size.1],
+                    },
+                )
             }
             HdrFilePart::Whole(_) => {
                 let size = (full.width, full.height);
-                (0, size, [0, 0, size.0, size.1])
+                (
+                    0,
+                    quality::LevelFrame::Whole {
+                        size,
+                        region: [0, 0, size.0, size.1],
+                    },
+                )
             }
-            HdrFilePart::Region(region) => (0, (full.width, full.height), region),
-            HdrFilePart::Preview([x, y, w, h]) => {
+            HdrFilePart::Region(region) => (
+                0,
+                quality::LevelFrame::Whole {
+                    size: (full.width, full.height),
+                    region,
+                },
+            ),
+            HdrFilePart::Preview(region @ [_, _, w, h]) => {
                 // As `region_preview_in`: halved until at most PREVIEW_PIXELS.
                 let mut k = 1;
                 while (w as u64 * h as u64) >> (2 * k) > PREVIEW_PIXELS && k < 4 {
                     k += 1;
                 }
                 let div = |v: u32| v.div_ceil(1 << k).max(1);
-                let size = (div(full.width), div(full.height));
-                let (px, py) = (x >> k, y >> k);
-                let region = [px, py, div(w).min(size.0 - px), div(h).min(size.1 - py)];
-                (image_long.div_ceil(1 << k), size, region)
+                (
+                    image_long.div_ceil(1 << k),
+                    quality::LevelFrame::Subrect {
+                        full: (full.width, full.height),
+                        region,
+                        output: (div(w), div(h)),
+                    },
+                )
             }
         };
         let edge = if edge >= image_long { 0 } else { edge };
@@ -1246,15 +1269,7 @@ impl PreviewRenderer {
             judge_only: false,
             histogram: true,
         };
-        quality::render_level(
-            &scene,
-            &source,
-            &resolved,
-            size,
-            region,
-            cancel,
-            &mut stages,
-        )
+        quality::render_level(&scene, &source, &resolved, frame, cancel, &mut stages)
     }
     /// The pyramid level for `needed` source pixels on the long edge, and the level-0
     /// image (recovered and retouched), building the pyramid when the photo changed and
@@ -1394,6 +1409,31 @@ impl Backend {
                     self.fallback = Some(error.to_string());
                     self.gpu = None;
                 }
+                None
+            }
+        }
+    }
+    /// Runs `local_tone`'s local Laplacian filter on the GPU when available and within
+    /// device limits; falls back to the CPU reference on limits overflow or error.
+    pub(crate) fn local_laplacian(
+        &mut self,
+        logs: &[f32],
+        w: usize,
+        h: usize,
+        levels: usize,
+        sym: bool,
+    ) -> Option<Vec<f32>> {
+        let gpu = self.gpu.as_mut()?;
+        match gpu.local_laplacian(logs, w, h, levels, sym) {
+            Ok(Some(out)) => {
+                self.used_gpu = true;
+                Some(out)
+            }
+            Ok(None) => None,
+            Err(error) if error.downcast_ref::<gpu::PyramidOutOfMemory>().is_some() => None,
+            Err(error) => {
+                self.fallback = Some(error.to_string());
+                self.gpu = None;
                 None
             }
         }
@@ -3690,6 +3730,167 @@ mod tests {
         }
         let error = error / (60. * 45. * 3.);
         assert!(error < 0.02, "mean error {error}");
+    }
+
+    /// A 100% region draft must sample the exact normalized rectangle the viewport
+    /// stretches it over, without shifting by `(x % (1 << k))` or stretching when
+    /// `region` or `full` dimensions are not multiples of `1 << k`.
+    #[test]
+    fn region_preview_aligns_sharp_edges_without_shift() {
+        // Measure the 50%-crossing position of a step edge in full-resolution region pixels,
+        // linearized so sRGB gamma does not bias a linear 2×2 box average's midpoint.
+        let linear = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let crossing = |vals: &[f32], full_len: u32| -> f32 {
+            let lin: Vec<f32> = vals.iter().copied().map(linear).collect();
+            let lo = lin[0];
+            let hi = *lin.last().unwrap();
+            let mid = 0.5 * (lo + hi);
+            let i = lin
+                .windows(2)
+                .position(|w| w[0] < mid && w[1] >= mid)
+                .unwrap();
+            let t = (mid - lin[i]) / (lin[i + 1] - lin[i]);
+            ((i as f32 + t + 0.5) / lin.len() as f32) * full_len as f32
+        };
+
+        // Smooth 8-pixel-wide band-limited ramp so sub-pixel edge position is free of
+        // binary-step Nyquist phase quantization and catches even a 0.1 px shift.
+        let ramp = |pos: u32, center: u32| -> f32 {
+            let t = ((pos as f32 - (center as f32 - 4.0)) / 8.0).clamp(0.0, 1.0);
+            0.05 + 0.70 * t
+        };
+
+        // 1. Portrait-rotated (`flip = 6`) photo with k = 1 and odd origin/size,
+        //    plus cache isolation between adjacent origins (`101` vs `102`) whose
+        //    `x >> 1` would previously have collided.
+        let (sw, sh) = (1200, 900);
+        let mut im = image(sw, sh, 0.05);
+        im.metadata.flip = 6; // 90° CW -> oriented 900 x 1200
+        let edge_x = 350u32;
+        let edge_y = 450u32;
+        for sy in 0..sh {
+            for sx in 0..sw {
+                let ox = sh - 1 - sy;
+                let oy = sx;
+                let vx = ramp(ox, edge_x);
+                let vy = ramp(oy, edge_y);
+                let v = vx.min(vy);
+                im.pixels[(sy * sw + sx) as usize] = [v; 3];
+            }
+        }
+        let cancel = AtomicBool::new(false);
+        let r = Recipe {
+            sharpening: 0.5,
+            ..Default::default()
+        };
+        let mut p = PreviewRenderer::default();
+
+        for region in [
+            [101, 151, 501, 601],
+            [102, 151, 501, 601],
+            [103, 153, 503, 603],
+        ] {
+            let full = p
+                .render(&im, &r, 0, Some(region), Cancel::new(&cancel))
+                .unwrap();
+            let draft = p
+                .render_region_preview(&im, &r, region, Cancel::new(&cancel))
+                .unwrap();
+
+            let fy = (full.height * 3 / 4) as usize;
+            let dy = (draft.height * 3 / 4) as usize;
+            let f_row: Vec<f32> = (0..full.width as usize)
+                .map(|x| full.pixels[fy * full.width as usize + x][1])
+                .collect();
+            let d_row: Vec<f32> = (0..draft.width as usize)
+                .map(|x| draft.pixels[dy * draft.width as usize + x][1])
+                .collect();
+            let fx_pos = crossing(&f_row, region[2]);
+            let dx_pos = crossing(&d_row, region[2]);
+            assert!(
+                (fx_pos - dx_pos).abs() < 0.2,
+                "k=1 horizontal shift for region {region:?}: full={fx_pos:.3} draft={dx_pos:.3} (diff={:.3} px)",
+                dx_pos - fx_pos
+            );
+
+            let fx = (full.width * 3 / 4) as usize;
+            let dx = (draft.width * 3 / 4) as usize;
+            let f_col: Vec<f32> = (0..full.height as usize)
+                .map(|y| full.pixels[y * full.width as usize + fx][1])
+                .collect();
+            let d_col: Vec<f32> = (0..draft.height as usize)
+                .map(|y| draft.pixels[y * draft.width as usize + dx][1])
+                .collect();
+            let fy_pos = crossing(&f_col, region[3]);
+            let dy_pos = crossing(&d_col, region[3]);
+            assert!(
+                (fy_pos - dy_pos).abs() < 0.2,
+                "k=1 vertical shift for region {region:?}: full={fy_pos:.3} draft={dy_pos:.3} (diff={:.3} px)",
+                dy_pos - fy_pos
+            );
+        }
+
+        // 2. Large region (> 4 * PREVIEW_PIXELS = 2.4M px -> k = 2, 4× reduction)
+        //    with origin `x % 4 == 3, y % 4 == 3` and odd width/height: previously
+        //    shifted by 3 full-res pixels (6-12 screen pixels when zoomed in).
+        let (sw2, sh2) = (2600, 2200);
+        let mut im2 = image(sw2, sh2, 0.05);
+        im2.metadata.flip = 6; // oriented 2200 x 2600
+        let edge_x2 = 1000u32;
+        let edge_y2 = 1200u32;
+        for sy in 0..sh2 {
+            for sx in 0..sw2 {
+                let ox = sh2 - 1 - sy;
+                let oy = sx;
+                let vx = ramp(ox, edge_x2);
+                let vy = ramp(oy, edge_y2);
+                im2.pixels[(sy * sw2 + sx) as usize] = [vx.min(vy); 3];
+            }
+        }
+        let region2 = [203, 303, 1803, 1501]; // 2.71M px -> k = 2
+        let full2 = p
+            .render(&im2, &r, 0, Some(region2), Cancel::new(&cancel))
+            .unwrap();
+        let draft2 = p
+            .render_region_preview(&im2, &r, region2, Cancel::new(&cancel))
+            .unwrap();
+        assert_eq!((draft2.width, draft2.height), (451, 376));
+        let fy2 = (full2.height * 3 / 4) as usize;
+        let dy2 = (draft2.height * 3 / 4) as usize;
+        let f_row2: Vec<f32> = (0..full2.width as usize)
+            .map(|x| full2.pixels[fy2 * full2.width as usize + x][1])
+            .collect();
+        let d_row2: Vec<f32> = (0..draft2.width as usize)
+            .map(|x| draft2.pixels[dy2 * draft2.width as usize + x][1])
+            .collect();
+        let fx_pos2 = crossing(&f_row2, region2[2]);
+        let dx_pos2 = crossing(&d_row2, region2[2]);
+        assert!(
+            (fx_pos2 - dx_pos2).abs() < 0.2,
+            "k=2 horizontal shift for region {region2:?}: full={fx_pos2:.3} draft={dx_pos2:.3} (diff={:.3} px)",
+            dx_pos2 - fx_pos2
+        );
+        let fx2 = (full2.width * 3 / 4) as usize;
+        let dx2 = (draft2.width * 3 / 4) as usize;
+        let f_col2: Vec<f32> = (0..full2.height as usize)
+            .map(|y| full2.pixels[y * full2.width as usize + fx2][1])
+            .collect();
+        let d_col2: Vec<f32> = (0..draft2.height as usize)
+            .map(|y| draft2.pixels[y * draft2.width as usize + dx2][1])
+            .collect();
+        let fy_pos2 = crossing(&f_col2, region2[3]);
+        let dy_pos2 = crossing(&d_col2, region2[3]);
+        assert!(
+            (fy_pos2 - dy_pos2).abs() < 0.2,
+            "k=2 vertical shift for region {region2:?}: full={fy_pos2:.3} draft={dy_pos2:.3} (diff={:.3} px)",
+            dy_pos2 - fy_pos2
+        );
     }
 
     /// An HDR file's scenes are kept a size each: Exposure replaces the scene of its
