@@ -1425,7 +1425,12 @@ impl Backend {
     ) -> Option<Vec<f32>> {
         let gpu = self.gpu.as_mut()?;
         match gpu.local_laplacian(logs, w, h, levels, sym) {
-            Ok(out) => out,
+            Ok(Some(out)) => {
+                self.used_gpu = true;
+                Some(out)
+            }
+            Ok(None) => None,
+            Err(error) if error.downcast_ref::<gpu::PyramidOutOfMemory>().is_some() => None,
             Err(error) => {
                 self.fallback = Some(error.to_string());
                 self.gpu = None;

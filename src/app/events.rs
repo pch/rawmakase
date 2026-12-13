@@ -520,18 +520,8 @@ impl Editor {
                                     self.ask_library_thumbnail();
                                     if self.preview.deferred_library_thumbnail {
                                         if self.preview.thumbnail_requested == Some(id) {
-                                            if self.shows_library_edit()
-                                                && self.preview.library_thumbnail.as_ref()
-                                                    != Some(self.core.document.edit.recipe())
-                                                && let (Some(library), Some(photo)) = (
-                                                    &mut self.core.library,
-                                                    self.core.document.catalog_photo,
-                                                )
-                                            {
-                                                let recipe = self.core.document.edit.recipe();
-                                                library.render_edited(photo, recipe);
-                                                self.preview.library_thumbnail =
-                                                    Some(recipe.clone());
+                                            if self.shows_library_edit() {
+                                                self.handoff_deferred_library_thumbnail();
                                             }
                                             self.preview.deferred_library_thumbnail = false;
                                         } else {
@@ -595,6 +585,12 @@ impl Editor {
                     }
                     self.preview.task.finish(id);
                     self.preview.stand_in = None;
+                    if self.preview.deferred_library_thumbnail
+                        && self.preview.thumbnail_requested == Some(id)
+                    {
+                        self.handoff_deferred_library_thumbnail();
+                        self.preview.deferred_library_thumbnail = false;
+                    }
                 }
                 Event::Failed {
                     id,

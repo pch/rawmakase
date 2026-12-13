@@ -946,8 +946,9 @@ impl Processor {
     }
 
     /// Runs [`crate::develop::local_tone`]'s local Laplacian filter on the GPU inside
-    /// error scopes. Returns `Ok(None)` when the request exceeds device limits so the
-    /// caller falls back to the CPU reference without disabling the GPU.
+    /// error scopes. Returns `Ok(None)` when the request exceeds device limits, and
+    /// wraps allocation failures in [`PyramidOutOfMemory`], so callers can fall back
+    /// to the CPU reference without disabling the GPU for later edits.
     pub(crate) fn local_laplacian(
         &mut self,
         logs: &[f32],
@@ -956,7 +957,7 @@ impl Processor {
         levels: usize,
         sym: bool,
     ) -> Result<Option<Vec<f32>>> {
-        self.scoped(|gpu| {
+        self.scoped_pyramid(|gpu| {
             let device = gpu.device.clone();
             let queue = gpu.queue.clone();
             let shared = gpu.shared_with_surface;

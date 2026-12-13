@@ -247,6 +247,17 @@ pub(crate) fn wgsl_prelude() -> String {
             )
         }
 }
+/// Returns `true` when a tone curve's knot `x` coordinates lie on the exact
+/// uniform `i / (n - 1)` grid over `[0, 1]`, allowing O(1) direct indexing
+/// without binary search or knot-position drift on steep segments.
+pub(crate) fn is_uniform_tone_curve(xs: impl ExactSizeIterator<Item = f32>) -> bool {
+    let n = xs.len();
+    if n < 2 {
+        return false;
+    }
+    let denom = (n - 1) as f32;
+    xs.enumerate().all(|(i, x)| x == i as f32 / denom)
+}
 /// Flattened immutable tables belonging to one [`CameraProfile`] (plus the constant
 /// local-contrast table), built once per `Arc<CameraProfile>` so slider drags do not
 /// flatten or re-upload hundreds of kilobytes of static profile LUTs on every tick.
@@ -300,13 +311,7 @@ impl StaticProfileTables {
         };
         let tone = push(&mut data, &mut t.tone.iter().flatten().copied());
         let tone_count = t.tone.len() as f32;
-        let tone_uniform = t.tone.len() >= 2 && {
-            let denom = (t.tone.len() - 1) as f32;
-            t.tone
-                .iter()
-                .enumerate()
-                .all(|(i, pt)| (pt[0] - i as f32 / denom).abs() <= 1e-6)
-        };
+        let tone_uniform = is_uniform_tone_curve(t.tone.iter().map(|pt| pt[0]));
         let local_tone = push(
             &mut data,
             &mut crate::develop::basic_tone::gpu_tables().into_iter(),

@@ -214,8 +214,7 @@ impl Variant {
         else {
             return false;
         };
-        let denom = (n - 1) as f32;
-        (0..n).all(|i| (slice[i * 2] - i as f32 / denom).abs() <= 1e-6)
+        crate::develop::pipeline::pixel_params::is_uniform_tone_curve((0..n).map(|i| slice[i * 2]))
     }
     /// What a pass with `params` needs in `output_space`.
     pub(super) fn of_in(params: &PixelParams, output_space: OutputSpace) -> Self {

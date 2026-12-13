@@ -90,7 +90,13 @@ impl MaskWeights {
         self.deltas.iter().any(|d| super::local::uses(d, slots))
     }
     pub(crate) fn bytes(&self) -> usize {
-        self.data.len() + self.deltas.len() * super::local::LEN * 4
+        let n = self.deltas.len();
+        let packed = self
+            .data
+            .len()
+            .checked_div(n)
+            .map_or(0, |pixels| pixels * n.div_ceil(4) * 4);
+        self.data.len() + packed + n * super::local::LEN * 4
     }
     /// The same weights with the active masks' current slider values, which may have
     /// changed since the weights were made.

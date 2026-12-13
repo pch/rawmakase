@@ -2312,6 +2312,113 @@ fn slider_drag_defers_library_thumbnail_until_gesture_settles() -> anyhow::Resul
     let ai_off_refresh_id = e.preview.task.id();
     land(&mut e, ai_off_refresh_id, true);
 
+    // Case 6d: if a release-time thumbnail render reports `Event::Failed`, it
+    // must hand off to Library and clear `deferred_library_thumbnail` without
+    // re-scheduling a retry loop.
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .cache
+        .edited_requested
+        .clear();
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.54);
+    let drag_fail_id = e.preview.task.id();
+    land(&mut e, drag_fail_id, false);
+    e.release_gesture(g);
+    let fail_refresh_id = e.preview.task.id();
+    assert_eq!(e.preview.thumbnail_requested, Some(fail_refresh_id));
+    e.core
+        .tx
+        .send(Event::Failed {
+            id: fail_refresh_id,
+            task: worker::TaskKind::Render(worker::Pane::After),
+            error: "simulated failure".into(),
+        })
+        .unwrap();
+    e.events(&ctx);
+    assert_eq!(
+        e.preview.task.id(),
+        fail_refresh_id,
+        "failed release render must not re-schedule in a loop"
+    );
+    assert!(!e.preview.deferred_library_thumbnail);
+    assert!(
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .cache
+            .edited_requested
+            .contains_key(&photo),
+        "failed release render hands settled recipe to Library"
+    );
+
+    // Case 6e: leaving Before/After for the Library grid hands off a deferred
+    // thumbnail via `left_develop` using the settled recipe.
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .cache
+        .edited_requested
+        .clear();
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.58);
+    let drag_ba_id = e.preview.task.id();
+    land(&mut e, drag_ba_id, false);
+    e.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
+    e.release_gesture(g);
+    assert!(
+        e.preview.deferred_library_thumbnail,
+        "Before/After keeps deferred flag armed until leaving Develop"
+    );
+    e.core.module = crate::app::Module::Library;
+    e.left_develop();
+    assert!(!e.preview.deferred_library_thumbnail);
+    assert!(
+        e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .cache
+            .edited_requested
+            .contains_key(&photo),
+        "leaving Before/After for Library grid hands settled edit to Library"
+    );
+    e.view.compare = crate::app::develop::before_after::Compare::Off;
+    e.core.module = crate::app::Module::Develop;
+
+    // Case 6f: Undo while holding a zoomed drag must not publish the undone edit
+    // to Library before History restores the prior recipe.
+    let prior_recipe = e.core.document.edit.recipe().clone();
+    e.preview.library_thumbnail = Some(prior_recipe.clone());
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .cache
+        .edited_requested
+        .clear();
+    e.edit_gesture(g, HoldKind::Pointer, None, |r| r.contrast = 0.77);
+    let drag_undo_id = e.preview.task.id();
+    land(&mut e, drag_undo_id, false);
+    e.view.zoom.on = true;
+    assert!(e.preview.deferred_library_thumbnail);
+    assert!(e.command_history(false), "undo reverts the held drag");
+    assert_eq!(e.core.document.edit.recipe(), &prior_recipe);
+    assert!(
+        !e.core
+            .library
+            .as_ref()
+            .unwrap()
+            .cache
+            .edited_requested
+            .contains_key(&photo),
+        "undo returning to the already-thumbnailed recipe must not publish the undone edit"
+    );
+    assert!(!e.preview.deferred_library_thumbnail);
+    e.view.zoom.on = false;
+
     // Case 7: switching to another catalog photo mid-gesture via the real
     // `develop_catalog_photo` path (which runs `ready_for_catalog` -> `flush()`
     // before `load_raw`) schedules Library's background edited-thumbnail render

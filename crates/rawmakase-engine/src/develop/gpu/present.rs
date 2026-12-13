@@ -1810,19 +1810,22 @@ impl Processor {
             // Only dispatch to Rayon for large (1 MP+) full-frame readbacks like loupe
             // samples; small thumbnails (~640×427) copy in <0.1 ms single-threaded and
             // avoid global Rayon threadpool wake/contention latency.
+            // Borrow `&[u8]` explicitly so the slice is `Sync` on wasm32 WebGPU where
+            // `wgpu::BufferView` itself is `!Sync`.
+            let raw: &[u8] = &bytes;
             if tw_u * th_u >= 1_024 * 1024 {
                 use rayon::prelude::*;
                 rgb.par_chunks_exact_mut(dst_row).enumerate().for_each_init(
                     || vec![0u8; tw_u * 4],
                     |line, (y, out)| {
-                        let src = &bytes[y * row_u..y * row_u + tw_u * 4];
+                        let src = &raw[y * row_u..y * row_u + tw_u * 4];
                         strip_row(src, line, out);
                     },
                 );
             } else {
                 let mut line = vec![0u8; tw_u * 4];
                 for (y, out) in rgb.chunks_exact_mut(dst_row).enumerate() {
-                    let src = &bytes[y * row_u..y * row_u + tw_u * 4];
+                    let src = &raw[y * row_u..y * row_u + tw_u * 4];
                     strip_row(src, &mut line, out);
                 }
             }

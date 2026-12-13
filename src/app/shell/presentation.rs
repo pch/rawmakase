@@ -919,7 +919,8 @@ mod tests {
         );
         readback.unmap();
 
-        // Also test HDR Rgba16Float texture import + deferred retirement queue callback.
+        // Also test HDR Rgba16Float texture import with initialized half-float
+        // pixels, verified by sampling on ui_device + deferred retirement callback.
         let hdr_src = compute_device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Compute HDR preview"),
             size,
@@ -927,24 +928,145 @@ mod tests {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
+        const HDR_SAMPLES: [(f32, u16); 9] = [
+            (0.0, 0x0000),
+            (0.25, 0x3400),
+            (0.5, 0x3800),
+            (0.75, 0x3A00),
+            (1.0, 0x3C00),
+            (1.5, 0x3E00),
+            (2.0, 0x4000),
+            (3.0, 0x4200),
+            (4.0, 0x4400),
+        ];
+        let hdr_expected_f32: Vec<f32> = (0..(64 * 4 * 4))
+            .map(|i| HDR_SAMPLES[i % HDR_SAMPLES.len()].0)
+            .collect();
+        let hdr_bytes: Vec<u8> = (0..(64 * 4 * 4))
+            .flat_map(|i| HDR_SAMPLES[i % HDR_SAMPLES.len()].1.to_ne_bytes())
+            .collect();
+        compute_queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &hdr_src,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &hdr_bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(64 * 8),
+                rows_per_image: Some(4),
+            },
+            size,
+        );
+        let hdr_write_sub = compute_queue.submit([]);
+        compute_device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(hdr_write_sub),
+                timeout: Some(std::time::Duration::from_secs(5)),
+            })
+            .unwrap();
         let hdr_imported = import_metal_texture(&ui_device, &hdr_src)
             .expect("Rgba16Float HDR texture must import zero-copy");
-        let _hdr_view = hdr_imported.create_view(&Default::default());
+        let hdr_view = hdr_imported.create_view(&Default::default());
+        let hdr_shader = ui_device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Read imported HDR Metal texture"),
+            source: wgpu::ShaderSource::Wgsl(
+                r#"
+                @group(0) @binding(0) var src_tex: texture_2d<f32>;
+                @group(0) @binding(1) var<storage, read_write> dst: array<vec4<f32>>;
+                @compute @workgroup_size(8, 4, 1)
+                fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+                    let dims = textureDimensions(src_tex);
+                    if (gid.x >= dims.x || gid.y >= dims.y) { return; }
+                    dst[gid.y * dims.x + gid.x] = textureLoad(src_tex, vec2<u32>(gid.xy), 0);
+                }
+                "#
+                .into(),
+            ),
+        });
+        let hdr_pipeline = ui_device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Read imported HDR Metal texture pipeline"),
+            layout: None,
+            module: &hdr_shader,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let hdr_out_size = (hdr_expected_f32.len() * 4) as u64;
+        let hdr_out = ui_device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("UI HDR sampled pixels"),
+            size: hdr_out_size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let hdr_readback = ui_device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("UI HDR readback"),
+            size: hdr_out_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let hdr_bg = ui_device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("UI sample imported HDR bind group"),
+            layout: &hdr_pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&hdr_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: hdr_out.as_entire_binding(),
+                },
+            ],
+        });
+        let mut hdr_enc = ui_device.create_command_encoder(&Default::default());
+        {
+            let mut pass = hdr_enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&hdr_pipeline);
+            pass.set_bind_group(0, &hdr_bg, &[]);
+            pass.dispatch_workgroups(size.width.div_ceil(8), size.height.div_ceil(4), 1);
+        }
+        hdr_enc.copy_buffer_to_buffer(&hdr_out, 0, &hdr_readback, 0, hdr_out_size);
         let retired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let retired_flag = Arc::clone(&retired);
+        let ui_sub = ui_queue.submit([hdr_enc.finish()]);
         ui_queue.on_submitted_work_done(move || {
             retired_flag.store(true, std::sync::atomic::Ordering::Release);
         });
-        let ui_sub = ui_queue.submit([]);
+        let (hdr_tx, hdr_rx) = std::sync::mpsc::channel();
+        hdr_readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| {
+                let _ = hdr_tx.send(r);
+            });
         ui_device
             .poll(wgpu::PollType::Wait {
                 submission_index: Some(ui_sub),
                 timeout: Some(std::time::Duration::from_secs(5)),
             })
             .unwrap();
+        hdr_rx.recv().unwrap().unwrap();
+        let got_hdr: Vec<f32> = hdr_readback
+            .slice(..)
+            .get_mapped_range()
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| f32::from_ne_bytes(c))
+            .collect();
+        assert_eq!(
+            got_hdr, hdr_expected_f32,
+            "ui_device must sample the exact half-float HDR pixels written on compute_device"
+        );
+        hdr_readback.unmap();
         assert!(retired.load(std::sync::atomic::Ordering::Acquire));
     }
 }
