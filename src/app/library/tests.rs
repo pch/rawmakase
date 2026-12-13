@@ -8608,6 +8608,45 @@ fn compare_asks_for_one_to_one_previews_while_magnifying() -> Result<()> {
     Ok(())
 }
 
+/// A 1:1 preview whose build was stopped is asked for again when Compare
+/// opens with the magnifier on, as turning the magnifier on in Compare
+/// does, though it was on as Compare was left.
+#[test]
+fn compare_asks_again_for_one_to_one_previews_when_reopened_magnifying() -> Result<()> {
+    let (_directory, mut library) = library_of(&["a.RAF", "b.RAF"])?;
+    let ids = ids_of(&library);
+    library.select(Some(ids[0]));
+    library.open_compare();
+    let ctx = egui::Context::default();
+    let mut zoom = crate::app::view::navigator::Zoom::default();
+    let mut magnifier = crate::app::view::magnifier::Magnifier::default();
+    magnifier.on = true;
+    let mut frame = |library: &mut Library| {
+        ctx.run_ui(Default::default(), |ui| {
+            library.grid(
+                ui,
+                &mut zoom,
+                true,
+                Some(&mut magnifier),
+                Default::default(),
+                Default::default(),
+            );
+        })
+        .textures_delta
+        .clear();
+    };
+    frame(&mut library);
+    let path = library.photo(ids[0]).expect("the photo").path.clone();
+    let stopped = (ids[0], path, "identity".to_owned());
+    library.ui.compare.asked.insert(stopped.clone());
+    library.close_compare();
+    frame(&mut library);
+    library.open_compare();
+    frame(&mut library);
+    assert!(!library.ui.compare.asked.contains(&stopped));
+    Ok(())
+}
+
 /// While a RAW's 1:1 preview is being built, Compare's magnifier reads the
 /// camera's embedded preview instead, at its own size and through the
 /// edit's crop, so the lens shows at once; once the 1:1 preview is stored,
@@ -8694,7 +8733,7 @@ fn compare_magnifies_a_raw_s_camera_preview_while_its_one_to_one_preview_builds(
                 path,
                 identity: "edit".into(),
                 stored,
-                framing: framing(id),
+                framing: Some(framing(id)),
                 dimensions: None,
             };
             library.set_compare_one_to_one(id, found, true);
@@ -8775,7 +8814,7 @@ fn compare_magnifies_a_raw_s_camera_preview_while_its_one_to_one_preview_builds(
     // As the editor finds it after the edit: at the same stamp here, so
     // nothing in between lets the old preview go.
     let mut again = library.ui.compare.one_to_one[&ids[0]].clone();
-    again.framing = turning(ids[0]);
+    again.framing = Some(turning(ids[0]));
     library.set_compare_one_to_one(ids[0], again, true);
     frame(&mut library, over, false);
     let pane = &library.ui.compare.panes[Side::Select as usize];
@@ -8939,11 +8978,11 @@ fn compare_s_lens_follows_the_camera_s_thumbnail_until_the_edit_is_drawn() -> Re
             path,
             identity: "edit".into(),
             stored: false,
-            framing: if id == ids[0] {
+            framing: Some(if id == ids[0] {
                 framing
             } else {
                 Framing::default()
-            },
+            }),
             dimensions: None,
         };
         library.set_compare_one_to_one(id, found, true);

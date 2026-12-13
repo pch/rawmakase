@@ -1666,3 +1666,22 @@ fn compare_reports_building_on_the_frame_it_queues_a_one_to_one_preview() {
         "compare.building must be true right after compare_one_to_one queues a build"
     );
 }
+
+/// The camera's preview stands in for a RAW's 1:1 preview framed as its
+/// edit frames it: not at all with the raw defaults; and not in place of a
+/// Lightroom edit, whose crop and turn aren't worked out without the RAW's
+/// metadata, so that the lens never maps the whole preview onto a cropped
+/// thumbnail.
+#[test]
+fn a_lightroom_edit_leaves_the_camera_preview_unframed() {
+    let raw = Path::new("photo.RAF");
+    let none = EditRecord::default();
+    assert_eq!(stand_in_framing(&none, raw), Some(Framing::default()));
+    let lightroom = EditRecord {
+        lightroom: Some("s = { CropLeft = 0.5 }".into()),
+        ..Default::default()
+    };
+    assert_eq!(stand_in_framing(&lightroom, raw), None);
+    let jpeg = Path::new("photo.jpg");
+    assert_eq!(stand_in_framing(&lightroom, jpeg), Some(Framing::default()));
+}

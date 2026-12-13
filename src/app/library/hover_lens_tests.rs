@@ -148,7 +148,7 @@ fn found(library: &mut Library, framing: Framing, stored: bool) {
             path,
             identity: "edit".into(),
             stored,
-            framing,
+            framing: Some(framing),
             dimensions: None,
         },
     );
@@ -234,10 +234,10 @@ fn the_grid_magnifies_a_raw_s_camera_preview_through_its_crop() -> Result<()> {
         ..Turn::default()
     };
     let mut again = library.ui.hover_lens.found_for_tests(ids[0]).unwrap();
-    again.framing = Framing {
+    again.framing = Some(Framing {
         turn: turned,
         ..Framing::default()
-    };
+    });
     library.set_hover_one_to_one(ids[0], again);
     frames.frame(&mut library, over);
     let regions = &library.ui.hover_lens.regions;
@@ -288,7 +288,7 @@ fn the_grid_magnifies_a_raw_s_camera_preview_through_its_crop() -> Result<()> {
         path,
         identity: "edit".into(),
         stored: false,
-        framing: Framing::default(),
+        framing: Some(Framing::default()),
         dimensions: None,
     };
     library.set_hover_one_to_one(id, older);

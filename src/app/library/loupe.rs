@@ -712,7 +712,9 @@ impl<
         let strip_point = parked
             .then(|| self.hover_lens_point_on(ui, photo.id))
             .flatten();
+        let people = self.finds_people();
         let lib_ui = &mut *self.ui;
+        let read_failed = matches!(lib_ui.loupe.state, State::Failed(_));
         let regions = &mut lib_ui.loupe.regions;
         let gpu = &mut lib_ui.gpu;
         let own_region = regions.photo == Some(photo.id);
@@ -843,8 +845,13 @@ impl<
                         crate::app::view::magnifier::paint_lens(ui, &lens, sharp, preview, size);
                     }
                 }
+                // A photo that couldn't be read has nothing to wait for, unless
+                // a zoomed region still to come brings its size.
+                None if read_failed && !regions.pending() => {
+                    magnifier.empty(ui, rect, minimap, people);
+                }
                 None => {
-                    magnifier.wait(ui, rect, minimap);
+                    magnifier.wait(ui, rect, minimap, people);
                 }
             }
         }

@@ -10,8 +10,9 @@
 //! the header alone can't be read), and its edit is resolved as the render's
 //! was: its saved edit, else its Lightroom edit, else the raw defaults. That
 //! happens on a thread of its own, once for each render, which its preview
-//! identity names; the last few are kept. Nothing is written: the catalog and
-//! the preview cache stay as they were.
+//! identity names; the last few are kept, and one whose photo or edit couldn't
+//! be read is worked out again after a while ([`UNREADABLE_FOR`]). Nothing is
+//! written: the catalog and the preview cache stay as they were.
 //!
 //! A file saved again at its path keeps its renders' identities, so its
 //! geometry is forgotten ([`Placing::renew`]) and worked out again, and an
@@ -39,6 +40,10 @@ const KEPT: usize = 16;
 /// Photos worked out at once: the grid's, and Compare's two. A newer one
 /// takes the place of the oldest waiting.
 const LANES: usize = 3;
+/// How long a render whose photo or edit couldn't be read is answered so
+/// before it is worked out again: its file may have been out of reach for a
+/// while, as on a volume unplugged and plugged back in.
+const UNREADABLE_FOR: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Why faces can't be placed on a render whose edit still needs the photo's
 /// pixels measured (a copied Straighten Auto, or Upright without its
@@ -100,10 +105,13 @@ struct Stamped {
 pub struct Placing {
     worker: Latest<Stamped>,
     done: Receiver<(Wanted, u64, Placed)>,
-    /// Answers, newest last.
-    kept: VecDeque<(Wanted, Placed)>,
-    /// Submitted and not yet answered.
-    asked: Vec<Wanted>,
+    /// Answers, newest last, with when an [`UNREADABLE`] one is worked out
+    /// again.
+    kept: VecDeque<(Wanted, Placed, Option<std::time::Instant>)>,
+    /// Submitted and not yet answered, with the count of renewals each was
+    /// submitted after: a job replaced before it ran is told from a later
+    /// one for the same render.
+    asked: Vec<(Wanted, u64)>,
     /// Looked up by a view and neither answered nor asked, for the editor to
     /// capture and submit ([`Self::take_wants`]).
     wants: Vec<Wanted>,
@@ -113,6 +121,8 @@ pub struct Placing {
     /// Each file saved again, with the count of renewals after it was: an
     /// answer for it from a job submitted before is dropped.
     renewed: Vec<(PathBuf, u64)>,
+    /// How long an [`UNREADABLE`] answer is kept: [`UNREADABLE_FOR`].
+    unreadable_for: std::time::Duration,
 }
 
 impl Placing {
@@ -146,17 +156,26 @@ impl Placing {
             lane: 0,
             renewals: 0,
             renewed: Vec::new(),
+            unreadable_for: UNREADABLE_FOR,
         }
+    }
+
+    /// Whether render `wanted` is submitted and not yet answered.
+    fn is_asked(&self, wanted: &Wanted) -> bool {
+        self.asked.iter().any(|(w, _)| w == wanted)
     }
 
     /// The geometry of render `wanted`, once worked out; until then `None`,
     /// and it is wanted.
     pub fn get(&mut self, wanted: &Wanted) -> Option<Placed> {
         self.poll();
-        if let Some((_, placed)) = self.kept.iter().find(|(w, _)| w == wanted) {
+        let now = std::time::Instant::now();
+        self.kept
+            .retain(|(w, _, again)| w != wanted || again.is_none_or(|at| at > now));
+        if let Some((_, placed, _)) = self.kept.iter().find(|(w, ..)| w == wanted) {
             return Some(placed.clone());
         }
-        if !self.asked.contains(wanted) && !self.wants.contains(wanted) {
+        if !self.is_asked(wanted) && !self.wants.contains(wanted) {
             self.wants.push(wanted.clone());
         }
         None
@@ -170,15 +189,16 @@ impl Placing {
     /// Works out `job`'s render. A job still waiting in its lane gives way, and
     /// is wanted again the next time a view looks it up.
     pub fn submit(&mut self, job: Job) {
-        if self.asked.contains(&job.wanted) {
+        if self.is_asked(&job.wanted) {
             return;
         }
-        self.asked.push(job.wanted.clone());
+        let renewals = self.renewals;
+        self.asked.push((job.wanted.clone(), renewals));
         let lane = self.lane;
         self.lane = (self.lane + 1) % LANES;
-        let renewals = self.renewals;
         if let Some(replaced) = self.worker.submit_to(lane, Stamped { job, renewals }) {
-            self.asked.retain(|w| *w != replaced.job.wanted);
+            let replaced = (replaced.job.wanted, replaced.renewals);
+            self.asked.retain(|asked| *asked != replaced);
         }
     }
 
@@ -189,8 +209,8 @@ impl Placing {
         self.renewals += 1;
         self.renewed.retain(|(p, _)| p != path);
         self.renewed.push((path.to_path_buf(), self.renewals));
-        self.kept.retain(|(w, _)| w.path != path);
-        self.asked.retain(|w| w.path != path);
+        self.kept.retain(|(w, ..)| w.path != path);
+        self.asked.retain(|(w, _)| w.path != path);
         self.wants.retain(|w| w.path != path);
     }
 
@@ -204,9 +224,11 @@ impl Placing {
             if before_renewal {
                 continue;
             }
-            self.asked.retain(|w| *w != wanted);
-            self.kept.retain(|(w, _)| *w != wanted);
-            self.kept.push_back((wanted, placed));
+            self.asked.retain(|(w, _)| *w != wanted);
+            self.kept.retain(|(w, ..)| *w != wanted);
+            let again = matches!(placed, Placed::Unplaced(UNREADABLE))
+                .then(|| std::time::Instant::now() + self.unreadable_for);
+            self.kept.push_back((wanted, placed, again));
             while self.kept.len() > KEPT {
                 self.kept.pop_front();
             }
@@ -354,6 +376,77 @@ mod tests {
             answer(&mut placing, &wanted),
             Placed::Unplaced(UNREADABLE)
         ));
+        placing.stop();
+    }
+
+    /// A render whose file couldn't be read, as on a volume unplugged for a
+    /// while, is worked out again once its answer has been kept a while; an
+    /// edit that needs measuring is kept until its inputs change.
+    #[test]
+    fn an_unreadable_render_is_worked_out_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let mut placing = Placing::with(Arc::new(|| {}), |_| {
+            match READS.fetch_add(1, Ordering::SeqCst) {
+                0 => anyhow::bail!("out of reach"),
+                _ => Ok(None),
+            }
+        });
+        placing.unreadable_for = Duration::from_millis(300);
+        let wanted = job(1).wanted;
+        placing.get(&wanted);
+        placing.submit(job(1));
+        assert!(matches!(
+            answer(&mut placing, &wanted),
+            Placed::Unplaced(UNREADABLE)
+        ));
+        placing.take_wants();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(placing.get(&wanted).is_none());
+        assert_eq!(placing.take_wants(), std::slice::from_ref(&wanted));
+        placing.submit(job(1));
+        assert!(matches!(
+            answer(&mut placing, &wanted),
+            Placed::Unplaced(NOT_MEASURED)
+        ));
+        assert!(placing.get(&wanted).is_some());
+        assert!(placing.take_wants().is_empty());
+        placing.stop();
+    }
+
+    /// A job from before its file was saved again, replaced while it waits,
+    /// leaves the job submitted since for the same render asked: it isn't
+    /// wanted, and read, twice.
+    #[test]
+    fn a_replaced_job_leaves_a_later_one_for_its_render_asked() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static GATE: Mutex<()> = Mutex::new(());
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let gate = GATE.lock().unwrap();
+        let mut placing = Placing::with(Arc::new(|| {}), |_| {
+            READS.fetch_add(1, Ordering::SeqCst);
+            let _open = GATE.lock().unwrap();
+            Ok(None)
+        });
+        // The thread is held on a first photo, so the rest wait in their
+        // lanes.
+        placing.submit(job(9));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while READS.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "never read");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let wanted = job(1).wanted;
+        placing.submit(job(1));
+        placing.renew(&wanted.path);
+        placing.submit(job(1));
+        placing.submit(job(2));
+        // Into the lane of the job from before the file was saved again.
+        placing.submit(job(3));
+        assert!(placing.get(&wanted).is_none());
+        assert!(placing.take_wants().is_empty());
+        drop(gate);
         placing.stop();
     }
 

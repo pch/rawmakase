@@ -243,6 +243,10 @@ pub(in crate::app) struct Eye {
     pub(in crate::app) at: [f32; 2],
     /// The face's width, as a fraction of the photo's width on the screen.
     pub(in crate::app) face: f32,
+    /// The face's id in the catalog. The face chosen on a photo is kept by
+    /// it, as its place among the others can change when the edit flips or
+    /// crops the photo.
+    pub(in crate::app) id: i64,
 }
 impl Eyes {
     /// Whether the menu offers Track Eyes.
@@ -257,10 +261,17 @@ impl Eyes {
                 photo,
                 at: at
                     .into_iter()
-                    .map(|Eye { at: [x, y], face }| Eye {
-                        at: [l + x * (r - l), t + y * (b - t)],
-                        face: face * (r - l),
-                    })
+                    .map(
+                        |Eye {
+                             at: [x, y],
+                             face,
+                             id,
+                         }| Eye {
+                            at: [l + x * (r - l), t + y * (b - t)],
+                            face: face * (r - l),
+                            id,
+                        },
+                    )
                     .collect(),
                 main,
             },
@@ -308,10 +319,10 @@ pub(in crate::app) struct Magnifier {
     /// it showed no face.
     fitted: Option<usize>,
     /// The face Track Eyes shows, of each of the last two photos it showed
-    /// one of (Compare shows two), the latest first: an index into
-    /// [`Eyes::Found`]'s, chosen by the arrows on the loupe's rim. A photo
-    /// with none chosen shows its main subject's.
-    faces: [Option<(u64, usize)>; 2],
+    /// one of (Compare shows two), the latest first: its [`Eye::id`], chosen
+    /// by the arrows on the loupe's rim. A photo with none chosen, or whose
+    /// chosen face its view no longer shows, shows its main subject's.
+    faces: [Option<(u64, i64)>; 2],
     /// Where on the photo the loupe parked with Track Pointer last saw the
     /// pointer, as a fraction of the photo's width and height: it keeps
     /// showing that point while the pointer is off the photo, and as the
@@ -449,8 +460,7 @@ impl Magnifier {
         };
         let chosen = self.faces.iter().flatten().find(|(p, _)| p == photo);
         let index = chosen
-            .map(|(_, i)| *i)
-            .filter(|i| *i < at.len())
+            .and_then(|(_, id)| at.iter().position(|eye| eye.id == *id))
             .unwrap_or(*main);
         Some((index, *at.get(index)?))
     }
@@ -464,7 +474,7 @@ impl Magnifier {
         if self.faces[0].is_none_or(|(p, _)| p != *photo) {
             self.faces[1] = self.faces[0];
         }
-        self.faces[0] = Some((*photo, index));
+        self.faces[0] = Some((*photo, at[index].id));
     }
     /// The level the lens shows over a view drawn at `view` screen pixels per
     /// image pixel.
@@ -613,16 +623,18 @@ impl Magnifier {
     /// nothing yet to magnify or no size to magnify it by: it stays where it
     /// is, as the app's controls do, and only its glass waits, empty, with a
     /// spinner. It takes the pointer as it always does, to be moved, resized
-    /// or have its menu opened, and names the level it last showed. Where it
-    /// is drawn; nothing for the lens that follows the pointer, which shows
-    /// only over a photo.
+    /// or have its menu opened, and names the level it last showed. Its menu
+    /// offers Track Eyes when `people`, the catalog finding people in the
+    /// photo. Where it is drawn; nothing for the lens that follows the
+    /// pointer, which shows only over a photo.
     pub(in crate::app) fn wait(
         &mut self,
         ui: &egui::Ui,
         view: Rect,
         minimap: Corner,
+        people: bool,
     ) -> Option<Placed> {
-        self.empty_glass(ui, view, minimap, true)
+        self.empty_glass(ui, view, minimap, people, true)
     }
     /// The parked loupe in `view` with an empty glass, as [`Self::wait`]
     /// without its spinner: over a photo in the filmstrip it has nothing of
@@ -632,14 +644,16 @@ impl Magnifier {
         ui: &egui::Ui,
         view: Rect,
         minimap: Corner,
+        people: bool,
     ) -> Option<Placed> {
-        self.empty_glass(ui, view, minimap, false)
+        self.empty_glass(ui, view, minimap, people, false)
     }
     fn empty_glass(
         &mut self,
         ui: &egui::Ui,
         view: Rect,
         minimap: Corner,
+        people: bool,
         spinner: bool,
     ) -> Option<Placed> {
         if self.follows() {
@@ -659,7 +673,7 @@ impl Magnifier {
             view,
             scale,
             minimap,
-            &Eyes::Unread,
+            if people { &Eyes::Unread } else { &Eyes::Off },
         );
         self.fitted = fitted;
         paint_waiting(ui, &placed, level, spinner);
@@ -1075,6 +1089,15 @@ impl Parts {
     }
 }
 
+/// Where the parked loupe reads the wheel; see [`Placed::wheel_area`].
+#[derive(Clone, Copy, Debug)]
+pub(in crate::app) struct WheelArea([Rect; 5]);
+impl WheelArea {
+    pub(in crate::app) fn contains(&self, p: Pos2) -> bool {
+        self.0.iter().any(|r| r.contains(p))
+    }
+}
+
 /// Where the lens is this frame and how it is drawn; see [`Magnifier::place`].
 pub(in crate::app) struct Placed {
     /// Where the glass is drawn.
@@ -1166,6 +1189,16 @@ impl Placed {
     /// The square the glass and its bezel fill.
     pub(in crate::app) fn bounds(&self) -> Rect {
         Rect::from_center_size(self.centre, Vec2::splat(2. * (self.radius + BEZEL)))
+    }
+    /// Where the parked loupe reads the wheel: its body, grip and level, as
+    /// far as they are in its view. The view under it leaves the wheel to the
+    /// loupe there alone; in the corners of [`Self::bounds`] outside the
+    /// glass, the view scrolls.
+    pub(in crate::app) fn wheel_area(&self) -> WheelArea {
+        let parts = Parts::new(self.centre, self.radius);
+        let view = self.parked.unwrap_or(Rect::EVERYTHING);
+        let [a, b, c] = parts.body;
+        WheelArea([a, b, c, parts.grip, parts.badge].map(|r| r.intersect(view)))
     }
     /// The lens that follows the pointer with its glass, bezel and heel
     /// moved inside `bounds`, as the window, where even the side of the
@@ -1310,8 +1343,8 @@ pub(in crate::app) struct MagnifierPreview {
     pending: Option<[u32; 4]>,
     /// The pending render is for a lens below 1×. A GPU texture's sampler
     /// filters both ways alike, so it is sampled smoothly then, and as hard
-    /// pixels otherwise ([`TEXELS`]); the level's region differs, so a change
-    /// of level renders again.
+    /// pixels otherwise ([`TEXELS`]). Crossing 1× renders again, whether or
+    /// not the level's region changes.
     minified: bool,
     submitted: Option<MagnifierJob>,
 }
@@ -1972,6 +2005,12 @@ impl Editor {
     fn magnifier_finds_eyes(&mut self) -> bool {
         self.library_host().is_some_and(|mut l| l.finds_people())
     }
+    /// Whether the parked loupe's menu offers Track Eyes over the photo open
+    /// in Develop while it loads: as it will once it has, for a photo of the
+    /// catalog while it finds people ([`Self::develop_magnifier_eyes`]).
+    pub(in crate::app) fn magnifier_offers_eyes(&mut self) -> bool {
+        self.core.document.catalog_photo.is_some() && self.magnifier_finds_eyes()
+    }
     /// Why the magnifier can't be used now, if it can't: it reads full-resolution
     /// pixels (the edit's, or in the Library's Loupe the file's or an offline RAW's
     /// 1:1 preview), at any zoom.
@@ -2123,7 +2162,8 @@ impl Editor {
         }
         let Some(image) = self.core.document.full().cloned() else {
             // The next photo's preview shows before its image is decoded.
-            self.view.magnifier.wait(ui, view, minimap);
+            let people = self.magnifier_offers_eyes();
+            self.view.magnifier.wait(ui, view, minimap, people);
             return;
         };
         let recipe = self.effective_recipe();
@@ -2213,7 +2253,11 @@ impl Editor {
             monitor: self.view.display_profile(),
             clipping: self.view.clipping.overlay(),
         };
-        if self.preview.magnifier.submitted.as_ref() == Some(&job) {
+        // A GPU render is presented with the sampler of its level's side of
+        // 1×, so crossing it renders again, though the region is the same
+        // where it is the whole photo.
+        let magnifier = &self.preview.magnifier;
+        if magnifier.submitted.as_ref() == Some(&job) && magnifier.minified == minified {
             return;
         }
         let magnifier = &mut self.preview.magnifier;
@@ -2315,10 +2359,34 @@ mod tests {
 
     /// Found eyes at `at`, each of a face a quarter of the photo wide.
     fn found(at: &[[f32; 2]]) -> Vec<Eye> {
-        at.iter().map(|&at| Eye { at, face: 0.25 }).collect()
+        (0..)
+            .zip(at)
+            .map(|(id, &at)| Eye { at, face: 0.25, id })
+            .collect()
     }
     use crate::app::develop::state::Tool;
     use crate::camera_data::Metadata;
+
+    /// The face chosen with the arrows is kept by its id: flipping the photo
+    /// reverses the faces' left-to-right order, and the loupe still shows the
+    /// person chosen. A chosen face the view no longer shows gives way to the
+    /// main subject's.
+    #[test]
+    fn the_face_chosen_stays_chosen_as_the_faces_reorder() {
+        let mut m = Magnifier::default();
+        let eyes = |at: Vec<Eye>| Eyes::Found {
+            photo: 1,
+            at,
+            main: 0,
+        };
+        let faces = found(&[[0.2, 0.5], [0.8, 0.5]]);
+        m.step_face(&eyes(faces.clone()), 1);
+        let chosen = |m: &Magnifier, e: &Eyes| m.face(e).map(|(_, eye)| eye.id);
+        assert_eq!(chosen(&m, &eyes(faces.clone())), Some(1));
+        let flipped: Vec<Eye> = faces.iter().rev().copied().collect();
+        assert_eq!(chosen(&m, &eyes(flipped)), Some(1), "the same person");
+        assert_eq!(chosen(&m, &eyes(faces[..1].to_vec())), Some(0));
+    }
 
     /// An editor in Develop with an 800-pixel square photo open, its preview
     /// drawn.
@@ -2427,6 +2495,60 @@ mod tests {
         // Off, what it showed is dropped.
         editor.toggle_magnifier();
         assert!(editor.preview.magnifier.texture.is_none());
+    }
+
+    /// The parked loupe reads the wheel over its glass and heel, and leaves
+    /// it to the view in the corners of its square outside them, as the grid
+    /// scrolls there.
+    #[test]
+    fn the_parked_loupe_reads_the_wheel_over_its_glass_alone() {
+        let ctx = egui::Context::default();
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 400.));
+        let mut m = Magnifier {
+            on: true,
+            modes: [Mode::Parked; Screen::COUNT],
+            at: Some([0.5, 0.5]),
+            ..Default::default()
+        };
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(view),
+                ..Default::default()
+            },
+            |ui| {
+                let placed = m
+                    .place(ui, None, view, view, 1., Corner::default(), &Eyes::Off)
+                    .expect("parked");
+                let wheel = placed.wheel_area();
+                let square = placed.bounds();
+                assert!(wheel.contains(square.center()));
+                assert!(wheel.contains(square.right_bottom() - Vec2::splat(4.)));
+                assert!(!wheel.contains(square.left_top() + Vec2::splat(4.)));
+            },
+        )
+        .textures_delta
+        .clear();
+    }
+
+    /// Crossing 1× renders the region again, though it is the same, the
+    /// whole of a small photo: a GPU render is presented with the sampler of
+    /// its side of 1×, smooth below and hard pixels above.
+    #[test]
+    fn crossing_one_to_one_renders_the_same_region_again() {
+        let ctx = egui::Context::default();
+        let mut editor = developing(&ctx);
+        let image = editor.core.document.full().cloned().expect("the photo");
+        let whole = [0, 0, 800, 800];
+        let schedule = |editor: &mut Editor, minified| {
+            let recipe = Recipe::default();
+            editor.schedule_magnifier(image.clone(), recipe, whole, minified, 800);
+            editor.preview.magnifier.task.id()
+        };
+        let below = schedule(&mut editor, true);
+        assert_eq!(schedule(&mut editor, true), below, "nothing new to render");
+        let above = schedule(&mut editor, false);
+        assert_ne!(above, below);
+        assert!(!editor.preview.magnifier.minified);
     }
 
     /// The lens shows its rendered region's pixels as hard squares, as the
@@ -3244,6 +3366,7 @@ mod tests {
                 at: vec![Eye {
                     at: [0.5, 0.5],
                     face,
+                    id: 0,
                 }],
                 main: 0,
             };
@@ -3317,6 +3440,7 @@ mod tests {
             at: vec![Eye {
                 at: [0.75, 0.5],
                 face: 0.3,
+                id: 0,
             }],
             main: 0,
         };
@@ -3504,9 +3628,9 @@ mod tests {
                         ui.painter().image(texture, photo, uv, Color32::WHITE);
                         let view = ui.max_rect();
                         if spinner {
-                            e.view.magnifier.wait(ui, view, Corner::default());
+                            e.view.magnifier.wait(ui, view, Corner::default(), false);
                         } else {
-                            e.view.magnifier.empty(ui, view, Corner::default());
+                            e.view.magnifier.empty(ui, view, Corner::default(), false);
                         }
                     });
                 },
@@ -3646,6 +3770,7 @@ mod tests {
             at: vec![Eye {
                 at: [0.7, 0.375],
                 face: 1.,
+                id: 0,
             }],
             main: 0,
         };

@@ -222,8 +222,9 @@ pub(in crate::app) struct OneToOne {
     /// Built, for that edit, and kept in the preview cache.
     pub stored: bool,
     /// How that edit frames the photo, which the camera's preview follows
-    /// while the 1:1 preview is built.
-    pub framing: Framing,
+    /// while the 1:1 preview is built. None where that isn't known (a
+    /// Lightroom edit's): the camera's preview doesn't stand in then.
+    pub framing: Option<Framing>,
     /// The photo's size as the camera shows it, before its edit
     /// (`PhotoInfo::dimensions`), when known.
     pub dimensions: Option<[u32; 2]>,
@@ -260,7 +261,9 @@ pub(super) struct Compare {
     /// The side dragged this frame, whose pan a linked side takes.
     dragged: Option<Side>,
     /// The magnifier was on as Compare was last drawn: both photos' 1:1
-    /// pixels are read, as when zoomed in.
+    /// pixels are read, as when zoomed in. Off once Compare is left, so that
+    /// coming back with the magnifier on asks for them again, as turning it
+    /// on does.
     magnifying: bool,
     /// The parked loupe tracking the pointer or an eye: the side it shows,
     /// the active side when it last looked, so that a newly active photo
@@ -376,6 +379,7 @@ impl super::LibraryUi {
     /// Lets go of Compare's 1:1 pixels and their textures.
     pub(super) fn release_compare(&mut self) {
         self.compare.release();
+        self.compare.magnifying = false;
         for (i, pane) in self.compare.panes.iter().enumerate() {
             self.gpu.prune_compare_zoom(i, &pane.regions);
         }
@@ -1060,9 +1064,12 @@ impl<
                     Err(Some(format!("No 1:1 preview: {again} to build it")))
                 }
                 Some(found) => {
-                    if magnifying && crate::storage::is_raw(&photo.path) {
+                    if magnifying
+                        && crate::storage::is_raw(&photo.path)
+                        && let Some(framing) = found.framing
+                    {
                         stand_in = Some(StandIn {
-                            framing: found.framing,
+                            framing,
                             dimensions: found.dimensions,
                         });
                     }
@@ -1263,6 +1270,7 @@ impl<
                 self.library_magnifier_eyes(magnifier.tracks_eyes(), id, at, shows)
             })
             .unwrap_or_default();
+        let people = self.finds_people();
         let lib_ui = &mut *self.ui;
         let compare = &mut lib_ui.compare;
         let linked = !compare.unlinked;
@@ -1323,9 +1331,9 @@ impl<
             let drawn = match (&pane.lens, pane.scale) {
                 // Until its faces are placed through its edit, the loupe
                 // waits as while the photo loads.
-                (Some(_), Some(_)) if eyes == Eyes::Placing => {
-                    magnifier.wait(ui, room, minimap).map(|p| p.bounds())
-                }
+                (Some(_), Some(_)) if eyes == Eyes::Placing => magnifier
+                    .wait(ui, room, minimap, people)
+                    .map(|p| p.bounds()),
                 (Some(lens), Some(scale)) => {
                     let area = lens.area;
                     let hover = ctx
@@ -1337,10 +1345,12 @@ impl<
                 }
                 // Until the photo's size is read, the loupe stays where it
                 // was, and only its glass waits.
-                (Some(_), None) if waits => magnifier.wait(ui, room, minimap).map(|p| p.bounds()),
-                (Some(_), None) | (None, _) => {
-                    magnifier.empty(ui, room, minimap).map(|p| p.bounds())
-                }
+                (Some(_), None) if waits => magnifier
+                    .wait(ui, room, minimap, people)
+                    .map(|p| p.bounds()),
+                (Some(_), None) | (None, _) => magnifier
+                    .empty(ui, room, minimap, people)
+                    .map(|p| p.bounds()),
             };
             compare.parked.2 = drawn;
         } else {
@@ -1441,6 +1451,9 @@ impl<
             };
         }
         let compare = &mut self.ui.compare;
+        // A pane with no photo, as with nothing else to compare, has nothing
+        // to track: the loupe keeps showing the photo it showed.
+        let shown = [compare.select.is_some(), compare.candidate.is_some()];
         let (kept, active, loupe) = &mut compare.parked;
         if *active != compare.active {
             *active = compare.active;
@@ -1453,7 +1466,7 @@ impl<
         if let Some(side) = pointer.and_then(|p| {
             [Side::Select, Side::Candidate].into_iter().find(|side| {
                 let pane = panes[side.index()];
-                pane.contains(p) && ui.rect_contains_pointer(pane)
+                shown[side.index()] && pane.contains(p) && ui.rect_contains_pointer(pane)
             })
         }) {
             *kept = side;
@@ -1507,15 +1520,20 @@ fn focus_lock(ui: &mut egui::Ui, linked: bool) -> egui::Response {
 impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target = super::LibraryUi>>
     super::LibraryHost<C, U>
 {
-    /// The active photo's zoom, in screen pixels per image pixel, as the
-    /// magnifier measures it, else the other's: the toolbar names its level
-    /// by it. None until either photo's 1:1 size is known.
+    /// The zoom, in screen pixels per image pixel, as the magnifier measures
+    /// it, of the photo the parked loupe shows, or with no loupe parked, of
+    /// the active photo; else the other's. The toolbar names its level by it,
+    /// and its menu chooses one at it. None until either photo's 1:1 size is
+    /// known.
     pub(in crate::app) fn compare_magnifier_view(&self) -> Option<f32> {
         let compare = &self.ui.compare;
-        let active = compare.active;
-        compare.panes[active.index()]
+        let side = match compare.parked {
+            (shown, _, Some(_)) => shown,
+            _ => compare.active,
+        };
+        compare.panes[side.index()]
             .scale
-            .or(compare.panes[active.other().index()].scale)
+            .or(compare.panes[side.other().index()].scale)
     }
     /// Compare's select and candidate, and which is active, for the keyboard
     /// shortcut pins.

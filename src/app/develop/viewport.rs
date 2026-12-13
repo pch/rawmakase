@@ -456,13 +456,20 @@ impl Editor {
             self.loading_placeholder(ui, whole);
             // The reference's points still work while the photo loads.
             self.reference_sample_points(ui);
-            // The parked loupe stays where it was, as the photo it shows loads.
+            // The parked loupe stays where it was, as the photo it shows loads,
+            // and its glass stays empty, with no spinner, where the photo
+            // couldn't be opened or shown.
             if self.view.magnifier.on
                 && self.view.compare == before_after::Compare::Off
                 && self.view.is(Tool::None)
             {
                 let minimap = self.view.minimap.corner;
-                self.view.magnifier.wait(ui, area, minimap);
+                let people = self.magnifier_offers_eyes();
+                if self.placeholder_failure().is_some() {
+                    self.view.magnifier.empty(ui, area, minimap, people);
+                } else {
+                    self.view.magnifier.wait(ui, area, minimap, people);
+                }
             }
             return response;
         };
@@ -790,13 +797,20 @@ impl Editor {
                 || self.view.is(Tool::RedEye)
                 || (self.view.is(Tool::Mask) && self.mask_brush_shown()));
         let scrolled = ui.input(|i| i.smooth_scroll_delta);
+        // Under the lens the wheel's vertical scroll steps its level, as does
+        // its horizontal scroll with Shift (`Magnifier::read_wheel`); a
+        // plain horizontal swipe still pans.
+        let scrolled = match (over_lens, ui.input(|i| i.modifiers.shift)) {
+            (false, _) => scrolled,
+            (true, false) => Vec2::new(scrolled.x, 0.),
+            (true, true) => Vec2::ZERO,
+        };
         if zoomed_in
             && scrolled != Vec2::ZERO
             && response.hovered()
             && !on_minimap
             && !pointer_down
             && !sizes_tool
-            && !over_lens
             && !self.view.is(Tool::Crop)
         {
             let on_before = response.hover_pos().is_some_and(|p| on_after(p) != p);

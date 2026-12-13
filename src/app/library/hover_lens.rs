@@ -59,7 +59,7 @@ use super::compare::{Framing, OneToOne};
 use super::people::Shows;
 use super::zoom::{Regions, Source};
 use crate::app::view::magnifier::{
-    CameraMark, Eyes, Magnifier, Placed, paint_lens_with, view_scale,
+    CameraMark, Eyes, Magnifier, Placed, WheelArea, paint_lens_with, view_scale,
 };
 use crate::app::view::minimap::Corner;
 use crate::catalog::{Photo, PhotoId};
@@ -86,9 +86,9 @@ pub(super) struct HoverLens {
     /// The zoom the lens was last drawn at; see [`Shown::scale`].
     scale: Option<f32>,
     /// Where the loupe parked in the grid or Survey was last drawn, and in
-    /// which pass: the grid's own wheel scrolling stays off under it, so the
-    /// wheel there steps the loupe's level alone.
-    loupe: Option<(u64, Rect)>,
+    /// which pass, and where it reads the wheel: the grid's own wheel
+    /// scrolling stays off there, so the wheel steps the loupe's level alone.
+    loupe: Option<(u64, Rect, WheelArea)>,
     /// The part of the grid or Survey in view this pass, which the parked
     /// loupe parks in, as the view noted it.
     room: Option<(u64, Rect)>,
@@ -231,7 +231,7 @@ impl HoverLens {
     /// glass and bezel.
     #[cfg(test)]
     pub(super) fn loupe(&self) -> Option<Rect> {
-        self.loupe.map(|(_, r)| r)
+        self.loupe.map(|(_, r, _)| r)
     }
     /// Forgets the 1:1 preview found, which may be gone or out of date
     /// (discarded, cleared or rebuilt), and lets go of what was read from
@@ -333,15 +333,19 @@ impl<
     pub(super) fn note_parked_room(&mut self, ui: &egui::Ui, room: Rect) {
         self.ui.hover_lens.room = Some((ui.ctx().cumulative_pass_nr(), room));
     }
-    /// Whether the pointer is over the loupe parked in the grid or Survey,
-    /// as it was last drawn: there the wheel steps its level, and the grid
-    /// leaves it be rather than scrolling under it.
+    /// Whether the pointer is where the loupe parked in the grid or Survey,
+    /// as it was last drawn, reads the wheel: there the wheel steps its
+    /// level, and the grid leaves it be rather than scrolling under it.
     pub(super) fn parked_loupe_has_pointer(&self, ui: &egui::Ui) -> bool {
         let pass = ui.ctx().cumulative_pass_nr();
-        let Some((drawn, at)) = self.ui.hover_lens.loupe else {
+        let Some((drawn, _, wheel)) = self.ui.hover_lens.loupe else {
             return false;
         };
-        drawn + 1 >= pass && ui.ctx().pointer_hover_pos().is_some_and(|p| at.contains(p))
+        drawn + 1 >= pass
+            && ui
+                .ctx()
+                .pointer_hover_pos()
+                .is_some_and(|p| wheel.contains(p))
     }
     /// Draws the lens over the photo noted under the pointer this pass, once
     /// the views that note one are drawn, while the `magnifier` is on; off,
@@ -455,12 +459,16 @@ impl<
         let pass = ctx.cumulative_pass_nr();
         let pointer = ctx.pointer_hover_pos();
         let active = self.selection.active;
+        let people = self.finds_people();
         let lens = &mut self.ui.hover_lens;
         lens.waits = false;
         if lens.active != active {
             lens.active = active;
             lens.kept = active;
         }
+        // The pointer is tracked only on the photo it is noted on: on none,
+        // as on Survey's ×, the loupe keeps showing where it last was.
+        let pointer_on_photo = target.is_some();
         let shows = match target {
             Some(t) if t.under == Under::Filmstrip => pointer.map(|p| (t, Some(p))),
             _ if magnifier.shows_under_glass() => {
@@ -483,12 +491,12 @@ impl<
         // the zoom of the photo it last showed.
         magnifier.over_scale(lens.scale.unwrap_or(0.));
         let placed = match shows {
-            None => magnifier.empty(ui, room, minimap),
+            None => magnifier.empty(ui, room, minimap, people),
             Some((target, shows)) => match self.hover_lens_read(ctx, &target) {
-                Reading::None => magnifier.empty(ui, room, minimap),
+                Reading::None => magnifier.empty(ui, room, minimap, people),
                 Reading::Pending => {
                     self.ui.hover_lens.waits = true;
-                    magnifier.wait(ui, room, minimap)
+                    magnifier.wait(ui, room, minimap, people)
                 }
                 Reading::Ready(read) => {
                     let scale = view_scale(read.frame, read.full, ctx.pixels_per_point());
@@ -496,9 +504,10 @@ impl<
                     // Until its faces are placed through its edit, the loupe
                     // waits as while the photo loads.
                     if eyes == Eyes::Placing {
-                        let placed = magnifier.wait(ui, room, minimap);
+                        let placed = magnifier.wait(ui, room, minimap, people);
                         self.ui.hover_lens.waits = true;
-                        self.ui.hover_lens.loupe = placed.map(|p| (pass, p.bounds()));
+                        self.ui.hover_lens.loupe =
+                            placed.map(|p| (pass, p.bounds(), p.wheel_area()));
                         return;
                     }
                     let placed = match shows {
@@ -506,7 +515,8 @@ impl<
                             magnifier.place_showing(ui, p, read.frame, room, scale, minimap, &eyes),
                         ),
                         None => {
-                            magnifier.place(ui, pointer, read.frame, room, scale, minimap, &eyes)
+                            let hover = pointer.filter(|_| pointer_on_photo);
+                            magnifier.place(ui, hover, read.frame, room, scale, minimap, &eyes)
                         }
                     };
                     if let Some(placed) = &placed {
@@ -518,7 +528,7 @@ impl<
                 }
             },
         };
-        self.ui.hover_lens.loupe = placed.map(|p| (pass, p.bounds()));
+        self.ui.hover_lens.loupe = placed.map(|p| (pass, p.bounds(), p.wheel_area()));
     }
     /// The filmstrip's photo under the pointer this pass, other than
     /// `open`, the one the view beside it shows, in that view's parked loupe,
@@ -543,13 +553,14 @@ impl<
         let Some(pointer) = ui.ctx().pointer_hover_pos() else {
             return false;
         };
+        let people = self.finds_people();
         let read = match self.hover_lens_read(ui.ctx(), &target) {
             Reading::None => {
-                magnifier.empty(ui, view, minimap);
+                magnifier.empty(ui, view, minimap, people);
                 return true;
             }
             Reading::Pending => {
-                magnifier.wait(ui, view, minimap);
+                magnifier.wait(ui, view, minimap, people);
                 return true;
             }
             Reading::Ready(read) => read,
@@ -557,7 +568,7 @@ impl<
         let scale = view_scale(read.frame, read.full, ui.ctx().pixels_per_point());
         let eyes = self.hover_lens_eyes(magnifier, &target, &read);
         if eyes == Eyes::Placing {
-            magnifier.wait(ui, view, minimap);
+            magnifier.wait(ui, view, minimap, people);
             return true;
         }
         let placed = magnifier.place_showing(ui, pointer, read.frame, view, scale, minimap, &eyes);
@@ -640,10 +651,12 @@ impl<
                     )
                 }),
                 Some(f) if f.stored => Some((Source::Stored(f.identity.clone()), None)),
-                Some(f) if raw => Some((
-                    Source::Embedded(f.framing.turn),
-                    Some((f.framing, f.dimensions)),
-                )),
+                Some(f) if raw => f.framing.map(|framing| {
+                    (
+                        Source::Embedded(framing.turn),
+                        Some((framing, f.dimensions)),
+                    )
+                }),
                 Some(_) => None,
                 None => {
                     // The editor looks it up on the next frame, which may

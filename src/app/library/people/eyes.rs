@@ -86,6 +86,7 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                     Eye {
                         at,
                         face: face_width,
+                        id: face.id.0,
                     },
                 ))
             })
