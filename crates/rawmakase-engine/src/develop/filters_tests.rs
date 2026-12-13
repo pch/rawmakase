@@ -1245,3 +1245,95 @@ fn fast_reduced_decode_reports_full_photo_dimensions_in_filter_ctx() {
         [1003, 668]
     );
 }
+
+#[test]
+fn subrect_cpu_display_filter_uses_full_frame_origin_and_size() {
+    use std::sync::Mutex;
+    #[derive(Debug)]
+    struct RecordedFrame {
+        origin: [u32; 2],
+        full_size: [u32; 2],
+        buf_w: usize,
+        buf_h: usize,
+    }
+    struct RecordFrame(Arc<Mutex<Vec<RecordedFrame>>>);
+    impl CpuFilterKernel for RecordFrame {
+        fn apply_tiled(
+            &self,
+            args: CpuApplyArgs<'_>,
+            _cancel: Cancel<'_>,
+        ) -> Result<Vec<f32>, FilterFault> {
+            self.0.lock().unwrap().push(RecordedFrame {
+                origin: args.origin,
+                full_size: args.full_size,
+                buf_w: args.width,
+                buf_h: args.height,
+            });
+            Ok(args.src.to_vec())
+        }
+    }
+
+    // Large enough for `render_region_preview` to select a half-res pyramid level
+    // and dispatch `LevelFrame::Subrect` onto the CPU fallback path.
+    let im = synthetic_photo(640, 480);
+    let r = Recipe {
+        sharpening: 0.0,
+        ..Default::default()
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let filters = Arc::new(ResolvedFilters {
+        is_hdr_edit: false,
+        display: vec![ResolvedFilter {
+            instance_id: "subrect-frame".into(),
+            extension_id: "dev.test.subrect".into(),
+            filter_id: "record-frame".into(),
+            filter_name: "Record Frame".into(),
+            stage: FilterStage::Display,
+            mask_group: None,
+            mask_amount: 1.0,
+            mask_blend: MaskBlend::Auto,
+            seed: 1,
+            hdr: false,
+            content_digest: [0x61; 32],
+            num_buffers: 0,
+            passes: vec![ResolvedPass {
+                kind: FilterPassKind::Point,
+                reach: 0,
+                scale_div: 1,
+                inputs: vec![0],
+                output: usize::MAX,
+            }],
+            params_bytes: Arc::from([]),
+            cpu: Arc::new(RecordFrame(seen.clone())),
+            gpu: empty_gpu(),
+            gpu_disabled: false,
+        }],
+        finish: Vec::new(),
+        notices: Vec::new(),
+        cache_key: [0x61; 32],
+        gpu_disabler: None,
+    });
+
+    let mut renderer = PreviewRenderer::default();
+    renderer.set_filters(filters);
+    let _ = renderer
+        .render_region_preview(&im, &r, [240, 180, 160, 120], Cancel::NEVER)
+        .unwrap();
+
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.len(), 1, "expected one Display-stage call: {calls:?}");
+    let RecordedFrame {
+        origin,
+        full_size,
+        buf_w,
+        buf_h,
+    } = calls[0];
+    assert!(
+        origin[0] > 0 && origin[1] > 0,
+        "off-origin Subrect must pass non-zero full-frame origin, got {origin:?}"
+    );
+    assert!(
+        full_size[0] > buf_w as u32 && full_size[1] > buf_h as u32,
+        "Subrect must pass full scaled frame size ({full_size:?}) > subrect buffer ({buf_w}x{buf_h})"
+    );
+}

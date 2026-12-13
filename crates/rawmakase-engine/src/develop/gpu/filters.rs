@@ -486,6 +486,10 @@ impl GpuFilterRunner {
             .any(|f| self.disabled_digests.contains(&f.content_digest))
     }
 
+    pub(crate) fn take_disabled_digests(&mut self) -> HashSet<[u8; 32]> {
+        std::mem::take(&mut self.disabled_digests)
+    }
+
     pub(crate) fn clear_fault(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.clear_buffer(&self.fault_buf, 0, None);
     }

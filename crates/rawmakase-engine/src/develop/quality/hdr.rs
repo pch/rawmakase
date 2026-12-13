@@ -342,6 +342,7 @@ fn master(
         &tonal_recipe,
         &g,
         base,
+        ([base[0], base[1]], [g.width, g.height]),
         photo_size,
         0.,
         scale,

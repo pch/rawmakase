@@ -1260,6 +1260,11 @@ impl Processor {
         if self.local_laplacian.take().is_some() {
             released = true;
         }
+        if let Some(mut f) = self.filters.take() {
+            self.disabled_filter_digests
+                .extend(f.take_disabled_digests());
+            released = true;
+        }
         if released {
             self.poll_release();
         }

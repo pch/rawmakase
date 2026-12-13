@@ -331,6 +331,9 @@ pub struct Processor {
     pyramid: Option<pyramid::GpuPyramid>,
     /// Multi-pass GPU extension filter runner, created on first use.
     filters: Option<filters::GpuFilterRunner>,
+    /// Session-disabled filter digests preserved if `self.filters` is torn down
+    /// by [`Self::clear_device_caches`].
+    disabled_filter_digests: std::collections::HashSet<[u8; 32]>,
     /// GPU batched local Laplacian filter for `MapBase`, created on first use.
     local_laplacian: Option<local_laplacian::LocalLaplacian>,
     /// The develop pass's camera color kept for its samples (see `develop::Kept`), most
@@ -922,6 +925,7 @@ impl Processor {
             denoised: None,
             pyramid: None,
             filters: None,
+            disabled_filter_digests: std::collections::HashSet::new(),
             local_laplacian: None,
             kept: Vec::new(),
             name: adapter.name.clone(),
@@ -964,10 +968,15 @@ impl Processor {
         if filters.is_empty() {
             return true;
         }
-        if self
-            .filters
-            .as_ref()
-            .is_some_and(|runner| runner.has_disabled_digest(filters))
+        if filters
+            .display
+            .iter()
+            .chain(&filters.finish)
+            .any(|f| self.disabled_filter_digests.contains(&f.content_digest))
+            || self
+                .filters
+                .as_ref()
+                .is_some_and(|runner| runner.has_disabled_digest(filters))
         {
             return false;
         }

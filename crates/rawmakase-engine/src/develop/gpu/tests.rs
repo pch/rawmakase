@@ -1880,6 +1880,8 @@ fn shaders_are_valid_wgsl() {
     };
     let linear_rec2020 = super::develop::Variant {
         linear_rec2020: true,
+        kept_read: true,
+        tex_lut: true,
         ..super::develop::Variant::FULL
     };
     let modules: [(&str, String, &[&str]); 10] = [
