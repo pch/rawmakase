@@ -143,9 +143,9 @@ pub(super) fn encode(history: &SavedHistory, storer: &mut Storer) -> Result<Vec<
 }
 
 pub(super) fn compress(stored: &impl Serialize) -> Result<Vec<u8>> {
-    let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
-    serde_json::to_writer(&mut z, stored)?;
-    Ok(z.finish()?)
+    // Written whole: the many small writes of serializing into the encoder
+    // cost several times the compression itself.
+    compress_text(&serde_json::to_string(stored)?)
 }
 
 /// `text`, a History's JSON, zlib-compressed as it is stored.
