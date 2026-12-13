@@ -208,7 +208,11 @@ fn the_grid_magnifies_a_raw_s_camera_preview_through_its_crop() -> Result<()> {
     frames.settle(&mut library, over);
     let upright = Source::Embedded(Turn::default());
     let regions = &library.ui.hover_lens.regions;
-    assert!(regions.reads(ids[0], &upright), "{:?}", regions.source());
+    assert!(
+        regions.reads(ids[0], &library.photo(ids[0]).unwrap().path, &upright),
+        "{:?}",
+        regions.source()
+    );
     assert_eq!(regions.full, Some(PREVIEW));
     // A third of the way into the crop is two thirds of the way across the
     // camera's preview.
@@ -258,7 +262,11 @@ fn the_grid_magnifies_a_raw_s_camera_preview_through_its_crop() -> Result<()> {
     frames.settle(&mut library, over);
     let regions = &library.ui.hover_lens.regions;
     assert!(
-        regions.reads(ids[0], &Source::Stored("edit".into())),
+        regions.reads(
+            ids[0],
+            &library.photo(ids[0]).unwrap().path,
+            &Source::Stored("edit".into())
+        ),
         "{:?}",
         regions.source()
     );
@@ -287,11 +295,15 @@ fn the_grid_magnifies_a_raw_s_camera_preview_through_its_crop() -> Result<()> {
     frames.frame(&mut library, over_b);
     assert_eq!(library.hover_lens_wants(), Some((ids[1], stamp)));
     assert!(library.ui.hover_lens.shown.is_none());
-    assert!(!library.ui.hover_lens.regions.reads(ids[1], &upright));
+    assert!(!library.ui.hover_lens.regions.reads(
+        ids[1],
+        &library.photo(ids[1]).unwrap().path,
+        &upright
+    ));
     found(&mut library, Framing::default(), false);
     frames.frame(&mut library, over_b);
     let regions = &library.ui.hover_lens.regions;
-    assert!(regions.reads(ids[1], &upright));
+    assert!(regions.reads(ids[1], &library.photo(ids[1]).unwrap().path, &upright));
     assert_eq!((regions.full, regions.lens.is_some()), (None, false));
     frames.settle(&mut library, over_b);
     let regions = &library.ui.hover_lens.regions;
@@ -336,7 +348,11 @@ fn the_lens_follows_the_camera_s_thumbnail_until_the_edit_s_is_drawn() -> Result
     frames.settle(&mut library, over);
     let regions = &library.ui.hover_lens.regions;
     let upright = Source::Embedded(Turn::default());
-    assert!(regions.reads(ids[0], &upright), "{:?}", regions.source());
+    assert!(
+        regions.reads(ids[0], &library.photo(ids[0]).unwrap().path, &upright),
+        "{:?}",
+        regions.source()
+    );
     assert_eq!(regions.full, Some(PREVIEW));
     let c = centre(&library);
     assert!(
@@ -364,7 +380,11 @@ fn the_lens_follows_the_camera_s_thumbnail_until_the_edit_s_is_drawn() -> Result
     frames.settle(&mut library, over);
     let regions = &library.ui.hover_lens.regions;
     assert!(
-        regions.reads(ids[0], &Source::Embedded(turned)),
+        regions.reads(
+            ids[0],
+            &library.photo(ids[0]).unwrap().path,
+            &Source::Embedded(turned)
+        ),
         "{:?}",
         regions.source()
     );
@@ -427,7 +447,11 @@ fn a_stored_one_to_one_preview_waits_for_the_edit_s_thumbnail() -> Result<()> {
     frames.settle(&mut library, over_a);
     let regions = &library.ui.hover_lens.regions;
     assert!(
-        regions.reads(ids[0], &Source::Embedded(Turn::default())),
+        regions.reads(
+            ids[0],
+            &library.photo(ids[0]).unwrap().path,
+            &Source::Embedded(Turn::default())
+        ),
         "{:?}",
         regions.source()
     );
@@ -448,7 +472,11 @@ fn a_stored_one_to_one_preview_waits_for_the_edit_s_thumbnail() -> Result<()> {
     library.sync_textures(&frames.ctx);
     frames.settle(&mut library, over_b);
     let regions = &library.ui.hover_lens.regions;
-    assert!(regions.reads(ids[1], &stored), "{:?}", regions.source());
+    assert!(
+        regions.reads(ids[1], &library.photo(ids[1]).unwrap().path, &stored),
+        "{:?}",
+        regions.source()
+    );
     assert!(!library.ui.hover_lens.shown.as_ref().expect("a lens").camera);
     frames.frame(&mut library, over_a);
     if library.hover_lens_wants().is_some() {
@@ -456,7 +484,11 @@ fn a_stored_one_to_one_preview_waits_for_the_edit_s_thumbnail() -> Result<()> {
     }
     frames.settle(&mut library, over_a);
     let regions = &library.ui.hover_lens.regions;
-    assert!(regions.reads(ids[0], &stored), "{:?}", regions.source());
+    assert!(
+        regions.reads(ids[0], &library.photo(ids[0]).unwrap().path, &stored),
+        "{:?}",
+        regions.source()
+    );
     assert!(!library.ui.hover_lens.shown.as_ref().expect("a lens").camera);
     Ok(())
 }
@@ -487,7 +519,7 @@ fn a_photo_that_is_not_a_raw_gets_no_camera_preview() -> Result<()> {
     assert_eq!(library.hover_lens_wants(), None);
     let regions = &library.ui.hover_lens.regions;
     assert!(
-        regions.reads(ids[0], &Source::File),
+        regions.reads(ids[0], &library.photo(ids[0]).unwrap().path, &Source::File),
         "{:?}",
         regions.source()
     );
@@ -544,7 +576,11 @@ fn survey_magnifies_a_raw_s_camera_preview_and_its_wheel_sets_the_level() -> Res
     }
     frames.settle(&mut library, tile.center());
     let regions = &library.ui.hover_lens.regions;
-    assert!(regions.reads(ids[1], &Source::Embedded(Turn::default())));
+    assert!(regions.reads(
+        ids[1],
+        &library.photo(ids[1]).unwrap().path,
+        &Source::Embedded(Turn::default())
+    ));
     assert_eq!(regions.full, Some(PREVIEW));
     let shown = library.ui.hover_lens.shown.as_ref().expect("a lens");
     assert!(shown.camera);
@@ -581,16 +617,85 @@ fn the_filmstrip_magnifies_a_raw_s_camera_preview() -> Result<()> {
     }
     frames.settle(&mut library, over);
     let regions = &library.ui.hover_lens.regions;
-    assert!(regions.reads(ids[1], &Source::Embedded(Turn::default())));
+    assert!(regions.reads(
+        ids[1],
+        &library.photo(ids[1]).unwrap().path,
+        &Source::Embedded(Turn::default())
+    ));
     assert_eq!(regions.full, Some(PREVIEW));
     assert!(library.ui.hover_lens.shown.as_ref().expect("a lens").camera);
     Ok(())
 }
 
-/// While the magnifier is on, its cue rides beside the pointer in Survey,
-/// whose lens follows the pointer even with the loupe parked, but not in
-/// the grid, where most of the view isn't a photo. Turned off, the photo
-/// the lens read is let go, wherever the pointer is.
+/// Beside the Loupe, the filmstrip feeds its parked loupe rather than
+/// opening a lens of its own: over another photo in the strip, no lens
+/// follows the pointer there, and the parked loupe reads that photo's pixels
+/// at the point the pointer is on. Following the pointer, the strip's own
+/// lens shows as ever. Beside Compare, whose parked loupe shows one of the
+/// two photos compared, the strip shows no lens while it is parked.
+#[test]
+fn the_filmstrip_feeds_the_loupe_parked_beside_it() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Parked);
+    let (_directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg"], &frames.ctx)?;
+    let ids = ids(&library);
+    frames.previews(&mut library);
+    library.open_loupe();
+    assert_eq!(library.selection.active, Some(ids[0]));
+    // Along the strip until the pointer is over the second photo.
+    let y = 800. - super::filmstrip::HEIGHT / 2. + 4.;
+    let mut x = 0.;
+    let over = loop {
+        assert!(x < 1200., "no strip cell for the second photo");
+        let at = egui::pos2(x, y);
+        frames.frame(&mut library, at);
+        if library.ui.hover_lens.hovered() == Some(ids[1]) {
+            break at;
+        }
+        x += 4.;
+    };
+    frames.settle(&mut library, over);
+    assert!(
+        library.ui.hover_lens.shown.is_none(),
+        "no lens in the strip"
+    );
+    let regions = &library.ui.hover_lens.regions;
+    assert!(regions.reads(ids[1], &library.photo(ids[1]).unwrap().path, &Source::File));
+    assert!(regions.lens.is_some(), "the parked loupe's region");
+    // Further along the photo, the loupe shows further along it.
+    let before = centre(&library);
+    let along = over + egui::vec2(12., 0.);
+    frames.settle(&mut library, along);
+    assert_eq!(library.ui.hover_lens.hovered(), Some(ids[1]));
+    assert!(centre(&library)[0] > before[0], "{before:?}");
+
+    // Following the pointer, the strip's own lens.
+    frames.magnifier.set_mode(Mode::Follow);
+    frames.settle(&mut library, along);
+    assert_eq!(
+        library.ui.hover_lens.shown.as_ref().map(|s| s.id),
+        Some(ids[1])
+    );
+
+    // Beside Compare, parked, none.
+    frames.magnifier.set_mode(Mode::Parked);
+    library.select_all();
+    library.open_compare();
+    assert!(library.compare_open());
+    frames.settle(&mut library, along);
+    assert_eq!(library.ui.hover_lens.hovered(), Some(ids[1]));
+    assert!(
+        library.ui.hover_lens.shown.is_none(),
+        "no lens in the strip"
+    );
+    Ok(())
+}
+
+/// While the magnifier is on and follows the pointer, its cue rides beside
+/// the pointer in Survey, but not in the grid, where most of the view isn't
+/// a photo; with the loupe parked, Survey shows the loupe instead. Turned
+/// off, the photo the lens read is let go, wherever the pointer is.
 #[test]
 fn the_cue_shows_in_survey_and_not_in_the_grid() -> Result<()> {
     let (_d, mut e, ids) = crate::app::testing::editor_with_catalog(&["a.ARW", "b.ARW"])?;
@@ -612,9 +717,6 @@ fn the_cue_shows_in_survey_and_not_in_the_grid() -> Result<()> {
             .count()
     };
     e.toggle_magnifier();
-    e.view
-        .magnifier
-        .set_mode(crate::app::view::magnifier::Mode::Parked);
     assert_eq!(cue_shapes(&mut e, 0.), 0, "the grid");
     {
         let mut library = e.library_host().unwrap();
@@ -626,6 +728,10 @@ fn the_cue_shows_in_survey_and_not_in_the_grid() -> Result<()> {
     // lens is out under the pointer.
     cue_shapes(&mut e, 0.1);
     assert!(cue_shapes(&mut e, 0.2) > 0, "Survey");
+    e.view
+        .magnifier
+        .set_mode(crate::app::view::magnifier::Mode::Parked);
+    assert_eq!(cue_shapes(&mut e, 0.3), 0, "Survey, parked");
 
     // A photo the lens read is let go once the magnifier is off.
     let path = e
@@ -646,6 +752,263 @@ fn the_cue_shows_in_survey_and_not_in_the_grid() -> Result<()> {
     assert!(regions_held);
     e.toggle_magnifier();
     assert!(!e.library_host().unwrap().ui.hover_lens.regions.holds());
+    Ok(())
+}
+
+/// The wheel turned one notch, `by` lines down (negative) or up.
+fn notch(by: f32) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0., by),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    }
+}
+
+/// Drags the parked loupe by its glass's middle to `to`, in steps, and lets
+/// it go there.
+fn drag_loupe(frames: &mut Frames, library: &mut Library, to: egui::Pos2) {
+    let from = library
+        .ui
+        .hover_lens
+        .loupe()
+        .expect("a parked loupe")
+        .center();
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frames.draw(library, from, vec![press(from, true)]);
+    for k in 1..=10 {
+        frames.frame(library, from.lerp(to, k as f32 / 10.));
+    }
+    frames.draw(library, to, vec![press(to, false)]);
+}
+
+/// With Stay in Place, Track Pointer, the grid parks the one loupe in its
+/// view rather than opening a lens beside the pointer: it shows the photo
+/// the pointer is on, at the point it is on, and keeps showing it while the
+/// pointer is between photos. A photo made active, as a key or a click
+/// does, shows in it in its place.
+#[test]
+fn the_grid_parks_the_loupe_tracking_the_pointer() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Track);
+    let (_directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg", "c.jpg"], &frames.ctx)?;
+    let ids = ids(&library);
+    frames.previews(&mut library);
+    let over_b = frames.cell(ids[1]).center();
+    frames.settle(&mut library, over_b);
+    assert!(
+        library.ui.hover_lens.shown.is_none(),
+        "no lens beside the pointer"
+    );
+    let loupe = library.ui.hover_lens.loupe().expect("the parked loupe");
+    assert!(!loupe.contains(over_b), "parked away from the pointer");
+    assert!(library.ui.hover_lens.regions.reads(
+        ids[1],
+        &library.photo(ids[1]).unwrap().path,
+        &Source::File
+    ));
+    let middle = centre(&library);
+    // Further along the photo, further along it.
+    frames.settle(&mut library, over_b + egui::vec2(20., 0.));
+    assert!(centre(&library)[0] > middle[0], "{middle:?}");
+
+    // Below the row, on no photo, it keeps showing the last one.
+    let cell = frames.cell(ids[1]);
+    let between = cell.center() + egui::vec2(0., cell.height());
+    assert!(!loupe.contains(between));
+    frames.settle(&mut library, between);
+    assert_eq!(library.ui.hover_lens.hovered(), None);
+    assert!(library.ui.hover_lens.regions.reads(
+        ids[1],
+        &library.photo(ids[1]).unwrap().path,
+        &Source::File
+    ));
+    assert!(library.ui.hover_lens.regions.lens.is_some());
+
+    // The arrow keys make another photo active: it shows.
+    library.make_active(ids[2]);
+    frames.settle(&mut library, between);
+    assert!(library.ui.hover_lens.regions.reads(
+        ids[2],
+        &library.photo(ids[2]).unwrap().path,
+        &Source::File
+    ));
+    Ok(())
+}
+
+/// With Stay in Place alone, the grid's parked loupe magnifies the photo
+/// under its own glass, as Aperture's did: over none, its glass is empty,
+/// and dragged over a photo, it shows that one, wherever the pointer then
+/// goes.
+#[test]
+fn the_grid_s_parked_loupe_shows_the_photo_under_it() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Parked);
+    let (_directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg", "c.jpg"], &frames.ctx)?;
+    let ids = ids(&library);
+    frames.previews(&mut library);
+    let over_b = frames.cell(ids[1]).center();
+    frames.settle(&mut library, over_b);
+    let loupe = library.ui.hover_lens.loupe().expect("the parked loupe");
+    assert!(
+        ids.iter()
+            .all(|id| !frames.cell(*id).contains(loupe.center())),
+        "parked below the photos"
+    );
+    assert!(!library.ui.hover_lens.regions.holds(), "nothing under it");
+
+    let over_a = frames.cell(ids[0]).center();
+    drag_loupe(&mut frames, &mut library, over_a);
+    frames.settle(&mut library, over_b);
+    let loupe = library.ui.hover_lens.loupe().expect("the parked loupe");
+    assert!(loupe.center().distance(over_a) < 1., "{loupe:?}");
+    assert!(library.ui.hover_lens.regions.reads(
+        ids[0],
+        &library.photo(ids[0]).unwrap().path,
+        &Source::File
+    ));
+    assert!(library.ui.hover_lens.regions.lens.is_some());
+    Ok(())
+}
+
+/// A photo whose size can't be read, as a damaged file's, leaves the parked
+/// loupe empty rather than waiting for ever with its spinner turning.
+#[test]
+fn the_grid_s_parked_loupe_does_not_wait_on_a_damaged_photo() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Parked);
+    let (_directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg"], &frames.ctx)?;
+    let ids = ids(&library);
+    let a = library.photo(ids[0]).unwrap().path.clone();
+    std::fs::write(&a, b"not a jpeg")?;
+    frames.previews(&mut library);
+    let over_a = frames.cell(ids[0]).center();
+    frames.settle(&mut library, over_a);
+    drag_loupe(&mut frames, &mut library, over_a);
+    frames.settle(&mut library, over_a);
+    assert!(library.ui.hover_lens.regions.lens_unreadable(
+        ids[0],
+        &library.photo(ids[0]).unwrap().path,
+        &Source::File
+    ));
+    frames.frame(&mut library, over_a);
+    assert!(!library.ui.hover_lens.loupe_waits());
+    // Mended, it shows once looked at again.
+    image::RgbImage::new(300, 200).save(&a)?;
+    library.ui.hover_lens.forget_one_to_one();
+    frames.settle(&mut library, over_a);
+    assert!(library.ui.hover_lens.regions.lens.is_some());
+    Ok(())
+}
+
+/// A photo id given to another file, as after the photo that had it was
+/// removed, doesn't take on the failure of the file that had it: the parked
+/// loupe reads the new file.
+#[test]
+fn the_grid_s_parked_loupe_reads_a_file_given_a_failed_photo_s_id() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Parked);
+    let (directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg"], &frames.ctx)?;
+    let ids = ids(&library);
+    // The reader last failed on another file under a's id.
+    let gone = directory.path().join("gone.jpg");
+    std::fs::write(&gone, b"not a jpeg")?;
+    let regions = &mut library.ui.hover_lens.regions;
+    regions.request_lens(ids[0], &gone, &Source::File, [0.5, 0.5], [1, 1]);
+    regions.wait();
+    assert!(regions.lens_unreadable(ids[0], &gone, &Source::File));
+    frames.previews(&mut library);
+    let over_a = frames.cell(ids[0]).center();
+    frames.settle(&mut library, over_a);
+    drag_loupe(&mut frames, &mut library, over_a);
+    frames.settle(&mut library, over_a);
+    let a = library.photo(ids[0]).unwrap().path.clone();
+    let regions = &library.ui.hover_lens.regions;
+    assert!(regions.reads(ids[0], &a, &Source::File));
+    assert_eq!(regions.full, Some([3000, 2000]));
+    assert!(regions.lens.is_some());
+    assert!(!library.ui.hover_lens.loupe_waits());
+    Ok(())
+}
+
+/// The wheel over the grid's parked loupe steps its level, and doesn't
+/// scroll the grid under it; elsewhere it scrolls the grid, as ever.
+#[test]
+fn the_wheel_over_the_grid_s_parked_loupe_sets_its_level() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Track);
+    frames.magnifier.set_raise(false);
+    frames.magnifier.set_level(4.);
+    let names = [
+        "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg",
+    ];
+    let (_directory, mut library, _cache) = catalog(&names, &frames.ctx)?;
+    let ids = ids(&library);
+    library.ui.thumb_size = 360.;
+    frames.previews(&mut library);
+    let over_a = frames.cell(ids[0]).center();
+    frames.settle(&mut library, over_a);
+    let on_loupe = library
+        .ui
+        .hover_lens
+        .loupe()
+        .expect("the parked loupe")
+        .center();
+    frames.frame(&mut library, on_loupe);
+    frames.draw(&mut library, on_loupe, vec![notch(-1.)]);
+    for _ in 0..10 {
+        frames.frame(&mut library, on_loupe);
+    }
+    assert_eq!(frames.magnifier.level(1.), 2.);
+    assert_eq!(library.ui.grid_offset, 0., "the grid stays put");
+
+    frames.frame(&mut library, over_a);
+    frames.draw(&mut library, over_a, vec![notch(-1.)]);
+    for _ in 0..10 {
+        frames.frame(&mut library, over_a);
+    }
+    assert!(library.ui.grid_offset > 0., "the grid scrolls");
+    assert_eq!(frames.magnifier.level(1.), 2.);
+    Ok(())
+}
+
+/// Survey parks the loupe too: with Track Pointer, the photo the pointer is
+/// on shows in it, and no lens opens beside the pointer.
+#[test]
+fn survey_parks_the_loupe_tracking_the_pointer() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Track);
+    let (_directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg"], &frames.ctx)?;
+    let ids = ids(&library);
+    frames.previews(&mut library);
+    library.select_all();
+    library.open_survey();
+    frames.frame(&mut library, egui::Pos2::ZERO);
+    let tile = frames
+        .ctx
+        .read_response(egui::Id::new(("library-survey", ids[1])))
+        .expect("a tile")
+        .rect;
+    frames.settle(&mut library, tile.center());
+    assert!(library.ui.hover_lens.shown.is_none());
+    assert!(library.ui.hover_lens.loupe().is_some(), "the parked loupe");
+    assert!(library.ui.hover_lens.regions.reads(
+        ids[1],
+        &library.photo(ids[1]).unwrap().path,
+        &Source::File
+    ));
+    assert!(library.ui.hover_lens.regions.lens.is_some());
     Ok(())
 }
 
@@ -793,6 +1156,45 @@ fn shots_of_the_survey_magnifier() -> Result<()> {
             library.select_all();
             library.open_survey();
             e.toggle_magnifier();
+        },
+    )
+}
+
+/// The loupe parked in the grid: with Track Pointer, showing the photo the
+/// pointer is on; with Stay in Place alone, parked over no photo, its glass
+/// empty; and in Survey, with Track Pointer.
+#[test]
+fn shots_of_the_parked_grid_magnifier() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let names = ["a.dng", "b.jpg", "c.dng", "d.jpg"];
+    library_shot(
+        "grid-magnifier-parked-track",
+        &names,
+        Some(egui::pos2(300., 160.)),
+        |e| {
+            e.toggle_magnifier();
+            e.view.magnifier.set_mode(Mode::Track);
+        },
+    )?;
+    library_shot(
+        "grid-magnifier-parked-empty",
+        &names,
+        Some(egui::pos2(300., 160.)),
+        |e| {
+            e.toggle_magnifier();
+            e.view.magnifier.set_mode(Mode::Parked);
+        },
+    )?;
+    library_shot(
+        "survey-magnifier-parked-track",
+        &["a.dng", "b.jpg", "c.dng"],
+        Some(egui::pos2(900., 140.)),
+        |e| {
+            let mut library = e.library_host().unwrap();
+            library.select_all();
+            library.open_survey();
+            e.toggle_magnifier();
+            e.view.magnifier.set_mode(Mode::Track);
         },
     )
 }

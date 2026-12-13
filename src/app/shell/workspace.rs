@@ -289,10 +289,14 @@ impl Editor {
                     if library.loupe_open() && !popup {
                         live.push(Context::LoupeZoom);
                     }
+                    // So do the magnifier's, in every view of photos.
+                    if !popup {
+                        live.push(Context::PhotoViews);
+                    }
                 }
             }
             Module::Develop => {
-                live.extend([Context::Develop, Context::LoupeZoom]);
+                live.extend([Context::Develop, Context::LoupeZoom, Context::PhotoViews]);
                 // As `slider_keys` takes keys: not behind a dialog, while typing
                 // or while the photo is not ready.
                 if self.view.slider_keys.on && self.basic_keys_ready(ctx) {
@@ -479,6 +483,7 @@ impl Editor {
         self.poll_preview_builds();
         self.compare_one_to_one();
         self.hover_one_to_one();
+        self.place_faces();
         self.poll_editable_builds();
     }
     /// `host.visible`-gated polls that run after the Develop frame, preserving
@@ -690,6 +695,8 @@ impl Editor {
             // The catalog's sidebar, drawn before the bar, runs the window's
             // height; the filmstrip and toolbar take the rest of its width.
             self.library_action(sidebar, &ctx);
+            // Before the filmstrip and the toolbar, which show the magnifier.
+            self.show_magnifier_in_view();
             if self.panel_shown(WorkspacePanel::Filmstrip) {
                 self.status_bar(ui);
                 self.filmstrip(ui);
@@ -840,6 +847,7 @@ impl Editor {
         self.develop_rotate_keys(&ctx);
         // After the photo views and every key that may turn the magnifier on.
         self.magnifier_cue(&ctx);
+        self.remember_magnifier_mode();
         // A press that ran neither of two commands on one key says so.
         for report in FrameKeys::of(&ctx).take_reports() {
             self.core.messages.warn(report);
@@ -1951,6 +1959,8 @@ impl Editor {
         ui: &mut egui::Ui,
         chrome: bool,
     ) -> crate::app::library::Action {
+        // Before the toolbars, whose menu chooses this view's mode.
+        self.show_magnifier_in_view();
         let library = self
             .core
             .library
@@ -2739,8 +2749,12 @@ impl Editor {
             self.core.library.as_deref_mut(),
             self.library_ui.as_deref_mut(),
         ) {
-            crate::app::library::LibraryHost { core, ui: lib_ui }
-                .hover_lens_ui(ui, magnify.then_some(&mut self.view.magnifier));
+            crate::app::library::LibraryHost { core, ui: lib_ui }.hover_lens_ui(
+                ui,
+                magnify.then_some(&mut self.view.magnifier),
+                true,
+                self.view.minimap.corner,
+            );
         }
         self.take_library_messages();
 

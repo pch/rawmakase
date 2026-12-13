@@ -7929,6 +7929,31 @@ fn shots_of_the_compare_magnifier() -> Result<()> {
     })
 }
 
+/// Compare's one parked loupe, moved over the candidate, and across the gap
+/// between the photos, where it shows the one its glass is over; and
+/// tracking the pointer over the select while parked over the candidate.
+#[test]
+fn shots_of_compare_s_parked_loupe() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    for (name, at, mode, pointer) in [
+        ("compare-parked-candidate", [0.75, 0.5], Mode::Parked, None),
+        ("compare-parked-across", [0.47, 0.45], Mode::Parked, None),
+        (
+            "compare-parked-tracking",
+            [0.75, 0.5],
+            Mode::Track,
+            Some(egui::pos2(300., 330.)),
+        ),
+    ] {
+        compare_shot(name, pointer, move |e| {
+            e.toggle_magnifier();
+            e.view.magnifier.set_mode(mode);
+            e.view.magnifier.park_at(at);
+        })?;
+    }
+    Ok(())
+}
+
 /// A region read at 1:1 shows on the frame its worker wakes, with no input
 /// to draw another; reopened later, Compare starts at Fit.
 #[test]
@@ -8123,6 +8148,430 @@ fn compare_magnifies_the_photo_hovered_and_the_same_point_of_the_other() -> Resu
     Ok(())
 }
 
+/// Parked, Compare's loupe stays where it is while the photo under it is
+/// still having its size read, as the app's controls do: only its glass
+/// waits.
+#[test]
+fn compare_s_parked_loupe_stays_while_the_photos_load() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    for name in ["a.jpg", "b.jpg"] {
+        image::RgbImage::from_fn(1500, 1000, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 90])
+        })
+        .save(folder.join(name))?;
+    }
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let ids = ids_of(&library);
+    library.select(Some(ids[0]));
+    library.open_compare();
+    let mut zoom = crate::app::view::navigator::Zoom::default();
+    let mut magnifier = crate::app::view::magnifier::Magnifier::default();
+    magnifier.set_mode(crate::app::view::magnifier::Mode::Parked);
+    magnifier.on = true;
+    let level = egui::Id::new("magnifier-parked").with("level");
+    // Whether the select, which the loupe starts over, was drawn before its
+    // size was read: the loupe is drawn over it then, as a response of that
+    // frame's.
+    let mut waited = false;
+    let started = std::time::Instant::now();
+    while library
+        .ui
+        .compare
+        .panes
+        .iter()
+        .any(|p| p.regions.full.is_none())
+    {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        library.poll_previews();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(
+                    ui,
+                    &mut zoom,
+                    true,
+                    Some(&mut magnifier),
+                    Default::default(),
+                    Default::default(),
+                );
+            },
+        )
+        .textures_delta
+        .clear();
+        let select = &library.ui.compare.panes[0];
+        if select.lens.is_some() {
+            assert!(ctx.read_response(level).is_some());
+            waited |= select.regions.full.is_none();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(waited);
+    Ok(())
+}
+
+/// Parked over a photo whose size can't be read, as a damaged file's,
+/// Compare's loupe is left empty rather than waiting for ever.
+#[test]
+fn compare_s_parked_loupe_does_not_wait_on_a_damaged_photo() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    for name in ["a.jpg", "b.jpg"] {
+        image::RgbImage::new(1500, 1000).save(folder.join(name))?;
+    }
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let ids = ids_of(&library);
+    // Its thumbnail was made before it was damaged.
+    for photo in library.session.photos().to_vec() {
+        library
+            .cache
+            .insert_thumb(photo.path.clone(), &image::RgbImage::new(300, 200));
+    }
+    library.sync_textures(&ctx);
+    std::fs::write(&library.photo(ids[0]).unwrap().path, b"not a jpeg")?;
+    library.select(Some(ids[0]));
+    library.open_compare();
+    let mut zoom = crate::app::view::navigator::Zoom::default();
+    let mut magnifier = crate::app::view::magnifier::Magnifier::default();
+    magnifier.set_mode(crate::app::view::magnifier::Mode::Parked);
+    magnifier.on = true;
+    // The loupe starts over the select, the damaged one.
+    let started = std::time::Instant::now();
+    loop {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "still waiting"
+        );
+        library.poll_previews();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(
+                    ui,
+                    &mut zoom,
+                    true,
+                    Some(&mut magnifier),
+                    Default::default(),
+                    Default::default(),
+                );
+            },
+        )
+        .textures_delta
+        .clear();
+        let compare = &library.ui.compare;
+        let select = &compare.panes[0];
+        if select.lens.is_some()
+            && select.regions.lens_unreadable(
+                ids[0],
+                &library.photo(ids[0]).unwrap().path,
+                &super::zoom::Source::File,
+            )
+        {
+            assert!(!compare.parked_waits());
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+/// Parked, Compare has one loupe, which moves anywhere over the two photos
+/// as in a view of one: with Stay in Place alone it magnifies the photo
+/// under its own glass, and dragged over the candidate, shows that one.
+/// With Track Pointer, it shows the photo the pointer is on.
+#[test]
+fn compare_parks_one_loupe_over_both_photos() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    for name in ["a.jpg", "b.jpg"] {
+        image::RgbImage::from_fn(1500, 1000, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 90])
+        })
+        .save(folder.join(name))?;
+    }
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let ids = ids_of(&library);
+    library.select(Some(ids[0]));
+    library.open_compare();
+    let mut magnifier = crate::app::view::magnifier::Magnifier::default();
+    magnifier.set_mode(Mode::Parked);
+    magnifier.on = true;
+    /// A frame of Compare with the pointer `at`, and its button `pressed`
+    /// or let go there.
+    fn draw(
+        ctx: &egui::Context,
+        library: &mut Library,
+        magnifier: &mut crate::app::view::magnifier::Magnifier,
+        at: egui::Pos2,
+        pressed: Option<bool>,
+    ) {
+        let mut events = vec![egui::Event::PointerMoved(at)];
+        events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }));
+        let mut zoom = crate::app::view::navigator::Zoom::default();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(
+                    ui,
+                    &mut zoom,
+                    true,
+                    Some(magnifier),
+                    Default::default(),
+                    Default::default(),
+                );
+            },
+        )
+        .textures_delta
+        .clear();
+    }
+    /// Frames with the pointer `at` as the photos' pixels come in.
+    fn settle(
+        ctx: &egui::Context,
+        library: &mut Library,
+        magnifier: &mut crate::app::view::magnifier::Magnifier,
+        at: egui::Pos2,
+    ) {
+        for _ in 0..4 {
+            draw(ctx, library, magnifier, at, None);
+            for pane in &mut library.ui.compare.panes {
+                pane.regions.wait();
+            }
+        }
+        draw(ctx, library, magnifier, at, None);
+    }
+    let level = egui::Id::new("magnifier-parked").with("level");
+    let loupe = |ctx: &egui::Context| ctx.read_response(level).expect("one loupe").rect;
+    let started = std::time::Instant::now();
+    while library
+        .ui
+        .compare
+        .panes
+        .iter()
+        .any(|p| p.lens.is_none() || p.regions.full.is_none())
+    {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        library.poll_previews();
+        settle(&ctx, &mut library, &mut magnifier, egui::Pos2::ZERO);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // One loupe, not one in each photo.
+    for side in ["Select", "Candidate"] {
+        let each = egui::Id::new(("magnifier-parked", side)).with("level");
+        assert!(ctx.read_response(each).is_none(), "{side}");
+    }
+    // It starts in the bottom left, over the select, and magnifies it alone:
+    // the candidate's lens lane holds no more than the pixel read for its
+    // size.
+    let photos = library
+        .ui
+        .compare
+        .panes
+        .each_ref()
+        .map(|p| p.lens.as_ref().unwrap().at);
+    let shown = |library: &Library| {
+        library
+            .ui
+            .compare
+            .panes
+            .each_ref()
+            .map(|p| p.regions.lens.as_ref().is_some_and(|(_, r)| r[2] > 0.01))
+    };
+    assert!(photos[0].contains(loupe(&ctx).center()) || loupe(&ctx).center().x < photos[1].left());
+    assert_eq!(shown(&library), [true, false]);
+
+    // Dragged by its body into the middle of the candidate, it shows the
+    // candidate there.
+    let from = loupe(&ctx).center() + egui::vec2(0., -40.);
+    let to = photos[1].center();
+    draw(&ctx, &mut library, &mut magnifier, from, Some(true));
+    for k in 1..=10 {
+        draw(
+            &ctx,
+            &mut library,
+            &mut magnifier,
+            from.lerp(to, k as f32 / 10.),
+            None,
+        );
+    }
+    draw(&ctx, &mut library, &mut magnifier, to, Some(false));
+    let away = egui::pos2(5., 5.);
+    settle(&ctx, &mut library, &mut magnifier, away);
+    assert!(
+        photos[1].contains(loupe(&ctx).center()),
+        "{:?}",
+        loupe(&ctx)
+    );
+    assert!(shown(&library)[1]);
+
+    // Tracking the pointer, it shows the photo the pointer is on, wherever
+    // it is parked.
+    magnifier.set_mode(Mode::Track);
+    library.ui.compare.panes[1].regions.release_lens();
+    let over = photos[0].left_top() + photos[0].size() / 3.;
+    settle(&ctx, &mut library, &mut magnifier, over);
+    assert!(photos[1].contains(loupe(&ctx).center()));
+    let (_, [x, y, w, h]) = library.ui.compare.panes[0]
+        .regions
+        .lens
+        .as_ref()
+        .expect("the select magnified");
+    assert!(((x + w / 2.) - 1. / 3.).abs() < 0.05, "{x} {w}");
+    assert!(((y + h / 2.) - 1. / 3.).abs() < 0.05, "{y} {h}");
+    Ok(())
+}
+
+/// Parked over the candidate, Compare's loupe stays where it is while the
+/// next candidate loads, rather than moving with the photos it can see.
+#[test]
+fn compare_s_parked_loupe_stays_over_a_candidate_that_loads() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    for name in ["a.jpg", "b.jpg", "c.jpg"] {
+        image::RgbImage::new(1500, 1000).save(folder.join(name))?;
+    }
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let ids = ids_of(&library);
+    library.select(Some(ids[0]));
+    library.open_compare();
+    let mut magnifier = crate::app::view::magnifier::Magnifier::default();
+    magnifier.set_mode(Mode::Parked);
+    magnifier.on = true;
+    let mut draw = |library: &mut Library, at: egui::Pos2, pressed: Option<bool>| {
+        let mut events = vec![egui::Event::PointerMoved(at)];
+        events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }));
+        let mut zoom = crate::app::view::navigator::Zoom::default();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(
+                    ui,
+                    &mut zoom,
+                    true,
+                    Some(&mut magnifier),
+                    Default::default(),
+                    Default::default(),
+                );
+            },
+        )
+        .textures_delta
+        .clear();
+    };
+    let level = egui::Id::new("magnifier-parked").with("level");
+    let loupe = |ctx: &egui::Context| ctx.read_response(level).expect("one loupe").rect;
+    let away = egui::pos2(5., 5.);
+    let started = std::time::Instant::now();
+    while library
+        .ui
+        .compare
+        .panes
+        .iter()
+        .any(|p| p.lens.is_none() || p.regions.full.is_none())
+    {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        library.poll_previews();
+        draw(&mut library, away, None);
+        for pane in &mut library.ui.compare.panes {
+            pane.regions.wait();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for _ in 0..4 {
+        draw(&mut library, away, None);
+        for pane in &mut library.ui.compare.panes {
+            pane.regions.wait();
+        }
+    }
+    draw(&mut library, away, None);
+    let candidate = library.ui.compare.panes[1].lens.as_ref().unwrap().at;
+    // Dragged by its body into the middle of the candidate.
+    let from = loupe(&ctx).center() + egui::vec2(0., -40.);
+    draw(&mut library, from, Some(true));
+    for k in 1..=10 {
+        draw(
+            &mut library,
+            from.lerp(candidate.center(), k as f32 / 10.),
+            None,
+        );
+    }
+    draw(&mut library, candidate.center(), Some(false));
+    draw(&mut library, away, None);
+    let parked = loupe(&ctx).center();
+    assert!(candidate.contains(parked), "{parked:?}");
+
+    library.step_candidate(1);
+    for _ in 0..3 {
+        draw(&mut library, away, None);
+    }
+    assert!(
+        library.ui.compare.panes[1].lens.is_none(),
+        "the next candidate is still loading"
+    );
+    assert!(
+        loupe(&ctx).center().distance(parked) < 1.,
+        "{:?} from {parked:?}",
+        loupe(&ctx).center()
+    );
+    Ok(())
+}
+
 /// With the magnifier on, Compare asks for both RAWs' 1:1 previews of their
 /// edits at Fit, as zooming in does; off, for neither.
 #[test]
@@ -8279,7 +8728,8 @@ fn compare_magnifies_a_raw_s_camera_preview_while_its_one_to_one_preview_builds(
     frame(&mut library, over, true);
     for (pane, id) in library.ui.compare.panes.iter().zip(&ids) {
         assert!(
-            pane.regions.reads(*id, &upright),
+            pane.regions
+                .reads(*id, &library.photo(*id).unwrap().path, &upright),
             "{:?}",
             pane.regions.source()
         );
@@ -8354,7 +8804,8 @@ fn compare_magnifies_a_raw_s_camera_preview_while_its_one_to_one_preview_builds(
     let pane = &library.ui.compare.panes[Side::Select as usize];
     let stored = Source::Stored("edit".into());
     assert!(
-        pane.regions.reads(ids[0], &stored),
+        pane.regions
+            .reads(ids[0], &library.photo(ids[0]).unwrap().path, &stored),
         "{:?}",
         pane.regions.source()
     );
@@ -8375,7 +8826,7 @@ fn compare_magnifies_a_raw_s_camera_preview_while_its_one_to_one_preview_builds(
     let started = std::time::Instant::now();
     while !library.ui.compare.panes[Side::Candidate as usize]
         .regions
-        .reads(ids[2], &upright)
+        .reads(ids[2], &library.photo(ids[2]).unwrap().path, &upright)
     {
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
         library.poll_previews();
@@ -8519,7 +8970,8 @@ fn compare_s_lens_follows_the_camera_s_thumbnail_until_the_edit_is_drawn() -> Re
     let pane = &library.ui.compare.panes[Side::Select as usize];
     let upright = Source::Embedded(Turn::default());
     assert!(
-        pane.regions.reads(ids[0], &upright),
+        pane.regions
+            .reads(ids[0], &library.photo(ids[0]).unwrap().path, &upright),
         "{:?}",
         pane.regions.source()
     );
@@ -8546,7 +8998,11 @@ fn compare_s_lens_follows_the_camera_s_thumbnail_until_the_edit_is_drawn() -> Re
     frame(&mut library, over, true);
     let pane = &library.ui.compare.panes[Side::Select as usize];
     assert!(
-        pane.regions.reads(ids[0], &Source::Embedded(turned)),
+        pane.regions.reads(
+            ids[0],
+            &library.photo(ids[0]).unwrap().path,
+            &Source::Embedded(turned)
+        ),
         "{:?}",
         pane.regions.source()
     );

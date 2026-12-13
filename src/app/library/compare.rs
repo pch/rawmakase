@@ -17,7 +17,11 @@
 //! camera's preview upright and whole, as it is drawn, even with a 1:1
 //! preview stored. With focus
 //! linked, the lens over one photo is shown over the same point of the other
-//! too. A parked loupe sits at the same place over each photo as it is seen.
+//! too. Parked, there is one loupe, which moves anywhere over the two
+//! photos as in a view of one: with Stay in Place alone it shows the photo
+//! under its glass; with Track Pointer or Track Eyes, the photo the pointer
+//! is on, and with the pointer on neither, the one it was last on, or the
+//! active photo since that last changed.
 //! How a photo's 1:1 preview is found (`Editor::look_up_one_to_one`) is
 //! shared with the magnifier over Survey, the grid and the filmstrip, which
 //! looks it up but never builds it (`library::hover_lens`).
@@ -78,6 +82,9 @@ pub(super) struct Pane {
     /// The view's zoom, in screen pixels per image pixel, as the magnifier
     /// last measured it, once the photo's 1:1 size is known.
     scale: Option<f32>,
+    /// Where its photo was last seen by the magnifier, which the parked
+    /// loupe's room keeps while the next photo here loads.
+    seen: Option<Rect>,
 }
 impl Pane {
     fn new(wake: crate::app::shell::host::Wake) -> Self {
@@ -88,6 +95,7 @@ impl Pane {
             drag: Vec2::ZERO,
             lens: None,
             scale: None,
+            seen: None,
         }
     }
 }
@@ -128,6 +136,26 @@ impl LensSource {
                 [l * w, t * h, (r - l) * w, (b - t) * h]
             }
             None => [0., 0., w, h],
+        }
+    }
+}
+
+/// What Track Eyes over a side's lens places faces on, owned so that it
+/// outlives the borrow of Compare's state: see [`super::people::Shows`].
+enum LensShows {
+    AsFound,
+    Framed(Framing),
+    Rendered(String),
+}
+
+impl LensSource {
+    /// What Track Eyes places faces on: the edit's 1:1 render, a RAW's camera
+    /// preview standing in for it, or the photo as its file holds it.
+    fn shows(&self) -> LensShows {
+        match (&self.source, &self.stand_in) {
+            (_, Some(stand_in)) => LensShows::Framed(stand_in.framing),
+            (Source::Stored(identity), None) => LensShows::Rendered(identity.clone()),
+            _ => LensShows::AsFound,
         }
     }
 }
@@ -234,6 +262,14 @@ pub(super) struct Compare {
     /// The magnifier was on as Compare was last drawn: both photos' 1:1
     /// pixels are read, as when zoomed in.
     magnifying: bool,
+    /// The parked loupe tracking the pointer or an eye: the side it shows,
+    /// the active side when it last looked, so that a newly active photo
+    /// shows in it, and where it was last drawn, so that the pointer on it
+    /// doesn't move it to the photo under it.
+    parked: (Side, Side, Option<Rect>),
+    /// Whether the parked loupe last waited for the photo under it, its
+    /// glass empty but for a spinner.
+    parked_waits: bool,
 }
 impl Compare {
     pub(super) fn new(wake: crate::app::shell::host::Wake) -> Self {
@@ -252,7 +288,14 @@ impl Compare {
             before_click: None,
             dragged: None,
             magnifying: false,
+            parked: (Side::Select, Side::Select, None),
+            parked_waits: false,
         }
+    }
+    /// Whether the parked loupe last waited for the photo under it.
+    #[cfg(test)]
+    pub(super) fn parked_waits(&self) -> bool {
+        self.parked_waits
     }
     fn id(&self, side: Side) -> Option<PhotoId> {
         match side {
@@ -727,7 +770,7 @@ impl<
             self.compare_pane(ui, side, rect);
         }
         if let Some(magnifier) = magnifier {
-            self.compare_lenses(ui, magnifier, minimap);
+            self.compare_lenses(ui, magnifier, panes.map(|(_, rect)| rect), minimap);
         }
         // A linked side takes the dragged side's pan, as kept within its
         // photo: the same point of both stays in the middle, whatever their
@@ -1044,7 +1087,7 @@ impl<
         // for, is shown now.
         pane.regions.poll();
         let full = match &source {
-            Ok(source) if pane.regions.reads(photo.id, source) => pane.regions.full,
+            Ok(source) if pane.regions.reads(photo.id, &photo.path, source) => pane.regions.full,
             _ => None,
         };
         let drag = std::mem::take(&mut pane.drag);
@@ -1161,29 +1204,79 @@ impl<
             });
         }
     }
-    /// The magnifier over the photos, once both are drawn: under the pointer
-    /// over one photo, and with focus linked over the same point of the
-    /// other; or parked at the same place over each. Each lens reads its
-    /// photo's 1:1 pixels in its own lane, and until they come magnifies the
-    /// photo as shown.
+    /// The magnifier over the photos, once both are drawn in `panes`: under
+    /// the pointer over one photo, and with focus linked over the same point
+    /// of the other; or one loupe parked anywhere over the two
+    /// ([`Self::compare_parked_side`]). Each lens reads its photo's 1:1
+    /// pixels in its own lane, and until they come magnifies the photo as
+    /// shown.
     fn compare_lenses(
         &mut self,
         ui: &egui::Ui,
         magnifier: &mut crate::app::view::magnifier::Magnifier,
+        panes: [Rect; 2],
         minimap: crate::app::view::minimap::Corner,
     ) {
         use crate::app::view::magnifier::{
-            CameraMark, Placed, hide_cue, paint_lens_with, view_scale,
+            CameraMark, Eyes, Placed, hide_cue, paint_lens_with, view_scale,
         };
         let ctx = ui.ctx();
         let ppp = ctx.pixels_per_point();
+        // Parked over the photos as they are seen, rather than the panes,
+        // which are taller than a landscape photo at Fit, so that its home
+        // is over a photo. A side whose photo is loading keeps the last
+        // one's place there, or until it has had one, its pane's: the loupe
+        // doesn't move as the photos come in.
+        let compare = &mut self.ui.compare;
+        for (side, pane) in [Side::Select, Side::Candidate].into_iter().zip(&panes) {
+            let has_photo = compare.id(side).is_some();
+            let p = &mut compare.panes[side.index()];
+            p.seen = match &p.lens {
+                Some(l) => Some(l.at.intersect(l.area)),
+                None if has_photo => p
+                    .seen
+                    .map(|seen| seen.intersect(*pane))
+                    .filter(|seen| seen.is_positive())
+                    .or(Some(*pane)),
+                None => None,
+            };
+        }
+        let seen = compare
+            .panes
+            .iter()
+            .filter_map(|p| p.seen)
+            .reduce(Rect::union);
+        let room = seen.unwrap_or(panes[0].union(panes[1]));
+        let parked = (!magnifier.follows())
+            .then(|| self.compare_parked_side(ui, magnifier, panes, room, minimap));
+        // What Track Eyes shows there, looked up before Compare's state is
+        // held.
+        let eyes = parked
+            .and_then(|side| self.ui.compare.panes[side.index()].lens.as_ref())
+            .map(|l| (l.id, l.at, l.shows()))
+            .map(|(id, at, shows)| {
+                let shows = match &shows {
+                    LensShows::Framed(framing) => super::people::Shows::Framed(*framing),
+                    LensShows::Rendered(identity) => super::people::Shows::Rendered(identity),
+                    LensShows::AsFound => super::people::Shows::AsFound,
+                };
+                self.library_magnifier_eyes(magnifier.tracks_eyes(), id, at, shows)
+            })
+            .unwrap_or_default();
         let lib_ui = &mut *self.ui;
         let compare = &mut lib_ui.compare;
         let linked = !compare.unlinked;
         // Each side that can be magnified, with its photo's 1:1 size. Until
         // that is known, a pixel of it is read to learn it.
         let mut ready: [Option<[u32; 2]>; 2] = [None, None];
-        for (pane, ready) in compare.panes.iter_mut().zip(&mut ready) {
+        // Those whose size can't be read, which have nothing to wait for.
+        let mut unreadable = [false; 2];
+        for ((pane, ready), unreadable) in compare
+            .panes
+            .iter_mut()
+            .zip(&mut ready)
+            .zip(&mut unreadable)
+        {
             pane.regions.poll();
             let Some(lens) = &pane.lens else {
                 pane.scale = None;
@@ -1192,11 +1285,18 @@ impl<
             match pane
                 .regions
                 .full
-                .filter(|_| pane.regions.reads(lens.id, &lens.source))
+                .filter(|_| pane.regions.reads(lens.id, &lens.path, &lens.source))
             {
                 Some(full) => {
                     pane.scale = Some(view_scale(lens.frame(), full, ppp));
                     *ready = Some(full);
+                }
+                None if pane
+                    .regions
+                    .lens_unreadable(lens.id, &lens.path, &lens.source) =>
+                {
+                    pane.scale = None;
+                    *unreadable = true;
                 }
                 None => {
                     pane.scale = None;
@@ -1207,9 +1307,45 @@ impl<
                 }
             }
         }
-        let parked_id = |side: Side| egui::Id::new(("magnifier-parked", side.name()));
         let mut placed: [Option<Placed>; 2] = [None, None];
-        if magnifier.follows() {
+        if let Some(side) = parked {
+            let pane = &compare.panes[side.index()];
+            // With no photo to show, it names the level the toolbar does.
+            if let Some(scale) = compare.panes.iter().find_map(|p| p.scale) {
+                magnifier.over_scale(scale);
+            }
+            let waits = match (&pane.lens, pane.scale) {
+                (Some(_), Some(_)) => eyes == Eyes::Placing,
+                (Some(_), None) => !unreadable[side.index()],
+                (None, _) => false,
+            };
+            compare.parked_waits = waits;
+            let drawn = match (&pane.lens, pane.scale) {
+                // Until its faces are placed through its edit, the loupe
+                // waits as while the photo loads.
+                (Some(_), Some(_)) if eyes == Eyes::Placing => {
+                    magnifier.wait(ui, room, minimap).map(|p| p.bounds())
+                }
+                (Some(lens), Some(scale)) => {
+                    let area = lens.area;
+                    let hover = ctx
+                        .pointer_hover_pos()
+                        .filter(|p| area.contains(*p) && ui.rect_contains_pointer(area));
+                    placed[side.index()] =
+                        magnifier.place(ui, hover, lens.at, room, scale, minimap, &eyes);
+                    placed[side.index()].as_ref().map(Placed::bounds)
+                }
+                // Until the photo's size is read, the loupe stays where it
+                // was, and only its glass waits.
+                (Some(_), None) if waits => magnifier.wait(ui, room, minimap).map(|p| p.bounds()),
+                (Some(_), None) | (None, _) => {
+                    magnifier.empty(ui, room, minimap).map(|p| p.bounds())
+                }
+            };
+            compare.parked.2 = drawn;
+        } else {
+            compare.parked_waits = false;
+            compare.parked.2 = None;
             // A drag that pans hides the lens, as in the Loupe.
             let panning = [Side::Select, Side::Candidate]
                 .iter()
@@ -1228,8 +1364,9 @@ impl<
                         continue;
                     }
                     let (at, area) = (lens.at, lens.area);
-                    placed[i] =
-                        magnifier.place_as(ui, parked_id(side), hover, at, area, scale, minimap);
+                    // Following the pointer, it tracks no eyes.
+                    let none = Default::default();
+                    placed[i] = magnifier.place(ui, hover, at, area, scale, minimap, &none);
                     // The other photo's lens, at the same point of it.
                     let other = &compare.panes[side.other().index()];
                     if linked
@@ -1241,22 +1378,6 @@ impl<
                     break;
                 }
             }
-        } else {
-            // Parked over the photo as it is seen, rather than the pane,
-            // which is taller than a landscape photo at Fit: at the same
-            // place it is over the same point of each. Tracking the pointer,
-            // each shows the point of its photo the pointer is on in either.
-            for side in [Side::Select, Side::Candidate] {
-                let pane = &compare.panes[side.index()];
-                if let (Some(lens), Some(scale)) = (&pane.lens, pane.scale) {
-                    let (at, seen) = (lens.at, lens.at.intersect(lens.area));
-                    let hover = ctx
-                        .pointer_hover_pos()
-                        .filter(|_| ui.rect_contains_pointer(seen));
-                    placed[side.index()] =
-                        magnifier.place_as(ui, parked_id(side), hover, at, seen, scale, minimap);
-                }
-            }
         }
         for (i, (placed, full)) in placed.iter().zip(ready).enumerate() {
             let pane = &mut compare.panes[i];
@@ -1265,7 +1386,7 @@ impl<
             else {
                 continue;
             };
-            let level = magnifier.level(scale);
+            let level = magnifier.level_of(placed, scale);
             let Some(lens) = placed.lens(source.frame(), full, level, ppp) else {
                 continue;
             };
@@ -1283,7 +1404,7 @@ impl<
             pane.regions.request_lens(id, &path, &read, centre, [w, h]);
             lib_ui.gpu.prune_compare_zoom(i, &pane.regions);
             let [fw, fh] = full.map(|v| v as f32);
-            let reads = pane.regions.reads(id, &read);
+            let reads = pane.regions.reads(id, &path, &read);
             let sharp =
                 pane.regions
                     .lens
@@ -1295,6 +1416,49 @@ impl<
                     });
             paint_lens_with(ui, &lens, sharp, Some((fitted, shown)), full, mark.as_ref());
         }
+    }
+    /// The side whose photo the parked loupe shows, in the two `panes`,
+    /// over which it moves in `room`. With Stay in Place alone, the one
+    /// whose half its glass is in, the gap between them split down the
+    /// middle. With Track Pointer or Track Eyes, the one the pointer is on,
+    /// unless it is on the loupe; with the pointer on neither, the one it
+    /// was last on, or the active photo since that last changed.
+    fn compare_parked_side(
+        &mut self,
+        ui: &egui::Ui,
+        magnifier: &crate::app::view::magnifier::Magnifier,
+        panes: [Rect; 2],
+        room: Rect,
+        minimap: crate::app::view::minimap::Corner,
+    ) -> Side {
+        if magnifier.shows_under_glass() {
+            let centre = magnifier.parked_centre(room, minimap);
+            let middle = (panes[0].right() + panes[1].left()) / 2.;
+            return if centre.x < middle {
+                Side::Select
+            } else {
+                Side::Candidate
+            };
+        }
+        let compare = &mut self.ui.compare;
+        let (kept, active, loupe) = &mut compare.parked;
+        if *active != compare.active {
+            *active = compare.active;
+            *kept = compare.active;
+        }
+        let pointer = ui
+            .ctx()
+            .pointer_hover_pos()
+            .filter(|p| !loupe.is_some_and(|l| l.contains(*p)));
+        if let Some(side) = pointer.and_then(|p| {
+            [Side::Select, Side::Candidate].into_iter().find(|side| {
+                let pane = panes[side.index()];
+                pane.contains(p) && ui.rect_contains_pointer(pane)
+            })
+        }) {
+            *kept = side;
+        }
+        *kept
     }
 }
 

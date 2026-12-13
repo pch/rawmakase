@@ -90,7 +90,10 @@ impl<
             minimap,
             backdrop,
         );
-        self.hover_lens_ui(ui, magnifier);
+        // Beside the Loupe and Compare, a parked loupe takes the filmstrip's
+        // photo, or in Compare, which has two, leaves it be.
+        let parked_beside = self.loupe_open() || self.compare_open();
+        self.hover_lens_ui(ui, magnifier, parked_beside, minimap);
         action
     }
     /// The view [`Self::grid`] shows.
@@ -116,8 +119,11 @@ impl<
         }
         // Compare's 1:1 pixels go once it is left, however it was.
         self.ui.release_compare();
+        // With the loupe parked, it parks in the grid or Survey, over the
+        // photos they draw.
+        let parks = magnifier.as_ref().is_some_and(|m| !m.follows());
         if self.survey_open() {
-            return self.survey(ui);
+            return self.survey(ui, parks);
         }
         if self.loupe_open() {
             return self.loupe(ui, zoom, magnifier, minimap, backdrop);
@@ -149,6 +155,13 @@ impl<
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("library-grid")
             .auto_shrink(false);
+        // The wheel over the parked loupe steps its level instead.
+        if parks && self.parked_loupe_has_pointer(ui) {
+            scroll = scroll.scroll_source(egui::scroll_area::ScrollSource {
+                mouse_wheel: false,
+                ..Default::default()
+            });
+        }
         // A re-sort moved the selected photo: scroll by the rows it moved.
         if drawn != self.ui.cell_style {
             self.ui.grid_kinetic.stop();
@@ -233,10 +246,14 @@ impl<
                                         self.drawn_texture(&p).map(|(t, drawn)| (t.id(), drawn));
                                     let (response, edit, image) =
                                         photo_cell(ui, &p, self.texture(&p), shown, width);
-                                    if response.hovered()
-                                        && let (Some(at), Some(texture)) = (image, texture)
-                                    {
-                                        self.hover_target(ui, &p, at, texture, false);
+                                    if let (Some(at), Some(texture)) = (image, texture) {
+                                        let under = super::hover_lens::Under::Grid;
+                                        if parks {
+                                            self.note_photo(ui, &p, at, texture, under);
+                                        }
+                                        if response.hovered() {
+                                            self.hover_target(ui, &p, at, texture, under);
+                                        }
                                     }
                                     self.drag_photos(ui, &response, &p);
                                     if reorders
@@ -275,6 +292,9 @@ impl<
                 );
                 self.commit_preview_slot(super::PreviewSlot::Grid, 0);
                 self.ui.grid_kinetic.end(ui, glide);
+                if parks {
+                    self.note_parked_room(ui, output.inner_rect);
+                }
                 self.ui.grid_offset = output.state.offset.y;
                 // Page Up and Page Down move by the rows wholly in view, with
                 // half a point's grace for rounding.

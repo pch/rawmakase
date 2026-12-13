@@ -149,8 +149,9 @@ impl<
         }
     }
     /// Survey in place of the grid: the photos tiled. Its toolbar is the
-    /// editor's (`Editor::library_survey_toolbar`), drawn before it.
-    pub(super) fn survey(&mut self, ui: &mut egui::Ui) -> Action {
+    /// editor's (`Editor::library_survey_toolbar`), drawn before it. While
+    /// the magnifier's loupe `parks`, it parks over the tiles.
+    pub(super) fn survey(&mut self, ui: &mut egui::Ui, parks: bool) -> Action {
         let palette = theme::palette(ui.ctx());
         if self.selection.active.is_none() {
             self.close_survey();
@@ -166,7 +167,10 @@ impl<
             .iter()
             .zip(tiles(area.shrink(MARGIN), ids.len(), self.aspect(&ids)))
         {
-            self.survey_tile(ui, *id, rect);
+            self.survey_tile(ui, *id, rect, parks);
+        }
+        if parks {
+            self.note_parked_room(ui, area);
         }
         // The previews of every photo shown stay while they are shown.
         self.commit_preview_slot(super::PreviewSlot::Survey, ids.len());
@@ -223,7 +227,7 @@ impl<
     }
     /// One surveyed photo in `rect`: a click makes it active, a double-click
     /// opens it in the Loupe, Cmd+click or its × takes it out.
-    fn survey_tile(&mut self, ui: &mut egui::Ui, id: PhotoId, rect: Rect) {
+    fn survey_tile(&mut self, ui: &mut egui::Ui, id: PhotoId, rect: Rect, parks: bool) {
         let palette = theme::palette(ui.ctx());
         let Some(photo) = self.photo(id).cloned() else {
             return;
@@ -254,11 +258,14 @@ impl<
         // The magnifier's lens over the photo, though not over its ×, which
         // keeps the pointer; the wheel over the lens sets its level.
         let on_close = close.is_some_and(|close| ui.rect_contains_pointer(close));
-        if let Some((at, texture, what)) = drawn
-            && response.hovered()
-            && !on_close
-        {
-            self.hover_target(ui, &photo, at, (texture, what), true);
+        if let Some((at, texture, what)) = drawn {
+            let under = super::hover_lens::Under::Survey;
+            if parks {
+                self.note_photo(ui, &photo, at, (texture, what), under);
+            }
+            if response.hovered() && !on_close {
+                self.hover_target(ui, &photo, at, (texture, what), under);
+            }
         }
         // The × shows on the hovered photo while more than one is surveyed.
         let mut dropped = false;

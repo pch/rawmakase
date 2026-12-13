@@ -209,6 +209,9 @@ pub enum Context {
     People,
     /// The Library's Loupe and Develop: the zoom keys.
     LoupeZoom,
+    /// Every view of photos: the grid, the Loupe, Compare, Survey and Develop.
+    /// The magnifier's keys.
+    PhotoViews,
     Develop,
     /// Develop while Slider Keys is on: the sliders' keys, over Develop's
     /// and under a tool's.

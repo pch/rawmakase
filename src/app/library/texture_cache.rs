@@ -3,12 +3,13 @@
 //!
 //! Uploads plain [`RgbBuffer`] images on demand with each cache's exact
 //! `TextureOptions` (`LINEAR` for previews and screen previews, `NEAREST` for
-//! 1:1 Loupe regions) and drops evicted, forgotten, replaced or cleared GPU
+//! 1:1 Loupe regions, and the magnifier's [`TEXELS`] for its lenses) and drops evicted, forgotten, replaced or cleared GPU
 //! handles immediately without requiring an [`egui::Context`].
 use super::screen::{Key as ScreenKey, ScreenPreviews};
 use super::textures::{PreviewBuffer, PreviewTextures};
 use super::zoom::Regions;
 use crate::app::image_buffer::RgbBuffer;
+use crate::app::view::magnifier::TEXELS;
 use crate::catalog::{Photo, PhotoId};
 use eframe::egui;
 use std::collections::HashMap;
@@ -178,7 +179,13 @@ impl LibraryTextureCache {
         ctx: &egui::Context,
         buf: &mut RgbBuffer,
     ) -> Option<&egui::TextureHandle> {
-        region_texture(&mut self.zoom_region, ctx, "library-loupe-region", buf)
+        region_texture(
+            &mut self.zoom_region,
+            ctx,
+            "library-loupe-region",
+            buf,
+            egui::TextureOptions::NEAREST,
+        )
     }
 
     /// [`Self::zoom_texture`] for the Loupe magnifier's region, `regions.lens`.
@@ -187,7 +194,13 @@ impl LibraryTextureCache {
         ctx: &egui::Context,
         buf: &mut RgbBuffer,
     ) -> Option<&egui::TextureHandle> {
-        region_texture(&mut self.lens_region, ctx, "library-loupe-lens", buf)
+        region_texture(
+            &mut self.lens_region,
+            ctx,
+            "library-loupe-lens",
+            buf,
+            TEXELS,
+        )
     }
 
     /// [`Self::prune_zoom`] for Compare's photo on `side` (0 the select, 1 the
@@ -209,6 +222,7 @@ impl LibraryTextureCache {
             ctx,
             "library-compare-region",
             buf,
+            egui::TextureOptions::NEAREST,
         )
     }
 
@@ -224,6 +238,7 @@ impl LibraryTextureCache {
             ctx,
             "library-compare-lens",
             buf,
+            TEXELS,
         )
     }
 
@@ -241,7 +256,7 @@ impl LibraryTextureCache {
         ctx: &egui::Context,
         buf: &mut RgbBuffer,
     ) -> Option<&egui::TextureHandle> {
-        region_texture(&mut self.hover_lens, ctx, "library-hover-lens", buf)
+        region_texture(&mut self.hover_lens, ctx, "library-hover-lens", buf, TEXELS)
     }
 
     #[cfg(test)]
@@ -262,12 +277,13 @@ fn prune_region(
 }
 
 /// The texture in `slot` for the region buffer `buf`, uploaded under `name`
-/// when `buf` is newer.
+/// with `options` when `buf` is newer.
 fn region_texture<'a>(
     slot: &'a mut Option<(u64, egui::TextureHandle)>,
     ctx: &egui::Context,
     name: &str,
     buf: &mut RgbBuffer,
+    options: egui::TextureOptions,
 ) -> Option<&'a egui::TextureHandle> {
     let generation = buf.generation();
     if slot
@@ -275,13 +291,7 @@ fn region_texture<'a>(
         .is_none_or(|(cached, _)| *cached != generation)
     {
         let pixels = buf.take_pixels()?;
-        let handle = upload_rgb(
-            ctx,
-            name.to_owned(),
-            buf.usize_size(),
-            &pixels,
-            egui::TextureOptions::NEAREST,
-        );
+        let handle = upload_rgb(ctx, name.to_owned(), buf.usize_size(), &pixels, options);
         *slot = Some((generation, handle));
     }
     slot.as_ref().map(|(_, t)| t)

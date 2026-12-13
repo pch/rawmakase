@@ -423,7 +423,13 @@ impl<
         if response.hovered()
             && let Some(texture) = self.drawn_texture(photo).map(|(t, drawn)| (t.id(), drawn))
         {
-            self.hover_target(ui, photo, image, texture, false);
+            self.hover_target(
+                ui,
+                photo,
+                image,
+                texture,
+                super::hover_lens::Under::Filmstrip,
+            );
         }
         // The badge collapses or expands the stack, as in the grid.
         let mut badge_clicked = false;

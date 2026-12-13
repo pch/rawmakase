@@ -6,7 +6,8 @@
 //! to the detector's input and its answer read back as faces ([`detect`]), each face
 //! aligned to the embedder's template ([`align`]) and its vector made a unit one
 //! ([`embed`]); the two models' sessions ([`runtime`]); and grouping faces by person
-//! ([`grouping`]), which is pure and deterministic. It knows no photo, edit, catalog,
+//! ([`grouping`]), which is pure and deterministic; and which face of a photo, and
+//! which of its eyes, to check for focus ([`eyes`]). It knows no photo, edit, catalog,
 //! renderer, decoder or extension: callers pass pixels and get faces back in the same
 //! frame, and pass faces and get groups and suggestions back. Where faces are stored,
 //! when photos are scanned and which result is stale are the callers'.
@@ -20,6 +21,7 @@
 pub mod align;
 pub mod detect;
 pub mod embed;
+pub mod eyes;
 pub mod grouping;
 mod image;
 pub mod manifest;

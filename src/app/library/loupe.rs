@@ -558,7 +558,7 @@ impl<
         &mut self,
         ui: &mut egui::Ui,
         zoom: &mut Zoom,
-        magnifier: Option<&mut crate::app::view::magnifier::Magnifier>,
+        mut magnifier: Option<&mut crate::app::view::magnifier::Magnifier>,
         minimap: crate::app::view::minimap::Corner,
         backdrop: Backdrop,
     ) -> Action {
@@ -690,6 +690,28 @@ impl<
             lib_ui.loupe.regions.release();
             lib_ui.gpu.prune_zoom(&lib_ui.loupe.regions);
         }
+        // What Track Eyes shows, looked up before the Loupe's state is held.
+        // A photo with an edit is drawn here only while it is offline, from
+        // its stored preview, whose edit can't be worked out without its file.
+        let eyes = match (&magnifier, fit) {
+            (Some(m), Some(fit)) if !m.follows() => {
+                let shows = if self.loupe_places_faces(photo.id) {
+                    super::people::Shows::AsFound
+                } else {
+                    super::people::Shows::Unplaced("Offline: eyes need the original")
+                };
+                self.library_magnifier_eyes(m.tracks_eyes(), photo.id, fit, shows)
+            }
+            _ => Default::default(),
+        };
+        // The filmstrip feeds the parked loupe: another photo there shows in
+        // it, drawn once this one is, and this one shows the point the
+        // pointer is on.
+        let parked = magnifier.as_ref().is_some_and(|m| !m.follows());
+        let strip_other = parked && self.hover_lens_parks_another(ui, photo.id);
+        let strip_point = parked
+            .then(|| self.hover_lens_point_on(ui, photo.id))
+            .flatten();
         let lib_ui = &mut *self.ui;
         let regions = &mut lib_ui.loupe.regions;
         let gpu = &mut lib_ui.gpu;
@@ -767,46 +789,67 @@ impl<
         if magnifier.is_some() && response.dragged() {
             crate::app::view::magnifier::hide_cue(ui.ctx());
         }
-        if let Some(magnifier) =
-            magnifier.filter(|m| zoomable && !(m.follows() && response.dragged()))
-            && let Some(photo_at) = shown
+        if let Some(magnifier) = magnifier
+            .as_deref_mut()
+            .filter(|m| zoomable && !strip_other && !(m.follows() && response.dragged()))
         {
             let size = regions
                 .full
                 .filter(|_| regions.photo == Some(photo.id))
                 .or(lib_ui.loupe.full.map(|(w, h)| [w, h]));
             // The wheel over the lens sets its level, at any zoom: the Loupe pans
-            // by drag alone.
-            let placed = size.and_then(|size| {
-                let scale = crate::app::view::magnifier::view_scale(photo_at, size, ppp);
-                let hover = response.hover_pos();
-                let placed = magnifier.place(ui, hover, photo_at, rect, scale, minimap)?;
-                Some((placed, magnifier.level(scale)))
-            });
-            if let Some((size, (placed, level))) = size.zip(placed)
-                && let Some(lens) = placed.lens(photo_at, size, level, ppp)
-            {
-                let [x, y, w, h] = lens.region(size);
-                let centre = [
-                    (x as f32 + w as f32 / 2.) / size[0] as f32,
-                    (y as f32 + h as f32 / 2.) / size[1] as f32,
-                ];
-                let source =
-                    super::zoom::Source::stored_or_file(stored.as_deref().filter(|_| !available));
-                regions.request_lens(photo.id, &photo.path, &source, centre, [w, h]);
-                gpu.prune_zoom(regions);
-                let [fw, fh] = size.map(|v| v as f32);
-                let sharp = regions
-                    .lens
-                    .as_mut()
-                    .filter(|_| regions.photo == Some(photo.id))
-                    .and_then(|(buf, [rx, ry, rw, rh])| {
-                        let t = gpu.lens_texture(ui.ctx(), buf)?;
-                        Some((t.id(), [*rx * fw, *ry * fh, *rw * fw, *rh * fh]))
-                    });
-                let preview = texture.as_ref().map(|t| t.id());
-                crate::app::view::magnifier::paint_lens(ui, &lens, sharp, preview, size);
+            // by drag alone. Until the photo shows and its size is known, the
+            // parked loupe stays where it was, and only its glass waits.
+            match shown.zip(size) {
+                Some((photo_at, size)) => {
+                    let scale = crate::app::view::magnifier::view_scale(photo_at, size, ppp);
+                    let hover = response.hover_pos();
+                    let placed = match strip_point {
+                        Some(at) => Some(magnifier.place_showing(
+                            ui,
+                            photo_at.lerp_inside(at),
+                            photo_at,
+                            rect,
+                            scale,
+                            minimap,
+                            &eyes,
+                        )),
+                        None => magnifier.place(ui, hover, photo_at, rect, scale, minimap, &eyes),
+                    };
+                    let level = placed.as_ref().map(|p| magnifier.level_of(p, scale));
+                    if let Some((placed, level)) = placed.zip(level)
+                        && let Some(lens) = placed.lens(photo_at, size, level, ppp)
+                    {
+                        let [x, y, w, h] = lens.region(size);
+                        let centre = [
+                            (x as f32 + w as f32 / 2.) / size[0] as f32,
+                            (y as f32 + h as f32 / 2.) / size[1] as f32,
+                        ];
+                        let source = super::zoom::Source::stored_or_file(
+                            stored.as_deref().filter(|_| !available),
+                        );
+                        regions.request_lens(photo.id, &photo.path, &source, centre, [w, h]);
+                        gpu.prune_zoom(regions);
+                        let [fw, fh] = size.map(|v| v as f32);
+                        let sharp = regions
+                            .lens
+                            .as_mut()
+                            .filter(|_| regions.photo == Some(photo.id))
+                            .and_then(|(buf, [rx, ry, rw, rh])| {
+                                let t = gpu.lens_texture(ui.ctx(), buf)?;
+                                Some((t.id(), [*rx * fw, *ry * fh, *rw * fw, *rh * fh]))
+                            });
+                        let preview = texture.as_ref().map(|t| t.id());
+                        crate::app::view::magnifier::paint_lens(ui, &lens, sharp, preview, size);
+                    }
+                }
+                None => {
+                    magnifier.wait(ui, rect, minimap);
+                }
             }
+        }
+        if strip_other && let Some(magnifier) = magnifier {
+            self.hover_lens_parked(ui, magnifier, Some(photo.id), rect, minimap);
         }
         let note = match (&self.ui.loupe.state, available, texture.is_some()) {
             _ if zoom.on && stored.is_some() => match &self.ui.loupe.regions.error {

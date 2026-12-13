@@ -456,6 +456,14 @@ impl Editor {
             self.loading_placeholder(ui, whole);
             // The reference's points still work while the photo loads.
             self.reference_sample_points(ui);
+            // The parked loupe stays where it was, as the photo it shows loads.
+            if self.view.magnifier.on
+                && self.view.compare == before_after::Compare::Off
+                && self.view.is(Tool::None)
+            {
+                let minimap = self.view.minimap.corner;
+                self.view.magnifier.wait(ui, area, minimap);
+            }
             return response;
         };
         // The edit as shown this frame, read once: it copies the whole recipe.

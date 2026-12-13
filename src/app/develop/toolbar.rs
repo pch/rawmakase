@@ -1042,8 +1042,8 @@ fn shots_of_the_develop_toolbar_views() {
 }
 
 /// The magnifier's split button, joined as Before's is: off and on, wide with
-/// its level and narrow with the chevron alone, and at 100% with the level
-/// Adapt to Zoom Changes shows dotted, for `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
+/// its level and narrow with the chevron alone, at 100% with the level
+/// Adapt to Zoom Changes shows dotted, and at 0.5×, its longest name, for `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
 #[test]
 fn shots_of_the_magnifier_control() {
     use crate::app::develop::before_after::Axis;
@@ -1052,6 +1052,7 @@ fn shots_of_the_magnifier_control() {
         ("develop-toolbar-magnifier-on", 1300., true, false),
         ("develop-toolbar-magnifier-narrow", 460., true, false),
         ("develop-toolbar-magnifier-raised", 1300., true, true),
+        ("develop-toolbar-magnifier-half", 1300., true, false),
     ] {
         crate::app::ui::shots::shot(
             name,
@@ -1060,6 +1061,9 @@ fn shots_of_the_magnifier_control() {
                 e.set_compare(Compare::Split(Axis::LeftRight));
                 e.view.zoom.on = zoomed;
                 e.view.zoom.level = 1.;
+                if name.ends_with("-half") {
+                    e.view.magnifier.set_level(0.5);
+                }
                 if on {
                     e.toggle_magnifier();
                 }

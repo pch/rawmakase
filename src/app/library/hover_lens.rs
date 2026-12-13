@@ -1,12 +1,28 @@
 //! The magnifier (`view::magnifier`) over the photos the Library shows
 //! small: Survey's photos, the grid's thumbnails and the filmstrip's, in the
-//! Library and in Develop. Its glass rides beside the pointer over the photo
-//! under it, whatever mode the magnifier's menu chose, as a parked loupe
-//! belongs to a view of one photo. In Survey the wheel over it sets its
-//! level; over the grid and the filmstrip the wheel scrolls them, and the
-//! toolbar sets the level. The glass sits on the side of the pointer the
-//! window has room on, and is kept inside the window, so over the filmstrip
-//! at the window's bottom edge it sits above the pointer.
+//! Library and in Develop. There is one loupe. While it follows the pointer,
+//! its glass rides beside the pointer over the photo under it. The glass
+//! sits on the side of the pointer the window has room on, and is kept
+//! inside the window, so over the filmstrip at the window's bottom edge it
+//! sits above the pointer. In Survey the wheel over the lens sets its level;
+//! over the grid and the filmstrip the wheel scrolls them, and the toolbar
+//! sets the level.
+//!
+//! Parked, it parks in the grid or Survey as in a view of one photo, and is
+//! moved, resized and stepped by the wheel there as ever; the grid doesn't
+//! scroll by the wheel over it. The views note every photo they draw, and
+//! the loupe shows one of them ([`super::LibraryHost::hover_lens_parked_in`]):
+//! with Stay in Place alone, the photo under its own glass, as Aperture's
+//! did; with Track Pointer, the photo the pointer is on at the point it is
+//! on, and with Track Eyes its eye. With the pointer on none, it shows the
+//! last one it was on, or the active photo since that last changed, so the
+//! arrow keys step it through the photos. While it is parked in the view of
+//! one photo beside the strip (Develop, the Loupe), the photo under the
+//! pointer in the strip shows in that loupe instead
+//! ([`super::LibraryHost::hover_lens_parked`]), at the point the pointer is
+//! on or with Track Eyes its main subject's eye, and no other lens opens; so
+//! it does beside the grid and Survey. Beside Compare, whose parked loupe
+//! shows one of the two photos compared, the strip then shows none.
 //!
 //! It shows the photo's 1:1 pixels as Compare's lens does, read by the same
 //! region reader ([`Regions`]): the file of a JPEG, TIFF or PNG without an
@@ -40,10 +56,14 @@
 //! doesn't (an edit that crops but doesn't turn), the pixels read are the
 //! same, and each region read is placed by where it lies in them.
 use super::compare::{Framing, OneToOne};
+use super::people::Shows;
 use super::zoom::{Regions, Source};
-use crate::app::view::magnifier::{CameraMark, Magnifier, paint_lens_with, view_scale};
+use crate::app::view::magnifier::{
+    CameraMark, Eyes, Magnifier, Placed, paint_lens_with, view_scale,
+};
+use crate::app::view::minimap::Corner;
 use crate::catalog::{Photo, PhotoId};
-use eframe::egui::{self, Rect};
+use eframe::egui::{self, Rect, Vec2};
 use std::path::PathBuf;
 
 /// The lens over the photos Survey, the grid and the filmstrip show.
@@ -65,6 +85,26 @@ pub(super) struct HoverLens {
     pub(super) shown: Option<Shown>,
     /// The zoom the lens was last drawn at; see [`Shown::scale`].
     scale: Option<f32>,
+    /// Where the loupe parked in the grid or Survey was last drawn, and in
+    /// which pass: the grid's own wheel scrolling stays off under it, so the
+    /// wheel there steps the loupe's level alone.
+    loupe: Option<(u64, Rect)>,
+    /// The part of the grid or Survey in view this pass, which the parked
+    /// loupe parks in, as the view noted it.
+    room: Option<(u64, Rect)>,
+    /// Every photo the grid or Survey drew this pass while the loupe is
+    /// parked, which it picks the one it shows from.
+    cells: Vec<Target>,
+    /// The photo the parked loupe in the grid or Survey shows with the
+    /// pointer on none, with Track Pointer or Track Eyes: the last one the
+    /// pointer was on, or the active one since it last changed.
+    kept: Option<PhotoId>,
+    /// The active photo when the parked loupe was last drawn, so that a
+    /// photo made active shows in it.
+    active: Option<PhotoId>,
+    /// Whether the parked loupe in the grid or Survey last waited for the
+    /// photo under it, its glass empty but for a spinner.
+    waits: bool,
 }
 
 /// What a view drew for a photo: its edit's render, or the photo as its
@@ -79,6 +119,7 @@ pub(super) enum Drawn {
 }
 
 /// A photo under the pointer in one of the views, this pass.
+#[derive(Clone)]
 struct Target {
     pass: u64,
     id: PhotoId,
@@ -92,9 +133,58 @@ struct Target {
     fitted: egui::TextureId,
     /// What that texture shows.
     drawn: Drawn,
-    /// Whether the wheel over the lens sets its level, rather than scrolling
-    /// the view.
-    wheel: bool,
+    /// The view that drew it.
+    under: Under,
+}
+
+/// Which of the views showing photos small noted the photo under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Under {
+    /// The filmstrip, in the Library or in Develop: beside a view whose
+    /// parked loupe shows the photo under the pointer here rather than
+    /// another lens opening over it.
+    Filmstrip,
+    Grid,
+    /// Survey, where the wheel over the lens sets its level rather than
+    /// scrolling the view.
+    Survey,
+}
+
+/// Where the 1:1 pixels of the photo under the pointer come from, once that
+/// is known, and its size.
+struct Read {
+    photo: Photo,
+    source: Source,
+    /// For a RAW's camera preview, how the photo drawn frames it, and the
+    /// photo's size as the camera shows it.
+    stand_in: Option<(Framing, Option<[u32; 2]>)>,
+    /// Where the whole of the image read lies: where the photo is drawn, or
+    /// for the camera's preview, that widened by the edit's crop.
+    frame: Rect,
+    /// The size of the image read.
+    full: [u32; 2],
+}
+
+impl Read {
+    /// What Track Eyes over the lens places faces on: the edit's render, a
+    /// RAW's camera preview standing in for it, or the photo as its file
+    /// holds it.
+    fn shows(&self) -> Shows<'_> {
+        match (&self.source, &self.stand_in) {
+            (_, Some((framing, _))) => Shows::Framed(*framing),
+            (Source::Stored(identity), None) => Shows::Rendered(identity),
+            _ => Shows::AsFound,
+        }
+    }
+}
+
+/// How far the lookup of a photo's pixels has come.
+enum Reading {
+    /// The photo has no pixels the lens may show.
+    None,
+    /// Its 1:1 preview is being looked up, or its size read.
+    Pending,
+    Ready(Box<Read>),
 }
 
 /// The lens as it was last drawn. Only its photo is read outside the
@@ -123,7 +213,25 @@ impl HoverLens {
             wants: None,
             shown: None,
             scale: None,
+            loupe: None,
+            room: None,
+            cells: Vec::new(),
+            kept: None,
+            active: None,
+            waits: false,
         }
+    }
+    /// Whether the loupe parked in the grid or Survey last waited for its
+    /// photo.
+    #[cfg(test)]
+    pub(super) fn loupe_waits(&self) -> bool {
+        self.waits
+    }
+    /// Where the loupe parked in the grid or Survey was last drawn: its
+    /// glass and bezel.
+    #[cfg(test)]
+    pub(super) fn loupe(&self) -> Option<Rect> {
+        self.loupe.map(|(_, r)| r)
     }
     /// Forgets the 1:1 preview found, which may be gone or out of date
     /// (discarded, cleared or rebuilt), and lets go of what was read from
@@ -164,17 +272,17 @@ impl<
 > super::LibraryHost<C, U>
 {
     /// Notes `photo`, drawn at `at` with `fitted`, which shows what `drawn`
-    /// says, as the photo under the pointer, when the pointer is over the part of it in view and nothing
-    /// is being dragged. Its view calls this while its own response to the
-    /// photo is hovered, so a badge or button over the photo keeps the
-    /// pointer. With `wheel`, the wheel over the lens sets its level.
+    /// says, as the photo under the pointer in the view `under`, when the
+    /// pointer is over the part of it in view and nothing is being dragged.
+    /// Its view calls this while its own response to the photo is hovered,
+    /// so a badge or button over the photo keeps the pointer.
     pub(super) fn hover_target(
         &mut self,
         ui: &egui::Ui,
         photo: &Photo,
         at: Rect,
         (fitted, drawn): (egui::TextureId, Drawn),
-        wheel: bool,
+        under: Under,
     ) {
         let ctx = ui.ctx();
         let view = at.intersect(ui.clip_rect());
@@ -190,29 +298,106 @@ impl<
             view,
             fitted,
             drawn,
-            wheel,
+            under,
         });
+    }
+    /// Notes `photo`, drawn at `at` with `fitted`, as one the view `under`
+    /// (the grid or Survey) shows this pass, for the loupe parked over it to
+    /// pick from. Its view calls this for every photo it draws while the
+    /// loupe is parked.
+    pub(super) fn note_photo(
+        &mut self,
+        ui: &egui::Ui,
+        photo: &Photo,
+        at: Rect,
+        (fitted, drawn): (egui::TextureId, Drawn),
+        under: Under,
+    ) {
+        let view = at.intersect(ui.clip_rect());
+        if !view.is_positive() {
+            return;
+        }
+        self.ui.hover_lens.cells.push(Target {
+            pass: ui.ctx().cumulative_pass_nr(),
+            id: photo.id,
+            path: photo.path.clone(),
+            at,
+            view,
+            fitted,
+            drawn,
+            under,
+        });
+    }
+    /// Notes `room`, the part of the grid or Survey in view this pass, as
+    /// where the loupe parks.
+    pub(super) fn note_parked_room(&mut self, ui: &egui::Ui, room: Rect) {
+        self.ui.hover_lens.room = Some((ui.ctx().cumulative_pass_nr(), room));
+    }
+    /// Whether the pointer is over the loupe parked in the grid or Survey,
+    /// as it was last drawn: there the wheel steps its level, and the grid
+    /// leaves it be rather than scrolling under it.
+    pub(super) fn parked_loupe_has_pointer(&self, ui: &egui::Ui) -> bool {
+        let pass = ui.ctx().cumulative_pass_nr();
+        let Some((drawn, at)) = self.ui.hover_lens.loupe else {
+            return false;
+        };
+        drawn + 1 >= pass && ui.ctx().pointer_hover_pos().is_some_and(|p| at.contains(p))
     }
     /// Draws the lens over the photo noted under the pointer this pass, once
     /// the views that note one are drawn, while the `magnifier` is on; off,
-    /// the photo's pixels are let go.
+    /// the photo's pixels are let go. Beside a view of one photo whose loupe
+    /// is parked (`parked_beside`), the filmstrip's photo is left to that
+    /// loupe ([`Self::hover_lens_parked`]): there is one loupe, which the
+    /// filmstrip feeds rather than opening another over it. In the grid or
+    /// Survey, the parked loupe is drawn here, clear of the `minimap`'s
+    /// corner until it is first moved ([`Self::hover_lens_parked_in`]).
     pub(in crate::app) fn hover_lens_ui(
         &mut self,
         ui: &egui::Ui,
         magnifier: Option<&mut Magnifier>,
+        parked_beside: bool,
+        minimap: Corner,
     ) {
         let pass = ui.ctx().cumulative_pass_nr();
         let lens = &mut self.ui.hover_lens;
         let target = lens.target.take().filter(|t| t.pass == pass);
+        let room = lens.room.take().filter(|(p, _)| *p == pass);
+        let mut cells = std::mem::take(&mut lens.cells);
+        cells.retain(|c| c.pass == pass);
         lens.hovered = target.as_ref().map(|t| t.id);
         lens.shown = None;
-        lens.wants = None;
         let Some(magnifier) = magnifier else {
+            lens.wants = None;
+            lens.loupe = None;
             self.release_hover_lens();
             return;
         };
-        if let Some(target) = target {
-            self.hover_lens_over(ui, magnifier, target);
+        // In the grid or Survey, with the loupe parked, there is one loupe,
+        // parked in the view; the filmstrip's photo shows in it too.
+        if let Some((_, room)) = room
+            && !magnifier.follows()
+        {
+            lens.wants = None;
+            self.hover_lens_parked_in(ui, magnifier, target, &cells, room, minimap);
+            let lib_ui = &mut *self.ui;
+            lib_ui.gpu.prune_hover_lens(&lib_ui.hover_lens.regions);
+            return;
+        }
+        lens.loupe = None;
+        let parked = parked_beside && !magnifier.follows();
+        // The Library's Loupe, drawn before this, may have asked for the
+        // filmstrip's photo's 1:1 preview for its parked loupe.
+        let lens = &mut self.ui.hover_lens;
+        if !(parked && target.as_ref().is_some_and(|t| t.under == Under::Filmstrip)) {
+            lens.wants = None;
+        }
+        match target {
+            // Kept for the parked loupe, which in Develop draws after this.
+            Some(target) if parked && target.under == Under::Filmstrip => {
+                self.ui.hover_lens.target = Some(target);
+            }
+            Some(target) => self.hover_lens_over(ui, magnifier, target),
+            None => {}
         }
         let lib_ui = &mut *self.ui;
         lib_ui.gpu.prune_hover_lens(&lib_ui.hover_lens.regions);
@@ -220,13 +405,216 @@ impl<
     /// The lens over `target`, once where its pixels come from is known.
     fn hover_lens_over(&mut self, ui: &egui::Ui, magnifier: &mut Magnifier, target: Target) {
         let ctx = ui.ctx();
-        let Some(photo) = self.photo(target.id).cloned() else {
+        let Reading::Ready(read) = self.hover_lens_read(ctx, &target) else {
             return;
+        };
+        let scale = view_scale(read.frame, read.full, ctx.pixels_per_point());
+        let hover = ctx.pointer_hover_pos();
+        let wheel = target.under == Under::Survey;
+        // Kept in the window: over the filmstrip, at its bottom edge, the
+        // glass would otherwise be cut in half.
+        let Some(placed) = magnifier
+            .under_pointer(ui, hover, read.frame, target.view, scale, wheel)
+            .map(|p| p.kept_in(ctx.content_rect()))
+        else {
+            return;
+        };
+        let level = magnifier.level(scale);
+        let Some(camera) = self.paint_hover_lens(ui, &target, &read, &placed, level) else {
+            return;
+        };
+        let lens = &mut self.ui.hover_lens;
+        lens.scale = Some(scale);
+        lens.shown = Some(Shown {
+            id: read.photo.id,
+            at: target.at,
+            scale,
+            camera,
+        });
+    }
+    /// The loupe parked in the grid or Survey, in their visible `room`,
+    /// clear of the `minimap`'s corner until it is first moved, over the
+    /// photos they drew this pass, `cells`. Over the filmstrip's photo
+    /// `target`, it shows that one at the point the pointer is on, as the
+    /// loupe parked beside the strip does. Otherwise, with Stay in Place
+    /// alone, it shows the photo under its own glass; with Track Pointer or
+    /// Track Eyes, the photo the pointer is on, at that point or its eye,
+    /// and with the pointer on none, the last one it was on, or the active
+    /// photo since it last changed. Its glass is empty over no photo, or one
+    /// it can't show.
+    fn hover_lens_parked_in(
+        &mut self,
+        ui: &egui::Ui,
+        magnifier: &mut Magnifier,
+        target: Option<Target>,
+        cells: &[Target],
+        room: Rect,
+        minimap: Corner,
+    ) {
+        let ctx = ui.ctx();
+        let pass = ctx.cumulative_pass_nr();
+        let pointer = ctx.pointer_hover_pos();
+        let active = self.selection.active;
+        let lens = &mut self.ui.hover_lens;
+        lens.waits = false;
+        if lens.active != active {
+            lens.active = active;
+            lens.kept = active;
+        }
+        let shows = match target {
+            Some(t) if t.under == Under::Filmstrip => pointer.map(|p| (t, Some(p))),
+            _ if magnifier.shows_under_glass() => {
+                let centre = magnifier.parked_centre(room, minimap);
+                cells
+                    .iter()
+                    .find(|c| c.view.contains(centre))
+                    .map(|c| (c.clone(), None))
+            }
+            Some(t) => {
+                lens.kept = Some(t.id);
+                Some((t, None))
+            }
+            None => lens
+                .kept
+                .and_then(|id| cells.iter().find(|c| c.id == id))
+                .map(|c| (c.clone(), None)),
+        };
+        // With no photo to show, it names the level the toolbar does, at
+        // the zoom of the photo it last showed.
+        magnifier.over_scale(lens.scale.unwrap_or(0.));
+        let placed = match shows {
+            None => magnifier.empty(ui, room, minimap),
+            Some((target, shows)) => match self.hover_lens_read(ctx, &target) {
+                Reading::None => magnifier.empty(ui, room, minimap),
+                Reading::Pending => {
+                    self.ui.hover_lens.waits = true;
+                    magnifier.wait(ui, room, minimap)
+                }
+                Reading::Ready(read) => {
+                    let scale = view_scale(read.frame, read.full, ctx.pixels_per_point());
+                    let eyes = self.hover_lens_eyes(magnifier, &target, &read);
+                    // Until its faces are placed through its edit, the loupe
+                    // waits as while the photo loads.
+                    if eyes == Eyes::Placing {
+                        let placed = magnifier.wait(ui, room, minimap);
+                        self.ui.hover_lens.waits = true;
+                        self.ui.hover_lens.loupe = placed.map(|p| (pass, p.bounds()));
+                        return;
+                    }
+                    let placed = match shows {
+                        Some(p) => Some(
+                            magnifier.place_showing(ui, p, read.frame, room, scale, minimap, &eyes),
+                        ),
+                        None => {
+                            magnifier.place(ui, pointer, read.frame, room, scale, minimap, &eyes)
+                        }
+                    };
+                    if let Some(placed) = &placed {
+                        let level = magnifier.level_of(placed, scale);
+                        self.paint_hover_lens(ui, &target, &read, placed, level);
+                        self.ui.hover_lens.scale = Some(scale);
+                    }
+                    placed
+                }
+            },
+        };
+        self.ui.hover_lens.loupe = placed.map(|p| (pass, p.bounds()));
+    }
+    /// The filmstrip's photo under the pointer this pass, other than
+    /// `open`, the one the view beside it shows, in that view's parked loupe,
+    /// in `view`: the point the pointer is on, or with Track Eyes its main
+    /// subject's eye. While its pixels are looked up, the loupe waits with
+    /// an empty glass, and it stays empty over a photo it can't show. False,
+    /// and nothing drawn, where the pointer isn't on another photo in the
+    /// filmstrip, when the loupe shows the photo the view does.
+    pub(in crate::app) fn hover_lens_parked(
+        &mut self,
+        ui: &egui::Ui,
+        magnifier: &mut Magnifier,
+        open: Option<PhotoId>,
+        view: Rect,
+        minimap: Corner,
+    ) -> bool {
+        let pass = ui.ctx().cumulative_pass_nr();
+        let Some(target) = self.parked_target(pass).filter(|t| Some(t.id) != open) else {
+            return false;
+        };
+        let target = target.clone();
+        let Some(pointer) = ui.ctx().pointer_hover_pos() else {
+            return false;
+        };
+        let read = match self.hover_lens_read(ui.ctx(), &target) {
+            Reading::None => {
+                magnifier.empty(ui, view, minimap);
+                return true;
+            }
+            Reading::Pending => {
+                magnifier.wait(ui, view, minimap);
+                return true;
+            }
+            Reading::Ready(read) => read,
+        };
+        let scale = view_scale(read.frame, read.full, ui.ctx().pixels_per_point());
+        let eyes = self.hover_lens_eyes(magnifier, &target, &read);
+        if eyes == Eyes::Placing {
+            magnifier.wait(ui, view, minimap);
+            return true;
+        }
+        let placed = magnifier.place_showing(ui, pointer, read.frame, view, scale, minimap, &eyes);
+        let level = magnifier.level_showing(&placed, scale);
+        self.paint_hover_lens(ui, &target, &read, &placed, level);
+        true
+    }
+    /// Where the pointer is on the filmstrip's photo `id`, as a fraction of
+    /// its thumbnail, while the pointer is on it this pass and a view of one
+    /// photo has left it to its parked loupe: the view showing `id` shows
+    /// that point of it in its loupe, as of any other photo in the strip.
+    pub(in crate::app) fn hover_lens_point_on(&self, ui: &egui::Ui, id: PhotoId) -> Option<Vec2> {
+        let target = self.parked_target(ui.ctx().cumulative_pass_nr())?;
+        let pointer = ui.ctx().pointer_hover_pos()?;
+        (target.id == id).then(|| (pointer - target.at.min) / target.at.size())
+    }
+    /// Whether the parked loupe of the view showing `open` shows another
+    /// photo, of the filmstrip, this pass ([`Self::hover_lens_parked`]).
+    pub(in crate::app) fn hover_lens_parks_another(&self, ui: &egui::Ui, open: PhotoId) -> bool {
+        self.parked_target(ui.ctx().cumulative_pass_nr())
+            .is_some_and(|t| t.id != open)
+    }
+    /// The filmstrip's photo under the pointer this pass, as noted for the
+    /// parked loupe.
+    fn parked_target(&self, pass: u64) -> Option<&Target> {
+        self.ui
+            .hover_lens
+            .target
+            .as_ref()
+            .filter(|t| t.pass == pass && t.under == Under::Filmstrip)
+    }
+    /// What Track Eyes shows of `target`'s photo, read as `read`: as fractions
+    /// of the image read, which for a RAW's camera preview reaches beyond the
+    /// edit's crop that is drawn.
+    fn hover_lens_eyes(&mut self, magnifier: &Magnifier, target: &Target, read: &Read) -> Eyes {
+        let eyes = self.library_magnifier_eyes(
+            magnifier.tracks_eyes(),
+            target.id,
+            target.at,
+            read.shows(),
+        );
+        match &read.stand_in {
+            Some((framing, _)) => eyes.within(framing.crop),
+            None => eyes,
+        }
+    }
+    /// Where the pixels of `target`'s photo come from, and its size, once
+    /// known: its 1:1 preview, looked up by the editor on the next frame, and
+    /// its size, read first.
+    fn hover_lens_read(&mut self, ctx: &egui::Context, target: &Target) -> Reading {
+        let Some(photo) = self.photo(target.id).cloned() else {
+            return Reading::None;
         };
         // An offline photo isn't read here, even with a 1:1 preview stored,
         // as in Compare.
         if photo.path != target.path || !self.is_available(&photo.path) {
-            return;
+            return Reading::None;
         }
         // Where the 1:1 pixels come from, and for a RAW's camera preview how
         // the photo drawn frames it, and the photo's size.
@@ -262,56 +650,74 @@ impl<
                     // have no input to come.
                     lens.wants = Some((photo.id, stamp));
                     ctx.request_repaint();
-                    None
+                    return Reading::Pending;
                 }
             }
         };
         let Some((source, stand_in)) = read else {
-            return;
+            return Reading::None;
         };
-        let framing: Option<Framing> = stand_in.map(|(framing, _)| framing);
-        // Where the whole of the image read lies: where the photo is drawn,
-        // or for the camera's preview, that widened by the edit's crop.
-        let frame = framing.map_or(target.at, |f| f.uncropped(target.at));
+        let frame = stand_in.map_or(target.at, |(f, _)| f.uncropped(target.at));
         let lens = &mut self.ui.hover_lens;
         lens.regions.poll();
         let full = lens
             .regions
             .full
-            .filter(|_| lens.regions.reads(photo.id, &source));
+            .filter(|_| lens.regions.reads(photo.id, &photo.path, &source));
         let Some(full) = full else {
+            // A photo whose size can't be read has nothing to wait for.
+            if lens.regions.lens_unreadable(photo.id, &photo.path, &source) {
+                return Reading::None;
+            }
             // A pixel of it is read first, to learn its size.
             lens.regions
                 .request_lens(photo.id, &photo.path, &source, [0.5, 0.5], [1, 1]);
-            return;
+            return Reading::Pending;
         };
+        Reading::Ready(Box::new(Read {
+            photo,
+            source,
+            stand_in,
+            frame,
+            full,
+        }))
+    }
+    /// Asks for the pixels the lens `placed` at `level` shows of `read`, and
+    /// paints it, over `target`'s thumbnail until they come in. Whether it
+    /// shows the camera's preview, when it is drawn.
+    fn paint_hover_lens(
+        &mut self,
+        ui: &egui::Ui,
+        target: &Target,
+        read: &Read,
+        placed: &Placed,
+        level: f32,
+    ) -> Option<bool> {
+        let ctx = ui.ctx();
         let ppp = ctx.pixels_per_point();
-        let scale = view_scale(frame, full, ppp);
-        let hover = ctx.pointer_hover_pos();
-        // Kept in the window: over the filmstrip, at its bottom edge, the
-        // glass would otherwise be cut in half.
-        let Some(placed) = magnifier
-            .under_pointer(ui, hover, frame, target.view, scale, target.wheel)
-            .map(|p| p.kept_in(ctx.content_rect()))
-        else {
-            return;
-        };
-        let level = magnifier.level(scale);
-        let Some(shown) = placed.lens(frame, full, level, ppp) else {
-            return;
-        };
+        let Read {
+            photo,
+            source,
+            stand_in,
+            frame,
+            full,
+        } = read;
+        let (frame, full) = (*frame, *full);
+        let shown = placed.lens(frame, full, level, ppp)?;
         let [x, y, w, h] = shown.region(full);
         let centre = [
             (x as f32 + w as f32 / 2.) / full[0] as f32,
             (y as f32 + h as f32 / 2.) / full[1] as f32,
         ];
-        lens.regions
-            .request_lens(photo.id, &photo.path, &source, centre, [w, h]);
         let lib_ui = &mut *self.ui;
+        lib_ui
+            .hover_lens
+            .regions
+            .request_lens(photo.id, &photo.path, source, centre, [w, h]);
         lib_ui.gpu.prune_hover_lens(&lib_ui.hover_lens.regions);
         let lens = &mut lib_ui.hover_lens;
         let [fw, fh] = full.map(|v| v as f32);
-        let reads = lens.regions.reads(photo.id, &source);
+        let reads = lens.regions.reads(photo.id, &photo.path, source);
         let gpu = &mut lib_ui.gpu;
         let sharp =
             lens.regions
@@ -324,8 +730,8 @@ impl<
                 });
         // The part of the image read that the photo drawn shows: all of it,
         // or for the camera's preview, the edit's crop.
-        let part = match framing {
-            Some(f) => {
+        let part = match stand_in {
+            Some((f, _)) => {
                 let [l, t, r, b] = f.crop;
                 [l * fw, t * fh, (r - l) * fw, (b - t) * fh]
             }
@@ -342,13 +748,7 @@ impl<
             full,
             mark.as_ref(),
         );
-        lens.scale = Some(scale);
-        lens.shown = Some(Shown {
-            id: photo.id,
-            at: target.at,
-            scale,
-            camera: mark.is_some(),
-        });
+        Some(mark.is_some())
     }
     /// Lets go of the photo's pixels: the magnifier is off.
     pub(in crate::app) fn release_hover_lens(&mut self) {

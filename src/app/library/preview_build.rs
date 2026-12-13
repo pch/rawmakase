@@ -33,6 +33,7 @@ use crate::raw_defaults::DevelopDefaults;
 #[cfg(test)]
 use crate::session::DEFAULT_STANDARD_SIZE;
 use eframe::egui::{self, Color32, Sense, Vec2};
+use rawmakase_app::app::library::people::placing;
 #[cfg(test)]
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
@@ -473,6 +474,45 @@ impl Editor {
         };
         if let Some(mut host) = self.library_host() {
             host.set_hover_one_to_one(id, found);
+        }
+    }
+
+    /// Track Eyes over a stored render in the Library's own views: the edit
+    /// each render the views placed faces on is of is captured, as its build
+    /// captured it, for its geometry to be worked out. A render whose photo's
+    /// edit, raw defaults or file have changed since its view looked it up is
+    /// left: the view looks up the new one.
+    pub(in crate::app) fn place_faces(&mut self) {
+        let Some(wants) = self.library_host().map(|mut h| h.placing_wants()) else {
+            return;
+        };
+        if wants.is_empty() {
+            return;
+        }
+        let Some(library) = self.core.library.as_ref() else {
+            return;
+        };
+        let jobs = wants
+            .into_iter()
+            .filter(|w| library.photo(w.photo).is_some_and(|p| p.path == w.path))
+            .filter_map(|wanted| {
+                let record = library.session.catalog().edit_record(wanted.photo).ok()?;
+                let now = identity(
+                    &record,
+                    self.core.raw_defaults(),
+                    self.core.profile_library(),
+                    self.core.session.demosaic,
+                );
+                (now == wanted.identity).then(|| placing::Job {
+                    wanted,
+                    record,
+                    defaults: self.core.raw_defaults().clone(),
+                    libraries: self.core.libraries.clone(),
+                })
+            })
+            .collect();
+        if let Some(mut host) = self.library_host() {
+            host.place_faces(jobs);
         }
     }
 

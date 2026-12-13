@@ -194,6 +194,7 @@ impl LibraryUi {
             // 1:1 preview looked up again once rebuilt.
             self.forget_compare_one_to_one();
             self.hover_lens.forget_one_to_one();
+            self.people.renew(&path);
             self.loupe.renew(&path);
         }
         if signals.gpu_prune_previews {
