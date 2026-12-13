@@ -15,7 +15,9 @@
 //! a linear curve (docs/records/hdr-stage4-design.md).
 use crate::camera_data::CameraImage;
 use crate::develop::scene_tone::{GlobalTone, rgb_tone};
-use rawmakase_model::camera_profiles::{default_tone_at, default_tone_inv_at, pv2012_tone};
+use rawmakase_model::camera_profiles::{
+    default_tone, default_tone_at, default_tone_inv_at, pv2012_tone,
+};
 use rayon::prelude::*;
 use std::sync::OnceLock;
 
@@ -87,6 +89,23 @@ pub(crate) fn rendered_from_scene(s: [f32; 3]) -> [f32; 3] {
     let u = rgb_tone(s, |v| white().white_curve(v));
     pv2012_tone(u, default_tone_at)
 }
+
+/// What the GPU port reads to render a pseudo-scene pixel as [`rendered_from_scene`]
+/// does (`develop.wgsl`, `rendered_from_scene`): the white curve at [`GPU_WHITE`]'s
+/// log2 scene values, as it is, then the ACR3 tone curve's samples over `[0, 1]`
+/// ([`GPU_TONE`] steps). The white curve is within 4e-6 of its value between samples,
+/// relative to it; the tone curve is its own points, so it is exact.
+pub(crate) fn gpu_tables() -> impl Iterator<Item = f32> {
+    (0..SAMPLES)
+        .map(|k| white().white_curve(log_at(k).exp2()))
+        .chain(default_tone().into_iter().map(|[_, y]| y))
+}
+
+/// The log2 scene values [`gpu_tables`]' white curve starts and ends at, and its
+/// samples.
+pub(crate) const GPU_WHITE: [f32; 3] = [FIRST, LAST, SAMPLES as f32];
+/// The steps of [`gpu_tables`]' tone curve: one fewer than its samples.
+pub(crate) const GPU_TONE: usize = 1024;
 
 /// The pseudo-scene of one SDR rendered pixel (linear ProPhoto): inverts Camera Raw's
 /// PV2012 S4 ACR3 tone curve (`pv2012_tone` with [`default_tone_inv_at`]) and then the

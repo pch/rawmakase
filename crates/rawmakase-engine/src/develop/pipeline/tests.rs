@@ -4527,11 +4527,12 @@ fn a_rendered_scan_renders_a_neutral_positive() {
     );
 }
 
-/// The GPU port renders a RAW's conversion (`gpu::tests::gpu_develop_matches_cpu_pixel_stage`
-/// compares it with the CPU). A rendered file's, which reads the file's linear values,
-/// renders on the CPU; without a conversion the port's slot is off.
+/// The GPU port renders a RAW's conversion and a rendered file's
+/// (`gpu::tests::gpu_develop_matches_cpu_pixel_stage` compares both with the CPU). A
+/// rendered file's reads the file's linear values, so the port gets the tables that
+/// render them from its pseudo-scene; without a conversion the port's slot is off.
 #[test]
-fn the_gpu_port_takes_a_raws_conversion_and_leaves_a_rendered_files_to_the_cpu() {
+fn the_gpu_port_takes_a_raws_conversion_and_a_rendered_files() {
     use crate::develop::negative::synthetic::COLOUR;
     use crate::model::negative::FilmType;
     let mut im = film_scene();
@@ -4543,18 +4544,28 @@ fn the_gpu_port_takes_a_raws_conversion_and_leaves_a_rendered_files_to_the_cpu()
         ..Default::default()
     };
     let params = pixel_params::pixel_params((&im).into(), &positive).unwrap();
-    assert_eq!(params.get(pixel_params::slot::NEGATIVE), [0.; 17]);
+    assert_eq!(params.get(pixel_params::slot::NEGATIVE), [0.; 19]);
     let converted = Recipe {
         negative: Some(COLOUR.conversion(FilmType::Colour)),
         ..positive
     };
     let params = pixel_params::pixel_params((&im).into(), &converted).unwrap();
-    assert_eq!(params.get(pixel_params::slot::NEGATIVE)[0], 1.);
+    let negative = params.get(pixel_params::slot::NEGATIVE);
+    assert_eq!([negative[0], negative[17], negative[18]], [1., 0., 0.]);
     let rendered = rendered_fixture(&[[200, 120, 80], [20, 10, 5]]);
     let mut r = Recipe::for_rendered(&rendered.metadata);
-    assert!(pixel_params::pixel_params((&rendered).into(), &r).is_some());
+    let unconverted = pixel_params::pixel_params((&rendered).into(), &r).unwrap();
+    assert_eq!(unconverted.get(pixel_params::slot::NEGATIVE), [0.; 19]);
     r.negative = converted.negative;
-    assert!(pixel_params::pixel_params((&rendered).into(), &r).is_none());
+    let params = pixel_params::pixel_params((&rendered).into(), &r).unwrap();
+    let negative = params.get(pixel_params::slot::NEGATIVE);
+    assert_eq!([negative[0], negative[17]], [1., 1.]);
+    // Its tables are among the port's.
+    let tables: Vec<f32> = crate::develop::rendered::gpu_tables().collect();
+    assert_eq!(
+        params.table_slice(negative[18] as usize, tables.len()),
+        &tables[..]
+    );
 }
 /// The GPU port renders a converted negative as the CPU does, as a print: without the
 /// profile's tone curve or the default black, and with the shoulder above white; a

@@ -282,13 +282,25 @@ fn rgb_tone_values(q: vec3<f32>, a: f32, b: f32, lo: f32, hi: f32) -> vec3<f32> 
     }
     return vec3(a);
 }
-/// Camera Raw's PV2012 profile tone curve operator (`camera_profiles::pv2012_tone`).
+/// The tone curve `pv2012_tone` applies, at `v`: the ACR3 curve sampled at `curve`
+/// (`rendered::gpu_tables`), or the profile's when `curve` is below 0.
+fn pv2012_curve(curve: i32, v: f32) -> f32 {
+    if curve < 0 {
+        return tone_eval(v);
+    }
+    return lut(curve, RENDERED_TONE, v);
+}
+/// Camera Raw's PV2012 profile tone curve operator (`camera_profiles::pv2012_tone`)
+/// with the profile's tone curve.
 fn pv2012_tone_eval(q: vec3<f32>) -> vec3<f32> {
+    return pv2012_tone(q, -1);
+}
+fn pv2012_tone(q: vec3<f32>, curve: i32) -> vec3<f32> {
     let lo = min(min(q.x, q.y), q.z);
     let hi = max(max(q.x, q.y), q.z);
     let span = hi - lo;
     if span <= 1e-8 {
-        return vec3(clamp(tone_eval(hi), 0.0, 1.0));
+        return vec3(clamp(pv2012_curve(curve, hi), 0.0, 1.0));
     }
     let mid = max(min(q.x, q.y), min(max(q.x, q.y), q.z));
     let r = clamp((mid - lo) / span, 0.0, 1.0);
@@ -297,8 +309,8 @@ fn pv2012_tone_eval(q: vec3<f32>) -> vec3<f32> {
     let beta = 0.5 * r * one_minus_r * one_minus_r;
     let x_hi = (1.0 - alpha) * hi + alpha * lo;
     let x_lo = beta * hi + (1.0 - beta) * lo;
-    let y_hi = tone_eval(x_hi);
-    let y_lo = tone_eval(x_lo);
+    let y_hi = pv2012_curve(curve, x_hi);
+    let y_lo = pv2012_curve(curve, x_lo);
     let denom = 1.0 - alpha - beta;
     let o_hi = clamp(((1.0 - beta) * y_hi - alpha * y_lo) / denom, 0.0, 1.0);
     let o_lo = clamp((-beta * y_hi + (1.0 - alpha) * y_lo) / denom, 0.0, 1.0);
@@ -2129,6 +2141,36 @@ fn toning(rgb_in: vec3<f32>) -> vec3<f32> {
     }
     return rgb;
 }
+// rendered::rendered_from_scene: a rendered file's linear values from its pseudo-scene
+// `s`, Camera Raw's default rendering of it: the white curve (DNG RGBTone), then the
+// ACR3 tone curve (PV2012's operator), both from `rendered::gpu_tables` at `base`.
+fn rendered_white(base: i32, x: f32) -> f32 {
+    let first = exp2(RENDERED_WHITE.x);
+    if x <= first {
+        // Linear below the table, as the white curve without a black point is.
+        return table(base) * x / first;
+    }
+    let last = RENDERED_WHITE.z - 1.0;
+    let f = clamp(
+        (log2(x) - RENDERED_WHITE.x) / (RENDERED_WHITE.y - RENDERED_WHITE.x) * last,
+        0.0,
+        last,
+    );
+    let i = min(u32(f), u32(last) - 1u);
+    let a = table(base + i32(i));
+    return a + (table(base + i32(i) + 1) - a) * (f - f32(i));
+}
+fn rendered_from_scene(sample: vec3<f32>, base: i32) -> vec3<f32> {
+    // Not a number, infinite or negative: 0, as on the CPU.
+    let s = select(vec3(0.0), sample, (sample > vec3(0.0)) & (sample < vec3(3.0e38)));
+    let lo = min(min(s.x, s.y), s.z);
+    let hi = max(max(s.x, s.y), s.z);
+    var u = vec3(rendered_white(base, lo));
+    if hi - lo > 1e-12 {
+        u = u + (rendered_white(base, hi) - u) * (s - lo) / (hi - lo);
+    }
+    return pv2012_tone(clamp(u, vec3(0.0), vec3(1.0)), base + i32(RENDERED_WHITE.z));
+}
 // negative::Inversion::apply: a scanned negative's positive, 0 at the black point.
 fn negative(sample: vec3<f32>) -> vec3<f32> {
     let log_base = vec3(p(P_NEGATIVE + 2u), p(P_NEGATIVE + 3u), p(P_NEGATIVE + 4u));
@@ -2165,6 +2207,9 @@ fn clamp_gamut_hue_preserving(rgb: vec3<f32>) -> vec3<f32> {
 fn scene_color(sample_in: vec3<f32>, apply_local: bool) -> vec3<f32> {
     var sample = sample_in;
     if p(P_NEGATIVE) != 0.0 {
+        if p(P_NEGATIVE + 17u) != 0.0 {
+            sample = rendered_from_scene(sample, offset(P_NEGATIVE + 18u));
+        }
         sample = negative(sample);
     }
     var wb = vec3(1.0);

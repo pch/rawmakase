@@ -1088,6 +1088,12 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
         positions: (0..srgb.len()).map(|i| [i as f32, 0.]).collect(),
     });
     let untouched = Recipe::for_rendered(&rendered.metadata);
+    let scanned = crate::model::negative::NegativeConversion {
+        base: [0.85, 0.6, 0.4],
+        dmin: [0.05, 0.08, 0.1],
+        dmax: [1.7, 1.5, 1.6],
+        ..crate::model::negative::NegativeConversion::new(crate::model::negative::FilmType::Colour)
+    };
     let rendered_recipes = [
         untouched.clone(),
         Recipe {
@@ -1126,6 +1132,30 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
         Recipe {
             incremental_temperature: -75.,
             incremental_tint: 75.,
+            ..untouched.clone()
+        },
+        // A rendered scan of a negative: its conversion reads the file's linear
+        // values, which the port renders from the pseudo-scene it samples. Colour
+        // film, colour film edited as a photo is, and black & white film.
+        Recipe {
+            negative: Some(scanned.clone()),
+            ..untouched.clone()
+        },
+        {
+            let mut r = Recipe {
+                negative: Some(scanned.clone()),
+                exposure: 0.4,
+                contrast: 0.3,
+                whites: -0.3,
+                shadows: 0.4,
+                incremental_temperature: 20.,
+                ..untouched.clone()
+            };
+            r.update_wb(&rendered.metadata);
+            r
+        },
+        Recipe {
+            negative: Some(scanned.with_film(crate::model::negative::FilmType::BlackWhite)),
             ..untouched
         },
     ];
@@ -1164,6 +1194,17 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
                 cpu.is_empty() && gpu.is_empty(),
                 "recipe {i}: CPU {cpu:?}, GPU {gpu:?}"
             );
+        }
+        // A converted rendered scan's levels render from the print's paper black to
+        // white, so the comparison below is of a picture, not of a clipped frame.
+        if std::ptr::eq(samples, &rendered_samples) && recipe.negative.is_some() {
+            let greys = expected.pixels[..256].iter().map(|p| p[1]);
+            let (lo, hi) = greys.fold((1f32, 0f32), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            assert!(lo < 0.1 && hi > 0.9, "recipe {i}: greys {lo} to {hi}");
+            let distinct = (expected.pixels[..256].windows(2))
+                .filter(|w| (w[0][1] - w[1][1]).abs() > 1e-4)
+                .count();
+            assert!(distinct > 100, "recipe {i}: {distinct} distinct grey steps");
         }
         let d: Vec<f32> = actual
             .pixels
