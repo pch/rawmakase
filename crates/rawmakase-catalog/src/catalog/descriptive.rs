@@ -263,7 +263,7 @@ impl Catalog {
         snapshots: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
     ) -> Result<()> {
-        self.restore_metadata_with_edits(snapshots, other, &[], &[])
+        self.restore_metadata_with_edits(snapshots, other, &[], &[], &[], &[])
             .map(|_| ())
     }
     /// [`Self::restore_metadata`], also restoring `edits` in the same
@@ -271,12 +271,16 @@ impl Catalog {
     /// settings: each only while the photo's settings are still its side in
     /// `expected` (the change's other side), so an edit saved since stays.
     /// When and how they were saved, and History, are not compared: a local
-    /// edit undone and saved again leaves the read's settings. Returns the
-    /// photos whose edits were left.
+    /// edit undone and saved again leaves the read's settings. Also sets
+    /// `ratings`: of each photo with a side in `ratings_other`, only the
+    /// fields the two sides differ in, so a field changed only since stays.
+    /// Returns the photos whose edits were left.
     pub fn restore_metadata_with_edits(
         &mut self,
         snapshots: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
+        ratings: &[super::Ratings],
+        ratings_other: &[super::Ratings],
         edits: &[super::edit_rows::EditRowSnapshot],
         expected: &[super::edit_rows::EditRowSnapshot],
     ) -> Result<Vec<PhotoId>> {
@@ -396,6 +400,24 @@ impl Catalog {
                 }
                 super::sidecar::enqueue_if_auto(w, &[s.photo], mask)?;
             }
+            let others: HashMap<PhotoId, &super::Ratings> =
+                ratings_other.iter().map(|o| (o.0, o)).collect();
+            let ratings = ratings
+                .iter()
+                .map(|r| {
+                    let Some(o) = others.get(&r.0) else {
+                        return Ok(r.clone());
+                    };
+                    let now = super::ratings_in(w, r.0)?;
+                    Ok((
+                        r.0,
+                        if r.1 != o.1 { r.1 } else { now.1 },
+                        if r.2 != o.2 { r.2 } else { now.2 },
+                        if r.3 != o.3 { r.3.clone() } else { now.3 },
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            super::set_metadata_in(w, &ratings)?;
             let mut left = Vec::new();
             for edit in edits {
                 if let Some(expected) = expected.iter().find(|e| e.photo == edit.photo)

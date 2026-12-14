@@ -875,7 +875,7 @@ fn undoing_a_read_serializes_with_concurrent_writer() -> Result<()> {
         &catalog_path,
         cat,
         move |tx| write_edit_in_tx(tx, a, &source_a, 2.5),
-        move |cat| cat.restore_metadata_with_edits(&values, &values, &before, &after),
+        move |cat| cat.restore_metadata_with_edits(&values, &values, &[], &[], &before, &after),
     )?;
     assert!(
         hit_busy,

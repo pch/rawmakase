@@ -742,7 +742,7 @@ fn add_folder_and_read_metadata_from_files_import_sidecar_develop_settings() -> 
 
     // Undo via restore_metadata_with_edits restores the saved RAWmakase edit.
     let meta_after = cat.metadata_snapshot(&[photo.id])?;
-    cat.restore_metadata_with_edits(&meta_before, &meta_after, &edits_before, &[])?;
+    cat.restore_metadata_with_edits(&meta_before, &meta_after, &[], &[], &edits_before, &[])?;
     assert_eq!(
         cat.load_edit(photo.id, &nef)?.unwrap().recipe.exposure,
         -0.5
@@ -821,11 +821,11 @@ fn read_metadata_from_files_replaces_and_restores_every_edit_row() -> Result<()>
     assert_eq!(resolved.recipe.masks.len(), 1);
 
     // Undo, then Redo.
-    cat.restore_metadata_with_edits(&meta, &meta, &before, &[])?;
+    cat.restore_metadata_with_edits(&meta, &meta, &[], &[], &before, &[])?;
     assert_eq!(cat.edit_row_snapshots(&[id])?, before);
     assert_eq!(cat.load_edit(id, &nef)?.unwrap().recipe.exposure, -0.5);
     assert_eq!(cat.load_history(id).readable().unwrap(), Some(history));
-    cat.restore_metadata_with_edits(&meta, &meta, &after, &[])?;
+    cat.restore_metadata_with_edits(&meta, &meta, &[], &[], &after, &[])?;
     assert_eq!(cat.edit_row_snapshots(&[id])?, read);
 
     // The sidecar changes: another packet is read, and Undo and Redo put
@@ -838,9 +838,9 @@ fn read_metadata_from_files_replaces_and_restores_every_edit_row() -> Result<()>
     let changed = cat.edit_row_snapshots(&[id])?;
     assert!(changed[0].lightroom_develop.is_some());
     assert_ne!(changed[0].lightroom_develop, read[0].lightroom_develop);
-    cat.restore_metadata_with_edits(&meta, &meta, &read, &[])?;
+    cat.restore_metadata_with_edits(&meta, &meta, &[], &[], &read, &[])?;
     assert_eq!(cat.edit_row_snapshots(&[id])?, read);
-    cat.restore_metadata_with_edits(&meta, &meta, &changed, &[])?;
+    cat.restore_metadata_with_edits(&meta, &meta, &[], &[], &changed, &[])?;
     assert_eq!(cat.edit_row_snapshots(&[id])?, changed);
     Ok(())
 }

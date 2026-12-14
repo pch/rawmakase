@@ -226,11 +226,12 @@ impl AppCore {
                 })
             }
             Command::Descriptive(change) => {
-                let (values, other, ratings, edits, expected, place) = if redo {
+                let (values, other, ratings, ratings_other, edits, expected, place) = if redo {
                     (
                         &change.after,
                         &change.before,
                         &change.ratings_after,
+                        &change.ratings_before,
                         &change.edits_after,
                         &change.edits_before,
                         &change.place_after,
@@ -240,6 +241,7 @@ impl AppCore {
                         &change.before,
                         &change.after,
                         &change.ratings_before,
+                        &change.ratings_after,
                         &change.edits_before,
                         &change.edits_after,
                         &change.place_before,
@@ -251,7 +253,12 @@ impl AppCore {
                 let outcome =
                     self.apply_library_core(verb, &change.summary, place, None, |library| {
                         let restored = library.restore_descriptive_with_edits(
-                            values, other, ratings, edits, expected,
+                            values,
+                            other,
+                            ratings,
+                            ratings_other,
+                            edits,
+                            expected,
                         )?;
                         left = restored.value;
                         listed = restored.listed;

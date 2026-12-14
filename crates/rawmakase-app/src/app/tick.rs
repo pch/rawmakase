@@ -800,6 +800,7 @@ mod tests {
                 &done[0].before,
                 &done[0].after,
                 &done[0].ratings_before,
+                &done[0].ratings_after,
                 &done[0].edits_before,
                 &done[0].edits_after,
             )?;
@@ -1191,6 +1192,19 @@ mod tests {
                 .recipe
                 .exposure
         };
+        let steps = |core: &AppCore| {
+            core.library
+                .as_ref()
+                .unwrap()
+                .session
+                .catalog()
+                .load_history(a)
+                .readable()
+                .unwrap()
+                .unwrap()
+                .steps
+                .len()
+        };
         read(&mut core)?;
         assert_eq!(rating(&core), 2);
 
@@ -1210,6 +1224,62 @@ mod tests {
             .refresh_photos(&[a])?;
         let _ = core.apply_core_command(&mut command, false);
         assert_eq!(rating(&core), 4);
+
+        // Rated 5 elsewhere, not shown yet; read; labelled elsewhere: Undo
+        // puts back the rating the read found and keeps the label.
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests()
+            .db_for_tests()
+            .execute_batch(&format!("UPDATE photos SET rating=5 WHERE id={}", a.0))?;
+        let mut command = read(&mut core)?;
+        assert_eq!(rating(&core), 2);
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests()
+            .db_for_tests()
+            .execute_batch(&format!("UPDATE photos SET label='Red' WHERE id={}", a.0))?;
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .refresh_photos(&[a])?;
+        let _ = core.apply_core_command(&mut command, false);
+        let photo = core.library.as_ref().unwrap().photo(a).unwrap();
+        assert_eq!((photo.rating, photo.label.as_str()), (5, "Red"));
+
+        // An Undo whose rating can't be written puts nothing back.
+        let mut command = read(&mut core)?;
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests()
+            .db_for_tests()
+            .execute_batch(&format!(
+                "CREATE TEMP TRIGGER refuse BEFORE UPDATE OF rating ON photos WHEN NEW.id = {}
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+                a.0
+            ))?;
+        let steps_read = steps(&core);
+        assert_eq!(
+            core.apply_core_command(&mut command, false),
+            crate::app::shell::undo_core::CoreUndoOutcome::Failed
+        );
+        assert_eq!((rating(&core), steps(&core)), (2, steps_read));
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests()
+            .db_for_tests()
+            .execute_batch("DROP TRIGGER refuse")?;
+        let _ = core.apply_core_command(&mut command, false);
+        assert_eq!(rating(&core), 5);
 
         // Read, then edited elsewhere: Undo leaves the edit. Put back as it
         // was before the read, Redo leaves it too: the Undo didn't take it back.
@@ -1241,20 +1311,7 @@ mod tests {
             .unwrap()
             .session
             .catalog_mut_for_tests()
-            .restore_metadata_with_edits(&[], &[], &before, &[])?;
-        let steps = |core: &AppCore| {
-            core.library
-                .as_ref()
-                .unwrap()
-                .session
-                .catalog()
-                .load_history(a)
-                .readable()
-                .unwrap()
-                .unwrap()
-                .steps
-                .len()
-        };
+            .restore_metadata_with_edits(&[], &[], &[], &[], &before, &[])?;
         let restored = steps(&core);
         let _ = core.apply_core_command(&mut command, true);
         assert_eq!(steps(&core), restored);
@@ -1420,6 +1477,7 @@ mod tests {
             &done[0].before,
             &done[0].after,
             &done[0].ratings_before,
+            &done[0].ratings_after,
             &done[0].edits_before,
             &done[0].edits_after,
         )?;

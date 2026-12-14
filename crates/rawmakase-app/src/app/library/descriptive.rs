@@ -172,7 +172,6 @@ fn convert(
         })
         .map_err(|e| format!("{e:#}"))
     })();
-    unchanged_since(path, identity)?;
     Ok(Converted {
         warnings,
         state: *state,
@@ -180,14 +179,22 @@ fn convert(
     })
 }
 
-/// Fails if the file at `path` is no longer the one `identity` was read from:
-/// settings read from one file are never saved as another's.
-fn unchanged_since(path: &std::path::Path, identity: &crate::storage::Identity) -> Result<()> {
-    anyhow::ensure!(
-        crate::storage::Stamp::read(path)? == identity.stamp(),
-        "the file changed while it was read; read it again"
-    );
-    Ok(())
+/// What `read` gives from the file at `path`, given its identity read first,
+/// or an error if the file changed meanwhile: what is read from one file is
+/// never saved as another's.
+fn read_unchanged<T>(
+    path: &std::path::Path,
+    read: impl FnOnce(&Result<crate::storage::Identity>) -> T,
+) -> Result<T> {
+    let identity = crate::storage::Identity::read(path);
+    let value = read(&identity);
+    if let Ok(identity) = &identity {
+        ensure!(
+            crate::storage::Stamp::read(path)? == identity.stamp(),
+            "the file changed while it was read; read it again"
+        );
+    }
+    Ok(value)
 }
 
 /// Read Metadata from Files while its files are being read.
@@ -341,18 +348,20 @@ impl LibraryCore {
         other: &[MetadataSnapshot],
         ratings: &[Metadata],
     ) -> Result<()> {
-        self.restore_descriptive_with_edits(values, other, ratings, &[], &[])?
+        self.restore_descriptive_with_edits(values, other, ratings, &[], &[], &[])?
             .listed
     }
     /// [`Self::restore_descriptive`], also restoring raw edit rows when Read
     /// Metadata from Files replaced photos' develop settings, while they are
-    /// still `expected`, the change's other side. Gives the photos whose
-    /// edits were left, as edited since.
+    /// still `expected`, the change's other side, and of the ratings only
+    /// the fields `ratings_other`, their other side, differs in. Gives the
+    /// photos whose edits were left, as edited since.
     pub(crate) fn restore_descriptive_with_edits(
         &mut self,
         values: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
         ratings: &[Metadata],
+        ratings_other: &[Metadata],
         edits: &[EditRowSnapshot],
         expected: &[EditRowSnapshot],
     ) -> Result<Committed<Vec<PhotoId>>> {
@@ -373,9 +382,14 @@ impl LibraryCore {
             .filter(|e| self.photo(e.photo).is_some())
             .cloned()
             .collect();
-        let restored = self
-            .session
-            .restore_descriptive_with_edits(&values, other, &ratings, &edits, expected)?;
+        let restored = self.session.restore_descriptive_with_edits(
+            &values,
+            other,
+            &ratings,
+            ratings_other,
+            &edits,
+            expected,
+        )?;
         let put_back: Vec<PhotoId> = edits
             .iter()
             .map(|e| e.photo)
@@ -471,25 +485,34 @@ impl LibraryCore {
                         report.unreadable.push((path.to_path_buf(), (*why).into()));
                         return ((None, report), None, None);
                     }
-                    // Read first: a file replaced while it is read shows.
-                    let identity = crate::storage::Identity::read(path);
-                    let read = crate::catalog_session::reread_file_metadata(path);
-                    // The file is opened again only when the camera's counts.
-                    let location =
-                        crate::catalog_session::camera_location(read.0.as_ref(), &read.1, || {
-                            crate::catalog_session::exif_location(path)
-                        });
-                    let converted = read
-                        .0
-                        .as_ref()
-                        .and_then(|r| r.develop.as_deref())
-                        .zip(start.as_ref())
-                        .map(|(packet, start)| {
-                            let identity = identity.as_ref().map_err(|e| format!("{e:#}"))?;
-                            convert(id, path, identity, packet, start, &converting, cancel)
-                                .map_err(|e| format!("{e:#}"))
-                        });
-                    (read, location, converted)
+                    // Nothing read from a file replaced while it was read is kept.
+                    let read = read_unchanged(path, |identity| {
+                        let read = crate::catalog_session::reread_file_metadata(path);
+                        // The file is opened again only when the camera's counts.
+                        let location = crate::catalog_session::camera_location(
+                            read.0.as_ref(),
+                            &read.1,
+                            || crate::catalog_session::exif_location(path),
+                        );
+                        let converted = read
+                            .0
+                            .as_ref()
+                            .and_then(|r| r.develop.as_deref())
+                            .zip(start.as_ref())
+                            .map(|(packet, start)| {
+                                let identity = identity.as_ref().map_err(|e| format!("{e:#}"))?;
+                                convert(id, path, identity, packet, start, &converting, cancel)
+                                    .map_err(|e| format!("{e:#}"))
+                            });
+                        (read, location, converted)
+                    });
+                    read.unwrap_or_else(|e| {
+                        let mut report = crate::catalog::SidecarReport::default();
+                        report
+                            .unreadable
+                            .push((path.to_path_buf(), format!("{e:#}")));
+                        ((None, report), None, None)
+                    })
                 },
             ),
             read: Vec::new(),
@@ -658,9 +681,7 @@ impl LibraryCore {
             .copied()
             .filter(|id| self.photo(*id).is_some())
             .collect();
-        let wanted: std::collections::HashSet<PhotoId> = ids.iter().copied().collect();
         let before = self.session.catalog().metadata_snapshot(&ids)?;
-        let ratings_before = self.ratings_by_id(&wanted);
         // A location the catalog has, or that was removed, stays.
         let locations: Vec<_> = reread
             .locations
@@ -720,6 +741,7 @@ impl LibraryCore {
         let crate::catalog::FilesWritten {
             report: written,
             changes,
+            ratings,
             changed: changed_since,
             failed,
         } = written.value;
@@ -751,7 +773,6 @@ impl LibraryCore {
         self.resort_by_capture_time();
         self.filter();
         let after = self.session.catalog().metadata_snapshot(&ids)?;
-        let ratings_after = self.ratings_by_id(&wanted);
         let n = ids.len();
         let mut summary = format!("Read metadata from {}", plural(n, "file", "files"));
         let mut problems: Vec<String> = report.summary().into_iter().collect();
@@ -838,8 +859,8 @@ impl LibraryCore {
         // And only what it changed: a value the read left as it was may be
         // changed elsewhere after, and stays.
         let (before, after) = changed_only(before, after, |s| s.photo, &wrote);
-        let (ratings_before, ratings_after) =
-            changed_only(ratings_before, ratings_after, |m| m.0, &wrote);
+        // Ratings as the write found and left them, of the photos it changed.
+        let (ratings_before, ratings_after): (Vec<_>, Vec<_>) = ratings.into_iter().unzip();
         if before != after || ratings_before != ratings_after || !edits_before.is_empty() {
             self.changes.descriptive.push(
                 DescriptiveCommand::new(
@@ -856,17 +877,6 @@ impl LibraryCore {
         }
         Ok(edited_ids)
     }
-    /// Rating, flag and label of the photos in `wanted`, by id.
-    fn ratings_by_id(&self, wanted: &std::collections::HashSet<PhotoId>) -> Vec<Metadata> {
-        let mut found = super::metadata::ratings_of(
-            self.session
-                .photos()
-                .iter()
-                .filter(|p| wanted.contains(&p.id)),
-        );
-        found.sort_by_key(|m| m.0);
-        found
-    }
     /// The descriptive changes made since the last call, for the undo log.
     pub fn take_descriptive_done(&mut self) -> Vec<DescriptiveCommand> {
         self.changes.take_descriptive()
@@ -875,16 +885,18 @@ impl LibraryCore {
 
 #[cfg(test)]
 mod tests {
-    /// Settings read from a file replaced while it was read are never saved.
+    /// What is read from a file replaced while it is read is dropped.
     #[test]
     fn a_file_replaced_while_read_is_told() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("a.dng");
         std::fs::write(&path, b"first")?;
-        let identity = crate::storage::Identity::read(&path)?;
-        super::unchanged_since(&path, &identity)?;
-        std::fs::write(&path, b"replaced")?;
-        let why = super::unchanged_since(&path, &identity).unwrap_err();
+        assert_eq!(super::read_unchanged(&path, |_| 1)?, 1);
+        let why = super::read_unchanged(&path, |identity| {
+            assert!(identity.is_ok());
+            std::fs::write(&path, b"replaced").unwrap();
+        })
+        .unwrap_err();
         assert!(
             why.to_string().contains("changed while it was read"),
             "{why}"

@@ -362,42 +362,55 @@ impl Catalog {
     }
     /// Sets rating, flag and label of several photos in one transaction:
     /// all of them are saved, or none.
-    pub fn set_metadata_of(&mut self, changes: &[(PhotoId, i32, i32, String)]) -> Result<()> {
-        row! {
-            struct Current {
-                rating: i32,
-                flag: i32,
-                label: String,
-            }
-        }
-        self.db.write(|w| {
-            for (id, rating, flag, label) in changes {
-                ensure!((0..=5).contains(rating), "Rating must be between 0 and 5");
-                ensure!((-1..=1).contains(flag), "Invalid pick/reject flag");
-                let current: Option<Current> = w.read_optional(
-                    sql!("SELECT rating, flag, label FROM photos WHERE id=?"),
-                    &[id],
-                )?;
-                let current = current.ok_or_else(|| anyhow::anyhow!("Unknown photo"))?;
-                let mut mask = crate::xmp::sidecar::SidecarFields::EMPTY;
-                if current.rating != *rating {
-                    mask |= crate::xmp::sidecar::SidecarFields::RATING;
-                }
-                if current.flag != *flag {
-                    mask |= crate::xmp::sidecar::SidecarFields::FLAG;
-                }
-                if current.label != *label {
-                    mask |= crate::xmp::sidecar::SidecarFields::LABEL;
-                }
-                w.execute(
-                    sql!("UPDATE photos SET rating=?,flag=?,label=? WHERE id=?"),
-                    &[rating, flag, label, id],
-                )?;
-                sidecar::enqueue_if_auto(w, &[*id], mask)?;
-            }
-            Ok(())
-        })
+    pub fn set_metadata_of(&mut self, changes: &[Ratings]) -> Result<()> {
+        self.db.write(|w| set_metadata_in(w, changes))
     }
+}
+
+/// A photo's rating, flag and label.
+pub type Ratings = (PhotoId, i32, i32, String);
+
+row! {
+    struct CurrentRatings {
+        rating: i32,
+        flag: i32,
+        label: String,
+    }
+}
+
+/// Rating, flag and label of photo `id` as `w` has them.
+pub(in crate::catalog) fn ratings_in(w: &Write<'_>, id: PhotoId) -> Result<Ratings> {
+    let current: Option<CurrentRatings> = w.read_optional(
+        sql!("SELECT rating, flag, label FROM photos WHERE id=?"),
+        &[&id],
+    )?;
+    let c = current.ok_or_else(|| anyhow::anyhow!("Unknown photo"))?;
+    Ok((id, c.rating, c.flag, c.label))
+}
+
+/// [`Catalog::set_metadata_of`] within `w`.
+pub(in crate::catalog) fn set_metadata_in(w: &mut Write<'_>, changes: &[Ratings]) -> Result<()> {
+    for (id, rating, flag, label) in changes {
+        ensure!((0..=5).contains(rating), "Rating must be between 0 and 5");
+        ensure!((-1..=1).contains(flag), "Invalid pick/reject flag");
+        let (_, now_rating, now_flag, now_label) = ratings_in(w, *id)?;
+        let mut mask = crate::xmp::sidecar::SidecarFields::EMPTY;
+        if now_rating != *rating {
+            mask |= crate::xmp::sidecar::SidecarFields::RATING;
+        }
+        if now_flag != *flag {
+            mask |= crate::xmp::sidecar::SidecarFields::FLAG;
+        }
+        if now_label != *label {
+            mask |= crate::xmp::sidecar::SidecarFields::LABEL;
+        }
+        w.execute(
+            sql!("UPDATE photos SET rating=?,flag=?,label=? WHERE id=?"),
+            &[rating, flag, label, id],
+        )?;
+        sidecar::enqueue_if_auto(w, &[*id], mask)?;
+    }
+    Ok(())
 }
 
 /// Records a fact about the catalog in its `meta` table.

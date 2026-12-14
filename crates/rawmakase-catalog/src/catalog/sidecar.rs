@@ -761,7 +761,9 @@ impl Catalog {
                         .then(|| super::edit_rows::snapshot_edit_rows(&*w, *id))
                         .transpose()?;
                     let checked = edit.map(|e| e.check_stored(w)).transpose()?;
+                    let ratings_before = super::ratings_in(w, *id)?;
                     apply(w, *id, read, merge, regions)?;
+                    let ratings_after = super::ratings_in(w, *id)?;
                     if let Some(checked) = &checked {
                         super::edit_rows::write_edit_sharing(w, checked, &edited_at, &mut assets)?;
                     }
@@ -772,12 +774,15 @@ impl Catalog {
                         }
                         None => None,
                     };
-                    Ok((checked, rows))
+                    let ratings = (ratings_before != ratings_after)
+                        .then_some((ratings_before, ratings_after));
+                    Ok((checked, rows, ratings))
                 });
                 match applied {
-                    Ok((checked, rows)) => {
+                    Ok((checked, rows, ratings)) => {
                         committed.extend(checked);
                         written.changes.extend(rows);
+                        written.ratings.extend(ratings);
                     }
                     // A write that ended the transaction ends the read.
                     Err(e) if w.is_lost() => return Err(e),
@@ -807,6 +812,8 @@ pub struct FilesWritten {
     pub report: SidecarReport,
     /// Each photo's edit rows the write changed, before and after.
     pub changes: Vec<(super::EditRowSnapshot, super::EditRowSnapshot)>,
+    /// Each photo's rating, flag and label the write changed, before and after.
+    pub ratings: Vec<(super::Ratings, super::Ratings)>,
     /// The photos left as they were because their edit changed since.
     pub changed: Vec<PhotoId>,
     /// The photos left as they were because they couldn't be written.

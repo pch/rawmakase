@@ -126,42 +126,48 @@ impl CatalogSession {
         other: &[MetadataSnapshot],
         ratings: &[(PhotoId, i32, i32, String)],
     ) -> Result<()> {
-        self.restore_descriptive_with_edits(values, other, ratings, &[], &[])?
+        self.restore_descriptive_with_edits(values, other, ratings, &[], &[], &[])?
             .listed
     }
     /// [`Self::restore_descriptive`], also restoring raw edit rows in the same
     /// transaction when Read Metadata from Files replaced develop settings,
-    /// while they are still `expected`. Gives the photos whose edits were
-    /// left; what was put back stays when the ratings can't be set or the
-    /// photos listed again.
+    /// while they are still `expected`, and of each photo's ratings with a
+    /// side in `ratings_other` only the fields the sides differ in
+    /// ([`crate::catalog::Catalog::restore_metadata_with_edits`]). Gives the
+    /// photos whose edits were left; what was put back stays when the photos
+    /// can't be listed again.
     pub(crate) fn restore_descriptive_with_edits(
         &mut self,
         values: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
         ratings: &[(PhotoId, i32, i32, String)],
+        ratings_other: &[(PhotoId, i32, i32, String)],
         edits: &[EditRowSnapshot],
         expected: &[EditRowSnapshot],
     ) -> Result<Committed<Vec<PhotoId>>> {
         self.changed();
-        let left = self
-            .catalog
-            .restore_metadata_with_edits(values, other, edits, expected)?;
+        let left = self.catalog.restore_metadata_with_edits(
+            values,
+            other,
+            ratings,
+            ratings_other,
+            edits,
+            expected,
+        )?;
         self.note_sidecar_dirty();
         let mut ids: Vec<PhotoId> = values.iter().map(|s| s.photo).collect();
-        for edit in edits {
-            if !ids.contains(&edit.photo) {
-                ids.push(edit.photo);
+        for id in edits
+            .iter()
+            .map(|e| e.photo)
+            .chain(ratings.iter().map(|r| r.0))
+        {
+            if !ids.contains(&id) {
+                ids.push(id);
             }
         }
-        let listed = (|| {
-            if !ratings.is_empty() {
-                self.set_ratings(ratings)?;
-            }
-            self.refresh_photos(&ids)
-        })();
         Ok(Committed {
             value: left,
-            listed,
+            listed: self.refresh_photos(&ids),
         })
     }
     /// Makes `edit` to the Keyword List; an error means nothing changed.

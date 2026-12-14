@@ -1203,7 +1203,7 @@ fn undoing_a_read_keeps_an_edit_saved_since() -> Result<()> {
         [second.0],
     )?;
     let (before, after): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
-    let left = cat.restore_metadata_with_edits(&[], &[], &before, &after)?;
+    let left = cat.restore_metadata_with_edits(&[], &[], &[], &[], &before, &after)?;
     assert_eq!(left, [*first]);
     assert_eq!(cat.load_edit(*first, file)?.unwrap().recipe.exposure, 2.5);
     assert!(cat.load_edit(*second, second_file)?.is_none());
