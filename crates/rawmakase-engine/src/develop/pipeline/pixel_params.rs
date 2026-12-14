@@ -754,7 +754,7 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
         // A rendered file's conversion reads its linear values: the default rendering
         // of the pseudo-scene the port samples.
         if constants[17] != 0. {
-            negative[18] = p.push(crate::develop::rendered::gpu_tables());
+            negative[18] = p.push(crate::develop::rendered::gpu_tables().iter().copied());
         }
     }
     p.set(slot::NEGATIVE, &negative);

@@ -95,15 +95,22 @@ pub(crate) fn rendered_from_scene(s: [f32; 3]) -> [f32; 3] {
 /// log2 scene values, as it is, then the ACR3 tone curve's samples over `[0, 1]`
 /// ([`GPU_TONE`] steps). The white curve is within 4e-6 of its value between samples,
 /// relative to it; the tone curve is its own points, so it is exact.
-pub(crate) fn gpu_tables() -> impl Iterator<Item = f32> {
-    (0..SAMPLES)
-        .map(|k| white().white_curve(log_at(k).exp2()))
-        .chain(default_tone().into_iter().map(|[_, y]| y))
+pub(crate) fn gpu_tables() -> &'static [f32] {
+    static TABLES: OnceLock<Vec<f32>> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let tone = default_tone();
+        assert_eq!(tone.len(), GPU_TONE + 1);
+        (0..SAMPLES)
+            .map(|k| white().white_curve(log_at(k).exp2()))
+            .chain(tone.into_iter().map(|[_, y]| y))
+            .collect()
+    })
 }
 
-/// The log2 scene values [`gpu_tables`]' white curve starts and ends at, and its
-/// samples.
-pub(crate) const GPU_WHITE: [f32; 3] = [FIRST, LAST, SAMPLES as f32];
+/// The grid of [`gpu_tables`]' white curve, as the scene tone stage's curves give
+/// theirs: its first log2 scene value, the step between samples and their count.
+pub(crate) const GPU_WHITE: [f32; 3] =
+    [FIRST, (LAST - FIRST) / (SAMPLES - 1) as f32, SAMPLES as f32];
 /// The steps of [`gpu_tables`]' tone curve: one fewer than its samples.
 pub(crate) const GPU_TONE: usize = 1024;
 

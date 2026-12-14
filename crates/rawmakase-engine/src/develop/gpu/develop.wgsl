@@ -2144,30 +2144,14 @@ fn toning(rgb_in: vec3<f32>) -> vec3<f32> {
 // rendered::rendered_from_scene: a rendered file's linear values from its pseudo-scene
 // `s`, Camera Raw's default rendering of it: the white curve (DNG RGBTone), then the
 // ACR3 tone curve (PV2012's operator), both from `rendered::gpu_tables` at `base`.
-fn rendered_white(base: i32, x: f32) -> f32 {
-    let first = exp2(RENDERED_WHITE.x);
-    if x <= first {
-        // Linear below the table, as the white curve without a black point is.
-        return table(base) * x / first;
-    }
-    let last = RENDERED_WHITE.z - 1.0;
-    let f = clamp(
-        (log2(x) - RENDERED_WHITE.x) / (RENDERED_WHITE.y - RENDERED_WHITE.x) * last,
-        0.0,
-        last,
-    );
-    let i = min(u32(f), u32(last) - 1u);
-    let a = table(base + i32(i));
-    return a + (table(base + i32(i) + 1) - a) * (f - f32(i));
-}
 fn rendered_from_scene(sample: vec3<f32>, base: i32) -> vec3<f32> {
     // Not a number, infinite or negative: 0, as on the CPU.
     let s = select(vec3(0.0), sample, (sample > vec3(0.0)) & (sample < vec3(3.0e38)));
     let lo = min(min(s.x, s.y), s.z);
     let hi = max(max(s.x, s.y), s.z);
-    var u = vec3(rendered_white(base, lo));
+    var u = vec3(log_curve(base, RENDERED_WHITE, lo));
     if hi - lo > 1e-12 {
-        u = u + (rendered_white(base, hi) - u) * (s - lo) / (hi - lo);
+        u = u + (log_curve(base, RENDERED_WHITE, hi) - u) * (s - lo) / (hi - lo);
     }
     return pv2012_tone(clamp(u, vec3(0.0), vec3(1.0)), base + i32(RENDERED_WHITE.z));
 }

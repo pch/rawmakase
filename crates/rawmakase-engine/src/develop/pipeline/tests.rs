@@ -4561,10 +4561,10 @@ fn the_gpu_port_takes_a_raws_conversion_and_a_rendered_files() {
     let negative = params.get(pixel_params::slot::NEGATIVE);
     assert_eq!([negative[0], negative[17]], [1., 1.]);
     // Its tables are among the port's.
-    let tables: Vec<f32> = crate::develop::rendered::gpu_tables().collect();
+    let tables = crate::develop::rendered::gpu_tables();
     assert_eq!(
         params.table_slice(negative[18] as usize, tables.len()),
-        &tables[..]
+        tables
     );
 }
 /// The GPU port renders a converted negative as the CPU does, as a print: without the
