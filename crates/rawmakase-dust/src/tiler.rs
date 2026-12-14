@@ -51,21 +51,9 @@ fn weight(t: usize, tile: usize, index: usize, count: usize, overlap: usize) -> 
     w
 }
 
-/// Extracts a `tile` × `tile` square at `(x0, y0)` from 1-channel `image`, mirrored past edges.
-pub fn tile_input(
-    image: &[f32],
-    width: usize,
-    height: usize,
-    x0: usize,
-    y0: usize,
-    tile: usize,
-) -> Vec<f32> {
-    tile_input_channels(image, 1, width, height, x0, y0, tile)
-}
-
 /// Extracts a planar `channels` × `tile` × `tile` square at `(x0, y0)` from planar
 /// `channels` × `height` × `width` `image`, mirrored past edges.
-pub fn tile_input_channels(
+pub fn tile_input(
     image: &[f32],
     channels: usize,
     width: usize,
@@ -179,7 +167,7 @@ pub fn run(
             .collect();
         for (xi, x0) in xs.iter().copied().enumerate() {
             rawmakase_inference::runtime::cancelled(cancel)?;
-            let input = tile_input_channels(image, channels, width, height, x0, y0, tile);
+            let input = tile_input(image, channels, width, height, x0, y0, tile);
             let output = model.run(&input, tile, cancel)?;
             if output.len() != tile_len {
                 return Err(InferenceError::OutputInvalid(format!(
@@ -215,23 +203,10 @@ pub fn run(
     Ok(())
 }
 
-/// [`run`] into a full-frame confidence map of `width` × `height` values for a 1-channel frame.
-pub fn run_frame(
-    model: &mut dyn TileModel,
-    image: &[f32],
-    width: usize,
-    height: usize,
-    tiling: Tiling,
-    cancel: Cancel<'_>,
-    progress: Progress<'_>,
-) -> Result<Vec<f32>, InferenceError> {
-    run_frame_channels(model, image, 1, width, height, tiling, cancel, progress)
-}
-
 /// [`run`] into a full-frame confidence map of `width` × `height` values for a planar
 /// `channels` × `height` × `width` frame.
 #[allow(clippy::too_many_arguments)]
-pub fn run_frame_channels(
+pub fn run_frame(
     model: &mut dyn TileModel,
     image: &[f32],
     channels: usize,
@@ -296,6 +271,7 @@ mod tests {
         let out = run_frame(
             &mut Identity,
             &img,
+            1,
             131,
             97,
             TILING,
@@ -308,6 +284,7 @@ mod tests {
             run_frame(
                 &mut Identity,
                 &img,
+                1,
                 usize::MAX,
                 2,
                 TILING,
@@ -378,7 +355,7 @@ mod tests {
         rgb.extend_from_slice(&r);
         rgb.extend_from_slice(&g);
         rgb.extend_from_slice(&b);
-        let out = run_frame_channels(
+        let out = run_frame(
             &mut ChannelMean,
             &rgb,
             3,

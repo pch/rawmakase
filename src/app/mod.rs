@@ -341,8 +341,9 @@ impl Editor {
         let models = tempfile::tempdir().expect("a temporary models folder");
         editor.core.ai_denoise_model =
             crate::app::develop::model_installer::Installer::new(models.path().to_path_buf());
-        editor.core.film_dust_model =
-            crate::app::develop::film_dust::Installer::new(models.path().join("film-dust"));
+        editor.core.film_dust_model = crate::app::develop::model_installer::Installer::film_dust(
+            models.path().join("film-dust"),
+        );
         editor.core.faces_model =
             crate::app::develop::model_installer::Installer::faces(models.path().join("faces"));
         editor.test_models = Some(models);

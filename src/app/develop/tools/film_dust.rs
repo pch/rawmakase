@@ -317,7 +317,7 @@ impl Editor {
             self.cancel_film_dust_detection();
             self.core
                 .film_dust_model
-                .remove(self.core.tx.clone(), self.core.wake.clone());
+                .remove(|| {}, self.core.tx.clone(), self.core.wake.clone());
         }
         if want_cancel_detect {
             self.cancel_film_dust_detection();
@@ -406,7 +406,7 @@ impl Editor {
                 wake();
             });
         match spawned {
-            Ok(handle) => self.core.film_dust_model.track_detect(handle),
+            Ok(handle) => self.core.film_dust_model.track(handle),
             Err(e) => {
                 self.core.document.film_dust_detect.finish(generation);
                 self.core.document.film_dust_progress = None;

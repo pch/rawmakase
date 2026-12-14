@@ -13,12 +13,12 @@ pub const MANIFEST: &str = "dust-model.json";
 /// The manifest format this crate reads.
 pub const FORMAT: &str = "rawmakase-film-dust-pack";
 pub const FORMAT_VERSION: u32 = 1;
-/// The 1-channel preprocessing contract (`v1`).
-pub const PREPROCESSING: &str = "scanner-intensity-transmission";
-pub const PREPROCESSING_VERSION: u32 = 1;
-/// The 3-channel RGB preprocessing contract (`v2`; monochrome scans replicated to `[I, I, I]`).
+/// The preprocessing contract this crate implements: 3-channel linear RGB, a
+/// monochrome scan replicated to `[I, I, I]`.
 pub const PREPROCESSING_RGB: &str = "scanner-rgb-transmission";
 pub const PREPROCESSING_RGB_VERSION: u32 = 1;
+/// The channels that contract's model takes.
+pub const INPUT_CHANNELS: usize = 3;
 const MAX_TILE: usize = 2048;
 const MIN_TILE: usize = 32;
 
@@ -92,22 +92,18 @@ impl Contract {
                 self.format, self.format_version
             ));
         }
-        let expected_input_channels =
-            match (self.preprocessing.name.as_str(), self.preprocessing.version) {
-                (PREPROCESSING, PREPROCESSING_VERSION) => 1,
-                (PREPROCESSING_RGB, PREPROCESSING_RGB_VERSION) => 3,
-                _ => {
-                    return invalid(format!(
-                        "the model takes {} version {}, not {PREPROCESSING} version \
-                     {PREPROCESSING_VERSION} or {PREPROCESSING_RGB} version \
-                     {PREPROCESSING_RGB_VERSION}",
-                        self.preprocessing.name, self.preprocessing.version
-                    ));
-                }
-            };
-        if self.input.channels != expected_input_channels || self.output.channels != 1 {
+        if (self.preprocessing.name.as_str(), self.preprocessing.version)
+            != (PREPROCESSING_RGB, PREPROCESSING_RGB_VERSION)
+        {
             return invalid(format!(
-                "the model must take {expected_input_channels} channel(s) and answer one channel"
+                "the model takes {} version {}, not {PREPROCESSING_RGB} version \
+                 {PREPROCESSING_RGB_VERSION}",
+                self.preprocessing.name, self.preprocessing.version
+            ));
+        }
+        if self.input.channels != INPUT_CHANNELS || self.output.channels != 1 {
+            return invalid(format!(
+                "the model must take {INPUT_CHANNELS} channels and answer one channel"
             ));
         }
         let Tiling { tile, overlap } = self.tiling;
@@ -262,16 +258,16 @@ mod tests {
                 sha256: sha256_hex(model),
             },
             input: Tensor {
-                name: "intensity".into(),
-                channels: 1,
+                name: "rgb".into(),
+                channels: INPUT_CHANNELS,
             },
             output: Tensor {
                 name: "confidence".into(),
                 channels: 1,
             },
             preprocessing: Preprocessing {
-                name: PREPROCESSING.into(),
-                version: PREPROCESSING_VERSION,
+                name: PREPROCESSING_RGB.into(),
+                version: PREPROCESSING_RGB_VERSION,
             },
             tiling: Tiling {
                 tile: 512,
@@ -302,22 +298,19 @@ mod tests {
     }
 
     #[test]
-    fn rgb_contract_is_accepted_with_three_input_channels_only() {
+    fn the_rgb_contract_is_the_only_one_accepted() {
         let mut rgb = manifest(b"weights");
-        rgb.preprocessing = Preprocessing {
-            name: PREPROCESSING_RGB.into(),
-            version: PREPROCESSING_RGB_VERSION,
-        };
-        rgb.input = Tensor {
-            name: "rgb".into(),
-            channels: 3,
-        };
         assert!(rgb.check().is_ok());
         rgb.input.channels = 1;
         assert!(rgb.check().is_err());
         rgb.input.channels = 3;
         rgb.output.channels = 3;
         assert!(rgb.check().is_err());
+        // The first release's 1-channel intensity contract.
+        let mut intensity = manifest(b"weights");
+        intensity.preprocessing.name = "scanner-intensity-transmission".into();
+        intensity.input.channels = 1;
+        assert!(intensity.check().is_err());
     }
 
     #[test]

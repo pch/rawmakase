@@ -1,14 +1,13 @@
-//! Linear transmission intensity (1-channel) and planar RGB (3-channel), the dust
-//! model's inputs:
+//! The dust model's inputs: planar linear RGB (`[3, H, W]`), and the 1-channel
+//! intensity the grain contrast filter reads beside it.
 //! - For a SilverFast scanner file ([`from_samples`], [`rgb_from_samples`]): exact
 //!   linear `u16 / 65535` samples with no per-tile or per-frame levels (grayscale
-//!   replicated to `[I, I, I]` for the 3-channel contract).
-//! - For a camera-digitized negative RAW ([`from_camera_rgb`], [`rgb_from_camera_rgb`]):
+//!   replicated to `[I, I, I]`).
+//! - For a camera-digitized negative RAW ([`rgb_from_camera_rgb`]):
 //!   white-balance-divided linear RGB scaled by one frame-wide gain so its mean's
 //!   99.5th percentile lands at [`CAMERA_LEVEL`] (`0.85`), matching the camera-negative
 //!   evaluation path.
-//! - For any other linear RGB buffer ([`from_linear_rgb`], [`rgb_from_linear_rgb`]):
-//!   clamped to `0..=1` (channel mean for 1-channel, planar `[R, G, B]` for 3-channel).
+//! - For any other linear RGB ([`planes_from_linear`]): clamped to `0..=1`.
 
 /// Target intensity for the 99.5th percentile of a camera-digitized negative RAW.
 pub const CAMERA_LEVEL: f32 = 0.85;
@@ -102,17 +101,11 @@ fn camera_mean(p: &[f32; 3], inv: [f32; 3]) -> f32 {
     if mean.is_finite() { mean } else { 0. }
 }
 
-/// Intensity of a camera-digitized negative from linear camera RGB (`pixels`) and
-/// the camera's white balance multipliers (`wb`, divided out before averaging).
-/// Scales the whole frame by one gain so the 99.5th percentile lands at
-/// [`CAMERA_LEVEL`], clamped to `0..=1`, returning `(intensity, gain)`.
-pub fn from_camera_rgb(pixels: &[[f32; 3]], wb: [f32; 3]) -> (Vec<f32>, f32) {
-    from_camera_parts(std::iter::once(pixels), wb)
-}
-
-/// [`from_camera_rgb`] of a frame handed over in `parts`, its pixels in order:
-/// for a frame whose buffer isn't one slice, read a range at a time.
-pub fn from_camera_parts<P: AsRef<[[f32; 3]]>>(
+/// The channel means of a camera-digitized negative's pixels, handed over in
+/// `parts` in order, with the white balance multipliers `wb` divided out, scaled
+/// by one gain so the 99.5th percentile lands at [`CAMERA_LEVEL`] and clamped to
+/// `0..=1`; and that gain.
+fn camera_intensity<P: AsRef<[[f32; 3]]>>(
     parts: impl Iterator<Item = P>,
     wb: [f32; 3],
 ) -> (Vec<f32>, f32) {
@@ -137,15 +130,15 @@ pub fn rgb_from_camera_rgb(pixels: &[[f32; 3]], wb: [f32; 3]) -> (Vec<f32>, Vec<
     rgb_from_camera_parts(|| std::iter::once(pixels), wb)
 }
 
-/// [`rgb_from_camera_rgb`] of a frame handed over in parts, its pixels in order.
-/// `parts` is asked for them twice, once for the gain and once for the planes,
-/// and gives the same pixels each time.
+/// [`rgb_from_camera_rgb`] of a frame handed over in parts, its pixels in order,
+/// for a frame whose buffer isn't one slice. `parts` is asked for them twice, once
+/// for the gain and once for the planes, and gives the same pixels each time.
 pub fn rgb_from_camera_parts<P: AsRef<[[f32; 3]]>, I: Iterator<Item = P>>(
     parts: impl Fn() -> I,
     wb: [f32; 3],
 ) -> (Vec<f32>, Vec<f32>, f32) {
     let inv = inv_wb(wb);
-    let (intensity, gain) = from_camera_parts(parts(), wb);
+    let (intensity, gain) = camera_intensity(parts(), wb);
     let n = intensity.len();
     let mut rgb = vec![0f32; n * 3];
     let (rp, gb) = rgb.split_at_mut(n);
@@ -163,35 +156,21 @@ pub fn rgb_from_camera_parts<P: AsRef<[[f32; 3]]>, I: Iterator<Item = P>>(
     (rgb, intensity, gain)
 }
 
-/// Intensity of generic linear RGB pixels (mean of channels, clamped to `0..=1`).
-pub fn from_linear_rgb(pixels: &[[f32; 3]]) -> Vec<f32> {
-    planes_from_linear(pixels.iter().copied(), pixels.len(), false).1
-}
-
-/// Planar 3-channel RGB (`[3, H, W]`) of generic linear RGB pixels, clamped to `0..=1`.
-pub fn rgb_from_linear_rgb(pixels: &[[f32; 3]]) -> Vec<f32> {
-    planes_from_linear(pixels.iter().copied(), pixels.len(), true).0
-}
-
-/// [`rgb_from_linear_rgb`] and [`from_linear_rgb`] of `n` pixels in one pass,
-/// with no copy of the frame between: each pixel's planes and intensity are
-/// written as it is read. The planar RGB is empty without `planes` (a 1-channel
-/// model takes the intensity alone).
+/// Planar 3-channel RGB (`[3, H, W]`) and intensity (the channels' mean) of `n`
+/// generic linear RGB pixels, clamped to `0..=1`, in one pass with no copy of the
+/// frame between: each pixel's planes and intensity are written as it is read.
 pub fn planes_from_linear(
     pixels: impl Iterator<Item = [f32; 3]>,
     n: usize,
-    planes: bool,
 ) -> (Vec<f32>, Vec<f32>) {
-    let mut rgb = vec![0f32; if planes { n * 3 } else { 0 }];
+    let mut rgb = vec![0f32; n * 3];
     let mut intensity = vec![0f32; n];
     let clamped = |v: f32| if v.is_finite() { v.clamp(0., 1.) } else { 0. };
     for (i, p) in pixels.take(n).enumerate() {
         intensity[i] = clamped((p[0] + p[1] + p[2]) / 3.);
-        if planes {
-            rgb[i] = clamped(p[0]);
-            rgb[n + i] = clamped(p[1]);
-            rgb[2 * n + i] = clamped(p[2]);
-        }
+        rgb[i] = clamped(p[0]);
+        rgb[n + i] = clamped(p[1]);
+        rgb[2 * n + i] = clamped(p[2]);
     }
     (rgb, intensity)
 }
@@ -214,7 +193,7 @@ mod tests {
     #[test]
     fn camera_rgb_scales_high_percentile_to_camera_level() {
         let pixels = vec![[0.2, 0.4, 0.2]; 1000];
-        let (out, gain) = from_camera_rgb(&pixels, [1., 2., 1.]);
+        let (_, out, gain) = rgb_from_camera_rgb(&pixels, [1., 2., 1.]);
         assert!((gain - CAMERA_LEVEL / 0.2).abs() < 1e-4, "{gain}");
         assert!((out[0] - CAMERA_LEVEL).abs() < 1e-5, "{}", out[0]);
     }
@@ -232,11 +211,9 @@ mod tests {
                 }
             })
             .collect();
-        let (out, gain) = from_camera_rgb(&pixels, [1.; 3]);
+        let (_, out, gain) = rgb_from_camera_rgb(&pixels, [1.; 3]);
         assert!((gain - CAMERA_LEVEL / 0.5).abs() < 1e-4, "{gain}");
         assert!((out[1] - CAMERA_LEVEL).abs() < 1e-5, "{}", out[1]);
-        let (_, _, rgb_gain) = rgb_from_camera_rgb(&pixels, [1.; 3]);
-        assert_eq!(rgb_gain, gain);
     }
 
     #[test]
@@ -261,10 +238,9 @@ mod tests {
     fn camera_rgb_planar_preserves_channel_ratios_and_matches_intensity() {
         let pixels = vec![[0.3, 0.4, 0.1]; 1000];
         let (rgb, intensity, gain) = rgb_from_camera_rgb(&pixels, [1., 2., 1.]);
-        let (expected_i, expected_gain) = from_camera_rgb(&pixels, [1., 2., 1.]);
-        assert_eq!(gain, expected_gain);
-        assert_eq!(intensity, expected_i);
         // Raw wb-divided channels are [0.3, 0.2, 0.1], mean = 0.2 -> gain = 0.85 / 0.2 = 4.25.
+        assert!((gain - 4.25).abs() < 1e-4, "{gain}");
+        assert!((intensity[0] - CAMERA_LEVEL).abs() < 1e-5);
         assert!((rgb[0] - 1.0).abs() < 1e-6); // 0.3 * 4.25 clamped to 1.0
         assert!((rgb[1000] - CAMERA_LEVEL).abs() < 1e-5); // 0.2 * 4.25 = 0.85
         assert!((rgb[2000] - 0.425).abs() < 1e-5); // 0.1 * 4.25 = 0.425
@@ -285,19 +261,14 @@ mod tests {
             rgb_from_camera_parts(parts, wb),
             rgb_from_camera_rgb(&pixels, wb)
         );
-        assert_eq!(from_camera_parts(parts(), wb), from_camera_rgb(&pixels, wb));
-        let (rgb, intensity) = planes_from_linear(pixels.iter().copied(), pixels.len(), true);
-        assert_eq!(rgb, rgb_from_linear_rgb(&pixels));
-        assert_eq!(intensity, from_linear_rgb(&pixels));
-        assert!(rgb.iter().all(|v| (0. ..=1.).contains(v)));
-        let (none, alone) = planes_from_linear(pixels.iter().copied(), pixels.len(), false);
-        assert!(none.is_empty());
-        assert_eq!(alone, intensity);
     }
 
     #[test]
     fn linear_rgb_planar_clamps_and_replaces_non_finite() {
-        let rgb = rgb_from_linear_rgb(&[[0.2, 1.5, -0.1], [f32::NAN, 0.5, f32::INFINITY]]);
+        let pixels = [[0.2, 1.5, -0.1], [f32::NAN, 0.5, f32::INFINITY]];
+        let (rgb, intensity) = planes_from_linear(pixels.into_iter(), 2);
         assert_eq!(rgb, [0.2, 0.0, 1.0, 0.5, 0.0, 0.0]);
+        assert!((intensity[0] - 1.6 / 3.).abs() < 1e-6);
+        assert_eq!(intensity[1], 0.);
     }
 }

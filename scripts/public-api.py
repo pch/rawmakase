@@ -38,7 +38,7 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # adapters. Raised by 2 for the Loupe magnifier's own lane on the zoom
 # reader (`Regions::lens`, `request_lens` and `release_lens`), which the app
 # reads across the crate boundary.
-APP_ITEM_BUDGET = 4236
+APP_ITEM_BUDGET = 4226
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (

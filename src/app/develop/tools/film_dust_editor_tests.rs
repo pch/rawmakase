@@ -126,7 +126,7 @@ fn install_stub_pack(editor: &mut Editor) {
         rawmakase_pack::receipt(&files),
     )
     .unwrap();
-    editor.core.film_dust_model = crate::app::develop::film_dust::Installer::new(dir);
+    editor.core.film_dust_model = crate::app::develop::model_installer::Installer::film_dust(dir);
     assert!(editor.core.film_dust_model.installed());
 }
 
