@@ -233,15 +233,14 @@ fn a_profile_in_memory_is_named_as_its_value() {
     assert_eq!(again.id, first.id);
     assert_eq!(copy.id, first.id);
     // Named again from memory, not serialized again.
-    assert!(Arc::ptr_eq(&again.canonical, &first.canonical));
-    assert!(!Arc::ptr_eq(&copy.canonical, &first.canonical));
+    assert!(again.canonical.get().is_none());
+    assert!(copy.canonical.get().is_some());
 }
 
 #[test]
 fn a_name_kept_for_another_profile_at_the_same_address_is_not_used() {
     let p = unique_profile(0.0141);
     let other = unique_profile(0.0143);
-    let named = Asset::profile(&other);
     // As if `other` had been named at `p`'s address before `p` took it.
     cache().named.insert(
         Arc::as_ptr(&p) as usize,
@@ -249,10 +248,45 @@ fn a_name_kept_for_another_profile_at_the_same_address_is_not_used() {
             profile: Arc::downgrade(&other),
             id: "stale".into(),
             value: Arc::downgrade(&other),
-            canonical: named.canonical,
         },
     );
     let asset = Asset::profile(&p);
     assert_ne!(asset.id, "stale");
     assert_eq!(asset.id, Asset::profile(&Arc::new(p.as_ref().clone())).id);
+}
+
+#[test]
+fn a_profile_named_from_memory_is_stored_as_the_same_bytes() {
+    let p = unique_profile(0.0151);
+    let first = Asset::profile(&p);
+    let again = Asset::profile(&p);
+    assert_eq!(again.compressed(), first.compressed());
+}
+
+#[test]
+fn a_name_in_memory_holds_no_bytes_once_its_assets_are_dropped() {
+    let p = unique_profile(0.0153);
+    let asset = Asset::profile(&p);
+    let bytes = Arc::downgrade(asset.canonical.get().unwrap());
+    drop(asset);
+    assert!(bytes.upgrade().is_none());
+    // Still named from memory while the profile lives.
+    assert!(cache_named(&p).is_some());
+}
+
+#[test]
+fn naming_many_live_profiles_sweeps_the_names_rarely() {
+    let held: Vec<_> = (0..300)
+        .map(|i| unique_profile(0.2 + i as f32 * 1e-4))
+        .collect();
+    let before = cache().named_sweeps;
+    for p in &held {
+        Asset::profile(p);
+    }
+    // Each sweep visits every name; a sweep per name would make many saves quadratic.
+    assert!(
+        cache().named_sweeps - before <= 8,
+        "{} sweeps",
+        cache().named_sweeps - before
+    );
 }
