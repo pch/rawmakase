@@ -127,7 +127,7 @@ fn fixed_change(a: &Recipe, b: &Recipe) -> Option<SettingGroup> {
         (a.transform != b.transform, TransformAdjustments),
         (a.upright != b.upright, UprightMode),
         (
-            a.retouch != b.retouch || a.red_eye != b.red_eye,
+            a.retouch != b.retouch || a.red_eye != b.red_eye || a.film_dust != b.film_dust,
             SpotRemoval,
         ),
         (a.masks != b.masks, Masking),
@@ -354,6 +354,7 @@ fn blend(a: &Recipe, b: &Recipe, t: f32, m: &Metadata) -> Recipe {
         lens_ca,
         negative,
         infrared_dust,
+        film_dust,
         effects: b_effects,
         preset_name,
         profile,
@@ -458,6 +459,7 @@ fn blend(a: &Recipe, b: &Recipe, t: f32, m: &Metadata) -> Recipe {
         // `fixed_change` has made sure it is the same before and after.
         negative: negative.clone(),
         infrared_dust: infrared_dust.clone(),
+        film_dust: film_dust.clone(),
         effects: effects(&a.effects, b_effects, t),
         preset_name: preset_name.clone(),
         profile: profile.clone(),

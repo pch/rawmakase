@@ -275,6 +275,7 @@ impl AppCore {
             Kind::AiDenoise => {
                 let mut stopping = vec![task::Stopping::new(self.ai_denoise().stop())];
                 stopping.extend(self.ai_denoise_model.stop());
+                stopping.extend(self.film_dust_model.stop());
                 stopping
             }
             Kind::AiLoupe => vec![self.ai_loupe.stop()],
@@ -362,6 +363,8 @@ impl AppCore {
     pub fn cancel_core_jobs(&mut self) {
         self.profile_download.cancel();
         self.document.invalidate_load();
+        self.document.film_dust_detect.invalidate();
+        self.document.film_dust_heal.invalidate();
         self.neighbour_prefetch.cancel();
         self.automation.cancel_outputs();
         self.extensions.cancel_requests();

@@ -573,9 +573,12 @@ impl EditSession {
                     }
                     Err(why) => Some(format!("{why}; edit protected")),
                 };
-                // Read from where they are stored now, not decoded: that waits for the
-                // first render, off this thread. A missing or damaged one leaves
-                // the edit and its History as they are, but protected.
+                // Read from where they are stored now. A mask's raster and a patch
+                // are not decoded: that waits for the first render, off this thread.
+                // A film dust map is, being a list of records that only decoding
+                // can check (at most 24 MiB, usually a few hundred kilobytes). A
+                // missing or damaged one leaves the edit and its History as they
+                // are, but protected.
                 self.rasters_missing().or(unreadable)
             }
         };
@@ -607,6 +610,10 @@ impl EditSession {
                         .filter_map(|op| op.patch.as_ref())
                         .map(|p| (p.id.as_str(), p.width, p.height)),
                 )
+            })
+            .and_then(|()| match &r.film_dust.asset {
+                Some(asset) => mask_assets::ensure_dust_map(&asset.id, asset.width, asset.height),
+                None => Ok(()),
             })
             .err()
             .map(|e| e.to_string())

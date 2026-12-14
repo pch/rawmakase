@@ -46,6 +46,7 @@ pub struct ThumbnailRenderer {
 struct Source {
     photo: Weak<CameraImage>,
     dust: Option<u32>,
+    film_dust: Option<super::retouch::film_dust::ApplyKey>,
     copy: Arc<CameraImage>,
 }
 
@@ -94,10 +95,12 @@ impl ThumbnailRenderer {
         cancel: Cancel<'_>,
     ) -> Result<Arc<CameraImage>> {
         let dust = super::retouch::infrared::applies(photo, &recipe.infrared_dust);
-        let kept = self
-            .source
-            .as_ref()
-            .is_some_and(|s| std::ptr::eq(s.photo.as_ptr(), Arc::as_ptr(photo)) && s.dust == dust);
+        let film_dust = super::retouch::film_dust::applies(photo, &recipe.film_dust);
+        let kept = self.source.as_ref().is_some_and(|s| {
+            std::ptr::eq(s.photo.as_ptr(), Arc::as_ptr(photo))
+                && s.dust == dust
+                && s.film_dust == film_dust
+        });
         if !kept {
             // Let go of the last photo's copy and caches before making the next.
             self.source = None;
@@ -105,6 +108,7 @@ impl ThumbnailRenderer {
             self.source = Some(Source {
                 photo: Arc::downgrade(photo),
                 dust,
+                film_dust,
                 copy: Arc::new(reduced(photo, recipe, cancel)?),
             });
         }

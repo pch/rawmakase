@@ -662,7 +662,7 @@ impl ExportBackend {
         let recovered = quality::source_recovered(image, r, cancel)?;
         cancel.check("Render superseded")?;
 
-        let denoise = r.denoise_with(ai.filter(|a| a.fits(image)));
+        let denoise = r.denoise_with(quality::ai_source(image, r, ai, cancel)?.as_ref());
         let ai_base = match denoise.as_ref().and_then(|d| d.ai.as_ref()) {
             Some(ai_blend) => ai_blend.apply(&recovered),
             None => recovered.clone(),
@@ -823,7 +823,8 @@ impl ExportBackend {
         let recovered = quality::source_recovered(scene_img, r, cancel)?;
         cancel.check("Render superseded")?;
 
-        let denoise = r.denoise_with(effective_ai.filter(|a| a.fits(scene_img)));
+        let denoise =
+            r.denoise_with(quality::ai_source(scene_img, r, effective_ai, cancel)?.as_ref());
         let ai_base = match denoise.as_ref().and_then(|d| d.ai.as_ref()) {
             Some(ai_blend) => ai_blend.apply(&recovered),
             None => recovered.clone(),
@@ -963,8 +964,10 @@ impl ExportBackend {
         let r_sdr = resolved_sdr.recipe.as_ref();
         let g_hdr = Geometry::new(image, r_hdr, 0);
         let g_sdr = resolved_sdr.geometry;
-        let hdr_denoise = r_hdr.denoise_with(ai.filter(|a| a.fits(image)));
-        let sdr_denoise = r_sdr.denoise_with(ai.filter(|a| a.fits(image)));
+        let hdr_denoise =
+            r_hdr.denoise_with(quality::ai_source(image, r_hdr, ai, cancel)?.as_ref());
+        let sdr_denoise =
+            r_sdr.denoise_with(quality::ai_source(image, r_sdr, ai, cancel)?.as_ref());
         let can_share = pixel_params::supported_hdr(r_hdr, &image.metadata)
             && unsupported_recipe_reason(r_sdr).is_none()
             && g_hdr == g_sdr

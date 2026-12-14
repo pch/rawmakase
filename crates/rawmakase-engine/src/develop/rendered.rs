@@ -82,7 +82,7 @@ fn white_scene_value(u: f32) -> f32 {
 /// Camera Raw's default rendering of one linear ProPhoto pseudo-scene pixel: the S3
 /// white curve (DNG RGBTone) followed by the S4 ACR3 tone curve (PV2012 tone operator).
 /// Exact inverse of [`scene_from_rendered`] on every unclipped pixel.
-pub(crate) fn rendered_from_scene(s: [f32; 3]) -> [f32; 3] {
+pub fn rendered_from_scene(s: [f32; 3]) -> [f32; 3] {
     let s = s.map(|v| if v.is_finite() { v.max(0.) } else { 0. });
     let u = rgb_tone(s, |v| white().white_curve(v));
     pv2012_tone(u, default_tone_at)

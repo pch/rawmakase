@@ -9,6 +9,7 @@
 //! Positions are in image space (see [`crate::model::image_frame::ImageFrame`]): normalised to the
 //! oriented photo before lens correction, Transform, crop and straightening. Sizes are
 //! fractions of the photo's long edge.
+pub mod film_dust;
 mod heal;
 pub mod infrared;
 mod layer;

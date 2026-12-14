@@ -212,12 +212,17 @@ pub(in crate::app) struct MaskTool {
 /// [`BOX_SOURCE_EDGE`], the identity of its active AI Denoise source, and a
 /// renderer keeping its stages between boxes. A render of the whole photo
 /// instead takes seconds on the UI thread.
+/// Cache keys for Infrared and AI Film Dust Removal on a [`BoxSource`].
+type DustKeys = (
+    Option<u32>,
+    Option<crate::develop::retouch::film_dust::ApplyKey>,
+);
+
 struct BoxSource {
     photo: std::sync::Weak<crate::camera_data::CameraImage>,
     ai: Option<std::sync::Weak<crate::camera_data::CameraImage>>,
-    /// The Infrared Dust Removal `reduced` was healed by
-    /// ([`crate::develop::retouch::infrared::applies`]).
-    dust: Option<u32>,
+    /// The Infrared and AI Film Dust Removal `reduced` was healed by.
+    dust: DustKeys,
     reduced: crate::camera_data::CameraImage,
     renderer: crate::develop::PreviewRenderer,
 }
@@ -1547,20 +1552,32 @@ impl Editor {
         &mut self,
         im: &Arc<crate::camera_data::CameraImage>,
         recipe: &mut crate::model::recipe::Recipe,
-    ) -> Result<(Arc<crate::camera_data::CameraImage>, Option<u32>), SampleDeferred> {
-        use crate::develop::retouch::infrared::{Source, applies, source_now};
-        let dust = applies(im, &recipe.infrared_dust);
-        let source = match source_now(im, &recipe.infrared_dust) {
-            Source::AsIs => im.clone(),
-            Source::Ready(healed) => healed,
-            Source::Pending => {
+    ) -> Result<(Arc<crate::camera_data::CameraImage>, DustKeys), SampleDeferred> {
+        use crate::develop::retouch::{film_dust, infrared};
+        let ir_dust_setting = recipe.infrared_dust.clone();
+        let ir_dust = infrared::applies(im, &ir_dust_setting);
+        let source = match infrared::source_now(im, &ir_dust_setting) {
+            infrared::Source::AsIs => im.clone(),
+            infrared::Source::Ready(healed) => healed,
+            infrared::Source::Pending => {
                 self.core.messages.warn(DUST_PENDING);
-                self.heal_infrared_dust(im, &recipe.infrared_dust);
+                self.heal_infrared_dust(im, &ir_dust_setting);
                 return Err(SampleDeferred);
             }
         };
         recipe.infrared_dust = Default::default();
-        Ok((source, dust))
+        let ai_dust = film_dust::applies(im, &recipe.film_dust);
+        let source = match film_dust::source_now(im, &source, &recipe.film_dust, ir_dust) {
+            film_dust::Source::AsIs => source,
+            film_dust::Source::Ready(healed) => healed,
+            film_dust::Source::Pending => {
+                self.core.messages.warn(DUST_PENDING);
+                self.heal_film_dust(im, &ir_dust_setting, &recipe.film_dust);
+                return Err(SampleDeferred);
+            }
+        };
+        recipe.film_dust = Default::default();
+        Ok((source, (ir_dust, ai_dust)))
     }
     /// The recipe ranges select from: the edit without its masks, sharpening or
     /// the SDR rendition's sliders, as the renderer weighs range masks.
@@ -1609,9 +1626,19 @@ impl Editor {
             let mut renderer = crate::develop::PreviewRenderer::default();
             renderer.set_ai(ai.as_ref().map(|a| a.reduced(BOX_SOURCE_EDGE)));
             let mut reduced = crate::develop::preview(&base, BOX_SOURCE_EDGE);
-            if dust.is_some() {
+            if dust.0.is_some() || dust.1.is_some() {
                 // Healed already: a copy at the photo's size would heal again.
                 reduced.infrared = Default::default();
+            }
+            // A healed image (another image than the photo) is made of recovered
+            // pixels and says so, and its reduced copy is as recovered: the
+            // render below must not rebuild a RAW's highlights on pixels that
+            // have them already. The photo itself, handed over when nothing was
+            // healed, is recovered by the render as before.
+            let recovered_already = !Arc::ptr_eq(&base, &im) && base.recovered.get().is_some();
+            if recovered_already {
+                reduced.pixels.share();
+                let _ = reduced.recovered.set(Arc::new(reduced.clone()));
             }
             *kept = Some(BoxSource {
                 photo: Arc::downgrade(&im),

@@ -534,6 +534,34 @@ fn describe(before: &Recipe, after: &Recipe) -> Step {
             format!("{:.0}", a.infrared_dust.sensitivity),
         );
     }
+    if a.film_dust != b.film_dust {
+        if a.film_dust.asset != b.film_dust.asset {
+            // `a` is what the step leaves: without a map, the map was taken away.
+            let value = match a.film_dust.asset {
+                Some(_) => "Detected",
+                None => "Dust Map Removed",
+            };
+            return Step::new("AI Film Dust Removal", value);
+        }
+        if a.film_dust.enabled != b.film_dust.enabled {
+            let value = if a.film_dust.enabled { "On" } else { "Off" };
+            return Step::new("AI Film Dust Removal", value);
+        }
+        if a.film_dust.excluded != b.film_dust.excluded {
+            let value = if a.film_dust.excluded.is_empty() {
+                "Reset Exclusions"
+            } else if a.film_dust.excluded.len() > b.film_dust.excluded.len() {
+                "Exclude Region"
+            } else {
+                "Include Region"
+            };
+            return Step::new("AI Film Dust Removal", value);
+        }
+        return Step::new(
+            "AI Film Dust Sensitivity",
+            format!("{:.0}", a.film_dust.sensitivity),
+        );
+    }
     if a.effects.monochrome != b.effects.monochrome {
         let treatment = if a.effects.monochrome {
             "Black & White"
@@ -769,6 +797,35 @@ mod tests {
     }
     /// Infrared Dust Removal changed without a name of its own (a paste, Sync) is
     /// named for its section: its switch, else its sensitivity.
+    #[test]
+    fn a_dust_map_taken_away_is_not_named_detected() {
+        use model::film_dust::{FilmDust, FilmDustAsset};
+        let without = Recipe::default();
+        let with = Recipe {
+            film_dust: FilmDust {
+                enabled: true,
+                asset: Some(FilmDustAsset {
+                    id: format!("sha256:{}", "0".repeat(64)),
+                    width: 6000,
+                    height: 4000,
+                    manifest_sha256: "0".repeat(64),
+                    within_contract: true,
+                    unknown: Default::default(),
+                }),
+                ..Default::default()
+            },
+            ..Recipe::default()
+        };
+        assert_eq!(
+            describe(&without, &with),
+            Step::new("AI Film Dust Removal", "Detected")
+        );
+        assert_eq!(
+            describe(&with, &without),
+            Step::new("AI Film Dust Removal", "Dust Map Removed")
+        );
+    }
+
     #[test]
     fn infrared_dust_removal_unnamed_is_named_for_its_section() {
         use model::infrared_dust::InfraredDust;

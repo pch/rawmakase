@@ -15,6 +15,7 @@ use crate::app::develop::ai_denoise_state::CachedLoad;
 use crate::app::develop::autosave::Autosave;
 use crate::app::develop::curve_histogram::CurveHistograms;
 use crate::app::develop::document::Document;
+use crate::app::develop::film_dust::Installer as FilmDustInstaller;
 use crate::app::develop::gestures::GestureLeases;
 use crate::app::develop::hdr_histogram::HdrHistograms;
 use crate::app::develop::hdr_preview::{self, HdrPreview};
@@ -168,6 +169,8 @@ pub struct AppCore {
     pub neighbour_prefetch: NeighbourPrefetch,
     /// AI Denoise's model pack installer.
     pub ai_denoise_model: ModelInstaller,
+    /// AI Film Dust Removal's model pack installer.
+    pub film_dust_model: FilmDustInstaller,
     /// The face models finding people runs: installed, or being installed.
     pub faces_model: ModelInstaller,
     /// The ONNX Runtime libraries the face models are run on, tried in order, as
@@ -319,6 +322,7 @@ impl AppCore {
             reference_loader: init.reference_loader,
             neighbour_prefetch: NeighbourPrefetch::default(),
             ai_denoise_model: init.ai_denoise_model,
+            film_dust_model: FilmDustInstaller::new(FilmDustInstaller::default_dir()),
             faces_model: init.faces_model,
             onnx_runtime: init.onnx_runtime,
             ai_loupe: init.ai_loupe,

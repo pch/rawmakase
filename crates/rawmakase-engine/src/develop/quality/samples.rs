@@ -32,7 +32,23 @@ pub(crate) fn source_recovered(
     cancel: Cancel<'_>,
 ) -> Result<Arc<CameraImage>> {
     let recovered = recovered(im, cancel)?;
-    develop::retouch::infrared::cleaned(&recovered, &r.infrared_dust, cancel)
+    let after_ir = develop::retouch::infrared::cleaned(&recovered, &r.infrared_dust, cancel)?;
+    let ir_key = develop::retouch::infrared::applies(im, &r.infrared_dust);
+    develop::retouch::film_dust::cleaned(&recovered, &after_ir, &r.film_dust, ir_key, cancel)
+}
+/// The AI Denoise source a render of `r` blends with `im`: `ai` when it is `im`'s
+/// ([`develop::AiSource::fits`]), with AI-detected film dust healed on it as on
+/// the plain image ([`develop::AiSource::healed`]). Stops with an error once
+/// `cancel` is set.
+pub(crate) fn ai_source(
+    im: &CameraImage,
+    r: &Recipe,
+    ai: Option<&develop::AiSource>,
+    cancel: Cancel<'_>,
+) -> Result<Option<develop::AiSource>> {
+    ai.filter(|a| a.fits(im))
+        .map(|a| a.healed(im, r, cancel))
+        .transpose()
 }
 /// Makes the image a render of `r` starts from and keeps it with `im`'s recovered
 /// image ([`source_recovered`]), healing a scan's dust as `r` asks, so that
@@ -44,20 +60,32 @@ pub fn prepare_source(im: &CameraImage, r: &Recipe, cancel: Cancel<'_>) -> Resul
 }
 /// `im` reduced to `max` as [`develop::preview`] reduces it, from the image a render
 /// of `r` starts from: healed by Infrared Dust Removal when `r` asks and `im` has a
-/// plane ([`source_recovered`]), since the reduced copy has no plane to heal from.
-/// Anything else is reduced from `im` itself, recovered later on the copy as
-/// before. Stops with an error once `cancel` is set.
+/// plane, or by AI Film Dust Removal ([`source_recovered`]), since the reduced copy
+/// has no plane to heal from and a dust map fits the photo's own size only. That
+/// copy is of the recovered image, so it is its own recovered image: a render of
+/// it must not rebuild highlights a second time. Anything else is reduced from
+/// `im` itself, recovered later on the copy as before. Stops with an error once
+/// `cancel` is set.
 pub fn healed_preview(
     im: &CameraImage,
     r: &Recipe,
     max: u32,
     cancel: Cancel<'_>,
 ) -> Result<CameraImage> {
-    match develop::retouch::infrared::applies(im, &r.infrared_dust) {
+    let has_dust = develop::retouch::infrared::applies(im, &r.infrared_dust).is_some()
+        || develop::retouch::film_dust::applies(im, &r.film_dust).is_some();
+    match has_dust {
         // The healed image has no plane, so neither has a copy of it at the photo's
         // own size: it is never healed again.
-        Some(_) => Ok(develop::preview(&*source_recovered(im, r, cancel)?, max)),
-        None => Ok(develop::preview(im, max)),
+        true => {
+            let mut small = develop::preview(&*source_recovered(im, r, cancel)?, max);
+            // One buffer for the copy and its recovered image, as the thumbnails'
+            // reduced source keeps them.
+            small.pixels.share();
+            let _ = small.recovered.set(Arc::new(small.clone()));
+            Ok(small)
+        }
+        false => Ok(develop::preview(im, max)),
     }
 }
 /// `image` with its highlight-recovered image made, which [`recovered`] then returns,
@@ -138,7 +166,7 @@ pub(crate) fn retouched_with_backend(
 ) -> Result<Retouched> {
     let recovered = source_recovered(im, r, cancel)?;
     let ops = develop::retouch::Retouching::of(r);
-    let denoise = r.denoise_with(ai.filter(|a| a.fits(im)));
+    let denoise = r.denoise_with(ai_source(im, r, ai, cancel)?.as_ref());
     let (base, image) = match cache {
         Some(cache) => {
             let base = cache.denoised_with(
@@ -350,8 +378,14 @@ pub fn curve_input_frame(
 ) -> Result<crate::rendered::Rendered> {
     let reduce = max_edge.saturating_mul(2);
     let reduced = healed_preview(im, r, reduce, cancel)?;
-    let ai = ai.filter(|a| a.fits(im)).map(|a| a.reduced(reduce));
-    let resolved = resolve(&reduced, r);
+    let ai = ai_source(im, r, ai, cancel)?.map(|a| a.reduced(reduce));
+    // `healed_preview` already healed any active film dust on `im`; leaving it
+    // enabled here would double-heal small photos (<= `reduce`) or redundantly
+    // decode the dust map on large ones.
+    let mut recipe_reduced = (**r).clone();
+    recipe_reduced.film_dust.enabled = false;
+    let valid_reduced = recipe_reduced.checked()?;
+    let resolved = resolve(&reduced, &valid_reduced);
     let source = resolved.source(&reduced, ai.as_ref(), cancel, None)?;
     let r = resolved.recipe.as_ref();
     let g = Geometry::new(&source.image, r, max_edge);

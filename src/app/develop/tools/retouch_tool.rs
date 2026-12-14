@@ -38,6 +38,8 @@ pub(in crate::app) struct RetouchTool {
     pub(in crate::app) threshold: f32,
     /// Infrared Dust Removal's Show Detected Dust: the view's, not the photo's.
     pub(in crate::app) show_dust: bool,
+    /// AI Film Dust Removal's Show Detected Dust: the view's, not the photo's.
+    pub(in crate::app) show_film_dust: bool,
     drag: Drag,
     /// Sources already offered for the selected spot, so `/` moves on to new ones.
     tried: TriedSources,
@@ -54,6 +56,7 @@ impl Default for RetouchTool {
             visualize: false,
             threshold: 0.5,
             show_dust: false,
+            show_film_dust: false,
             drag: Drag::None,
             tried: TriedSources::default(),
             generator: None,
@@ -163,6 +166,23 @@ impl Editor {
         let pointer = response.hover_pos();
         let hovered = pointer.and_then(hit);
         let command = ui.input(|i| i.modifiers.command);
+        let film_dust_found = (!generating && self.view.retouch.show_film_dust)
+            .then(|| self.found_film_dust(&im, &recipe.infrared_dust, &recipe.film_dust))
+            .flatten();
+        let hit_film_dust = |pos: Pos2| -> Option<usize> {
+            film_dust_found.as_deref().and_then(|found| {
+                crate::app::develop::tools::film_dust::hit_region(
+                    found,
+                    pos,
+                    to_screen,
+                    radius_on_screen,
+                )
+            })
+        };
+        let hovered_film_dust = hovered
+            .is_none()
+            .then(|| pointer.and_then(hit_film_dust))
+            .flatten();
 
         // A stroke or a click on the photo takes the keyboard from a text
         // field (AI Retouch's), as a click elsewhere does: egui keeps it
@@ -178,23 +198,28 @@ impl Editor {
         if response.drag_started()
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
-            let at = to_image(origin);
-            self.view.retouch.drag =
-                match edit_retouch::press(&ops, hit(origin), at, command && !generating) {
-                    Press::Place(drag) => {
-                        if self.add_spot(at, [0., 0.], true) {
-                            Drag::Spot(drag)
-                        } else {
-                            Drag::None
+            let target = hit(origin);
+            if target.is_none() && hit_film_dust(origin).is_some() {
+                self.view.retouch.drag = Drag::None;
+            } else {
+                let at = to_image(origin);
+                self.view.retouch.drag =
+                    match edit_retouch::press(&ops, target, at, command && !generating) {
+                        Press::Place(drag) => {
+                            if self.add_spot(at, [0., 0.], true) {
+                                Drag::Spot(drag)
+                            } else {
+                                Drag::None
+                            }
                         }
-                    }
-                    Press::Select(i, drag) => {
-                        self.view.retouch.select(Some(i));
-                        drag.map_or(Drag::None, Drag::Spot)
-                    }
-                    Press::Source(drag) => Drag::Spot(drag),
-                    Press::Paint(stroke) => Drag::Stroke(stroke),
-                };
+                        Press::Select(i, drag) => {
+                            self.view.retouch.select(Some(i));
+                            drag.map_or(Drag::None, Drag::Spot)
+                        }
+                        Press::Source(drag) => Drag::Spot(drag),
+                        Press::Paint(stroke) => Drag::Stroke(stroke),
+                    };
+            }
         }
         if response.dragged()
             && let Some(pos) = response.interact_pointer_pos()
@@ -248,7 +273,13 @@ impl Editor {
                 // A click in AI Retouch is a stroke of one dab.
                 None if generating => self.add_ai_stroke(vec![to_image(pos)]),
                 None => {
-                    self.add_spot(to_image(pos), [f32::NAN; 2], false);
+                    if let Some(idx) = hit_film_dust(pos)
+                        && let Some(found) = film_dust_found.as_deref()
+                    {
+                        self.toggle_film_dust_exclusion(found.regions[idx].clone());
+                    } else {
+                        self.add_spot(to_image(pos), [f32::NAN; 2], false);
+                    }
                 }
             }
         }
@@ -290,13 +321,25 @@ impl Editor {
                 radius_on_screen,
             );
         }
+        // AI Film Dust Removal's regions, clickable to exclude or re-include.
+        if let Some(found) = &film_dust_found {
+            crate::app::develop::tools::film_dust::draw_regions(
+                &painter,
+                found,
+                hovered_film_dust,
+                to_screen,
+                radius_on_screen,
+            );
+        }
         if let Drag::Stroke(stroke) = &tool.drag {
             let dabs = stroke.dabs();
             let screen: Vec<Pos2> = dabs.iter().map(|p| to_screen(*p)).collect();
             let r = radius_on_screen(dabs[0], tool.brush.size);
             overlay::stroke_outline(&painter, &screen, r.x.max(r.y), 1.5);
         }
-        if let Some(pos) = pointer
+        if hovered_film_dust.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        } else if let Some(pos) = pointer
             && hovered.is_none()
             && rect.contains(pos)
         {
@@ -719,6 +762,7 @@ impl Editor {
             }
         } else {
             self.infrared_dust_section(ui);
+            self.film_dust_section(ui);
             control_label(ui, "Mode", |ui| {
                 // What a stroke now makes, or the selected spot's mode, which
                 // Mode changes.

@@ -4,6 +4,7 @@ pub mod camera_raw;
 pub mod color_grading;
 pub mod edit;
 pub mod effects;
+pub mod film_dust;
 pub mod hdr;
 pub mod image_frame;
 pub mod infrared_dust;
