@@ -1735,3 +1735,45 @@ fn unbound_mask_shortcuts_work_when_bound() {
         "unavailable AI mask reports a message"
     );
 }
+
+#[test]
+fn tablet_pen_cancel_ends_drag_without_moving_the_slider() {
+    let mut e = develop();
+    e.view.slider_keys.on = true;
+    frame(&mut e, vec![]);
+    let start = e.view.viewport_rect.expect("viewport drawn").center();
+    frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
+    frame(&mut e, vec![pointer(start, true)]);
+    assert!(e.view.slider_keys.dragging());
+    // Wayland stylus cancel injects PointerMoved(TABLET_CANCEL_POS) + release.
+    frame(
+        &mut e,
+        vec![
+            egui::Event::PointerMoved(TABLET_CANCEL_POS),
+            pointer(start, false),
+        ],
+    );
+    assert!(!e.view.slider_keys.dragging());
+    assert!(e.view.slider_keys.drag.is_none());
+    assert!(close(e.core.document.edit.recipe().exposure, 0.));
+    frame(&mut e, vec![release(Key::E)]);
+    assert!(steps(&e).is_empty());
+}
+
+#[test]
+fn camera_thumbnail_updates_viewport_rect_from_side_by_side() {
+    use crate::app::develop::before_after::{Axis, Compare};
+    let mut e = develop();
+    e.view.compare = Compare::SideBySide(Axis::LeftRight);
+    frame(&mut e, vec![]);
+    let half = e.view.viewport_rect.expect("side-by-side viewport drawn");
+    e.view.compare = Compare::CameraThumbnail;
+    frame(&mut e, vec![]);
+    let full = e.view.viewport_rect.expect("thumbnail viewport drawn");
+    assert!(
+        full.width() > half.width() * 1.5,
+        "CameraThumbnail should update viewport_rect from half ({}) to full ({})",
+        half.width(),
+        full.width()
+    );
+}

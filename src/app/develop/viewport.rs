@@ -381,6 +381,7 @@ impl Editor {
         if self.core.module == Module::Develop
             && self.view.compare == before_after::Compare::CameraThumbnail
         {
+            self.view.viewport_rect = Some(whole);
             self.camera_thumbnail_ui(ui, whole);
             // No lens over the camera's thumbnail, and no cue in its place.
             if self.view.magnifier.on && (response.hovered() || response.dragged()) {

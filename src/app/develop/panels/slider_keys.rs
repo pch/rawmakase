@@ -60,6 +60,12 @@ const WHEEL_POINTS: f32 = 12.;
 /// Vertical pointer drag over the photo, in points, equal to one key step
 /// (applied continuously per pixel rather than quantized to whole steps).
 const DRAG_POINTS: f32 = 16.;
+/// Synthetic pointer position emitted by Wayland stylus cancel
+/// (`window_platform::tablet::PenEvent::Cancel`); never real drag travel.
+#[cfg(target_os = "linux")]
+const TABLET_CANCEL_POS: egui::Pos2 = crate::window_platform::tablet::CANCEL_POS;
+#[cfg(not(target_os = "linux"))]
+const TABLET_CANCEL_POS: egui::Pos2 = egui::pos2(-1.0e6, -1.0e6);
 
 /// A primary-button drag over the photo while a slider key is held.
 #[derive(Clone, Copy)]
@@ -356,6 +362,10 @@ impl Editor {
                     let Some(drag) = &mut keys.drag else {
                         return true;
                     };
+                    if *pos == TABLET_CANCEL_POS {
+                        drag.active = false;
+                        return false;
+                    }
                     if !drag.active {
                         return true;
                     }
@@ -629,7 +639,7 @@ impl Editor {
         }
         let mut draft = self.core.document.edit.recipe().clone();
         let Some(outcome) =
-            ops::apply_key_deltas(&mut draft, id, target.mask, &steps, photo.as_ref())
+            ops::apply_key_steps(&mut draft, id, target.mask, &steps, photo.as_ref())
         else {
             return;
         };
