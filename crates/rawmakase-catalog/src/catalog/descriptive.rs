@@ -286,6 +286,8 @@ impl Catalog {
     ) -> Result<Vec<PhotoId>> {
         // The lock is taken first: each photo's edit is checked before it is
         // put back, and another writer must wait rather than fail the Undo.
+        let sides: HashMap<PhotoId, &MetadataSnapshot> =
+            other.iter().map(|o| (o.photo, o)).collect();
         self.db.write_immediate(|w| {
             for s in snapshots {
                 let now = read(w, s.photo)?;
@@ -298,17 +300,47 @@ impl Catalog {
                 target_keywords.sort_unstable();
                 target_keywords.dedup();
 
-                // The time it sorts by goes back only with its capture override:
-                // one filled in from the file since stays.
-                let capture_changed = now.capture != s.descriptive.capture;
+                // A field the change left alone stays as it is now, so one
+                // changed elsewhere since isn't undone: a location the camera's
+                // EXIF gave in the background, a keyword added.
+                let side = sides.get(&s.photo);
+                let kept = |same: fn(&MetadataSnapshot, &MetadataSnapshot) -> bool| {
+                    side.is_some_and(|o| same(o, s))
+                };
                 let mut restored = s.descriptive.clone();
-                let location_kept = other
-                    .iter()
-                    .find(|o| o.photo == s.photo)
-                    .is_some_and(|o| o.descriptive.location == s.descriptive.location);
-                if location_kept {
+                if kept(|o, s| o.descriptive.title == s.descriptive.title) {
+                    restored.title = now.title.clone();
+                }
+                if kept(|o, s| o.descriptive.caption == s.descriptive.caption) {
+                    restored.caption = now.caption.clone();
+                }
+                if kept(|o, s| o.descriptive.copyright == s.descriptive.copyright) {
+                    restored.copyright = now.copyright.clone();
+                }
+                if kept(|o, s| o.descriptive.creator == s.descriptive.creator) {
+                    restored.creator = now.creator.clone();
+                }
+                if kept(|o, s| o.descriptive.capture == s.descriptive.capture) {
+                    restored.capture = now.capture.clone();
+                }
+                if kept(|o, s| o.descriptive.location == s.descriptive.location) {
                     restored.location = now.location.clone();
                 }
+                let keywords_kept = kept(|o, s| {
+                    let mut a = o.keywords.clone();
+                    let mut b = s.keywords.clone();
+                    a.sort_unstable();
+                    a.dedup();
+                    b.sort_unstable();
+                    b.dedup();
+                    a == b
+                });
+                if keywords_kept {
+                    target_keywords = now_keywords.clone();
+                }
+                // The time it sorts by goes back only with its capture override:
+                // one filled in from the file since stays.
+                let capture_changed = now.capture != restored.capture;
 
                 let mut mask = SidecarFields::EMPTY;
                 if now.title != restored.title {
@@ -354,10 +386,7 @@ impl Catalog {
                 write(w, s.photo, &restored)?;
                 // As the location: a note the change left alone stays as it
                 // is now, so one written elsewhere since isn't undone.
-                let note_kept = other
-                    .iter()
-                    .find(|o| o.photo == s.photo)
-                    .is_some_and(|o| o.note == s.note);
+                let note_kept = kept(|o, s| o.note == s.note);
                 if !note_kept {
                     write_note(w, s.photo, &s.note)?;
                 }
@@ -369,33 +398,35 @@ impl Catalog {
                 }
                 // Only the difference: a keyword the photo keeps is never taken off
                 // and given again, which would forget that naming gave it.
-                let has: Vec<i64> = w.read(
-                    sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
-                    &[&s.photo],
-                )?;
-                for keyword in has.iter().filter(|k| !s.keywords.contains(k)) {
-                    w.execute(
-                        sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
-                        &[&s.photo, keyword],
+                if !keywords_kept {
+                    let has: Vec<i64> = w.read(
+                        sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
+                        &[&s.photo],
                     )?;
-                }
-                for keyword in &s.keywords {
-                    // Taken off since, its trigger forgot that naming gave it: so it
-                    // is again while a face in the photo (its master's, for a virtual
-                    // copy) is still confirmed as the person it names, as a Keyword
-                    // List change undone puts it back.
-                    if tag_photo(w, s.photo, *keyword)? && s.given.contains(keyword) {
+                    for keyword in has.iter().filter(|k| !s.keywords.contains(k)) {
                         w.execute(
-                            sql!(
-                                "INSERT INTO face_keywords(photo, keyword)
-                                 SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM photos ph
-                                     JOIN faces f ON f.photo = COALESCE(ph.master_id, ph.id)
-                                     JOIN people p ON p.id = f.person
-                                     WHERE ph.id=?1 AND p.keyword=?2 AND f.state='confirmed')
-                                 ON CONFLICT DO NOTHING"
-                            ),
+                            sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
                             &[&s.photo, keyword],
                         )?;
+                    }
+                    for keyword in &s.keywords {
+                        // Taken off since, its trigger forgot that naming gave it: so it
+                        // is again while a face in the photo (its master's, for a virtual
+                        // copy) is still confirmed as the person it names, as a Keyword
+                        // List change undone puts it back.
+                        if tag_photo(w, s.photo, *keyword)? && s.given.contains(keyword) {
+                            w.execute(
+                                sql!(
+                                    "INSERT INTO face_keywords(photo, keyword)
+                                     SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM photos ph
+                                         JOIN faces f ON f.photo = COALESCE(ph.master_id, ph.id)
+                                         JOIN people p ON p.id = f.person
+                                         WHERE ph.id=?1 AND p.keyword=?2 AND f.state='confirmed')
+                                     ON CONFLICT DO NOTHING"
+                                ),
+                                &[&s.photo, keyword],
+                            )?;
+                        }
                     }
                 }
                 super::sidecar::enqueue_if_auto(w, &[s.photo], mask)?;

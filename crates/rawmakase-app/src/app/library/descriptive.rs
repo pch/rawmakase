@@ -179,6 +179,40 @@ fn convert(
     })
 }
 
+/// What the files of the photo at `path` hold, read with `read_file`, and the
+/// develop settings `develop` works out from their packet, given the file's
+/// identity. Nothing read from a file replaced while it was read is kept: the
+/// photo is listed as not read.
+fn read_photo(
+    path: &std::path::Path,
+    read_file: impl FnOnce(&std::path::Path) -> FilesRead,
+    develop: impl FnOnce(&crate::storage::Identity, &str) -> Option<Result<Converted, String>>,
+) -> PhotoRead {
+    let read = read_unchanged(path, |identity| {
+        let read = read_file(path);
+        // The file is opened again only when the camera's counts.
+        let location = crate::catalog_session::camera_location(read.0.as_ref(), &read.1, || {
+            crate::catalog_session::exif_location(path)
+        });
+        let converted = read
+            .0
+            .as_ref()
+            .and_then(|r| r.develop.as_deref())
+            .and_then(|packet| match identity {
+                Ok(identity) => develop(identity, packet),
+                Err(e) => Some(Err(format!("{e:#}"))),
+            });
+        (read, location, converted)
+    });
+    read.unwrap_or_else(|e| {
+        let mut report = crate::catalog::SidecarReport::default();
+        report
+            .unreadable
+            .push((path.to_path_buf(), format!("{e:#}")));
+        ((None, report), None, None)
+    })
+}
+
 /// What `read` gives from the file at `path`, given its identity read first,
 /// or an error if the file changed meanwhile: what is read from one file is
 /// never saved as another's.
@@ -190,7 +224,7 @@ fn read_unchanged<T>(
     let value = read(&identity);
     if let Ok(identity) = &identity {
         ensure!(
-            crate::storage::Stamp::read(path)? == identity.stamp(),
+            crate::storage::Identity::read(path)? == *identity,
             "the file changed while it was read; read it again"
         );
     }
@@ -485,34 +519,16 @@ impl LibraryCore {
                         report.unreadable.push((path.to_path_buf(), (*why).into()));
                         return ((None, report), None, None);
                     }
-                    // Nothing read from a file replaced while it was read is kept.
-                    let read = read_unchanged(path, |identity| {
-                        let read = crate::catalog_session::reread_file_metadata(path);
-                        // The file is opened again only when the camera's counts.
-                        let location = crate::catalog_session::camera_location(
-                            read.0.as_ref(),
-                            &read.1,
-                            || crate::catalog_session::exif_location(path),
-                        );
-                        let converted = read
-                            .0
-                            .as_ref()
-                            .and_then(|r| r.develop.as_deref())
-                            .zip(start.as_ref())
-                            .map(|(packet, start)| {
-                                let identity = identity.as_ref().map_err(|e| format!("{e:#}"))?;
+                    read_photo(
+                        path,
+                        crate::catalog_session::reread_file_metadata,
+                        |identity, packet| {
+                            start.as_ref().map(|start| {
                                 convert(id, path, identity, packet, start, &converting, cancel)
                                     .map_err(|e| format!("{e:#}"))
-                            });
-                        (read, location, converted)
-                    });
-                    read.unwrap_or_else(|e| {
-                        let mut report = crate::catalog::SidecarReport::default();
-                        report
-                            .unreadable
-                            .push((path.to_path_buf(), format!("{e:#}")));
-                        ((None, report), None, None)
-                    })
+                            })
+                        },
+                    )
                 },
             ),
             read: Vec::new(),
@@ -885,22 +901,51 @@ impl LibraryCore {
 
 #[cfg(test)]
 mod tests {
-    /// What is read from a file replaced while it is read is dropped.
+    /// What is read from a file replaced while it is read is dropped, even
+    /// by one of the same size and time, and the photo listed as not read.
     #[test]
-    fn a_file_replaced_while_read_is_told() -> anyhow::Result<()> {
+    fn a_file_replaced_while_read_is_not_read() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("a.dng");
+        let path = dir.path().join("a.ARW");
+        let xmp = dir.path().join("a.xmp");
         std::fs::write(&path, b"first")?;
-        assert_eq!(super::read_unchanged(&path, |_| 1)?, 1);
-        let why = super::read_unchanged(&path, |identity| {
-            assert!(identity.is_ok());
-            std::fs::write(&path, b"replaced").unwrap();
-        })
-        .unwrap_err();
-        assert!(
-            why.to_string().contains("changed while it was read"),
-            "{why}"
+        std::fs::write(
+            &xmp,
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="3"/>
+                </rdf:RDF>
+            </x:xmpmeta>"#,
+        )?;
+        let ((read, report), ..) = super::read_photo(
+            &path,
+            crate::catalog_session::reread_file_metadata,
+            |_, _| None,
         );
+        assert_eq!(
+            read.and_then(|r| r.descriptive.rating),
+            Some(3),
+            "{report:?}"
+        );
+        let modified = std::fs::metadata(&path)?.modified()?;
+        let ((read, report), location, converted) = super::read_photo(
+            &path,
+            |p| {
+                let read = crate::catalog_session::reread_file_metadata(p);
+                std::fs::write(p, b"other").unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(p)
+                    .unwrap()
+                    .set_modified(modified)
+                    .unwrap();
+                read
+            },
+            |_, _| None,
+        );
+        assert!(read.is_none() && location.is_none() && converted.is_none());
+        assert_eq!(report.unreadable.len(), 1, "{report:?}");
+        assert!(report.unreadable[0].1.contains("changed while it was read"));
         Ok(())
     }
 }
