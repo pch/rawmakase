@@ -303,15 +303,16 @@ impl Editor {
             dust.enabled && dust.asset.is_none()
         };
         if !waits_for_model {
-            self.core.document.film_dust_detect_after_install = false;
+            self.core.document.film_dust_detect_after_install = None;
         }
         if want_install {
-            self.core.document.film_dust_detect_after_install = waits_for_model;
+            self.core.document.film_dust_detect_after_install =
+                waits_for_model.then(|| self.core.document.load_id());
             self.core
                 .film_dust_model
                 .install(None, self.core.tx.clone(), self.core.wake.clone());
         } else if want_cancel_install {
-            self.core.document.film_dust_detect_after_install = false;
+            self.core.document.film_dust_detect_after_install = None;
             self.core.film_dust_model.cancel();
         } else if want_remove_model {
             self.cancel_film_dust_detection();
@@ -376,7 +377,7 @@ impl Editor {
         let id = self.core.document.load_id();
         let (generation, cancel) = self.core.document.film_dust_detect.start();
         self.core.document.film_dust_detect_on = self.core.document.edit.recipe().film_dust.enabled;
-        self.core.document.film_dust_detect_after_install = false;
+        self.core.document.film_dust_detect_after_install = None;
         let progress = Arc::new(crate::app::develop::film_dust::DetectProgress::default());
         self.core.document.film_dust_progress = Some(progress.clone());
         self.core.document.film_dust_error = None;
@@ -420,7 +421,7 @@ impl Editor {
     pub(in crate::app) fn cancel_film_dust_detection(&mut self) {
         self.core.document.film_dust_detect.invalidate();
         self.core.document.film_dust_progress = None;
-        self.core.document.film_dust_detect_after_install = false;
+        self.core.document.film_dust_detect_after_install = None;
     }
 
     /// Handles a completed AI film dust detection event from the worker.

@@ -295,10 +295,8 @@ impl Editor {
                             self.core.messages.done("AI Film Dust model installed");
                             // Only for the photo that asked for the model, while it
                             // still waits for it (`film_dust_detect_after_install`).
-                            let asked = std::mem::take(
-                                &mut self.core.document.film_dust_detect_after_install,
-                            );
-                            if asked
+                            let asked = self.core.document.film_dust_detect_after_install.take();
+                            if asked == Some(self.core.document.load_id())
                                 && self.core.document.edit.recipe().film_dust.enabled
                                 && self.core.document.edit.recipe().film_dust.asset.is_none()
                                 && !self.core.document.film_dust_detect.is_running()

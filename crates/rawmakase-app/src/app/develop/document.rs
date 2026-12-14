@@ -134,11 +134,12 @@ pub struct Document {
     /// turns removal on, so one that started with it on is dropped when the edit
     /// has it off by then: the switch, Undo or History turned it off meanwhile.
     pub film_dust_detect_on: bool,
-    /// The model was asked for while this photo waited for it with removal on and
-    /// nothing detected: detection starts once it is installed. Cleared when the
-    /// download or the detection is cancelled, removal is switched off, or another
-    /// photo opens, so an install never starts a detection nobody asked for.
-    pub film_dust_detect_after_install: bool,
+    /// The load ([`Self::load_id`]) of the photo the model was asked for, while it
+    /// waited for it with removal on and nothing detected: detection starts once
+    /// it is installed, on that photo alone, its full image arriving meanwhile or
+    /// not. Cleared when the download or the detection is cancelled or removal is
+    /// switched off, so an install never starts a detection nobody asked for.
+    pub film_dust_detect_after_install: Option<u64>,
     /// AI Film Dust Removal healing the photo off the UI thread when no render has
     /// produced the current sensitivity's regions yet.
     pub film_dust_heal: Task,
@@ -536,7 +537,6 @@ impl Document {
         self.film_dust_progress = None;
         self.film_dust_error = None;
         self.film_dust_detect_on = false;
-        self.film_dust_detect_after_install = false;
         self.film_dust_heal.invalidate();
         self.film_dust_heal_for = None;
         self.film_dust_heal_failed = None;

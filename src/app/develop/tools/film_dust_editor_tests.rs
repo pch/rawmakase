@@ -510,7 +510,21 @@ fn an_installed_model_detects_only_where_it_was_asked_for() {
     editor.events(&ctx);
     assert!(!editor.core.document.film_dust_detect.is_running());
 
-    editor.core.document.film_dust_detect_after_install = true;
+    // Asked for on another photo, opened before this one.
+    let load = editor.core.document.load_id();
+    editor.core.document.film_dust_detect_after_install = Some(load + 1);
+    editor
+        .core
+        .tx
+        .send(Event::FilmDustModelInstalled(Ok(())))
+        .unwrap();
+    editor.events(&ctx);
+    assert!(!editor.core.document.film_dust_detect.is_running());
+
+    // Asked for on this photo: its full image arriving meanwhile changes nothing.
+    editor.core.document.film_dust_detect_after_install = Some(load);
+    let image = editor.core.document.full().cloned().unwrap();
+    editor.core.document.set_image(image);
     editor
         .core
         .tx
@@ -518,7 +532,13 @@ fn an_installed_model_detects_only_where_it_was_asked_for() {
         .unwrap();
     editor.events(&ctx);
     assert!(editor.core.document.film_dust_detect.is_running());
-    assert!(!editor.core.document.film_dust_detect_after_install);
+    assert!(
+        editor
+            .core
+            .document
+            .film_dust_detect_after_install
+            .is_none()
+    );
     assert!(editor.core.document.film_dust_detect_on);
     editor.cancel_film_dust_detection();
 }
@@ -535,7 +555,7 @@ fn only_rings_drawn_inside_the_photo_are_hit() {
         excluded_points: Vec::new(),
     };
     let found = Found {
-        regions: vec![region(50., 50.), region(150., 50.)],
+        regions: vec![region(50., 50.), region(104., 50.)],
         ..Default::default()
     };
     let shown = egui::Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(100., 100.));
@@ -551,7 +571,7 @@ fn only_rings_drawn_inside_the_photo_are_hit() {
     assert_eq!(hit(egui::pos2(52., 50.)), Some(0));
     // Beside the photo, on the ring the crop leaves out, and just inside the
     // photo within that ring's reach.
-    assert_eq!(hit(egui::pos2(150., 50.)), None);
+    assert_eq!(hit(egui::pos2(104., 50.)), None);
     assert_eq!(hit(egui::pos2(99., 50.)), None);
 }
 
