@@ -19,8 +19,9 @@ pub(crate) mod slot {
         CAMERA_CLIP: 3,
         // A scanned negative's conversion (`negative::Inversion::gpu`): on, black &
         // white, the film base's log2, the black point in base-2 units, the stretch,
-        // the white and the scale; 0 when off.
-        NEGATIVE: 17,
+        // the white and the scale, then 1 for a rendered file and the tables that
+        // render its linear values (`rendered::gpu_tables`); 0 when off.
+        NEGATIVE: 19,
         WB: 3,
         HUE: 5,
         HUE2: 1,
@@ -213,6 +214,7 @@ pub(crate) fn wgsl_prelude() -> String {
             let [first, step] = GRID;
             format!(
                 "const SCENE_H: vec3<f32> = vec3({first:?}, {step:?}, {SAMPLES}.0);\n\
+                 const RENDERED_WHITE: vec3<f32> = vec3({:?}, {:?}, {:?});\nconst RENDERED_TONE: u32 = {}u;\n\
                  const HDR_IDENTITY_FROM: f32 = {IDENTITY_FROM:?};\n\
                  const HDR_TONE: vec3<f32> = vec3({:?}, {:?}, {}.0);\n\
                  const HDR_PER_CHANNEL: vec2<f32> = vec2({:?}, {:?});\nconst HDR_TABLE_FADE: f32 = {:?};\nconst HDR_TABLE_FLOOR: f32 = {:?};\n\
@@ -221,6 +223,10 @@ pub(crate) fn wgsl_prelude() -> String {
                  const HDR_MIX_VALUE: f32 = {:?};\nconst HDR_MIX_FADE: f32 = {:?};\nconst HDR_LUMINANCE_FADE: f32 = {:?};\nconst HDR_LUMINANCE_VALUE: f32 = {:?};\n\
                  const HDR_LUMINANCE_DARKEN: f32 = {:?};\nconst HDR_LUMINANCE_DARKEN_FROM: f32 = {:?};\n\
                  const HDR_LUMINANCE_LIFT: f32 = {:?};\nconst HDR_LUMINANCE_LIFT_FROM: f32 = {:?};\nconst HDR_LUMINANCE_LIFT_CURVE: f32 = {:?};\n",
+                crate::develop::rendered::GPU_WHITE[0],
+                crate::develop::rendered::GPU_WHITE[1],
+                crate::develop::rendered::GPU_WHITE[2],
+                crate::develop::rendered::GPU_TONE,
                 HDR_TONE_FIRST,
                 HDR_TONE_STEP,
                 HDR_TONE_SAMPLES,
@@ -729,11 +735,6 @@ fn set_rgb_table(p: &mut PixelParams, look: Option<&crate::camera_profiles::RgbL
 }
 fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     let profile = r.profile.as_ref()?;
-    // A rendered file's conversion reads its linear values, which the port doesn't
-    // reconstruct from the pseudo-scene: it renders on the CPU.
-    if camera.negative.is_some_and(|n| !n.on_gpu()) {
-        return None;
-    }
     let static_tables = StaticProfileTables::for_profile(profile);
     let mut p = PixelParams {
         params: vec![0.; slot::HEADER],
@@ -746,10 +747,17 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     };
     p.set(slot::CAMERA, camera.matrix.as_flattened());
     p.set(slot::CAMERA_CLIP, &camera.clip);
-    p.set(
-        slot::NEGATIVE,
-        &camera.negative.map_or([0.; 17], |n| n.gpu()),
-    );
+    let mut negative = [0.; 19];
+    if let Some(n) = camera.negative {
+        let constants = n.gpu();
+        negative[..18].copy_from_slice(&constants);
+        // A rendered file's conversion reads its linear values: the default rendering
+        // of the pseudo-scene the port samples.
+        if constants[17] != 0. {
+            negative[18] = p.push(crate::develop::rendered::gpu_tables().iter().copied());
+        }
+    }
+    p.set(slot::NEGATIVE, &negative);
     p.set(slot::WB, &r.wb);
     let t = profile.gpu_tables(r.temperature);
     p.set(slot::HUE, &static_tables.hue);
