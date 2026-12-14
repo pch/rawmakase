@@ -2075,20 +2075,29 @@ impl Editor {
         if self.core.module == crate::app::Module::Develop
             && let Some((pane, photo, scale)) = self.view.develop_magnifier.scale
         {
-            let valid = match pane {
-                DevelopPane::Reference => self.reference_view(),
-                DevelopPane::Before => {
-                    photo == self.core.document.catalog_photo
+            match pane {
+                DevelopPane::Reference if self.reference_view() => {
+                    return if self.reference.zoom.on {
+                        self.reference.zoom.level
+                    } else {
+                        scale
+                    };
+                }
+                DevelopPane::Before
+                    if photo == self.core.document.catalog_photo
                         && !matches!(
                             self.view.compare,
                             crate::app::develop::before_after::Compare::Off
                                 | crate::app::develop::before_after::Compare::CameraThumbnail
-                        )
+                        ) =>
+                {
+                    return if self.view.zoom.on {
+                        self.view.zoom.level
+                    } else {
+                        scale
+                    };
                 }
-                DevelopPane::After => photo == self.core.document.catalog_photo,
-            };
-            if valid {
-                return scale;
+                _ => {}
             }
         }
         if self.view.zoom.on {
@@ -2193,12 +2202,24 @@ impl Editor {
             paint_cue(ctx, pointer);
         }
     }
+    /// Records the last magnified Develop pane's scale when it is not After;
+    /// After's live zoom is read directly by [`Self::magnifier_view`].
+    fn set_develop_magnifier_scale(
+        &mut self,
+        pane: DevelopPane,
+        photo: Option<crate::catalog::PhotoId>,
+        scale: f32,
+    ) {
+        self.view.develop_magnifier.scale =
+            (pane != DevelopPane::After).then_some((pane, photo, scale));
+    }
     /// Draws the magnifier over Develop's photos (the edit, Before in
     /// Before/After views, and Reference in Reference View) when it is on and
     /// either parked or the pointer is over a photo, and asks for its regions.
     pub(in crate::app) fn magnifier_ui(
         &mut self,
         ui: &mut egui::Ui,
+        main_area: Rect,
         main: Option<DevelopViewport>,
     ) {
         let ppp = ui.ctx().pixels_per_point();
@@ -2219,8 +2240,7 @@ impl Editor {
                 && ref_info.clip.contains(pos)
                 && ref_info.rect.contains(pos)
             {
-                self.view.develop_magnifier.scale =
-                    Some((ref_info.pane, ref_info.photo_id, ref_info.scale));
+                self.set_develop_magnifier_scale(ref_info.pane, ref_info.photo_id, ref_info.scale);
                 let none = Eyes::default();
                 if let Some(placed) = self.view.magnifier.place(
                     ui,
@@ -2248,8 +2268,7 @@ impl Editor {
             match self.view.compare {
                 crate::app::develop::before_after::Compare::SideBySide(_) => {
                     if after.clip.contains(pos) && after.rect.contains(pos) {
-                        self.view.develop_magnifier.scale =
-                            Some((after.pane, after.photo_id, after.scale));
+                        self.set_develop_magnifier_scale(after.pane, after.photo_id, after.scale);
                         if let Some(placed) = self.view.magnifier.place(
                             ui,
                             Some(pos),
@@ -2276,7 +2295,7 @@ impl Editor {
                         && b.clip.contains(pos)
                         && b.rect.contains(pos)
                     {
-                        self.view.develop_magnifier.scale = Some((b.pane, b.photo_id, b.scale));
+                        self.set_develop_magnifier_scale(b.pane, b.photo_id, b.scale);
                         if let Some(placed) = self.view.magnifier.place(
                             ui,
                             Some(pos),
@@ -2301,8 +2320,11 @@ impl Editor {
                         _ => after,
                     };
                     if target.rect.contains(pos) {
-                        self.view.develop_magnifier.scale =
-                            Some((target.pane, target.photo_id, target.scale));
+                        self.set_develop_magnifier_scale(
+                            target.pane,
+                            target.photo_id,
+                            target.scale,
+                        );
                         if let Some(placed) = self.view.magnifier.place(
                             ui,
                             Some(pos),
@@ -2319,8 +2341,7 @@ impl Editor {
                 crate::app::develop::before_after::Compare::Off
                 | crate::app::develop::before_after::Compare::BeforeOnly => {
                     if after.rect.contains(pos) {
-                        self.view.develop_magnifier.scale =
-                            Some((after.pane, after.photo_id, after.scale));
+                        self.set_develop_magnifier_scale(after.pane, after.photo_id, after.scale);
                         if let Some(placed) = self.view.magnifier.place(
                             ui,
                             Some(pos),
@@ -2346,27 +2367,18 @@ impl Editor {
                 .then_some(self.reference.area)
                 .flatten()
         });
-        let main_room = main.as_ref().map(|vp| {
+        let main_room = main.as_ref().map_or(main_area, |vp| {
             vp.panes
                 .before
                 .map_or(vp.panes.after.area, |b| vp.panes.after.area.union(b.area))
         });
-        let room = match (main_room, ref_area) {
-            (Some(a), Some(b)) => a.union(b),
-            (Some(a), None) => a,
-            (None, Some(b)) => b,
-            (None, None) => {
-                self.view.develop_magnifier.loupe = None;
-                self.view.develop_magnifier.scale = None;
-                return;
-            }
-        };
+        let room = ref_area.map_or(main_room, |b| main_room.union(b));
         let saved_clip = ui.clip_rect();
         if ref_area.is_some() {
             ui.set_clip_rect(saved_clip.union(room));
         }
         self.parked_develop_magnifier_ui(
-            ui, room, minimap, ppp, after, before, reference, ref_area,
+            ui, room, main_room, minimap, ppp, after, before, reference, ref_area,
         );
         ui.set_clip_rect(saved_clip);
     }
@@ -2394,8 +2406,11 @@ impl Editor {
                     && ref_info.clip.contains(pos)
                     && ref_info.rect.contains(pos)
                 {
-                    self.view.develop_magnifier.scale =
-                        Some((ref_info.pane, ref_info.photo_id, ref_info.scale));
+                    self.set_develop_magnifier_scale(
+                        ref_info.pane,
+                        ref_info.photo_id,
+                        ref_info.scale,
+                    );
                     let none = Eyes::default();
                     if let Some(placed) = self.view.magnifier.place(
                         ui,
@@ -2435,12 +2450,12 @@ impl Editor {
                         .loupe
                         .is_some_and(|l| l.contains(*p))
                 });
-                if let Some(p) = pointer {
-                    if ref_info.hovered && ref_info.clip.contains(p) && ref_info.rect.contains(p) {
-                        self.view.develop_magnifier.parked = DevelopPane::Reference;
-                    } else if area.contains(p) {
-                        self.view.develop_magnifier.parked = DevelopPane::After;
-                    }
+                if let Some(p) = pointer
+                    && ref_info.hovered
+                    && ref_info.clip.contains(p)
+                    && ref_info.rect.contains(p)
+                {
+                    self.view.develop_magnifier.parked = DevelopPane::Reference;
                 }
                 self.view.develop_magnifier.parked == DevelopPane::Reference
             }
@@ -2451,6 +2466,7 @@ impl Editor {
             self.parked_develop_magnifier_ui(
                 ui,
                 room,
+                area,
                 minimap,
                 ppp,
                 None,
@@ -2489,6 +2505,7 @@ impl Editor {
         &mut self,
         ui: &egui::Ui,
         room: Rect,
+        main_area: Rect,
         minimap: Corner,
         ppp: f32,
         after: Option<DevelopPaneInfo>,
@@ -2556,20 +2573,35 @@ impl Editor {
         let pane_contains = |pane: &DevelopPaneInfo, p: Pos2| {
             pane.hovered && pane.clip.contains(p) && pane.rect.contains(p)
         };
-        if strip_point.is_none()
-            && self.view.magnifier.shows_under_glass()
-            && reference.is_none()
-            && let Some(ref_well) = ref_area
-        {
+        let main_waiting = self.preview.refining_full
+            || (self.core.document.loading()
+                && !matches!(
+                    self.view.compare,
+                    crate::app::develop::before_after::Compare::CameraThumbnail
+                ));
+        if strip_point.is_none() && self.view.magnifier.shows_under_glass() {
             let centre = self.view.magnifier.parked_centre(room, minimap);
-            let ref_dist = ref_well.distance_sq_to_pos(centre);
             let loaded_dist = selectable
                 .iter()
                 .map(|pane| pane.clip.distance_sq_to_pos(centre))
                 .fold(f32::INFINITY, f32::min);
-            if ref_dist < loaded_dist {
+            if reference.is_none()
+                && let Some(ref_well) = ref_area
+                && ref_well.distance_sq_to_pos(centre) < loaded_dist
+            {
                 let people = self.magnifier_offers_eyes();
                 let drawn = if self.reference_loading() {
+                    self.view.magnifier.wait(ui, room, minimap, people)
+                } else {
+                    self.view.develop_magnifier.scale = None;
+                    self.view.magnifier.empty(ui, room, minimap, people)
+                };
+                self.view.develop_magnifier.loupe = drawn.map(|p| p.bounds());
+                return;
+            }
+            if after.is_none() && main_area.distance_sq_to_pos(centre) < loaded_dist {
+                let people = self.magnifier_offers_eyes();
+                let drawn = if main_waiting {
                     self.view.magnifier.wait(ui, room, minimap, people)
                 } else {
                     self.view.develop_magnifier.scale = None;
@@ -2627,6 +2659,17 @@ impl Editor {
                     .map(|p| p.bounds());
                 return;
             }
+            if kept != DevelopPane::Reference && after.is_none() {
+                let people = self.magnifier_offers_eyes();
+                let drawn = if main_waiting {
+                    self.view.magnifier.wait(ui, room, minimap, people)
+                } else {
+                    self.view.develop_magnifier.scale = None;
+                    self.view.magnifier.empty(ui, room, minimap, people)
+                };
+                self.view.develop_magnifier.loupe = drawn.map(|p| p.bounds());
+                return;
+            }
             selectable
                 .iter()
                 .copied()
@@ -2634,7 +2677,7 @@ impl Editor {
                 .or(after.as_ref())
                 .unwrap_or(selectable[0])
         };
-        self.view.develop_magnifier.scale = Some((chosen.pane, chosen.photo_id, chosen.scale));
+        self.set_develop_magnifier_scale(chosen.pane, chosen.photo_id, chosen.scale);
         let eyes = self.develop_magnifier_eyes_for(chosen.photo_id, &chosen.image, &chosen.recipe);
         let hover = ui
             .ctx()
@@ -3065,29 +3108,30 @@ fn mirrored_develop_lens(
         to.rect.top() + tv * to.rect.height(),
     );
     let mirror = placed.mirrored_at(aim, to.rect, to.area)?;
-    let same_geometry = from.size == to.size
-        && from.recipe.crop == to.recipe.crop
-        && from.recipe.straighten == to.recipe.straighten
-        && from.recipe.constrain_crop == to.recipe.constrain_crop
-        && from.recipe.transform == to.recipe.transform
-        && from.recipe.upright == to.recipe.upright
-        && from.recipe.rotation == to.recipe.rotation
-        && from.recipe.flip_x == to.recipe.flip_x
-        && from.recipe.flip_y == to.recipe.flip_y;
-    if !same_geometry {
-        let clamped = |p: &Placed, info: &DevelopPaneInfo| {
-            let level = magnifier.level_of(p, info.scale);
-            let half = p.radius * (ppp / level);
-            let ux = (p.aim.x - info.rect.left()) / info.rect.width() * info.size[0] as f32;
-            let uy = (p.aim.y - info.rect.top()) / info.rect.height() * info.size[1] as f32;
-            ux < half - 0.5
-                || ux > info.size[0] as f32 - half + 0.5
-                || uy < half - 0.5
-                || uy > info.size[1] as f32 - half + 0.5
-        };
-        if clamped(placed, from) || clamped(&mirror, to) {
-            return None;
-        }
+    // Compare the actual (possibly edge-clamped) lens centres in source image
+    // space: equal mappings clamp identically and stay paired, while differing
+    // crop, transform or lens distortion can clamp only one pane (or clamp them
+    // differently) so they would centre on different details.
+    let from_lens = placed.lens(
+        from.rect,
+        from.size,
+        magnifier.level_of(placed, from.scale),
+        ppp,
+    )?;
+    let to_lens = mirror.lens(to.rect, to.size, magnifier.level_of(&mirror, to.scale), ppp)?;
+    let from_src = from_map.to_image(
+        from_lens.aim.centre[0] / from.size[0] as f32,
+        from_lens.aim.centre[1] / from.size[1] as f32,
+    );
+    let to_src = to_map.to_image(
+        to_lens.aim.centre[0] / to.size[0] as f32,
+        to_lens.aim.centre[1] / to.size[1] as f32,
+    );
+    let max_dim = from.image.width.max(from.image.height) as f32;
+    if (from_src[0] - to_src[0]).abs() * max_dim > 1.
+        || (from_src[1] - to_src[1]).abs() * max_dim > 1.
+    {
+        return None;
     }
     Some(mirror)
 }
@@ -5473,6 +5517,489 @@ mod tests {
             DevelopPane::After,
             "hovering Reference's letterbox margin must not switch tracked pane"
         );
+    }
+
+    #[test]
+    fn following_lens_does_not_swallow_scroll_pan_while_half_size_raw_refines() {
+        let ctx = egui::Context::default();
+        let mut editor = developing(&ctx);
+        editor.core.document.set_image(Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: 800,
+            height: 600,
+            pixels: vec![[0.3; 3]; 480_000].into(),
+            metadata: Metadata {
+                width: 800,
+                height: 600,
+                wb: [1.; 3],
+                ..Default::default()
+            },
+            fast: true,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        }));
+        assert!(editor.core.document.largest().is_none());
+        editor.view.zoom.set(2.);
+        editor.view.zoom_key = (true, 2.);
+        editor.view.zoom.pan = [0.5, 0.5];
+        editor.view.magnifier.set_mode(Mode::Follow);
+        editor.toggle_magnifier();
+        let center = Pos2::new(400., 300.);
+        let mut frame = |events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.viewport_ui(ui);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        frame(vec![egui::Event::PointerMoved(center)]);
+        frame(vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0., -40.),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        assert!(
+            (editor.view.zoom.pan[1] - 0.5).abs() > 1e-4,
+            "vertical scroll pan must not be suppressed when following lens has no largest() image"
+        );
+    }
+
+    #[test]
+    fn parked_loupe_stays_over_active_when_switching_to_camera_thumbnail() {
+        use crate::app::develop::before_after::Compare;
+        let ctx = egui::Context::default();
+        let make_image = |v: f32| {
+            Arc::new(CameraImage {
+                recovered: Default::default(),
+                width: 800,
+                height: 600,
+                pixels: vec![[v; 3]; 480_000].into(),
+                metadata: Metadata {
+                    width: 800,
+                    height: 600,
+                    wb: [1.; 3],
+                    ..Default::default()
+                },
+                fast: false,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+                infrared: Default::default(),
+            })
+        };
+        let mut editor = developing(&ctx);
+        editor.core.document.set_image(make_image(0.3));
+        let ref_image = make_image(0.7);
+        editor.show_reference(
+            crate::catalog::PhotoId(7),
+            ref_image.clone(),
+            Recipe::default(),
+        );
+        editor.view.magnifier.set_mode(Mode::Parked);
+        editor.view.magnifier.park_at([0.75, 0.5]);
+        editor.toggle_magnifier();
+        let frame = |e: &mut Editor, pos: Pos2| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 440.))),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ui| e.reference_and_viewport_ui(ui),
+            )
+            .textures_delta
+            .clear();
+        };
+        let away = Pos2::new(790., 10.);
+        frame(&mut editor, away);
+        let before_x = editor
+            .view
+            .develop_magnifier
+            .loupe
+            .expect("parked loupe over Active")
+            .center()
+            .x;
+        assert!(before_x > 400., "loupe starts in Active half: {before_x}");
+
+        // Switch Active to CameraThumbnail: loupe stays over Active with empty
+        // glass instead of jumping into Reference's panel.
+        editor.preview.magnifier.clear();
+        editor.view.compare = Compare::CameraThumbnail;
+        frame(&mut editor, away);
+        let during_x = editor
+            .view
+            .develop_magnifier
+            .loupe
+            .expect("parked loupe stays over Active")
+            .center()
+            .x;
+        assert!(
+            (during_x - before_x).abs() < 1.,
+            "loupe jumped from {before_x} to {during_x} on CameraThumbnail"
+        );
+        assert!(
+            editor.preview.magnifier.submitted.is_none(),
+            "loupe parked over CameraThumbnail must show empty glass, not Reference"
+        );
+        assert_eq!(editor.view.develop_magnifier.scale, None);
+
+        // Moving the parked loupe onto Reference still magnifies Reference.
+        editor.view.magnifier.park_at([0.2, 0.5]);
+        frame(&mut editor, away);
+        let job = editor
+            .preview
+            .magnifier
+            .submitted
+            .as_ref()
+            .expect("Reference magnifies when loupe is parked over Reference");
+        assert!(Arc::ptr_eq(&job.image, &ref_image));
+
+        // Track Pointer mode: tracking Active stays empty over Active on
+        // CameraThumbnail, while hovering Reference magnifies Reference.
+        editor.preview.magnifier.clear();
+        editor.view.magnifier.set_mode(Mode::Track);
+        editor.view.magnifier.park_at([0.75, 0.5]);
+        editor.view.develop_magnifier.parked = DevelopPane::After;
+        frame(&mut editor, away);
+        let track_x = editor
+            .view
+            .develop_magnifier
+            .loupe
+            .expect("Track loupe stays over Active")
+            .center()
+            .x;
+        assert!(
+            track_x > 400.,
+            "Track loupe stays in Active half: {track_x}"
+        );
+        assert!(
+            editor.preview.magnifier.submitted.is_none(),
+            "Track loupe tracking CameraThumbnail must not magnify Reference"
+        );
+        let ref_pt = editor
+            .reference
+            .drawn
+            .as_ref()
+            .expect("reference drawn")
+            .shown
+            .photo
+            .center();
+        frame(&mut editor, ref_pt);
+        frame(&mut editor, ref_pt);
+        let job = editor
+            .preview
+            .magnifier
+            .submitted
+            .as_ref()
+            .expect("hovering Reference switches Track loupe to Reference");
+        assert!(Arc::ptr_eq(&job.image, &ref_image));
+    }
+
+    #[test]
+    fn track_pointer_keeps_reference_when_crossing_loading_active_placeholder() {
+        let ctx = egui::Context::default();
+        let make_image = |v: f32| {
+            Arc::new(CameraImage {
+                recovered: Default::default(),
+                width: 800,
+                height: 600,
+                pixels: vec![[v; 3]; 480_000].into(),
+                metadata: Metadata {
+                    width: 800,
+                    height: 600,
+                    wb: [1.; 3],
+                    ..Default::default()
+                },
+                fast: false,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+                infrared: Default::default(),
+            })
+        };
+        let mut editor = developing(&ctx);
+        let ref_image = make_image(0.7);
+        editor.show_reference(
+            crate::catalog::PhotoId(7),
+            ref_image.clone(),
+            Recipe::default(),
+        );
+        // Active is loading (no texture/region shown -> placeholder path).
+        editor.preview.texture = None;
+        editor.preview.region = None;
+        editor.view.magnifier.set_mode(Mode::Track);
+        editor.view.magnifier.park_at([0.75, 0.5]);
+        editor.toggle_magnifier();
+        let frame = |e: &mut Editor, pos: Pos2| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 440.))),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ui| e.reference_and_viewport_ui(ui),
+            )
+            .textures_delta
+            .clear();
+        };
+        // First frame draws Reference so we know its photo center.
+        frame(&mut editor, Pos2::new(790., 10.));
+        let ref_pt = editor
+            .reference
+            .drawn
+            .as_ref()
+            .expect("reference drawn")
+            .shown
+            .photo
+            .center();
+        frame(&mut editor, ref_pt);
+        frame(&mut editor, ref_pt);
+        assert_eq!(editor.view.develop_magnifier.parked, DevelopPane::Reference);
+
+        // Move pointer across Active's placeholder (no photo pixels).
+        editor.preview.magnifier.clear();
+        frame(&mut editor, Pos2::new(600., 220.));
+        assert_eq!(
+            editor.view.develop_magnifier.parked,
+            DevelopPane::Reference,
+            "crossing loading Active placeholder must not switch tracked pane off Reference"
+        );
+        let job = editor
+            .preview
+            .magnifier
+            .submitted
+            .as_ref()
+            .expect("loupe keeps magnifying Reference");
+        assert!(Arc::ptr_eq(&job.image, &ref_image));
+    }
+
+    #[test]
+    fn paired_before_after_lens_suppresses_mirror_when_lens_distortion_clamps_differently() {
+        use crate::app::develop::before_after::{Axis, Compare};
+        let ctx = egui::Context::default();
+        let mut editor = developing(&ctx);
+        editor.core.document.set_image(Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: 800,
+            height: 800,
+            pixels: vec![[0.4; 3]; 800 * 800].into(),
+            metadata: Metadata {
+                width: 800,
+                height: 800,
+                wb: [1.; 3],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        }));
+        editor.view.compare = Compare::SideBySide(Axis::LeftRight);
+        editor.preview.before.texture = editor.preview.texture.clone();
+        editor.view.magnifier.set_mode(Mode::Follow);
+        editor.toggle_magnifier();
+        let frame = |e: &mut Editor, pos: Pos2| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 400.))),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ui| {
+                    e.viewport_ui(ui);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        // Set Manual Distortion -100 on After only with Constrain Crop off.
+        editor.core.document.edit.setup_mut().constrain_crop = false;
+        editor.core.document.edit.setup_mut().lens_manual_distortion = -100.;
+        frame(&mut editor, Pos2::new(600., 200.));
+        let after_rect = editor.view.shown_rect.expect("after shown");
+        let near_left = Pos2::new(
+            after_rect.left() + after_rect.width() * 0.01,
+            after_rect.center().y,
+        );
+        editor.preview.magnifier.clear();
+        editor.preview.before_magnifier.clear();
+        frame(&mut editor, near_left);
+        frame(&mut editor, near_left);
+        assert!(
+            editor.preview.magnifier.submitted.is_some(),
+            "After lens draws near its left edge"
+        );
+        assert!(
+            editor.preview.before_magnifier.submitted.is_none(),
+            "Before mirror must be suppressed when lens distortion makes clamped centres diverge"
+        );
+
+        // With equal mappings (no distortion difference), both clamp to the
+        // same point and both lenses still show.
+        editor.core.document.edit.setup_mut().lens_manual_distortion = 0.;
+        editor.preview.magnifier.clear();
+        editor.preview.before_magnifier.clear();
+        frame(&mut editor, near_left);
+        frame(&mut editor, near_left);
+        assert!(
+            editor.preview.magnifier.submitted.is_some(),
+            "After lens draws at left edge with equal mappings"
+        );
+        assert!(
+            editor.preview.before_magnifier.submitted.is_some(),
+            "Before mirror stays visible when equal mappings clamp to the same point"
+        );
+    }
+
+    #[test]
+    fn parked_loupe_waits_over_active_while_half_size_raw_refines_beside_reference() {
+        let ctx = egui::Context::default();
+        let make_image = |v: f32, fast: bool| {
+            Arc::new(CameraImage {
+                recovered: Default::default(),
+                width: 800,
+                height: 600,
+                pixels: vec![[v; 3]; 480_000].into(),
+                metadata: Metadata {
+                    width: 800,
+                    height: 600,
+                    wb: [1.; 3],
+                    ..Default::default()
+                },
+                fast,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+                infrared: Default::default(),
+            })
+        };
+        let mut editor = developing(&ctx);
+        // Active is a half-size RAW draft still refining its full decode.
+        editor.core.document.set_image(make_image(0.3, true));
+        editor.preview.refining_full = true;
+        assert!(editor.core.document.largest().is_none());
+        editor.show_reference(
+            crate::catalog::PhotoId(7),
+            make_image(0.7, false),
+            Recipe::default(),
+        );
+        editor.view.magnifier.set_mode(Mode::Parked);
+        editor.view.magnifier.park_at([0.75, 0.5]);
+        editor.toggle_magnifier();
+        let frame = |e: &mut Editor, pos: Pos2| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 440.))),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ui| e.reference_and_viewport_ui(ui),
+            )
+            .textures_delta
+            .clear();
+        };
+        let away = Pos2::new(790., 10.);
+        frame(&mut editor, away);
+        assert!(
+            editor.preview.magnifier.submitted.is_none(),
+            "Stay in Place parked over refining Active must wait instead of magnifying Reference"
+        );
+        let loupe_x = editor
+            .view
+            .develop_magnifier
+            .loupe
+            .expect("waiting loupe drawn over Active")
+            .center()
+            .x;
+        assert!(loupe_x > 400., "loupe stays in Active half: {loupe_x}");
+
+        // Track Pointer tracking Active also waits rather than jumping to Reference.
+        editor.view.magnifier.set_mode(Mode::Track);
+        editor.view.develop_magnifier.parked = DevelopPane::After;
+        frame(&mut editor, away);
+        assert!(
+            editor.preview.magnifier.submitted.is_none(),
+            "Track Pointer on refining Active must wait instead of magnifying Reference"
+        );
+    }
+
+    #[test]
+    fn follow_pointer_magnifier_view_reflects_live_zoom_and_clears_on_document_change() {
+        let ctx = egui::Context::default();
+        let mut editor = developing(&ctx);
+        editor.core.document.set_image(Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: 800,
+            height: 600,
+            pixels: vec![[0.3; 3]; 480_000].into(),
+            metadata: Metadata {
+                width: 800,
+                height: 600,
+                wb: [1.; 3],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        }));
+        editor.view.magnifier.set_mode(Mode::Follow);
+        editor.toggle_magnifier();
+        let frame = |e: &mut Editor, pos: Pos2| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ui| {
+                    e.viewport_ui(ui);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        // Hover the photo at Fit.
+        let center = Pos2::new(400., 300.);
+        frame(&mut editor, center);
+        frame(&mut editor, center);
+        assert!(editor.magnifier_view() <= 1.0);
+
+        // Move pointer off the photo (e.g. onto the toolbar) and zoom to 200%.
+        editor.view.zoom.set(2.0);
+        editor.view.zoom_key = (true, 2.0);
+        frame(&mut editor, Pos2::new(5., 5.));
+        assert!(
+            (editor.magnifier_view() - 2.0).abs() < 1e-4,
+            "magnifier_view must reflect live 200% zoom, got {}",
+            editor.magnifier_view()
+        );
+        assert!(
+            editor.toolbar_magnifier_level() > 2.0,
+            "toolbar magnifier level must adapt above 200% zoom, got {}",
+            editor.toolbar_magnifier_level()
+        );
+
+        // clear_document drops any cached non-After scale so an uncataloged
+        // replacement file never inherits the previous document's scale.
+        editor.view.develop_magnifier.scale = Some((DevelopPane::Before, None, 0.25));
+        editor.view.clear_document();
+        assert_eq!(editor.view.develop_magnifier.scale, None);
     }
 
     #[test]

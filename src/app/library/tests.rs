@@ -8743,6 +8743,7 @@ fn compare_track_pointer_falls_back_when_candidate_disappears() -> Result<()> {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    draw(&mut library, away);
     let select_scale = library
         .compare_magnifier_view()
         .expect("select scale before hovering candidate");

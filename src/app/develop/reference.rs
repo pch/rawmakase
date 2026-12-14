@@ -537,7 +537,9 @@ impl Editor {
         }
         // Replacing a Reference with an uncached photo that has no thumbnail yet:
         // keep the previous layout for this viewport while it decodes rather than
-        // flipping against the 3:2 fallback.
+        // flipping against the 3:2 fallback, while recording the replacement as
+        // the layout owner so a flip made during loading is kept and any flip
+        // from the previous photo is cleared.
         if reference_waiting
             && self.reference.loading()
             && self.reference.layout.fitted_for_viewport(key.viewport)
@@ -546,6 +548,8 @@ impl Editor {
                     .is_none_or(|l| l.thumbnail(id).is_none())
             })
         {
+            let previous = self.reference.layout.axis();
+            self.reference.layout.fit(key, || previous);
             return;
         }
         let share = self.reference.share;
@@ -1761,6 +1765,81 @@ mod tests {
             e.reference.layout.axis(),
             Axis::TopBottom,
             "flip survived reload"
+        );
+    }
+
+    #[test]
+    fn flipping_layout_while_replacement_reference_loads_is_kept() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        let portrait = Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: 400,
+            height: 600,
+            pixels: vec![[0.2; 3]; 400 * 600].into(),
+            metadata: crate::camera_data::Metadata {
+                width: 400,
+                height: 600,
+                wb: [1.; 3],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        });
+        let size = Vec2::new(800., 750.);
+        let id_a = PhotoId(10);
+        let id_b = PhotoId(11);
+        let id_c = PhotoId(12);
+        e.show_reference(id_a, portrait.clone(), Recipe::default());
+        viewport_frame_sized(&ctx, &mut e, size, 0.1, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::LeftRight);
+
+        // Replace Reference with an uncached photo (no thumbnail): keeps the
+        // old layout while decoding, and records the new photo as layout owner.
+        e.reference.photo = Some(id_b);
+        e.reference.release();
+        let _ = e.reference.load.start();
+        viewport_frame_sized(&ctx, &mut e, size, 0.2, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::LeftRight);
+
+        // User flips the layout while the replacement photo is still decoding.
+        e.flip_reference_layout();
+        assert_eq!(e.reference.layout.axis(), Axis::TopBottom);
+        viewport_frame_sized(&ctx, &mut e, size, 0.3, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::TopBottom);
+
+        // When the replacement photo finishes decoding, the flip for it stays.
+        e.show_reference(id_b, portrait.clone(), Recipe::default());
+        viewport_frame_sized(&ctx, &mut e, size, 0.4, vec![]);
+        assert_eq!(
+            e.reference.layout.axis(),
+            Axis::TopBottom,
+            "flip made while replacement Reference loaded must survive first decode"
+        );
+
+        // Replacing Reference again with another uncached photo clears the
+        // previous photo's flip so the new photo adopts its natural best axis
+        // once decoded (while holding the previous axis during loading).
+        e.reference.photo = Some(id_c);
+        e.reference.release();
+        let _ = e.reference.load.start();
+        viewport_frame_sized(&ctx, &mut e, size, 0.5, vec![]);
+        assert_eq!(
+            e.reference.layout.axis(),
+            Axis::TopBottom,
+            "previous axis stays steady while replacement decodes"
+        );
+        e.show_reference(id_c, portrait, Recipe::default());
+        viewport_frame_sized(&ctx, &mut e, size, 0.6, vec![]);
+        assert_eq!(
+            e.reference.layout.axis(),
+            Axis::LeftRight,
+            "previous photo's flip is cleared when replaced by another photo"
         );
     }
 

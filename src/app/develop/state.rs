@@ -946,6 +946,7 @@ impl ViewState {
         // The next photo's values come with its first render.
         self.readout.values = None;
         self.readout.at = None;
+        self.develop_magnifier.scale = None;
         // Before alone is left with the photo; Before beside the edit stays, as
         // Lightroom keeps its Before/After view from photo to photo.
         if self.compare.before_only() {

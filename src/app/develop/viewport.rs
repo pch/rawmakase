@@ -387,7 +387,7 @@ impl Editor {
                 crate::app::view::magnifier::hide_cue(ui.ctx());
             }
             if self.view.magnifier.on && self.view.is(Tool::None) {
-                self.magnifier_ui(ui, None);
+                self.magnifier_ui(ui, whole, None);
             }
             self.reference_sample_points(ui);
             // The reference's panel beside it renders as beside the edit.
@@ -785,6 +785,7 @@ impl Editor {
         let pointer_down = ui.input(|i| i.pointer.any_down());
         let over_lens = lens
             && follows
+            && self.core.document.largest().is_some()
             && response.hover_pos().is_some_and(|p| {
                 (panes.after.clip.contains(p) && rect.contains(p))
                     || panes
@@ -874,6 +875,7 @@ impl Editor {
         if lens {
             self.magnifier_ui(
                 ui,
+                whole,
                 Some(crate::app::view::magnifier::DevelopViewport {
                     panes,
                     rect,
