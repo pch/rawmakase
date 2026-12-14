@@ -57,16 +57,15 @@ pub(in crate::app) static KEYS: [(&Binding, ParameterId); 13] = [
 
 /// A trackpad's scroll, in points, for one step; a mouse wheel's notch is one.
 const WHEEL_POINTS: f32 = 12.;
-/// Vertical pointer drag over the photo, in points, for one step.
-const DRAG_POINTS: f32 = 12.;
+/// Vertical pointer drag over the photo, in points, equal to one key step
+/// (applied continuously per pixel rather than quantized to whole steps).
+const DRAG_POINTS: f32 = 16.;
 
 /// A primary-button drag over the photo while a slider key is held.
 #[derive(Clone, Copy)]
 struct Drag {
     /// The last pointer Y coordinate, in points.
     last_y: f32,
-    /// Vertical travel short of a step, in steps.
-    accum: f32,
     /// False once the held key is released or interrupted, while still waiting
     /// to consume the matching pointer release so egui never sees an orphan one.
     active: bool,
@@ -87,10 +86,10 @@ pub(in crate::app) struct SliderKeys {
     /// The places of the arrows pressed while a key was held: their repeats
     /// are the mode's until they are let go, though the key is let go first.
     arrows: Vec<KeyCode>,
-    /// The steps the arrows and wheel asked for, in order: what they move, the
-    /// step's size, and up. A step waits for the next frame when another
-    /// target's step is ahead of it.
-    steps: Vec<(Target, KeyStep, bool)>,
+    /// The steps the arrows, wheel and drag asked for, in order: what they
+    /// move, the step's size, and signed step count (continuous for drag). A
+    /// step waits for the next frame when another target's step is ahead of it.
+    steps: Vec<(Target, KeyStep, f32)>,
     /// This frame's steps wait for the next: another key or the pointer was
     /// pressed with them, an edit of its own.
     wait: bool,
@@ -337,7 +336,6 @@ impl Editor {
                         {
                             keys.drag = Some(Drag {
                                 last_y: pos.y,
-                                accum: 0.,
                                 active: true,
                             });
                             return false;
@@ -365,11 +363,9 @@ impl Editor {
                     if let Some(id) = keys.held.filter(|h| !cmd || h.chord).map(|h| h.id) {
                         let dy = drag.last_y - pos.y;
                         drag.last_y = pos.y;
-                        drag.accum += dy / DRAG_POINTS;
-                        let whole = drag.accum.trunc();
-                        drag.accum -= whole;
-                        for _ in 0..whole.abs() as usize {
-                            keys.steps.push((target(id), size(drag_mods), whole > 0.));
+                        if dy != 0. {
+                            keys.steps
+                                .push((target(id), size(drag_mods), dy / DRAG_POINTS));
                         }
                     } else {
                         drag.last_y = pos.y;
@@ -417,8 +413,11 @@ impl Editor {
                     let whole = keys.scrolled.trunc();
                     keys.scrolled -= whole;
                     for _ in 0..whole.abs() as usize {
-                        keys.steps
-                            .push((target(id), size(mods_from_egui(*modifiers)), whole > 0.));
+                        keys.steps.push((
+                            target(id),
+                            size(mods_from_egui(*modifiers)),
+                            if whole > 0. { 1. } else { -1. },
+                        ));
                     }
                     return false;
                 }
@@ -449,7 +448,8 @@ impl Editor {
                 if !keys.arrows.contains(&at) {
                     keys.arrows.push(at);
                 }
-                keys.steps.push((target(h.id), size(press.mods), up));
+                keys.steps
+                    .push((target(h.id), size(press.mods), if up { 1. } else { -1. }));
                 return false;
             }
             // An arrow pressed for a step, the key let go first: its repeats
@@ -614,10 +614,10 @@ impl Editor {
             self.finish_gesture();
         }
         let keys = &mut self.view.slider_keys;
-        let steps: Vec<(KeyStep, bool)> = keys
+        let steps: Vec<(KeyStep, f32)> = keys
             .steps
             .drain(..ahead)
-            .map(|(_, size, up)| (size, up))
+            .map(|(_, size, amount)| (size, amount))
             .collect();
         if !keys.steps.is_empty() {
             self.core.wake_now();
@@ -629,7 +629,7 @@ impl Editor {
         }
         let mut draft = self.core.document.edit.recipe().clone();
         let Some(outcome) =
-            ops::apply_key_steps(&mut draft, id, target.mask, &steps, photo.as_ref())
+            ops::apply_key_deltas(&mut draft, id, target.mask, &steps, photo.as_ref())
         else {
             return;
         };

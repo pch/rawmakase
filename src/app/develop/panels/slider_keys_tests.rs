@@ -1584,11 +1584,15 @@ fn a_held_letter_drags_vertically_on_the_photo_as_one_history_step() {
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(&mut e, vec![pointer(start, true)]);
     assert!(e.view.slider_keys.dragging());
-    // Up 24 pt = 2 normal steps (+0.20 EV).
-    let up = start - Vec2::new(0., 24.);
+    // Up 4 pt moves smoothly by a quarter step (+0.025 EV), not jumping by 0.1.
+    let subtle = start - Vec2::new(0., 4.);
+    frame(&mut e, vec![egui::Event::PointerMoved(subtle)]);
+    assert!(close(e.core.document.edit.recipe().exposure, 0.025));
+    // Up another 28 pt = 2.0 normal steps total (+0.20 EV).
+    let up = subtle - Vec2::new(0., 28.);
     frame(&mut e, vec![egui::Event::PointerMoved(up)]);
-    // Down 12 pt with Alt = 1 fine step (-0.02 EV).
-    let down = up + Vec2::new(0., 12.);
+    // Down 16 pt with Alt = 1 fine step (-0.02 EV).
+    let down = up + Vec2::new(0., 16.);
     frame(
         &mut e,
         vec![
@@ -1596,8 +1600,8 @@ fn a_held_letter_drags_vertically_on_the_photo_as_one_history_step() {
             egui::Event::PointerMoved(down),
         ],
     );
-    // Up 12 pt with Shift = 1 large step (+0.33 EV).
-    let high = down - Vec2::new(0., 12.);
+    // Up 16 pt with Shift = 1 large step (+0.33 EV).
+    let high = down - Vec2::new(0., 16.);
     frame(
         &mut e,
         vec![
@@ -1629,14 +1633,14 @@ fn releasing_the_letter_mid_drag_stops_stepping_and_consumes_the_release() {
     let start = e.view.viewport_rect.expect("viewport drawn").center();
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(&mut e, vec![pointer(start, true)]);
-    let p1 = start - Vec2::new(0., 12.);
+    let p1 = start - Vec2::new(0., 16.);
     frame(&mut e, vec![egui::Event::PointerMoved(p1)]);
     assert!(close(e.core.document.edit.recipe().exposure, 0.1));
     // Releasing the letter commits the step and stops further drag steps.
     frame(&mut e, vec![release(Key::E)]);
     assert!(!e.view.slider_keys.dragging());
     assert_eq!(steps(&e), [("Exposure".to_string(), "+0.10".to_string())]);
-    let p2 = p1 - Vec2::new(0., 24.);
+    let p2 = p1 - Vec2::new(0., 32.);
     frame(&mut e, vec![egui::Event::PointerMoved(p2)]);
     assert!(close(e.core.document.edit.recipe().exposure, 0.1));
     // Matching primary release clears the drag cleanly.
@@ -1666,7 +1670,7 @@ fn a_held_letter_drags_a_selected_masks_exposure_without_moving_the_mask() {
     let start = e.view.viewport_rect.expect("viewport drawn").center();
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(&mut e, vec![pointer(start, true)]);
-    let down = start + Vec2::new(0., 24.);
+    let down = start + Vec2::new(0., 32.);
     frame(&mut e, vec![egui::Event::PointerMoved(down)]);
     frame(&mut e, vec![pointer(down, false), release(Key::E)]);
     let mask = &e.core.document.edit.recipe().masks[0];

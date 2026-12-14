@@ -417,15 +417,32 @@ pub fn apply_key_steps(
     steps: &[(KeyStep, bool)],
     photo: Option<&Metadata>,
 ) -> Option<KeyStepOutcome> {
+    let deltas: Vec<(KeyStep, f32)> = steps
+        .iter()
+        .map(|&(size, up)| (size, if up { 1. } else { -1. }))
+        .collect();
+    apply_key_deltas(recipe, id, mask, &deltas, photo)
+}
+
+/// Applies one or more continuous slider deltas (in multiples of `KeyStep`) to
+/// a global setting or mask adjustment, returning `None` if the mask or local
+/// parameter does not exist.
+pub fn apply_key_deltas(
+    recipe: &mut Recipe,
+    id: ParameterId,
+    mask: Option<usize>,
+    deltas: &[(KeyStep, f32)],
+    photo: Option<&Metadata>,
+) -> Option<KeyStepOutcome> {
     if let Some(index) = mask {
         let local = local_parameter_id(id)?;
         let m = recipe.masks.get_mut(index)?;
         let label = format!("{} {}", m.display_name(index), id.descriptor().label);
         let before = m.adjust;
         let mut adjust = m.adjust;
-        for &(size, up) in steps {
+        for &(size, amount) in deltas {
             let value = local.value_mut(&mut adjust);
-            *value = local.key_stepped(*value, size, up);
+            *value = local.key_stepped_by(*value, size, amount);
         }
         let text = Param::Setting(id).local_set(&mut adjust, None, 0).ok()?;
         let changed = adjust != before;
@@ -442,8 +459,8 @@ pub fn apply_key_steps(
         let before = *id.value_mut(recipe);
         change_setting(recipe, id, photo, |r| {
             let value = id.value_mut(r);
-            for &(size, up) in steps {
-                *value = id.key_stepped(*value, size, up);
+            for &(size, amount) in deltas {
+                *value = id.key_stepped_by(*value, size, amount);
             }
         });
         let value = *id.value_mut(recipe);
