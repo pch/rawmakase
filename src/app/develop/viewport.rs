@@ -395,6 +395,7 @@ impl Editor {
         }
         // The edit's side of the viewport; all of it unless Before shows beside it.
         let panes = before_after::panes(self.view.compare, whole);
+        self.view.viewport_rect = Some(panes.after.clip);
         let area = panes.after.area;
         let available = area.size();
         let ppp = ui.ctx().pixels_per_point();

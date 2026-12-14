@@ -2325,7 +2325,7 @@ impl Editor {
                 self.view.toggle_clipping_both();
             }
             if self.keys(ctx).take(&b::SLIDER_KEYS).is_some() {
-                self.view.slider_keys.on ^= true;
+                self.toggle_slider_keys();
             }
             if self.keys(ctx).take(&b::HISTOGRAM).is_some() {
                 self.toggle_histogram();
@@ -2402,9 +2402,11 @@ impl Editor {
             if self.view.is(Tool::Guided) {
                 self.guided_keys(ctx);
             }
-            // New masks: K brush, M linear, Shift+M radial, Shift+J color range.
+            // New masks: K brush, M linear, Shift+M radial, Shift+J color range,
+            // plus unbound-by-default luminance range and AI selection masks.
             {
                 use crate::app::develop::tools::mask_tool::Kind;
+                use crate::app::develop::tools::subject_mask::Feature;
                 let kind = if self.keys(ctx).take(&b::NEW_BRUSH_MASK).is_some() {
                     Some(Kind::Brush)
                 } else if let Some((i, _)) = self
@@ -2414,11 +2416,26 @@ impl Editor {
                     Some(if i == 1 { Kind::Radial } else { Kind::Linear })
                 } else if self.keys(ctx).take(&b::NEW_COLOR_RANGE_MASK).is_some() {
                     Some(Kind::Color)
+                } else if self.keys(ctx).take(&b::NEW_LUMINANCE_RANGE_MASK).is_some() {
+                    Some(Kind::Luminance)
                 } else {
                     None
                 };
                 if let Some(kind) = kind {
                     self.create_mask(kind, None);
+                } else if let Some((i, _)) = self.keys(ctx).take_first(&[
+                    &b::NEW_OBJECT_MASK,
+                    &b::NEW_SUBJECT_MASK,
+                    &b::NEW_SKY_MASK,
+                    &b::NEW_BACKGROUND_MASK,
+                ]) {
+                    let feature = [
+                        Feature::Object,
+                        Feature::Subject,
+                        Feature::Sky,
+                        Feature::Background,
+                    ][i];
+                    self.request_feature_selection(feature);
                 }
             }
             // The commands with no key by default that the user gave one, as

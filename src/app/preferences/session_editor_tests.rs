@@ -620,6 +620,29 @@ fn a_hidden_histogram_stays_hidden_between_launches() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Slider Keys stays on across restarts once turned on; off, as it is by
+/// default, writes nothing.
+#[test]
+fn slider_keys_state_persists_between_launches() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("session.json");
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(&ctx, None, Default::default(), Some(path.clone()));
+    assert!(!e.view.slider_keys.on);
+    e.save_session()?;
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert!(json.get("slider_keys").is_none());
+    e.toggle_slider_keys();
+    assert!(e.view.slider_keys.on);
+    let reopened = Editor::with_context(&ctx, None, saved(&path), Some(path.clone()));
+    assert!(reopened.view.slider_keys.on);
+    e.toggle_slider_keys();
+    assert!(!e.view.slider_keys.on);
+    let reopened_off = Editor::with_context(&ctx, None, saved(&path), Some(path.clone()));
+    assert!(!reopened_off.view.slider_keys.on);
+    Ok(())
+}
+
 #[cfg(test)]
 mod compatibility_tests {
     use crate::app::Editor;

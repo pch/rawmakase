@@ -610,6 +610,13 @@ pub struct Session {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub histogram_hidden: bool,
+    /// Develop's Slider Keys mode is turned on; off by default.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub slider_keys: bool,
     /// Develop's vectorscope under the histogram; not written while it is hidden
     /// with its other choices at their defaults.
     #[serde(

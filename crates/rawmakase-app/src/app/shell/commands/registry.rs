@@ -226,11 +226,17 @@ pub static COMMANDS: &[Command] = &[
         "Stop aiming, drop the mask not yet drawn, or close Masking",
     ),
     command("mask:overlay", "Show or hide the mask overlay"),
+    command("mask:invert", "Invert the selected mask"),
     command("mask:switch_brush", "Switch between brushes A and B"),
     command("mask:new_brush", "New brush mask"),
     command("mask:new_linear", "New linear gradient mask"),
     command("mask:new_radial", "New radial gradient mask"),
     command("mask:new_color_range", "New color range mask"),
+    command("mask:new_luminance_range", "New luminance range mask"),
+    command("mask:new_object", "New object mask"),
+    command("mask:new_subject", "New subject mask"),
+    command("mask:new_sky", "New sky mask"),
+    command("mask:new_background", "New background mask"),
     command("basic:next", "Select the next Basic slider"),
     command("slider_keys", "Turn Slider Keys on or off"),
     command("slider_keys:exposure", "Slider Keys: Exposure"),
@@ -820,6 +826,11 @@ pub mod bindings {
         NEW_LINEAR_MASK = b("mask:new_linear", Develop, &[d(&[Key::M], NONE)]);
         NEW_RADIAL_MASK = b("mask:new_radial", Develop, &[d(&[Key::M], SHIFT)]);
         NEW_COLOR_RANGE_MASK = b("mask:new_color_range", Develop, &[d(&[Key::J], SHIFT)]);
+        NEW_LUMINANCE_RANGE_MASK = b("mask:new_luminance_range", Develop, &[]);
+        NEW_OBJECT_MASK = b("mask:new_object", Develop, &[]);
+        NEW_SUBJECT_MASK = b("mask:new_subject", Develop, &[]);
+        NEW_SKY_MASK = b("mask:new_sky", Develop, &[]);
+        NEW_BACKGROUND_MASK = b("mask:new_background", Develop, &[]);
         // Develop's commands with no key by default, which run as automation
         // runs them once the user gives them one.
         AUTO_WHITE_BALANCE = b("auto_white_balance", Develop, &[]);
@@ -886,6 +897,7 @@ pub mod bindings {
         MASK_OVERLAY = b("mask:overlay", Context::Tool(Tool::Mask), &[
             d(&[Key::O], NONE).off_card(),
         ]).guarded(NO_POPUP);
+        MASK_INVERT = b("mask:invert", Context::Tool(Tool::Mask), &[]).guarded(NO_POPUP);
         MASK_SWITCH_BRUSH = b("mask:switch_brush", Context::Tool(Tool::Mask), &[
             d(SLASHES, NONE).rejecting(ALT).off_card(),
         ]).guarded(NO_POPUP);
@@ -959,6 +971,12 @@ pub mod bindings {
     #[cfg(any(test, feature = "test-support"))]
     pub fn keyless(binding: &Binding) -> bool {
         std::ptr::eq(binding, &CLOSE_MASKING)
+            || std::ptr::eq(binding, &MASK_INVERT)
+            || std::ptr::eq(binding, &NEW_LUMINANCE_RANGE_MASK)
+            || std::ptr::eq(binding, &NEW_OBJECT_MASK)
+            || std::ptr::eq(binding, &NEW_SUBJECT_MASK)
+            || std::ptr::eq(binding, &NEW_SKY_MASK)
+            || std::ptr::eq(binding, &NEW_BACKGROUND_MASK)
             || std::ptr::eq(binding, &MERGE_HDR)
             || std::ptr::eq(binding, &HISTOGRAM)
             || std::ptr::eq(binding, &VECTORSCOPE)
