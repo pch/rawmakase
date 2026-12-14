@@ -290,3 +290,40 @@ fn naming_many_live_profiles_sweeps_the_names_rarely() {
         cache().named_sweeps - before
     );
 }
+
+#[test]
+fn a_profile_named_from_memory_keeps_the_bytes_its_id_names() {
+    let p = unique_profile(0.0157);
+    let first = Asset::profile(&p);
+    let mut again = Asset::profile(&p);
+    // A caller that swaps the value in doesn't change what the id names.
+    again.value = AssetValue::Profile(unique_profile(0.0159));
+    assert_eq!(asset_id(AssetKind::Profile, again.canonical()), first.id);
+}
+
+#[test]
+fn names_of_dropped_profiles_are_swept() {
+    let dropped: Vec<_> = (0..100)
+        .map(|i| unique_profile(0.6 + i as f32 * 1e-4))
+        .collect();
+    for p in &dropped {
+        Asset::profile(p);
+    }
+    // A weak reference keeps each address from being taken by another profile.
+    let dead: Vec<Weak<CameraProfile>> = dropped.iter().map(Arc::downgrade).collect();
+    drop(dropped);
+    let before = cache().named_sweeps;
+    let mut live = Vec::new();
+    while cache().named_sweeps == before {
+        assert!(live.len() < 5000, "no sweep");
+        let p = unique_profile(0.7 + live.len() as f32 * 1e-4);
+        Asset::profile(&p);
+        live.push(p);
+    }
+    let cache = cache();
+    let kept = dead
+        .iter()
+        .filter(|d| cache.named.contains_key(&(d.as_ptr() as usize)))
+        .count();
+    assert_eq!(kept, 0);
+}
