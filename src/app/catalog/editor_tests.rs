@@ -1113,3 +1113,50 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
     assert_eq!(editor.core.document.edit.recipe().exposure, -0.5);
     Ok(())
 }
+
+/// The list of photos a Read Metadata from Files left, for
+/// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]): a few of each kind, and
+/// a long list with long paths.
+#[test]
+fn shots_of_the_read_metadata_left_out_list() {
+    let line = |name: &str, why: &str| format!("/Volumes/Photos/2026/Faire/{name}: {why}");
+    let edited = "edited while its file was read; read it again";
+    let few = (
+        vec![
+            line("DSC_0001.NEF", edited),
+            line(
+                "DSC_0002.NEF",
+                "its develop settings can't be used (no camera profile for this camera)",
+            ),
+        ],
+        vec![line(
+            "DSC_0003.NEF",
+            "DSC_0003.xmp: ToneCurvePV2012 could not be read",
+        )],
+    );
+    let many = (
+        (0..300)
+            .map(|n| {
+                format!(
+                    "/Volumes/SanDisk Extreme Pro 55AF Media/Timelapse/2026-12-05 Holiday \
+                     Faire, Main Street at dusk/DSC_{n:04}.NEF: {edited}"
+                )
+            })
+            .collect(),
+        Vec::new(),
+    );
+    for (name, (left, partial)) in [
+        ("read-metadata-left-out", few),
+        ("read-metadata-left-out-many", many),
+    ] {
+        crate::app::ui::shots::shot(
+            name,
+            egui::Vec2::new(900., 600.),
+            |e, _| {
+                e.onboarding.visible = false;
+                e.modal = Some(Modal::ReadMetadataLeftOut(left, partial));
+            },
+            |e, ctx| e.read_metadata_left_out_window(ctx),
+        );
+    }
+}

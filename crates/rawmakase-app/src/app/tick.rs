@@ -91,7 +91,7 @@ impl AppCore {
             }
             self.messages.absorb(&mut library.messages);
         }
-        if !self.activity.is_busy() && self.library.as_ref().is_some_and(|l| l.reread_is_ready()) {
+        if !self.activity.is_busy() && self.library.as_mut().is_some_and(|l| l.reread_is_due()) {
             // Flush any dirty Develop edit or wait for any in-flight autosave
             // before committing Read Metadata from Files so Undo snapshots the
             // latest edit and autosave cannot race the catalog write.
@@ -621,6 +621,8 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let photos = dir.path().join("photos");
         std::fs::create_dir(&photos)?;
+        // As the catalog keeps it: /private/var on macOS, \\?\ on Windows.
+        let photos = std::fs::canonicalize(&photos)?;
         let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/corpus/charts/synthetic-d65.dng");
         let sidecar = |exposure: &str| {
@@ -979,6 +981,33 @@ mod tests {
             "{}",
             core.messages.line()
         );
+        // A photo whose write is refused is left: its settings aren't reported,
+        // and it isn't shown again.
+        library(&core)
+            .session
+            .catalog()
+            .db_for_tests()
+            .execute_batch(&format!(
+                "CREATE TEMP TRIGGER refuse BEFORE UPDATE ON photos WHEN NEW.id = {}
+                 BEGIN SELECT RAISE(ABORT, 'refused here'); END;",
+                a.0
+            ))?;
+        let _ = core.library.as_mut().unwrap().take_reread_finished();
+        read(&mut core)?;
+        let _ = core.tick(HostState::visible_at(Instant::now()));
+        assert!(
+            !core.messages.line().contains("not rendered"),
+            "{}",
+            core.messages.line()
+        );
+        let shown = core.library.as_mut().unwrap().take_reread_finished();
+        assert!(shown.is_some_and(|ids| !ids.contains(&a)));
+        library(&core)
+            .session
+            .catalog()
+            .db_for_tests()
+            .execute_batch("DROP TRIGGER refuse")?;
+        let _ = core.library.as_mut().unwrap().take_reread_left_out();
 
         // Export options saved while the files are read are kept.
         core.library.as_mut().unwrap().read_metadata_from_files(
@@ -1076,10 +1105,12 @@ mod tests {
         core.sync_undo_core();
         // The editor applies a read's Undo (headless Undo hands it over).
         let mut command = core.undo_log.pop_undo().unwrap();
-        assert!(matches!(
+        // A photo the Undo leaves isn't shown again (b, whose History can't be
+        // read, was no part of the read).
+        assert_eq!(
             core.apply_core_command(&mut command, false),
-            crate::app::shell::undo_core::CoreUndoOutcome::AppliedRefreshEdits(_)
-        ));
+            crate::app::shell::undo_core::CoreUndoOutcome::Applied
+        );
         assert_eq!(exposure(&core, a, &paths[0]), 2.);
         assert!(
             core.messages
@@ -1108,6 +1139,8 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let photos = dir.path().join("photos");
         std::fs::create_dir(&photos)?;
+        // As the catalog keeps it: /private/var on macOS, \\?\ on Windows.
+        let photos = std::fs::canonicalize(&photos)?;
         for name in ["a.ARW", "b.ARW", "c.ARW"] {
             std::fs::write(photos.join(name), b"synthetic raw")?;
         }
@@ -1236,6 +1269,8 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let photos = dir.path().join("photos");
         std::fs::create_dir(&photos)?;
+        // As the catalog keeps it: /private/var on macOS, \\?\ on Windows.
+        let photos = std::fs::canonicalize(&photos)?;
         let raw_path = photos.join("a.ARW");
         std::fs::write(&raw_path, b"synthetic raw a")?;
         std::fs::write(
@@ -1304,6 +1339,12 @@ mod tests {
         // deadlocking. The sidecar's settings can't be worked out for this
         // synthetic RAW, so the photo is left with that edit, and listed.
         core.activity.finish_dialog();
+        // The frames that show the read being saved save nothing yet.
+        for _ in 0..2 {
+            let _ = core.tick(HostState::visible_at(Instant::now()));
+            assert!(core.document.edit.save_state().needs_save());
+            assert!(core.library.as_ref().unwrap().rereading());
+        }
         let deadline = Instant::now() + Duration::from_secs(10);
         while core.library.as_ref().unwrap().rereading() {
             assert!(Instant::now() < deadline, "headless reread deadlocked");

@@ -852,3 +852,37 @@ fn read_metadata_edits_serialize_with_concurrent_writer() -> Result<()> {
     assert_eq!(exposure(b, &photos[1].1)?, 0.5);
     Ok(())
 }
+
+/// Undo of a read takes the write lock before it checks each photo's edit:
+/// another window saving the photo in between keeps that edit, and the Undo
+/// doesn't fail on a lock it can't upgrade.
+#[test]
+fn undoing_a_read_serializes_with_concurrent_writer() -> Result<()> {
+    let (_dir, catalog_path, _folder, photos) = catalog(&["a.ARW"])?;
+    let (a, file_a) = photos[0].clone();
+    let source_a = Identity::read(&file_a)?;
+    let cat = Catalog::open(&catalog_path)?;
+    let values = cat.metadata_snapshot(&[a])?;
+    let before = cat.edit_row_snapshots(&[a])?;
+    // The read's edit, as its write left it.
+    let mut other = Connection::open(&catalog_path)?;
+    let tx = other.transaction()?;
+    write_edit_in_tx(&tx, a, &source_a, 0.5)?;
+    tx.commit()?;
+    let after = cat.edit_row_snapshots(&[a])?;
+    let (hit_busy, result) = run_against_immediate_blocker(
+        &catalog_path,
+        cat,
+        move |tx| write_edit_in_tx(tx, a, &source_a, 2.5),
+        move |cat| cat.restore_metadata_with_edits(&values, &values, &before, &after),
+    )?;
+    assert!(
+        hit_busy,
+        "the Undo must wait for the lock: {:?}",
+        result.as_ref().err()
+    );
+    assert_eq!(result?, [a]);
+    let check = Catalog::open(&catalog_path)?;
+    assert_eq!(check.load_edit(a, &file_a)?.unwrap().recipe.exposure, 2.5);
+    Ok(())
+}

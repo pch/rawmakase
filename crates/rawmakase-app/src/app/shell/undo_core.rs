@@ -273,6 +273,11 @@ impl AppCore {
                         paths.join("\n"),
                     );
                 }
+                // Only the photos whose edits went back are shown again.
+                let edited_ids: Vec<PhotoId> = edited_ids
+                    .into_iter()
+                    .filter(|id| !left.contains(id))
+                    .collect();
                 if outcome == CoreUndoOutcome::Applied && !edited_ids.is_empty() {
                     CoreUndoOutcome::AppliedRefreshEdits(edited_ids)
                 } else {

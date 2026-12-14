@@ -280,7 +280,9 @@ impl Catalog {
         edits: &[super::edit_rows::EditRowSnapshot],
         expected: &[super::edit_rows::EditRowSnapshot],
     ) -> Result<Vec<PhotoId>> {
-        self.db.write(|w| {
+        // The lock is taken first: each photo's edit is checked before it is
+        // put back, and another writer must wait rather than fail the Undo.
+        self.db.write_immediate(|w| {
             for s in snapshots {
                 let now = read(w, s.photo)?;
                 let mut now_keywords: Vec<i64> = w.read(

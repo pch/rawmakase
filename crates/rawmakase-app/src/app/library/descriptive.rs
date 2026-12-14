@@ -96,10 +96,10 @@ fn convert(
     packet: &str,
     started: &Started,
     converting: &Converting,
+    cancel: rawmakase_cancel::Cancel<'_>,
 ) -> Result<Converted> {
     let identity = crate::storage::Identity::read(path)?;
     let lenses = &converting.libraries.lenses;
-    let cancel = rawmakase_cancel::Cancel::NEVER;
     let metadata = match crate::photo::source_metadata(path, lenses) {
         Ok(metadata) => metadata,
         Err(_) => crate::photo::open_source(path, lenses, cancel)?
@@ -340,8 +340,13 @@ impl LibraryCore {
         let left = self
             .session
             .restore_descriptive_with_edits(&values, other, &ratings, &edits, expected)?;
-        if !edits.is_empty() {
-            self.edits_changed(edits.iter().map(|e| e.photo));
+        let put_back: Vec<PhotoId> = edits
+            .iter()
+            .map(|e| e.photo)
+            .filter(|id| !left.contains(id))
+            .collect();
+        if !put_back.is_empty() {
+            self.edits_changed(put_back);
         }
         self.resort_by_capture_time();
         self.filter();
@@ -403,6 +408,7 @@ impl LibraryCore {
                 ))
             })
             .collect();
+        let started = std::sync::Mutex::new(started);
         let workers = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .clamp(1, 8);
@@ -418,7 +424,12 @@ impl LibraryCore {
                 photos,
                 self.wake(),
                 workers,
-                move |path| {
+                move |path, cancel| {
+                    // Each photo's start is let go once its file is read.
+                    let start = started
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(path);
                     let waited = wait_result.get_or_init(|| {
                         pause_gate.wait_idle(super::sidecar_writer::PAUSE_WAIT_TIMEOUT)
                     });
@@ -437,9 +448,10 @@ impl LibraryCore {
                         .0
                         .as_ref()
                         .and_then(|r| r.develop.as_deref())
-                        .zip(started.get(path))
+                        .zip(start.as_ref())
                         .map(|(packet, start)| {
-                            convert(path, packet, start, &converting).map_err(|e| format!("{e:#}"))
+                            convert(path, packet, start, &converting, cancel)
+                                .map_err(|e| format!("{e:#}"))
                         });
                     (read, location, converted)
                 },
@@ -535,15 +547,25 @@ impl LibraryCore {
     /// batches (while [`Self::rereading`] is `false`) before passing it to
     /// [`Self::finish_ready_reread`].
     pub fn take_ready_reread(&mut self) -> Option<Reread> {
-        let reread = self.reread.as_mut().filter(|r| r.done)?;
-        // The frame that sees the files read draws the status line before it
-        // knows, and the next draws it saying so: the one after writes.
-        if reread.shown < 2 {
-            reread.shown += 1;
-            (self.wake)();
+        if !self.reread_is_due() {
             return None;
         }
         self.reread.take()
+    }
+    /// Whether a read whose files are all read is to be saved this frame. The
+    /// frame that sees the files read draws the status line before it knows,
+    /// and the next draws it saying so: the one after saves, and only then is
+    /// an unsaved edit saved first.
+    pub(crate) fn reread_is_due(&mut self) -> bool {
+        let Some(reread) = self.reread.as_mut().filter(|r| r.done) else {
+            return false;
+        };
+        if reread.shown < 2 {
+            reread.shown += 1;
+            (self.wake)();
+            return false;
+        }
+        true
     }
     /// Commits a ready Read Metadata from Files batch to the catalog (after
     /// any dirty Develop edit, in-flight autosave, and waiting Auto Sync have
@@ -633,7 +655,7 @@ impl LibraryCore {
                         ready.push(edit);
                         states.insert(*id, c.state);
                         if !c.warnings.is_empty() {
-                            not_rendered.push((path.clone(), c.warnings));
+                            not_rendered.push((*id, path.clone(), c.warnings));
                         }
                         continue;
                     }
@@ -673,6 +695,14 @@ impl LibraryCore {
             })
             .map(|(id, ..)| *id)
             .collect();
+        not_rendered.retain(|(id, ..)| !written_left.contains(id));
+        // Photos edited meanwhile, in another window say, are shown as saved
+        // there; one rolled back is as it was.
+        let changed_since: Vec<PhotoId> = read
+            .iter()
+            .filter(|(_, path, _)| written.changed.contains(path))
+            .map(|(id, ..)| *id)
+            .collect();
         // A photo the write rolled back is listed once, as left as it was.
         skipped.extend(written.unreadable);
         skipped.extend(
@@ -691,11 +721,7 @@ impl LibraryCore {
         // window say, is shown as saved there, in Develop too, though it is no
         // part of this read's Undo.
         edited_ids.extend(stale);
-        edited_ids.extend(
-            read.iter()
-                .filter(|(_, path, _)| skipped.iter().any(|(p, _)| p == path))
-                .map(|(id, ..)| *id),
-        );
+        edited_ids.extend(changed_since);
         if !edited_ids.is_empty() {
             self.edits_changed(edited_ids.iter().copied());
         }
@@ -713,7 +739,7 @@ impl LibraryCore {
                 "{} settings not rendered yet",
                 plural(k, "file has", "files have")
             ));
-            for (path, warnings) in &not_rendered {
+            for (_, path, warnings) in &not_rendered {
                 for w in warnings {
                     if !details.is_empty() {
                         details.push('\n');

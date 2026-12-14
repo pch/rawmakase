@@ -7251,9 +7251,10 @@ fn compare_shows_a_zoomed_region_on_the_frame_it_comes_in() -> Result<()> {
 #[test]
 fn read_metadata_from_files_leaves_a_photo_it_cannot_convert() -> Result<()> {
     let (dir, mut library) = library_of(&["DSC_0001.NEF"])?;
-    let nef = dir.path().join("photos/DSC_0001.NEF");
     let xmp_path = dir.path().join("photos/DSC_0001.xmp");
     let id = library.session.photos()[0].id;
+    // As the catalog keeps it: /private/var on macOS, \\?\ on Windows.
+    let nef = library.photo(id).unwrap().path.clone();
     assert!(!library.photo(id).unwrap().has_lightroom_edits);
 
     std::fs::write(
