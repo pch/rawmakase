@@ -10,9 +10,7 @@ use rawmakase_model::camera_data::{CameraImage, Metadata, Source};
 use rayon::prelude::*;
 use std::path::Path;
 
-#[cfg(not(target_arch = "wasm32"))]
 mod av1;
-#[cfg(not(target_arch = "wasm32"))]
 mod avif;
 mod gain_map;
 mod heic;
@@ -467,14 +465,11 @@ fn open_decoder_reaching(path: &Path, reaching: Option<u32>) -> Result<Decoder> 
                 ..opened(Box::new(file), refused, turned)
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
         Kind::Avif => {
             let file = avif::AvifFile::open(path)?;
             let refused = file.refusal();
             opened(Box::new(file), refused, false)
         }
-        #[cfg(target_arch = "wasm32")]
-        Kind::Avif => anyhow::bail!("AVIF images are not supported in WebAssembly builds"),
         Kind::Heic => {
             let mut file = heic::HeicFile::open(path)?;
             if let Some(edge) = reaching {
@@ -1047,9 +1042,7 @@ pub fn open_bytes(bytes: &[u8], filename: &str, cancel: Cancel<'_>) -> Result<Ca
         Kind::Heic => anyhow::bail!(
             "HEIC/HEIF files are not supported in RAWmakase Web. Please use RAW (DNG, ARW, CR3, RAF, NEF, ORF, RW2) or JPEG, PNG, or WebP."
         ),
-        Kind::Avif => anyhow::bail!(
-            "AVIF files are not supported in RAWmakase Web. Please use RAW (DNG, ARW, CR3, RAF, NEF, ORF, RW2) or JPEG, PNG, or WebP."
-        ),
+        Kind::Avif => {}
         Kind::Jxl => anyhow::bail!(
             "JPEG XL files are not supported in RAWmakase Web. Please use RAW (DNG, ARW, CR3, RAF, NEF, ORF, RW2) or JPEG, PNG, or WebP."
         ),
@@ -1059,12 +1052,34 @@ pub fn open_bytes(bytes: &[u8], filename: &str, cancel: Cancel<'_>) -> Result<Ca
         Kind::Webp { animated: false } | Kind::Other => {}
     }
 
+    if kind == Kind::Avif {
+        let mut file = avif::AvifFile::open_reader(std::io::Cursor::new(bytes))?;
+        if let Some(refused) = file.refusal() {
+            return Err(refused.into());
+        }
+        if let Some(icc) = file.icc_profile().ok().flatten()
+            && let Ok(profile) = ColorProfile::new_from_slice(&icc)
+            && hdr_white(Some(&profile), false).is_some()
+        {
+            return Err(Unsupported("HDR".into()).into());
+        }
+        return finish_open_bytes(file, filename, cancel);
+    }
+
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .context("Could not detect image format")?;
-    let mut decoder = reader
+    let decoder = reader
         .into_decoder()
         .map_err(|e| anyhow!("Could not decode {filename}: {e}"))?;
+    finish_open_bytes(decoder, filename, cancel)
+}
+
+fn finish_open_bytes<D: ImageDecoder>(
+    mut decoder: D,
+    filename: &str,
+    cancel: Cancel<'_>,
+) -> Result<CameraImage> {
     let (w, h) = decoder.dimensions();
     anyhow::ensure!(
         (w as u64) * (h as u64) <= 150_000_000,
@@ -2270,6 +2285,97 @@ mod tests {
         assert!(decode(&fixture("pq.avif")).is_ok());
         assert!(decode(&fixture("animated.avif")).is_ok());
         assert!(decode(&fixture("tiled.avif")).is_err());
+    }
+
+    #[test]
+    fn open_bytes_decodes_sdr_avif_and_refuses_tiled_animated_and_hdr() {
+        let p3 = std::fs::read(fixture("p3.avif")).unwrap();
+        let opened = super::open_bytes(&p3, "p3.avif", Cancel::NEVER).unwrap();
+        assert_eq!((opened.width, opened.height), (16, 12));
+
+        let ten = std::fs::read(fixture("ten-bit.avif")).unwrap();
+        let opened_ten = super::open_bytes(&ten, "ten-bit.avif", Cancel::NEVER).unwrap();
+        assert_eq!((opened_ten.width, opened_ten.height), (16, 12));
+
+        for (name, reason) in [
+            ("animated.avif", "animated"),
+            ("tiled.avif", "tiled AVIF"),
+            ("pq.avif", "HDR"),
+        ] {
+            let bytes = std::fs::read(fixture(name)).unwrap();
+            let err = super::open_bytes(&bytes, name, Cancel::NEVER)
+                .err()
+                .expect("should refuse");
+            let why = err.downcast_ref::<super::Unsupported>().unwrap();
+            assert_eq!(why.0, reason, "{name}");
+        }
+
+        // An AVIF declaring PQ in an ICC profile without an HDR `nclx` box
+        // must also be refused by `open_bytes` rather than treated as SDR.
+        let mut f = std::fs::File::open(fixture("ten-bit.avif")).unwrap();
+        let heif = rawmakase_interop::isobmff::Heif::read(&mut f).unwrap();
+        let obu = heif.data(&mut f, heif.primary).unwrap();
+        let av1c = heif
+            .properties(heif.primary)
+            .into_iter()
+            .find_map(|p| match p {
+                rawmakase_interop::isobmff::Property::Av1Config(c) => Some(c),
+                _ => None,
+            })
+            .unwrap();
+        let icc = super::heif::cicp_profile(9, 16).unwrap().encode().unwrap();
+        fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(body);
+            out
+        }
+        let ftyp = boxed(b"ftyp", b"avif\0\0\0\0mif1avif");
+        let mut hdlr_body = vec![0u8; 8];
+        hdlr_body.extend_from_slice(b"pict");
+        hdlr_body.extend_from_slice(&[0u8; 13]);
+        let hdlr = boxed(b"hdlr", &hdlr_body);
+        let pitm = boxed(b"pitm", &[0, 0, 0, 0, 0, 1]);
+        let mut infe_body = vec![2, 0, 0, 0, 0, 1, 0, 0];
+        infe_body.extend_from_slice(b"av01");
+        infe_body.push(0);
+        let mut iinf_body = vec![0, 0, 0, 0, 0, 1];
+        iinf_body.extend_from_slice(&boxed(b"infe", &infe_body));
+        let iinf = boxed(b"iinf", &iinf_body);
+        let mut ispe_body = vec![0, 0, 0, 0];
+        ispe_body.extend_from_slice(&16u32.to_be_bytes());
+        ispe_body.extend_from_slice(&12u32.to_be_bytes());
+        let mut colr_body = b"prof".to_vec();
+        colr_body.extend_from_slice(&icc);
+        let mut ipco_body = boxed(b"ispe", &ispe_body);
+        ipco_body.extend_from_slice(&boxed(b"av1C", av1c));
+        ipco_body.extend_from_slice(&boxed(b"colr", &colr_body));
+        let ipma_body = vec![0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 3, 1, 0x82, 3];
+        let mut iprp_body = boxed(b"ipco", &ipco_body);
+        iprp_body.extend_from_slice(&boxed(b"ipma", &ipma_body));
+        let iprp = boxed(b"iprp", &iprp_body);
+        let make_meta = |off: u32| {
+            let mut iloc = vec![0, 0, 0, 0, 0x44, 0x00, 0, 1];
+            iloc.extend_from_slice(&1u16.to_be_bytes());
+            iloc.extend_from_slice(&[0, 0, 0, 1]);
+            iloc.extend_from_slice(&off.to_be_bytes());
+            iloc.extend_from_slice(&(obu.len() as u32).to_be_bytes());
+            let mut body = vec![0, 0, 0, 0];
+            body.extend_from_slice(&hdlr);
+            body.extend_from_slice(&pitm);
+            body.extend_from_slice(&iinf);
+            body.extend_from_slice(&boxed(b"iloc", &iloc));
+            body.extend_from_slice(&iprp);
+            boxed(b"meta", &body)
+        };
+        let off = (ftyp.len() + make_meta(0).len() + 8) as u32;
+        let mut icc_hdr_avif = ftyp;
+        icc_hdr_avif.extend_from_slice(&make_meta(off));
+        icc_hdr_avif.extend_from_slice(&boxed(b"mdat", &obu));
+        let err = super::open_bytes(&icc_hdr_avif, "icc-hdr.avif", Cancel::NEVER)
+            .err()
+            .expect("ICC-declared PQ AVIF should be refused");
+        assert_eq!(err.downcast_ref::<super::Unsupported>().unwrap().0, "HDR");
     }
 
     /// `imir` associated before `irot` mirrors first, then turns, as libheif

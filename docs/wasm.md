@@ -89,7 +89,7 @@ returned as `Uint8Array` / `JsValue` frame objects.
 
 - **Supported inputs:** Camera RAW formats decoded by `rawmakase-raw` (`.dng`,
   `.arw`, `.cr3`, `.cr2`, `.raf`, `.nef`, `.nrw`, `.orf`, `.rw2`, `.pef`,
-  `.srw`, and others) plus JPEG, PNG, and WebP, and Lightroom `.xmp` presets.
+  `.srw`, and others) plus JPEG, PNG, WebP, and AVIF, and Lightroom `.xmp` presets.
 - **Input size guard:** `open_photo` rejects inputs larger than **150 MiB**
   before decoding to protect 32-bit WASM linear memory.
 - **Excluded in WASM:** HEIC/HEIF decoding (requires native `libheif`), AI

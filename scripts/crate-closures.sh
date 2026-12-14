@@ -58,36 +58,11 @@ for crate in rawmakase-extension-protocol rawmakase-extension rawmakase-extensio
     check "$crate" "$leaf"
 done
 check rawmakase-engine "rawmakase|rawmakase-catalog|rawmakase-export|$gui|$native|$inference"
-# The decoding boundary is Rust alone: nothing in it is built from C. rav1d (the
-# AV1 decoder for AVIF) lists cc and nasm-rs as build dependencies but uses them
-# only for its asm features, which stay off, so they may come in through rav1d
-# and nothing else. Cargo merges features across the build, so no crate of the
-# workspace may turn asm on. Drop the exception once rav1d makes them optional,
-# or the AV1 decoder needs no build script.
-rav1d_build='cc|nasm-rs'
+# The decoding boundary is Rust alone: nothing in it is built from C.
 # Decoding writes no encoded image either: the JPEG XL encoders, which export
 # writes its JPEG XL files with, stay export's.
 encoders='zune-jpegxl|jixel'
-check rawmakase-decode "rawmakase|rawmakase-catalog|rawmakase-export|cc|nasm.*|cmake|pkg-config|$encoders|$gui|$c_imaging|$inference" "$rav1d_build"
-decode_tree=$(cargo tree --locked -p rawmakase-decode --all-features --target all -e normal,build \
-    --prefix none --format '{p}')
-for dep in cc nasm-rs; do
-    grep -q "^$dep " <<<"$decode_tree" || continue
-    others=$(cargo tree --locked -p rawmakase-decode --all-features --target all -e normal,build \
-        -i "$dep" --depth 1 --prefix none --format '{p}' | tail -n +2 | grep -v '^rav1d ' || true)
-    if [ -n "$others" ]; then
-        echo "rawmakase-decode may reach $dep only through rav1d, not:" >&2
-        echo "$others" | sed 's/^/    /' >&2
-        status=1
-    fi
-done
-asm=$(cargo tree --locked --workspace --all-features --target all -e features -i rav1d \
-    --prefix none | grep '^rav1d feature "asm' | sed 's/ (\*)$//' | sort -u || true)
-if [ -n "$asm" ]; then
-    echo "rav1d must be built without assembly:" >&2
-    echo "$asm" | sed 's/^/    /' >&2
-    status=1
-fi
+check rawmakase-decode "rawmakase|rawmakase-catalog|rawmakase-export|cc|nasm.*|cmake|pkg-config|$encoders|$gui|$c_imaging|$inference"
 check rawmakase-export "rawmakase|$gui|$c_imaging|$inference"
 # The WebAssembly bindings sit on decoding, rendering, interop and the model
 # alone: never the desktop app, GUI, catalog/SQLite, HTTP clients, C imaging

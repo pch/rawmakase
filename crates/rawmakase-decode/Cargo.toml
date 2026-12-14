@@ -30,6 +30,10 @@ roxmltree.workspace = true
 half = "2.7"
 bytemuck.workspace = true
 image.workspace = true
+# AVIF: AV1 in pure Rust (`#![forbid(unsafe_code)]`), works natively and on wasm32.
+heifer-av1-dec = "1.6.2"
+# AV1's YUV to RGB, in pure Rust.
+yuv = "0.8.19"
 # JPEG XL, in pure Rust; through its `image` decoder.
 jxl-oxide = { version = "0.12.6", default-features = false, features = ["image"] }
 # Color management of JPEG, PNG and TIFF files, in pure Rust; the version `image` uses.
@@ -47,16 +51,9 @@ serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 
-# AVIF (rav1d) and multi-threaded JPEG XL stay native-only: rav1d relies on OS
-# threads and C-ABI errno types unavailable on single-threaded wasm32.
+# Multi-threaded JPEG XL stays native-only.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 jxl-oxide = { version = "0.12.6", default-features = false, features = ["image", "rayon"] }
-# AVIF: AV1 in pure Rust, with its assembly off so the build needs no nasm.
-rav1d = { version = "1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
-# AV1's YUV to RGB, in pure Rust.
-yuv = "0.8.19"
-# The errno rav1d's C interface returns.
-libc.workspace = true
 
 # HEIC decoded by ImageIO on Apple's systems, drawn by CoreGraphics, in an
 # autorelease pool (objc2, the version the app builds).
@@ -66,8 +63,9 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGImage"] }
 objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageProperties", "CGImageSource", "objc2-core-graphics"] }
 
-# Background threads' scheduling priority (raw::spawn_background).
-[target.'cfg(target_os = "linux")'.dependencies]
+# Background threads' scheduling priority (`raw::spawn_background`) on Linux and
+# `dlopen`/`dlsym`/`_exit` for `heic::libheif` on non-Apple Unix targets.
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
