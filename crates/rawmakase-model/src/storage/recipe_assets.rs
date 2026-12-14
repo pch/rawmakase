@@ -156,7 +156,9 @@ impl AssetValue {
 pub struct Asset {
     pub id: String,
     pub value: AssetValue,
-    canonical: Arc<Vec<u8>>,
+    /// Made from `value` when first asked for: a profile named from memory
+    /// often needs only its id.
+    canonical: OnceLock<Arc<Vec<u8>>>,
 }
 impl Asset {
     /// `p` as stored: its normalized value, named by that value's bytes. A
@@ -176,7 +178,7 @@ impl Asset {
         let named = Self {
             id: asset_id(AssetKind::Profile, &canonical),
             value: AssetValue::Profile(value),
-            canonical: Arc::new(canonical),
+            canonical: Arc::new(canonical).into(),
         };
         remember_named(p, &named);
         named
@@ -187,7 +189,7 @@ impl Asset {
         Self {
             id: asset_id(AssetKind::Calibration, &canonical),
             value: AssetValue::Calibration(c.clone()),
-            canonical: Arc::new(canonical),
+            canonical: Arc::new(canonical).into(),
         }
     }
     /// `s` as stored. A look's settings are stored as they are read.
@@ -196,7 +198,7 @@ impl Asset {
         Self {
             id: asset_id(AssetKind::LookSource, &canonical),
             value: AssetValue::LookSource(s.clone()),
-            canonical: Arc::new(canonical),
+            canonical: Arc::new(canonical).into(),
         }
     }
     pub fn kind(&self) -> AssetKind {
@@ -204,11 +206,21 @@ impl Asset {
     }
     /// The bytes it is named by.
     pub fn canonical(&self) -> &[u8] {
-        &self.canonical
+        self.canonical.get_or_init(|| {
+            Arc::new(match &self.value {
+                AssetValue::Profile(p) => asset::canonical_bytes(p),
+                AssetValue::Calibration(c) => {
+                    serde_json::to_vec(c.as_ref()).expect("a calibration serializes")
+                }
+                AssetValue::LookSource(s) => {
+                    serde_json::to_vec(s.as_ref()).expect("look settings serialize")
+                }
+            })
+        })
     }
     /// The canonical bytes as a catalog stores them: zlib-compressed.
     pub fn compressed(&self) -> Vec<u8> {
-        compress(&self.canonical)
+        compress(self.canonical())
     }
     /// The asset a catalog stores as `kind` and `stored` (compressed) under `id`:
     /// inflated within [`MAX_ASSET_BYTES`], checked against `id` before it is
@@ -222,7 +234,7 @@ impl Asset {
         Ok(Self {
             id: id.to_string(),
             value: parse(kind, &canonical).map_err(damaged)?,
-            canonical: Arc::new(canonical),
+            canonical: Arc::new(canonical).into(),
         })
     }
 }
@@ -535,13 +547,17 @@ struct Cache {
     recent: VecDeque<(String, AssetValue)>,
     /// Profiles in memory by address, with the asset each was named as.
     named: HashMap<usize, Named>,
+    /// Size of `named` at which dead names are next swept: twice what the last
+    /// sweep kept, so sweeps stay rare however many profiles live.
+    sweep_named_at: usize,
+    #[cfg(test)]
+    named_sweeps: usize,
 }
 /// A profile [`Asset::profile`] named, while it and its stored value live.
 struct Named {
     profile: Weak<CameraProfile>,
     id: String,
     value: Weak<CameraProfile>,
-    canonical: Arc<Vec<u8>>,
 }
 fn cache_named(p: &Arc<CameraProfile>) -> Option<Asset> {
     let cache = cache();
@@ -554,7 +570,7 @@ fn cache_named(p: &Arc<CameraProfile>) -> Option<Asset> {
     Some(Asset {
         id: named.id.clone(),
         value: AssetValue::Profile(named.value.upgrade()?),
-        canonical: named.canonical.clone(),
+        canonical: OnceLock::new(),
     })
 }
 fn remember_named(p: &Arc<CameraProfile>, asset: &Asset) {
@@ -562,10 +578,15 @@ fn remember_named(p: &Arc<CameraProfile>, asset: &Asset) {
         return;
     };
     let mut cache = cache();
-    if cache.named.len() >= 64 {
+    if cache.named.len() >= cache.sweep_named_at.max(64) {
+        #[cfg(test)]
+        {
+            cache.named_sweeps += 1;
+        }
         cache
             .named
             .retain(|_, n| n.profile.strong_count() > 0 && n.value.strong_count() > 0);
+        cache.sweep_named_at = 2 * cache.named.len();
     }
     cache.named.insert(
         Arc::as_ptr(p) as usize,
@@ -573,7 +594,6 @@ fn remember_named(p: &Arc<CameraProfile>, asset: &Asset) {
             profile: Arc::downgrade(p),
             id: asset.id.clone(),
             value: Arc::downgrade(value),
-            canonical: asset.canonical.clone(),
         },
     );
 }
@@ -622,6 +642,7 @@ pub fn clear_cache() {
     cache.weak.clear();
     cache.recent.clear();
     cache.named.clear();
+    cache.sweep_named_at = 0;
 }
 
 #[cfg(test)]
