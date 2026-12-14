@@ -156,9 +156,12 @@ impl AssetValue {
 pub struct Asset {
     pub id: String,
     pub value: AssetValue,
-    /// Made from `value` when first asked for: a profile named from memory
-    /// often needs only its id.
+    /// Made when first asked for, from the profile the id names: a profile
+    /// named from memory often needs only its id.
     canonical: OnceLock<Arc<Vec<u8>>>,
+    /// The profile named from memory, which `canonical` is made from: `value`
+    /// can be changed meanwhile.
+    named: Option<Arc<CameraProfile>>,
 }
 impl Asset {
     /// `p` as stored: its normalized value, named by that value's bytes. A
@@ -179,6 +182,7 @@ impl Asset {
             id: asset_id(AssetKind::Profile, &canonical),
             value: AssetValue::Profile(value),
             canonical: Arc::new(canonical).into(),
+            named: None,
         };
         remember_named(p, &named);
         named
@@ -190,6 +194,7 @@ impl Asset {
             id: asset_id(AssetKind::Calibration, &canonical),
             value: AssetValue::Calibration(c.clone()),
             canonical: Arc::new(canonical).into(),
+            named: None,
         }
     }
     /// `s` as stored. A look's settings are stored as they are read.
@@ -199,6 +204,7 @@ impl Asset {
             id: asset_id(AssetKind::LookSource, &canonical),
             value: AssetValue::LookSource(s.clone()),
             canonical: Arc::new(canonical).into(),
+            named: None,
         }
     }
     pub fn kind(&self) -> AssetKind {
@@ -206,16 +212,13 @@ impl Asset {
     }
     /// The bytes it is named by.
     pub fn canonical(&self) -> &[u8] {
+        // Every asset but one named from memory is made with its bytes.
         self.canonical.get_or_init(|| {
-            Arc::new(match &self.value {
-                AssetValue::Profile(p) => asset::canonical_bytes(p),
-                AssetValue::Calibration(c) => {
-                    serde_json::to_vec(c.as_ref()).expect("a calibration serializes")
-                }
-                AssetValue::LookSource(s) => {
-                    serde_json::to_vec(s.as_ref()).expect("look settings serialize")
-                }
-            })
+            let named = self
+                .named
+                .as_ref()
+                .expect("an asset without bytes is named");
+            Arc::new(asset::canonical_bytes(named))
         })
     }
     /// The canonical bytes as a catalog stores them: zlib-compressed.
@@ -235,6 +238,7 @@ impl Asset {
             id: id.to_string(),
             value: parse(kind, &canonical).map_err(damaged)?,
             canonical: Arc::new(canonical).into(),
+            named: None,
         })
     }
 }
@@ -567,10 +571,12 @@ fn cache_named(p: &Arc<CameraProfile>) -> Option<Asset> {
     if !Arc::ptr_eq(&profile, p) {
         return None;
     }
+    let value = named.value.upgrade()?;
     Some(Asset {
         id: named.id.clone(),
-        value: AssetValue::Profile(named.value.upgrade()?),
+        value: AssetValue::Profile(value.clone()),
         canonical: OnceLock::new(),
+        named: Some(value),
     })
 }
 fn remember_named(p: &Arc<CameraProfile>, asset: &Asset) {
