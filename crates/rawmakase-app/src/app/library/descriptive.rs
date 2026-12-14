@@ -65,31 +65,6 @@ struct Started {
     history: Option<Vec<u8>>,
 }
 
-/// The values in `before` and `after` of the photos in `wrote` whose value
-/// differs between the two.
-fn changed_only<T: PartialEq>(
-    before: Vec<T>,
-    after: Vec<T>,
-    photo: impl Fn(&T) -> PhotoId,
-    wrote: &std::collections::HashSet<PhotoId>,
-) -> (Vec<T>, Vec<T>) {
-    let after_of: std::collections::HashMap<PhotoId, &T> =
-        after.iter().map(|a| (photo(a), a)).collect();
-    let before_of: std::collections::HashMap<PhotoId, &T> =
-        before.iter().map(|b| (photo(b), b)).collect();
-    let changed: std::collections::HashSet<PhotoId> = wrote
-        .iter()
-        .copied()
-        .filter(|id| before_of.get(id) != after_of.get(id))
-        .collect();
-    let keep = |v: Vec<T>| -> Vec<T> {
-        v.into_iter()
-            .filter(|x| changed.contains(&photo(x)))
-            .collect()
-    };
-    (keep(before), keep(after))
-}
-
 /// `saved` (none: the History is the edit alone) with a "From Metadata" step
 /// from `before` to `after` on top, as a read leaves it.
 fn with_step(
@@ -198,10 +173,7 @@ fn read_photo(
             .0
             .as_ref()
             .and_then(|r| r.develop.as_deref())
-            .and_then(|packet| match identity {
-                Ok(identity) => develop(identity, packet),
-                Err(e) => Some(Err(format!("{e:#}"))),
-            });
+            .and_then(|packet| develop(identity, packet));
         (read, location, converted)
     });
     read.unwrap_or_else(|e| {
@@ -214,20 +186,18 @@ fn read_photo(
 }
 
 /// What `read` gives from the file at `path`, given its identity read first,
-/// or an error if the file changed meanwhile: what is read from one file is
-/// never saved as another's.
+/// or an error if that identity can't be read or the file changed meanwhile:
+/// what is read from one file is never saved as another's.
 fn read_unchanged<T>(
     path: &std::path::Path,
-    read: impl FnOnce(&Result<crate::storage::Identity>) -> T,
+    read: impl FnOnce(&crate::storage::Identity) -> T,
 ) -> Result<T> {
-    let identity = crate::storage::Identity::read(path);
+    let identity = crate::storage::Identity::read(path)?;
     let value = read(&identity);
-    if let Ok(identity) = &identity {
-        ensure!(
-            crate::storage::Identity::read(path)? == *identity,
-            "the file changed while it was read; read it again"
-        );
-    }
+    ensure!(
+        crate::storage::Identity::read(path)? == identity,
+        "the file changed while it was read; read it again"
+    );
     Ok(value)
 }
 
@@ -697,7 +667,6 @@ impl LibraryCore {
             .copied()
             .filter(|id| self.photo(*id).is_some())
             .collect();
-        let before = self.session.catalog().metadata_snapshot(&ids)?;
         // A location the catalog has, or that was removed, stays.
         let locations: Vec<_> = reread
             .locations
@@ -758,6 +727,7 @@ impl LibraryCore {
             report: written,
             changes,
             ratings,
+            metadata,
             changed: changed_since,
             failed,
         } = written.value;
@@ -788,7 +758,6 @@ impl LibraryCore {
         }
         self.resort_by_capture_time();
         self.filter();
-        let after = self.session.catalog().metadata_snapshot(&ids)?;
         let n = ids.len();
         let mut summary = format!("Read metadata from {}", plural(n, "file", "files"));
         let mut problems: Vec<String> = report.summary().into_iter().collect();
@@ -864,18 +833,9 @@ impl LibraryCore {
             self.messages.warn_with_detail(summary.clone(), details);
         }
         self.ui_signals.fields_reload = true;
-        // Undo puts back only the photos the read wrote: one it left keeps
-        // its values, ratings included, whatever is saved there later.
-        let wrote: std::collections::HashSet<PhotoId> = read
-            .iter()
-            .map(|(id, ..)| *id)
-            .chain(locations.iter().map(|(id, _)| *id))
-            .filter(|id| !written_left.contains(id))
-            .collect();
-        // And only what it changed: a value the read left as it was may be
-        // changed elsewhere after, and stays.
-        let (before, after) = changed_only(before, after, |s| s.photo, &wrote);
-        // Ratings as the write found and left them, of the photos it changed.
+        // Undo puts back only what the write changed, as it found and left
+        // it: a photo it left, or a value changed elsewhere, stays.
+        let (before, after): (Vec<_>, Vec<_>) = metadata.into_iter().unzip();
         let (ratings_before, ratings_after): (Vec<_>, Vec<_>) = ratings.into_iter().unzip();
         if before != after || ratings_before != ratings_after || !edits_before.is_empty() {
             self.changes.descriptive.push(
@@ -946,6 +906,15 @@ mod tests {
         assert!(read.is_none() && location.is_none() && converted.is_none());
         assert_eq!(report.unreadable.len(), 1, "{report:?}");
         assert!(report.unreadable[0].1.contains("changed while it was read"));
+        // A file whose identity can't be read isn't read either.
+        std::fs::remove_file(&path)?;
+        let ((read, report), ..) = super::read_photo(
+            &path,
+            crate::catalog_session::reread_file_metadata,
+            |_, _| None,
+        );
+        assert!(read.is_none(), "{report:?}");
+        assert_eq!(report.unreadable.len(), 1, "{report:?}");
         Ok(())
     }
 }

@@ -931,3 +931,58 @@ fn a_read_whose_transaction_is_lost_writes_nothing_more() -> Result<()> {
     assert_eq!((rating(a), rating(b)), (0, 0));
     Ok(())
 }
+
+/// A read gives what it changed of each photo's descriptive metadata as its
+/// write found and left it, the location the camera gave included, and
+/// nothing of a photo it changed only the rating of.
+#[test]
+fn a_read_gives_the_metadata_its_write_changed() -> Result<()> {
+    let (_dir, catalog_path, _folder, photos) = catalog(&["a.ARW", "b.ARW"])?;
+    let (a, file_a) = photos[0].clone();
+    let (b, file_b) = photos[1].clone();
+    let mut cat = Catalog::open(&catalog_path)?;
+    let read = |read: crate::xmp::descriptive::Read| FileMetadata {
+        descriptive: read,
+        develop: None,
+    };
+    let location = crate::metadata::Location::At {
+        lat: 1.,
+        lon: 2.,
+        alt: None,
+    };
+    let written = cat.apply_file_metadata_with_edits(
+        &[
+            (
+                a,
+                file_a,
+                read(crate::xmp::descriptive::Read {
+                    rating: Some(3),
+                    ..Default::default()
+                }),
+            ),
+            (
+                b,
+                file_b,
+                read(crate::xmp::descriptive::Read {
+                    title: Some(crate::metadata::Value::Set(crate::metadata::LangAlt::new(
+                        "Harbour",
+                    ))),
+                    ..Default::default()
+                }),
+            ),
+        ],
+        &[(b, location.clone())],
+        Merge::Overwrite,
+        None,
+        Vec::new(),
+        &Default::default(),
+    )?;
+    assert_eq!(written.metadata.len(), 1);
+    let (before, after) = &written.metadata[0];
+    assert_eq!(before.photo, b);
+    assert_eq!(before.descriptive.title, None);
+    assert!(after.descriptive.title.is_some());
+    assert_eq!(after.descriptive.location, Some(location));
+    assert_eq!(&cat.metadata_snapshot(&[b])?[0], after);
+    Ok(())
+}

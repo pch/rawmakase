@@ -219,25 +219,7 @@ impl Catalog {
     /// What `restore_metadata` needs to put these photos back as they are.
     pub fn metadata_snapshot(&self, ids: &[PhotoId]) -> Result<Vec<MetadataSnapshot>> {
         ids.iter()
-            .map(|id| {
-                Ok(MetadataSnapshot {
-                    photo: *id,
-                    descriptive: read(&self.db, *id)?,
-                    keywords: self.db.read(
-                        sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
-                        &[id],
-                    )?,
-                    given: self.db.read(
-                        sql!("SELECT keyword FROM face_keywords WHERE photo=?"),
-                        &[id],
-                    )?,
-                    captured: self
-                        .db
-                        .read_optional(sql!("SELECT captured FROM photos WHERE id=?"), &[id])?
-                        .context("Unknown photo")?,
-                    note: note(&self.db, *id)?,
-                })
-            })
+            .map(|id| metadata_snapshot(&self.db, *id))
             .collect()
     }
     /// Snapshots `ids`' raw edit rows (`recipe`, `local_edits`,
@@ -741,6 +723,26 @@ fn write_note(w: &mut Write<'_>, id: PhotoId, text: &str) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// [`Catalog::metadata_snapshot`] of photo `id`, as `db` has it.
+pub(super) fn metadata_snapshot(db: &impl Reads, id: PhotoId) -> Result<MetadataSnapshot> {
+    Ok(MetadataSnapshot {
+        photo: id,
+        descriptive: read(db, id)?,
+        keywords: db.read(
+            sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
+            &[&id],
+        )?,
+        given: db.read(
+            sql!("SELECT keyword FROM face_keywords WHERE photo=?"),
+            &[&id],
+        )?,
+        captured: db
+            .read_optional(sql!("SELECT captured FROM photos WHERE id=?"), &[&id])?
+            .context("Unknown photo")?,
+        note: note(db, id)?,
+    })
 }
 
 pub(super) fn read(db: &impl Reads, id: PhotoId) -> Result<Descriptive> {

@@ -733,6 +733,7 @@ impl Catalog {
             let mut report = SidecarReport::default();
             let mut left = std::collections::HashSet::new();
             let mut committed = Vec::new();
+            let mut metadata = Vec::new();
             let mut assets = std::collections::HashSet::new();
             let regions = match deletions {
                 Some(deletions) => super::people::face_data_deletions(w)? == deletions,
@@ -762,6 +763,7 @@ impl Catalog {
                         .transpose()?;
                     let checked = edit.map(|e| e.check_stored(w)).transpose()?;
                     let ratings_before = super::ratings_in(w, *id)?;
+                    let metadata_before = super::descriptive::metadata_snapshot(&*w, *id)?;
                     apply(w, *id, read, merge, regions)?;
                     let ratings_after = super::ratings_in(w, *id)?;
                     if let Some(checked) = &checked {
@@ -776,13 +778,14 @@ impl Catalog {
                     };
                     let ratings = (ratings_before != ratings_after)
                         .then_some((ratings_before, ratings_after));
-                    Ok((checked, rows, ratings))
+                    Ok((checked, rows, ratings, metadata_before))
                 });
                 match applied {
-                    Ok((checked, rows, ratings)) => {
+                    Ok((checked, rows, ratings, metadata_before)) => {
                         committed.extend(checked);
                         written.changes.extend(rows);
                         written.ratings.extend(ratings);
+                        metadata.push(metadata_before);
                     }
                     // A write that ended the transaction ends the read.
                     Err(e) if w.is_lost() => return Err(e),
@@ -795,8 +798,23 @@ impl Catalog {
                 }
             }
             // A photo left as it was gets no location either.
+            let snapped: std::collections::HashSet<PhotoId> = metadata
+                .iter()
+                .map(|m: &super::MetadataSnapshot| m.photo)
+                .collect();
             for (id, location) in locations.iter().filter(|(id, _)| !left.contains(id)) {
+                if !snapped.contains(id) {
+                    metadata.push(super::descriptive::metadata_snapshot(&*w, *id)?);
+                }
                 super::descriptive::fill_location(w, *id, location)?;
+            }
+            // What the write changed, as it found and left it: only what Undo
+            // puts back.
+            for before in metadata {
+                let after = super::descriptive::metadata_snapshot(&*w, before.photo)?;
+                if before != after {
+                    written.metadata.push((before, after));
+                }
             }
             written.report = report;
             Ok((written, committed))
@@ -814,6 +832,8 @@ pub struct FilesWritten {
     pub changes: Vec<(super::EditRowSnapshot, super::EditRowSnapshot)>,
     /// Each photo's rating, flag and label the write changed, before and after.
     pub ratings: Vec<(super::Ratings, super::Ratings)>,
+    /// Each photo's descriptive metadata the write changed, before and after.
+    pub metadata: Vec<(super::MetadataSnapshot, super::MetadataSnapshot)>,
     /// The photos left as they were because their edit changed since.
     pub changed: Vec<PhotoId>,
     /// The photos left as they were because they couldn't be written.
