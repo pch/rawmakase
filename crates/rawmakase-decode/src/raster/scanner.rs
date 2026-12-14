@@ -6,11 +6,11 @@
 //! RAW negatives or generic scans) return `Ok(None)` from [`read_contract`] so
 //! callers can fall back to the decoded linear `CameraImage` and mark
 //! `within_contract = false`.
-use super::linear_scan;
-use anyhow::Result;
+use super::linear_scan::{self, again};
+use anyhow::{Context, Result};
 use image::{DynamicImage, ImageDecoder};
 use rawmakase_cancel::Cancel;
-use std::path::Path;
+use std::fs::File;
 
 /// A SilverFast linear negative scan's upright 16-bit code values.
 #[derive(Debug)]
@@ -24,35 +24,44 @@ pub struct ScannerSamples {
     pub software: String,
 }
 
-/// Reads the untouched 16-bit samples of `path` when it meets the strict
+/// Reads the untouched 16-bit samples of `file` when it meets the strict
 /// SilverFast linear negative contract (`Software` SilverFast, no ICC profile,
 /// XMP `HDRScan="Yes"`, `Gamma="1"`, `Negative="Yes"`, 16-bit integer RGB or
 /// grayscale TIFF or uncompressed LinearRaw DNG without rescaling/crop tags).
-/// Returns `Ok(None)` when `path` is not a contract SilverFast negative scan.
-pub fn read_contract(path: &Path, cancel: Cancel<'_>) -> Result<Option<ScannerSamples>> {
-    let Some(facts) = linear_scan::scan_facts(path) else {
+/// Returns `Ok(None)` when `file` is not a contract SilverFast negative scan.
+///
+/// Everything is read through `file`, the one handle: a caller that knows which
+/// file it opened (by its identity, read from the handle before and after) knows
+/// the samples are that file's, whatever was moved onto its path meanwhile.
+pub fn read_contract(file: &File, cancel: Cancel<'_>) -> Result<Option<ScannerSamples>> {
+    let Some(facts) = linear_scan::scan_facts(file) else {
         return Ok(None);
     };
     if !facts.linear || facts.negative != Some(true) {
         return Ok(None);
     }
-    match dng::locate(path)? {
-        dng::Located::Raw(raw) => return dng::read(path, raw, facts.software, cancel),
+    let reopened = || again(file).context("the scan's file");
+    match dng::locate(reopened()?)? {
+        dng::Located::Raw(raw) => return dng::read(reopened()?, raw, facts.software, cancel),
         // A DNG's photo is its raw image. IFD0 is often a preview a TIFF reader
         // opens happily: its pixels are not the samples the photo decodes from.
         dng::Located::NoLinearRaw => return Ok(None),
         dng::Located::NotDng => {}
     }
-    let mut decoder = image::ImageReader::open(path)?
-        .with_guessed_format()?
-        .into_decoder()?;
+    // A TIFF, as its SilverFast tags were just read from one: said outright, as
+    // the format isn't guessed from a BigTIFF's first bytes.
+    let mut decoder = image::ImageReader::with_format(
+        std::io::BufReader::new(reopened()?),
+        image::ImageFormat::Tiff,
+    )
+    .into_decoder()?;
     let (file_width, file_height) = decoder.dimensions();
     if u64::from(file_width) * u64::from(file_height) > 150_000_000 {
         return Ok(None);
     }
     // A grayscale file whose white is zero is decoded as `65535 - value`: those
     // are not the scanner's stored samples, so it isn't read as within contract.
-    if white_is_zero(path) != Some(false) {
+    if white_is_zero(reopened()?) != Some(false) {
         return Ok(None);
     }
     let channels = match decoder.color_type() {
@@ -84,14 +93,13 @@ pub fn read_contract(path: &Path, cancel: Cancel<'_>) -> Result<Option<ScannerSa
     }))
 }
 
-/// Whether the first page of the TIFF at `path` says PhotometricInterpretation 0
+/// Whether the first page of the TIFF in `file` says PhotometricInterpretation 0
 /// (WhiteIsZero); `None` when it can't be read or doesn't say. Read with the
 /// decoder the samples are then read with, so a BigTIFF answers as a classic
 /// TIFF does.
-fn white_is_zero(path: &Path) -> Option<bool> {
+fn white_is_zero(file: File) -> Option<bool> {
     use tiff::tags::Tag;
-    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let mut tiff = tiff::decoder::Decoder::new(file).ok()?;
+    let mut tiff = tiff::decoder::Decoder::new(std::io::BufReader::new(file)).ok()?;
     let photometric = tiff.get_tag_u32(Tag::PhotometricInterpretation).ok()?;
     Some(photometric == 0)
 }
@@ -102,8 +110,8 @@ mod dng {
     use rawmakase_cancel::Cancel;
     use rawmakase_model::tiff::{Entry, Tiff, kind};
     use std::collections::BTreeMap;
+    use std::fs::File;
     use std::io::{Read, Seek, SeekFrom};
-    use std::path::Path;
 
     const DNG_VERSION: u16 = 50706;
     const SUB_IFDS: u16 = 330;
@@ -157,8 +165,7 @@ mod dng {
     /// followed by its SubIFDs, depth first, within the same bounds. When that
     /// first directory is CFA there is none, even if a later one is LinearRaw:
     /// its samples would be another image's than the decoded photo's.
-    pub(super) fn locate(path: &Path) -> Result<Located> {
-        let file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
+    pub(super) fn locate(file: File) -> Result<Located> {
         let Some(mut tiff) = Tiff::open(file, 0) else {
             return Ok(Located::NotDng);
         };
@@ -242,14 +249,15 @@ mod dng {
     }
 
     pub(super) fn read(
-        path: &Path,
+        mut file: File,
         raw: Raw,
         software: String,
         cancel: Cancel<'_>,
     ) -> Result<Option<ScannerSamples>> {
-        let file = std::fs::File::open(path)?;
         let file_len = file.metadata()?.len();
-        let mut tiff = Tiff::open(file, 0).context("the DNG's header")?;
+        // The same open file, whose position the directory reads and the strip
+        // reads below each set before they read.
+        let mut tiff = Tiff::open(file.try_clone()?, 0).context("the DNG's header")?;
         let ifd = &raw.entries;
         let number = |tiff: &mut Tiff, tag| {
             ifd.get(&tag)
@@ -351,38 +359,38 @@ mod dng {
             return Ok(None);
         }
         cancel.check("Reading cancelled")?;
-        let mut bytes = Vec::with_capacity(expected);
-        let mut file = std::fs::File::open(path)?;
-        // Read 16 MiB at a time, a look at `cancel` between: a scan is often one
-        // strip of several hundred megabytes.
+        // DNG files open via `Raw::develop`, which keeps `CameraImage::pixels` in
+        // stored sensor orientation and records any turn in `Metadata::flip`.
+        // Keep the raw samples in that same unoriented grid so dust map indices
+        // match `CameraImage::pixels` and `ImageFrame` handles orientation once.
+        let mut samples: Vec<u16> = Vec::with_capacity(expected / 2);
+        // Read 16 MiB at a time, a look at `cancel` between, and turned into
+        // samples as read: a scan is often one strip of several hundred megabytes,
+        // and its bytes are never held whole beside its samples. A strip is whole
+        // rows of 16-bit samples, so each read is whole samples.
         const READ: usize = 1 << 24;
+        let mut bytes = vec![0u8; READ];
         for (&offset, &count) in offsets.iter().zip(&counts) {
             file.seek(SeekFrom::Start(offset))?;
             let mut left = count as usize;
             while left > 0 {
                 cancel.check("Reading cancelled")?;
-                let start = bytes.len();
                 let len = left.min(READ);
-                bytes.resize(start + len, 0);
-                file.read_exact(&mut bytes[start..])
+                file.read_exact(&mut bytes[..len])
                     .context("the raw image is cut off")?;
+                samples.extend(
+                    bytes[..len]
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|b| match raw.little {
+                            true => u16::from_le_bytes(*b),
+                            false => u16::from_be_bytes(*b),
+                        }),
+                );
                 left -= len;
             }
         }
-        cancel.check("Reading cancelled")?;
-        // DNG files open via `Raw::develop`, which keeps `CameraImage::pixels` in
-        // stored sensor orientation and records any turn in `Metadata::flip`.
-        // Keep the raw samples in that same unoriented grid so dust map indices
-        // match `CameraImage::pixels` and `ImageFrame` handles orientation once.
-        let samples: Vec<u16> = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|b| match raw.little {
-                true => u16::from_le_bytes(*b),
-                false => u16::from_be_bytes(*b),
-            })
-            .collect();
         cancel.check("Reading cancelled")?;
         Ok(Some(ScannerSamples {
             width: width as u32,
@@ -497,7 +505,7 @@ mod dng {
         /// The ImageWidth of the directory `locate` takes the samples from.
         fn located(dirs: &[Dir]) -> Option<u32> {
             let file = dng(dirs);
-            match locate(file.path()).unwrap() {
+            match locate(File::open(file.path()).unwrap()).unwrap() {
                 Located::Raw(raw) => {
                     let mut tiff = Tiff::open(std::fs::File::open(file.path()).unwrap(), 0)?;
                     let width = tiff.numbers(raw.entries.get(&WIDTH)?)?;
@@ -618,12 +626,17 @@ mod dng {
         fn strips_must_hold_their_own_rows() {
             let read = |rows, counts: &[u32]| {
                 let file = linear_dng(rows, counts);
-                let Located::Raw(raw) = locate(file.path()).unwrap() else {
+                let Located::Raw(raw) = locate(File::open(file.path()).unwrap()).unwrap() else {
                     panic!("the file's raw image is LinearRaw");
                 };
-                read(file.path(), raw, String::new(), Cancel::NEVER)
-                    .unwrap()
-                    .map(|scan| scan.samples)
+                read(
+                    File::open(file.path()).unwrap(),
+                    raw,
+                    String::new(),
+                    Cancel::NEVER,
+                )
+                .unwrap()
+                .map(|scan| scan.samples)
             };
             let all: Vec<u16> = (0..16).collect();
             assert_eq!(read(None, &[32]), Some(all.clone()));
@@ -653,16 +666,17 @@ mod dng {
         #[test]
         fn a_silverfast_dng_with_its_raw_image_first_is_within_contract() {
             let file = linear_dng_with(None, &[32], silverfast_tags());
-            let scan = super::super::read_contract(file.path(), Cancel::NEVER)
-                .unwrap()
-                .expect("a SilverFast linear negative");
+            let scan =
+                super::super::read_contract(&File::open(file.path()).unwrap(), Cancel::NEVER)
+                    .unwrap()
+                    .expect("a SilverFast linear negative");
             assert_eq!((scan.width, scan.height, scan.channels), (4, 4, 1));
             assert_eq!(scan.samples, (0..16).collect::<Vec<u16>>());
             assert!(scan.software.starts_with("SilverFast"));
             // Without SilverFast's tags it is nobody's contract.
             let plain = linear_dng(None, &[32]);
             assert!(
-                super::super::read_contract(plain.path(), Cancel::NEVER)
+                super::super::read_contract(&File::open(plain.path()).unwrap(), Cancel::NEVER)
                     .unwrap()
                     .is_none()
             );
@@ -679,7 +693,7 @@ mod dng {
                 tags.push((list, 7, 4, vec![0, 0, 0, 0]));
                 let file = linear_dng_with(None, &[32], tags);
                 assert!(
-                    super::super::read_contract(file.path(), Cancel::NEVER)
+                    super::super::read_contract(&File::open(file.path()).unwrap(), Cancel::NEVER)
                         .unwrap()
                         .is_none(),
                     "OpcodeList tag {list}"
@@ -692,7 +706,10 @@ mod dng {
         fn a_cancelled_read_returns_no_samples() {
             let file = linear_dng_with(None, &[32], silverfast_tags());
             let flag = std::sync::atomic::AtomicBool::new(true);
-            assert!(super::super::read_contract(file.path(), Cancel::new(&flag)).is_err());
+            assert!(
+                super::super::read_contract(&File::open(file.path()).unwrap(), Cancel::new(&flag))
+                    .is_err()
+            );
         }
 
         /// IFD0's SubIFDs are A and B, and A's is C: the RAW reader visits IFD0,
@@ -813,7 +830,7 @@ mod tests {
         for big in [false, true] {
             let file = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
             declared_scan::<Gray16>(&file, big);
-            let grey = read_contract(file.path(), Cancel::NEVER)
+            let grey = read_contract(&File::open(file.path()).unwrap(), Cancel::NEVER)
                 .unwrap()
                 .unwrap_or_else(|| panic!("grayscale, BigTIFF {big}"));
             assert_eq!((grey.width, grey.height, grey.channels), (3, 2, 1));
@@ -821,7 +838,7 @@ mod tests {
 
             let file = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
             declared_scan::<RGB16>(&file, big);
-            let rgb = read_contract(file.path(), Cancel::NEVER)
+            let rgb = read_contract(&File::open(file.path()).unwrap(), Cancel::NEVER)
                 .unwrap()
                 .unwrap_or_else(|| panic!("RGB, BigTIFF {big}"));
             assert_eq!((rgb.width, rgb.height, rgb.channels), (1, 2, 3));
@@ -866,14 +883,14 @@ mod tests {
     #[test]
     fn an_inverted_grayscale_scan_is_not_within_contract() {
         let black_is_zero = grey_scan(1);
-        let read = read_contract(black_is_zero.path(), Cancel::NEVER)
+        let read = read_contract(&File::open(black_is_zero.path()).unwrap(), Cancel::NEVER)
             .unwrap()
             .unwrap();
         assert_eq!(read.channels, 1);
         assert_eq!(read.samples, [1000, 2000, 3000, 4000, 5000, 6000]);
         let white_is_zero = grey_scan(0);
         assert!(
-            read_contract(white_is_zero.path(), Cancel::NEVER)
+            read_contract(&File::open(white_is_zero.path()).unwrap(), Cancel::NEVER)
                 .unwrap()
                 .is_none()
         );
@@ -885,15 +902,21 @@ mod tests {
     #[test]
     fn a_mosaic_dngs_preview_is_not_read_as_scanner_samples() {
         let scan = silverfast(false);
-        let read = read_contract(scan.path(), Cancel::NEVER).unwrap().unwrap();
+        let read = read_contract(&File::open(scan.path()).unwrap(), Cancel::NEVER)
+            .unwrap()
+            .unwrap();
         assert_eq!((read.width, read.height, read.channels), (4, 2, 3));
         assert_eq!(read.samples, [30_000; 24]);
 
         let dng = silverfast(true);
         assert!(matches!(
-            dng::locate(dng.path()).unwrap(),
+            dng::locate(File::open(dng.path()).unwrap()).unwrap(),
             dng::Located::NoLinearRaw
         ));
-        assert!(read_contract(dng.path(), Cancel::NEVER).unwrap().is_none());
+        assert!(
+            read_contract(&File::open(dng.path()).unwrap(), Cancel::NEVER)
+                .unwrap()
+                .is_none()
+        );
     }
 }

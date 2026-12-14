@@ -218,22 +218,32 @@ struct PreparedInputs {
 ///
 /// Scanner samples are read from `scan`'s file again, so they count only while
 /// that file is still the one `image` was decoded from: a scan of the same size
-/// written over it meanwhile would put another frame's dust on this photo. A file
-/// that changed, or whose identity can't be read, falls back to `image`'s pixels.
+/// written over it meanwhile would put another frame's dust on this photo. The
+/// file is opened once and its identity read from that handle, before the samples
+/// and after them. A file that changed, or that can't be opened or identified,
+/// falls back to `image`'s pixels.
 fn prepare_inputs(
     scan: Option<&ScanFile>,
     image: &CameraImage,
     cancel: Cancel<'_>,
 ) -> Result<PreparedInputs, String> {
-    let unchanged = |file: &ScanFile| {
-        crate::storage::Identity::read(&file.path).is_ok_and(|now| now == file.decoded_from)
-    };
-    if let Some(file) = scan.filter(|file| unchanged(file)) {
-        match crate::raster::scanner::read_contract(&file.path, cancel) {
+    // The file is opened once and everything is read through that handle, its
+    // identity among it: what is moved onto its path meanwhile is never read.
+    let opened = scan.and_then(|file| Some((file, std::fs::File::open(&file.path).ok()?)));
+    if let Some((file, mut handle)) = opened {
+        let unchanged = |handle: &mut std::fs::File| {
+            crate::storage::Identity::from_file(handle).is_ok_and(|now| now == file.decoded_from)
+        };
+        let samples = match unchanged(&mut handle) {
+            true => crate::raster::scanner::read_contract(&handle, cancel),
+            false => Ok(None),
+        };
+        match samples {
             Err(_) if cancel.is_cancelled() => return Err("Detection cancelled".into()),
             // Asked again once the samples are read: they are the decoded file's
-            // only if it was that file before the read and after it.
-            _ if !unchanged(file) => {}
+            // only if it was that file before the read and after it, and wasn't
+            // written to in between.
+            _ if !unchanged(&mut handle) => {}
             Ok(Some(scan)) if (scan.width, scan.height) == (image.width, image.height) => {
                 if let (Some(model_input), Some(intensity)) = (
                     intensity::rgb_from_samples(&scan.samples, scan.channels),

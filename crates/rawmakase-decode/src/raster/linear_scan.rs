@@ -7,7 +7,19 @@
 //! Only the file's top-level facts count. SilverFast also embeds a snapshot of its
 //! scan settings (`OriginalScanFrame`), which contradicts the file it is in (8 bits,
 //! no HDR and an output gamma of 2.2 inside 16-bit HDR scans), so it is never read.
+use std::fs::File;
 use std::path::Path;
+
+/// `file` again from its start, for the next reader of it. The handle is the same
+/// open file, with one position: its readers take turns, each from the start. A
+/// file read this way stays the one that was opened, whatever is done to its path
+/// meanwhile.
+pub(crate) fn again(file: &File) -> Option<File> {
+    use std::io::Seek;
+    let mut file = file.try_clone().ok()?;
+    file.rewind().ok()?;
+    Some(file)
+}
 
 /// SilverFast's XMP namespace.
 const LSI: &str = "LSI/";
@@ -25,10 +37,10 @@ pub(crate) struct ScanFacts {
     pub(crate) negative: Option<bool>,
 }
 
-/// Top-level SilverFast facts of `path` when its `Software` names SilverFast and
+/// Top-level SilverFast facts of `file` when its `Software` names SilverFast and
 /// it carries no ICC profile tag; `None` otherwise.
-pub(crate) fn scan_facts(path: &Path) -> Option<ScanFacts> {
-    let (software, xmp) = tags(path)?;
+pub(crate) fn scan_facts(file: &File) -> Option<ScanFacts> {
+    let (software, xmp) = tags(file)?;
     if !software.trim_start().starts_with("SilverFast") {
         return None;
     }
@@ -51,33 +63,35 @@ pub(crate) fn scan_facts(path: &Path) -> Option<ScanFacts> {
 /// profile tag at all (even one whose bytes don't read: the file says the profile
 /// describes its samples) isn't one. Its depth and colour are the caller's to check.
 pub(super) fn declared(path: &Path) -> bool {
-    scan_facts(path).is_some_and(|f| f.linear)
+    File::open(path)
+        .ok()
+        .and_then(|file| scan_facts(&file))
+        .is_some_and(|f| f.linear)
 }
 
-/// The first page's `Software` and XMP of the TIFF at `path`, each only when its
+/// The first page's `Software` and XMP of the TIFF in `file`, each only when its
 /// size, read from its entry, is within its limit; `None` too for a page with an ICC
 /// profile tag.
-fn tags(path: &Path) -> Option<(String, Vec<u8>)> {
+fn tags(file: &File) -> Option<(String, Vec<u8>)> {
     use std::io::Read;
     use tiff::tags::Tag;
-    let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let mut magic = [0u8; 4];
-    file.read_exact(&mut magic).ok()?;
+    again(file)?.read_exact(&mut magic).ok()?;
     if ![*b"II*\0", *b"MM\0*", *b"II+\0", *b"MM\0+"].contains(&magic) {
         return None;
     }
     // Read from the entry table itself: `tiff` drops an entry of a field type it
     // doesn't know from the directory it reads, so a malformed profile tag would
     // pass unseen.
-    if lists_tag(path, Tag::IccProfile.to_u16()) != Some(false) {
+    if lists_tag(file, Tag::IccProfile.to_u16()) != Some(false) {
         return None;
     }
-    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let reader = std::io::BufReader::new(again(file)?);
     // `tiff` opens the first page as an image and refuses one it can't decode: a
     // DNG whose IFD0 is the LinearRaw image itself, a photometric interpretation
     // it has no name for. Its two tags are then read from the entry table.
-    let Ok(mut tiff) = tiff::decoder::Decoder::new(file) else {
-        return tags_from_entries(path);
+    let Ok(mut tiff) = tiff::decoder::Decoder::new(reader) else {
+        return tags_from_entries(file);
     };
     let mut page = tiff.image_ifd();
     if page.find_entry(Tag::IccProfile).is_some() {
@@ -105,11 +119,11 @@ fn tags(path: &Path) -> Option<(String, Vec<u8>)> {
 /// [`tags`] read from the first directory's entry table of a classic TIFF, without
 /// opening its image: the same two tags, of the same types, within the same
 /// limits. The caller has refused a page with an ICC profile tag already.
-fn tags_from_entries(path: &Path) -> Option<(String, Vec<u8>)> {
+fn tags_from_entries(file: &File) -> Option<(String, Vec<u8>)> {
     use rawmakase_model::tiff::{Tiff, kind};
     const SOFTWARE: u16 = 305;
     const XMP: u16 = 700;
-    let mut tiff = Tiff::open(std::fs::File::open(path).ok()?, 0)?;
+    let mut tiff = Tiff::open(again(file)?, 0)?;
     let first = tiff.first;
     let ifd = tiff.ifd(first)?;
     let software = ifd
@@ -124,12 +138,12 @@ fn tags_from_entries(path: &Path) -> Option<(String, Vec<u8>)> {
     Some((software.trim_end_matches('\0').to_string(), xmp))
 }
 
-/// Whether the first page's entry table of the TIFF at `path` lists `tag`, whatever
+/// Whether the first page's entry table of the TIFF in `file` lists `tag`, whatever
 /// its field type; `None` when the table can't be read, or is longer than a page's
 /// can be. Classic TIFF and BigTIFF, in either byte order.
-fn lists_tag(path: &Path, tag: u16) -> Option<bool> {
+fn lists_tag(file: &File, tag: u16) -> Option<bool> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut file = std::io::BufReader::new(again(file)?);
     let mut head = [0u8; 16];
     file.read_exact(&mut head[..8]).ok()?;
     let little = match &head[..2] {

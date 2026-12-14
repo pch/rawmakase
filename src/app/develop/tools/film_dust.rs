@@ -518,7 +518,10 @@ impl Editor {
             .film_dust_heal_failed
             .as_ref()
             .is_some_and(|(k, _)| *k == (ir_key, ai_key));
-        if found.is_none() && !failed && !self.preview.task.is_running() {
+        if found.is_some() && failed {
+            // Healed since: the failure recorded for this setting is no longer so.
+            self.core.document.film_dust_heal_failed = None;
+        } else if found.is_none() && !failed && !self.preview.task.is_running() {
             self.heal_film_dust(im, ir_dust, dust, None);
         }
         found
