@@ -222,6 +222,25 @@ impl Catalog {
     pub fn edit_state(&self, id: PhotoId) -> Result<u64> {
         edit_state(&self.db, id)
     }
+    /// The photo's [`Self::edit_state`], its [`Self::edit_record`] and its
+    /// History as stored, to read with [`super::decode_history`], all from
+    /// one state of the catalog: what is built from them is checked against
+    /// that state.
+    pub fn edit_start(
+        &self,
+        id: PhotoId,
+    ) -> Result<(u64, crate::edits::EditRecord, Option<Vec<u8>>)> {
+        self.db.snapshot(|s| {
+            Ok((
+                edit_state(s, id)?,
+                super::edit_records::edit_record(s, id, &self.assets)?,
+                s.read_optional(
+                    sql!("SELECT data FROM develop_history WHERE photo=?"),
+                    &[&id],
+                )?,
+            ))
+        })
+    }
     /// Whether the photo has an edit of its own: a saved recipe or Lightroom
     /// settings. Cheaper than reading either.
     pub fn has_edit(&self, id: PhotoId) -> Result<bool> {

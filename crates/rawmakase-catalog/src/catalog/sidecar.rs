@@ -704,7 +704,7 @@ impl Catalog {
             Vec::new(),
             &Default::default(),
         )
-        .map(|(report, _)| report)
+        .map(|written| written.report)
     }
     /// [`Self::apply_file_metadata`], saving `ready` in the same transaction:
     /// each photo's develop settings as converted, with its History. A
@@ -713,7 +713,7 @@ impl Catalog {
     /// be written. A photo whose [`Self::edit_state`] is no longer its value in
     /// `states` is left as it was too, reported as changed. Also gives each
     /// photo's edit rows the write changed, before and after, as the write
-    /// found and left them: what Undo puts back.
+    /// found and left them: what Undo puts back; and the photos left, by id.
     pub fn apply_file_metadata_with_edits(
         &mut self,
         reads: &[(PhotoId, PathBuf, FileMetadata)],
@@ -722,17 +722,14 @@ impl Catalog {
         deletions: Option<i64>,
         ready: Vec<super::PreparedEdit>,
         states: &std::collections::HashMap<PhotoId, u64>,
-    ) -> Result<(
-        SidecarReport,
-        Vec<(super::EditRowSnapshot, super::EditRowSnapshot)>,
-    )> {
+    ) -> Result<FilesWritten> {
         let prepared: std::collections::HashMap<_, _> = ready
             .into_iter()
             .map(|r| (r.id(), r.into_change()))
             .collect();
         let edited_at = rawmakase_model::time::now_text();
-        let (report, committed, changes) = self.db.write_immediate(|w| {
-            let mut changes = Vec::new();
+        let (written, committed) = self.db.write_immediate(|w| {
+            let mut written = FilesWritten::default();
             let mut report = SidecarReport::default();
             let mut left = std::collections::HashSet::new();
             let mut committed = Vec::new();
@@ -751,6 +748,7 @@ impl Catalog {
                     .is_some_and(|s| super::edits::edit_state(&*w, *id).ok() != Some(*s))
                 {
                     report.changed.push(path.clone());
+                    written.changed.push(*id);
                     left.insert(*id);
                     continue;
                 }
@@ -779,11 +777,14 @@ impl Catalog {
                 match applied {
                     Ok((checked, rows)) => {
                         committed.extend(checked);
-                        changes.extend(rows);
+                        written.changes.extend(rows);
                     }
+                    // A write that ended the transaction ends the read.
+                    Err(e) if w.is_lost() => return Err(e),
                     Err(e) => {
                         own.iter().for_each(|id| _ = assets.remove(id));
                         report.unreadable.push((path.clone(), format!("{e:#}")));
+                        written.failed.push(*id);
                         left.insert(*id);
                     }
                 }
@@ -792,11 +793,24 @@ impl Catalog {
             for (id, location) in locations.iter().filter(|(id, _)| !left.contains(id)) {
                 super::descriptive::fill_location(w, *id, location)?;
             }
-            Ok((report, committed, changes))
+            written.report = report;
+            Ok((written, committed))
         })?;
         committed.iter().for_each(|change| change.committed());
-        Ok((report, changes))
+        Ok(written)
     }
+}
+
+/// What [`Catalog::apply_file_metadata_with_edits`] wrote.
+#[derive(Debug, Default)]
+pub struct FilesWritten {
+    pub report: SidecarReport,
+    /// Each photo's edit rows the write changed, before and after.
+    pub changes: Vec<(super::EditRowSnapshot, super::EditRowSnapshot)>,
+    /// The photos left as they were because their edit changed since.
+    pub changed: Vec<PhotoId>,
+    /// The photos left as they were because they couldn't be written.
+    pub failed: Vec<PhotoId>,
 }
 
 /// Title, caption, creator, copyright, capture time and location from the XMP

@@ -261,7 +261,7 @@ pub(super) fn decode(data: &[u8], source: &dyn AssetSource) -> Result<Option<Sav
     recipe_assets::reading(source, utf8, || parse(&text))
 }
 
-/// A History as [`Catalog::history_data`] gives it, read on any thread with its
+/// A History as [`Catalog::edit_start`] gives it, read on any thread with its
 /// references resolved through `source` ([`Catalog::asset_source`]).
 pub fn decode_history(data: &[u8], source: &dyn AssetSource) -> StoredHistory {
     stored(decode(data, source))
@@ -294,13 +294,5 @@ impl Catalog {
         };
         let source = super::recipe_assets::ReadsSource(&self.db);
         stored(decode(&data, &source))
-    }
-    /// The photo's History as stored, unread, to read with [`decode_history`] and
-    /// to tell whether it changed since.
-    pub fn history_data(&self, id: PhotoId) -> Result<Option<Vec<u8>>> {
-        self.db.read_optional(
-            sql!("SELECT data FROM develop_history WHERE photo=?"),
-            &[&id],
-        )
     }
 }

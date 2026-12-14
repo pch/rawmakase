@@ -54,7 +54,7 @@ impl<T: Send + 'static> Reader<T> {
         photos: Vec<(PhotoId, PathBuf)>,
         wake: Wake,
         workers: usize,
-        read: impl Fn(&Path, rawmakase_cancel::Cancel<'_>) -> T + Send + Sync + 'static,
+        read: impl Fn(PhotoId, &Path, rawmakase_cancel::Cancel<'_>) -> T + Send + Sync + 'static,
     ) -> Self {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -75,14 +75,14 @@ impl<T: Send + 'static> Reader<T> {
                                     break;
                                 }
                                 let i = next.fetch_add(1, Ordering::Relaxed);
-                                let Some((_, path)) = batch.get(i) else {
+                                let Some((id, path)) = batch.get(i) else {
                                     break;
                                 };
                                 // A read that panics loses its own photo, not
                                 // its batch's.
                                 let value =
                                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                        read(path, rawmakase_cancel::Cancel::new(&cancelled))
+                                        read(*id, path, rawmakase_cancel::Cancel::new(&cancelled))
                                     }));
                                 *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = value.ok();
                             }
@@ -133,7 +133,7 @@ mod tests {
         let photos: Vec<_> = (0..70)
             .map(|n| (PhotoId(n), PathBuf::from(format!("{n}.nef"))))
             .collect();
-        let reader = Reader::start_parallel(photos, Arc::new(|| {}), 4, |path, _| {
+        let reader = Reader::start_parallel(photos, Arc::new(|| {}), 4, |_, path, _| {
             assert_ne!(path, Path::new("5.nef"), "unreadable");
             path.to_path_buf()
         });
@@ -168,7 +168,7 @@ mod tests {
             Mutex::new(go_rx),
             Mutex::new(calls_tx),
         );
-        let reader = Reader::start_parallel(photos, Arc::new(|| {}), 1, move |path, cancel| {
+        let reader = Reader::start_parallel(photos, Arc::new(|| {}), 1, move |_, path, cancel| {
             let _ = started_tx.lock().unwrap().send(());
             let _ = go_rx.lock().unwrap().recv();
             let _ = calls_tx.lock().unwrap().send(cancel.is_cancelled());

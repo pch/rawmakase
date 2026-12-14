@@ -1011,17 +1011,19 @@ fn a_read_rolled_back_for_one_photo_stores_its_profile_for_the_next() -> Result<
          BEGIN SELECT RAISE(ABORT, 'refused'); END;",
         f.photos[0].0.0
     ))?;
-    let (report, _) = cat.apply_file_metadata_with_edits(
-        &reads,
-        &[],
-        Merge::Overwrite,
-        None,
-        edits
-            .iter()
-            .map(crate::catalog::PreparedEdit::new)
-            .collect::<Result<_>>()?,
-        &Default::default(),
-    )?;
+    let report = cat
+        .apply_file_metadata_with_edits(
+            &reads,
+            &[],
+            Merge::Overwrite,
+            None,
+            edits
+                .iter()
+                .map(crate::catalog::PreparedEdit::new)
+                .collect::<Result<_>>()?,
+            &Default::default(),
+        )?
+        .report;
     assert_eq!(report.unreadable.len(), 1);
     recipe_assets::clear_cache();
     let (second, file) = &f.photos[1];
@@ -1087,7 +1089,9 @@ fn a_read_leaves_a_photo_edited_since_its_edit_was_prepared() -> Result<()> {
     ]
     .into();
     let before = cat.edit_row_snapshots(&[first, second, third])?;
-    let (report, changes) = cat.apply_file_metadata_with_edits(
+    let FilesWritten {
+        report, changes, ..
+    } = cat.apply_file_metadata_with_edits(
         &reads,
         &[],
         Merge::Overwrite,
@@ -1150,17 +1154,19 @@ fn undoing_a_read_keeps_an_edit_saved_since() -> Result<()> {
         .iter()
         .map(|(id, file)| (*id, file.clone(), FileMetadata::default()))
         .collect();
-    let (_, changes) = cat.apply_file_metadata_with_edits(
-        &reads,
-        &[],
-        Merge::Overwrite,
-        None,
-        edits
-            .iter()
-            .map(crate::catalog::PreparedEdit::new)
-            .collect::<Result<_>>()?,
-        &Default::default(),
-    )?;
+    let changes = cat
+        .apply_file_metadata_with_edits(
+            &reads,
+            &[],
+            Merge::Overwrite,
+            None,
+            edits
+                .iter()
+                .map(crate::catalog::PreparedEdit::new)
+                .collect::<Result<_>>()?,
+            &Default::default(),
+        )?
+        .changes;
     assert_eq!(changes.len(), 2);
     // Another window saves the first photo after the read.
     let (first, file) = &f.photos[0];

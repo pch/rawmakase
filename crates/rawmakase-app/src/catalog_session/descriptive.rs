@@ -126,12 +126,14 @@ impl CatalogSession {
         other: &[MetadataSnapshot],
         ratings: &[(PhotoId, i32, i32, String)],
     ) -> Result<()> {
-        self.restore_descriptive_with_edits(values, other, ratings, &[], &[])
-            .map(|_| ())
+        self.restore_descriptive_with_edits(values, other, ratings, &[], &[])?
+            .listed
     }
     /// [`Self::restore_descriptive`], also restoring raw edit rows in the same
     /// transaction when Read Metadata from Files replaced develop settings,
-    /// while they are still `expected`. Returns the photos whose edits were left.
+    /// while they are still `expected`. Gives the photos whose edits were
+    /// left; what was put back stays when the ratings can't be set or the
+    /// photos listed again.
     pub(crate) fn restore_descriptive_with_edits(
         &mut self,
         values: &[MetadataSnapshot],
@@ -139,23 +141,28 @@ impl CatalogSession {
         ratings: &[(PhotoId, i32, i32, String)],
         edits: &[EditRowSnapshot],
         expected: &[EditRowSnapshot],
-    ) -> Result<Vec<PhotoId>> {
+    ) -> Result<Committed<Vec<PhotoId>>> {
         self.changed();
         let left = self
             .catalog
             .restore_metadata_with_edits(values, other, edits, expected)?;
         self.note_sidecar_dirty();
-        if !ratings.is_empty() {
-            self.set_ratings(ratings)?;
-        }
         let mut ids: Vec<PhotoId> = values.iter().map(|s| s.photo).collect();
         for edit in edits {
             if !ids.contains(&edit.photo) {
                 ids.push(edit.photo);
             }
         }
-        self.refresh_photos(&ids)?;
-        Ok(left)
+        let listed = (|| {
+            if !ratings.is_empty() {
+                self.set_ratings(ratings)?;
+            }
+            self.refresh_photos(&ids)
+        })();
+        Ok(Committed {
+            value: left,
+            listed,
+        })
     }
     /// Makes `edit` to the Keyword List; an error means nothing changed.
     /// Every photo that had a keyword the change touched is listed again.
@@ -222,12 +229,15 @@ impl CatalogSession {
             Vec::new(),
             &Default::default(),
         )
-        .map(|(report, _)| report)
+        .and_then(|written| {
+            written.listed?;
+            Ok(written.value.report)
+        })
     }
     /// [`Self::apply_file_metadata`], saving `ready`, the photos' develop
     /// settings as converted with their History, in the same transaction
-    /// ([`crate::catalog::Catalog::apply_file_metadata_with_edits`]), and the
-    /// edit rows it changed, before and after.
+    /// ([`crate::catalog::Catalog::apply_file_metadata_with_edits`]). What
+    /// was written stays written when the photos can't be listed again.
     pub(crate) fn apply_file_metadata_with_edits(
         &mut self,
         ids: &[PhotoId],
@@ -236,15 +246,9 @@ impl CatalogSession {
         deletions: i64,
         ready: Vec<crate::catalog::PreparedEdit>,
         states: &std::collections::HashMap<PhotoId, u64>,
-    ) -> Result<(
-        SidecarReport,
-        Vec<(
-            crate::catalog::EditRowSnapshot,
-            crate::catalog::EditRowSnapshot,
-        )>,
-    )> {
+    ) -> Result<Committed<crate::catalog::FilesWritten>> {
         self.changed();
-        let written = self.catalog.apply_file_metadata_with_edits(
+        let value = self.catalog.apply_file_metadata_with_edits(
             read,
             locations,
             Merge::Overwrite,
@@ -252,8 +256,10 @@ impl CatalogSession {
             ready,
             states,
         )?;
-        self.refresh_photos(ids)?;
-        Ok(written)
+        Ok(Committed {
+            value,
+            listed: self.refresh_photos(ids),
+        })
     }
     /// Names virtual copy `id` `name`, trimmed, in the catalog and the lists.
     pub fn rename_copy(&mut self, id: PhotoId, name: &str) -> Result<()> {

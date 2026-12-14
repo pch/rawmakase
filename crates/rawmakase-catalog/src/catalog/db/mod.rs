@@ -736,6 +736,13 @@ impl Write<'_> {
         Row { row }.get(0)
     }
 
+    /// Whether this transaction has ended under it: SQLite rolls the whole
+    /// transaction back on some errors (a full disk), and what is written
+    /// after that is no longer part of it.
+    pub(in crate::catalog) fn is_lost(&self) -> bool {
+        self.db.is_autocommit()
+    }
+
     /// Runs `f` so that its writes are kept only if it succeeds; the rest
     /// of this transaction goes on either way.
     pub(in crate::catalog) fn savepoint<R>(

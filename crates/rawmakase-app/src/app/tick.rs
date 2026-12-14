@@ -1134,6 +1134,197 @@ mod tests {
     /// A read's Undo leaves a photo the read skipped, its rating too: rated in
     /// another window while its file was read, it keeps that rating. A photo
     /// read in part is listed as such, not as left.
+    /// Undo of a read puts back only what the read changed, and Redo leaves a
+    /// photo whose edit the Undo left.
+    #[test]
+    fn a_reads_undo_and_redo_touch_only_what_it_changed() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = std::fs::canonicalize(dir.path())?.join("photos");
+        std::fs::create_dir(&photos)?;
+        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let path = photos.join("a.dng");
+        std::fs::copy(&chart, &path)?;
+        std::fs::write(
+            photos.join("a.xmp"),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                        xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                        xmp:Rating="2" crs:HasSettings="True" crs:Exposure2012="+0.50"/>
+                </rdf:RDF>
+            </x:xmpmeta>"#,
+        )?;
+        let catalog_path = dir.path().join("undo-redo.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+        let (mut core, _) = headless_core(Instant::now());
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
+        core.replace_library_core(lib);
+        let a = core.library.as_ref().unwrap().session.photos()[0].id;
+        let read = |core: &mut AppCore| -> anyhow::Result<crate::app::shell::undo_log::Command> {
+            let library = core.library.as_mut().unwrap();
+            let _ = library.take_descriptive_done();
+            library.read_metadata_from_files(&[a], Default::default(), Default::default())?;
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while library.reread.is_some() {
+                assert!(Instant::now() < deadline, "reread did not finish");
+                library.poll_reread();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut done = library.take_descriptive_done();
+            assert_eq!(done.len(), 1);
+            Ok(crate::app::shell::undo_log::Command::Descriptive(Box::new(
+                done.remove(0),
+            )))
+        };
+        let rating = |core: &AppCore| core.library.as_ref().unwrap().photo(a).unwrap().rating;
+        let exposure = |core: &AppCore| {
+            core.library
+                .as_ref()
+                .unwrap()
+                .session
+                .catalog()
+                .load_edit(a, &path)
+                .unwrap()
+                .unwrap()
+                .recipe
+                .exposure
+        };
+        read(&mut core)?;
+        assert_eq!(rating(&core), 2);
+
+        // Read again unchanged, then rated elsewhere: Undo leaves the rating.
+        let mut command = read(&mut core)?;
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests()
+            .db_for_tests()
+            .execute("UPDATE photos SET rating=4 WHERE id=?", [a.0])?;
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .refresh_photos(&[a])?;
+        let _ = core.apply_core_command(&mut command, false);
+        assert_eq!(rating(&core), 4);
+
+        // Read, then edited elsewhere: Undo leaves the edit. Put back as it
+        // was before the read, Redo leaves it too: the Undo didn't take it back.
+        let mut command = read(&mut core)?;
+        let crate::app::shell::undo_log::Command::Descriptive(change) = &command else {
+            unreachable!()
+        };
+        let before = change.edits_before.clone();
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests()
+            .save_edit(
+                a,
+                &path,
+                &crate::storage::Identity::read(&path)?,
+                &crate::model::recipe::Recipe {
+                    exposure: 2.,
+                    ..Default::default()
+                },
+                &Default::default(),
+                crate::catalog::HistoryUpdate::Keep,
+            )?;
+        let _ = core.apply_core_command(&mut command, false);
+        assert_eq!(exposure(&core), 2.);
+        core.library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests()
+            .restore_metadata_with_edits(&[], &[], &before, &[])?;
+        let steps = |core: &AppCore| {
+            core.library
+                .as_ref()
+                .unwrap()
+                .session
+                .catalog()
+                .load_history(a)
+                .readable()
+                .unwrap()
+                .unwrap()
+                .steps
+                .len()
+        };
+        let restored = steps(&core);
+        let _ = core.apply_core_command(&mut command, true);
+        assert_eq!(steps(&core), restored);
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(())
+    }
+
+    /// Two photos whose folders were located at the same directory are read
+    /// each as itself: each gets its own step, and neither is left out.
+    #[test]
+    fn two_photos_at_one_path_are_each_read() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base = std::fs::canonicalize(dir.path())?;
+        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let sidecar = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                        crs:HasSettings="True" crs:Exposure2012="+0.50"/>
+                </rdf:RDF>
+            </x:xmpmeta>"#;
+        let (x, y) = (base.join("x"), base.join("y"));
+        let catalog_path = base.join("one-path.rawmakase");
+        let mut catalog = Catalog::create(&catalog_path)?;
+        for folder in [&x, &y] {
+            std::fs::create_dir(folder)?;
+            std::fs::copy(&chart, folder.join("keep.dng"))?;
+            std::fs::write(folder.join("keep.xmp"), sidecar)?;
+            catalog.add_folder(folder)?;
+        }
+        let y_root = catalog
+            .roots()?
+            .into_iter()
+            .find(|r| std::path::Path::new(&r.1) == y)
+            .unwrap()
+            .0;
+        catalog.relink_root(y_root, &x)?;
+        drop(catalog);
+        let (mut core, _) = headless_core(Instant::now());
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
+        core.replace_library_core(lib);
+        let library = core.library.as_mut().unwrap();
+        let ids: Vec<_> = library.session.photos().iter().map(|p| p.id).collect();
+        assert_eq!(ids.len(), 2);
+        library.read_metadata_from_files(&ids, Default::default(), Default::default())?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while library.reread.is_some() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            library.poll_reread();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(library.take_reread_left_out(), Default::default());
+        for id in ids {
+            let saved = library
+                .session
+                .catalog()
+                .load_history(id)
+                .readable()?
+                .unwrap();
+            let last = saved.steps.last().unwrap();
+            assert_eq!(
+                (last.name.as_str(), last.recipe.exposure),
+                ("From Metadata", 0.5)
+            );
+        }
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(())
+    }
+
     #[test]
     fn a_reads_undo_leaves_the_photos_it_skipped() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1196,7 +1387,9 @@ mod tests {
             library.photo(id).unwrap().rating
         };
         library.read_metadata_from_files(&[a, b, c], Default::default(), Default::default())?;
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !library.poll_reread_batch() {
+            assert!(Instant::now() < deadline, "files were not read");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         // Another window rates a while its file is read.
@@ -1205,7 +1398,9 @@ mod tests {
             .catalog_mut_for_tests()
             .db_for_tests()
             .execute("UPDATE photos SET rating=5 WHERE id=?", [a.0])?;
+        let deadline = Instant::now() + Duration::from_secs(30);
         while library.reread.is_some() {
+            assert!(Instant::now() < deadline, "reread did not finish");
             library.poll_reread();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -1245,7 +1440,9 @@ mod tests {
             ))?;
         std::fs::write(photos.join("b.xmp"), sidecar(r#"xmp:Rating="1""#, ""))?;
         library.read_metadata_from_files(&[b], Default::default(), Default::default())?;
+        let deadline = Instant::now() + Duration::from_secs(30);
         while library.reread.is_some() {
+            assert!(Instant::now() < deadline, "reread did not finish");
             library.poll_reread();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }

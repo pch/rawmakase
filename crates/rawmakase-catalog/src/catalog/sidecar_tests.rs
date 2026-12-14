@@ -1188,14 +1188,16 @@ fn read_metadata_writes_converted_edits_with_the_read() -> Result<()> {
     // It is refused as it is prepared, before the write: the read leaves
     // that photo out.
     assert!(crate::catalog::PreparedEdit::new(&edits[1]).is_err());
-    let (report, _) = cat.apply_file_metadata_with_edits(
-        &reads[..1],
-        &[],
-        Merge::Overwrite,
-        None,
-        vec![crate::catalog::PreparedEdit::new(&edits[0])?],
-        &Default::default(),
-    )?;
+    let report = cat
+        .apply_file_metadata_with_edits(
+            &reads[..1],
+            &[],
+            Merge::Overwrite,
+            None,
+            vec![crate::catalog::PreparedEdit::new(&edits[0])?],
+            &Default::default(),
+        )?
+        .report;
 
     assert_eq!(cat.load_edit(ids[0], &nefs[0])?.unwrap().recipe, read);
     assert_eq!(cat.load_history(ids[0]).readable()?, Some(with_step));

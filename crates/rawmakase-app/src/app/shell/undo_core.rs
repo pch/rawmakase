@@ -247,16 +247,33 @@ impl AppCore {
                 };
                 let edited_ids: Vec<PhotoId> = edits.iter().map(|e| e.photo).collect();
                 let mut left = Vec::new();
+                let mut listed = Ok(());
                 let outcome =
                     self.apply_library_core(verb, &change.summary, place, None, |library| {
-                        left = library.restore_descriptive_with_edits(
+                        let restored = library.restore_descriptive_with_edits(
                             values, other, ratings, edits, expected,
                         )?;
+                        left = restored.value;
+                        listed = restored.listed;
                         Ok(())
                     });
-                // Undo applied only in part says so until dismissed, with the
-                // photos it left.
-                if !left.is_empty()
+                // A photo whose edit was left is no part of the command from
+                // then on: Redo, or Undo again, leaves it too.
+                change.edits_before.retain(|e| !left.contains(&e.photo));
+                change.edits_after.retain(|e| !left.contains(&e.photo));
+                // Undo applied only in part, or not shown, says so until
+                // dismissed, with the photos it left.
+                let mut problems = Vec::new();
+                if !left.is_empty() {
+                    problems.push(format!(
+                        "Develop edits of {} left as they are",
+                        crate::app::formatting::plural(left.len(), "photo", "photos")
+                    ));
+                }
+                if let Err(e) = &listed {
+                    problems.push(format!("the catalog could not be read again: {e:#}"));
+                }
+                if !problems.is_empty()
                     && let Some(library) = &self.library
                 {
                     let paths: Vec<String> = left
@@ -265,11 +282,7 @@ impl AppCore {
                         .map(|p| format!("{}: edited since; its edit is kept", p.path.display()))
                         .collect();
                     self.messages.fail_with_detail(
-                        format!(
-                            "{verb} {} · Develop edits of {} left as they are",
-                            change.summary,
-                            crate::app::formatting::plural(left.len(), "photo", "photos")
-                        ),
+                        format!("{verb} {} · {}", change.summary, problems.join(" · ")),
                         paths.join("\n"),
                     );
                 }

@@ -842,8 +842,9 @@ fn read_metadata_edits_serialize_with_concurrent_writer() -> Result<()> {
         "the read's write must wait for the lock: {:?}",
         result.as_ref().err()
     );
-    let (report, _) = result?;
-    assert_eq!(report.changed, [photos[0].1.clone()]);
+    let written = result?;
+    assert_eq!(written.report.changed, [photos[0].1.clone()]);
+    assert_eq!(written.changed, [a]);
     let check = Catalog::open(&catalog_path)?;
     let exposure = |id, file: &Path| -> Result<f32> {
         Ok(check.load_edit(id, file)?.unwrap().recipe.exposure)
@@ -884,5 +885,49 @@ fn undoing_a_read_serializes_with_concurrent_writer() -> Result<()> {
     assert_eq!(result?, [a]);
     let check = Catalog::open(&catalog_path)?;
     assert_eq!(check.load_edit(a, &file_a)?.unwrap().recipe.exposure, 2.5);
+    Ok(())
+}
+
+/// A photo whose write ends the whole transaction (a full disk, say) stops
+/// the read: the photos after it are not written outside the transaction.
+#[test]
+fn a_read_whose_transaction_is_lost_writes_nothing_more() -> Result<()> {
+    let (_dir, catalog_path, _folder, photos) = catalog(&["a.ARW", "b.ARW"])?;
+    let (a, file_a) = photos[0].clone();
+    let (b, file_b) = photos[1].clone();
+    let mut cat = Catalog::open(&catalog_path)?;
+    cat.db_for_tests().execute_batch(&format!(
+        "CREATE TEMP TRIGGER lost BEFORE UPDATE ON photos WHEN NEW.id = {}
+         BEGIN SELECT RAISE(ROLLBACK, 'disk full'); END;",
+        a.0
+    ))?;
+    let rated = |rating: i32| FileMetadata {
+        descriptive: crate::xmp::descriptive::Read {
+            rating: Some(rating),
+            ..Default::default()
+        },
+        develop: None,
+    };
+    let reads = vec![(a, file_a, rated(3)), (b, file_b, rated(4))];
+    let written = cat.apply_file_metadata_with_edits(
+        &reads,
+        &[],
+        Merge::Overwrite,
+        None,
+        Vec::new(),
+        &Default::default(),
+    );
+    assert!(written.is_err());
+    let check = Catalog::open(&catalog_path)?;
+    let rating = |id: PhotoId| {
+        check
+            .photos()
+            .unwrap()
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .rating
+    };
+    assert_eq!((rating(a), rating(b)), (0, 0));
     Ok(())
 }
