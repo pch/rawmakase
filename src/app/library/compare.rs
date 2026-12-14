@@ -1436,9 +1436,9 @@ impl<
     /// The side whose photo the parked loupe shows, in the two `panes`,
     /// over which it moves in `room`. With Stay in Place alone, the one
     /// whose half its glass is in, the gap between them split down the
-    /// middle. With Track Pointer or Track Eyes, the one the pointer is on,
-    /// unless it is on the loupe; with the pointer on neither, the one it
-    /// was last on, or the active photo since that last changed.
+    /// middle. With Track Pointer or Track Eyes, the one whose photo the
+    /// pointer is on, unless it is on the loupe; with the pointer on neither,
+    /// the one it was last on, or the active photo since that last changed.
     fn compare_parked_side(
         &mut self,
         ui: &egui::Ui,
@@ -1460,6 +1460,10 @@ impl<
         // A pane with no photo, as with nothing else to compare, has nothing
         // to track: the loupe keeps showing the photo it showed.
         let shown = [compare.select.is_some(), compare.candidate.is_some()];
+        // The pointer is on a photo where it was last seen, or for one that is
+        // loading, the last one's place: on its pane's margin, it is on
+        // neither photo, as in Develop.
+        let seen = [compare.panes[0].seen, compare.panes[1].seen];
         let (kept, active, loupe) = &mut compare.parked;
         if *active != compare.active {
             *active = compare.active;
@@ -1471,8 +1475,10 @@ impl<
             .filter(|p| !loupe.is_some_and(|l| l.contains(*p)));
         if let Some(side) = pointer.and_then(|p| {
             [Side::Select, Side::Candidate].into_iter().find(|side| {
-                let pane = panes[side.index()];
-                shown[side.index()] && pane.contains(p) && ui.rect_contains_pointer(pane)
+                let i = side.index();
+                shown[i]
+                    && seen[i].is_some_and(|seen| seen.contains(p))
+                    && ui.rect_contains_pointer(panes[i])
             })
         }) {
             *kept = side;

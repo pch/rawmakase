@@ -2213,6 +2213,21 @@ impl Editor {
         self.view.develop_magnifier.scale =
             (pane != DevelopPane::After).then_some((pane, photo, scale));
     }
+    /// Keeps the recorded scale of the Before or Reference pane last
+    /// magnified current while the pointer is off it. Its Fit scale moves with
+    /// the window, the Before/After layout, the Reference divider and the
+    /// Reference photo, and [`Self::magnifier_view`] names the toolbar's level
+    /// by it. While that pane isn't drawn, as while a replacement Reference
+    /// photo decodes, the last scale stands.
+    fn refresh_develop_magnifier_scale(&mut self, panes: [Option<&DevelopPaneInfo>; 3]) {
+        let Some((pane, photo, scale)) = &mut self.view.develop_magnifier.scale else {
+            return;
+        };
+        if let Some(info) = panes.into_iter().flatten().find(|i| i.pane == *pane) {
+            *photo = info.photo_id;
+            *scale = info.scale;
+        }
+    }
     /// Draws the magnifier over Develop's photos (the edit, Before in
     /// Before/After views, and Reference in Reference View) when it is on and
     /// either parked or the pointer is over a photo, and asks for its regions.
@@ -2229,6 +2244,7 @@ impl Editor {
             Some(vp) => self.main_pane_infos(vp, ppp),
             None => (None, None),
         };
+        self.refresh_develop_magnifier_scale([after.as_ref(), before.as_ref(), reference.as_ref()]);
         if self.view.magnifier.follows() {
             self.view.develop_magnifier.loupe = None;
             if reference.as_ref().is_some_and(|r| r.dragged) {
@@ -2394,6 +2410,7 @@ impl Editor {
         let ppp = ui.ctx().pixels_per_point();
         let minimap = self.view.minimap.corner;
         let reference = self.reference_pane_info(ppp);
+        self.refresh_develop_magnifier_scale([None, None, reference.as_ref()]);
         if self.view.magnifier.follows() {
             self.view.develop_magnifier.loupe = None;
             if let Some(ref_info) = &reference {
@@ -2579,6 +2596,20 @@ impl Editor {
                     self.view.compare,
                     crate::app::develop::before_after::Compare::CameraThumbnail
                 ));
+        // The filmstrip's point is on the open photo. With no pane of it to
+        // sample, the loupe waits or stays empty rather than showing that
+        // point on Reference.
+        if strip_point.is_some() && after.is_none() {
+            let people = self.magnifier_offers_eyes();
+            let drawn = if main_waiting {
+                self.view.magnifier.wait(ui, room, minimap, people)
+            } else {
+                self.view.develop_magnifier.scale = None;
+                self.view.magnifier.empty(ui, room, minimap, people)
+            };
+            self.view.develop_magnifier.loupe = drawn.map(|p| p.bounds());
+            return;
+        }
         if strip_point.is_none() && self.view.magnifier.shows_under_glass() {
             let centre = self.view.magnifier.parked_centre(room, minimap);
             let loaded_dist = selectable
@@ -6362,6 +6393,225 @@ mod tests {
                 },
             );
         }
+    }
+
+    #[test]
+    fn follow_pointer_fit_scale_updates_on_resize_for_reference_and_before() {
+        use crate::app::develop::before_after::{Axis, Compare};
+        let ctx = egui::Context::default();
+        let make_image = |w: u32, h: u32| {
+            Arc::new(CameraImage {
+                recovered: Default::default(),
+                width: w,
+                height: h,
+                pixels: vec![[0.4; 3]; (w * h) as usize].into(),
+                metadata: Metadata {
+                    width: w,
+                    height: h,
+                    wb: [1.; 3],
+                    ..Default::default()
+                },
+                fast: false,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+                infrared: Default::default(),
+            })
+        };
+
+        // Reference at Fit: hover Reference, move off to toolbar, resize window.
+        let mut editor = developing(&ctx);
+        editor.core.document.set_image(make_image(2000, 1500));
+        editor.show_reference(
+            crate::catalog::PhotoId(77),
+            make_image(2000, 1500),
+            Recipe::default(),
+        );
+        editor.view.magnifier.set_mode(Mode::Follow);
+        editor.toggle_magnifier();
+        let frame_ref = |e: &mut Editor, size: Vec2, pos: Pos2| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ui| e.reference_and_viewport_ui(ui),
+            )
+            .textures_delta
+            .clear();
+        };
+        let small = Vec2::new(800., 440.);
+        let large = Vec2::new(1600., 880.);
+        frame_ref(&mut editor, small, Pos2::new(200., 220.));
+        frame_ref(&mut editor, small, Pos2::new(200., 220.));
+        let small_ref_scale = editor.magnifier_view();
+        assert!(
+            small_ref_scale > 0. && small_ref_scale < 0.3,
+            "expected small Fit scale for Reference, got {small_ref_scale}"
+        );
+        // Move pointer off the photo and double the window size.
+        frame_ref(&mut editor, large, Pos2::new(400., 5.));
+        let large_ref_scale = editor.magnifier_view();
+        assert!(
+            large_ref_scale > small_ref_scale * 1.8,
+            "Reference Fit scale must update on resize while pointer is on toolbar: before={small_ref_scale}, after={large_ref_scale}"
+        );
+        // Choosing 8× in the toolbar after resize must still display 8× when
+        // returning to Reference at the new Fit scale.
+        editor
+            .view
+            .magnifier
+            .choose(LEVELS.len() - 1, large_ref_scale);
+        frame_ref(&mut editor, large, Pos2::new(400., 440.));
+        frame_ref(&mut editor, large, Pos2::new(400., 440.));
+        assert_eq!(
+            editor.toolbar_magnifier_level(),
+            8.,
+            "8× chosen after resize must not adapt down on returning to Reference"
+        );
+
+        // Before in SideBySide at Fit: hover Before, move off to toolbar, resize window.
+        let mut editor = developing(&ctx);
+        editor.core.document.set_image(make_image(2000, 1500));
+        {
+            let r = editor.core.document.edit.setup_mut();
+            r.transform.vertical = 0.6;
+            r.constrain_crop = true;
+        }
+        editor.view.compare = Compare::SideBySide(Axis::LeftRight);
+        editor.view.magnifier.set_mode(Mode::Follow);
+        editor.toggle_magnifier();
+        let frame_ba = |e: &mut Editor, size: Vec2, pos: Pos2| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ui| {
+                    e.viewport_ui(ui);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        frame_ba(&mut editor, small, Pos2::new(200., 220.));
+        frame_ba(&mut editor, small, Pos2::new(200., 220.));
+        let small_before_scale = editor.magnifier_view();
+        assert!(
+            small_before_scale > 0. && small_before_scale < 0.3,
+            "expected small Fit scale for Before, got {small_before_scale}"
+        );
+        frame_ba(&mut editor, large, Pos2::new(800., 5.));
+        let large_before_scale = editor.magnifier_view();
+        assert!(
+            large_before_scale > small_before_scale * 1.8,
+            "Before Fit scale must update on resize while pointer is on toolbar: before={small_before_scale}, after={large_before_scale}"
+        );
+    }
+
+    #[test]
+    fn filmstrip_hover_on_camera_thumbnail_active_does_not_magnify_reference() {
+        use crate::app::develop::before_after::Compare;
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().join("photos");
+        std::fs::create_dir(&folder).expect("mkdir");
+        image::RgbImage::from_fn(200, 150, |_, _| image::Rgb([120, 120, 120]))
+            .save(folder.join("active.jpg"))
+            .expect("save active");
+        let cat_path = dir.path().join("library.rawmakase");
+        crate::catalog::Catalog::create(&cat_path)
+            .expect("create catalog")
+            .add_folder(&folder)
+            .expect("add folder");
+        let mut library =
+            crate::app::library::Library::load(&cat_path, ctx.clone()).expect("load library");
+        library.wait_for_availability();
+        let active_photo = library.session.photos()[0].clone();
+        let active_id = active_photo.id;
+        library
+            .cache
+            .insert_thumb(active_photo.path, &image::RgbImage::new(300, 200));
+        library.sync_textures(&ctx);
+
+        let make_image = |v: f32| {
+            Arc::new(CameraImage {
+                recovered: Default::default(),
+                width: 400,
+                height: 300,
+                pixels: vec![[v; 3]; 120_000].into(),
+                metadata: Metadata {
+                    width: 400,
+                    height: 300,
+                    wb: [1.; 3],
+                    ..Default::default()
+                },
+                fast: false,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+                infrared: Default::default(),
+            })
+        };
+
+        let mut editor = developing(&ctx);
+        editor.set_library(library);
+        editor.core.document.catalog_photo = Some(active_id);
+        editor.core.document.set_image(make_image(0.3));
+        let ref_image = make_image(0.8);
+        editor.show_reference(crate::catalog::PhotoId(99), ref_image, Recipe::default());
+        editor.view.compare = Compare::CameraThumbnail;
+        editor.view.magnifier.set_mode(Mode::Parked);
+        editor.view.magnifier.park_at([0.2, 0.5]);
+        editor.toggle_magnifier();
+
+        let size = Vec2::new(900., 600.);
+        let mut strip_point = None;
+        let mut run = |e: &mut Editor, pos: Pos2| {
+            strip_point = None;
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(mut lib) = e.library_host() {
+                        lib.filmstrip_panel(
+                            ui,
+                            Some(active_id),
+                            crate::app::library::Module::Develop,
+                            None,
+                        );
+                        strip_point = lib.hover_lens_point_on(ui, active_id);
+                    }
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        e.reference_and_viewport_ui(ui);
+                    });
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        run(&mut editor, Pos2::new(450., 10.));
+
+        // Hover Active's thumbnail in the filmstrip (bottom-left of the strip).
+        let strip_pos = Pos2::new(70., 545.);
+        editor.preview.magnifier.clear();
+        run(&mut editor, strip_pos);
+        run(&mut editor, strip_pos);
+
+        assert!(
+            strip_point.is_some(),
+            "test setup: pointer at {strip_pos:?} must hover Active in filmstrip"
+        );
+        assert!(
+            editor.preview.magnifier.submitted.is_none(),
+            "hovering Active's filmstrip thumbnail while Active shows CameraThumbnail must not magnify Reference"
+        );
+        assert_eq!(editor.view.develop_magnifier.scale, None);
     }
 }
 

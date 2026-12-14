@@ -8769,6 +8769,94 @@ fn compare_track_pointer_falls_back_when_candidate_disappears() -> Result<()> {
     Ok(())
 }
 
+/// Track Pointer in Compare follows the pointer onto a photo, not onto the
+/// margin of its pane around it, as in Develop.
+#[test]
+fn compare_track_pointer_ignores_a_pane_margin() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    image::RgbImage::new(1500, 1000).save(folder.join("a.jpg"))?;
+    image::RgbImage::new(3000, 2000).save(folder.join("b.jpg"))?;
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let ids = ids_of(&library);
+    library.select(Some(ids[0]));
+    library.open_compare();
+    let mut magnifier = crate::app::view::magnifier::Magnifier::default();
+    magnifier.set_mode(Mode::Track);
+    magnifier.on = true;
+    let mut draw = |library: &mut Library, at: egui::Pos2| {
+        let mut zoom = crate::app::view::navigator::Zoom::default();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events: vec![egui::Event::PointerMoved(at)],
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(
+                    ui,
+                    &mut zoom,
+                    true,
+                    Some(&mut magnifier),
+                    Default::default(),
+                    Default::default(),
+                );
+            },
+        )
+        .textures_delta
+        .clear();
+    };
+    let away = egui::pos2(5., 5.);
+    let started = std::time::Instant::now();
+    while library
+        .ui
+        .compare
+        .panes
+        .iter()
+        .any(|p| p.lens.is_none() || p.regions.full.is_none())
+    {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        library.poll_previews();
+        draw(&mut library, away);
+        for pane in &mut library.ui.compare.panes {
+            pane.regions.wait();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let select = library.ui.compare.panes[0].lens.as_ref().unwrap().at;
+    draw(&mut library, select.center());
+    draw(&mut library, away);
+    assert_eq!(library.ui.compare.parked_side_for_test(), "Select");
+    // Both photos are landscape, side by side in a window taller than
+    // they are at Fit: their panes reach well below them.
+    let photo = library.ui.compare.panes[1].lens.as_ref().unwrap().at;
+    let margin = egui::pos2(photo.center().x, photo.bottom() + 12.);
+    assert!(
+        photo.height() < 500. && margin.y < 700.,
+        "test setup: {margin:?} must be in the candidate pane, off its photo {photo:?}"
+    );
+    draw(&mut library, margin);
+    draw(&mut library, margin);
+    assert_eq!(
+        library.ui.compare.parked_side_for_test(),
+        "Select",
+        "the candidate pane's margin must not switch the tracked photo"
+    );
+    draw(&mut library, photo.center());
+    draw(&mut library, photo.center());
+    assert_eq!(library.ui.compare.parked_side_for_test(), "Candidate");
+    Ok(())
+}
+
 /// With the magnifier on, Compare asks for both RAWs' 1:1 previews of their
 /// edits at Fit, as zooming in does; off, for neither.
 #[test]
