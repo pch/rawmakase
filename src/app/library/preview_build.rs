@@ -551,16 +551,14 @@ impl Editor {
                 self.core.session.demosaic,
             )
         });
+        let info = library.session.catalog().photo_info(id).ok().flatten();
+        let camera = info.as_ref().and_then(|info| info.camera.as_deref());
         let framing = record
             .as_ref()
             .ok()
-            .and_then(|record| stand_in_framing(record, &path));
-        let dimensions = library
-            .session
-            .catalog()
-            .photo_info(id)
-            .ok()
-            .flatten()
+            .and_then(|record| stand_in_framing(record, &path, self.core.raw_defaults(), camera));
+        let dimensions = info
+            .as_ref()
             .and_then(|info| info.dimensions)
             .map(|(w, h)| [w, h]);
         let found = |identity: String, stored| OneToOne {
@@ -720,20 +718,126 @@ pub(in crate::app) fn queued_message(queued: Queued) -> String {
     line
 }
 
+/// Known camera brand prefixes, matching `raw_defaults::MAKES`, used to tell
+/// when two camera names cannot be regional aliases of the same body (e.g.
+/// "Canon EOS Rebel T8i" vs "Fujifilm X-T5") while still treating model-only
+/// or same-brand names ("EOS 850D" vs "Canon EOS Rebel T8i") conservatively.
+fn camera_brand(name: &str) -> Option<&'static str> {
+    const BRANDS: [&str; 24] = [
+        "apple",
+        "canon",
+        "dji",
+        "epson",
+        "fuji",
+        "fujifilm",
+        "google",
+        "gopro",
+        "hasselblad",
+        "kodak",
+        "leica",
+        "mamiya",
+        "minolta",
+        "nikon",
+        "olympus",
+        "om",
+        "panasonic",
+        "pentax",
+        "phase",
+        "ricoh",
+        "samsung",
+        "sigma",
+        "sony",
+        "xiaomi",
+    ];
+    let first = name.split_whitespace().next()?.to_ascii_lowercase();
+    let normalized = if first == "fuji" {
+        "fujifilm"
+    } else {
+        first.as_str()
+    };
+    BRANDS.into_iter().find(|&b| b == normalized)
+}
+
+fn cameras_may_alias(a: &str, b: &str) -> bool {
+    if crate::raw_defaults::same_name(a, b) {
+        return true;
+    }
+    match (camera_brand(a), camera_brand(b)) {
+        (Some(ba), Some(bb)) => ba == bb,
+        _ => true,
+    }
+}
+
+/// Whether `choice` is a preset that can alter a RAW's framing (crop, angle,
+/// orientation, or perspective transform). Color/tone-only presets never alter
+/// framing and therefore never withhold the camera-preview stand-in.
+fn choice_may_frame(
+    defaults: &crate::raw_defaults::DevelopDefaults,
+    choice: &crate::raw_defaults::DefaultChoice,
+) -> bool {
+    let crate::raw_defaults::DefaultChoice::Preset { id, .. } = choice else {
+        return false;
+    };
+    let Some(preset) = defaults.presets().iter().find(|p| p.id == *id) else {
+        return true;
+    };
+    preset.settings.keys().any(|k| {
+        k.starts_with("Crop")
+            || k.starts_with("Perspective")
+            || matches!(k.as_str(), "HasCrop" | "Orientation" | "StraightenAngle")
+    })
+}
+
+/// Whether any framing-capable preset in `defaults` can apply to `camera`
+/// (including regional aliases of the same body when catalog metadata cannot
+/// rule them out).
+fn raw_defaults_may_frame(
+    defaults: &crate::raw_defaults::DevelopDefaults,
+    camera: Option<&str>,
+) -> bool {
+    let settings = defaults.settings();
+    let matches_camera = |rule_camera: &str| match camera.filter(|c| !c.trim().is_empty()) {
+        Some(cam) => cameras_may_alias(rule_camera, cam),
+        None => true,
+    };
+    let master_applies = match camera.filter(|c| !c.trim().is_empty()) {
+        Some(cam) if settings.camera_overrides => settings.camera_choice(cam).is_none(),
+        _ => true,
+    };
+    (master_applies && choice_may_frame(defaults, &settings.master))
+        || (settings.camera_overrides
+            && settings
+                .cameras
+                .iter()
+                .any(|c| matches_camera(&c.camera) && choice_may_frame(defaults, &c.choice)))
+        || settings
+            .styles
+            .iter()
+            .any(|s| matches_camera(&s.camera) && choice_may_frame(defaults, &s.choice))
+}
+
 /// How the edit `record` of the photo at `path` frames it, for the camera's
 /// preview to stand in for the 1:1 preview of a RAW ([`OneToOne::framing`]):
-/// its saved edit's, or the raw defaults', which neither turn nor crop. None
-/// for a Lightroom edit, whose framing isn't worked out here, since
-/// converting it needs the RAW's metadata, nor for a saved edit that can't
-/// be read: the camera's preview doesn't stand in then. A photo that isn't a
-/// RAW has no camera preview to stand in, and is given the default.
-fn stand_in_framing(record: &crate::edits::EditRecord, path: &std::path::Path) -> Option<Framing> {
+/// its saved edit's, or the raw defaults' when no applicable preset could crop
+/// or turn it. None for a Lightroom edit or an applicable framing preset, whose
+/// framing isn't worked out here, since resolving it needs the RAW's metadata,
+/// nor for a saved edit that can't be read: the camera's preview doesn't stand
+/// in then. A photo that isn't a RAW has no camera preview to stand in, and is
+/// given the default.
+fn stand_in_framing(
+    record: &crate::edits::EditRecord,
+    path: &std::path::Path,
+    defaults: &crate::raw_defaults::DevelopDefaults,
+    camera: Option<&str>,
+) -> Option<Framing> {
     if !crate::storage::is_raw(path) {
         return Some(Framing::default());
     }
     match record.saved(path) {
         Ok(Some(saved)) => Some(Framing::of(&saved.recipe)),
-        Ok(None) if record.lightroom.is_none() => Some(Framing::default()),
+        Ok(None) if record.lightroom.is_none() && !raw_defaults_may_frame(defaults, camera) => {
+            Some(Framing::default())
+        }
         Ok(None) | Err(_) => None,
     }
 }

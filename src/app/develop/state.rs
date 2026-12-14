@@ -260,6 +260,12 @@ pub(in crate::app) struct PreviewState {
     pub(in crate::app) reference: crate::app::develop::before_after::SidePreview,
     /// The magnifier's render, while it is shown.
     pub(in crate::app) magnifier: crate::app::view::magnifier::MagnifierPreview,
+    /// Before's magnifier render, when Before shows a lens beside or instead
+    /// of After.
+    pub(in crate::app) before_magnifier: crate::app::view::magnifier::MagnifierPreview,
+    /// Whether the active RAW is still decoding full resolution after an
+    /// interim half-size `Event::Ready` finished the initial load task.
+    pub(in crate::app) refining_full: bool,
     /// The photo's stored Standard preview, shown while it opens until the
     /// first live render; nothing else reads it.
     pub(in crate::app) stand_in: Option<Picture>,
@@ -309,6 +315,8 @@ impl Default for PreviewState {
             before: Default::default(),
             reference: Default::default(),
             magnifier: Default::default(),
+            before_magnifier: Default::default(),
+            refining_full: false,
             stand_in: None,
             embedded: false,
             camera_thumbnail_texture: None,
@@ -384,6 +392,9 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) zoom: crate::app::view::navigator::Zoom,
     /// Aperture's Loupe over the fitted photo in Develop.
     pub(in crate::app) magnifier: crate::app::view::magnifier::Magnifier,
+    /// What Develop remembers for its magnifier across Before/After and
+    /// Reference View.
+    pub(in crate::app) develop_magnifier: crate::app::view::magnifier::DevelopMagnifier,
     /// The corner the minimap sits in while zoomed in, kept across launches.
     pub(in crate::app) minimap: crate::app::view::minimap::Minimap,
     /// The size, in pixels, of the area the edit is shown in: the viewport, or its
@@ -534,6 +545,7 @@ impl Default for ViewState {
         Self {
             zoom: Default::default(),
             magnifier: Default::default(),
+            develop_magnifier: Default::default(),
             minimap: Default::default(),
             viewport: Vec2::ZERO,
             compare: Default::default(),
@@ -681,6 +693,8 @@ impl PreviewState {
         self.peek = Default::default();
         self.before.clear();
         self.magnifier.clear();
+        self.before_magnifier.clear();
+        self.refining_full = false;
         // The reference's render stays: the reference does.
         // The pixels the readout and loupes read belong to the photo left.
         self.samples = None;

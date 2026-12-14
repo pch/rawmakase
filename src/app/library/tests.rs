@@ -8572,6 +8572,202 @@ fn compare_s_parked_loupe_stays_over_a_candidate_that_loads() -> Result<()> {
     Ok(())
 }
 
+/// In Compare's Stay in Place mode, `compare_magnifier_view` reports the scale
+/// of the photo under the parked loupe rather than a stale side from earlier.
+#[test]
+fn compare_magnifier_view_tracks_the_side_under_a_parked_loupe() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    image::RgbImage::new(1500, 1000).save(folder.join("a.jpg"))?;
+    image::RgbImage::new(3000, 2000).save(folder.join("b.jpg"))?;
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let ids = ids_of(&library);
+    library.select(Some(ids[0]));
+    library.open_compare();
+    let mut magnifier = crate::app::view::magnifier::Magnifier::default();
+    magnifier.set_mode(Mode::Parked);
+    magnifier.on = true;
+    let mut draw = |library: &mut Library, at: egui::Pos2, pressed: Option<bool>| {
+        let mut events = vec![egui::Event::PointerMoved(at)];
+        events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }));
+        let mut zoom = crate::app::view::navigator::Zoom::default();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(
+                    ui,
+                    &mut zoom,
+                    true,
+                    Some(&mut magnifier),
+                    Default::default(),
+                    Default::default(),
+                );
+            },
+        )
+        .textures_delta
+        .clear();
+    };
+    let level = egui::Id::new("magnifier-parked").with("level");
+    let loupe = |ctx: &egui::Context| ctx.read_response(level).expect("one loupe").rect;
+    let away = egui::pos2(5., 5.);
+    let started = std::time::Instant::now();
+    while library
+        .ui
+        .compare
+        .panes
+        .iter()
+        .any(|p| p.lens.is_none() || p.regions.full.is_none())
+    {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        library.poll_previews();
+        draw(&mut library, away, None);
+        for pane in &mut library.ui.compare.panes {
+            pane.regions.wait();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for _ in 0..4 {
+        draw(&mut library, away, None);
+        for pane in &mut library.ui.compare.panes {
+            pane.regions.wait();
+        }
+    }
+    draw(&mut library, away, None);
+    let select_scale = library
+        .compare_magnifier_view()
+        .expect("select scale while parked over select");
+    let candidate = library.ui.compare.panes[1].lens.as_ref().unwrap().at;
+    let from = loupe(&ctx).center() + egui::vec2(0., -40.);
+    draw(&mut library, from, Some(true));
+    for k in 1..=10 {
+        draw(
+            &mut library,
+            from.lerp(candidate.center(), k as f32 / 10.),
+            None,
+        );
+    }
+    draw(&mut library, candidate.center(), Some(false));
+    draw(&mut library, away, None);
+    assert!(candidate.contains(loupe(&ctx).center()));
+    let candidate_scale = library
+        .compare_magnifier_view()
+        .expect("candidate scale while parked over candidate");
+    // Candidate is twice the resolution of Select in an equal-sized pane,
+    // so its screen-px-per-image-px scale is roughly half Select's.
+    assert!(
+        candidate_scale < select_scale * 0.75,
+        "expected candidate scale (~half of {select_scale}), got {candidate_scale}"
+    );
+    Ok(())
+}
+
+/// In Compare's Track Pointer mode, if the hovered Candidate disappears while
+/// Select remains active, the parked loupe falls back to Select rather than
+/// staying empty on the missing side.
+#[test]
+fn compare_track_pointer_falls_back_when_candidate_disappears() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    image::RgbImage::new(1500, 1000).save(folder.join("a.jpg"))?;
+    image::RgbImage::new(3000, 2000).save(folder.join("b.jpg"))?;
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let ids = ids_of(&library);
+    library.select(Some(ids[0]));
+    library.open_compare();
+    let mut magnifier = crate::app::view::magnifier::Magnifier::default();
+    magnifier.set_mode(Mode::Track);
+    magnifier.on = true;
+    let mut draw = |library: &mut Library, at: egui::Pos2| {
+        let mut zoom = crate::app::view::navigator::Zoom::default();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events: vec![egui::Event::PointerMoved(at)],
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(
+                    ui,
+                    &mut zoom,
+                    true,
+                    Some(&mut magnifier),
+                    Default::default(),
+                    Default::default(),
+                );
+            },
+        )
+        .textures_delta
+        .clear();
+    };
+    let away = egui::pos2(5., 5.);
+    let started = std::time::Instant::now();
+    while library
+        .ui
+        .compare
+        .panes
+        .iter()
+        .any(|p| p.lens.is_none() || p.regions.full.is_none())
+    {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        library.poll_previews();
+        draw(&mut library, away);
+        for pane in &mut library.ui.compare.panes {
+            pane.regions.wait();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let select_scale = library
+        .compare_magnifier_view()
+        .expect("select scale before hovering candidate");
+    let candidate = library.ui.compare.panes[1].lens.as_ref().unwrap().at;
+    // Hover Candidate so the parked loupe tracks it while Select stays active.
+    draw(&mut library, candidate.center());
+    draw(&mut library, away);
+    let candidate_scale = library
+        .compare_magnifier_view()
+        .expect("candidate scale after hovering candidate");
+    assert!(
+        candidate_scale < select_scale * 0.75,
+        "hovering candidate should switch parked view: {candidate_scale} vs {select_scale}"
+    );
+
+    // Candidate is filtered out while Select remains shown and active.
+    library.filters.query = "a.jpg".into();
+    library.filter();
+    draw(&mut library, away);
+    assert_eq!(library.ui.compare.candidate, None);
+    assert_eq!(library.compare_magnifier_view(), Some(select_scale));
+    assert_eq!(library.ui.compare.parked_side_for_test(), "Select");
+    Ok(())
+}
+
 /// With the magnifier on, Compare asks for both RAWs' 1:1 previews of their
 /// edits at Fit, as zooming in does; off, for neither.
 #[test]

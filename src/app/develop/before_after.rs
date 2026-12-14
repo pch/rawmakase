@@ -95,6 +95,10 @@ impl Fitted {
         self.key
             .is_some_and(|k| k.keeps == key.keeps && k.viewport == key.viewport)
     }
+    /// Whether the layout was fitted for this `viewport` size, for any photo.
+    pub(in crate::app) fn fitted_for_viewport(&self, viewport: [u32; 2]) -> bool {
+        self.key.is_some_and(|k| k.viewport == viewport)
+    }
     /// The layout shown: the one chosen by hand, or the one that fits best.
     pub(in crate::app) fn axis(&self) -> Axis {
         self.chosen.unwrap_or(self.best)
@@ -474,7 +478,7 @@ impl Editor {
         self.schedule();
     }
     /// Before as rendered: switched-off panels left out, as the edit's.
-    fn before_settings_rendered(&self) -> Recipe {
+    pub(in crate::app) fn before_settings_rendered(&self) -> Recipe {
         let r = self.before_settings();
         if r.panels.all_on() {
             r

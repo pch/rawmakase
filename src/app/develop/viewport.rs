@@ -386,6 +386,9 @@ impl Editor {
             if self.view.magnifier.on && (response.hovered() || response.dragged()) {
                 crate::app::view::magnifier::hide_cue(ui.ctx());
             }
+            if self.view.magnifier.on && self.view.is(Tool::None) {
+                self.magnifier_ui(ui, None);
+            }
             self.reference_sample_points(ui);
             // The reference's panel beside it renders as beside the edit.
             if self.two_up() {
@@ -459,17 +462,9 @@ impl Editor {
             // The parked loupe stays where it was, as the photo it shows loads,
             // and its glass stays empty, with no spinner, where the photo
             // couldn't be opened or shown.
-            if self.view.magnifier.on
-                && self.view.compare == before_after::Compare::Off
-                && self.view.is(Tool::None)
-            {
-                let minimap = self.view.minimap.corner;
-                let people = self.magnifier_offers_eyes();
-                if self.placeholder_failure().is_some() {
-                    self.view.magnifier.empty(ui, area, minimap, people);
-                } else {
-                    self.view.magnifier.wait(ui, area, minimap, people);
-                }
+            if self.view.magnifier.on && self.view.is(Tool::None) {
+                let failed = self.placeholder_failure().is_some();
+                self.magnifier_waiting_ui(ui, whole, failed);
             }
             return response;
         };
@@ -775,13 +770,11 @@ impl Editor {
             self.view.glide = None;
             pan_over(&mut self.view.zoom, delta, dragged, on_before);
         }
-        // The magnifier over the edit at any zoom, in Develop or the Library's
-        // Loupe, when no tool owns the pointer. A lens that follows the
-        // pointer also stays off the minimap and away while a drag pans; a
-        // parked one stays where it is.
-        let lens_free = self.view.zoom_anim.is_none()
-            && self.view.compare == before_after::Compare::Off
-            && self.view.is(Tool::None);
+        // The magnifier over the edit, Before/After and Reference View at any
+        // zoom, in Develop or the Library's Loupe, when no tool owns the
+        // pointer. A lens that follows the pointer also stays off the minimap
+        // and away while a drag pans; a parked one stays where it is.
+        let lens_free = self.view.zoom_anim.is_none() && self.view.is(Tool::None);
         let follows = self.view.magnifier.follows();
         let lens =
             self.view.magnifier.on && lens_free && !(follows && (response.dragged() || on_minimap));
@@ -790,7 +783,15 @@ impl Editor {
         // magnifier's level under the lens; with Space held for the Hand tool
         // they pan then too.
         let pointer_down = ui.input(|i| i.pointer.any_down());
-        let over_lens = lens && follows && response.hover_pos().is_some_and(|p| rect.contains(p));
+        let over_lens = lens
+            && follows
+            && response.hover_pos().is_some_and(|p| {
+                (panes.after.clip.contains(p) && rect.contains(p))
+                    || panes
+                        .before
+                        .zip(before_rect)
+                        .is_some_and(|(pane, r)| pane.clip.contains(p) && r.contains(p))
+            });
         let sizes_tool = !self.view.compare.shows_before()
             && !hand_held
             && (self.view.retouching()
@@ -871,7 +872,18 @@ impl Editor {
         // Where the view keeps the pointer for something else, the cue beside
         // the pointer stays away too.
         if lens {
-            self.magnifier_ui(ui, response.hover_pos(), rect, area);
+            self.magnifier_ui(
+                ui,
+                Some(crate::app::view::magnifier::DevelopViewport {
+                    panes,
+                    rect,
+                    before_rect,
+                    hover: response.hover_pos(),
+                    hovered: response.hovered(),
+                    dragged: response.dragged(),
+                    on_minimap,
+                }),
+            );
         } else if self.view.magnifier.on
             && (!lens_free || response.dragged())
             && (response.hovered() || response.dragged())

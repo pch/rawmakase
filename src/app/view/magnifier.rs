@@ -36,6 +36,14 @@
 //! eyes and never misses the one it is on, down to 0.5× for a portrait. It needs the faces finding people keeps
 //! (Preferences › Catalog › People), and is offered greyed out without them.
 //!
+//! In Develop's Before/After views, Before alone magnifies Before; Side by Side
+//! behaves like Compare with focus linked, mirroring a second lens onto the
+//! other side when following the pointer (in its own render lane) and sharing
+//! one parked loupe across both sides; Split behaves like one image, sampling
+//! whichever side of the divider is under the aim. In Develop's Reference View,
+//! the magnifier also works over the reference panel, following the pointer
+//! there or sharing the single parked loupe across Reference and the edit.
+//!
 //! In the Library's Compare it shows each photo's 1:1 pixels, of its edit as
 //! its 1:1 preview holds them (see `library::compare`); following the pointer
 //! with focus linked, a second lens over the other photo shows the same point
@@ -1146,7 +1154,11 @@ impl Placed {
         }
         let at = (self.aim - from.min) / from.size();
         let aim = to.min + at * to.size();
-        if !view.contains(aim) || !to.contains(aim) {
+        self.mirrored_at(aim, to, view)
+    }
+    /// This following lens mirrored onto `to` (clipped to `view`) at `aim`.
+    pub(in crate::app) fn mirrored_at(&self, aim: Pos2, to: Rect, view: Rect) -> Option<Placed> {
+        if self.parked.is_some() || !view.contains(aim) || !to.contains(aim) {
             return None;
         }
         Some(Placed {
@@ -1308,6 +1320,46 @@ impl PartialEq for MagnifierJob {
     }
 }
 
+/// Which Develop pane the magnifier is sampling: the edit (After), Before, or
+/// the reference photo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum DevelopPane {
+    #[default]
+    After,
+    Before,
+    Reference,
+}
+
+/// What Develop remembers for its magnifier when Before or Reference shows
+/// beside the edit, and the reference photo's view scale while the magnifier
+/// reads it.
+#[derive(Default)]
+pub(in crate::app) struct DevelopMagnifier {
+    /// The pane Track Pointer or Track Eyes last pointed at (defaulting to
+    /// After when that pane isn't shown).
+    pub(in crate::app) parked: DevelopPane,
+    /// Where the parked loupe sat last frame, so hovering the loupe itself
+    /// doesn't switch panes.
+    pub(in crate::app) loupe: Option<Rect>,
+    /// The sampled pane, photo, and view scale while the magnifier is over or
+    /// parked on a Develop pane (Before, After, or Reference), so the toolbar
+    /// names and chooses levels at the same zoom the glass uses and drops stale
+    /// scales when the owning photo or pane changes.
+    pub(in crate::app) scale: Option<(DevelopPane, Option<crate::catalog::PhotoId>, f32)>,
+}
+
+/// What Develop's viewport passes to [`Editor::magnifier_ui`] when its photo
+/// is drawn.
+pub(in crate::app) struct DevelopViewport {
+    pub(in crate::app) panes: crate::app::develop::before_after::Panes,
+    pub(in crate::app) rect: Rect,
+    pub(in crate::app) before_rect: Option<Rect>,
+    pub(in crate::app) hover: Option<Pos2>,
+    pub(in crate::app) hovered: bool,
+    pub(in crate::app) dragged: bool,
+    pub(in crate::app) on_minimap: bool,
+}
+
 /// The magnifier's render: its own task and texture, like Before's.
 #[derive(Default)]
 pub(in crate::app) struct MagnifierPreview {
@@ -1316,6 +1368,10 @@ pub(in crate::app) struct MagnifierPreview {
     pub(in crate::app) texture: Option<Picture>,
     shown: Option<[u32; 4]>,
     pending: Option<[u32; 4]>,
+    /// Which Develop pane `texture` and `shown` belong to, so switching a lane
+    /// between After and Reference falls back to the new pane's fitted preview
+    /// instead of flashing the old pane's sharp pixels.
+    source: Option<DevelopPane>,
     /// The pending render is for a lens below 1×. A GPU texture's sampler
     /// filters both ways alike, so it is sampled smoothly then, and as hard
     /// pixels otherwise ([`TEXELS`]). Crossing 1× renders again, whether or
@@ -1329,6 +1385,8 @@ impl MagnifierPreview {
         self.task.invalidate();
         self.texture = None;
         self.shown = None;
+        self.pending = None;
+        self.source = None;
         self.submitted = None;
     }
 }
@@ -1982,9 +2040,11 @@ impl Editor {
     }
     /// Whether the parked loupe's menu offers Track Eyes over the photo open
     /// in Develop while it loads: as it will once it has, for a photo of the
-    /// catalog while it finds people ([`Self::develop_magnifier_eyes`]).
+    /// catalog while it finds people ([`Self::develop_magnifier_eyes_for`]).
     pub(in crate::app) fn magnifier_offers_eyes(&mut self) -> bool {
-        self.core.document.catalog_photo.is_some() && self.magnifier_finds_eyes()
+        (self.core.document.catalog_photo.is_some()
+            || (self.reference_view() && self.reference.photo.is_some()))
+            && self.magnifier_finds_eyes()
     }
     /// Why the magnifier can't be used now, if it can't: it reads full-resolution
     /// pixels (the edit's, or in the Library's Loupe the file's or an offline RAW's
@@ -2010,6 +2070,25 @@ impl Editor {
             // Survey's and the grid's photos: the one the lens was last over.
             if !library.loupe_open() {
                 return library.hover_magnifier_view().unwrap_or(0.);
+            }
+        }
+        if self.core.module == crate::app::Module::Develop
+            && let Some((pane, photo, scale)) = self.view.develop_magnifier.scale
+        {
+            let valid = match pane {
+                DevelopPane::Reference => self.reference_view(),
+                DevelopPane::Before => {
+                    photo == self.core.document.catalog_photo
+                        && !matches!(
+                            self.view.compare,
+                            crate::app::develop::before_after::Compare::Off
+                                | crate::app::develop::before_after::Compare::CameraThumbnail
+                        )
+                }
+                DevelopPane::After => photo == self.core.document.catalog_photo,
+            };
+            if valid {
+                return scale;
             }
         }
         if self.view.zoom.on {
@@ -2060,7 +2139,16 @@ impl Editor {
         if !magnifier.on {
             // Fitted to a face it no longer shows.
             magnifier.fitted = None;
+            self.view.develop_magnifier.loupe = None;
+            self.view.develop_magnifier.scale = None;
             self.preview.magnifier.clear();
+            self.preview.before_magnifier.clear();
+            self.core
+                .renderer
+                .clear_pane(crate::app::worker::Pane::Magnifier);
+            self.core
+                .renderer
+                .clear_pane(crate::app::worker::Pane::BeforeMagnifier);
             // Survey's, the grid's and the filmstrip's photo goes too, even
             // where no view draws the lens to let it go.
             if let Some(mut library) = self.library_host() {
@@ -2105,86 +2193,668 @@ impl Editor {
             paint_cue(ctx, pointer);
         }
     }
-    /// Draws the magnifier over the photo at `rect` (the whole photo's place,
-    /// beyond the view when zoomed in) in the visible `view`, when it is on and
-    /// either parked or the pointer is over the photo, and asks for its region.
+    /// Draws the magnifier over Develop's photos (the edit, Before in
+    /// Before/After views, and Reference in Reference View) when it is on and
+    /// either parked or the pointer is over a photo, and asks for its regions.
     pub(in crate::app) fn magnifier_ui(
         &mut self,
-        ui: &egui::Ui,
-        hover: Option<Pos2>,
-        rect: Rect,
-        view: Rect,
+        ui: &mut egui::Ui,
+        main: Option<DevelopViewport>,
     ) {
-        if self.view.magnifier.follows() && !hover.is_some_and(|p| rect.contains(p)) {
+        let ppp = ui.ctx().pixels_per_point();
+        let minimap = self.view.minimap.corner;
+        let reference = self.reference_pane_info(ppp);
+        let (after, before) = match &main {
+            Some(vp) => self.main_pane_infos(vp, ppp),
+            None => (None, None),
+        };
+        if self.view.magnifier.follows() {
+            self.view.develop_magnifier.loupe = None;
+            if reference.as_ref().is_some_and(|r| r.dragged) {
+                hide_cue(ui.ctx());
+                return;
+            }
+            if let (Some(ref_info), Some(pos)) = (&reference, ui.ctx().pointer_hover_pos())
+                && ref_info.hovered
+                && ref_info.clip.contains(pos)
+                && ref_info.rect.contains(pos)
+            {
+                self.view.develop_magnifier.scale =
+                    Some((ref_info.pane, ref_info.photo_id, ref_info.scale));
+                let none = Eyes::default();
+                if let Some(placed) = self.view.magnifier.place(
+                    ui,
+                    Some(pos),
+                    ref_info.rect,
+                    ref_info.area,
+                    ref_info.scale,
+                    minimap,
+                    &none,
+                ) {
+                    self.render_and_paint_lens(ui, &placed, ref_info, ppp);
+                }
+                return;
+            }
+            let (Some(vp), Some(after)) = (&main, &after) else {
+                return;
+            };
+            if vp.dragged || vp.on_minimap {
+                return;
+            }
+            let Some(pos) = vp.hover else {
+                return;
+            };
+            let none = Eyes::default();
+            match self.view.compare {
+                crate::app::develop::before_after::Compare::SideBySide(_) => {
+                    if after.clip.contains(pos) && after.rect.contains(pos) {
+                        self.view.develop_magnifier.scale =
+                            Some((after.pane, after.photo_id, after.scale));
+                        if let Some(placed) = self.view.magnifier.place(
+                            ui,
+                            Some(pos),
+                            after.rect,
+                            after.area,
+                            after.scale,
+                            minimap,
+                            &none,
+                        ) {
+                            self.render_and_paint_lens(ui, &placed, after, ppp);
+                            if let Some(b) = &before
+                                && let Some(mirror) = mirrored_develop_lens(
+                                    &self.view.magnifier,
+                                    &placed,
+                                    after,
+                                    b,
+                                    ppp,
+                                )
+                            {
+                                self.render_and_paint_lens(ui, &mirror, b, ppp);
+                            }
+                        }
+                    } else if let Some(b) = &before
+                        && b.clip.contains(pos)
+                        && b.rect.contains(pos)
+                    {
+                        self.view.develop_magnifier.scale = Some((b.pane, b.photo_id, b.scale));
+                        if let Some(placed) = self.view.magnifier.place(
+                            ui,
+                            Some(pos),
+                            b.rect,
+                            b.area,
+                            b.scale,
+                            minimap,
+                            &none,
+                        ) {
+                            self.render_and_paint_lens(ui, &placed, b, ppp);
+                            if let Some(mirror) =
+                                mirrored_develop_lens(&self.view.magnifier, &placed, b, after, ppp)
+                            {
+                                self.render_and_paint_lens(ui, &mirror, after, ppp);
+                            }
+                        }
+                    }
+                }
+                crate::app::develop::before_after::Compare::Split(_) => {
+                    let target = match &before {
+                        Some(b) if b.clip.contains(pos) && !after.clip.contains(pos) => b,
+                        _ => after,
+                    };
+                    if target.rect.contains(pos) {
+                        self.view.develop_magnifier.scale =
+                            Some((target.pane, target.photo_id, target.scale));
+                        if let Some(placed) = self.view.magnifier.place(
+                            ui,
+                            Some(pos),
+                            target.rect,
+                            target.area,
+                            target.scale,
+                            minimap,
+                            &none,
+                        ) {
+                            self.render_and_paint_lens(ui, &placed, target, ppp);
+                        }
+                    }
+                }
+                crate::app::develop::before_after::Compare::Off
+                | crate::app::develop::before_after::Compare::BeforeOnly => {
+                    if after.rect.contains(pos) {
+                        self.view.develop_magnifier.scale =
+                            Some((after.pane, after.photo_id, after.scale));
+                        if let Some(placed) = self.view.magnifier.place(
+                            ui,
+                            Some(pos),
+                            after.rect,
+                            after.area,
+                            after.scale,
+                            minimap,
+                            &none,
+                        ) {
+                            self.render_and_paint_lens(ui, &placed, after, ppp);
+                        }
+                    }
+                }
+                crate::app::develop::before_after::Compare::CameraThumbnail => {}
+            }
             return;
         }
+        // Parked loupe across whichever Develop panes are visible. Keep the
+        // Reference well in `room` even while a new reference photo decodes so
+        // the parked loupe doesn't jump to Active and back.
+        let ref_area = reference.as_ref().map(|r| r.area).or_else(|| {
+            self.reference_view()
+                .then_some(self.reference.area)
+                .flatten()
+        });
+        let main_room = main.as_ref().map(|vp| {
+            vp.panes
+                .before
+                .map_or(vp.panes.after.area, |b| vp.panes.after.area.union(b.area))
+        });
+        let room = match (main_room, ref_area) {
+            (Some(a), Some(b)) => a.union(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => {
+                self.view.develop_magnifier.loupe = None;
+                self.view.develop_magnifier.scale = None;
+                return;
+            }
+        };
+        let saved_clip = ui.clip_rect();
+        if ref_area.is_some() {
+            ui.set_clip_rect(saved_clip.union(room));
+        }
+        self.parked_develop_magnifier_ui(
+            ui, room, minimap, ppp, after, before, reference, ref_area,
+        );
+        ui.set_clip_rect(saved_clip);
+    }
+    /// Draws the magnifier while the main Develop photo is still loading (or
+    /// failed to load): Reference View still magnifies when open and loaded,
+    /// while a parked loupe over the loading photo waits or shows empty.
+    pub(in crate::app) fn magnifier_waiting_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        area: Rect,
+        failed: bool,
+    ) {
+        let ppp = ui.ctx().pixels_per_point();
         let minimap = self.view.minimap.corner;
+        let reference = self.reference_pane_info(ppp);
+        if self.view.magnifier.follows() {
+            self.view.develop_magnifier.loupe = None;
+            if let Some(ref_info) = &reference {
+                if ref_info.dragged {
+                    hide_cue(ui.ctx());
+                    return;
+                }
+                if let Some(pos) = ui.ctx().pointer_hover_pos()
+                    && ref_info.hovered
+                    && ref_info.clip.contains(pos)
+                    && ref_info.rect.contains(pos)
+                {
+                    self.view.develop_magnifier.scale =
+                        Some((ref_info.pane, ref_info.photo_id, ref_info.scale));
+                    let none = Eyes::default();
+                    if let Some(placed) = self.view.magnifier.place(
+                        ui,
+                        Some(pos),
+                        ref_info.rect,
+                        ref_info.area,
+                        ref_info.scale,
+                        minimap,
+                        &none,
+                    ) {
+                        self.render_and_paint_lens(ui, &placed, ref_info, ppp);
+                    }
+                    return;
+                }
+            }
+            return;
+        }
+        let ref_area = reference.as_ref().map(|r| r.area).or_else(|| {
+            self.reference_view()
+                .then_some(self.reference.area)
+                .flatten()
+        });
+        let room = ref_area.map_or(area, |r| area.union(r));
+        let saved_clip = ui.clip_rect();
+        if ref_area.is_some() {
+            ui.set_clip_rect(saved_clip.union(room));
+        }
+        let show_ref = if let Some(ref_info) = &reference {
+            if self.view.magnifier.shows_under_glass() {
+                let centre = self.view.magnifier.parked_centre(room, minimap);
+                ref_info.clip.distance_sq_to_pos(centre) < area.distance_sq_to_pos(centre)
+            } else {
+                let pointer = ui.ctx().pointer_hover_pos().filter(|p| {
+                    !self
+                        .view
+                        .develop_magnifier
+                        .loupe
+                        .is_some_and(|l| l.contains(*p))
+                });
+                if let Some(p) = pointer {
+                    if ref_info.hovered && ref_info.clip.contains(p) && ref_info.rect.contains(p) {
+                        self.view.develop_magnifier.parked = DevelopPane::Reference;
+                    } else if area.contains(p) {
+                        self.view.develop_magnifier.parked = DevelopPane::After;
+                    }
+                }
+                self.view.develop_magnifier.parked == DevelopPane::Reference
+            }
+        } else {
+            false
+        };
+        if show_ref && let Some(ref_info) = reference {
+            self.parked_develop_magnifier_ui(
+                ui,
+                room,
+                minimap,
+                ppp,
+                None,
+                None,
+                Some(ref_info),
+                ref_area,
+            );
+        } else {
+            self.view.develop_magnifier.scale = None;
+            let people = self.magnifier_offers_eyes();
+            let over_ref_well = ref_area.is_some_and(|r| {
+                self.view.magnifier.shows_under_glass() && {
+                    let centre = self.view.magnifier.parked_centre(room, minimap);
+                    r.distance_sq_to_pos(centre) < area.distance_sq_to_pos(centre)
+                }
+            });
+            let drawn = if over_ref_well {
+                if self.reference_loading() {
+                    self.view.magnifier.wait(ui, room, minimap, people)
+                } else {
+                    self.view.magnifier.empty(ui, room, minimap, people)
+                }
+            } else if failed {
+                self.view.magnifier.empty(ui, room, minimap, people)
+            } else {
+                self.view.magnifier.wait(ui, room, minimap, people)
+            };
+            self.view.develop_magnifier.loupe = drawn.map(|p| p.bounds());
+        }
+        ui.set_clip_rect(saved_clip);
+    }
+    /// Places and paints the single parked loupe across whichever Develop panes
+    /// are visible in `room`.
+    #[allow(clippy::too_many_arguments)]
+    fn parked_develop_magnifier_ui(
+        &mut self,
+        ui: &egui::Ui,
+        room: Rect,
+        minimap: Corner,
+        ppp: f32,
+        after: Option<DevelopPaneInfo>,
+        before: Option<DevelopPaneInfo>,
+        reference: Option<DevelopPaneInfo>,
+        ref_area: Option<Rect>,
+    ) {
         // The filmstrip feeds the parked loupe: another photo there shows in
         // it, and this one shows the point the pointer is on.
         let mut strip_point = None;
-        if !self.view.magnifier.follows()
-            && let (Some(core), Some(lib_ui)) = (
-                self.core.library.as_deref_mut(),
-                self.library_ui.as_deref_mut(),
-            )
-        {
+        if let (Some(core), Some(lib_ui)) = (
+            self.core.library.as_deref_mut(),
+            self.library_ui.as_deref_mut(),
+        ) {
             let open = self.core.document.catalog_photo;
             let mut library = crate::app::library::LibraryHost { core, ui: lib_ui };
-            if library.hover_lens_parked(ui, &mut self.view.magnifier, open, view, minimap) {
+            if library.hover_lens_parked(ui, &mut self.view.magnifier, open, room, minimap) {
+                self.view.develop_magnifier.loupe = None;
+                self.view.develop_magnifier.scale = None;
                 return;
             }
             strip_point = open.and_then(|id| library.hover_lens_point_on(ui, id));
         }
-        let Some(image) = self.core.document.full().cloned() else {
-            // The next photo's preview shows before its image is decoded.
+        if after.is_none() && reference.is_none() {
+            // The next photo's preview shows before its full image is decoded;
+            // with CameraThumbnail alone (or after a failed refinement) and no
+            // loading Reference, show empty glass rather than spinning forever.
+            let waiting = self.reference_loading()
+                || self.preview.refining_full
+                || (self.core.document.loading()
+                    && !matches!(
+                        self.view.compare,
+                        crate::app::develop::before_after::Compare::CameraThumbnail
+                    ));
+            if !waiting {
+                self.view.develop_magnifier.scale = None;
+            }
             let people = self.magnifier_offers_eyes();
-            self.view.magnifier.wait(ui, view, minimap, people);
+            let drawn = if waiting {
+                self.view.magnifier.wait(ui, room, minimap, people)
+            } else {
+                self.view.magnifier.empty(ui, room, minimap, people)
+            };
+            self.view.develop_magnifier.loupe = drawn.map(|p| p.bounds());
             return;
+        }
+        let has_before_pane = matches!(
+            self.view.compare,
+            crate::app::develop::before_after::Compare::SideBySide(_)
+                | crate::app::develop::before_after::Compare::Split(_)
+        );
+        let mut selectable: Vec<&DevelopPaneInfo> = Vec::with_capacity(3);
+        if has_before_pane && let Some(b) = &before {
+            selectable.push(b);
+        }
+        if let Some(a) = &after {
+            selectable.push(a);
+        }
+        if let Some(r) = &reference {
+            selectable.push(r);
+        }
+        // Require the pointer to be over actual photo pixels inside the pane's
+        // clip so hovering a letterbox margin never switches tracked panes, and
+        // Split picks the visible half (Before or After) before aiming/eyes.
+        let pane_contains = |pane: &DevelopPaneInfo, p: Pos2| {
+            pane.hovered && pane.clip.contains(p) && pane.rect.contains(p)
+        };
+        if strip_point.is_none()
+            && self.view.magnifier.shows_under_glass()
+            && reference.is_none()
+            && let Some(ref_well) = ref_area
+        {
+            let centre = self.view.magnifier.parked_centre(room, minimap);
+            let ref_dist = ref_well.distance_sq_to_pos(centre);
+            let loaded_dist = selectable
+                .iter()
+                .map(|pane| pane.clip.distance_sq_to_pos(centre))
+                .fold(f32::INFINITY, f32::min);
+            if ref_dist < loaded_dist {
+                let people = self.magnifier_offers_eyes();
+                let drawn = if self.reference_loading() {
+                    self.view.magnifier.wait(ui, room, minimap, people)
+                } else {
+                    self.view.develop_magnifier.scale = None;
+                    self.view.magnifier.empty(ui, room, minimap, people)
+                };
+                self.view.develop_magnifier.loupe = drawn.map(|p| p.bounds());
+                return;
+            }
+        }
+        let chosen = if strip_point.is_some()
+            && let Some(a) = &after
+        {
+            a
+        } else if self.view.magnifier.shows_under_glass() {
+            let centre = self.view.magnifier.parked_centre(room, minimap);
+            selectable
+                .iter()
+                .copied()
+                .min_by(|a, b| {
+                    a.clip
+                        .distance_sq_to_pos(centre)
+                        .total_cmp(&b.clip.distance_sq_to_pos(centre))
+                })
+                .expect("selectable is non-empty")
+        } else {
+            let pointer = ui.ctx().pointer_hover_pos().filter(|p| {
+                !self
+                    .view
+                    .develop_magnifier
+                    .loupe
+                    .is_some_and(|l| l.contains(*p))
+            });
+            if let Some(p) = pointer
+                && let Some(hit) = selectable
+                    .iter()
+                    .copied()
+                    .find(|pane| pane_contains(pane, p))
+            {
+                self.view.develop_magnifier.parked = hit.pane;
+            }
+            let kept = self.view.develop_magnifier.parked;
+            // While a replacement Reference photo is decoding and the pointer
+            // hasn't moved onto another photo, keep the loupe waiting on
+            // Reference rather than jumping to Active.
+            if kept == DevelopPane::Reference
+                && reference.is_none()
+                && ref_area.is_some()
+                && self.reference_loading()
+            {
+                let people = self.magnifier_offers_eyes();
+                self.view.develop_magnifier.loupe = self
+                    .view
+                    .magnifier
+                    .wait(ui, room, minimap, people)
+                    .map(|p| p.bounds());
+                return;
+            }
+            selectable
+                .iter()
+                .copied()
+                .find(|pane| pane.pane == kept)
+                .or(after.as_ref())
+                .unwrap_or(selectable[0])
+        };
+        self.view.develop_magnifier.scale = Some((chosen.pane, chosen.photo_id, chosen.scale));
+        let eyes = self.develop_magnifier_eyes_for(chosen.photo_id, &chosen.image, &chosen.recipe);
+        let hover = ui
+            .ctx()
+            .pointer_hover_pos()
+            .filter(|p| pane_contains(chosen, *p));
+        let magnifier = &mut self.view.magnifier;
+        let placed = match strip_point {
+            Some(at) => {
+                let shows = chosen.rect.lerp_inside(at);
+                Some(magnifier.place_showing(
+                    ui,
+                    shows,
+                    chosen.rect,
+                    room,
+                    chosen.scale,
+                    minimap,
+                    &eyes,
+                ))
+            }
+            None => magnifier.place(ui, hover, chosen.rect, room, chosen.scale, minimap, &eyes),
+        };
+        self.view.develop_magnifier.loupe = placed.as_ref().map(Placed::bounds);
+        let Some(placed) = placed else {
+            return;
+        };
+        self.render_and_paint_lens(ui, &placed, chosen, ppp);
+    }
+    /// Builds [`DevelopPaneInfo`] for the Reference panel when it is open and
+    /// its photo is developed and drawn.
+    fn reference_pane_info(&self, ppp: f32) -> Option<DevelopPaneInfo> {
+        if self.core.module != crate::app::Module::Develop || !self.reference_view() {
+            return None;
+        }
+        let drawn = self.reference.drawn.as_ref()?;
+        let side = self.reference_side()?;
+        // Wait for the full-resolution decode before offering native 1×..8×
+        // magnification; an interim half-size decode must not be labeled 1×.
+        if !side.full {
+            return None;
+        }
+        let recipe = if side.recipe.panels.all_on() {
+            side.recipe
+        } else {
+            side.recipe.as_rendered().into_owned()
+        };
+        let g = Geometry::new(&side.image, &recipe, 0);
+        let size = [g.width, g.height];
+        let scale = view_scale(drawn.shown.photo, size, ppp);
+        let max_edge = crate::app::develop::workflow::render_edges(
+            &self.reference.zoom,
+            self.reference.viewport,
+            &g,
+        )
+        .fit;
+        Some(DevelopPaneInfo {
+            pane: DevelopPane::Reference,
+            render_pane: crate::app::worker::Pane::Magnifier,
+            image: side.image,
+            recipe,
+            photo_id: self.reference.photo,
+            rect: drawn.shown.photo,
+            clip: drawn.shown.clip,
+            area: drawn.shown.clip,
+            fitted: self.preview.reference.texture.as_ref().map(|t| t.id()),
+            max_edge,
+            size,
+            scale,
+            hovered: drawn.response.hovered(),
+            dragged: drawn.response.dragged(),
+        })
+    }
+    /// Builds [`DevelopPaneInfo`] for the main Develop photo (After or
+    /// BeforeOnly) and, when Before shows beside it, for Before.
+    fn main_pane_infos(
+        &self,
+        vp: &DevelopViewport,
+        ppp: f32,
+    ) -> (Option<DevelopPaneInfo>, Option<DevelopPaneInfo>) {
+        let Some(image) = self.core.document.largest().cloned() else {
+            return (None, None);
         };
         let recipe = self.effective_recipe();
         let g = Geometry::new(&image, &recipe, 0);
         let size = [g.width, g.height];
-        let ppp = ui.ctx().pixels_per_point();
-        let scale = view_scale(rect, size, ppp);
-        let eyes = self.develop_magnifier_eyes(&image, &recipe);
-        let magnifier = &mut self.view.magnifier;
-        let placed = match strip_point {
-            Some(at) => {
-                let shows = rect.lerp_inside(at);
-                Some(magnifier.place_showing(ui, shows, rect, view, scale, minimap, &eyes))
-            }
-            None => magnifier.place(ui, hover, rect, view, scale, minimap, &eyes),
-        };
-        let Some(placed) = placed else {
-            return;
-        };
-        let level = self.view.magnifier.level_of(&placed, scale);
-        let Some(lens) = placed.lens(rect, size, level, ppp) else {
-            return;
-        };
-        // As a 100% region of the edit is rendered.
+        let scale = view_scale(vp.rect, size, ppp);
         let max_edge = self.render_edges(&g).fit;
-        self.schedule_magnifier(image, recipe, lens.region(size), level < 1., max_edge);
-        let magnifier = &self.preview.magnifier;
+        let (pane, render_pane) = if self.view.compare.renders_before_alone() {
+            (
+                DevelopPane::Before,
+                crate::app::worker::Pane::BeforeMagnifier,
+            )
+        } else {
+            (DevelopPane::After, crate::app::worker::Pane::Magnifier)
+        };
+        let after = DevelopPaneInfo {
+            pane,
+            render_pane,
+            image: image.clone(),
+            recipe,
+            photo_id: self.core.document.catalog_photo,
+            rect: vp.rect,
+            clip: vp.panes.after.clip,
+            area: vp.panes.after.area,
+            fitted: self.preview.texture.as_ref().map(|t| t.id()),
+            max_edge,
+            size,
+            scale,
+            hovered: vp.hovered,
+            dragged: vp.dragged,
+        };
+        let before = vp
+            .panes
+            .before
+            .zip(vp.before_rect)
+            .map(|(before_pane, before_rect)| {
+                let recipe = self.before_settings_rendered();
+                let g = Geometry::new(&image, &recipe, 0);
+                let size = [g.width, g.height];
+                let scale = view_scale(before_rect, size, ppp);
+                let max_edge = self.render_edges(&g).fit;
+                DevelopPaneInfo {
+                    pane: DevelopPane::Before,
+                    render_pane: crate::app::worker::Pane::BeforeMagnifier,
+                    image,
+                    recipe,
+                    photo_id: self.core.document.catalog_photo,
+                    rect: before_rect,
+                    clip: before_pane.clip,
+                    area: before_pane.area,
+                    fitted: self.preview.before.texture.as_ref().map(|t| t.id()),
+                    max_edge,
+                    size,
+                    scale,
+                    hovered: vp.hovered,
+                    dragged: vp.dragged,
+                }
+            });
+        (Some(after), before)
+    }
+    /// Schedules the magnifier render for `placed` over `info` and paints the
+    /// lens.
+    fn render_and_paint_lens(
+        &mut self,
+        ui: &egui::Ui,
+        placed: &Placed,
+        info: &DevelopPaneInfo,
+        ppp: f32,
+    ) {
+        let level = self.view.magnifier.level_of(placed, info.scale);
+        let Some(lens) = placed.lens(info.rect, info.size, level, ppp) else {
+            return;
+        };
+        self.schedule_magnifier(
+            info.render_pane,
+            info.pane,
+            info.image.clone(),
+            info.recipe.clone(),
+            lens.region(info.size),
+            level < 1.,
+            info.max_edge,
+        );
+        let magnifier = self.magnifier_preview(info.render_pane);
         let sharp = magnifier
             .texture
             .as_ref()
             .zip(magnifier.shown)
             .map(|(t, r)| (t.id(), r.map(|v| v as f32)));
-        let fitted = self.preview.texture.as_ref().map(|t| t.id());
-        paint_lens(ui, &lens, sharp, fitted, size);
+        paint_lens(ui, &lens, sharp, info.fitted, info.size);
     }
-    /// What Track Eyes shows on the photo open, `image` developed with
-    /// `recipe`: its faces placed through the edit, as Develop places its
-    /// tools', so they follow its crop, turn and transforms, as fractions of
-    /// the whole photo's place in the view. Looked up only while the loupe is
-    /// parked: the lens that follows the pointer has no menu of its own.
-    fn develop_magnifier_eyes(&mut self, image: &CameraImage, recipe: &Recipe) -> Eyes {
+    /// Drops any pending or cached magnifier render that belonged to the
+    /// Reference panel so a closed, replaced, or removed reference photo is
+    /// neither uploaded late nor kept alive by the shared magnifier lane. When
+    /// `keep_scale` is true (a replacement Reference is decoding), the toolbar
+    /// retains the previous Reference scale until the new photo is ready.
+    pub(in crate::app) fn clear_reference_magnifier(&mut self, keep_scale: bool) {
+        if self.preview.magnifier.source == Some(DevelopPane::Reference) {
+            self.preview.magnifier.clear();
+            self.core
+                .renderer
+                .clear_pane(crate::app::worker::Pane::Magnifier);
+        }
+        if !keep_scale
+            && self
+                .view
+                .develop_magnifier
+                .scale
+                .is_some_and(|(pane, _, _)| pane == DevelopPane::Reference)
+        {
+            self.view.develop_magnifier.scale = None;
+        }
+    }
+    /// The magnifier preview holding renders for `pane`.
+    fn magnifier_preview(&self, pane: crate::app::worker::Pane) -> &MagnifierPreview {
+        match pane {
+            crate::app::worker::Pane::BeforeMagnifier => &self.preview.before_magnifier,
+            _ => &self.preview.magnifier,
+        }
+    }
+    fn magnifier_preview_mut(&mut self, pane: crate::app::worker::Pane) -> &mut MagnifierPreview {
+        match pane {
+            crate::app::worker::Pane::BeforeMagnifier => &mut self.preview.before_magnifier,
+            _ => &mut self.preview.magnifier,
+        }
+    }
+    /// What Track Eyes shows on `photo` (`image` developed with `recipe`): its
+    /// faces placed through the edit, as Develop places its tools', so they
+    /// follow its crop, turn and transforms, as fractions of the whole photo's
+    /// place in the view. Looked up only while the loupe is parked: the lens
+    /// that follows the pointer has no menu of its own.
+    fn develop_magnifier_eyes_for(
+        &mut self,
+        photo: Option<crate::catalog::PhotoId>,
+        image: &CameraImage,
+        recipe: &Recipe,
+    ) -> Eyes {
         let tracks = self.view.magnifier.tracks_eyes();
         if self.view.magnifier.follows() {
             return Eyes::default();
         }
-        let Some(photo) = self.core.document.catalog_photo else {
+        let Some(photo) = photo else {
             return Eyes::Off;
         };
         let Some(mut library) = self.library_host() else {
@@ -2201,10 +2871,13 @@ impl Editor {
         let view = map.geometry.width as f32 / map.geometry.height.max(1) as f32;
         library.magnifier_eyes(true, photo, found, view, |p| map.to_view_in_front(p))
     }
-    /// Renders the magnifier's region, unless that job is already rendered or on
-    /// its way, for a lens that shows it `minified`, below 1×.
+    /// Renders the magnifier's region in `pane`, unless that job is already
+    /// rendered or on its way, for a lens that shows it `minified`, below 1×.
+    #[allow(clippy::too_many_arguments)]
     fn schedule_magnifier(
         &mut self,
+        pane: crate::app::worker::Pane,
+        source: DevelopPane,
         image: Arc<CameraImage>,
         recipe: Recipe,
         region: [u32; 4],
@@ -2218,7 +2891,11 @@ impl Editor {
             recipe.as_rendered().into_owned()
         };
         let ai = self.shown_ai_source(&image, &recipe.ai_denoise);
-        let measure_crop = self.measure_crop(&recipe);
+        let measure_crop = if source == DevelopPane::Reference {
+            None
+        } else {
+            self.measure_crop(&recipe)
+        };
         let job = MagnifierJob {
             image,
             recipe,
@@ -2231,18 +2908,34 @@ impl Editor {
         // A GPU render is presented with the sampler of its level's side of
         // 1×, so crossing it renders again, though the region is the same
         // where it is the whole photo.
-        let magnifier = &self.preview.magnifier;
-        if magnifier.submitted.as_ref() == Some(&job) && magnifier.minified == minified {
+        let magnifier = self.magnifier_preview(pane);
+        if magnifier.source == Some(source)
+            && magnifier.submitted.as_ref() == Some(&job)
+            && magnifier.minified == minified
+        {
             return;
         }
-        let magnifier = &mut self.preview.magnifier;
+        let magnifier = self.magnifier_preview_mut(pane);
+        // Switching a lane to another pane or another photo drops the previous
+        // sharp texture so the lens falls back to the new photo's fitted preview
+        // rather than flashing the old photo's pixels.
+        if magnifier.source != Some(source)
+            || magnifier
+                .submitted
+                .as_ref()
+                .is_some_and(|prev| !Arc::ptr_eq(&prev.image, &job.image))
+        {
+            magnifier.texture = None;
+            magnifier.shown = None;
+        }
         let (id, cancel) = magnifier.task.start();
         magnifier.pending = Some(region);
+        magnifier.source = Some(source);
         magnifier.minified = minified;
         magnifier.submitted = Some(job.clone());
         self.core.renderer.submit(crate::app::worker::RenderJob {
             id,
-            pane: crate::app::worker::Pane::Magnifier,
+            pane,
             image: job.image,
             max_edge,
             cancel,
@@ -2260,17 +2953,25 @@ impl Editor {
             measure_crop: job.measure_crop,
         });
     }
-    /// A magnifier render arrived. Its texels are image pixels, each drawn
-    /// across a whole number of screen pixels at 1× and above, so it is
+    /// A magnifier render arrived for `pane`. Its texels are image pixels, each
+    /// drawn across a whole number of screen pixels at 1× and above, so it is
     /// sampled as hard pixels there: even squares at any level, and no
     /// half-pixel blur at 1×. At 0.5× it is averaged ([`TEXELS`]).
     pub(in crate::app) fn magnifier_rendered(
         &mut self,
+        pane: crate::app::worker::Pane,
         ctx: &egui::Context,
         preview: crate::app::worker::PreviewSurface,
         stage: crate::app::worker::RenderStage,
         task: u64,
     ) {
+        if task != self.magnifier_preview(pane).task.id() {
+            return;
+        }
+        let name = match pane {
+            crate::app::worker::Pane::BeforeMagnifier => "before-magnifier",
+            _ => "magnifier",
+        };
         match preview {
             crate::app::worker::PreviewSurface::CpuRgb8 {
                 image, display_rgb, ..
@@ -2278,21 +2979,22 @@ impl Editor {
                 let size = [image.width as usize, image.height as usize];
                 let image = egui::ColorImage::from_rgb(size, &display_rgb);
                 Picture::upload_with(
-                    &mut self.preview.magnifier.texture,
+                    &mut self.magnifier_preview_mut(pane).texture,
                     ctx,
-                    "magnifier",
+                    name,
                     image,
                     TEXELS,
                 );
             }
             crate::app::worker::PreviewSurface::GpuLease { sdr, .. } => {
-                let filter = if self.preview.magnifier.minified {
+                let filter = if self.magnifier_preview(pane).minified {
                     egui::TextureFilter::Linear
                 } else {
                     egui::TextureFilter::Nearest
                 };
                 if let Some(sdr) = self.presentation.present_lease_filtered(sdr, filter) {
-                    self.preview.magnifier.texture = Some(Picture::presented_lease(sdr, None));
+                    self.magnifier_preview_mut(pane).texture =
+                        Some(Picture::presented_lease(sdr, None));
                 }
             }
             crate::app::worker::PreviewSurface::ReadbackRgba8 {
@@ -2303,15 +3005,15 @@ impl Editor {
                 let size = [width as usize, height as usize];
                 let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
                 Picture::upload_with(
-                    &mut self.preview.magnifier.texture,
+                    &mut self.magnifier_preview_mut(pane).texture,
                     ctx,
-                    "magnifier",
+                    name,
                     image,
                     TEXELS,
                 );
             }
         }
-        let magnifier = &mut self.preview.magnifier;
+        let magnifier = self.magnifier_preview_mut(pane);
         magnifier.shown = magnifier.pending;
         if stage != crate::app::worker::RenderStage::Draft {
             magnifier.task.finish(task);
@@ -2320,12 +3022,93 @@ impl Editor {
     /// An edit is about to render: a magnifier render still running would hold it up
     /// on the renderer's one thread, so it is cancelled and asked for again behind it.
     pub(in crate::app) fn yield_magnifier(&mut self) {
-        let magnifier = &mut self.preview.magnifier;
-        if magnifier.task.is_running() {
-            magnifier.task.invalidate();
-            magnifier.submitted = None;
+        for magnifier in [
+            &mut self.preview.magnifier,
+            &mut self.preview.before_magnifier,
+        ] {
+            if magnifier.task.is_running() {
+                magnifier.task.invalidate();
+                magnifier.submitted = None;
+            }
         }
     }
+}
+
+/// Mirrors a following lens from `from` onto `to` through their rendered
+/// [`crate::develop::ViewMapping`]s so paired Before/After lenses sample the
+/// same source point even when After has a crop or constrained transform.
+/// Returns `None` if the source point is cropped out, behind the camera in
+/// `to`, or (when the two panes have different geometry) if either lens would
+/// clamp its sample center inward to fit the glass and diverge from the other.
+fn mirrored_develop_lens(
+    magnifier: &Magnifier,
+    placed: &Placed,
+    from: &DevelopPaneInfo,
+    to: &DevelopPaneInfo,
+    ppp: f32,
+) -> Option<Placed> {
+    let size = from.rect.size();
+    if size.x <= 0. || size.y <= 0. {
+        return None;
+    }
+    let u = ((placed.aim.x - from.rect.left()) / size.x).clamp(0., 1.);
+    let v = ((placed.aim.y - from.rect.top()) / size.y).clamp(0., 1.);
+    let from_map = crate::develop::ViewMapping::new(&from.image, &from.recipe);
+    let to_map = crate::develop::ViewMapping::new(&to.image, &to.recipe);
+    let img = from_map.to_image(u, v);
+    let [tu, tv] = to_map.to_view_in_front(img)?;
+    if !(0.0..=1.0).contains(&tu) || !(0.0..=1.0).contains(&tv) {
+        return None;
+    }
+    let aim = Pos2::new(
+        to.rect.left() + tu * to.rect.width(),
+        to.rect.top() + tv * to.rect.height(),
+    );
+    let mirror = placed.mirrored_at(aim, to.rect, to.area)?;
+    let same_geometry = from.size == to.size
+        && from.recipe.crop == to.recipe.crop
+        && from.recipe.straighten == to.recipe.straighten
+        && from.recipe.constrain_crop == to.recipe.constrain_crop
+        && from.recipe.transform == to.recipe.transform
+        && from.recipe.upright == to.recipe.upright
+        && from.recipe.rotation == to.recipe.rotation
+        && from.recipe.flip_x == to.recipe.flip_x
+        && from.recipe.flip_y == to.recipe.flip_y;
+    if !same_geometry {
+        let clamped = |p: &Placed, info: &DevelopPaneInfo| {
+            let level = magnifier.level_of(p, info.scale);
+            let half = p.radius * (ppp / level);
+            let ux = (p.aim.x - info.rect.left()) / info.rect.width() * info.size[0] as f32;
+            let uy = (p.aim.y - info.rect.top()) / info.rect.height() * info.size[1] as f32;
+            ux < half - 0.5
+                || ux > info.size[0] as f32 - half + 0.5
+                || uy < half - 0.5
+                || uy > info.size[1] as f32 - half + 0.5
+        };
+        if clamped(placed, from) || clamped(&mirror, to) {
+            return None;
+        }
+    }
+    Some(mirror)
+}
+
+/// Everything needed to place, render and paint the magnifier over one Develop
+/// pane (the edit, Before, or Reference).
+struct DevelopPaneInfo {
+    pane: DevelopPane,
+    render_pane: crate::app::worker::Pane,
+    image: Arc<CameraImage>,
+    recipe: Recipe,
+    photo_id: Option<crate::catalog::PhotoId>,
+    rect: Rect,
+    clip: Rect,
+    area: Rect,
+    fitted: Option<egui::TextureId>,
+    max_edge: u32,
+    size: [u32; 2],
+    scale: f32,
+    hovered: bool,
+    dragged: bool,
 }
 
 #[cfg(test)]
@@ -2516,7 +3299,15 @@ mod tests {
         let whole = [0, 0, 800, 800];
         let schedule = |editor: &mut Editor, minified| {
             let recipe = Recipe::default();
-            editor.schedule_magnifier(image.clone(), recipe, whole, minified, 800);
+            editor.schedule_magnifier(
+                crate::app::worker::Pane::Magnifier,
+                DevelopPane::After,
+                image.clone(),
+                recipe,
+                whole,
+                minified,
+                800,
+            );
             editor.preview.magnifier.task.id()
         };
         let below = schedule(&mut editor, true);
@@ -2535,6 +3326,7 @@ mod tests {
         let mut editor = developing(&ctx);
         let (task, _) = editor.preview.magnifier.task.start();
         editor.magnifier_rendered(
+            crate::app::worker::Pane::Magnifier,
             &ctx,
             crate::app::worker::PreviewSurface::CpuRgb8 {
                 image: crate::rendered::Rendered {
@@ -2556,8 +3348,9 @@ mod tests {
     }
 
     /// Over the photo, the cue beside the pointer stays away while the lens
-    /// shows, and while the lens is withheld because the view keeps the pointer
-    /// for something else: a tool, Before/After or the camera's thumbnail.
+    /// shows (including Before/After), and while the lens is withheld because
+    /// the view keeps the pointer for something else: a tool or the camera's
+    /// thumbnail.
     #[test]
     fn the_cue_stays_off_the_photo_while_a_tool_or_before_after_has_it() {
         let ctx = egui::Context::default();
@@ -2712,6 +3505,7 @@ mod tests {
                 let (task, _) = e.preview.magnifier.task.start();
                 e.preview.magnifier.pending = Some([0, 0, SIDE, SIDE]);
                 e.magnifier_rendered(
+                    crate::app::worker::Pane::Magnifier,
                     ctx,
                     crate::app::worker::PreviewSurface::CpuRgb8 {
                         image: crate::rendered::Rendered {
@@ -4082,6 +4876,965 @@ mod tests {
         frame(&mut editor, -1.);
         frame(&mut editor, 0.);
         assert_ne!(editor.view.zoom.pan, pan);
+    }
+
+    /// Before alone (\) magnifies Before's recipe in Before's magnifier lane,
+    /// leaving After's lane unused.
+    #[test]
+    fn before_only_magnifies_before_in_its_own_lane() {
+        use crate::app::develop::before_after::Compare;
+        let ctx = egui::Context::default();
+        let mut editor = developing(&ctx);
+        editor.core.document.edit.setup_mut().exposure = 2.0;
+        editor.view.compare = Compare::BeforeOnly;
+        editor.toggle_magnifier();
+
+        let frame = |editor: &mut Editor, at: Pos2| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+                    events: vec![egui::Event::PointerMoved(at)],
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.viewport_ui(ui);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        let centre = Pos2::new(100., 100.);
+        frame(&mut editor, centre);
+        frame(&mut editor, centre);
+        let asked = editor
+            .preview
+            .before_magnifier
+            .submitted
+            .as_ref()
+            .expect("BeforeOnly submits to before_magnifier");
+        assert_eq!(asked.recipe.exposure, 0.0, "Before uses Before's settings");
+        assert!(
+            editor.preview.magnifier.submitted.is_none(),
+            "After's magnifier lane stays unused in BeforeOnly"
+        );
+    }
+
+    /// Side-by-side Before/After mirrors paired lenses across both halves when
+    /// following the pointer (just like Compare with focus linked), and shares
+    /// one parked loupe across both halves.
+    #[test]
+    fn side_by_side_before_after_mirrors_lenses_and_shares_parked_loupe() {
+        use crate::app::develop::before_after::{Axis, Compare};
+        let ctx = egui::Context::default();
+        let mut editor = developing(&ctx);
+        editor.core.document.edit.setup_mut().exposure = 2.0;
+        editor.view.compare = Compare::SideBySide(Axis::LeftRight);
+        editor.toggle_magnifier();
+
+        let frame = |editor: &mut Editor, at: Pos2| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 300.))),
+                    events: vec![egui::Event::PointerMoved(at)],
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.viewport_ui(ui);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+
+        // Hover the After (right) half: frame 1 lays out, frame 2 asks for
+        // readout samples (yielding the magnifier to the edit render), and
+        // frame 3 submits both paired magnifier lenses.
+        let after_pt = Pos2::new(450., 150.);
+        frame(&mut editor, after_pt);
+        frame(&mut editor, after_pt);
+        frame(&mut editor, after_pt);
+        let after_job = editor
+            .preview
+            .magnifier
+            .submitted
+            .as_ref()
+            .expect("After lens submitted");
+        let before_job = editor
+            .preview
+            .before_magnifier
+            .submitted
+            .as_ref()
+            .expect("mirrored Before lens submitted");
+        assert_eq!(after_job.recipe.exposure, 2.0);
+        assert_eq!(before_job.recipe.exposure, 0.0);
+        assert_eq!(
+            after_job.region, before_job.region,
+            "paired lenses sample the same region"
+        );
+
+        // Hover the Before (left) half: both lenses still submit together.
+        editor.preview.magnifier.clear();
+        editor.preview.before_magnifier.clear();
+        let before_pt = Pos2::new(150., 150.);
+        frame(&mut editor, before_pt);
+        frame(&mut editor, before_pt);
+        assert!(editor.preview.before_magnifier.submitted.is_some());
+        assert!(editor.preview.magnifier.submitted.is_some());
+
+        // Parked Stay in Place: one loupe, showing whichever half it sits over.
+        editor.preview.magnifier.clear();
+        editor.preview.before_magnifier.clear();
+        editor.view.magnifier.set_mode(Mode::Parked);
+        editor.view.magnifier.park_at([0.2, 0.5]);
+        frame(&mut editor, Pos2::new(590., 10.));
+        assert!(
+            editor.preview.before_magnifier.submitted.is_some(),
+            "parked over Before shows Before"
+        );
+        assert!(editor.preview.magnifier.submitted.is_none());
+
+        editor.preview.magnifier.clear();
+        editor.preview.before_magnifier.clear();
+        editor.view.magnifier.park_at([0.8, 0.5]);
+        frame(&mut editor, Pos2::new(590., 10.));
+        assert!(
+            editor.preview.magnifier.submitted.is_some(),
+            "parked over After shows After"
+        );
+        assert!(editor.preview.before_magnifier.submitted.is_none());
+
+        // Parked Track Pointer: shows whichever half the pointer is on.
+        editor.preview.magnifier.clear();
+        editor.preview.before_magnifier.clear();
+        editor.view.magnifier.set_mode(Mode::Track);
+        editor.view.magnifier.park_at([0.85, 0.85]);
+        frame(&mut editor, before_pt);
+        frame(&mut editor, before_pt);
+        assert!(
+            editor.preview.before_magnifier.submitted.is_some(),
+            "Track Pointer on Before shows Before"
+        );
+        assert!(editor.preview.magnifier.submitted.is_none());
+
+        // Moving over After outside the parked loupe switches to After.
+        editor.preview.magnifier.clear();
+        editor.preview.before_magnifier.clear();
+        let after_clear = Pos2::new(350., 80.);
+        frame(&mut editor, after_clear);
+        frame(&mut editor, after_clear);
+        assert!(
+            editor.preview.magnifier.submitted.is_some(),
+            "Track Pointer on After shows After"
+        );
+        assert!(editor.preview.before_magnifier.submitted.is_none());
+
+        // Turning off clears both lanes.
+        editor.toggle_magnifier();
+        assert!(editor.preview.magnifier.submitted.is_none());
+        assert!(editor.preview.before_magnifier.submitted.is_none());
+    }
+
+    /// Split Before/After behaves like one image: a single lens samples Before
+    /// on Before's side of the divider and After on After's side, both when
+    /// following the pointer and when parked.
+    #[test]
+    fn split_before_after_samples_whichever_side_is_aimed_at() {
+        use crate::app::develop::before_after::{Axis, Compare};
+        let ctx = egui::Context::default();
+        let mut editor = developing(&ctx);
+        editor.core.document.edit.setup_mut().exposure = 2.0;
+        editor.view.compare = Compare::Split(Axis::LeftRight);
+        editor.toggle_magnifier();
+
+        let frame = |editor: &mut Editor, at: Pos2| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.))),
+                    events: vec![egui::Event::PointerMoved(at)],
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.viewport_ui(ui);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+
+        // Follow Pointer on Before (left) side: only Before renders.
+        let left = Pos2::new(140., 200.);
+        frame(&mut editor, left);
+        frame(&mut editor, left);
+        assert_eq!(
+            editor
+                .preview
+                .before_magnifier
+                .submitted
+                .as_ref()
+                .expect("Before side")
+                .recipe
+                .exposure,
+            0.0
+        );
+        assert!(
+            editor.preview.magnifier.submitted.is_none(),
+            "Split shows one lens, not a mirrored pair"
+        );
+
+        // Follow Pointer on After (right) side: only After renders.
+        editor.preview.before_magnifier.clear();
+        let right = Pos2::new(260., 200.);
+        frame(&mut editor, right);
+        frame(&mut editor, right);
+        assert_eq!(
+            editor
+                .preview
+                .magnifier
+                .submitted
+                .as_ref()
+                .expect("After side")
+                .recipe
+                .exposure,
+            2.0
+        );
+        assert!(editor.preview.before_magnifier.submitted.is_none());
+
+        // Parked Stay in Place: moving across the divider switches sides.
+        editor.preview.magnifier.clear();
+        editor.preview.before_magnifier.clear();
+        editor.view.magnifier.set_mode(Mode::Parked);
+        editor.view.magnifier.park_at([0.3, 0.5]);
+        frame(&mut editor, Pos2::new(10., 10.));
+        assert!(editor.preview.before_magnifier.submitted.is_some());
+        assert!(editor.preview.magnifier.submitted.is_none());
+
+        editor.preview.magnifier.clear();
+        editor.preview.before_magnifier.clear();
+        editor.view.magnifier.park_at([0.7, 0.5]);
+        frame(&mut editor, Pos2::new(10., 10.));
+        assert!(editor.preview.magnifier.submitted.is_some());
+        assert!(editor.preview.before_magnifier.submitted.is_none());
+    }
+
+    /// Reference View magnifies the reference photo when hovered or parked
+    /// over it, drops the old lane texture when switching between Reference
+    /// and the edit so neither flashes the other's sharp pixels, and still
+    /// works when the edit shows the camera thumbnail.
+    #[test]
+    fn reference_view_magnifies_reference_and_clears_stale_lane_on_switch() {
+        use crate::app::develop::before_after::Compare;
+        let ctx = egui::Context::default();
+        let mut editor = developing(&ctx);
+        editor.core.document.edit.setup_mut().exposure = 2.0;
+
+        let ref_image = Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: 600,
+            height: 600,
+            pixels: vec![[0.5; 3]; 360_000].into(),
+            metadata: Metadata {
+                width: 600,
+                height: 600,
+                wb: [1.; 3],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        });
+        let ref_recipe = Recipe {
+            exposure: -1.5,
+            ..Default::default()
+        };
+        editor.show_reference(crate::catalog::PhotoId(42), ref_image.clone(), ref_recipe);
+        editor.preview.reference.texture = Some(
+            ctx.load_texture(
+                "ref-photo",
+                egui::ColorImage::filled([200, 200], Color32::DARK_GRAY),
+                egui::TextureOptions::LINEAR,
+            )
+            .into(),
+        );
+        editor.toggle_magnifier();
+
+        let frame = |editor: &mut Editor, at: Pos2| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 400.))),
+                    events: vec![egui::Event::PointerMoved(at)],
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.reference_and_viewport_ui(ui);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+
+        // First lay out the panels, then hover Reference (left half).
+        let ref_pt = Pos2::new(200., 220.);
+        frame(&mut editor, ref_pt);
+        frame(&mut editor, ref_pt);
+        let job = editor
+            .preview
+            .magnifier
+            .submitted
+            .as_ref()
+            .expect("Reference lens submitted");
+        assert!(Arc::ptr_eq(&job.image, &ref_image));
+        assert_eq!(job.recipe.exposure, -1.5);
+        let ref_scale = editor
+            .view
+            .develop_magnifier
+            .scale
+            .expect("Reference scale recorded")
+            .2;
+
+        // Pretend Reference's sharp render arrived, then move pointer to Edit.
+        let task = editor.preview.magnifier.task.id();
+        editor.magnifier_rendered(
+            crate::app::worker::Pane::Magnifier,
+            &ctx,
+            crate::app::worker::PreviewSurface::CpuRgb8 {
+                image: crate::rendered::Rendered {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![[1.; 3]],
+                },
+                display_rgb: vec![255; 3],
+                navigator: None,
+            },
+            crate::app::worker::RenderStage::Fit,
+            task,
+        );
+        assert!(editor.preview.magnifier.texture.is_some());
+
+        let edit_pt = Pos2::new(600., 220.);
+        frame(&mut editor, edit_pt);
+        frame(&mut editor, edit_pt);
+        assert!(
+            editor.preview.magnifier.texture.is_none(),
+            "switching from Reference to Edit drops Reference's sharp texture"
+        );
+        let job = editor
+            .preview
+            .magnifier
+            .submitted
+            .as_ref()
+            .expect("Edit lens submitted");
+        assert!(!Arc::ptr_eq(&job.image, &ref_image));
+        assert_eq!(job.recipe.exposure, 2.0);
+        assert_ne!(
+            editor.view.develop_magnifier.scale.map(|(_, _, s)| s),
+            Some(ref_scale)
+        );
+
+        // Parked Stay in Place over Reference shows Reference.
+        editor.preview.magnifier.clear();
+        editor.view.magnifier.set_mode(Mode::Parked);
+        editor.view.magnifier.park_at([0.2, 0.5]);
+        frame(&mut editor, Pos2::new(790., 10.));
+        let job = editor
+            .preview
+            .magnifier
+            .submitted
+            .as_ref()
+            .expect("parked on Reference");
+        assert!(Arc::ptr_eq(&job.image, &ref_image));
+
+        // Even while the edit shows CameraThumbnail, Reference still magnifies.
+        editor.preview.magnifier.clear();
+        editor.view.magnifier.set_mode(Mode::Follow);
+        editor.view.compare = Compare::CameraThumbnail;
+        frame(&mut editor, ref_pt);
+        frame(&mut editor, ref_pt);
+        let job = editor
+            .preview
+            .magnifier
+            .submitted
+            .as_ref()
+            .expect("Reference still magnifies beside CameraThumbnail");
+        assert!(Arc::ptr_eq(&job.image, &ref_image));
+    }
+
+    #[test]
+    fn closing_or_clearing_reference_invalidates_pending_reference_magnifier() {
+        let ctx = egui::Context::default();
+        let make_image = |v: f32| {
+            Arc::new(CameraImage {
+                recovered: Default::default(),
+                width: 800,
+                height: 600,
+                pixels: vec![[v; 3]; 480_000].into(),
+                metadata: Metadata {
+                    width: 800,
+                    height: 600,
+                    wb: [1.; 3],
+                    ..Default::default()
+                },
+                fast: false,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+                infrared: Default::default(),
+            })
+        };
+        let mut editor = developing(&ctx);
+        editor.core.document.set_image(make_image(0.3));
+        let ref_image = make_image(0.6);
+        editor.show_reference(crate::catalog::PhotoId(99), ref_image, Recipe::default());
+        editor.toggle_magnifier();
+        let frame = |e: &mut Editor, pos: Pos2| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 440.))),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ui| e.reference_and_viewport_ui(ui),
+            )
+            .textures_delta
+            .clear();
+        };
+        let ref_pt = Pos2::new(200., 220.);
+        frame(&mut editor, ref_pt);
+        frame(&mut editor, ref_pt);
+        assert_eq!(
+            editor.preview.magnifier.source,
+            Some(DevelopPane::Reference)
+        );
+        let stale_task = editor.preview.magnifier.task.id();
+
+        editor.close_reference_view();
+        assert!(editor.preview.magnifier.submitted.is_none());
+        assert!(editor.preview.magnifier.source.is_none());
+        // Late completion from the closed reference must be ignored.
+        editor.magnifier_rendered(
+            crate::app::worker::Pane::Magnifier,
+            &ctx,
+            crate::app::worker::PreviewSurface::CpuRgb8 {
+                image: crate::rendered::Rendered {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![[1.; 3]],
+                },
+                display_rgb: vec![255; 3],
+                navigator: None,
+            },
+            crate::app::worker::RenderStage::Fit,
+            stale_task,
+        );
+        assert!(
+            editor.preview.magnifier.texture.is_none(),
+            "stale Reference magnifier result must not upload after close"
+        );
+    }
+
+    #[test]
+    fn parked_loupe_stays_over_reference_well_while_new_reference_loads() {
+        let ctx = egui::Context::default();
+        let make_image = |v: f32| {
+            Arc::new(CameraImage {
+                recovered: Default::default(),
+                width: 800,
+                height: 600,
+                pixels: vec![[v; 3]; 480_000].into(),
+                metadata: Metadata {
+                    width: 800,
+                    height: 600,
+                    wb: [1.; 3],
+                    ..Default::default()
+                },
+                fast: false,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+                infrared: Default::default(),
+            })
+        };
+        let mut editor = developing(&ctx);
+        editor.core.document.set_image(make_image(0.3));
+        editor.show_reference(
+            crate::catalog::PhotoId(99),
+            make_image(0.6),
+            Recipe::default(),
+        );
+        editor.view.magnifier.set_mode(Mode::Parked);
+        editor.view.magnifier.park_at([0.2, 0.5]);
+        editor.toggle_magnifier();
+        let frame = |e: &mut Editor| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 440.))),
+                    ..Default::default()
+                },
+                |ui| e.reference_and_viewport_ui(ui),
+            )
+            .textures_delta
+            .clear();
+        };
+        frame(&mut editor);
+        frame(&mut editor);
+        let before_x = editor
+            .view
+            .develop_magnifier
+            .loupe
+            .expect("parked loupe over Reference")
+            .center()
+            .x;
+        assert!(
+            before_x < 400.,
+            "loupe starts in Reference half: {before_x}"
+        );
+
+        // Reference photo is cleared/reloading while Reference View stays open.
+        editor.clear_reference();
+        frame(&mut editor);
+        let during_x = editor
+            .view
+            .develop_magnifier
+            .loupe
+            .expect("parked loupe stays drawn in Reference well")
+            .center()
+            .x;
+        assert!(
+            (during_x - before_x).abs() < 1.,
+            "loupe jumped from {before_x} to {during_x} while Reference unloaded"
+        );
+        assert!(
+            editor.preview.magnifier.submitted.is_none(),
+            "loupe parked in empty/loading Reference well must not magnify Active"
+        );
+    }
+
+    #[test]
+    fn track_pointer_ignores_reference_letterbox_margin() {
+        let ctx = egui::Context::default();
+        let make_image = |w: u32, h: u32, v: f32| {
+            Arc::new(CameraImage {
+                recovered: Default::default(),
+                width: w,
+                height: h,
+                pixels: vec![[v; 3]; (w * h) as usize].into(),
+                metadata: Metadata {
+                    width: w,
+                    height: h,
+                    wb: [1.; 3],
+                    ..Default::default()
+                },
+                fast: false,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+                infrared: Default::default(),
+            })
+        };
+        let mut editor = developing(&ctx);
+        editor.core.document.set_image(make_image(800, 600, 0.3));
+        // Wide banner in Reference leaves tall letterbox margins above and below.
+        editor.show_reference(
+            crate::catalog::PhotoId(7),
+            make_image(800, 100, 0.6),
+            Recipe::default(),
+        );
+        editor.view.magnifier.set_mode(Mode::Track);
+        editor.toggle_magnifier();
+        let frame = |e: &mut Editor, pos: Pos2| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 440.))),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ui| e.reference_and_viewport_ui(ui),
+            )
+            .textures_delta
+            .clear();
+        };
+        // Hover Active first.
+        frame(&mut editor, Pos2::new(600., 220.));
+        frame(&mut editor, Pos2::new(600., 220.));
+        assert_eq!(editor.view.develop_magnifier.parked, DevelopPane::After);
+
+        // Move into the top letterbox margin of the Reference pane (inside clip, outside photo).
+        let drawn = editor.reference.drawn.as_ref().expect("reference drawn");
+        let margin = Pos2::new(
+            drawn.shown.clip.center().x,
+            (drawn.shown.clip.top() + drawn.shown.photo.top()) * 0.5,
+        );
+        assert!(drawn.shown.clip.contains(margin));
+        assert!(!drawn.shown.photo.contains(margin));
+        frame(&mut editor, margin);
+        assert_eq!(
+            editor.view.develop_magnifier.parked,
+            DevelopPane::After,
+            "hovering Reference's letterbox margin must not switch tracked pane"
+        );
+    }
+
+    #[test]
+    fn split_parked_magnifier_tracks_before_beyond_after_crop_and_reports_before_scale() {
+        use crate::app::develop::before_after::{Axis, Compare};
+        let ctx = egui::Context::default();
+        let image = Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: 800,
+            height: 600,
+            pixels: vec![[0.4; 3]; 480_000].into(),
+            metadata: Metadata {
+                width: 800,
+                height: 600,
+                wb: [1.; 3],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        });
+        let mut editor = developing(&ctx);
+        editor.core.document.set_image(image);
+        // Apply an After-only constrained transform so After's rendered size
+        // differs from Before's and Before extends beyond After at 100%.
+        {
+            let r = editor.core.document.edit.setup_mut();
+            r.exposure = 1.25;
+            r.transform.vertical = 0.6;
+            r.constrain_crop = true;
+        }
+        editor.view.compare = Compare::Split(Axis::LeftRight);
+        editor.view.magnifier.set_mode(Mode::Track);
+        editor.toggle_magnifier();
+        let mut now = 0.0;
+        let mut frame = |e: &mut Editor, pos: Pos2| {
+            now += 1.0;
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(now),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 500.))),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ui| {
+                    e.viewport_ui(ui);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        // At Fit, hovering Before (left half) updates the toolbar scale to Before's
+        // scale, which differs from After's Fit scale.
+        frame(&mut editor, Pos2::new(200., 250.));
+        frame(&mut editor, Pos2::new(200., 250.));
+        let before_scale = editor.magnifier_view();
+        let after_fit = editor.fit_level().expect("after fit scale");
+        assert!(
+            (before_scale - after_fit).abs() > 1e-3,
+            "Before scale {before_scale} should differ from After Fit scale {after_fit}"
+        );
+        assert_eq!(editor.view.develop_magnifier.parked, DevelopPane::Before);
+        assert!(editor.preview.before_magnifier.submitted.is_some());
+
+        // At 100% zoom, Before (800x600) extends wider/taller than constrained After;
+        // hovering Before pixels outside After's rect still updates Before's aim.
+        editor.view.zoom.on = true;
+        editor.view.zoom.level = 1.0;
+        // First aim near centre of Before, then near the left edge of Before (outside After's rect).
+        frame(&mut editor, Pos2::new(350., 250.));
+        frame(&mut editor, Pos2::new(350., 250.));
+        let centre_region = editor
+            .preview
+            .before_magnifier
+            .submitted
+            .as_ref()
+            .expect("before submitted")
+            .region;
+        frame(&mut editor, Pos2::new(50., 250.));
+        frame(&mut editor, Pos2::new(50., 250.));
+        let edge_region = editor
+            .preview
+            .before_magnifier
+            .submitted
+            .as_ref()
+            .expect("before submitted at edge")
+            .region;
+        assert!(
+            edge_region[0] < centre_region[0],
+            "expected Before region to move left ({edge_region:?} vs {centre_region:?})"
+        );
+    }
+
+    #[test]
+    fn reference_half_decode_waits_and_bypassed_transform_keeps_native_scale() {
+        let ctx = egui::Context::default();
+        let make_image = |w: u32, h: u32| {
+            Arc::new(CameraImage {
+                recovered: Default::default(),
+                width: w,
+                height: h,
+                pixels: vec![[0.5; 3]; (w * h) as usize].into(),
+                metadata: Metadata {
+                    width: w,
+                    height: h,
+                    wb: [1.; 3],
+                    ..Default::default()
+                },
+                fast: false,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+                infrared: Default::default(),
+            })
+        };
+        let mut editor = developing(&ctx);
+        editor.core.document.set_image(make_image(800, 600));
+        // A Reference with a constrained Transform whose Transform panel is
+        // switched off: layout and magnifier must both use the bypassed recipe
+        // so 100% zoom reports ~1.0 scale.
+        let mut recipe = Recipe::default();
+        recipe.transform.vertical = 0.6;
+        recipe.constrain_crop = true;
+        recipe.panels.set(
+            crate::model::panels::Panel::Transform,
+            crate::model::panels::PanelState::Off,
+        );
+        editor.show_reference(crate::catalog::PhotoId(55), make_image(800, 600), recipe);
+        editor.reference.zoom.on = true;
+        editor.reference.zoom.level = 1.0;
+        editor.toggle_magnifier();
+        let frame = |e: &mut Editor, pos: Pos2| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 440.))),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ui| e.reference_and_viewport_ui(ui),
+            )
+            .textures_delta
+            .clear();
+        };
+        let ref_pt = Pos2::new(200., 220.);
+        frame(&mut editor, ref_pt);
+        frame(&mut editor, ref_pt);
+        let scale = editor.magnifier_view();
+        assert!(
+            (scale - 1.0).abs() < 0.05,
+            "100% Reference with bypassed Transform should have ~1.0 scale, got {scale}"
+        );
+        // Moving pointer off the photo toward the toolbar retains Reference's
+        // scale in Follow Pointer mode, and closing Reference clears it.
+        frame(&mut editor, Pos2::new(400., 5.));
+        assert_eq!(editor.magnifier_view(), scale);
+        editor.close_reference_view();
+        assert!(editor.view.develop_magnifier.scale.is_none());
+
+        // Live Reference showing a half-size decode (`fast: true`) must NOT be
+        // magnified as native detail.
+        let mut half = (*make_image(400, 300)).clone();
+        half.fast = true;
+        editor.core.document.catalog_photo = Some(crate::catalog::PhotoId(88));
+        editor.core.document.set_image(Arc::new(half));
+        editor.reference.photo = Some(crate::catalog::PhotoId(88));
+        editor.open_reference_view();
+        editor.preview.magnifier.clear();
+        frame(&mut editor, ref_pt);
+        frame(&mut editor, ref_pt);
+        assert!(
+            editor.reference_pane_info(1.0).is_none(),
+            "half-size live Reference must wait for full decode before magnifying"
+        );
+    }
+
+    /// UI shots of the magnifier in Before/After (Side by Side, Split) and
+    /// Reference View (Follow Pointer and parked over Reference).
+    #[test]
+    fn shots_magnifier_before_after_and_reference() {
+        use crate::app::develop::before_after::{Axis, Compare};
+
+        let checkerboard = |ctx: &egui::Context, name: &str, bright: Color32, dark: Color32| {
+            let mut pixels = Vec::with_capacity(200 * 200);
+            for y in 0..200 {
+                for x in 0..200 {
+                    let c = if ((x / 16) + (y / 16)) % 2 == 0 {
+                        bright
+                    } else {
+                        dark
+                    };
+                    pixels.push(c);
+                }
+            }
+            ctx.load_texture(
+                name,
+                egui::ColorImage {
+                    size: [200, 200],
+                    source_size: Vec2::new(200., 200.),
+                    pixels,
+                },
+                egui::TextureOptions::LINEAR,
+            )
+        };
+
+        let make_image = |v: f32| {
+            Arc::new(CameraImage {
+                recovered: Default::default(),
+                width: 800,
+                height: 800,
+                pixels: vec![[v; 3]; 640_000].into(),
+                metadata: Metadata {
+                    width: 800,
+                    height: 800,
+                    wb: [1.; 3],
+                    ..Default::default()
+                },
+                fast: false,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+                infrared: Default::default(),
+            })
+        };
+
+        // 1. Before/After Side by Side: paired mirrored lenses.
+        crate::app::ui::shots::shot_hovering(
+            "magnifier_before_after_side_by_side",
+            Vec2::new(840., 440.),
+            Some(Pos2::new(620., 260.)),
+            |e, ctx| {
+                e.core.module = crate::app::Module::Develop;
+                e.core.document.set_image(make_image(0.3));
+                e.core.document.edit.setup_mut().exposure = 1.5;
+                e.view.compare = Compare::SideBySide(Axis::LeftRight);
+                e.preview.texture = Some(
+                    checkerboard(
+                        ctx,
+                        "after-shot",
+                        Color32::from_rgb(215, 195, 165),
+                        Color32::from_rgb(130, 110, 88),
+                    )
+                    .into(),
+                );
+                e.preview.before.texture = Some(
+                    checkerboard(
+                        ctx,
+                        "before-shot",
+                        Color32::from_rgb(155, 165, 180),
+                        Color32::from_rgb(80, 90, 105),
+                    )
+                    .into(),
+                );
+                e.toggle_magnifier();
+            },
+            |e, ctx| {
+                egui::Area::new(egui::Id::new("shot-side-by-side"))
+                    .fixed_pos(Pos2::ZERO)
+                    .show(ctx, |ui| {
+                        ui.set_min_size(Vec2::new(840., 440.));
+                        ui.set_max_size(Vec2::new(840., 440.));
+                        e.viewport_ui(ui);
+                    });
+            },
+        );
+
+        // 2. Before/After Split: single lens on Before's side.
+        crate::app::ui::shots::shot_hovering(
+            "magnifier_before_after_split",
+            Vec2::new(640., 440.),
+            Some(Pos2::new(240., 260.)),
+            |e, ctx| {
+                e.core.module = crate::app::Module::Develop;
+                e.core.document.set_image(make_image(0.3));
+                e.core.document.edit.setup_mut().exposure = 1.5;
+                e.view.compare = Compare::Split(Axis::LeftRight);
+                e.preview.texture = Some(
+                    checkerboard(
+                        ctx,
+                        "split-after-shot",
+                        Color32::from_rgb(215, 195, 165),
+                        Color32::from_rgb(130, 110, 88),
+                    )
+                    .into(),
+                );
+                e.preview.before.texture = Some(
+                    checkerboard(
+                        ctx,
+                        "split-before-shot",
+                        Color32::from_rgb(155, 165, 180),
+                        Color32::from_rgb(80, 90, 105),
+                    )
+                    .into(),
+                );
+                e.toggle_magnifier();
+            },
+            |e, ctx| {
+                egui::Area::new(egui::Id::new("shot-split"))
+                    .fixed_pos(Pos2::ZERO)
+                    .show(ctx, |ui| {
+                        ui.set_min_size(Vec2::new(640., 440.));
+                        ui.set_max_size(Vec2::new(640., 440.));
+                        e.viewport_ui(ui);
+                    });
+            },
+        );
+
+        // 3. Reference View: Follow Pointer over Reference, and parked over Reference.
+        for (name, mode, pointer) in [
+            (
+                "magnifier_reference_follow",
+                Mode::Follow,
+                Some(Pos2::new(210., 250.)),
+            ),
+            ("magnifier_reference_parked", Mode::Parked, None),
+        ] {
+            crate::app::ui::shots::shot_hovering(
+                name,
+                Vec2::new(840., 440.),
+                pointer,
+                |e, ctx| {
+                    e.core.module = crate::app::Module::Develop;
+                    e.core.document.set_image(make_image(0.3));
+                    e.show_reference(
+                        crate::catalog::PhotoId(42),
+                        make_image(0.5),
+                        Recipe::default(),
+                    );
+                    e.preview.texture = Some(
+                        checkerboard(
+                            ctx,
+                            "ref-edit-shot",
+                            Color32::from_rgb(215, 195, 165),
+                            Color32::from_rgb(130, 110, 88),
+                        )
+                        .into(),
+                    );
+                    e.preview.reference.texture = Some(
+                        checkerboard(
+                            ctx,
+                            "ref-side-shot",
+                            Color32::from_rgb(140, 185, 160),
+                            Color32::from_rgb(70, 110, 90),
+                        )
+                        .into(),
+                    );
+                    e.view.magnifier.set_mode(mode);
+                    e.view.magnifier.park_at([0.24, 0.55]);
+                    e.toggle_magnifier();
+                },
+                |e, ctx| {
+                    egui::Area::new(egui::Id::new(name))
+                        .fixed_pos(Pos2::ZERO)
+                        .show(ctx, |ui| {
+                            ui.set_min_size(Vec2::new(840., 440.));
+                            ui.set_max_size(Vec2::new(840., 440.));
+                            e.reference_and_viewport_ui(ui);
+                        });
+                },
+            );
+        }
     }
 }
 

@@ -1249,6 +1249,12 @@ impl Editor {
         self.ai_remove.clear_document();
         self.core.close_document_core();
         self.preview.clear_document();
+        self.core
+            .renderer
+            .clear_pane(crate::app::worker::Pane::Magnifier);
+        self.core
+            .renderer
+            .clear_pane(crate::app::worker::Pane::BeforeMagnifier);
         self.view.clear_document();
     }
     /// Asks before Read Metadata from Files, as Lightroom does: it replaces

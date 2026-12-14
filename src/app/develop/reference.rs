@@ -71,6 +71,9 @@ pub(in crate::app) struct ReferenceView {
     /// What the panel drew this frame, for the sample points, which the
     /// viewport handles after it.
     pub(in crate::app) drawn: Option<Drawn>,
+    /// The reference panel's well rectangle this frame (even while its photo is
+    /// decoding or empty), so a parked magnifier keeps its room across loads.
+    pub(in crate::app) area: Option<Rect>,
 }
 /// The reference's view in its panel this frame: its response, and where its
 /// photo is drawn.
@@ -94,6 +97,7 @@ impl Default for ReferenceView {
             error: None,
             viewport: Vec2::ZERO,
             drawn: None,
+            area: None,
         }
     }
 }
@@ -104,11 +108,16 @@ struct Loaded {
     tag: String,
     image: Arc<CameraImage>,
     recipe: Recipe,
+    /// Whether `image` is a full-resolution decode (false for the interim
+    /// half-size decode shown while the full decode runs).
+    full: bool,
 }
 /// What the Reference panel renders: the photo and its edit.
 pub(in crate::app) struct ReferenceSide {
     pub(in crate::app) image: Arc<CameraImage>,
     pub(in crate::app) recipe: Recipe,
+    /// Whether `image` is at full native resolution (not an interim half-size decode).
+    pub(in crate::app) full: bool,
 }
 
 impl ReferenceView {
@@ -167,8 +176,13 @@ impl Editor {
             return;
         }
         self.reference.open = false;
+        self.reference.area = None;
         self.reference.release();
         self.preview.reference.clear();
+        self.core
+            .renderer
+            .clear_pane(crate::app::worker::Pane::Reference);
+        self.clear_reference_magnifier(false);
     }
     /// The reference the other way from how it is laid out: the other way
     /// from the one that fits best, or back to it.
@@ -181,7 +195,8 @@ impl Editor {
     /// is developed, and a landscape photo's with nothing to go by.
     pub(in crate::app) fn reference_size(&self) -> (Vec2, [u32; 2]) {
         if let Some(side) = self.reference_side() {
-            let g = Geometry::new(&side.image, &side.recipe, 0);
+            let recipe = side.recipe.as_rendered();
+            let g = Geometry::new(&side.image, &recipe, 0);
             return (
                 Vec2::new(g.width as f32, g.height as f32),
                 [side.image.width, side.image.height],
@@ -219,6 +234,10 @@ impl Editor {
             self.reference.clear();
             self.reference.photo = Some(id);
             self.preview.reference.clear();
+            self.core
+                .renderer
+                .clear_pane(crate::app::worker::Pane::Reference);
+            self.clear_reference_magnifier(true);
         }
         self.open_reference_view();
         self.load_reference();
@@ -313,6 +332,7 @@ impl Editor {
                     tag: if full { tag } else { String::new() },
                     image: developed.image,
                     recipe: developed.recipe,
+                    full,
                 });
             }
             Err(error) => {
@@ -336,12 +356,14 @@ impl Editor {
             return Some(ReferenceSide {
                 image: image.clone(),
                 recipe: self.core.document.edit.recipe().clone(),
+                full: !image.fast || self.core.document.opened_from_copy(),
             });
         }
         let loaded = self.reference.loaded.as_ref().filter(|l| l.photo == id)?;
         Some(ReferenceSide {
             image: loaded.image.clone(),
             recipe: loaded.recipe.clone(),
+            full: loaded.full,
         })
     }
     /// Shows `image` with `recipe` as the reference `photo`, in Reference View, as
@@ -359,13 +381,27 @@ impl Editor {
             tag: String::new(),
             image,
             recipe,
+            full: true,
         });
         self.reference.open = true;
+    }
+    /// Whether the reference photo is still waiting for its full-resolution
+    /// decode (either on the reference loader or, when showing the active photo
+    /// live, while the active loader refines a half-size decode).
+    pub(in crate::app) fn reference_loading(&self) -> bool {
+        self.reference.loading()
+            || (self.reference.photo.is_some()
+                && self.core.document.catalog_photo == self.reference.photo
+                && self.preview.refining_full)
     }
     /// No reference photo any more; Reference View, if shown, waits for another.
     pub(in crate::app) fn clear_reference(&mut self) {
         self.reference.clear();
         self.preview.reference.clear();
+        self.core
+            .renderer
+            .clear_pane(crate::app::worker::Pane::Reference);
+        self.clear_reference_magnifier(false);
     }
     /// Out of Develop, on each frame another module is shown: the RGB readout
     /// stops, and a slider's Alt view ends with the photo rendered again, as the
@@ -375,6 +411,7 @@ impl Editor {
     /// again.
     pub(in crate::app) fn left_develop(&mut self) {
         self.view.readout = Default::default();
+        self.view.develop_magnifier.scale = None;
         if self.view.alt_view.take().is_some() {
             self.schedule();
         }
@@ -388,12 +425,17 @@ impl Editor {
             return;
         }
         self.reference.away = true;
+        self.reference.area = None;
         if self.reference.loaded.is_some() || self.reference.loading() {
             self.reference.release();
         }
         if self.preview.reference.holds_anything() {
             self.preview.reference.clear();
         }
+        self.core
+            .renderer
+            .clear_pane(crate::app::worker::Pane::Reference);
+        self.clear_reference_magnifier(false);
     }
 }
 
@@ -493,6 +535,19 @@ impl Editor {
         if (!decoded || reference_waiting) && self.reference.layout.fitted_for_view(&key) {
             return;
         }
+        // Replacing a Reference with an uncached photo that has no thumbnail yet:
+        // keep the previous layout for this viewport while it decodes rather than
+        // flipping against the 3:2 fallback.
+        if reference_waiting
+            && self.reference.loading()
+            && self.reference.layout.fitted_for_viewport(key.viewport)
+            && self.reference.photo.is_none_or(|id| {
+                self.library_host_ref()
+                    .is_none_or(|l| l.thumbnail(id).is_none())
+            })
+        {
+            return;
+        }
         let share = self.reference.share;
         // Both photos sit under the header's height: beside each other each
         // loses it, and stacked it comes out before the two are split.
@@ -573,6 +628,7 @@ impl Editor {
             crate::app::shell::lights::light(ui.ctx(), photo.intersect(inner));
         }
         self.reference_pointer(ui, &response, pane, photo);
+        self.reference.area = Some(inner);
         self.reference.drawn = photo.map(|photo| Drawn {
             response,
             shown: Shown { photo, clip: inner },
@@ -582,7 +638,8 @@ impl Editor {
     /// geometry, once it is developed.
     fn reference_rect(&self, ui: &egui::Ui, pane: Pane) -> Option<(Rect, Geometry)> {
         let side = self.reference_side()?;
-        let g = Geometry::new(&side.image, &side.recipe, 0);
+        let recipe = side.recipe.as_rendered();
+        let g = Geometry::new(&side.image, &recipe, 0);
         let size = [g.width as f32, g.height as f32];
         let ppp = ui.ctx().pixels_per_point();
         Some((
@@ -643,7 +700,8 @@ impl Editor {
         let (Some(rect), Some(side)) = (photo, self.reference_side()) else {
             return;
         };
-        let g = Geometry::new(&side.image, &side.recipe, 0);
+        let recipe = side.recipe.as_rendered();
+        let g = Geometry::new(&side.image, &recipe, 0);
         let zoom = &mut self.reference.zoom;
         let zoomed_in = zoom.on
             && (rect.width() > pane.area.width() + 0.5 || rect.height() > pane.area.height() + 0.5);

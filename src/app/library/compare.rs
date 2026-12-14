@@ -300,6 +300,11 @@ impl Compare {
     pub(super) fn parked_waits(&self) -> bool {
         self.parked_waits
     }
+    /// The side the parked loupe last showed.
+    #[cfg(test)]
+    pub(super) fn parked_side_for_test(&self) -> &'static str {
+        self.parked.0.name()
+    }
     fn id(&self, side: Side) -> Option<PhotoId> {
         match side {
             Side::Select => self.select,
@@ -1352,6 +1357,7 @@ impl<
                     .empty(ui, room, minimap, people)
                     .map(|p| p.bounds()),
             };
+            compare.parked.0 = side;
             compare.parked.2 = drawn;
         } else {
             compare.parked_waits = false;
@@ -1470,6 +1476,9 @@ impl<
             })
         }) {
             *kept = side;
+        }
+        if !shown[kept.index()] && shown[kept.other().index()] {
+            *kept = kept.other();
         }
         *kept
     }
