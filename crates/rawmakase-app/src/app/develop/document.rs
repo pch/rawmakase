@@ -130,6 +130,15 @@ pub struct Document {
     pub film_dust_detect: Task,
     pub film_dust_progress: Option<Arc<crate::app::develop::film_dust::DetectProgress>>,
     pub film_dust_error: Option<String>,
+    /// Whether removal was on when the detection under way started. Its result
+    /// turns removal on, so one that started with it on is dropped when the edit
+    /// has it off by then: the switch, Undo or History turned it off meanwhile.
+    pub film_dust_detect_on: bool,
+    /// The model was asked for while this photo waited for it with removal on and
+    /// nothing detected: detection starts once it is installed. Cleared when the
+    /// download or the detection is cancelled, removal is switched off, or another
+    /// photo opens, so an install never starts a detection nobody asked for.
+    pub film_dust_detect_after_install: bool,
     /// AI Film Dust Removal healing the photo off the UI thread when no render has
     /// produced the current sensitivity's regions yet.
     pub film_dust_heal: Task,
@@ -526,6 +535,8 @@ impl Document {
         self.film_dust_detect.invalidate();
         self.film_dust_progress = None;
         self.film_dust_error = None;
+        self.film_dust_detect_on = false;
+        self.film_dust_detect_after_install = false;
         self.film_dust_heal.invalidate();
         self.film_dust_heal_for = None;
         self.film_dust_heal_failed = None;

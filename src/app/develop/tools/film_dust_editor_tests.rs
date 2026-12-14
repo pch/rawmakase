@@ -446,6 +446,115 @@ fn switching_removal_off_stops_a_detection_under_way() {
     assert!(dust.enabled && dust.asset.is_some());
 }
 
+/// Removal was on when a detection started, and Undo (or History) turned it off
+/// while it ran, as the switch would have: its result must not turn it on again.
+#[test]
+fn a_detection_started_with_removal_on_is_dropped_once_undo_turned_it_off() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with(&ctx, negative_scan(), Some(FilmType::BlackWhite));
+    let load = editor.core.document.load_id();
+    editor.core.document.edit.setup_mut().film_dust.enabled = true;
+    let (generation, _) = editor.core.document.film_dust_detect.start();
+    editor.core.document.film_dust_detect_on = true;
+    // What Undo leaves: the edit as it was before the switch.
+    editor.core.document.edit.setup_mut().film_dust.enabled = false;
+
+    editor.film_dust_detected(load, generation, Ok(detected(&[([71, 53], 3, 0.9, 6.0)])));
+    let dust = &editor.core.document.edit.recipe().film_dust;
+    assert!(!dust.enabled && dust.asset.is_none());
+    assert!(!editor.core.document.film_dust_detect.is_running());
+}
+
+/// Detection gives the same map for the same photo. Detecting again on a saved
+/// edit changes nothing, so nothing would save the map again: it must not go
+/// back to unsaved, which keeps it in memory for good.
+#[test]
+fn detecting_the_same_map_again_leaves_a_saved_map_saved() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with(&ctx, negative_scan(), Some(FilmType::BlackWhite));
+    let load = editor.core.document.load_id();
+    let blobs = [([149, 97], 3, 0.88, 5.75)];
+    let (first, _) = editor.core.document.film_dust_detect.start();
+    editor.film_dust_detected(load, first, Ok(detected(&blobs)));
+    let id = (editor.core.document.edit.recipe().film_dust.asset.as_ref())
+        .map(|a| a.id.clone())
+        .expect("the detected map");
+    assert_eq!(mask_assets::unsaved([id.as_str()]).len(), 1);
+    mask_assets::mark_saved([id.as_str()]);
+    assert!(mask_assets::unsaved([id.as_str()]).is_empty());
+
+    let before = editor.core.document.edit.recipe().clone();
+    let (again, _) = editor.core.document.film_dust_detect.start();
+    editor.film_dust_detected(load, again, Ok(detected(&blobs)));
+    assert_eq!(*editor.core.document.edit.recipe(), before);
+    assert!(mask_assets::unsaved([id.as_str()]).is_empty());
+    assert!(mask_assets::resolve_dust_map(&id).is_ok());
+}
+
+/// The model's install starts a detection only for the photo that asked for it
+/// while it waits: not after a cancelled detection, which leaves removal on with
+/// nothing detected, and not on another photo opened during the download.
+#[test]
+fn an_installed_model_detects_only_where_it_was_asked_for() {
+    use crate::app::worker::Event;
+    let ctx = egui::Context::default();
+    let mut editor = editor_with(&ctx, negative_scan(), Some(FilmType::BlackWhite));
+    install_stub_pack(&mut editor);
+    editor.core.document.edit.setup_mut().film_dust.enabled = true;
+
+    editor
+        .core
+        .tx
+        .send(Event::FilmDustModelInstalled(Ok(())))
+        .unwrap();
+    editor.events(&ctx);
+    assert!(!editor.core.document.film_dust_detect.is_running());
+
+    editor.core.document.film_dust_detect_after_install = true;
+    editor
+        .core
+        .tx
+        .send(Event::FilmDustModelInstalled(Ok(())))
+        .unwrap();
+    editor.events(&ctx);
+    assert!(editor.core.document.film_dust_detect.is_running());
+    assert!(!editor.core.document.film_dust_detect_after_install);
+    assert!(editor.core.document.film_dust_detect_on);
+    editor.cancel_film_dust_detection();
+}
+
+/// The regions are of the whole frame and the photo is drawn cropped: a ring the
+/// crop leaves out, or a point beside the photo, hits nothing.
+#[test]
+fn only_rings_drawn_inside_the_photo_are_hit() {
+    use crate::develop::retouch::film_dust::{Found, Region};
+    let region = |x: f32, y: f32| Region {
+        centre: [x, y],
+        radius: 4.,
+        excluded: false,
+        excluded_points: Vec::new(),
+    };
+    let found = Found {
+        regions: vec![region(50., 50.), region(150., 50.)],
+        ..Default::default()
+    };
+    let shown = egui::Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(100., 100.));
+    let hit = |pos: egui::Pos2| {
+        crate::app::develop::tools::film_dust::hit_region(
+            &found,
+            pos,
+            shown,
+            |p| egui::pos2(p[0], p[1]),
+            |_, r| egui::Vec2::splat(r),
+        )
+    };
+    assert_eq!(hit(egui::pos2(52., 50.)), Some(0));
+    // Beside the photo, on the ring the crop leaves out, and just inside the
+    // photo within that ring's reach.
+    assert_eq!(hit(egui::pos2(150., 50.)), None);
+    assert_eq!(hit(egui::pos2(99., 50.)), None);
+}
+
 /// Visual snapshots of every AI Film Dust Removal drawer state and the canvas
 /// click-to-exclude overlay (`RAWMAKASE_UI_SHOTS`).
 #[test]

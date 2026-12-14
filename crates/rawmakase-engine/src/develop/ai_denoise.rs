@@ -62,6 +62,21 @@ impl AiSource {
         let ir_key = infrared::applies(photo, &recipe.infrared_dust);
         film_dust::cleaned(&self.0, &self.0, &recipe.film_dust, ir_key, cancel).map(Self)
     }
+    /// [`Self::healed`] as a render or a heal has already made it, without waiting,
+    /// for the interface's thread: `None` until one has.
+    pub fn healed_now(
+        &self,
+        photo: &CameraImage,
+        recipe: &crate::model::recipe::Recipe,
+    ) -> Option<Self> {
+        use super::retouch::{film_dust, infrared};
+        let key = match film_dust::applies(photo, &recipe.film_dust) {
+            Some(key) if self.fits(photo) => key,
+            _ => return Some(self.clone()),
+        };
+        let ir_key = infrared::applies(photo, &recipe.infrared_dust);
+        film_dust::kept(&self.0, &self.0, &key, ir_key).map(Self)
+    }
     /// Whether this source belongs to `plain`'s frame: a result for another photo, or
     /// for a draft, is never rendered.
     pub fn fits(&self, plain: &CameraImage) -> bool {

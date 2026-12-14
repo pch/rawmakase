@@ -298,11 +298,20 @@ impl Editor {
             );
         }
 
+        let waits_for_model = {
+            let dust = &self.core.document.edit.recipe().film_dust;
+            dust.enabled && dust.asset.is_none()
+        };
+        if !waits_for_model {
+            self.core.document.film_dust_detect_after_install = false;
+        }
         if want_install {
+            self.core.document.film_dust_detect_after_install = waits_for_model;
             self.core
                 .film_dust_model
                 .install(None, self.core.tx.clone(), self.core.wake.clone());
         } else if want_cancel_install {
+            self.core.document.film_dust_detect_after_install = false;
             self.core.film_dust_model.cancel();
         } else if want_remove_model {
             self.cancel_film_dust_detection();
@@ -366,6 +375,8 @@ impl Editor {
                 );
         let id = self.core.document.load_id();
         let (generation, cancel) = self.core.document.film_dust_detect.start();
+        self.core.document.film_dust_detect_on = self.core.document.edit.recipe().film_dust.enabled;
+        self.core.document.film_dust_detect_after_install = false;
         let progress = Arc::new(crate::app::develop::film_dust::DetectProgress::default());
         self.core.document.film_dust_progress = Some(progress.clone());
         self.core.document.film_dust_error = None;
@@ -409,6 +420,7 @@ impl Editor {
     pub(in crate::app) fn cancel_film_dust_detection(&mut self) {
         self.core.document.film_dust_detect.invalidate();
         self.core.document.film_dust_progress = None;
+        self.core.document.film_dust_detect_after_install = false;
     }
 
     /// Handles a completed AI film dust detection event from the worker.
@@ -427,13 +439,28 @@ impl Editor {
         }
         self.core.document.film_dust_detect.finish(generation);
         self.core.document.film_dust_progress = None;
+        let current = self.core.document.edit.recipe().film_dust.clone();
+        if self.core.document.film_dust_detect_on && !current.enabled {
+            // Removal was on when this detection started and is off now: Undo or
+            // History turned it off, as the switch would have, which cancels the
+            // run. Its result would turn removal on again.
+            return;
+        }
         match result {
             Ok(done) => {
                 self.core.document.film_dust_error = None;
                 self.core.document.film_dust_heal_failed = None;
                 let asset = done.asset;
-                let published = crate::storage::mask_assets::publish(done.map);
-                debug_assert_eq!(published, asset.id);
+                // Detection gives the same map for the same photo. One the edit
+                // holds already stays as the store has it: publishing it again
+                // would mark it unsaved with no change to the edit to save it by,
+                // and keep it in memory for good.
+                let held = current.asset.as_ref() == Some(&asset)
+                    && crate::storage::mask_assets::resolve_dust_map(&asset.id).is_ok();
+                if !held {
+                    let published = crate::storage::mask_assets::publish(done.map);
+                    debug_assert_eq!(published, asset.id);
+                }
                 self.change_edit(
                     Some(crate::app::history::Step::new(
                         "AI Film Dust Removal",
@@ -455,7 +482,7 @@ impl Editor {
     }
 
     /// Non-cancelled failure recorded for `(ir_dust, dust)` on `im`, if any.
-    fn film_dust_heal_error(
+    pub(in crate::app) fn film_dust_heal_error(
         &self,
         im: &CameraImage,
         ir_dust: &crate::model::infrared_dust::InfraredDust,
@@ -492,18 +519,20 @@ impl Editor {
             .as_ref()
             .is_some_and(|(k, _)| *k == (ir_key, ai_key));
         if found.is_none() && !failed && !self.preview.task.is_running() {
-            self.heal_film_dust(im, ir_dust, dust);
+            self.heal_film_dust(im, ir_dust, dust, None);
         }
         found
     }
 
     /// Heals `im` of its AI-detected dust (over `ir_dust`) off the UI thread when no
-    /// render has made it.
+    /// render has made it, and `ai`, the AI Denoise source a render would blend,
+    /// with it.
     pub(in crate::app) fn heal_film_dust(
         &mut self,
         im: &Arc<CameraImage>,
         ir_dust: &crate::model::infrared_dust::InfraredDust,
         dust: &FilmDust,
+        ai: Option<crate::develop::AiSource>,
     ) {
         let Some(ai_key) = crate::develop::retouch::film_dust::applies(im, dust) else {
             return;
@@ -527,11 +556,13 @@ impl Editor {
             self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
-                let error = match crate::develop::quality::prepare_source(
-                    &im,
-                    &recipe,
-                    rawmakase_cancel::Cancel::new(&cancel),
-                ) {
+                let healing = rawmakase_cancel::Cancel::new(&cancel);
+                let healed = crate::develop::quality::prepare_source(&im, &recipe, healing)
+                    .and_then(|()| match &ai {
+                        Some(ai) => ai.healed(&im, &recipe, healing).map(drop),
+                        None => Ok(()),
+                    });
+                let error = match healed {
                     Ok(()) => None,
                     Err(e) if cancel.load(std::sync::atomic::Ordering::Relaxed) => {
                         let _ = e;
@@ -693,16 +724,25 @@ fn separator(ui: &mut egui::Ui) {
     ui.painter().hline(left..=left + width, y, stroke);
 }
 
-/// Returns the index of the detected dust ring under `pos`, if any.
+/// Returns the index of the detected dust ring under `pos`, if any, among those
+/// drawn: the regions are of the whole frame, and the photo is drawn in `shown`,
+/// so a ring the crop leaves out, or a point beside the photo, hits nothing.
 pub(in crate::app) fn hit_region(
     found: &Found,
     pos: Pos2,
+    shown: egui::Rect,
     to_screen: impl Fn([f32; 2]) -> Pos2,
     radius_on_screen: impl Fn([f32; 2], f32) -> Vec2,
 ) -> Option<usize> {
+    if !shown.contains(pos) {
+        return None;
+    }
     let mut best: Option<(usize, f32)> = None;
     for (i, region) in found.regions.iter().enumerate() {
         let c = to_screen(region.centre);
+        if !shown.contains(c) {
+            continue;
+        }
         let r =
             (radius_on_screen(region.centre, region.radius) + Vec2::splat(2.)).max(Vec2::splat(6.));
         let hit_r = r.x.max(r.y).max(8.);

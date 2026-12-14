@@ -1571,8 +1571,18 @@ impl Editor {
             film_dust::Source::AsIs => source,
             film_dust::Source::Ready(healed) => healed,
             film_dust::Source::Pending => {
-                self.core.messages.warn(DUST_PENDING);
-                self.heal_film_dust(im, &ir_dust_setting, &recipe.film_dust);
+                // A heal that failed (a dust map missing or damaged) fails again:
+                // say why and don't start another.
+                let failed = self
+                    .film_dust_heal_error(im, &ir_dust_setting, &recipe.film_dust)
+                    .map(str::to_string);
+                match failed {
+                    Some(why) => self.core.messages.warn(why),
+                    None => {
+                        self.core.messages.warn(DUST_PENDING);
+                        self.heal_film_dust(im, &ir_dust_setting, &recipe.film_dust, None);
+                    }
+                }
                 return Err(SampleDeferred);
             }
         };
@@ -1603,10 +1613,38 @@ impl Editor {
         if recipe.validate().is_err() {
             return Ok(Vec::new());
         }
+        let healing = crate::model::recipe::Recipe {
+            infrared_dust: recipe.infrared_dust.clone(),
+            film_dust: recipe.film_dust.clone(),
+            ..Default::default()
+        };
         let (base, dust) = self.range_source(&im, &mut recipe)?;
-        let ai = self
+        // AI Denoise's blend takes its pixels from its source, so the dust healed
+        // on the photo is healed on the source too, as a render heals it. Like
+        // the photo's, that heal is never run on this thread.
+        let ai = match self
             .shown_ai_source(&im, &recipe.ai_denoise)
-            .filter(|a| a.fits(&im));
+            .filter(|a| a.fits(&im))
+        {
+            Some(ai) => match ai.healed_now(&im, &healing) {
+                Some(healed) => Some(healed),
+                None => {
+                    let (ir_dust, film_dust) = (&healing.infrared_dust, &healing.film_dust);
+                    let failed = self
+                        .film_dust_heal_error(&im, ir_dust, film_dust)
+                        .map(str::to_string);
+                    match failed {
+                        Some(why) => self.core.messages.warn(why),
+                        None => {
+                            self.core.messages.warn(DUST_PENDING);
+                            self.heal_film_dust(&im, ir_dust, film_dust, Some(ai));
+                        }
+                    }
+                    return Err(SampleDeferred);
+                }
+            },
+            None => None,
+        };
         let same_ai = |kept: &Option<std::sync::Weak<crate::camera_data::CameraImage>>| match (
             kept.as_ref(),
             ai.as_ref(),

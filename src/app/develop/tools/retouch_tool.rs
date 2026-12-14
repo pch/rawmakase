@@ -174,6 +174,7 @@ impl Editor {
                 crate::app::develop::tools::film_dust::hit_region(
                     found,
                     pos,
+                    rect,
                     to_screen,
                     radius_on_screen,
                 )
@@ -198,28 +199,25 @@ impl Editor {
         if response.drag_started()
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
-            let target = hit(origin);
-            if target.is_none() && hit_film_dust(origin).is_some() {
-                self.view.retouch.drag = Drag::None;
-            } else {
-                let at = to_image(origin);
-                self.view.retouch.drag =
-                    match edit_retouch::press(&ops, target, at, command && !generating) {
-                        Press::Place(drag) => {
-                            if self.add_spot(at, [0., 0.], true) {
-                                Drag::Spot(drag)
-                            } else {
-                                Drag::None
-                            }
+            // A drag that starts on a detected dust ring is a stroke or a spot as
+            // anywhere else: only a click on a ring excludes it.
+            let at = to_image(origin);
+            self.view.retouch.drag =
+                match edit_retouch::press(&ops, hit(origin), at, command && !generating) {
+                    Press::Place(drag) => {
+                        if self.add_spot(at, [0., 0.], true) {
+                            Drag::Spot(drag)
+                        } else {
+                            Drag::None
                         }
-                        Press::Select(i, drag) => {
-                            self.view.retouch.select(Some(i));
-                            drag.map_or(Drag::None, Drag::Spot)
-                        }
-                        Press::Source(drag) => Drag::Spot(drag),
-                        Press::Paint(stroke) => Drag::Stroke(stroke),
-                    };
-            }
+                    }
+                    Press::Select(i, drag) => {
+                        self.view.retouch.select(Some(i));
+                        drag.map_or(Drag::None, Drag::Spot)
+                    }
+                    Press::Source(drag) => Drag::Spot(drag),
+                    Press::Paint(stroke) => Drag::Stroke(stroke),
+                };
         }
         if response.dragged()
             && let Some(pos) = response.interact_pointer_pos()

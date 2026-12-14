@@ -185,16 +185,28 @@ pub fn source_now(
     let Some(recovered) = image.recovered.get() else {
         return Source::Pending;
     };
+    match kept(recovered, after_ir, &key, ir_key) {
+        Some(healed) => Source::Ready(healed),
+        None => Source::Pending,
+    }
+}
+
+/// What [`cleaned`] kept with `recovered` for `key` over `ir_key`, without waiting
+/// for a heal that is running: the healed image, or `source` when nothing was
+/// healed. `None` when it was never made, or was made for another setting.
+pub(crate) fn kept(
+    recovered: &CameraImage,
+    source: &Arc<CameraImage>,
+    key: &ApplyKey,
+    ir_key: Option<u32>,
+) -> Option<Arc<CameraImage>> {
     let cached = recovered
         .infrared
-        .try_film_dust_derived()
-        .and_then(|s| s.downcast::<Cleaned>().ok());
-    match cached {
-        Some(c) if c.key == key && c.ir_key == ir_key => {
-            Source::Ready(c.image.clone().unwrap_or_else(|| after_ir.clone()))
-        }
-        _ => Source::Pending,
-    }
+        .try_film_dust_derived()?
+        .downcast::<Cleaned>()
+        .ok()?;
+    (cached.key == *key && cached.ir_key == ir_key)
+        .then(|| cached.image.clone().unwrap_or_else(|| source.clone()))
 }
 
 fn heal(
@@ -374,9 +386,13 @@ fn heal(
         active_mask = mask::dilate_once(&active_mask, w, h);
     }
     // Dilation reaches into an excluded region that lies within its steps of an
-    // active one: the pixels the overlay shows as excluded stay as they are.
+    // active one: the pixels the overlay shows as excluded stay as they are. They
+    // are no clean film either: an excluded region is a defect the user keeps, or
+    // a detail taken for one, and a patch holding it is never copied over dust.
+    let mut film = vec![true; w * h];
     for idx in excluded_pixels {
         active_mask[idx] = false;
+        film[idx] = false;
     }
     cancel.check("Render superseded")?;
     let covered = active_mask.iter().filter(|m| **m).count();
@@ -398,7 +414,6 @@ fn heal(
     }
 
     let repair_regions = mask::components(&active_mask, w, h);
-    let film = vec![true; w * h];
     let space = match recovered.metadata.is_rendered() {
         true => repair::Space::Rendered,
         false => repair::Space::Own,
@@ -785,6 +800,46 @@ mod tests {
         assert!(healed.pixels[(20 * w + 34) as usize][0] > 0.25);
     }
 
+    /// An excluded region is kept as it is, and is no clean film to heal from:
+    /// with one in every patch a donor could be, the dust is healed by diffusion.
+    #[test]
+    fn an_excluded_region_is_never_a_donor() {
+        let (w, h) = (96u32, 80u32);
+        // A blob large enough for a donor to be searched for, and a speck every
+        // four pixels around it: every window the size of the blob's holds one.
+        let blob: Vec<[u32; 2]> = (40..44)
+            .flat_map(|x| (32..36).map(move |y| [x, y]))
+            .collect();
+        let near = |x: u32, y: u32| (36..48).contains(&x) && (28..40).contains(&y);
+        let mut all = blob.clone();
+        for y in (2..h - 2).step_by(4) {
+            for x in (2..w - 2).step_by(4) {
+                if !near(x, y) {
+                    all.push([x, y]);
+                }
+            }
+        }
+        let (img, dust) = specks(w, h, &all);
+        cleaned(&img, &img, &dust, None, Cancel::NEVER).unwrap();
+        let unexcluded = found(&img, &dust, None).unwrap();
+        let largest = (unexcluded.regions.iter().map(|r| r.radius)).fold(0., f32::max);
+        let others: Vec<[f32; 2]> = (unexcluded.regions.iter())
+            .filter(|r| r.radius < largest)
+            .map(|r| r.centre)
+            .collect();
+        assert_eq!(others.len(), all.len() - blob.len());
+        let one = FilmDust {
+            excluded: others,
+            ..dust
+        };
+        let healed = cleaned(&img, &img, &one, None, Cancel::NEVER).unwrap();
+        let f = found(&img, &one, None).unwrap();
+        assert_eq!(f.healed_regions, 1);
+        assert_eq!(f.from_donor, 0);
+        assert!(f.diffused > 0);
+        assert!(healed.pixels[(33 * w + 41) as usize][0] > 0.25);
+    }
+
     #[test]
     fn a_point_on_a_long_hair_excludes_it_away_from_its_centre() {
         // An L-shaped hair: its bounding box's centre is far from every pixel.
@@ -834,6 +889,11 @@ mod tests {
             ..Default::default()
         };
         r.ai_denoise.enabled = true;
+        // Until a render or a heal has made it, the interface's thread, which never
+        // heals, is told to wait; with removal off there is nothing to wait for.
+        assert!(ai.healed_now(&img, &r).is_none());
+        let off = Recipe::default();
+        assert!(ai.healed_now(&img, &off).unwrap() == ai);
         for amount in [1., 0.5] {
             r.ai_denoise.amount = amount;
             let out = crate::develop::quality::retouched(&img, &r, Some(&ai), Cancel::NEVER, None)
@@ -850,6 +910,7 @@ mod tests {
         // cached by it stays, and the source handed over is left as it was.
         let healed = ai.healed(&img, &r, Cancel::NEVER).unwrap();
         assert!(healed != ai && healed == ai.healed(&img, &r, Cancel::NEVER).unwrap());
+        assert!(ai.healed_now(&img, &r).unwrap() == healed);
         // Healing the healed source is the healed source: a caller that resolved
         // it once and passes it on gets the same identity, not a third image.
         assert!(healed.healed(&img, &r, Cancel::NEVER).unwrap() == healed);
