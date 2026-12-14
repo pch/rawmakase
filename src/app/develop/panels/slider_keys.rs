@@ -363,7 +363,7 @@ impl Editor {
                     if let Some(id) = keys.held.filter(|h| !cmd || h.chord).map(|h| h.id) {
                         let dy = drag.last_y - pos.y;
                         drag.last_y = pos.y;
-                        if dy != 0. {
+                        if dy.is_finite() && dy != 0. {
                             keys.steps
                                 .push((target(id), size(drag_mods), dy / DRAG_POINTS));
                         }
