@@ -178,6 +178,14 @@ pub(in crate::app) struct Exports {
 }
 
 impl Exports {
+    pub(in crate::app) fn with_batch_subfolders(batch_subfolders: bool) -> Self {
+        let mut exports = Self::default();
+        exports.presets.batch_subfolders = batch_subfolders;
+        exports
+    }
+    pub(in crate::app) fn batch_subfolders(&self) -> bool {
+        self.presets.batch_subfolders
+    }
     /// The editor's exports in flight, for an export it starts outside its
     /// queue (a control interface's output) to be known to them.
     pub(in crate::app) fn in_flight(&self) -> crate::export::InFlight {

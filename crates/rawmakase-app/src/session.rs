@@ -424,6 +424,14 @@ pub struct Session {
     /// The user turned off checking for updates, which is on by default.
     #[serde(default, deserialize_with = "lenient")]
     pub no_update_checks: bool,
+    /// The user turned off putting each export in its own subfolder when
+    /// multiple checked exports share a folder.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub no_export_batch_subfolders: bool,
     /// Preferences › General's Map: shown under the Metadata panel's GPS
     /// row; off by default, as its tiles tell the server where photos were taken.
     #[serde(
