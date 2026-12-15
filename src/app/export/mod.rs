@@ -85,6 +85,9 @@ struct Queued {
     editing: Option<crate::app::edit_in::Sending>,
     /// Its delivery to Send To's destination, by id.
     delivery: Option<String>,
+    /// Output paths this batch plans to write, so later batches planned while
+    /// it is still queued treat them as existing.
+    targets: Vec<PathBuf>,
 }
 
 /// What finished exports could not do, kept until it is dismissed.
@@ -878,11 +881,18 @@ impl Editor {
     /// Plans where each file goes and queues the batch, or asks about the files
     /// that exist first.
     fn plan_export(&mut self, mut pending: Pending, answer: Option<Existing>) {
-        match batch::plan(
+        let queued: Vec<PathBuf> = self
+            .exports
+            .queued
+            .values()
+            .flat_map(|q| q.targets.iter().cloned())
+            .collect();
+        match batch::plan_with_queued(
             &pending.batch,
             &pending.settings,
             &Self::user_folders(pending.settings.destination),
             answer,
+            &queued,
         ) {
             Ok(plan) => {
                 // Files a delivery still sends keep their bytes: an export
@@ -938,6 +948,12 @@ impl Editor {
             }
             Some(_) => None,
         };
+        let planned_targets: Vec<PathBuf> = plan
+            .entries
+            .iter()
+            .filter(|e| e.write != batch::Write::Skip)
+            .map(|e| e.target.clone())
+            .collect();
         let batch = batch::Batch {
             photos: pending.batch,
             plan,
@@ -962,6 +978,7 @@ impl Editor {
                 after,
                 editing,
                 delivery,
+                targets: planned_targets,
             },
         );
     }

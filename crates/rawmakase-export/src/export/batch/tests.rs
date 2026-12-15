@@ -759,7 +759,7 @@ fn an_overwrite_takes_the_exact_name_over_one_in_other_case() {
     let dir = PathBuf::from("/out");
     let mut reserved = Reservations::default();
     reserved.on_disk.insert(
-        dir.clone(),
+        dir_key(&dir),
         [(
             "a.tif".to_string(),
             vec![OsString::from("A.TIF"), OsString::from("a.tif")],
@@ -779,6 +779,46 @@ fn an_overwrite_takes_the_exact_name_over_one_in_other_case() {
         reserved.existing(&dir.join("A.tif")),
         Some(dir.join("A.TIF"))
     );
+}
+
+#[test]
+fn queued_only_skip_writes_if_earlier_batch_never_creates_file_and_case_folded_dirs_conflict()
+-> anyhow::Result<()> {
+    let f = fixture(&["a.dng"])?;
+    let photos = f.batch_photos()?;
+    let upper = f.out().join("Web");
+    let lower = f.out().join("web");
+
+    // Nonexistent directory names differing only in case trigger Ask when an
+    // earlier queued batch targets the same filename.
+    let s_lower = ExportSettings {
+        existing: Existing::Ask,
+        ..settings(&lower)
+    };
+    let conflicts = plan_with_queued(
+        &photos,
+        &s_lower,
+        &crate::export_settings::UserFolders::default(),
+        None,
+        &[upper.join("a.tif")],
+    )
+    .expect_err("case-different nonexistent folders should report a conflict");
+    assert!(matches!(conflicts, Unplanned::Conflicts(c) if c.len() == 1));
+
+    // Answering Skip for a target that is only queued (not on disk) defers the
+    // skip to write time: if the earlier batch is removed/cancelled and never
+    // creates the file, this batch still writes it.
+    let plan = plan_with_queued(
+        &photos,
+        &s_lower,
+        &crate::export_settings::UserFolders::default(),
+        Some(Existing::Skip),
+        &[lower.join("a.tif")],
+    )
+    .expect("Skip answer should plan cleanly");
+    assert_eq!(plan.entries[0].write, Write::Create);
+    assert_eq!(plan.late, Existing::Skip);
+    Ok(())
 }
 
 #[test]

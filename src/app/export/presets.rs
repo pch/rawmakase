@@ -12,7 +12,9 @@ use crate::app::ui::theme;
 use crate::app::ui::widgets;
 use crate::export_settings::ExportSettings;
 use eframe::egui;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 /// A tab in the Export dialog's left pane: the unsaved `Custom` settings or a
@@ -25,12 +27,6 @@ pub(super) enum TabId {
 }
 
 impl TabId {
-    pub(super) fn label(&self) -> &str {
-        match self {
-            Self::Custom => "Custom",
-            Self::Preset(name) => name,
-        }
-    }
     pub(super) fn preset_name(&self) -> Option<&str> {
         match self {
             Self::Custom => None,
@@ -45,6 +41,35 @@ pub(super) struct QueuedExport {
     pub(super) subfolder: Option<String>,
     pub(super) settings: ExportSettings,
     pub(super) scope: Scope,
+}
+
+/// Destination-relevant fields of `ExportSettings`, used to key the UI's
+/// `shares_folder` preview cache so redraws don't rescan the filesystem.
+#[derive(Clone, Debug, PartialEq)]
+struct DestinationKey {
+    destination: crate::export_settings::Destination,
+    folder: Option<PathBuf>,
+    subfolder: bool,
+    subfolder_name: String,
+}
+
+impl DestinationKey {
+    fn of(s: &ExportSettings) -> Self {
+        Self {
+            destination: s.destination,
+            folder: s.folder.clone(),
+            subfolder: s.subfolder,
+            subfolder_name: s.subfolder_name.clone(),
+        }
+    }
+}
+
+struct SharesCache {
+    sources_len: usize,
+    sources_hash: u64,
+    ticked: BTreeSet<TabId>,
+    draft_dest: DestinationKey,
+    shares: bool,
 }
 
 /// The Export dialog's presets and tab state.
@@ -77,6 +102,9 @@ pub(super) struct ExportPresets {
     /// When multiple checked tabs target the same folder, put each in its own
     /// named subfolder so outputs don't collide.
     pub(super) batch_subfolders: bool,
+    /// Cached result of `shares_folder` for the dialog footer, invalidated on
+    /// tab/preset/destination/scope changes so redraws avoid filesystem scans.
+    shares_cache: Option<SharesCache>,
     /// The checked tabs still to export with, each with the photos it exports.
     pub(super) later: VecDeque<QueuedExport>,
 }
@@ -97,6 +125,7 @@ impl Default for ExportPresets {
             renaming: None,
             focus_rename: false,
             batch_subfolders: true,
+            shares_cache: None,
             later: VecDeque::new(),
         }
     }
@@ -158,6 +187,28 @@ fn half(ui: &mut egui::Ui, label: &str, tip: &str) -> bool {
 }
 
 impl ExportPresets {
+    /// Display label for `tab`: `"Custom"` for the built-in tab, or a
+    /// disambiguated `"Custom (Unsaved)"` when a saved preset is also named
+    /// `Custom` (case-insensitively).
+    pub(super) fn tab_label(&self, tab: &TabId) -> String {
+        match tab {
+            TabId::Preset(name) => name.clone(),
+            TabId::Custom => {
+                let taken =
+                    |candidate: &str| self.names.iter().any(|n| n.eq_ignore_ascii_case(candidate));
+                if !taken("Custom") {
+                    "Custom".to_string()
+                } else if !taken("Custom (Unsaved)") {
+                    "Custom (Unsaved)".to_string()
+                } else {
+                    (2..)
+                        .map(|i| format!("Custom (Unsaved {i})"))
+                        .find(|c| !taken(c))
+                        .unwrap_or_else(|| "Custom (Unsaved)".to_string())
+                }
+            }
+        }
+    }
     /// The presets in `dir`, as the dialog opens: `Custom` active and checked.
     pub(super) fn open(&mut self, dir: PathBuf) {
         self.dir = dir;
@@ -169,25 +220,30 @@ impl ExportPresets {
         self.edits.clear();
         self.naming = None;
         self.renaming = None;
-        self.reload();
+        self.shares_cache = None;
+        self.reload(None);
     }
-    fn reload(&mut self) {
-        let mut found: Vec<(String, PathBuf)> = std::fs::read_dir(&self.dir)
-            .map(|d| {
-                d.flatten()
-                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-                    .filter_map(|e| {
-                        let path = e.path();
-                        let stem = path.file_stem()?.to_str()?.to_string();
-                        // Only files Save could have named, whatever the
-                        // extension's case, so none escapes its folder.
-                        (path.extension()?.eq_ignore_ascii_case("json")
-                            && valid_name(&stem) == Ok(stem.as_str()))
-                        .then_some((stem, path))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+    fn reload(&mut self, draft: Option<&mut ExportSettings>) {
+        self.shares_cache = None;
+        let mut found: Vec<(String, PathBuf)> = match std::fs::read_dir(&self.dir) {
+            Ok(d) => d
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .filter_map(|e| {
+                    let path = e.path();
+                    let stem = path.file_stem()?.to_str()?.to_string();
+                    // Only files Save could have named, whatever the
+                    // extension's case, so none escapes its folder.
+                    (path.extension()?.eq_ignore_ascii_case("json")
+                        && valid_name(&stem) == Ok(stem.as_str()))
+                    .then_some((stem, path))
+                })
+                .collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            // Preserve the in-memory list and tab state when enumeration fails
+            // (for example, a directory that is writable but not readable).
+            Err(_) => return,
+        };
         found.sort_by(|a, b| {
             a.0.to_lowercase()
                 .cmp(&b.0.to_lowercase())
@@ -209,6 +265,11 @@ impl ExportPresets {
             && !names.contains(n)
         {
             self.active = TabId::Custom;
+            if let Some(draft) = draft
+                && let Some(custom) = self.custom.clone()
+            {
+                *draft = custom;
+            }
         }
         if let Some((TabId::Preset(orig), _)) = &self.renaming
             && !names.contains(orig)
@@ -255,6 +316,31 @@ impl ExportPresets {
                 .cloned()
                 .or_else(|| self.saved.get(name).cloned())
                 .or_else(|| self.load(name)),
+        }
+    }
+    /// Like [`Self::live_settings`], caching any preset loaded from disk into
+    /// `self.saved` so UI redraws don't re-read and re-parse JSON every frame.
+    pub(super) fn live_settings_cached(
+        &mut self,
+        tab: &TabId,
+        draft: &ExportSettings,
+    ) -> Option<ExportSettings> {
+        if &self.active == tab {
+            return Some(draft.clone());
+        }
+        match tab {
+            TabId::Custom => self.custom.clone(),
+            TabId::Preset(name) => {
+                if let Some(edited) = self.edits.get(name) {
+                    return Some(edited.clone());
+                }
+                if let Some(base) = self.saved.get(name) {
+                    return Some(base.clone());
+                }
+                let loaded = self.load(name)?;
+                self.saved.insert(name.clone(), loaded.clone());
+                Some(loaded)
+            }
         }
     }
     /// Switches the active tab to `target`, preserving the outgoing tab's
@@ -306,16 +392,23 @@ impl ExportPresets {
         }
         self.active = target;
         *draft = next;
+        self.shares_cache = None;
         Ok(())
     }
     /// Saves `settings` as preset `name`, over one of that name, and marks it
     /// clean without switching tabs if another tab is active.
     pub(super) fn save(&mut self, name: &str, settings: &ExportSettings) -> anyhow::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
-        settings.save_to(&self.path(name))?;
+        let path = self.path(name);
+        settings.save_to(&path)?;
         self.saved.insert(name.to_string(), settings.clone());
         self.edits.remove(name);
-        self.reload();
+        self.paths.insert(name.to_string(), path);
+        if !self.names.iter().any(|n| n == name) {
+            self.names.push(name.to_string());
+            self.names.sort_by_key(|a| a.to_lowercase());
+        }
+        self.reload(None);
         Ok(())
     }
     /// Saves `settings` under a new preset `name` and activates that preset
@@ -323,18 +416,33 @@ impl ExportPresets {
     /// mark moves to the new preset; in batch mode it transfers from `Custom`
     /// if `Custom` was active and checked.
     pub(super) fn save_as(&mut self, name: &str, settings: &ExportSettings) -> anyhow::Result<()> {
+        let source = self.active.clone();
+        let mut draft = settings.clone();
+        self.save_as_from(&source, name, settings, &mut draft)
+    }
+    /// Saves `settings` (from `source`, which may be inactive — e.g. double-
+    /// clicking `Custom` while a saved preset is active) under `name` and
+    /// activates the new preset tab, preserving the outgoing active tab's
+    /// live `draft` and loading `settings` into `draft`.
+    pub(super) fn save_as_from(
+        &mut self,
+        source: &TabId,
+        name: &str,
+        settings: &ExportSettings,
+        draft: &mut ExportSettings,
+    ) -> anyhow::Result<()> {
         let prev = self.active.clone();
         self.save(name, settings)?;
         let target = TabId::Preset(name.to_string());
         match &prev {
             TabId::Custom => {
-                self.custom = Some(settings.clone());
+                self.custom = Some(draft.clone());
             }
             TabId::Preset(current) if current.to_lowercase() != name.to_lowercase() => {
-                if self.saved.get(current).is_some_and(|base| base == settings) {
+                if self.saved.get(current).is_some_and(|base| base == draft) {
                     self.edits.remove(current);
                 } else {
-                    self.edits.insert(current.clone(), settings.clone());
+                    self.edits.insert(current.clone(), draft.clone());
                 }
             }
             TabId::Preset(_) => {}
@@ -342,10 +450,12 @@ impl ExportPresets {
         if self.ticked.len() <= 1 {
             self.ticked.clear();
             self.ticked.insert(target.clone());
-        } else if prev == TabId::Custom && self.ticked.remove(&TabId::Custom) {
+        } else if *source == TabId::Custom && self.ticked.remove(&TabId::Custom) {
             self.ticked.insert(target.clone());
         }
         self.active = target;
+        *draft = settings.clone();
+        self.shares_cache = None;
         Ok(())
     }
     /// Reverts preset `name` to its saved on-disk settings, clearing any
@@ -359,6 +469,7 @@ impl ExportPresets {
         if self.active.preset_name() == Some(name) {
             *draft = base;
         }
+        self.shares_cache = None;
         true
     }
     /// Duplicates preset `name` (using its live settings) under a unique
@@ -408,11 +519,46 @@ impl ExportPresets {
         }
         unreachable!()
     }
+    /// Whether renaming `from` to `to` would collide with another existing
+    /// preset (including a different file differing only in case on a
+    /// case-sensitive filesystem).
+    pub(super) fn rename_conflicts(&self, from: &str, to: &str) -> bool {
+        if from == to {
+            return false;
+        }
+        if to.to_lowercase() != from.to_lowercase()
+            && self
+                .names
+                .iter()
+                .any(|n| n.to_lowercase() == to.to_lowercase())
+        {
+            return true;
+        }
+        let old_path = self.path(from);
+        let ext = old_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("json");
+        let new_path = self.dir.join(format!("{to}.{ext}"));
+        if std::fs::symlink_metadata(&new_path).is_ok() && !same_file(&old_path, &new_path) {
+            return true;
+        }
+        if ext != "json" {
+            let json_path = self.dir.join(format!("{to}.json"));
+            if std::fs::symlink_metadata(&json_path).is_ok() && !same_file(&old_path, &json_path) {
+                return true;
+            }
+        }
+        false
+    }
     /// Renames preset `from` to `to`, keeping its saved baseline, any unsaved
     /// in-memory edits, active state, and checked state intact.
     pub(super) fn rename(&mut self, from: &str, to: &str) -> anyhow::Result<()> {
         if from == to {
             return Ok(());
+        }
+        if self.rename_conflicts(from, to) {
+            anyhow::bail!("A preset is already named “{to}”");
         }
         let old_path = self.path(from);
         let ext = old_path
@@ -421,6 +567,12 @@ impl ExportPresets {
             .unwrap_or("json");
         let new_path = self.dir.join(format!("{to}.{ext}"));
         std::fs::rename(&old_path, &new_path)?;
+        self.paths.remove(from);
+        self.paths.insert(to.to_string(), new_path);
+        if let Some(slot) = self.names.iter_mut().find(|n| n.as_str() == from) {
+            *slot = to.to_string();
+            self.names.sort_by_key(|a| a.to_lowercase());
+        }
         if let Some(base) = self.saved.remove(from) {
             self.saved.insert(to.to_string(), base);
         }
@@ -433,7 +585,7 @@ impl ExportPresets {
         if self.active == TabId::Preset(from.to_string()) {
             self.active = TabId::Preset(to.to_string());
         }
-        self.reload();
+        self.reload(None);
         Ok(())
     }
     /// Deletes preset `name`'s file, and any other of its name in another
@@ -460,14 +612,9 @@ impl ExportPresets {
                 Ok(())
             });
         let was_active = self.active.preset_name() == Some(name);
-        self.reload();
-        if was_active && self.active == TabId::Custom {
-            if let Some(custom) = self.custom.clone() {
-                *draft = custom;
-            }
-            if self.ticked.is_empty() {
-                self.ticked.insert(TabId::Custom);
-            }
+        self.reload(Some(draft));
+        if was_active && self.active == TabId::Custom && self.ticked.is_empty() {
+            self.ticked.insert(TabId::Custom);
         }
         removed
     }
@@ -486,8 +633,45 @@ impl ExportPresets {
         }
         out
     }
+    /// Cached preview of [`Self::shares_folder`] for the dialog footer, so
+    /// redraws don't rescan every destination folder on every frame. Confirmation
+    /// in `export_ticked` always calls [`Self::shares_folder`] directly.
+    pub(super) fn shares_folder_cached(
+        &mut self,
+        photos: &[super::Chosen],
+        draft: &ExportSettings,
+    ) -> bool {
+        if self.ticked.len() <= 1 {
+            return false;
+        }
+        let mut hasher = DefaultHasher::new();
+        for p in photos {
+            p.source.parent().unwrap_or(&p.source).hash(&mut hasher);
+        }
+        let sources_hash = hasher.finish();
+        let draft_dest = DestinationKey::of(draft);
+        if let Some(cache) = &self.shares_cache
+            && cache.sources_len == photos.len()
+            && cache.sources_hash == sources_hash
+            && cache.ticked == self.ticked
+            && cache.draft_dest == draft_dest
+        {
+            return cache.shares;
+        }
+        let shares = self.shares_folder(photos.iter().map(|p| p.source.as_path()), draft);
+        self.shares_cache = Some(SharesCache {
+            sources_len: photos.len(),
+            sources_hash,
+            ticked: self.ticked.clone(),
+            draft_dest,
+            shares,
+        });
+        shares
+    }
     /// Whether two or more checked tabs resolve to the same destination folder
-    /// for any photo in `sources`.
+    /// for any photo in `sources`. Comparison is case-folded so nonexistent
+    /// destinations that differ only in case are still separated on
+    /// case-insensitive volumes.
     pub(super) fn shares_folder<'a>(
         &self,
         sources: impl IntoIterator<Item = &'a std::path::Path>,
@@ -516,7 +700,7 @@ impl ExportPresets {
         if source_samples.is_empty() {
             source_samples.push(std::path::Path::new(""));
         }
-        let mut seen: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for src in source_samples {
             for (tab_idx, settings) in tabs.iter().enumerate() {
                 let Some(target) =
@@ -525,7 +709,7 @@ impl ExportPresets {
                     continue;
                 };
                 if let Some(folder) = target.parent() {
-                    let norm = normalize_folder(folder);
+                    let norm = normalize_folder(folder).to_string_lossy().to_lowercase();
                     match seen.entry(norm) {
                         std::collections::hash_map::Entry::Occupied(e) if *e.get() != tab_idx => {
                             return true;
@@ -539,6 +723,24 @@ impl ExportPresets {
             }
         }
         false
+    }
+}
+
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
+            (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(ca), Ok(cb)) => ca == cb,
+            _ => false,
+        }
     }
 }
 
@@ -564,7 +766,15 @@ fn normalize_folder(path: &std::path::Path) -> PathBuf {
         }
         match cur.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => cur = parent,
-            _ => return lexical_normalize(path),
+            Some(_) => {
+                // Bare relative path (e.g. `out`): anchor against the working
+                // directory so it matches `./out`.
+                match std::fs::canonicalize(".") {
+                    Ok(cwd) => break cwd,
+                    Err(_) => return lexical_normalize(path),
+                }
+            }
+            None => return lexical_normalize(path),
         }
     };
     let mut out = base;
@@ -641,7 +851,7 @@ impl Editor {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
-                self.tab_row(ui, &TabId::Custom);
+                self.tab_row(ui, &TabId::Custom, popup_open);
                 if self.exports.presets.names.is_empty() {
                     ui.add_space(space::M);
                     egui::Frame::new()
@@ -675,7 +885,7 @@ impl Editor {
                     });
                     ui.add_space(space::XS);
                     for name in self.exports.presets.names.clone() {
-                        self.tab_row(ui, &TabId::Preset(name));
+                        self.tab_row(ui, &TabId::Preset(name), popup_open);
                     }
                 }
             });
@@ -814,9 +1024,9 @@ impl Editor {
     /// switches the right-hand settings pane to it when clicked; lit while
     /// active, with a dot and quiet inline Update / Revert buttons when a
     /// saved preset has unsaved edits.
-    fn tab_row(&mut self, ui: &mut egui::Ui, tab: &TabId) {
+    fn tab_row(&mut self, ui: &mut egui::Ui, tab: &TabId, popup_open: bool) {
         let palette = theme::palette(ui.ctx());
-        let label = tab.label();
+        let label = self.exports.presets.tab_label(tab);
         let dirty = tab
             .preset_name()
             .is_some_and(|n| self.exports.presets.is_dirty(n, &self.exports.draft));
@@ -964,7 +1174,10 @@ impl Editor {
                     state.store(ui.ctx(), field.id);
                 }
             }
-            let escape = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            let escape = !popup_open
+                && self.exports.watermark_editor.is_none()
+                && self.exports.name_editor.is_none()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let commit = enter || field.lost_focus();
             let mut keep = true;
@@ -1007,17 +1220,19 @@ impl Editor {
                                 }
                                 Ok(name) => {
                                     let name = name.to_string();
-                                    if active {
-                                        self.commit_send_to_drafts();
-                                    }
+                                    self.commit_send_to_drafts();
                                     if let Some(settings) = self
                                         .exports
                                         .presets
                                         .live_settings(&TabId::Custom, &self.exports.draft)
                                     {
-                                        match self.exports.presets.save_as(&name, &settings) {
+                                        match self.exports.presets.save_as_from(
+                                            &TabId::Custom,
+                                            &name,
+                                            &settings,
+                                            &mut self.exports.draft,
+                                        ) {
                                             Ok(()) => {
-                                                self.exports.draft = settings;
                                                 if !active {
                                                     self.exports.option_form = Default::default();
                                                 }
@@ -1048,21 +1263,7 @@ impl Editor {
                         Ok(name) if name == orig => {
                             keep = false;
                         }
-                        Ok(name)
-                            if name.to_lowercase() != orig.to_lowercase()
-                                && (self
-                                    .exports
-                                    .presets
-                                    .names
-                                    .iter()
-                                    .any(|n| n.to_lowercase() == name.to_lowercase())
-                                    || self
-                                        .exports
-                                        .presets
-                                        .dir
-                                        .join(format!("{name}.json"))
-                                        .exists()) =>
-                        {
+                        Ok(name) if self.exports.presets.rename_conflicts(orig, name) => {
                             self.core
                                 .messages
                                 .warn(format!("A preset is already named “{name}”"));
@@ -1072,8 +1273,17 @@ impl Editor {
                         }
                         Ok(name) => {
                             let name = name.to_string();
+                            let was_preset = self.exports.presets.active.preset_name().is_some();
                             match self.exports.presets.rename(orig, &name) {
-                                Ok(()) => keep = false,
+                                Ok(()) => {
+                                    if was_preset && self.exports.presets.active == TabId::Custom {
+                                        if let Some(custom) = self.exports.presets.custom.clone() {
+                                            self.exports.draft = custom;
+                                        }
+                                        self.exports.option_form = Default::default();
+                                    }
+                                    keep = false;
+                                }
                                 Err(e) => {
                                     self.core
                                         .messages
@@ -1090,7 +1300,7 @@ impl Editor {
             }
         } else {
             // Cut short with "…", so a long name doesn't pass for a whole one.
-            let galley = egui::WidgetText::from(label).into_galley(
+            let galley = egui::WidgetText::from(label.as_str()).into_galley(
                 ui,
                 Some(egui::TextWrapMode::Truncate),
                 text.width().max(1.),
@@ -1180,10 +1390,12 @@ impl Editor {
         let tip = if dirty {
             format!("{label} (modified)")
         } else {
-            label.to_string()
+            label.clone()
         };
         let row = card_resp.on_hover_text(tip);
-        row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        row.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.as_str())
+        });
         let mut more_clicked = false;
         if let Some(name) = tab.preset_name() {
             enum PresetAction {
@@ -1280,12 +1492,12 @@ impl Editor {
             .first()
             .map(|p| p.source.clone())
             .unwrap_or_default();
-        let use_subfolders = ordered.len() > 1
-            && self.exports.presets.batch_subfolders
+        let shares = ordered.len() > 1
             && self.exports.presets.shares_folder(
                 self.exports.scope.photos.iter().map(|p| p.source.as_path()),
                 &self.exports.draft,
             );
+        let use_subfolders = shares && self.exports.presets.batch_subfolders;
         let custom_folder = if use_subfolders && ordered.contains(&TabId::Custom) {
             let taken = |candidate: &str| {
                 ordered
@@ -1305,9 +1517,10 @@ impl Editor {
         } else {
             String::new()
         };
+        let watermarks = self.watermarks();
         let mut later = VecDeque::new();
         for tab in ordered {
-            let label = tab.label();
+            let label = self.exports.presets.tab_label(&tab);
             let settings = self
                 .exports
                 .presets
@@ -1324,6 +1537,12 @@ impl Editor {
             settings
                 .check_output()
                 .map_err(|e| format!("Export preset “{label}”: {e}"))?;
+            if settings.watermark && watermarks.named(&settings.watermark_name).is_none() {
+                return Err(format!(
+                    "Export preset “{label}”: watermark not found: {}",
+                    settings.watermark_name
+                ));
+            }
             let subfolder = use_subfolders.then(|| match &tab {
                 TabId::Custom => custom_folder.clone(),
                 TabId::Preset(name) => name.clone(),

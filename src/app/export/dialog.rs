@@ -196,13 +196,13 @@ impl Editor {
                     .contains(&self.exports.presets.active);
                 if ticked > 0 && !active_ticked {
                     content.add_space(space::S);
-                    let active_label = self.exports.presets.active.label().to_string();
+                    let active_label = self.exports.presets.tab_label(&self.exports.presets.active);
                     let notice = if ticked == 1
                         && let Some(only) = self.exports.presets.ticked.iter().next()
                     {
                         format!(
                             "“{active_label}” is not checked — only “{}” will be exported",
-                            only.label()
+                            self.exports.presets.tab_label(only)
                         )
                     } else {
                         format!(
@@ -325,10 +325,10 @@ impl Editor {
                         );
                     });
                 } else if ticked > 1 {
-                    let shares = self.exports.presets.shares_folder(
-                        self.exports.scope.photos.iter().map(|p| p.source.as_path()),
-                        &self.exports.draft,
-                    );
+                    let shares = self
+                        .exports
+                        .presets
+                        .shares_folder_cached(&self.exports.scope.photos, &self.exports.draft);
                     let mut subfolder_changed = false;
                     bar.add_space(space::L);
                     bar.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -358,13 +358,14 @@ impl Editor {
                     if subfolder_changed {
                         let _ = self.save_session();
                     }
-                } else if batch_export && let Some(only) = self.exports.presets.ticked.iter().next()
+                } else if batch_export
+                    && let Some(only) = self.exports.presets.ticked.iter().next().cloned()
                 {
-                    let only_label = only.label();
+                    let only_label = self.exports.presets.tab_label(&only);
                     let target = self
                         .exports
                         .presets
-                        .live_settings(only, &self.exports.draft)
+                        .live_settings_cached(&only, &self.exports.draft)
                         .and_then(|s| {
                             s.target_for(&source, &at, &Self::user_folders(s.destination))
                         });
