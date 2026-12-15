@@ -97,7 +97,6 @@ pub(crate) fn open(t: TiffFile) -> Result<RawInfo> {
         info.cfa = Some(cfa(&t, raw));
     } else {
         info.sraw = true;
-        info.balanced = true;
     }
     let curve = t
         .ints(raw, 0x7010, 4)
@@ -105,6 +104,22 @@ pub(crate) fn open(t: TiffFile) -> Result<RawInfo> {
         .map(|c| std::array::from_fn(|i| c[i].min(0xffff) as u16))
         .unwrap_or([8000, 10400, 12900, 14100]);
     let levels = sony::read(&t, raw, &mut info);
+    if variant == Variant::ArwYcbcr
+        && let Some(wb_ratio) = t
+            .rationals(raw, 0x7039, 3)
+            .filter(|r| r.len() == 3 && r.iter().all(|&(_, d)| d > 0))
+    {
+        // Tag 0x7039 holds three unsigned rationals whose denominators are the
+        // white-balance gains Sony baked into the YCbCr samples (Adobe DNG
+        // Converter's AnalogBalance, normalized to green). The residual as-shot
+        // balance applied after decoding is WB_RGGB (0x7313) divided by it.
+        let green = f64::from(wb_ratio[1].1);
+        info.analog_balance = std::array::from_fn(|c| (f64::from(wb_ratio[c].1) / green) as f32);
+        for (mul, &ab) in info.cam_mul.iter_mut().zip(&info.analog_balance) {
+            *mul /= ab;
+        }
+        info.cam_mul[3] = info.cam_mul[1];
+    }
     // Levels are 16-bit values: larger ones are corrupt (and would overflow
     // the scaling below).
     let fits = |v: u32| v <= 0xffff;
@@ -499,6 +514,7 @@ pub(crate) mod tests {
     pub(crate) enum Value {
         Short(Vec<u16>),
         Long(Vec<u32>),
+        Rational(Vec<(u32, u32)>),
         Ascii(&'static str),
         Bytes(u16, Vec<u8>),
         Ifd(usize),
@@ -518,6 +534,13 @@ pub(crate) mod tests {
                 4,
                 l.len() as u32,
                 l.iter().flat_map(|v| v.to_le_bytes()).collect(),
+            ),
+            Value::Rational(r) => (
+                5,
+                r.len() as u32,
+                r.iter()
+                    .flat_map(|&(n, d)| [n.to_le_bytes(), d.to_le_bytes()].into_iter().flatten())
+                    .collect(),
             ),
             Value::Ascii(t) => {
                 let mut b = t.as_bytes().to_vec();
@@ -909,12 +932,91 @@ pub(crate) mod tests {
         file[at + 8..at + 10].copy_from_slice(&6u16.to_le_bytes());
         let (info, s) = decode(&file).unwrap();
         assert_eq!(info.variant, Variant::ArwYcbcr);
-        assert!(info.sraw && info.balanced && info.cfa.is_none());
+        assert!(info.sraw && !info.balanced && info.cfa.is_none());
         assert_eq!((s.channels, s.black, s.white), (4, [1024; 4], 16383));
         let pixel = |x: usize, y: usize| &s.data.u16s()[(y * 4 + x) * 4..][..4];
         let [r, g, b] = crate::codec::sony::ycbcr_rgb(1050, 16393, 16363);
         assert_eq!(pixel(1, 1), [r, g, b, 0]);
         assert_eq!(pixel(2, 0), [1020, 1020, 1020, 0]);
+    }
+
+    /// Sony YCbCr small RAWs carry the white-balance gains baked into their
+    /// samples in the denominators of SubIFD tag `0x7039` (Adobe DNG
+    /// Converter's `AnalogBalance`, normalized to green); the residual as-shot
+    /// multipliers applied after decoding are `WB_RGGB` (`0x7313`) divided by
+    /// `AnalogBalance`, ignoring `0x7039`'s numerators.
+    #[test]
+    fn small_raw_tag_7039_sets_analog_balance_and_residual_wb() {
+        let build = |extra: Vec<(u16, Value)>| {
+            let mut tags = vec![
+                (0x7310, Value::Short(vec![512; 4])),
+                (0x7313, Value::Short(vec![2688, 1024, 1024, 1636])),
+            ];
+            tags.extend(extra);
+            let mut file = arw("ILCE-7CR", [4, 2], [15, 7], tags, vec![0; 16]);
+            let at = file
+                .windows(8)
+                .position(|w| w == [6, 1, 3, 0, 1, 0, 0, 0])
+                .unwrap();
+            file[at + 8..at + 10].copy_from_slice(&6u16.to_le_bytes());
+            crate::open(&file).unwrap()
+        };
+        let near = |a: [f32; 3], b: [f32; 3]| {
+            for c in 0..3 {
+                assert!((a[c] - b[c]).abs() < 1e-5, "{a:?} != {b:?}");
+            }
+        };
+
+        // Real ILCE-7CR M-size Color Temp 5600 K values: 0x7039 denominators
+        // are the baked AWB gains, giving AnalogBalance and residual cam_mul.
+        let info = build(vec![(
+            0x7039,
+            Value::Rational(vec![(2688, 2814), (1024, 1024), (1636, 1549)]),
+        )]);
+        assert!(info.sraw && !info.balanced);
+        near(info.analog_balance, [2814. / 1024., 1., 1549. / 1024.]);
+        let residual = [
+            info.cam_mul[0] / info.cam_mul[1],
+            1.,
+            info.cam_mul[2] / info.cam_mul[1],
+        ];
+        near(residual, [2688. / 2814., 1., 1636. / 1549.]);
+
+        // Only the denominators of 0x7039 matter (matching Adobe DNG Converter).
+        let arbitrary_num = build(vec![(
+            0x7039,
+            Value::Rational(vec![(1000, 2150), (1000, 1120), (1000, 2050)]),
+        )]);
+        let expected_ab = [2150. / 1120., 1., 2050. / 1120.];
+        near(arbitrary_num.analog_balance, expected_ab);
+        let residual = [
+            arbitrary_num.cam_mul[0] / arbitrary_num.cam_mul[1],
+            1.,
+            arbitrary_num.cam_mul[2] / arbitrary_num.cam_mul[1],
+        ];
+        near(
+            residual,
+            [
+                (2688. / 1024.) / expected_ab[0],
+                1.,
+                (1636. / 1024.) / expected_ab[2],
+            ],
+        );
+
+        // Without 0x7039 (or with a zero denominator), AnalogBalance stays
+        // identity and WB_RGGB is applied unscaled, matching Adobe DNG Converter.
+        for extra in [
+            vec![],
+            vec![(
+                0x7039,
+                Value::Rational(vec![(2688, 2814), (1024, 0), (1636, 1549)]),
+            )],
+        ] {
+            let fallback = build(extra);
+            assert!(!fallback.balanced);
+            assert_eq!(fallback.analog_balance, [1.; 3]);
+            assert_eq!(fallback.cam_mul, [2688., 1024., 1636., 1024.]);
+        }
     }
 
     #[test]

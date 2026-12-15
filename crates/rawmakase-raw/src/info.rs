@@ -98,14 +98,15 @@ pub struct RawInfo {
     pub dng_version: u32,
     /// Canon sRAW and mRAW, Nikon sRAW, Sony YCbCr: stored as luma and chroma.
     pub sraw: bool,
-    /// Small RAWs the camera stored white balanced (Nikon sRAW, Sony YCbCr):
-    /// developed without the as-shot multipliers, which Adobe DNG Converter
-    /// writes as their AnalogBalance, with an AsShotNeutral of 1, 1, 1.
+    /// Small RAWs the camera stored white balanced (Nikon sRAW): developed
+    /// without the as-shot multipliers, which Adobe DNG Converter writes as
+    /// their AnalogBalance, with an AsShotNeutral of 1, 1, 1.
     pub balanced: bool,
-    /// A linear raw DNG's AnalogBalance relative to green: gains its writer
-    /// applied to the samples. `cam_mul` and `pre_mul` are of the samples
-    /// with them; XYZ to the samples is these gains times `cam_xyz` (DNG
-    /// Specification, "Mapping Camera Color Space to CIE XYZ Space"). 1
+    /// Gains the writer or camera applied to non-mosaic samples (a linear raw
+    /// DNG's AnalogBalance, or Sony YCbCr's baked gains from SubIFD tag
+    /// `0x7039`), relative to green. `cam_mul` and `pre_mul` are of the
+    /// samples with them; XYZ to the samples is these gains times `cam_xyz`
+    /// (DNG Specification, "Mapping Camera Color Space to CIE XYZ Space"). 1
     /// otherwise.
     pub analog_balance: [f32; 3],
     /// A monochrome DNG (linear raw of one sample: monochrome sensors, film
