@@ -901,10 +901,12 @@ impl Editor {
                 // do, so they keep their choice.
                 let held = (plan.late == Existing::Overwrite)
                     .then(|| {
-                        plan.entries
-                            .iter()
-                            .filter(|e| e.write != batch::Write::Skip)
-                            .find_map(|e| self.delivery_holds(&e.target))
+                        self.delivery_holds(
+                            plan.entries
+                                .iter()
+                                .filter(|e| e.write != batch::Write::Skip)
+                                .map(|e| e.target.as_path()),
+                        )
                     })
                     .flatten()
                     .map(str::to_string);

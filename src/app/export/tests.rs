@@ -1942,14 +1942,25 @@ fn a_file_goes_to_the_destination_before_the_export_ends_and_is_held_until_then(
     e.delivery_photo(&id, 0, &written);
     answered(&mut e, &id, Step::File(0)).unwrap();
     // Its files and the one still planned are held from a later export.
-    assert_eq!(e.delivery_holds(&targets[1]), Some("Index File"));
+    assert_eq!(e.delivery_holds([targets[1].as_path()]), Some("Index File"));
     // In a folder not made yet, spelled in other case too: a case-insensitive
     // volume makes the two one folder once the first export creates it.
     let later = dir.path().join("later");
     let planned = [later.join("Web/a.tif"), later.join("Web/b.tif")];
     e.begin_delivery(&photos, &planned, &chosen).expect("begun");
     assert_eq!(
-        e.delivery_holds(&later.join("web/b.tif")),
+        e.delivery_holds([later.join("web/b.tif").as_path()]),
+        Some("Index File")
+    );
+    assert_eq!(
+        e.delivery_holds([later.join("gone/../web/b.tif").as_path()]),
+        Some("Index File")
+    );
+    let sigma = [later.join("\u{3a3}/a.tif")];
+    e.begin_delivery(&photos[..1], &sigma, &chosen)
+        .expect("begun");
+    assert_eq!(
+        e.delivery_holds([later.join("\u{3c2}/a.tif").as_path()]),
         Some("Index File")
     );
     // A real export set to overwrite the held file names its copy apart,
@@ -2003,7 +2014,7 @@ fn a_delivery_between_its_requests_ends_when_its_extension_is_disabled() {
             .set_enabled("dev.rawmakase.destinations", false),
     );
     e.extensions_frame(&ctx);
-    assert!(e.delivery_holds(&target).is_none());
+    assert!(e.delivery_holds([target.as_path()]).is_none());
     assert!(
         e.core.messages.line().contains("Index File"),
         "{}",
@@ -2138,7 +2149,7 @@ fn a_delivery_the_host_ended_says_why_not_that_it_stopped() {
         "{}",
         e.core.messages.line()
     );
-    assert!(e.delivery_holds(&target).is_none());
+    assert!(e.delivery_holds([target.as_path()]).is_none());
 }
 
 #[test]

@@ -863,6 +863,13 @@ fn folder_key_matches_spellings_of_one_folder() -> Result<()> {
         assert_eq!(folder_key(&dir.path().join("gone/../link/Missing")), key);
     }
     assert_ne!(folder_key(&dir.path().join("other")), folder_key(&real));
+    // Letters whose cases lower-casing alone keeps apart, and an accent
+    // composed or not: one folder on a case-insensitive volume.
+    assert_eq!(folder_key(&real.join("Σ")), folder_key(&real.join("ς")));
+    assert_eq!(
+        folder_key(&real.join("Caf\u{e9}")),
+        folder_key(&real.join("cafe\u{301}"))
+    );
     assert_eq!(
         folder_key(Path::new("nonexistent-export-rel")),
         folder_key(Path::new("./nonexistent-export-rel"))

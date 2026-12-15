@@ -183,7 +183,7 @@ fn fold(name: &std::ffi::OsStr) -> String {
 
 /// A key that is the same for two spellings of one folder: symlinks, `.` and
 /// `..` resolved through the nearest folder that exists, a relative path from
-/// the working folder, and case folded. Folding is conservative on a
+/// the working folder, and case and accent forms folded ([`fold_folder`]). Folding is conservative on a
 /// case-sensitive volume, where `Web` and `web` are two folders: callers use it
 /// only to keep exports apart, never as proof that a file exists.
 pub fn folder_key(dir: &Path) -> String {
@@ -197,7 +197,7 @@ pub fn folder_key(dir: &Path) -> String {
                 other => out.push(other.as_os_str()),
             }
         }
-        out.to_string_lossy().to_lowercase()
+        fold_folder(&out)
     };
     // The nearest folder that exists, canonical, and the parts after it.
     let mut tail = Vec::new();
@@ -236,7 +236,17 @@ pub fn folder_key(dir: &Path) -> String {
             }
         }
     }
-    out.to_string_lossy().to_lowercase()
+    fold_folder(&out)
+}
+
+/// `path` as [`folder_key`] compares it: composed (a volume can store either
+/// form of an accent), then upper- and lower-cased, so every letter's cases
+/// meet (`Σ`, `σ` and `ς`; lower-casing alone leaves `ς` apart). Folds more
+/// than any volume does, which is the safe side for keeping exports apart.
+fn fold_folder(path: &Path) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let composed: String = path.to_string_lossy().nfc().collect();
+    composed.to_uppercase().to_lowercase()
 }
 
 impl Reservations {
