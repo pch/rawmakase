@@ -821,6 +821,30 @@ fn queued_only_skip_writes_if_earlier_batch_never_creates_file_and_case_folded_d
     Ok(())
 }
 
+/// A name queued for an earlier batch in a folder spelled in other case may be
+/// another folder's on a case-sensitive volume: Overwrite keeps this batch's own
+/// spelling of the file rather than taking the queued one's.
+#[test]
+fn an_overwrite_keeps_its_own_spelling_over_a_queued_name() -> anyhow::Result<()> {
+    let f = fixture(&["a.dng"])?;
+    let photos = f.batch_photos()?;
+    let lower = f.out().join("web");
+    let s = ExportSettings {
+        existing: Existing::Overwrite,
+        ..settings(&lower)
+    };
+    let plan = plan_with_queued(
+        &photos,
+        &s,
+        &crate::export_settings::UserFolders::default(),
+        None,
+        &[f.out().join("Web").join("A.TIF")],
+    )
+    .expect("Overwrite plans without asking");
+    assert_eq!(plan.entries[0].target, lower.join("a.tif"));
+    Ok(())
+}
+
 /// What is on disk is looked up in the folder as spelled: on a case-sensitive
 /// volume `Web` and `web` are two folders, and a file in one is not in the
 /// other. Only names given to queued batches are matched across case.

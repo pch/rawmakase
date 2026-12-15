@@ -2504,6 +2504,90 @@ fn editing_a_ticked_preset_exports_the_live_settings_without_overwriting_disk() 
     Ok(())
 }
 
+/// An Update that fails may have replaced the file before the folder failed to
+/// sync: Revert and the modified dot then go by what the file holds, not by the
+/// settings it had before.
+#[cfg(unix)]
+#[test]
+fn a_failed_update_compares_with_the_file_as_it_is() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("Export Presets");
+    let mut presets = presets::ExportPresets::default();
+    presets.open(folder.clone());
+    let saved = settings(&dir.path().join("tiff"));
+    presets.save("TIFF", &saved)?;
+    let mut draft = saved.clone();
+    presets
+        .switch_to(presets::TabId::Preset("TIFF".into()), &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    let edited = ExportSettings {
+        quality: 55,
+        ..saved.clone()
+    };
+    // Writable and searchable but not readable: the file can be replaced,
+    // but the folder can't be opened to sync it.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o300))?;
+    let readable = std::fs::read_dir(&folder).is_ok();
+    let result = presets.save("TIFF", &edited);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+    if readable {
+        // Running as root: permissions don't stop it.
+        return Ok(());
+    }
+    assert!(result.is_err());
+    let on_disk = ExportSettings::load_from(&folder.join("TIFF.json"));
+    assert_eq!(
+        on_disk.is_some_and(|s| s == edited),
+        !presets.is_dirty("TIFF", &edited)
+    );
+    draft = edited.clone();
+    assert!(presets.revert("TIFF", &mut draft));
+    assert_eq!(
+        Some(draft),
+        ExportSettings::load_from(&folder.join("TIFF.json"))
+    );
+    Ok(())
+}
+
+/// On a case-sensitive volume `web.json` can be a second entry, a hard link, to
+/// `Web.json`'s file: renaming `Web` to `web` would leave both, so it is refused.
+#[cfg(unix)]
+#[test]
+fn a_case_only_rename_onto_a_hard_link_is_refused() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("Export Presets");
+    let mut presets = presets::ExportPresets::default();
+    presets.open(folder.clone());
+    presets.save("Web", &settings(&dir.path().join("web")))?;
+    assert!(!presets.rename_conflicts("Web", "web"));
+    if std::fs::hard_link(folder.join("Web.json"), folder.join("web.json")).is_err() {
+        // A case-insensitive volume: `web.json` is `Web.json`.
+        return Ok(());
+    }
+    assert!(presets.rename_conflicts("Web", "web"));
+    Ok(())
+}
+
+/// Duplicate skips a copy name a file in the folder already has, whatever the
+/// case of its extension, even one added since the list was read.
+#[test]
+fn duplicate_skips_a_copy_name_added_on_disk() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("Export Presets");
+    let mut presets = presets::ExportPresets::default();
+    presets.open(folder.clone());
+    let web = settings(&dir.path().join("web"));
+    presets.save("Web", &web)?;
+    web.save_to(&folder.join("Web Copy.JSON"))?;
+    let mut draft = web.clone();
+    let copy = presets
+        .duplicate("Web", &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(copy, "Web Copy 2");
+    Ok(())
+}
+
 /// Switching tabs preserves unsaved edits per tab, Revert restores the saved
 /// preset from disk, and Save As from Custom transfers Custom's check mark.
 #[test]

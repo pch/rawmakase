@@ -404,12 +404,17 @@ pub fn plan_with_queued(
     for path in queued {
         reserved.add_queued(path);
     }
+    // Only asked about when nothing has answered yet; listed in the photos'
+    // order, each once.
     let mut conflicts: Vec<PathBuf> = Vec::new();
-    for target in &targets {
-        if let Some(existing) = reserved.existing(target)
-            && !conflicts.contains(&existing)
-        {
-            conflicts.push(existing);
+    if settings.existing == Existing::Ask && answer.is_none_or(|a| a == Existing::Ask) {
+        let mut listed = HashSet::new();
+        for target in &targets {
+            if let Some(existing) = reserved.existing(target)
+                && listed.insert(existing.clone())
+            {
+                conflicts.push(existing);
+            }
         }
     }
     let choice = match (settings.existing, answer) {
@@ -446,8 +451,10 @@ pub fn plan_with_queued(
             match choice {
                 // The file that is there, as it is spelled: not a second one beside
                 // it in other case.
+                // A name only queued for an earlier batch keeps this one's
+                // spelling: on a case-sensitive volume it may be another folder's.
                 Existing::Overwrite => {
-                    let target = reserved.existing(&target).unwrap_or(target);
+                    let target = reserved.existing_on_disk(&target).unwrap_or(target);
                     reserved.reserve(&target);
                     Planned {
                         target,

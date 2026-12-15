@@ -424,7 +424,15 @@ impl ExportPresets {
     pub(super) fn save(&mut self, name: &str, settings: &ExportSettings) -> anyhow::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         let path = self.path(name);
-        settings.save_to(&path)?;
+        if let Err(e) = settings.save_to(&path) {
+            // The file may have been replaced before the folder failed to
+            // sync: Revert and the modified dot compare with what is there.
+            match ExportSettings::load_from(&path) {
+                Some(base) => self.saved.insert(name.to_string(), base),
+                None => self.saved.remove(name),
+            };
+            return Err(e);
+        }
         self.saved.insert(name.to_string(), settings.clone());
         self.edits.remove(name);
         self.paths.insert(name.to_string(), path);
@@ -513,12 +521,34 @@ impl ExportPresets {
         self.switch_to(TabId::Preset(copy.clone()), draft)?;
         Ok(copy)
     }
+    /// Whether the preset folder has a file the list would show as `name`,
+    /// whatever the case of its name or extension, as [`Self::reload`] reads
+    /// them: one added since the list was read, or `web.JSON` beside a new
+    /// `Web.json` on a case-sensitive volume.
+    pub(super) fn file_named(&self, name: &str) -> bool {
+        if self.dir.join(format!("{name}.json")).exists() {
+            return true;
+        }
+        let name = name.to_lowercase();
+        std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .any(|p| {
+                p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                    && p.file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| s.to_lowercase() == name)
+            })
+    }
     fn unique_copy_name(&self, base: &str) -> String {
         let taken = |candidate: &str| {
             self.names
                 .iter()
                 .any(|n| n.to_lowercase() == candidate.to_lowercase())
-                || self.dir.join(format!("{candidate}.json")).exists()
+                || self.file_named(candidate)
         };
         for i in 1u32.. {
             let suffix = if i == 1 {
@@ -588,7 +618,10 @@ impl ExportPresets {
                     && p.file_stem()
                         .and_then(|s| s.to_str())
                         .is_some_and(|s| s.to_lowercase() == to)
-                    && !same_file(&old_path, &p)
+                    // The preset's own entry, not another one linked to the
+                    // same file: on a case-sensitive volume `web.json` can be a
+                    // hard link to `Web.json`, and renaming onto it leaves both.
+                    && p.file_name() != old_path.file_name()
             })
     }
     /// Renames preset `from` to `to`, keeping its saved baseline, any unsaved
@@ -919,14 +952,7 @@ impl Editor {
                         }
                         // The disk's own answer too: one that folds case or
                         // Unicode forms finds a file the list names otherwise.
-                        Ok(name)
-                            if self
-                                .exports
-                                .presets
-                                .dir
-                                .join(format!("{name}.json"))
-                                .exists() =>
-                        {
+                        Ok(name) if self.exports.presets.file_named(name) => {
                             self.core.messages.warn(format!(
                                 "A preset is named “{name}”: select it and click Update"
                             ))
@@ -1192,12 +1218,7 @@ impl Editor {
                                         .names
                                         .iter()
                                         .any(|n| n.to_lowercase() == name.to_lowercase())
-                                        || self
-                                            .exports
-                                            .presets
-                                            .dir
-                                            .join(format!("{name}.json"))
-                                            .exists() =>
+                                        || self.exports.presets.file_named(name) =>
                                 {
                                     self.core
                                         .messages
