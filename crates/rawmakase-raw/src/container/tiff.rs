@@ -247,6 +247,21 @@ impl<'a> TiffFile<'a> {
     pub(crate) fn real(&self, ifd: &Ifd, tag: u16) -> Option<f64> {
         self.reals_upto(ifd, tag, 1)?.first().copied()
     }
+    /// The `(numerator, denominator)` pairs of an unsigned RATIONAL tag of at
+    /// most `max` values (a longer one, or another type, is none).
+    pub(crate) fn rationals(&self, ifd: &Ifd, tag: u16, max: usize) -> Option<Vec<(u32, u32)>> {
+        let e = ifd.entries.get(&tag)?;
+        if e.kind != kind::RATIONAL || usize::try_from(e.count).ok()? > max {
+            return None;
+        }
+        let raw = self.slice_upto(e, max.saturating_mul(8))?;
+        collect(
+            raw.as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| (self.u32(&c[..4]), self.u32(&c[4..]))),
+        )
+    }
     /// A text tag's first `max` bytes at most, up to its first NUL.
     pub(crate) fn text_upto(&self, ifd: &Ifd, tag: u16, max: usize) -> Option<String> {
         let e = ifd.entries.get(&tag)?;
@@ -520,6 +535,28 @@ mod tests {
         assert_eq!(t.bytes_of(ifd, 1), Some(&[1, 0, 2, 0, 3, 0][..]));
         assert_eq!(t.bytes_of(ifd, 2), Some(&[7, 0][..]));
         assert_eq!(t.raw_upto(ifd, 1, 3), Some(vec![1, 0, 2]));
+        assert_eq!(t.rationals(ifd, 1, 3), None);
+
+        // An unsigned RATIONAL tag returns its exact (numerator, denominator)
+        // pairs and refuses records longer than `max`.
+        let mut rf = b"II*\0".to_vec();
+        rf.extend(8u32.to_le_bytes());
+        rf.extend(1u16.to_le_bytes());
+        rf.extend(0x7039u16.to_le_bytes());
+        rf.extend(5u16.to_le_bytes());
+        rf.extend(3u32.to_le_bytes());
+        rf.extend(26u32.to_le_bytes());
+        rf.extend(0u32.to_le_bytes());
+        for (n, d) in [(2688u32, 2814u32), (1024, 1024), (1636, 1549)] {
+            rf.extend(n.to_le_bytes());
+            rf.extend(d.to_le_bytes());
+        }
+        let rt = TiffFile::parse(&rf, 0).unwrap();
+        assert_eq!(
+            rt.rationals(&rt.ifds[0], 0x7039, 3),
+            Some(vec![(2688, 2814), (1024, 1024), (1636, 1549)])
+        );
+        assert_eq!(rt.rationals(&rt.ifds[0], 0x7039, 2), None);
     }
 
     /// Strips hold a row or more; tiles cover the image once per plane.

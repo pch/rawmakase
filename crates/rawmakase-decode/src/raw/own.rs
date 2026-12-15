@@ -784,4 +784,116 @@ mod tests {
         let error = format!("{:#}", developed.err().unwrap());
         assert!(error.contains("impossible shape"), "{error}");
     }
+
+    /// A Sony YCbCr small RAW (`ArwYcbcr`) with SubIFD tag `0x7039` exposes its
+    /// baked gains as `Metadata::dng_analog_balance`, its residual gains as
+    /// `Metadata::wb`, and applies those residual gains when developing RGB
+    /// samples — matching Adobe DNG Converter's linear raw DNG representation.
+    #[test]
+    fn sony_small_raw_with_tag_7039_develops_with_residual_wb() {
+        // Minimal 2 × 2 15-bit lossless JPEG YCbCr 4:2:0 tile (one MCU):
+        // predictor 1 starts at 1 << 14 = 16384; zero differences yield
+        // Y = Cb = Cr = 16384 -> ycbcr_rgb(16384, 16384, 16384).
+        let mut tile: Vec<u8> = vec![
+            0xff, 0xd8, // SOI
+            0xff, 0xc3, 0x00, 0x11, 15, 0, 2, 0, 2, 3, // SOF3: 15-bit, 2x2, 3 comps
+            1, 0x22, 0, // Y: 2x2
+            2, 0x11, 0, // Cb: 1x1
+            3, 0x11, 0, // Cr: 1x1
+            0xff, 0xc4, 0x00, 0x14, 0x00, // DHT table 0: one 1-bit code for symbol 0
+            1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // symbol 0 -> bit 0
+            0xff, 0xda, 0x00, 0x0c, 3, // SOS: 3 comps, table 0, predictor 1
+            1, 0x00, 2, 0x00, 3, 0x00, 1, 0, 0, // 6 zero-diff symbols = 6 zero bits -> 0x00
+            0x00, 0xff, 0xd9, // EOI
+        ];
+        // Build a minimal little-endian ARW with IFD0 -> SubIFD (YCbCr + 0x7039 + 0x7313).
+        let mut file = b"II*\0".to_vec();
+        file.extend(8u32.to_le_bytes());
+        let ifd0_count = 3u16;
+        let ifd0_end = 8 + 2 + 12 * u32::from(ifd0_count) + 4; // 50
+        let make_off = ifd0_end; // "SONY\0" (6 bytes padded)
+        let model_off = make_off + 6; // "ILCE-7CR\0" (10 bytes padded)
+        let sub_off = model_off + 10; // SubIFD start
+        let sub_count = 13u16;
+        let sub_end = sub_off + 2 + 12 * u32::from(sub_count) + 4;
+        let black_off = sub_end; // 8 bytes
+        let wb_off = black_off + 8; // 8 bytes
+        let tag7039_off = wb_off + 8; // 24 bytes
+        let tile_off = tag7039_off + 24;
+
+        let push_entry = |buf: &mut Vec<u8>, tag: u16, kind: u16, count: u32, val: u32| {
+            buf.extend(tag.to_le_bytes());
+            buf.extend(kind.to_le_bytes());
+            buf.extend(count.to_le_bytes());
+            buf.extend(val.to_le_bytes());
+        };
+        // IFD0
+        file.extend(ifd0_count.to_le_bytes());
+        push_entry(&mut file, 271, 2, 5, make_off);
+        push_entry(&mut file, 272, 2, 9, model_off);
+        push_entry(&mut file, 330, 4, 1, sub_off);
+        file.extend(0u32.to_le_bytes());
+        file.extend(b"SONY\0\0");
+        file.extend(b"ILCE-7CR\0\0");
+        assert_eq!(file.len() as u32, sub_off);
+
+        // SubIFD (sorted by tag)
+        file.extend(sub_count.to_le_bytes());
+        push_entry(&mut file, 254, 4, 1, 0);
+        push_entry(&mut file, 256, 4, 1, 2);
+        push_entry(&mut file, 257, 4, 1, 2);
+        push_entry(&mut file, 258, 3, 1, 15);
+        push_entry(&mut file, 259, 3, 1, 7); // JPEG
+        push_entry(&mut file, 262, 3, 1, 6); // YCbCr
+        push_entry(&mut file, 322, 4, 1, 2);
+        push_entry(&mut file, 323, 4, 1, 2);
+        push_entry(&mut file, 324, 4, 1, tile_off);
+        push_entry(&mut file, 325, 4, 1, tile.len() as u32);
+        push_entry(&mut file, 0x7039, 5, 3, tag7039_off);
+        push_entry(&mut file, 0x7310, 3, 4, black_off);
+        push_entry(&mut file, 0x7313, 3, 4, wb_off);
+        file.extend(0u32.to_le_bytes());
+        for v in [512u16; 4] {
+            file.extend(v.to_le_bytes());
+        }
+        // WB_RGGB = [2688, 1024, 1024, 1636]
+        for v in [2688u16, 1024, 1024, 1636] {
+            file.extend(v.to_le_bytes());
+        }
+        // 0x7039 baked denominators = [2150, 1120, 2050]
+        for (n, d) in [(2688u32, 2150u32), (1024, 1120), (1636, 2050)] {
+            file.extend(n.to_le_bytes());
+            file.extend(d.to_le_bytes());
+        }
+        assert_eq!(file.len() as u32, tile_off);
+        file.append(&mut tile);
+
+        let raw = crate::raw::Raw::open_bytes(file).unwrap();
+        let expected_ab = [2150. / 1120., 1., 2050. / 1120.];
+        let ab = raw.metadata.dng_analog_balance.unwrap();
+        for c in 0..3 {
+            assert!((ab[c] - expected_ab[c]).abs() < 1e-5, "{ab:?}");
+        }
+        let expected_wb = [
+            (2688. / 1024.) / expected_ab[0],
+            1.,
+            (1636. / 1024.) / expected_ab[2],
+        ];
+        for c in 0..3 {
+            assert!(
+                (raw.metadata.wb[c] - expected_wb[c]).abs() < 1e-5,
+                "{:?} != {expected_wb:?}",
+                raw.metadata.wb
+            );
+        }
+        let developed = raw
+            .develop(
+                crate::camera_data::Decode::Full(crate::camera_data::Demosaic::Rawmakase),
+                Cancel::NEVER,
+            )
+            .unwrap();
+        // With residual WB applied, R > G > B on neutral Y = Cb = Cr = 16384.
+        let p = developed.pixels[0];
+        assert!(p[0] > p[1] * 1.3 && p[2] < p[1] * 0.9, "pixel={p:?}");
+    }
 }
