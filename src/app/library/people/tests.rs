@@ -3486,3 +3486,262 @@ fn a_long_name_in_the_loupe_stays_in_it() -> Result<()> {
     );
     Ok(())
 }
+
+/// A catalog of one 800 × 600 JPEG with two faces scanned, finding people on: a
+/// large one on the right, turned to the photo's left, the nose near its left
+/// eye, so its right eye (at 0.6, 0.4) is the nearer; and a small one on the
+/// left, turned the other way (its nearer eye at 0.17, 0.35).
+fn catalog_of_two_faces() -> Result<(tempfile::TempDir, std::path::PathBuf, PhotoId)> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let file = photos.join("two.jpg");
+    face_photo(0, 0.5, 0.5, 220.).0.save(&file)?;
+    let path = d.path().join("people.rawmakase");
+    let mut catalog = crate::catalog::Catalog::create(&path)?;
+    catalog.add_folder(&photos)?;
+    let id = catalog.photos()?[0].id;
+    // Turned to the photo's left, the nose near the left eye: its right eye is
+    // the nearer. The small face on the left is turned the other way.
+    let face = |bbox, landmarks, n| FoundFace {
+        bbox,
+        score: 0.95,
+        pixels: 100.,
+        landmarks,
+        embedding: vector(n, n),
+    };
+    let tail = [[0.5, 0.6], [0.6, 0.6]];
+    let large = face(
+        [0.55, 0.3, 0.2, 0.3],
+        [[0.6, 0.4], [0.7, 0.4], [0.68, 0.47], tail[0], tail[1]],
+        0,
+    );
+    let small = face(
+        [0.1, 0.3, 0.1, 0.13],
+        [[0.12, 0.35], [0.17, 0.35], [0.13, 0.4], tail[0], tail[1]],
+        1,
+    );
+    catalog.set_finds_people(true)?;
+    catalog.save_face_scans(&[FaceScan {
+        photo: id,
+        model: FACES.key(),
+        identity: crate::storage::Identity::read(&file)?,
+        size: (800, 600),
+        orientation: Some(1),
+        faces: vec![large, small],
+    }])?;
+    Ok((d, path, id))
+}
+
+/// Track Eyes shows the eye nearer the camera of each face found in a photo, left
+/// to right, its main subject (the larger face) first shown; only while finding
+/// people is on.
+#[test]
+fn the_magnifier_tracks_the_nearer_eye_of_each_face() -> Result<()> {
+    use crate::app::view::magnifier::Eyes;
+    let (_d, path, id) = catalog_of_two_faces()?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx)?;
+    let shown = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400., 300.));
+    let as_found = Shows::AsFound;
+    assert_eq!(
+        library.library_magnifier_eyes(false, id, shown, as_found),
+        Eyes::Unread
+    );
+    let Eyes::Found { at, main, .. } = library.library_magnifier_eyes(true, id, shown, as_found)
+    else {
+        panic!("eyes found");
+    };
+    let eyes: Vec<_> = at.iter().map(|e| e.at).collect();
+    assert_eq!(eyes, vec![[0.17, 0.35], [0.6, 0.4]]);
+    // Each with its face's width, which the loupe fits its level to: the
+    // Library's own view shows the whole frame, so as its box is wide.
+    for (eye, width) in at.iter().zip([0.1, 0.2]) {
+        assert!((eye.face - width).abs() < 1e-5, "{eye:?}");
+    }
+    assert_eq!(main, 1, "the larger face first");
+    // Where the view has nothing to place them on, it says why.
+    let offline = Shows::Unplaced("Offline: eyes need the original");
+    assert_eq!(
+        library.library_magnifier_eyes(true, id, shown, offline),
+        Eyes::Missing("Offline: eyes need the original")
+    );
+    library.set_finds_people(false)?;
+    assert_eq!(
+        library.library_magnifier_eyes(true, id, shown, as_found),
+        Eyes::Off
+    );
+    Ok(())
+}
+
+/// Saves `recipe` as photo `id`'s edit, and gives the identity its stored
+/// renders are named by, as the Library's views look them up.
+fn edit_photo(
+    e: &mut Editor,
+    id: PhotoId,
+    recipe: &crate::model::recipe::Recipe,
+) -> Result<String> {
+    let library = e.core.library.as_mut().unwrap();
+    let file = library.photo(id).unwrap().path.clone();
+    library.session.save_edit(
+        id,
+        &file,
+        &crate::storage::Identity::read(&file)?,
+        recipe,
+        &Default::default(),
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+    let Some(Ok(found)) = e.look_up_one_to_one(id, 0) else {
+        panic!("its edit is read");
+    };
+    Ok(found.identity)
+}
+
+/// What Track Eyes shows over a stored render named `identity` of photo `id`,
+/// drawn at `shown`, once its edit's geometry is worked out: the editor
+/// captures the edit each frame, as it does in the app.
+fn eyes_over_render(
+    e: &mut Editor,
+    id: PhotoId,
+    shown: egui::Rect,
+    identity: &str,
+) -> crate::app::view::magnifier::Eyes {
+    use crate::app::view::magnifier::Eyes;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let eyes = e.library_host().unwrap().library_magnifier_eyes(
+            true,
+            id,
+            shown,
+            Shows::Rendered(identity),
+        );
+        if eyes != Eyes::Placing || std::time::Instant::now() > deadline {
+            return eyes;
+        }
+        e.place_faces();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Edited, a photo's eyes are placed through its edit where the Library shows
+/// a stored render of it (the grid, Survey, the filmstrip, Compare): turned a
+/// quarter and cropped to the lower half of the turned photo, the large face's
+/// nearer eye is where the render shows it, the face as wide as the render
+/// shows it, and the small face is cropped away. A RAW's camera preview
+/// standing in for the render, turned and cropped alike, places it there too.
+/// Until the edit is worked out, the loupe waits.
+#[test]
+fn the_magnifier_places_eyes_through_the_edit() -> Result<()> {
+    use crate::app::view::magnifier::Eyes;
+    let (_d, path, id) = catalog_of_two_faces()?;
+    let ctx = egui::Context::default();
+    let mut e = editor_of(&path, &ctx)?;
+    let recipe = crate::model::recipe::Recipe {
+        exposure: 1.,
+        rotation: 1,
+        crop: [0., 0.5, 1., 1.],
+        ..Default::default()
+    };
+    let identity = edit_photo(&mut e, id, &recipe)?;
+    // The render: 600 × 400 pixels, the turned photo's lower half.
+    let shown = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300., 200.));
+    assert_eq!(
+        e.library_host().unwrap().library_magnifier_eyes(
+            true,
+            id,
+            shown,
+            Shows::Rendered(&identity)
+        ),
+        Eyes::Placing
+    );
+    let check = |eyes: Eyes| {
+        let Eyes::Found { at, main, .. } = eyes else {
+            panic!("eyes found: {eyes:?}");
+        };
+        assert_eq!((at.len(), main), (1, 0), "the small face is cropped away");
+        let [x, y] = at[0].at;
+        assert!(
+            (x - 0.6).abs() < 1e-3 && (y - 0.2).abs() < 1e-3,
+            "{:?}",
+            at[0]
+        );
+        // 160 pixels of the photo's 800 across, of the render's 600.
+        assert!((at[0].face - 160. / 600.).abs() < 1e-3, "{:?}", at[0]);
+    };
+    check(eyes_over_render(&mut e, id, shown, &identity));
+    let framing = crate::app::library::compare::Framing::of(&recipe);
+    check(e.library_host().unwrap().library_magnifier_eyes(
+        true,
+        id,
+        shown,
+        Shows::Framed(framing),
+    ));
+    Ok(())
+}
+
+/// A render's eyes are placed through the edit it was rendered from: once the
+/// edit changes, the render named by the edit before is never worked out from
+/// the new one. An edit whose Upright waits to be measured on the photo's
+/// pixels isn't placed, and the loupe says why.
+#[test]
+fn the_magnifier_places_eyes_only_through_the_edit_rendered() -> Result<()> {
+    use super::placing::NOT_MEASURED;
+    use crate::app::view::magnifier::Eyes;
+    let (_d, path, id) = catalog_of_two_faces()?;
+    let ctx = egui::Context::default();
+    let mut e = editor_of(&path, &ctx)?;
+    let shown = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400., 300.));
+    let before = edit_photo(
+        &mut e,
+        id,
+        &crate::model::recipe::Recipe {
+            exposure: 1.,
+            ..Default::default()
+        },
+    )?;
+    let mut upright = crate::model::recipe::Recipe::default();
+    upright.upright.mode = crate::model::transform::UprightMode::Vertical;
+    let now = edit_photo(&mut e, id, &upright)?;
+    assert_ne!(before, now);
+    // A stale cached 1:1 lookup for the older identity is dropped when
+    // place_faces sees the photo's edit has moved on.
+    e.library_host().unwrap().set_hover_one_to_one(
+        id,
+        crate::app::library::compare::OneToOne {
+            stamp: 0,
+            path,
+            identity: before.clone(),
+            stored: true,
+            framing: None,
+            dimensions: None,
+        },
+    );
+    for _ in 0..20 {
+        assert_eq!(
+            e.library_host().unwrap().library_magnifier_eyes(
+                true,
+                id,
+                shown,
+                Shows::Rendered(&before)
+            ),
+            Eyes::Placing,
+            "a render of an edit since changed isn't worked out"
+        );
+        e.place_faces();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        e.library_host()
+            .unwrap()
+            .ui
+            .hover_lens
+            .found_photo()
+            .is_none(),
+        "stale 1:1 lookup is invalidated so the view resolves the current edit"
+    );
+    assert_eq!(
+        eyes_over_render(&mut e, id, shown, &now),
+        Eyes::Missing(NOT_MEASURED)
+    );
+    Ok(())
+}

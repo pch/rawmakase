@@ -1042,21 +1042,28 @@ fn shots_of_the_develop_toolbar_views() {
 }
 
 /// The magnifier's split button, joined as Before's is: off and on, wide with
-/// its level and narrow with the chevron alone, for `RAWMAKASE_UI_SHOTS`
-/// ([`crate::app::ui::shots`]).
+/// its level and narrow with the chevron alone, at 100% with the level
+/// Adapt to Zoom Changes shows dotted, and at 0.5×, its longest name, for `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
 #[test]
 fn shots_of_the_magnifier_control() {
     use crate::app::develop::before_after::Axis;
-    for (name, width, on) in [
-        ("develop-toolbar-magnifier-off", 1300., false),
-        ("develop-toolbar-magnifier-on", 1300., true),
-        ("develop-toolbar-magnifier-narrow", 460., true),
+    for (name, width, on, zoomed) in [
+        ("develop-toolbar-magnifier-off", 1300., false, false),
+        ("develop-toolbar-magnifier-on", 1300., true, false),
+        ("develop-toolbar-magnifier-narrow", 460., true, false),
+        ("develop-toolbar-magnifier-raised", 1300., true, true),
+        ("develop-toolbar-magnifier-half", 1300., true, false),
     ] {
         crate::app::ui::shots::shot(
             name,
             egui::vec2(width, 64.),
             move |e, _| {
                 e.set_compare(Compare::Split(Axis::LeftRight));
+                e.view.zoom.on = zoomed;
+                e.view.zoom.level = 1.;
+                if name.ends_with("-half") {
+                    e.view.magnifier.set_level(0.5);
+                }
                 if on {
                     e.toggle_magnifier();
                 }
@@ -1071,23 +1078,35 @@ fn shots_of_the_magnifier_control() {
     }
 }
 
-/// The magnifier's level menu open, for `RAWMAKASE_UI_SHOTS`
-/// ([`crate::app::ui::shots`]).
+/// The magnifier's level menu open, at Fit and zoomed to 100%, where Adapt to Zoom Changes
+/// shows 2× for the 1× chosen, and with Adapt to Zoom Changes off, for
+/// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
 #[test]
 fn shots_of_the_magnifier_menu() {
-    crate::app::ui::shots::shot_clicking(
-        "develop-toolbar-magnifier-menu",
-        egui::vec2(1300., 220.),
-        &["Magnifier level"],
-        None,
-        |e, _| e.toggle_magnifier(),
-        |e, ctx| {
-            crate::app::ui::shots::panel(ctx, 1284., |ui| {
-                ui.set_height(204.);
-                e.toolbar(ui);
-            });
-        },
-    );
+    for (name, zoomed, raise) in [
+        ("develop-toolbar-magnifier-menu", false, true),
+        ("develop-toolbar-magnifier-menu-zoomed", true, true),
+        ("develop-toolbar-magnifier-menu-zoomed-exact", true, false),
+    ] {
+        crate::app::ui::shots::shot_clicking(
+            name,
+            egui::vec2(1300., 220.),
+            &["Magnifier level"],
+            None,
+            move |e, _| {
+                e.view.zoom.on = zoomed;
+                e.view.zoom.level = 1.;
+                e.view.magnifier.set_raise(raise);
+                e.toggle_magnifier();
+            },
+            |e, ctx| {
+                crate::app::ui::shots::panel(ctx, 1284., |ui| {
+                    ui.set_height(204.);
+                    e.toolbar(ui);
+                });
+            },
+        );
+    }
 }
 
 /// The hover tips of Before and its drop-down, labelled and as icons, for

@@ -123,25 +123,31 @@ impl Picture {
     pub(in crate::app) fn size_vec2(&self) -> Vec2 {
         Vec2::new(self.size[0] as f32, self.size[1] as f32)
     }
-    /// Shows `image` in `slot`, reusing its uploaded texture when it has one.
+    /// Shows `image` in `slot`, sampled smoothly, reusing its uploaded texture
+    /// when it has one.
     pub(in crate::app) fn upload(
         slot: &mut Option<Picture>,
         ctx: &egui::Context,
         name: &str,
         image: egui::ColorImage,
     ) {
+        Self::upload_with(slot, ctx, name, image, egui::TextureOptions::LINEAR);
+    }
+    /// [`Self::upload`], sampled with `options`.
+    pub(in crate::app) fn upload_with(
+        slot: &mut Option<Picture>,
+        ctx: &egui::Context,
+        name: &str,
+        image: egui::ColorImage,
+        options: egui::TextureOptions,
+    ) {
         let size = image.size;
         match slot.as_mut().and_then(|p| p.handle.clone()) {
             Some(mut handle) => {
-                handle.set(image, egui::TextureOptions::LINEAR);
+                handle.set(image, options);
                 *slot = Some(handle.into());
             }
-            None => {
-                *slot = Some(
-                    ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
-                        .into(),
-                )
-            }
+            None => *slot = Some(ctx.load_texture(name, image, options).into()),
         }
         debug_assert_eq!(slot.as_ref().map(|p| p.size), Some(size));
     }
@@ -254,6 +260,12 @@ pub(in crate::app) struct PreviewState {
     pub(in crate::app) reference: crate::app::develop::before_after::SidePreview,
     /// The magnifier's render, while it is shown.
     pub(in crate::app) magnifier: crate::app::view::magnifier::MagnifierPreview,
+    /// Before's magnifier render, when Before shows a lens beside or instead
+    /// of After.
+    pub(in crate::app) before_magnifier: crate::app::view::magnifier::MagnifierPreview,
+    /// Whether the active RAW is still decoding full resolution after an
+    /// interim half-size `Event::Ready` finished the initial load task.
+    pub(in crate::app) refining_full: bool,
     /// The photo's stored Standard preview, shown while it opens until the
     /// first live render; nothing else reads it.
     pub(in crate::app) stand_in: Option<Picture>,
@@ -303,6 +315,8 @@ impl Default for PreviewState {
             before: Default::default(),
             reference: Default::default(),
             magnifier: Default::default(),
+            before_magnifier: Default::default(),
+            refining_full: false,
             stand_in: None,
             embedded: false,
             camera_thumbnail_texture: None,
@@ -378,6 +392,9 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) zoom: crate::app::view::navigator::Zoom,
     /// Aperture's Loupe over the fitted photo in Develop.
     pub(in crate::app) magnifier: crate::app::view::magnifier::Magnifier,
+    /// What Develop remembers for its magnifier across Before/After and
+    /// Reference View.
+    pub(in crate::app) develop_magnifier: crate::app::view::magnifier::DevelopMagnifier,
     /// The corner the minimap sits in while zoomed in, kept across launches.
     pub(in crate::app) minimap: crate::app::view::minimap::Minimap,
     /// The size, in pixels, of the area the edit is shown in: the viewport, or its
@@ -528,6 +545,7 @@ impl Default for ViewState {
         Self {
             zoom: Default::default(),
             magnifier: Default::default(),
+            develop_magnifier: Default::default(),
             minimap: Default::default(),
             viewport: Vec2::ZERO,
             compare: Default::default(),
@@ -675,6 +693,8 @@ impl PreviewState {
         self.peek = Default::default();
         self.before.clear();
         self.magnifier.clear();
+        self.before_magnifier.clear();
+        self.refining_full = false;
         // The reference's render stays: the reference does.
         // The pixels the readout and loupes read belong to the photo left.
         self.samples = None;
@@ -926,6 +946,7 @@ impl ViewState {
         // The next photo's values come with its first render.
         self.readout.values = None;
         self.readout.at = None;
+        self.develop_magnifier.scale = None;
         // Before alone is left with the photo; Before beside the edit stays, as
         // Lightroom keeps its Before/After view from photo to photo.
         if self.compare.before_only() {

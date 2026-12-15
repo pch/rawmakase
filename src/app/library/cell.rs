@@ -69,13 +69,16 @@ pub(super) struct Shown {
     /// The external editors' names, for Edit In.
     pub editors: std::sync::Arc<[String]>,
 }
+/// Draws a grid cell for `photo` with its preview `texture`, `width` points
+/// wide. Returns its response, a choice from its menu or badges, and where
+/// the preview is drawn, when there is one.
 pub(super) fn photo_cell(
     ui: &mut egui::Ui,
     photo: &Photo,
     texture: Option<&egui::TextureHandle>,
     shown: Shown,
     width: f32,
-) -> (egui::Response, Option<PhotoAction>) {
+) -> (egui::Response, Option<PhotoAction>, Option<egui::Rect>) {
     let palette = theme::palette(ui.ctx());
     let Shown {
         mark,
@@ -200,10 +203,12 @@ pub(super) fn photo_cell(
         Pos2::new(cell.left() + margin, cell.top() + header + 4.),
         Pos2::new(cell.right() - margin, cell.bottom() - footer - 2.),
     );
+    let mut drawn = None;
     if let Some(texture) = texture {
         let size = texture.size_vec2();
         let scale = (area.width() / size.x).min(area.height() / size.y);
         let image = Rect::from_center_size(area.center(), size * scale);
+        drawn = Some(image);
         painter.rect_filled(
             image.expand(1.).translate(Vec2::new(1.5, 2.)),
             0.,
@@ -308,7 +313,7 @@ pub(super) fn photo_cell(
     let action = action
         .or(badge_clicked.then_some(PhotoAction::StackBadge))
         .or(went_to.map(PhotoAction::GoToCollection));
-    (response, action)
+    (response, action, drawn)
 }
 /// What a cell's footer shows besides the photo's own flag and rating.
 struct Badges {

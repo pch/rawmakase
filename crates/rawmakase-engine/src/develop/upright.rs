@@ -701,6 +701,23 @@ pub fn complete(r: &mut Recipe, im: &CameraImage) -> Option<super::guided::Issue
     store(r, &corrections, Some(&im.metadata))
 }
 
+/// Completes, for a photo not decoded, what [`complete`] can from its metadata `m`
+/// alone: Guided's guides solved beside the other modes' corrections. False when
+/// `r` still needs the photo's pixels measured (a copied Straighten Auto, or an
+/// Upright analysis it lacks), so that where it puts the photo's points isn't known.
+pub fn complete_from_metadata(r: &mut Recipe, m: &crate::camera_data::Metadata) -> bool {
+    if r.straighten_pending() {
+        return false;
+    }
+    if r.upright.needs_analysis()
+        && r.upright.mode == crate::model::transform::UprightMode::Guided
+        && r.upright.corrections.len() == crate::model::transform::UprightMode::Guided.code()
+    {
+        super::guided::store(r, m);
+    }
+    !r.upright.needs_analysis()
+}
+
 /// A camera rotation as the homography it makes of the photo, in centred long-edge
 /// units of a photo at focal length `f`: K·R·K⁻¹.
 pub(super) fn camera_turn(rotation: Mat, f: f32) -> Mat {
@@ -1023,6 +1040,29 @@ mod tests {
         // A flat photo has nothing to go by.
         let flat = photo(&[100.; 600 * 400], 600, 400);
         assert_eq!(straighten_angle(&flat, &neutral), None);
+    }
+
+    /// From metadata alone, an edit is complete unless it waits for the photo's
+    /// pixels to be measured: a copied Straighten Auto, or Upright without its
+    /// analysis.
+    #[test]
+    fn completing_from_metadata_says_when_the_pixels_are_needed() {
+        use crate::model::transform::{AutoStraighten, UprightMode};
+        let m = tilted_horizon(3.).metadata;
+        let mut plain = Recipe::default();
+        assert!(complete_from_metadata(&mut plain, &m));
+        let mut copied = Recipe {
+            straighten: 1.,
+            straighten_auto: Some(AutoStraighten::Pending(1.)),
+            ..Default::default()
+        };
+        assert!(!complete_from_metadata(&mut copied, &m));
+        let mut upright = Recipe::default();
+        upright.upright.mode = UprightMode::Vertical;
+        assert!(!complete_from_metadata(&mut upright, &m));
+        upright.upright.corrections =
+            vec![[1., 0., 0., 0., 1., 0., 0., 0., 1.]; UprightMode::Vertical.code() + 1];
+        assert!(complete_from_metadata(&mut upright, &m));
     }
 
     /// A Straighten Auto copied from another photo is measured on this one when it is

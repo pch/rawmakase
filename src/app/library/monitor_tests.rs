@@ -245,7 +245,14 @@ fn the_loupe_and_its_zoomed_region_are_converted() -> Result<()> {
                 ..Default::default()
             },
             |ui| {
-                library.grid(ui, &mut zoom, true, None, Default::default());
+                library.grid(
+                    ui,
+                    &mut zoom,
+                    true,
+                    None,
+                    Default::default(),
+                    Default::default(),
+                );
             },
         )
         .textures_delta
@@ -263,11 +270,14 @@ fn the_loupe_and_its_zoomed_region_are_converted() -> Result<()> {
     let got = uploaded(&ctx, &texture);
     assert!(close(got, expected), "{got:?} is not {expected:?}");
 
-    library
-        .ui
-        .loupe
-        .regions
-        .request(photo.id, &photo.path, None, [0.5, 0.5], [32, 32], 1.);
+    library.ui.loupe.regions.request(
+        photo.id,
+        &photo.path,
+        &super::zoom::Source::File,
+        [0.5, 0.5],
+        [32, 32],
+        1.,
+    );
     library.ui.loupe.regions.wait();
     let (region, _) = library.ui.loupe.regions.region.clone().expect("a region");
     let got = [region.pixels()[0], region.pixels()[1], region.pixels()[2]];

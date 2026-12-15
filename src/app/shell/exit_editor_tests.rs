@@ -423,11 +423,17 @@ fn cancel_jobs_invalidates_magnifier_task() {
         None,
     );
     let (_id, cancel) = e.preview.magnifier.task.start();
+    let (_before_id, before_cancel) = e.preview.before_magnifier.task.start();
     assert!(!cancel.load(Ordering::Relaxed));
+    assert!(!before_cancel.load(Ordering::Relaxed));
     e.cancel_jobs();
     assert!(
         cancel.load(Ordering::Relaxed),
         "cancel_jobs must invalidate preview.magnifier.task"
+    );
+    assert!(
+        before_cancel.load(Ordering::Relaxed),
+        "cancel_jobs must invalidate preview.before_magnifier.task"
     );
 }
 
