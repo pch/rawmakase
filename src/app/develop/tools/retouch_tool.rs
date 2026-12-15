@@ -166,6 +166,7 @@ impl Editor {
         let pointer = response.hover_pos();
         let hovered = pointer.and_then(hit);
         let command = ui.input(|i| i.modifiers.command);
+        let visible = rect.intersect(ui.clip_rect());
         let film_dust_found = (!generating && self.view.retouch.show_film_dust)
             .then(|| self.found_film_dust(&im, &recipe.infrared_dust, &recipe.film_dust))
             .flatten();
@@ -174,7 +175,7 @@ impl Editor {
                 crate::app::develop::tools::film_dust::hit_region(
                     found,
                     pos,
-                    rect,
+                    visible,
                     to_screen,
                     radius_on_screen,
                 )
@@ -285,7 +286,7 @@ impl Editor {
         let dust = (!generating && self.view.retouch.show_dust)
             .then(|| self.found_dust(&im, &recipe.infrared_dust))
             .flatten();
-        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        let painter = ui.painter().with_clip_rect(visible);
         let tool = &self.view.retouch;
         for (i, op) in self.core.document.edit.recipe().retouch.iter().enumerate() {
             if op.is_generated() != generating {
@@ -351,7 +352,6 @@ impl Editor {
         // it, where the user just painted: the drawer alone is easy to miss.
         if let Some(consent) = self.ai_remove.consent.clone() {
             draw_shape(&painter, &consent.op, to_screen, &radius_on_screen, true);
-            let visible = rect.intersect(ui.clip_rect());
             let question = format!(
                 "Send this area and its surroundings to the service set up in {}? Asked once.",
                 consent.offer.extension_name
@@ -386,7 +386,6 @@ impl Editor {
             )
         {
             draw_shape(&painter, &op, to_screen, &radius_on_screen, true);
-            let visible = rect.intersect(ui.clip_rect());
             let setup = matches!(failure, super::ai_remove::Failure::NeedsSetup(_));
             let buttons: &[&str] = if setup {
                 &["Set up…", "Dismiss"]

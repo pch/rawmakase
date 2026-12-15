@@ -66,6 +66,17 @@ impl AppCore {
         self.document.pending_treatment = None;
         // A hover preview computed against the previous edit is now stale.
         self.clear_hover_preview();
+        // Turning AI film dust removal off by any edit (including Undo or
+        // History) cancels a detection that started while removal was on, and
+        // cancels any pending post-install detection, so jumping back to an On
+        // step cannot let an earlier run land unasked.
+        if !self.document.edit.recipe().film_dust.enabled {
+            if self.document.film_dust_detect.is_running() && self.document.film_dust_detect_on {
+                self.document.film_dust_detect.invalidate();
+                self.document.film_dust_progress = None;
+            }
+            self.document.film_dust_detect_after_install = None;
+        }
     }
 
     /// Clears `automation.turn` if the session's active gesture no longer

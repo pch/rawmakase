@@ -143,8 +143,10 @@ pub(crate) fn cleaned(
         cancel.check("Render superseded")?;
         return Ok(cached.image.clone().unwrap_or_else(|| source.clone()));
     }
+    cancel.check("Render superseded")?;
     let map = mask_assets::resolve_dust_map(&key.asset_id)?;
     let made = heal(source, &map, dust, key, ir_key, cancel)?;
+    cancel.check("Render superseded")?;
     let image = made.image.clone().unwrap_or_else(|| source.clone());
     *slot = Some(Arc::new(made));
     Ok(image)
@@ -971,5 +973,17 @@ mod tests {
             ..Default::default()
         };
         assert!(cleaned(&img, &img, &dust, None, Cancel::NEVER).is_err());
+    }
+
+    #[test]
+    fn a_cancelled_cache_miss_returns_error_without_caching() {
+        let (_, dust) = specks(96, 80, &[[40, 30]]);
+        let other = synthetic_image(128, 96);
+        let flag = std::sync::atomic::AtomicBool::new(true);
+        assert!(cleaned(&other, &other, &dust, None, Cancel::new(&flag)).is_err());
+        assert!(
+            found(&other, &dust, None).is_none(),
+            "a cancelled cache miss must not store a refusal in the cache"
+        );
     }
 }

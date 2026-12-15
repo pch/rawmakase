@@ -417,6 +417,35 @@ impl Editor {
         }
     }
 
+    /// Starts a detection requested alongside model download once both the
+    /// model and the requesting photo's full-resolution image are ready.
+    pub(in crate::app) fn maybe_start_pending_film_dust_detection(&mut self) {
+        let Some(asked) = self.core.document.film_dust_detect_after_install else {
+            return;
+        };
+        if asked != self.core.document.load_id()
+            || !self.core.document.edit.recipe().film_dust.enabled
+            || self.core.document.edit.recipe().film_dust.asset.is_some()
+            || self.core.document.film_dust_detect.is_running()
+        {
+            self.core.document.film_dust_detect_after_install = None;
+            return;
+        }
+        if !self.core.film_dust_model.installed() {
+            return;
+        }
+        let Some(im) = self.core.document.full() else {
+            return;
+        };
+        if im.fast && !self.core.document.opened_from_copy() {
+            // Still refining the half-size RAW: keep the request until the
+            // full-resolution `Event::Ready` arrives.
+            return;
+        }
+        self.core.document.film_dust_detect_after_install = None;
+        self.start_film_dust_detection();
+    }
+
     /// Cancels an in-flight AI film dust detection on the open photo.
     pub(in crate::app) fn cancel_film_dust_detection(&mut self) {
         self.core.document.film_dust_detect.invalidate();
@@ -768,10 +797,17 @@ pub(in crate::app) fn draw_regions(
     to_screen: impl Fn([f32; 2]) -> Pos2,
     radius_on_screen: impl Fn([f32; 2], f32) -> Vec2,
 ) {
+    let clip = painter.clip_rect();
     for (i, region) in found.regions.iter().enumerate() {
+        let c = to_screen(region.centre);
+        // Match `hit_region`: skip rings whose centre lies outside the visible
+        // photo rectangle so cropped-out rings are neither drawn as unclickable
+        // arcs nor built into 24-point paths on dense maps.
+        if !clip.contains(c) {
+            continue;
+        }
         let r = (radius_on_screen(region.centre, region.radius) + Vec2::splat(2.))
             .max(Vec2::splat(3.5));
-        let c = to_screen(region.centre);
         let is_hovered = hovered == Some(i);
         let (color, width) = if region.excluded {
             (DUST_EXCLUDED, if is_hovered { 2.2 } else { 1.3 })

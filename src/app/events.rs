@@ -293,23 +293,18 @@ impl Editor {
                     match result {
                         Ok(()) => {
                             self.core.messages.done("AI Film Dust model installed");
-                            // Only for the photo that asked for the model, while it
-                            // still waits for it (`film_dust_detect_after_install`).
-                            let asked = self.core.document.film_dust_detect_after_install.take();
-                            if asked == Some(self.core.document.load_id())
-                                && self.core.document.edit.recipe().film_dust.enabled
-                                && self.core.document.edit.recipe().film_dust.asset.is_none()
-                                && !self.core.document.film_dust_detect.is_running()
-                            {
-                                self.start_film_dust_detection();
-                            }
+                            // Only for the photo that asked for the model, once its
+                            // full-resolution image is ready.
+                            self.maybe_start_pending_film_dust_detection();
                         }
                         Err(crate::model_install::InstallError::Cancelled) => {
+                            self.core.document.film_dust_detect_after_install = None;
                             self.core
                                 .messages
                                 .note("AI Film Dust model download cancelled");
                         }
                         Err(e) => {
+                            self.core.document.film_dust_detect_after_install = None;
                             self.core
                                 .messages
                                 .fail(format!("AI Film Dust model download failed: {e}"));
@@ -435,6 +430,9 @@ impl Editor {
                     self.core.document.finish_load(id);
                     // An Upright mode chosen before the photo decoded still needs analysing.
                     self.ensure_analysis();
+                    // A dust detection requested alongside model download may
+                    // have waited for this full-resolution decode.
+                    self.maybe_start_pending_film_dust_detection();
                     if !self.core.document.edit.save_state().is_protected() {
                         // A raw default that could not be used stays explained.
                         let text: String = match self.defaults_note() {
@@ -626,6 +624,7 @@ impl Editor {
                     self.core.document.failed = Some(error.clone());
                     self.core.messages.fail_on(Topic::Load, error);
                     self.preview.refining_full = false;
+                    self.core.document.film_dust_detect_after_install = None;
                     self.core.document.finish_load(id);
                     // No render is coming to take over from the stored preview,
                     // or from the camera's: the photo shows it couldn't be opened.

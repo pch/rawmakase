@@ -465,6 +465,38 @@ fn a_detection_started_with_removal_on_is_dropped_once_undo_turned_it_off() {
     assert!(!editor.core.document.film_dust_detect.is_running());
 }
 
+/// Jumping in History to a step with removal off cancels an in-flight detection
+/// that started while removal was on, so jumping back to the On step later
+/// cannot let that earlier run overwrite the restored edit.
+#[test]
+fn history_jump_off_and_back_on_cancels_in_flight_detection() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with(&ctx, negative_scan(), Some(FilmType::BlackWhite));
+    let load = editor.core.document.load_id();
+    let off_mark = editor.core.document.edit.history().mark();
+    editor.change_edit(
+        Some(crate::app::history::Step::new("AI Film Dust Removal", "On")),
+        |r| r.film_dust.enabled = true,
+    );
+    let on_mark = editor.core.document.edit.history().mark();
+    let (generation, cancel) = editor.core.document.film_dust_detect.start();
+    editor.core.document.film_dust_detect_on = true;
+
+    assert!(editor.core.jump_history_core(off_mark));
+    assert!(
+        cancel.load(std::sync::atomic::Ordering::Relaxed),
+        "jumping to an Off step must cancel the in-flight detection"
+    );
+    assert!(!editor.core.document.film_dust_detect.is_running());
+
+    assert!(editor.core.jump_history_core(on_mark));
+    editor.film_dust_detected(load, generation, Ok(detected(&[([71, 53], 3, 0.9, 6.0)])));
+    assert!(
+        editor.core.document.edit.recipe().film_dust.asset.is_none(),
+        "a cancelled detection must not land after jumping back to the On step"
+    );
+}
+
 /// Detection gives the same map for the same photo. Detecting again on a saved
 /// edit changes nothing, so nothing would save the map again: it must not go
 /// back to unsaved, which keeps it in memory for good.
@@ -543,6 +575,59 @@ fn an_installed_model_detects_only_where_it_was_asked_for() {
     editor.cancel_film_dust_detection();
 }
 
+/// If the model finishes installing while Develop still shows the half-size RAW,
+/// the detection request stays pending until the full-resolution `Event::Ready`
+/// arrives, then starts detection automatically.
+#[test]
+fn post_install_detection_waits_for_full_resolution_ready() {
+    use crate::app::worker::Event;
+    let ctx = egui::Context::default();
+    let mut fast = (*negative_scan()).clone();
+    fast.fast = true;
+    let mut editor = editor_with(&ctx, Arc::new(fast), Some(FilmType::BlackWhite));
+    install_stub_pack(&mut editor);
+    let load = editor.core.document.load_id();
+    editor.core.document.edit.setup_mut().film_dust.enabled = true;
+    editor.core.document.film_dust_detect_after_install = Some(load);
+
+    editor
+        .core
+        .tx
+        .send(Event::FilmDustModelInstalled(Ok(())))
+        .unwrap();
+    editor.events(&ctx);
+    assert!(
+        !editor.core.document.film_dust_detect.is_running(),
+        "detection must not start on the half-size RAW"
+    );
+    assert_eq!(
+        editor.core.document.film_dust_detect_after_install,
+        Some(load),
+        "request must stay pending until full-resolution Ready"
+    );
+
+    editor
+        .core
+        .tx
+        .send(Event::Ready {
+            id: load,
+            full: negative_scan(),
+            file: None,
+            status: "Decoded".into(),
+        })
+        .unwrap();
+    editor.events(&ctx);
+    assert!(editor.core.document.film_dust_detect.is_running());
+    assert!(
+        editor
+            .core
+            .document
+            .film_dust_detect_after_install
+            .is_none()
+    );
+    editor.cancel_film_dust_detection();
+}
+
 /// The regions are of the whole frame and the photo is drawn cropped: a ring the
 /// crop leaves out, or a point beside the photo, hits nothing.
 #[test]
@@ -573,6 +658,60 @@ fn only_rings_drawn_inside_the_photo_are_hit() {
     // photo within that ring's reach.
     assert_eq!(hit(egui::pos2(104., 50.)), None);
     assert_eq!(hit(egui::pos2(99., 50.)), None);
+
+    // Drawing applies the same centre-in-photo rule so cropped-out rings do not
+    // paint unclickable arcs or allocate paths on dense maps.
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let painter = ui.painter().with_clip_rect(shown);
+        crate::app::develop::tools::film_dust::draw_regions(
+            &painter,
+            &found,
+            None,
+            |p| egui::pos2(p[0], p[1]),
+            |_, r| egui::Vec2::splat(r),
+        );
+    });
+    out.textures_delta.clear();
+    assert_eq!(
+        out.shapes.len(),
+        1,
+        "only the ring whose centre is inside the clip rect should be drawn"
+    );
+
+    // When zoomed in or in split Before/After, the visible clip rect is smaller
+    // than the full photo rect: a ring inside the photo whose centre sits just
+    // outside the visible clip rect must be neither drawn nor hit.
+    let visible = shown.intersect(egui::Rect::from_min_size(
+        egui::pos2(0., 0.),
+        egui::vec2(48., 100.),
+    ));
+    assert_eq!(
+        crate::app::develop::tools::film_dust::hit_region(
+            &found,
+            egui::pos2(47., 50.),
+            visible,
+            |p| egui::pos2(p[0], p[1]),
+            |_, r| egui::Vec2::splat(r),
+        ),
+        None
+    );
+    let mut clipped_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let painter = ui.painter().with_clip_rect(visible);
+        crate::app::develop::tools::film_dust::draw_regions(
+            &painter,
+            &found,
+            None,
+            |p| egui::pos2(p[0], p[1]),
+            |_, r| egui::Vec2::splat(r),
+        );
+    });
+    clipped_out.textures_delta.clear();
+    assert_eq!(
+        clipped_out.shapes.len(),
+        0,
+        "a ring outside the visible clip rect must not be drawn"
+    );
 }
 
 /// Visual snapshots of every AI Film Dust Removal drawer state and the canvas
@@ -863,6 +1002,21 @@ fn detect_is_gated_on_fast_draft_and_protected_edit() {
     let full = negative_scan();
     editor.core.document.set_image(full.clone());
     assert!(editor.film_dust_detect_unavailable(&full).is_none());
+
+    // Protecting the edit blocks detection even on a full-resolution image.
+    editor
+        .core
+        .document
+        .edit
+        .save_state_mut()
+        .protect("Conflicting source identity".into());
+    assert!(
+        editor
+            .film_dust_detect_unavailable(&full)
+            .is_some_and(|why| why.contains("protected"))
+    );
+    editor.start_film_dust_detection();
+    assert!(!editor.core.document.film_dust_detect.is_running());
 }
 
 #[test]

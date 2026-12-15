@@ -48,6 +48,13 @@ pub fn read_contract(file: &File, cancel: Cancel<'_>) -> Result<Option<ScannerSa
         dng::Located::NoLinearRaw => return Ok(None),
         dng::Located::NotDng => {}
     }
+    // A grayscale file whose white is zero is decoded as `65535 - value`: those
+    // are not the scanner's stored samples, so it isn't read as within contract.
+    // Checked before opening the image decoder so no two `again(file)` handles
+    // are live at the same time (they share one kernel file offset).
+    if white_is_zero(reopened()?) != Some(false) {
+        return Ok(None);
+    }
     // A TIFF, as its SilverFast tags were just read from one: said outright, as
     // the format isn't guessed from a BigTIFF's first bytes.
     let mut decoder = image::ImageReader::with_format(
@@ -57,11 +64,6 @@ pub fn read_contract(file: &File, cancel: Cancel<'_>) -> Result<Option<ScannerSa
     .into_decoder()?;
     let (file_width, file_height) = decoder.dimensions();
     if u64::from(file_width) * u64::from(file_height) > 150_000_000 {
-        return Ok(None);
-    }
-    // A grayscale file whose white is zero is decoded as `65535 - value`: those
-    // are not the scanner's stored samples, so it isn't read as within contract.
-    if white_is_zero(reopened()?) != Some(false) {
         return Ok(None);
     }
     let channels = match decoder.color_type() {
