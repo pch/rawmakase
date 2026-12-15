@@ -2594,6 +2594,37 @@ fn a_case_only_rename_onto_a_hard_link_is_refused() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Duplicating a preset that isn't the active tab still switches away from
+/// the active one: the Send To text typed there is kept, as on any switch.
+#[test]
+fn duplicating_an_inactive_preset_keeps_send_to_text_being_typed() -> anyhow::Result<()> {
+    let (dir, mut e, _, _ctx) = editor()?;
+    load_destinations(&mut e, dir.path());
+    let index = "dev.rawmakase.destinations/index";
+    e.exports.presets.open(dir.path().join("Export Presets"));
+    e.exports
+        .presets
+        .save("Web", &settings(&dir.path().join("web")))?;
+    e.exports.draft = ExportSettings {
+        send_to: Some(index.into()),
+        ..settings(&dir.path().join("custom"))
+    };
+    e.exports
+        .option_form()
+        .type_draft(index, "heading", "Our Wedding");
+    e.duplicate_export_preset("Web");
+    assert_eq!(
+        e.exports.presets.active,
+        presets::TabId::Preset("Web Copy".into())
+    );
+    e.switch_export_tab(presets::TabId::Custom);
+    assert_eq!(
+        e.exports.draft.send_to_options[index].get("heading"),
+        Some(&serde_json::json!("Our Wedding"))
+    );
+    Ok(())
+}
+
 /// Duplicate skips a copy name a file in the folder already has, whatever the
 /// case of its extension, even one added since the list was read.
 #[test]

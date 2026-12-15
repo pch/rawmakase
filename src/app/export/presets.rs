@@ -1000,7 +1000,7 @@ impl Editor {
 
     /// Switches the Export dialog to `target`, committing any in-progress
     /// Send To text fields first.
-    fn switch_export_tab(&mut self, target: TabId) {
+    pub(super) fn switch_export_tab(&mut self, target: TabId) {
         if self.exports.presets.active == target {
             return;
         }
@@ -1011,6 +1011,26 @@ impl Editor {
             .switch_to(target, &mut self.exports.draft)
         {
             Ok(()) => self.exports.option_form = Default::default(),
+            Err(why) => self.core.messages.fail(why),
+        }
+    }
+
+    /// Duplicates preset `name` and starts renaming the copy, which becomes
+    /// the active tab. The tab it leaves, whichever preset was duplicated,
+    /// keeps Send To's options still being typed, as on any tab switch.
+    pub(super) fn duplicate_export_preset(&mut self, name: &str) {
+        self.commit_send_to_drafts();
+        match self
+            .exports
+            .presets
+            .duplicate(name, &mut self.exports.draft)
+        {
+            Ok(copy) => {
+                self.exports.option_form = Default::default();
+                self.exports.presets.naming = None;
+                self.exports.presets.renaming = Some((TabId::Preset(copy.clone()), copy));
+                self.exports.presets.focus_rename = true;
+            }
             Err(why) => self.core.messages.fail(why),
         }
     }
@@ -1451,25 +1471,7 @@ impl Editor {
                         Some((TabId::Preset(name.to_string()), name.to_string()));
                     self.exports.presets.focus_rename = true;
                 }
-                Some(PresetAction::Duplicate) => {
-                    if active {
-                        self.commit_send_to_drafts();
-                    }
-                    match self
-                        .exports
-                        .presets
-                        .duplicate(name, &mut self.exports.draft)
-                    {
-                        Ok(copy) => {
-                            self.exports.option_form = Default::default();
-                            self.exports.presets.naming = None;
-                            self.exports.presets.renaming =
-                                Some((TabId::Preset(copy.clone()), copy));
-                            self.exports.presets.focus_rename = true;
-                        }
-                        Err(why) => self.core.messages.fail(why),
-                    }
-                }
+                Some(PresetAction::Duplicate) => self.duplicate_export_preset(name),
                 Some(PresetAction::Delete) => {
                     self.remove_preset(name);
                 }
