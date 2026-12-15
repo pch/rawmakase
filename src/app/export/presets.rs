@@ -64,11 +64,18 @@ impl DestinationKey {
     }
 }
 
-struct SharesCache {
+/// What [`ExportPresets::shares_folder`]'s answer depends on, short of the
+/// folders themselves.
+#[derive(PartialEq)]
+struct SharesKey {
     sources_len: usize,
     sources_hash: u64,
     ticked: BTreeSet<TabId>,
     draft_dest: DestinationKey,
+}
+
+struct SharesCache {
+    key: SharesKey,
     shares: bool,
 }
 
@@ -549,7 +556,23 @@ impl ExportPresets {
                 return true;
             }
         }
-        false
+        // Any other file the list would show as `to`, whatever the case of
+        // its name or extension: on a case-sensitive volume `web.JSON` would
+        // become the preset after the rename, and Update would overwrite it.
+        let to = to.to_lowercase();
+        std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .any(|p| {
+                p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                    && p.file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| s.to_lowercase() == to)
+                    && !same_file(&old_path, &p)
+            })
     }
     /// Renames preset `from` to `to`, keeping its saved baseline, any unsaved
     /// in-memory edits, active state, and checked state intact.
@@ -644,29 +667,45 @@ impl ExportPresets {
         if self.ticked.len() <= 1 {
             return false;
         }
-        let mut hasher = DefaultHasher::new();
-        for p in photos {
-            p.source.parent().unwrap_or(&p.source).hash(&mut hasher);
-        }
-        let sources_hash = hasher.finish();
-        let draft_dest = DestinationKey::of(draft);
+        let key = self.shares_key(photos, draft);
         if let Some(cache) = &self.shares_cache
-            && cache.sources_len == photos.len()
-            && cache.sources_hash == sources_hash
-            && cache.ticked == self.ticked
-            && cache.draft_dest == draft_dest
+            && cache.key == key
         {
             return cache.shares;
         }
         let shares = self.shares_folder(photos.iter().map(|p| p.source.as_path()), draft);
-        self.shares_cache = Some(SharesCache {
-            sources_len: photos.len(),
-            sources_hash,
-            ticked: self.ticked.clone(),
-            draft_dest,
-            shares,
-        });
+        self.shares_cache = Some(SharesCache { key, shares });
         shares
+    }
+    /// Records `shares`, the answer found at confirmation, and whether it
+    /// differs from the one the footer last showed for the same photos, tabs
+    /// and folders: a symlink changed since then can change it.
+    fn shown_shares_differ(
+        &mut self,
+        photos: &[super::Chosen],
+        draft: &ExportSettings,
+        shares: bool,
+    ) -> bool {
+        let key = self.shares_key(photos, draft);
+        match &mut self.shares_cache {
+            Some(cache) if cache.key == key && cache.shares != shares => {
+                cache.shares = shares;
+                true
+            }
+            _ => false,
+        }
+    }
+    fn shares_key(&self, photos: &[super::Chosen], draft: &ExportSettings) -> SharesKey {
+        let mut hasher = DefaultHasher::new();
+        for p in photos {
+            p.source.parent().unwrap_or(&p.source).hash(&mut hasher);
+        }
+        SharesKey {
+            sources_len: photos.len(),
+            sources_hash: hasher.finish(),
+            ticked: self.ticked.clone(),
+            draft_dest: DestinationKey::of(draft),
+        }
     }
     /// Whether two or more checked tabs resolve to the same destination folder
     /// for any photo in `sources`. Comparison is case-folded so nonexistent
@@ -709,7 +748,7 @@ impl ExportPresets {
                     continue;
                 };
                 if let Some(folder) = target.parent() {
-                    let norm = normalize_folder(folder).to_string_lossy().to_lowercase();
+                    let norm = crate::export::batch::folder_key(folder);
                     match seen.entry(norm) {
                         std::collections::hash_map::Entry::Occupied(e) if *e.get() != tab_idx => {
                             return true;
@@ -742,74 +781,6 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
             _ => false,
         }
     }
-}
-
-/// Canonicalizes the nearest existing ancestor of `path` and lexically
-/// normalizes any nonexistent tail components, re-canonicalizing whenever
-/// resolving `..` lands back on an existing path or symlink.
-fn normalize_folder(path: &std::path::Path) -> PathBuf {
-    use std::path::Component;
-    let mut tail = Vec::new();
-    let mut cur = path;
-    let base = loop {
-        if let Ok(canon) = std::fs::canonicalize(cur) {
-            break canon;
-        }
-        let Some(last) = cur.components().next_back() else {
-            return lexical_normalize(path);
-        };
-        match last {
-            Component::Normal(part) => tail.push(Component::Normal(part)),
-            Component::CurDir => {}
-            Component::ParentDir => tail.push(Component::ParentDir),
-            Component::RootDir | Component::Prefix(_) => return lexical_normalize(path),
-        }
-        match cur.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => cur = parent,
-            Some(_) => {
-                // Bare relative path (e.g. `out`): anchor against the working
-                // directory so it matches `./out`.
-                match std::fs::canonicalize(".") {
-                    Ok(cwd) => break cwd,
-                    Err(_) => return lexical_normalize(path),
-                }
-            }
-            None => return lexical_normalize(path),
-        }
-    };
-    let mut out = base;
-    for comp in tail.into_iter().rev() {
-        match comp {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(part) => {
-                out.push(part);
-                if let Ok(canon) = std::fs::canonicalize(&out) {
-                    out = canon;
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-fn lexical_normalize(path: &std::path::Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push(comp.as_os_str());
-                }
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
 }
 
 impl Editor {
@@ -1497,6 +1468,22 @@ impl Editor {
                 self.exports.scope.photos.iter().map(|p| p.source.as_path()),
                 &self.exports.draft,
             );
+        // The footer offered the subfolder choice from its last look at the
+        // folders. A symlink changed since can change the answer: show it,
+        // and let the user choose again rather than export unasked.
+        if ordered.len() > 1
+            && self.exports.presets.shown_shares_differ(
+                &self.exports.scope.photos,
+                &self.exports.draft,
+                shares,
+            )
+        {
+            return Err(
+                "The checked exports' folders have changed: check the subfolder \
+                 choice below, then export again"
+                    .to_string(),
+            );
+        }
         let use_subfolders = shares && self.exports.presets.batch_subfolders;
         let custom_folder = if use_subfolders && ordered.contains(&TabId::Custom) {
             let taken = |candidate: &str| {

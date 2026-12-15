@@ -170,56 +170,70 @@ impl std::fmt::Display for Unplanned {
 struct Reservations {
     /// Names already in each folder when the batch was planned, folded, with the
     /// files' own names: more than one on a case-sensitive volume.
-    on_disk: HashMap<String, HashMap<String, Vec<OsString>>>,
-    /// Names assigned to earlier queued batches not yet written to disk.
+    on_disk: HashMap<PathBuf, HashMap<String, Vec<OsString>>>,
+    /// Names given to earlier batches still queued, not yet on disk, by
+    /// [`folder_key`]: a batch planned now can't see their files.
     queued: HashMap<String, HashMap<String, Vec<OsString>>>,
     /// Names given to the batch's own files.
-    batch: HashMap<String, HashSet<String>>,
+    batch: HashMap<PathBuf, HashSet<String>>,
 }
 fn fold(name: &std::ffi::OsStr) -> String {
     name.to_string_lossy().to_lowercase()
 }
-fn dir_key(dir: &Path) -> String {
+
+/// A key that is the same for two spellings of one folder: symlinks, `.` and
+/// `..` resolved through the nearest folder that exists, a relative path from
+/// the working folder, and case folded. Folding is conservative on a
+/// case-sensitive volume, where `Web` and `web` are two folders: callers use it
+/// only to keep exports apart, never as proof that a file exists.
+pub fn folder_key(dir: &Path) -> String {
     use std::path::Component;
+    let lexical = || {
+        let mut out = PathBuf::new();
+        for comp in dir.components() {
+            match comp {
+                Component::CurDir => {}
+                Component::ParentDir if out.pop() => {}
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out.to_string_lossy().to_lowercase()
+    };
+    // The nearest folder that exists, canonical, and the parts after it.
     let mut tail = Vec::new();
     let mut cur = dir;
     let base = loop {
         if let Ok(canon) = std::fs::canonicalize(cur) {
             break canon;
         }
-        let Some(last) = cur.components().next_back() else {
-            return dir.to_string_lossy().to_lowercase();
-        };
-        match last {
-            Component::Normal(part) => tail.push(Component::Normal(part)),
-            Component::CurDir => {}
-            Component::ParentDir => tail.push(Component::ParentDir),
-            Component::RootDir | Component::Prefix(_) => {
-                return dir.to_string_lossy().to_lowercase();
-            }
+        match cur.components().next_back() {
+            Some(part @ (Component::Normal(_) | Component::ParentDir)) => tail.push(part),
+            Some(Component::CurDir) => {}
+            Some(Component::RootDir | Component::Prefix(_)) | None => return lexical(),
         }
         match cur.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => cur = parent,
+            // A bare relative path, `out`, is the working folder's, as `./out` is.
             Some(_) => match std::fs::canonicalize(".") {
                 Ok(cwd) => break cwd,
-                Err(_) => return dir.to_string_lossy().to_lowercase(),
+                Err(_) => return lexical(),
             },
-            None => return dir.to_string_lossy().to_lowercase(),
+            None => return lexical(),
         }
     };
     let mut out = base;
-    for comp in tail.into_iter().rev() {
-        match comp {
+    for part in tail.into_iter().rev() {
+        match part {
             Component::ParentDir => {
                 out.pop();
             }
-            Component::Normal(part) => {
-                out.push(part);
+            part => {
+                out.push(part.as_os_str());
+                // `..` can lead back to a folder that exists, or a symlink.
                 if let Ok(canon) = std::fs::canonicalize(&out) {
                     out = canon;
                 }
             }
-            _ => {}
         }
     }
     out.to_string_lossy().to_lowercase()
@@ -227,8 +241,7 @@ fn dir_key(dir: &Path) -> String {
 
 impl Reservations {
     fn folder(&mut self, dir: &Path) -> &HashMap<String, Vec<OsString>> {
-        let key = dir_key(dir);
-        self.on_disk.entry(key).or_insert_with(|| {
+        self.on_disk.entry(dir.to_path_buf()).or_insert_with(|| {
             let mut names: HashMap<String, Vec<OsString>> = HashMap::new();
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 names
@@ -248,16 +261,19 @@ impl Reservations {
         let spelled = found.iter().find(|n| *n == name).or(found.first())?;
         Some(dir.join(spelled))
     }
-    /// A target already assigned to an earlier queued batch in `path`'s folder.
+    /// A name given to an earlier queued batch in `path`'s folder.
     fn existing_queued(&self, path: &Path) -> Option<PathBuf> {
+        if self.queued.is_empty() {
+            return None;
+        }
         let name = path.file_name().unwrap_or_default();
         let dir = crate::storage::parent_dir(path);
-        let found = self.queued.get(&dir_key(dir))?.get(&fold(name))?;
+        let found = self.queued.get(&folder_key(dir))?.get(&fold(name))?;
         let spelled = found.iter().find(|n| *n == name).or(found.first())?;
         Some(dir.join(spelled))
     }
-    /// The file already on disk or assigned to an earlier queued batch in
-    /// `path`'s folder under its name.
+    /// The file on disk, or given to an earlier queued batch, in `path`'s
+    /// folder under its name.
     fn existing(&mut self, path: &Path) -> Option<PathBuf> {
         self.existing_on_disk(path)
             .or_else(|| self.existing_queued(path))
@@ -269,7 +285,7 @@ impl Reservations {
         let name = path.file_name().unwrap_or_default();
         let dir = crate::storage::parent_dir(path);
         self.queued
-            .entry(dir_key(dir))
+            .entry(folder_key(dir))
             .or_default()
             .entry(fold(name))
             .or_default()
@@ -278,23 +294,23 @@ impl Reservations {
     fn in_batch(&self, path: &Path) -> bool {
         let name = fold(path.file_name().unwrap_or_default());
         self.batch
-            .get(&dir_key(crate::storage::parent_dir(path)))
+            .get(crate::storage::parent_dir(path))
             .is_some_and(|names| names.contains(&name))
     }
     fn reserve(&mut self, path: &Path) {
         let name = fold(path.file_name().unwrap_or_default());
         self.batch
-            .entry(dir_key(crate::storage::parent_dir(path)))
+            .entry(crate::storage::parent_dir(path).to_path_buf())
             .or_default()
             .insert(name);
     }
     /// A file found while the batch runs: no later photo takes its name.
     fn found(&mut self, path: &Path) {
         let name = path.file_name().unwrap_or_default();
-        let dir = crate::storage::parent_dir(path);
-        self.folder(dir);
+        let dir = crate::storage::parent_dir(path).to_path_buf();
+        self.folder(&dir);
         self.on_disk
-            .entry(dir_key(dir))
+            .entry(dir)
             .or_default()
             .entry(fold(name))
             .or_default()

@@ -2878,13 +2878,20 @@ fn export_presets_handle_custom_label_watermarks_renames_and_same_folder_ask() -
             }
         });
     if case_sensitive {
-        e.exports.presets.open(preset_dir);
+        e.exports.presets.open(preset_dir.clone());
         assert!(e.exports.presets.rename_conflicts("CaseTest", "casetest"));
         assert!(e.exports.presets.rename("CaseTest", "casetest").is_err());
         assert_eq!(
             ExportSettings::load_from(&lower).and_then(|s| s.folder),
             Some(dir.path().join("lower"))
         );
+        // Nor one whose extension differs in case, which the list would show
+        // as the renamed preset afterwards.
+        std::fs::rename(&lower, preset_dir.join("casetest.JSON"))?;
+        e.exports.presets.open(preset_dir);
+        assert!(e.exports.presets.rename_conflicts("CaseTest", "casetest"));
+        assert!(e.exports.presets.rename("CaseTest", "casetest").is_err());
+        assert!(upper.exists());
     }
 
     // Rename succeeds even if the preset directory is not readable (mode 0300)
@@ -2952,6 +2959,48 @@ fn export_presets_handle_custom_label_watermarks_renames_and_same_folder_ask() -
         );
     }
 
+    // The footer showed the checked folders as distinct; a symlink pointed
+    // at the other folder since must not add subfolders without asking.
+    #[cfg(unix)]
+    {
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        std::fs::create_dir_all(&first)?;
+        std::fs::create_dir_all(&second)?;
+        let link = dir.path().join("moving-link");
+        std::os::unix::fs::symlink(&second, &link)?;
+        e.exports.presets.open(dir.path().join("Link Presets"));
+        e.exports.presets.batch_subfolders = true;
+        e.exports.presets.save("ToFirst", &settings(&first))?;
+        e.exports.presets.save("ToLink", &settings(&link))?;
+        e.exports.presets.ticked = [
+            presets::TabId::Preset("ToFirst".into()),
+            presets::TabId::Preset("ToLink".into()),
+        ]
+        .into();
+        e.exports.scope = e.export_scope().expect("a photo to export");
+        let photos = e.exports.scope.photos.clone();
+        assert!(
+            !e.exports
+                .presets
+                .shares_folder_cached(&photos, &e.exports.draft)
+        );
+        std::fs::remove_file(&link)?;
+        std::os::unix::fs::symlink(&first, &link)?;
+        let err = e
+            .export_ticked()
+            .expect_err("a changed answer should be shown first");
+        assert!(err.contains("folders have changed"), "got: {err}");
+        assert!(e.exports.queued.is_empty() && e.exports.presets.later.is_empty());
+        // Now shown, it holds; exporting again goes ahead.
+        assert!(
+            e.exports
+                .presets
+                .shares_folder_cached(&photos, &e.exports.draft)
+        );
+        e.export_ticked().map_err(anyhow::Error::msg)?;
+        wait(&mut e, &ctx);
+        assert_eq!(listing(&first), ["ToFirst", "ToLink"]);
+    }
     Ok(())
 }
 

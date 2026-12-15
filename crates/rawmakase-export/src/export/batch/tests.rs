@@ -759,7 +759,7 @@ fn an_overwrite_takes_the_exact_name_over_one_in_other_case() {
     let dir = PathBuf::from("/out");
     let mut reserved = Reservations::default();
     reserved.on_disk.insert(
-        dir_key(&dir),
+        dir.clone(),
         [(
             "a.tif".to_string(),
             vec![OsString::from("A.TIF"), OsString::from("a.tif")],
@@ -818,6 +818,55 @@ fn queued_only_skip_writes_if_earlier_batch_never_creates_file_and_case_folded_d
     .expect("Skip answer should plan cleanly");
     assert_eq!(plan.entries[0].write, Write::Create);
     assert_eq!(plan.late, Existing::Skip);
+    Ok(())
+}
+
+/// What is on disk is looked up in the folder as spelled: on a case-sensitive
+/// volume `Web` and `web` are two folders, and a file in one is not in the
+/// other. Only names given to queued batches are matched across case.
+#[test]
+fn files_on_disk_are_found_in_their_own_folder_only() {
+    let upper = PathBuf::from("/nonexistent-export-out/Web");
+    let lower = PathBuf::from("/nonexistent-export-out/web");
+    let mut reserved = Reservations::default();
+    reserved.on_disk.insert(
+        upper.clone(),
+        [("a.tif".to_string(), vec![OsString::from("a.tif")])].into(),
+    );
+    assert_eq!(
+        reserved.existing(&upper.join("a.tif")),
+        Some(upper.join("a.tif"))
+    );
+    assert_eq!(reserved.existing(&lower.join("a.tif")), None);
+    reserved.add_queued(&upper.join("a.tif"));
+    assert_eq!(
+        reserved.existing(&lower.join("a.tif")),
+        Some(lower.join("a.tif"))
+    );
+    assert_eq!(reserved.existing_on_disk(&lower.join("a.tif")), None);
+}
+
+#[test]
+fn folder_key_matches_spellings_of_one_folder() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real)?;
+    let key = folder_key(&real.join("Missing"));
+    assert_eq!(folder_key(&real.join("missing")), key);
+    assert_eq!(folder_key(&real.join("x/../Missing")), key);
+    assert_eq!(folder_key(&real.join("./Missing")), key);
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link)?;
+        assert_eq!(folder_key(&link.join("Missing")), key);
+        assert_eq!(folder_key(&dir.path().join("gone/../link/Missing")), key);
+    }
+    assert_ne!(folder_key(&dir.path().join("other")), folder_key(&real));
+    assert_eq!(
+        folder_key(Path::new("nonexistent-export-rel")),
+        folder_key(Path::new("./nonexistent-export-rel"))
+    );
     Ok(())
 }
 
