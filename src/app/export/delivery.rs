@@ -147,17 +147,46 @@ impl Editor {
         }
     }
 
-    /// Whether a delivery under way writes to the folder of `path`, and so
-    /// may hold a file there a later export would replace: its own files,
-    /// and any name it takes while its export runs (a `-2`). Returns the
-    /// destination's name.
-    pub(super) fn delivery_holds(&self, path: &Path) -> Option<&str> {
-        let folder = same_file(path).parent()?.to_path_buf();
-        self.exports
+    /// Whether a delivery under way writes to the folder of one of `paths`,
+    /// and so may hold a file there a later export would replace: its own
+    /// files, and any name it takes while its export runs (a `-2`). Returns
+    /// the destination's name. Folders are compared by
+    /// [`crate::export::batch::folder_key`], as queued exports' names are:
+    /// before either exists, `Web` and `web/x/..` are one folder on a
+    /// case-insensitive volume. On a case-sensitive one, holding too much
+    /// only names files apart.
+    pub(super) fn delivery_holds<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a Path>,
+    ) -> Option<&str> {
+        use crate::export::batch::folder_key;
+        use std::collections::{HashMap, HashSet};
+        if self.exports.deliveries.is_empty() {
+            return None;
+        }
+        // Each folder keyed once, however many files are in it.
+        let mut keys: HashMap<&Path, String> = HashMap::new();
+        let mut key = |folder: &'a Path| -> String {
+            keys.entry(folder)
+                .or_insert_with(|| folder_key(folder))
+                .clone()
+        };
+        let held: Vec<(HashSet<String>, &str)> = self
+            .exports
             .deliveries
             .values()
-            .find(|d| d.paths.iter().any(|p| p.parent() == Some(folder.as_path())))
-            .map(|d| d.to.name.as_str())
+            .map(|d| {
+                let folders: HashSet<&Path> = d.paths.iter().filter_map(|p| p.parent()).collect();
+                let folders = folders.into_iter().map(folder_key).collect();
+                (folders, d.to.name.as_str())
+            })
+            .collect();
+        paths.into_iter().find_map(|path| {
+            let folder = key(crate::storage::parent_dir(path));
+            held.iter()
+                .find(|(folders, _)| folders.contains(&folder))
+                .map(|(_, name)| *name)
+        })
     }
 
     /// Stop on extension `extension`'s page: its deliveries, under way and

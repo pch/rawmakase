@@ -171,12 +171,84 @@ struct Reservations {
     /// Names already in each folder when the batch was planned, folded, with the
     /// files' own names: more than one on a case-sensitive volume.
     on_disk: HashMap<PathBuf, HashMap<String, Vec<OsString>>>,
+    /// Names given to earlier batches still queued, not yet on disk, by
+    /// [`folder_key`]: a batch planned now can't see their files.
+    queued: HashMap<String, HashMap<String, Vec<OsString>>>,
     /// Names given to the batch's own files.
     batch: HashMap<PathBuf, HashSet<String>>,
 }
 fn fold(name: &std::ffi::OsStr) -> String {
     name.to_string_lossy().to_lowercase()
 }
+
+/// A key that is the same for two spellings of one folder: symlinks, `.` and
+/// `..` resolved through the nearest folder that exists, a relative path from
+/// the working folder, and case and accent forms folded ([`fold_folder`]). Folding is conservative on a
+/// case-sensitive volume, where `Web` and `web` are two folders: callers use it
+/// only to keep exports apart, never as proof that a file exists.
+pub fn folder_key(dir: &Path) -> String {
+    use std::path::Component;
+    let lexical = || {
+        let mut out = PathBuf::new();
+        for comp in dir.components() {
+            match comp {
+                Component::CurDir => {}
+                Component::ParentDir if out.pop() => {}
+                other => out.push(other.as_os_str()),
+            }
+        }
+        fold_folder(&out)
+    };
+    // The nearest folder that exists, canonical, and the parts after it.
+    let mut tail = Vec::new();
+    let mut cur = dir;
+    let base = loop {
+        if let Ok(canon) = std::fs::canonicalize(cur) {
+            break canon;
+        }
+        match cur.components().next_back() {
+            Some(part @ (Component::Normal(_) | Component::ParentDir)) => tail.push(part),
+            Some(Component::CurDir) => {}
+            Some(Component::RootDir | Component::Prefix(_)) | None => return lexical(),
+        }
+        match cur.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => cur = parent,
+            // A bare relative path, `out`, is the working folder's, as `./out` is.
+            Some(_) => match std::fs::canonicalize(".") {
+                Ok(cwd) => break cwd,
+                Err(_) => return lexical(),
+            },
+            None => return lexical(),
+        }
+    };
+    let mut out = base;
+    for part in tail.into_iter().rev() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            part => {
+                out.push(part.as_os_str());
+                // `..` can lead back to a folder that exists, or a symlink.
+                if let Ok(canon) = std::fs::canonicalize(&out) {
+                    out = canon;
+                }
+            }
+        }
+    }
+    fold_folder(&out)
+}
+
+/// `path` as [`folder_key`] compares it: composed (a volume can store either
+/// form of an accent), then upper- and lower-cased, so every letter's cases
+/// meet (`Σ`, `σ` and `ς`; lower-casing alone leaves `ς` apart). Folds more
+/// than any volume does, which is the safe side for keeping exports apart.
+fn fold_folder(path: &Path) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let composed: String = path.to_string_lossy().nfc().collect();
+    composed.to_uppercase().to_lowercase()
+}
+
 impl Reservations {
     fn folder(&mut self, dir: &Path) -> &HashMap<String, Vec<OsString>> {
         self.on_disk.entry(dir.to_path_buf()).or_insert_with(|| {
@@ -190,17 +262,44 @@ impl Reservations {
             names
         })
     }
-    /// The file already in `path`'s folder under its name, as it is spelled there:
-    /// the exact name when there is one, else the name in other case.
-    fn existing(&mut self, path: &Path) -> Option<PathBuf> {
+    /// The file already on disk in `path`'s folder under its name, as it is
+    /// spelled there: the exact name when there is one, else the name in other case.
+    fn existing_on_disk(&mut self, path: &Path) -> Option<PathBuf> {
         let name = path.file_name().unwrap_or_default();
         let dir = crate::storage::parent_dir(path);
         let found = self.folder(dir).get(&fold(name))?;
         let spelled = found.iter().find(|n| *n == name).or(found.first())?;
         Some(dir.join(spelled))
     }
+    /// A name given to an earlier queued batch in `path`'s folder.
+    fn existing_queued(&self, path: &Path) -> Option<PathBuf> {
+        if self.queued.is_empty() {
+            return None;
+        }
+        let name = path.file_name().unwrap_or_default();
+        let dir = crate::storage::parent_dir(path);
+        let found = self.queued.get(&folder_key(dir))?.get(&fold(name))?;
+        let spelled = found.iter().find(|n| *n == name).or(found.first())?;
+        Some(dir.join(spelled))
+    }
+    /// The file on disk, or given to an earlier queued batch, in `path`'s
+    /// folder under its name.
+    fn existing(&mut self, path: &Path) -> Option<PathBuf> {
+        self.existing_on_disk(path)
+            .or_else(|| self.existing_queued(path))
+    }
     fn on_disk(&mut self, path: &Path) -> bool {
         self.existing(path).is_some()
+    }
+    fn add_queued(&mut self, path: &Path) {
+        let name = path.file_name().unwrap_or_default();
+        let dir = crate::storage::parent_dir(path);
+        self.queued
+            .entry(folder_key(dir))
+            .or_default()
+            .entry(fold(name))
+            .or_default()
+            .push(name.to_os_string());
     }
     fn in_batch(&self, path: &Path) -> bool {
         let name = fold(path.file_name().unwrap_or_default());
@@ -262,6 +361,19 @@ pub fn plan(
     places: &crate::export_settings::UserFolders,
     answer: Option<Existing>,
 ) -> Result<Plan, Unplanned> {
+    plan_with_queued(photos, settings, places, answer, &[])
+}
+
+/// Like [`plan`], also treating `queued` output paths already assigned to
+/// in-flight exports as existing so [`Existing::Ask`] prompts instead of
+/// silently skipping when two queued exports target the same filename.
+pub fn plan_with_queued(
+    photos: &[BatchPhoto],
+    settings: &ExportSettings,
+    places: &crate::export_settings::UserFolders,
+    answer: Option<Existing>,
+    queued: &[PathBuf],
+) -> Result<Plan, Unplanned> {
     // Nothing is planned, asked or rendered for settings no photo could export with.
     settings
         .check_output()
@@ -289,12 +401,20 @@ pub fn plan(
         .into_iter()
         .unzip();
     let mut reserved = Reservations::default();
+    for path in queued {
+        reserved.add_queued(path);
+    }
+    // Only asked about when nothing has answered yet; listed in the photos'
+    // order, each once.
     let mut conflicts: Vec<PathBuf> = Vec::new();
-    for target in &targets {
-        if let Some(existing) = reserved.existing(target)
-            && !conflicts.contains(&existing)
-        {
-            conflicts.push(existing);
+    if settings.existing == Existing::Ask && answer.is_none_or(|a| a == Existing::Ask) {
+        let mut listed = HashSet::new();
+        for target in &targets {
+            if let Some(existing) = reserved.existing(target)
+                && listed.insert(existing.clone())
+            {
+                conflicts.push(existing);
+            }
         }
     }
     let choice = match (settings.existing, answer) {
@@ -331,8 +451,10 @@ pub fn plan(
             match choice {
                 // The file that is there, as it is spelled: not a second one beside
                 // it in other case.
+                // A name only queued for an earlier batch keeps this one's
+                // spelling: on a case-sensitive volume it may be another folder's.
                 Existing::Overwrite => {
-                    let target = reserved.existing(&target).unwrap_or(target);
+                    let target = reserved.existing_on_disk(&target).unwrap_or(target);
                     reserved.reserve(&target);
                     Planned {
                         target,
@@ -347,12 +469,24 @@ pub fn plan(
                     notes,
                     base,
                 },
-                Existing::Skip | Existing::Ask => Planned {
-                    target,
-                    write: Write::Skip,
-                    notes,
-                    base,
-                },
+                Existing::Skip | Existing::Ask => {
+                    // When the conflict is only a target assigned to an earlier
+                    // queued batch (not yet on disk), defer the skip to write
+                    // time (`Write::Create` with `late = Existing::Skip`) so
+                    // removing or cancelling the earlier batch still writes it.
+                    let write = if reserved.existing_on_disk(&target).is_some() {
+                        Write::Skip
+                    } else {
+                        reserved.reserve(&target);
+                        Write::Create
+                    };
+                    Planned {
+                        target,
+                        write,
+                        notes,
+                        base,
+                    }
+                }
             }
         })
         .collect();
