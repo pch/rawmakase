@@ -516,18 +516,25 @@ impl ExportPresets {
         if source_samples.is_empty() {
             source_samples.push(std::path::Path::new(""));
         }
+        let mut seen: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
         for src in source_samples {
-            let mut seen = std::collections::HashSet::new();
-            for settings in &tabs {
+            for (tab_idx, settings) in tabs.iter().enumerate() {
                 let Some(target) =
                     settings.target(src, &Editor::user_folders(settings.destination))
                 else {
                     continue;
                 };
-                if let Some(folder) = target.parent()
-                    && !seen.insert(normalize_folder(folder))
-                {
-                    return true;
+                if let Some(folder) = target.parent() {
+                    let norm = normalize_folder(folder);
+                    match seen.entry(norm) {
+                        std::collections::hash_map::Entry::Occupied(e) if *e.get() != tab_idx => {
+                            return true;
+                        }
+                        std::collections::hash_map::Entry::Vacant(e) => {
+                            e.insert(tab_idx);
+                        }
+                        std::collections::hash_map::Entry::Occupied(_) => {}
+                    }
                 }
             }
         }
@@ -536,8 +543,8 @@ impl ExportPresets {
 }
 
 /// Canonicalizes the nearest existing ancestor of `path` and lexically
-/// normalizes any nonexistent tail components, so symlinks and `.`/`..`
-/// aliases targeting the same directory compare equal.
+/// normalizes any nonexistent tail components, re-canonicalizing whenever
+/// resolving `..` lands back on an existing path or symlink.
 fn normalize_folder(path: &std::path::Path) -> PathBuf {
     use std::path::Component;
     let mut tail = Vec::new();
@@ -566,7 +573,12 @@ fn normalize_folder(path: &std::path::Path) -> PathBuf {
             Component::ParentDir => {
                 out.pop();
             }
-            Component::Normal(part) => out.push(part),
+            Component::Normal(part) => {
+                out.push(part);
+                if let Ok(canon) = std::fs::canonicalize(&out) {
+                    out = canon;
+                }
+            }
             _ => {}
         }
     }

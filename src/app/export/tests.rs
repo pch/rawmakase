@@ -2650,6 +2650,28 @@ fn switching_tabs_preserves_unsaved_edits_and_revert_restores_disk() -> anyhow::
     assert!(!presets.shares_folder([photo_a.as_path()], &draft));
     assert!(presets.shares_folder([photo_a.as_path(), photo_b.as_path()], &draft));
 
+    // Cross-photo overlap: tab A writes `/src-a/Exported/one.dng` beside its
+    // original while tab B writes `/src-a/one.dng` into subfolder `Exported`.
+    let nested = folder_a.join("Exported");
+    std::fs::create_dir_all(&nested)?;
+    presets.save(
+        "BesideSub",
+        &ExportSettings {
+            destination: Destination::SameFolder,
+            folder: None,
+            subfolder: true,
+            subfolder_name: "Exported".into(),
+            ..Default::default()
+        },
+    )?;
+    presets.ticked = [
+        presets::TabId::Preset("Beside".into()),
+        presets::TabId::Preset("BesideSub".into()),
+    ]
+    .into();
+    let photo_nested = nested.join("one.dng");
+    assert!(presets.shares_folder([photo_a.as_path(), photo_nested.as_path()], &draft));
+
     #[cfg(unix)]
     {
         let alias = dir.path().join("src-b-link");
@@ -2658,6 +2680,23 @@ fn switching_tabs_preserves_unsaved_edits_and_revert_restores_disk() -> anyhow::
         presets.ticked = [
             presets::TabId::Preset("ToB".into()),
             presets::TabId::Preset("ToAlias".into()),
+        ]
+        .into();
+        assert!(presets.shares_folder([photo_a.as_path()], &draft));
+
+        // Nonexistent segment followed by `..` landing on a symlink still
+        // resolves to the symlink target.
+        presets.save(
+            "ViaMissingParent",
+            &ExportSettings {
+                subfolder: true,
+                subfolder_name: "missing/../src-b-link".into(),
+                ..settings(dir.path())
+            },
+        )?;
+        presets.ticked = [
+            presets::TabId::Preset("ToB".into()),
+            presets::TabId::Preset("ViaMissingParent".into()),
         ]
         .into();
         assert!(presets.shares_folder([photo_a.as_path()], &draft));
