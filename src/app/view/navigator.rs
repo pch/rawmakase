@@ -102,7 +102,7 @@ pub(in crate::app) fn zoom_slider(
             ui.id().with("zoom-track"),
             Sense::click_and_drag(),
         )
-        .on_hover_text("Zoom · Cmd+1 fits, Cmd+0 is 100%");
+        .on_hover_text("Zoom · Double-click or Cmd+1 fits, Cmd+0 is 100%");
     let mut chosen = None;
     if out.clicked() {
         chosen = Some(ZoomChoice::Moved(stepped(current, fit, false)));
@@ -131,6 +131,12 @@ pub(in crate::app) fn zoom_slider(
                 from_t(t)
             },
         ));
+    }
+    // A double-click returns to Fit, as it returns other sliders to their
+    // default. Its second click also counts as a click on the track, so this
+    // comes after the click handling above and replaces that choice.
+    if drag.double_clicked() {
+        chosen = Some(ZoomChoice::Picked(0.));
     }
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&menu));
     let menu_hovered = menu.hovered() || open;
@@ -578,5 +584,49 @@ mod tests {
         // Clicking the minus button at Fit steps below Fit.
         let minus = click_at(16., Zoom::default()).expect("minus from fit");
         assert!((minus.level() - fit / std::f32::consts::SQRT_2).abs() < 1e-4);
+    }
+
+    /// Double-clicking the zoom slider's track returns to Fit, as a double-click
+    /// returns other sliders to their default, wherever on the track it lands.
+    #[test]
+    fn a_double_click_on_the_zoom_slider_fits() {
+        use super::{Zoom, ZoomChoice, zoom_slider};
+        use eframe::egui::{self, Pos2, Rect, Vec2};
+        let ctx = egui::Context::default();
+        let mut zoom = Zoom::default();
+        zoom.on = true;
+        zoom.level = 4.;
+        // Near the right end of the track, far from Fit's tick (see the track
+        // geometry in the test above).
+        let at = Pos2::new(140., 16.);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut chosen = None;
+        for events in [
+            vec![],
+            vec![egui::Event::PointerMoved(at), button(true)],
+            vec![button(false)],
+            vec![button(true)],
+            vec![button(false)],
+        ] {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300., 64.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(c) = zoom_slider(ui, zoom, Some(0.25), 236., 32.) {
+                        chosen = Some(c);
+                    }
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert_eq!(chosen, Some(ZoomChoice::Picked(0.)));
     }
 }
