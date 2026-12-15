@@ -329,6 +329,10 @@ impl Editor {
                 crate::app::view::navigator::ZoomChoice::Picked(level) => {
                     self.set_zoom(level);
                 }
+                crate::app::view::navigator::ZoomChoice::Refit(level) => {
+                    self.view.zoom.fit_keeping(level);
+                    self.set_zoom(0.);
+                }
             }
         }
         self.magnifier_controls(
