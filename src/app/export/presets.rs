@@ -1537,11 +1537,24 @@ impl Editor {
             settings
                 .check_output()
                 .map_err(|e| format!("Export preset “{label}”: {e}"))?;
-            if settings.watermark && watermarks.named(&settings.watermark_name).is_none() {
-                return Err(format!(
-                    "Export preset “{label}”: watermark not found: {}",
-                    settings.watermark_name
-                ));
+            // Checked here, before any tab starts, as rendering would stop
+            // on it only once this tab's turn came.
+            if settings.watermark {
+                match watermarks.named(&settings.watermark_name) {
+                    None => {
+                        return Err(format!(
+                            "Export preset “{label}”: watermark not found: {}",
+                            settings.watermark_name
+                        ));
+                    }
+                    Some(w) if w.image_missing(&watermarks) => {
+                        return Err(format!(
+                            "Export preset “{label}”: watermark image not found: {}",
+                            settings.watermark_name
+                        ));
+                    }
+                    Some(_) => {}
+                }
             }
             let subfolder = use_subfolders.then(|| match &tab {
                 TabId::Custom => custom_folder.clone(),

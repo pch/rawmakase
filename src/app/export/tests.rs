@@ -1333,6 +1333,7 @@ fn shots_of_export() {
     for (name, mode) in [
         ("export-presets", "dirty-batch"),
         ("export-presets-excluded", "excluded"),
+        ("export-presets-none", "none"),
         ("export-presets-add", "adding"),
     ] {
         let presets = presets.clone();
@@ -1372,6 +1373,7 @@ fn shots_of_export() {
                         e.exports.presets.ticked =
                             [presets::TabId::Preset("Full size TIFF".into())].into();
                     }
+                    "none" => e.exports.presets.ticked.clear(),
                     "adding" => {
                         e.exports
                             .presets
@@ -2801,6 +2803,29 @@ fn export_presets_handle_custom_label_watermarks_renames_and_same_folder_ask() -
             && e.exports.pending.is_none()
             && e.exports.presets.later.is_empty()
     );
+
+    // Nor when a graphic watermark's image has gone.
+    let marks = e.watermarks();
+    let logo = crate::watermark::Watermark {
+        name: "Logo".into(),
+        style: crate::watermark::Style::Graphic,
+        image: Some("logo.png".into()),
+        ..Default::default()
+    };
+    let marks_dir = marks.dir().expect("a watermarks folder");
+    std::fs::create_dir_all(marks_dir)?;
+    std::fs::write(marks_dir.join("Logo.json"), serde_json::to_string(&logo)?)?;
+    e.exports.draft.watermark_name = "Logo".into();
+    e.exports.presets.ticked = [
+        presets::TabId::Custom,
+        presets::TabId::Preset("Valid".into()),
+    ]
+    .into();
+    let err = e
+        .export_ticked()
+        .expect_err("a missing watermark image should reject the batch");
+    assert!(err.contains("watermark image not found"), "got: {err}");
+    assert!(e.exports.queued.is_empty() && e.exports.presets.later.is_empty());
 
     // Two checked JPEG presets targeting the same empty folder with batch
     // subfolders off and `Existing::Ask`: the first queues `a.jpg` and the
