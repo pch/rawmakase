@@ -131,7 +131,7 @@ impl Editor {
             });
         }
 
-        if installed {
+        if installed || detecting {
             ui.add_space(space::XS);
             indented(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -151,7 +151,7 @@ impl Editor {
                         {
                             want_cancel_detect = true;
                         }
-                    } else {
+                    } else if installed {
                         let label = if dust.asset.is_some() {
                             "Re-detect"
                         } else {
@@ -190,7 +190,8 @@ impl Editor {
                             want_detect = true;
                         }
                     }
-                    if !detecting
+                    if installed
+                        && !detecting
                         && !self.core.film_dust_model.busy()
                         && ui
                             .add(
@@ -491,6 +492,7 @@ impl Editor {
                     let published = crate::storage::mask_assets::publish(done.map);
                     debug_assert_eq!(published, asset.id);
                 }
+                let before = self.core.document.edit.recipe().clone();
                 self.change_edit(
                     Some(crate::app::history::Step::new(
                         "AI Film Dust Removal",
@@ -501,6 +503,14 @@ impl Editor {
                         r.film_dust.asset = Some(asset);
                     },
                 );
+                if !held && *self.core.document.edit.recipe() == before {
+                    // Re-detecting repaired a missing or damaged dust map with
+                    // the same content ID: the recipe itself did not change, so
+                    // mark the edit dirty for autosave/flush to persist the
+                    // republished bitmap and re-render Develop with it.
+                    self.core.document.edit.mark_assets_changed();
+                    self.schedule_edit();
+                }
                 self.view.retouch.show_film_dust = true;
             }
             Err(why) => {

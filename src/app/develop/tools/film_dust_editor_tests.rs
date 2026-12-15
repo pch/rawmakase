@@ -538,6 +538,63 @@ fn detecting_the_same_map_again_leaves_a_saved_map_saved() {
     assert!(mask_assets::resolve_dust_map(&id).is_ok());
 }
 
+/// Re-detecting a saved edit whose dust map is missing from `bitmaps` produces
+/// the same content ID and leaves the recipe unchanged, yet it must still mark
+/// the edit dirty (so autosave/flush writes the repaired map) and reschedule
+/// Develop's preview render.
+#[test]
+fn redetecting_a_missing_map_marks_edit_dirty_and_schedules_render() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with(&ctx, negative_scan(), Some(FilmType::BlackWhite));
+    let load = editor.core.document.load_id();
+    let repaired = detected(&[([173, 113], 3, 0.91, 6.25)]);
+    let id = repaired.asset.id.clone();
+    assert!(
+        mask_assets::resolve_dust_map(&id).is_err(),
+        "test requires a map not yet present in mask_assets"
+    );
+    editor.core.document.edit.setup_mut().film_dust = FilmDust {
+        enabled: true,
+        sensitivity: 50.,
+        asset: Some(repaired.asset.clone()),
+        excluded: Vec::new(),
+        unknown: Default::default(),
+    };
+    assert!(!editor.core.document.edit.save_state().needs_save());
+    let render_before = editor.preview.task.id();
+
+    let (generation, _) = editor.core.document.film_dust_detect.start();
+    editor.film_dust_detected(load, generation, Ok(repaired));
+    assert!(mask_assets::resolve_dust_map(&id).is_ok());
+    assert_eq!(mask_assets::unsaved([id.as_str()]).len(), 1);
+    assert!(
+        editor.core.document.edit.save_state().needs_save(),
+        "repaired dust map must mark the edit dirty so autosave/flush persists it"
+    );
+    assert!(
+        editor.preview.task.id() > render_before,
+        "repaired dust map must reschedule Develop's preview render"
+    );
+}
+
+/// If the model pack disappears from disk while detection is already running,
+/// the drawer keeps the detection Cancel button visible and hides Detect/Remove.
+#[test]
+fn cancel_button_stays_visible_if_model_is_removed_while_detecting() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with(&ctx, negative_scan(), Some(FilmType::BlackWhite));
+    assert!(!editor.core.film_dust_model.installed());
+    let _ = editor.core.document.film_dust_detect.start();
+    let tree = controls_frame(&ctx, &mut editor, vec![]);
+    let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+    assert!(
+        labels.contains(&"Cancel"),
+        "Cancel must stay visible while detection is running: {labels:?}"
+    );
+    assert!(!labels.contains(&"Detect dust"));
+    assert!(!labels.contains(&"Remove model"));
+}
+
 /// The model's install starts a detection only for the photo that asked for it
 /// while it waits: not after a cancelled detection, which leaves removal on with
 /// nothing detected, and not on another photo opened during the download.

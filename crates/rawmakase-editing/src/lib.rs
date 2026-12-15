@@ -367,6 +367,13 @@ impl EditSession {
             self.save.mark_changed();
         }
     }
+    /// Marks the edit dirty without recording a History step when a backing
+    /// asset referenced by the unchanged recipe was republished (for example,
+    /// re-detecting a missing or damaged film dust map with the same ID).
+    pub fn mark_assets_changed(&mut self) {
+        self.gesture_from_clean = false;
+        self.save.mark_changed();
+    }
     /// Sets the settings to `recipe`, recording nothing, for a test to set up
     /// the photo it then edits. Returns the settings it replaced.
     #[cfg(any(test, feature = "test-support"))]
@@ -1833,5 +1840,31 @@ mod tests {
             saving2.history_update(),
             HistoryUpdate::Replace(h) if h.steps.is_empty()
         ));
+    }
+
+    #[test]
+    fn mark_assets_changed_survives_cancelled_drag_and_keeps_protected_edit() {
+        let mut session = EditSession::default();
+        assert!(!session.save_state().needs_save());
+
+        // Start a drag from clean, republish an asset mid-drag, then cancel the
+        // drag: the edit must stay dirty so autosave/flush writes the asset.
+        let drag = GestureId::next();
+        session.edit_gesture(drag, None, |r| r.exposure = 0.5);
+        session.mark_assets_changed();
+        assert!(session.cancel_gesture_id(drag));
+        assert_eq!(session.recipe().exposure, 0.0);
+        assert!(
+            session.save_state().needs_save(),
+            "cancelling an overlapping drag must not clear dirty state for republished assets"
+        );
+        assert_eq!(session.history().steps().1, 0);
+
+        // Protected edits stay protected.
+        let mut protected = EditSession::default();
+        protected.save_state_mut().protect("Unreadable".into());
+        protected.mark_assets_changed();
+        assert!(protected.save_state().is_protected());
+        assert!(!protected.save_state().needs_save());
     }
 }
