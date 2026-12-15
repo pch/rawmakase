@@ -495,6 +495,21 @@ fn history_jump_off_and_back_on_cancels_in_flight_detection() {
         editor.core.document.edit.recipe().film_dust.asset.is_none(),
         "a cancelled detection must not land after jumping back to the On step"
     );
+
+    // Detection started while Off, then removal turned On and undone back to Off:
+    // the On→Off transition must cancel it too.
+    assert!(editor.core.jump_history_core(off_mark));
+    let (generation, cancel) = editor.core.document.film_dust_detect.start();
+    editor.core.document.film_dust_detect_on = false;
+    editor.change_edit(
+        Some(crate::app::history::Step::new("AI Film Dust Removal", "On")),
+        |r| r.film_dust.enabled = true,
+    );
+    assert!(editor.core.document.film_dust_detect_on);
+    assert!(editor.core.jump_history_core(off_mark));
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    editor.film_dust_detected(load, generation, Ok(detected(&[([71, 53], 3, 0.9, 6.0)])));
+    assert!(editor.core.document.edit.recipe().film_dust.asset.is_none());
 }
 
 /// Detection gives the same map for the same photo. Detecting again on a saved
@@ -533,6 +548,7 @@ fn an_installed_model_detects_only_where_it_was_asked_for() {
     let mut editor = editor_with(&ctx, negative_scan(), Some(FilmType::BlackWhite));
     install_stub_pack(&mut editor);
     editor.core.document.edit.setup_mut().film_dust.enabled = true;
+    let started = editor.core.document.film_dust_detect.id();
 
     editor
         .core
@@ -540,7 +556,7 @@ fn an_installed_model_detects_only_where_it_was_asked_for() {
         .send(Event::FilmDustModelInstalled(Ok(())))
         .unwrap();
     editor.events(&ctx);
-    assert!(!editor.core.document.film_dust_detect.is_running());
+    assert_eq!(editor.core.document.film_dust_detect.id(), started);
 
     // Asked for on another photo, opened before this one.
     let load = editor.core.document.load_id();
@@ -551,19 +567,27 @@ fn an_installed_model_detects_only_where_it_was_asked_for() {
         .send(Event::FilmDustModelInstalled(Ok(())))
         .unwrap();
     editor.events(&ctx);
-    assert!(!editor.core.document.film_dust_detect.is_running());
+    assert_eq!(editor.core.document.film_dust_detect.id(), started);
 
     // Asked for on this photo: its full image arriving meanwhile changes nothing.
     editor.core.document.film_dust_detect_after_install = Some(load);
     let image = editor.core.document.full().cloned().unwrap();
     editor.core.document.set_image(image);
+    let before = editor.core.document.film_dust_detect.id();
     editor
         .core
         .tx
         .send(Event::FilmDustModelInstalled(Ok(())))
         .unwrap();
     editor.events(&ctx);
-    assert!(editor.core.document.film_dust_detect.is_running());
+    // Assert the task generation rather than `is_running()`: the stub pack's
+    // worker rejects the zero-filled manifest immediately and may finish within
+    // the same `events()` drain on fast or contended runners.
+    assert_eq!(editor.core.document.film_dust_detect.id(), before + 1);
+    assert!(
+        editor.core.document.film_dust_detect.is_running()
+            || editor.core.document.film_dust_error.is_some()
+    );
     assert!(
         editor
             .core
@@ -587,6 +611,7 @@ fn post_install_detection_waits_for_full_resolution_ready() {
     let mut editor = editor_with(&ctx, Arc::new(fast), Some(FilmType::BlackWhite));
     install_stub_pack(&mut editor);
     let load = editor.core.document.load_id();
+    let started = editor.core.document.film_dust_detect.id();
     editor.core.document.edit.setup_mut().film_dust.enabled = true;
     editor.core.document.film_dust_detect_after_install = Some(load);
 
@@ -596,8 +621,9 @@ fn post_install_detection_waits_for_full_resolution_ready() {
         .send(Event::FilmDustModelInstalled(Ok(())))
         .unwrap();
     editor.events(&ctx);
-    assert!(
-        !editor.core.document.film_dust_detect.is_running(),
+    assert_eq!(
+        editor.core.document.film_dust_detect.id(),
+        started,
         "detection must not start on the half-size RAW"
     );
     assert_eq!(
@@ -617,7 +643,13 @@ fn post_install_detection_waits_for_full_resolution_ready() {
         })
         .unwrap();
     editor.events(&ctx);
-    assert!(editor.core.document.film_dust_detect.is_running());
+    // `Event::Ready` calls `set_image` (+1 invalidate) and then starts detection (+1).
+    assert_eq!(editor.core.document.film_dust_detect.id(), started + 2);
+    assert!(
+        editor.core.document.film_dust_detect.is_running()
+            || editor.core.document.film_dust_error.is_some()
+    );
+    assert!(editor.core.document.film_dust_detect_on);
     assert!(
         editor
             .core
