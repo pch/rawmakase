@@ -381,6 +381,7 @@ impl Editor {
         if self.core.module == Module::Develop
             && self.view.compare == before_after::Compare::CameraThumbnail
         {
+            self.view.viewport_rect = Some(whole);
             self.camera_thumbnail_ui(ui, whole);
             // No lens over the camera's thumbnail, and no cue in its place.
             if self.view.magnifier.on && (response.hovered() || response.dragged()) {
@@ -398,6 +399,7 @@ impl Editor {
         }
         // The edit's side of the viewport; all of it unless Before shows beside it.
         let panes = before_after::panes(self.view.compare, whole);
+        self.view.viewport_rect = Some(panes.after.clip);
         let area = panes.after.area;
         let available = area.size();
         let ppp = ui.ctx().pixels_per_point();

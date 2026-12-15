@@ -527,6 +527,9 @@ pub(in crate::app) struct ViewState {
     /// from drawing the frames.
     pub(in crate::app) pinch_render: Option<f64>,
     pub(in crate::app) shown_rect: Option<egui::Rect>,
+    /// The clipped Develop photo viewport pane, where pointer drags over the
+    /// photo begin without overlapping side panels or toolbars.
+    pub(in crate::app) viewport_rect: Option<egui::Rect>,
     /// Where a minimap click or drag is moving the view.
     pub(in crate::app) glide: Option<crate::app::view::navigator::Glide>,
     /// The view modes and overlay last scheduled for rendering, used by
@@ -601,6 +604,7 @@ impl Default for ViewState {
             zoom_anim: None,
             pinch_render: None,
             shown_rect: None,
+            viewport_rect: None,
             glide: None,
             last_scheduled_view: Default::default(),
             develop_tabs_room: true,
@@ -926,6 +930,7 @@ impl ViewState {
         self.pinch_render = None;
         self.glide = None;
         self.shown_rect = None;
+        self.viewport_rect = None;
         self.set_tool(Tool::None);
         self.point_color.selected = None;
         self.targeted = None;

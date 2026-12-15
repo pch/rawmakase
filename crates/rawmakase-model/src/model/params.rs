@@ -697,18 +697,28 @@ impl ParameterId {
             _ => None,
         }
     }
-    /// `value` moved one `size` key step, up or down, from where it is: no snapping
-    /// to a grid, clamped to the slider's range (see [`nudged`] for values beyond
-    /// it). A setting without key steps keeps its value.
-    pub fn key_stepped(self, value: f32, size: KeyStep, up: bool) -> f32 {
+    /// `value` moved `amount` `size` key steps (positive raises, negative
+    /// lowers), without snapping to a grid and clamped to the slider's range
+    /// (see [`nudged`] for values beyond it). A non-finite `amount` or a
+    /// setting without key steps keeps its value.
+    pub fn key_stepped_by(self, value: f32, size: KeyStep, amount: f32) -> f32 {
+        if !amount.is_finite() {
+            return value;
+        }
         let Some(steps) = self.key_steps() else {
             return value;
         };
         nudged(
             value,
-            key_delta(steps, size, up),
+            key_delta(steps, size, true) * amount,
             self.descriptor().interactive.clone(),
         )
+    }
+    /// `value` moved one `size` key step, up or down, from where it is: no snapping
+    /// to a grid, clamped to the slider's range (see [`nudged`] for values beyond
+    /// it). A setting without key steps keeps its value.
+    pub fn key_stepped(self, value: f32, size: KeyStep, up: bool) -> f32 {
+        self.key_stepped_by(value, size, if up { 1. } else { -1. })
     }
 }
 
@@ -899,17 +909,25 @@ impl LocalParameterId {
             _ => None,
         }
     }
-    /// `value` moved one `size` key step, up or down, as
-    /// [`ParameterId::key_stepped`].
-    pub fn key_stepped(self, value: f32, size: KeyStep, up: bool) -> f32 {
+    /// `value` moved `amount` `size` key steps, as
+    /// [`ParameterId::key_stepped_by`].
+    pub fn key_stepped_by(self, value: f32, size: KeyStep, amount: f32) -> f32 {
+        if !amount.is_finite() {
+            return value;
+        }
         let Some(steps) = self.key_steps() else {
             return value;
         };
         nudged(
             value,
-            key_delta(steps, size, up),
+            key_delta(steps, size, true) * amount,
             self.descriptor().interactive.clone(),
         )
+    }
+    /// `value` moved one `size` key step, up or down, as
+    /// [`ParameterId::key_stepped`].
+    pub fn key_stepped(self, value: f32, size: KeyStep, up: bool) -> f32 {
+        self.key_stepped_by(value, size, if up { 1. } else { -1. })
     }
 }
 
@@ -1192,6 +1210,20 @@ mod tests {
         ] {
             let result = nudged(value, delta, -5. ..=5.);
             assert!(close(result, expected), "{value} {delta:+}: {result}");
+        }
+    }
+
+    #[test]
+    fn key_stepped_by_ignores_non_finite_amounts() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                ParameterId::Exposure.key_stepped_by(0.25, KeyStep::Normal, bad),
+                0.25
+            );
+            assert_eq!(
+                LocalParameterId::Exposure.key_stepped_by(-0.5, KeyStep::Normal, bad),
+                -0.5
+            );
         }
     }
 }

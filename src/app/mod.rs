@@ -577,6 +577,9 @@ impl Editor {
                     &session.crop_guides,
                 ),
                 histogram_shown: !session.histogram_hidden,
+                slider_keys: crate::app::develop::panels::slider_keys::SliderKeys::new(
+                    session.slider_keys,
+                ),
                 vectorscope: crate::app::develop::vectorscope_editor::view_from_session(
                     &session.vectorscope,
                 ),
@@ -723,6 +726,7 @@ impl Editor {
                     self.view.crop_guides,
                 ),
                 histogram_hidden: !self.view.histogram_shown,
+                slider_keys: self.view.slider_keys.on,
                 vectorscope: crate::app::develop::vectorscope_editor::view_to_session(
                     self.view.vectorscope,
                 ),
