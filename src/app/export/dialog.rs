@@ -325,10 +325,10 @@ impl Editor {
                         );
                     });
                 } else if ticked > 1 {
-                    let shares = self
-                        .exports
-                        .presets
-                        .shares_folder(&source, &self.exports.draft);
+                    let shares = self.exports.presets.shares_folder(
+                        self.exports.scope.photos.iter().map(|p| p.source.as_path()),
+                        &self.exports.draft,
+                    );
                     let mut subfolder_changed = false;
                     bar.add_space(space::L);
                     bar.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

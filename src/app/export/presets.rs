@@ -323,16 +323,26 @@ impl ExportPresets {
     /// mark moves to the new preset; in batch mode it transfers from `Custom`
     /// if `Custom` was active and checked.
     pub(super) fn save_as(&mut self, name: &str, settings: &ExportSettings) -> anyhow::Result<()> {
-        let was_custom = self.active == TabId::Custom;
-        if was_custom {
-            self.custom = Some(settings.clone());
-        }
+        let prev = self.active.clone();
         self.save(name, settings)?;
         let target = TabId::Preset(name.to_string());
+        match &prev {
+            TabId::Custom => {
+                self.custom = Some(settings.clone());
+            }
+            TabId::Preset(current) if current.to_lowercase() != name.to_lowercase() => {
+                if self.saved.get(current).is_some_and(|base| base == settings) {
+                    self.edits.remove(current);
+                } else {
+                    self.edits.insert(current.clone(), settings.clone());
+                }
+            }
+            TabId::Preset(_) => {}
+        }
         if self.ticked.len() <= 1 {
             self.ticked.clear();
             self.ticked.insert(target.clone());
-        } else if was_custom && self.ticked.remove(&TabId::Custom) {
+        } else if prev == TabId::Custom && self.ticked.remove(&TabId::Custom) {
             self.ticked.insert(target.clone());
         }
         self.active = target;
@@ -381,11 +391,18 @@ impl ExportPresets {
             } else {
                 format!(" Copy {i}")
             };
-            let max_base = 120usize.saturating_sub(suffix.chars().count());
-            let prefix: String = base.chars().take(max_base).collect();
+            let max_chars = 120usize.saturating_sub(suffix.chars().count());
+            let max_bytes = 240usize.saturating_sub(suffix.len());
+            let mut prefix = String::new();
+            for ch in base.chars().take(max_chars) {
+                if prefix.len() + ch.len_utf8() > max_bytes {
+                    break;
+                }
+                prefix.push(ch);
+            }
             let prefix = prefix.trim_end_matches([' ', '.']);
-            let candidate = format!("{prefix}{suffix}");
-            if valid_name(&candidate).is_ok() && !taken(&candidate) {
+            let candidate = format!("{prefix}{suffix}").trim().to_string();
+            if valid_name(&candidate) == Ok(candidate.as_str()) && !taken(&candidate) {
                 return candidate;
             }
         }
@@ -420,8 +437,9 @@ impl ExportPresets {
         Ok(())
     }
     /// Deletes preset `name`'s file, and any other of its name in another
-    /// case, which the list showed as the same preset.
-    pub(super) fn remove(&mut self, name: &str) -> anyhow::Result<()> {
+    /// case, which the list showed as the same preset. If `name` was the
+    /// active tab, restores `Custom`'s saved draft into `draft`.
+    pub(super) fn remove(&mut self, name: &str, draft: &mut ExportSettings) -> anyhow::Result<()> {
         let alike = |p: &std::path::Path| {
             p.extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("json"))
@@ -443,8 +461,13 @@ impl ExportPresets {
             });
         let was_active = self.active.preset_name() == Some(name);
         self.reload();
-        if was_active && self.active == TabId::Custom && self.ticked.is_empty() {
-            self.ticked.insert(TabId::Custom);
+        if was_active && self.active == TabId::Custom {
+            if let Some(custom) = self.custom.clone() {
+                *draft = custom;
+            }
+            if self.ticked.is_empty() {
+                self.ticked.insert(TabId::Custom);
+            }
         }
         removed
     }
@@ -464,28 +487,107 @@ impl ExportPresets {
         out
     }
     /// Whether two or more checked tabs resolve to the same destination folder
-    /// for `source`.
-    pub(super) fn shares_folder(&self, source: &std::path::Path, draft: &ExportSettings) -> bool {
+    /// for any photo in `sources`.
+    pub(super) fn shares_folder<'a>(
+        &self,
+        sources: impl IntoIterator<Item = &'a std::path::Path>,
+        draft: &ExportSettings,
+    ) -> bool {
         if self.ticked.len() <= 1 {
             return false;
         }
-        let mut seen = std::collections::HashSet::new();
-        for tab in self.ordered_ticked() {
-            let Some(settings) = self.live_settings(&tab, draft) else {
-                continue;
-            };
-            let Some(target) = settings.target(source, &Editor::user_folders(settings.destination))
-            else {
-                continue;
-            };
-            if let Some(folder) = target.parent()
-                && !seen.insert(folder.to_path_buf())
-            {
-                return true;
+        let tabs: Vec<ExportSettings> = self
+            .ordered_ticked()
+            .into_iter()
+            .filter_map(|tab| self.live_settings(&tab, draft))
+            .collect();
+        if tabs.len() <= 1 {
+            return false;
+        }
+        // Deduplicate by source folder so large selections don't re-check
+        // identical parent directories.
+        let mut source_samples: Vec<&std::path::Path> = Vec::new();
+        let mut seen_parents = std::collections::HashSet::new();
+        for src in sources {
+            if seen_parents.insert(src.parent().unwrap_or(src)) {
+                source_samples.push(src);
+            }
+        }
+        if source_samples.is_empty() {
+            source_samples.push(std::path::Path::new(""));
+        }
+        for src in source_samples {
+            let mut seen = std::collections::HashSet::new();
+            for settings in &tabs {
+                let Some(target) =
+                    settings.target(src, &Editor::user_folders(settings.destination))
+                else {
+                    continue;
+                };
+                if let Some(folder) = target.parent()
+                    && !seen.insert(normalize_folder(folder))
+                {
+                    return true;
+                }
             }
         }
         false
     }
+}
+
+/// Canonicalizes the nearest existing ancestor of `path` and lexically
+/// normalizes any nonexistent tail components, so symlinks and `.`/`..`
+/// aliases targeting the same directory compare equal.
+fn normalize_folder(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+    let mut tail = Vec::new();
+    let mut cur = path;
+    let base = loop {
+        if let Ok(canon) = std::fs::canonicalize(cur) {
+            break canon;
+        }
+        let Some(last) = cur.components().next_back() else {
+            return lexical_normalize(path);
+        };
+        match last {
+            Component::Normal(part) => tail.push(Component::Normal(part)),
+            Component::CurDir => {}
+            Component::ParentDir => tail.push(Component::ParentDir),
+            Component::RootDir | Component::Prefix(_) => return lexical_normalize(path),
+        }
+        match cur.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => cur = parent,
+            _ => return lexical_normalize(path),
+        }
+    };
+    let mut out = base;
+    for comp in tail.into_iter().rev() {
+        match comp {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(part) => out.push(part),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn lexical_normalize(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 impl Editor {
@@ -685,10 +787,14 @@ impl Editor {
     }
 
     fn remove_preset(&mut self, name: &str) {
-        if let Err(e) = self.exports.presets.remove(name) {
+        let was_active = self.exports.presets.active.preset_name() == Some(name);
+        if let Err(e) = self.exports.presets.remove(name, &mut self.exports.draft) {
             self.core
                 .messages
                 .fail(format!("Export preset not removed: {e:#}"));
+        }
+        if was_active && self.exports.presets.active == TabId::Custom {
+            self.exports.option_form = Default::default();
         }
     }
 
@@ -1164,10 +1270,10 @@ impl Editor {
             .unwrap_or_default();
         let use_subfolders = ordered.len() > 1
             && self.exports.presets.batch_subfolders
-            && self
-                .exports
-                .presets
-                .shares_folder(&source, &self.exports.draft);
+            && self.exports.presets.shares_folder(
+                self.exports.scope.photos.iter().map(|p| p.source.as_path()),
+                &self.exports.draft,
+            );
         let custom_folder = if use_subfolders && ordered.contains(&TabId::Custom) {
             let taken = |candidate: &str| {
                 ordered

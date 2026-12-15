@@ -2281,7 +2281,8 @@ fn export_presets_save_list_and_remove_the_settings_shown() -> anyhow::Result<()
         [presets::TabId::Preset("archive".into())].into()
     );
     assert_eq!(presets.load("Web").and_then(|s| s.folder), web.folder);
-    presets.remove("archive")?;
+    let mut dummy = ExportSettings::default();
+    presets.remove("archive", &mut dummy)?;
     assert_eq!(presets.names, ["Web"]);
     assert_eq!(presets.active, presets::TabId::Custom);
     assert_eq!(presets.ticked, [presets::TabId::Custom].into());
@@ -2301,7 +2302,7 @@ fn export_presets_save_list_and_remove_the_settings_shown() -> anyhow::Result<()
         presets.load("Web").and_then(|s| s.folder),
         Some(dir.path().join("elsewhere"))
     );
-    presets.remove("Web")?;
+    presets.remove("Web", &mut dummy)?;
     assert_eq!(listing(&folder), ["...json", "Folder.json"]);
     assert!(presets.names.is_empty());
     assert_eq!(presets::valid_name("  Web 2048 "), Ok("Web 2048"));
@@ -2575,6 +2576,92 @@ fn switching_tabs_preserves_unsaved_edits_and_revert_restores_disk() -> anyhow::
         .duplicate("Client Web", &mut draft)
         .map_err(anyhow::Error::msg)?;
     assert_eq!(copy2, "Client Web Copy 2");
+
+    // Duplicating a preset at the 240-byte UTF-8 limit truncates by bytes as
+    // well as characters so the copy name stays valid and terminates.
+    let unicode_name = "猫".repeat(80);
+    assert!(presets::valid_name(&unicode_name).is_ok());
+    presets.save(&unicode_name, &draft)?;
+    let unicode_copy = presets
+        .duplicate(&unicode_name, &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    assert!(presets::valid_name(&unicode_copy).is_ok());
+    assert!(unicode_copy.len() <= 240);
+
+    // Creating a new preset with `save_as` while a modified saved preset is
+    // active preserves the outgoing preset's unsaved live edits.
+    let mut presets = presets::ExportPresets::default();
+    presets.open(dir.path().join("SaveAs Presets"));
+    let mut draft = ExportSettings {
+        quality: 77,
+        ..settings(&dir.path().join("a"))
+    };
+    presets.save_as("A", &draft)?;
+    draft.quality = 55;
+    assert!(presets.is_dirty("A", &draft));
+    presets.save_as("B", &draft)?;
+    assert_eq!(presets.active, presets::TabId::Preset("B".into()));
+    assert!(presets.is_dirty("A", &draft));
+    presets
+        .switch_to(presets::TabId::Preset("A".into()), &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(draft.quality, 55);
+
+    // Deleting the active preset restores Custom's saved draft instead of
+    // leaving the deleted preset's settings in Custom.
+    let mut presets = presets::ExportPresets::default();
+    presets.open(dir.path().join("Delete Presets"));
+    let custom_folder = dir.path().join("custom");
+    let preset_folder = dir.path().join("preset-a");
+    let mut draft = settings(&custom_folder);
+    presets.save("A", &settings(&preset_folder))?;
+    presets
+        .switch_to(presets::TabId::Preset("A".into()), &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(draft.folder, Some(preset_folder));
+    presets.remove("A", &mut draft)?;
+    assert_eq!(presets.active, presets::TabId::Custom);
+    assert_eq!(draft.folder, Some(custom_folder));
+
+    // Folder-sharing detection checks every selected photo's folder and
+    // resolves filesystem aliases (symlinks / relative segments).
+    let folder_a = dir.path().join("src-a");
+    let folder_b = dir.path().join("src-b");
+    std::fs::create_dir_all(&folder_a)?;
+    std::fs::create_dir_all(&folder_b)?;
+    let mut presets = presets::ExportPresets::default();
+    presets.open(dir.path().join("Share Presets"));
+    presets.save(
+        "Beside",
+        &ExportSettings {
+            destination: Destination::SameFolder,
+            folder: None,
+            ..Default::default()
+        },
+    )?;
+    presets.save("ToB", &settings(&folder_b))?;
+    presets.ticked = [
+        presets::TabId::Preset("Beside".into()),
+        presets::TabId::Preset("ToB".into()),
+    ]
+    .into();
+    let photo_a = folder_a.join("one.dng");
+    let photo_b = folder_b.join("two.dng");
+    assert!(!presets.shares_folder([photo_a.as_path()], &draft));
+    assert!(presets.shares_folder([photo_a.as_path(), photo_b.as_path()], &draft));
+
+    #[cfg(unix)]
+    {
+        let alias = dir.path().join("src-b-link");
+        std::os::unix::fs::symlink(&folder_b, &alias)?;
+        presets.save("ToAlias", &settings(&alias))?;
+        presets.ticked = [
+            presets::TabId::Preset("ToB".into()),
+            presets::TabId::Preset("ToAlias".into()),
+        ]
+        .into();
+        assert!(presets.shares_folder([photo_a.as_path()], &draft));
+    }
     Ok(())
 }
 
