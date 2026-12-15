@@ -1326,11 +1326,16 @@ fn shots_of_export() {
         },
         |e, ctx| e.export_windows(ctx),
     );
-    // The presets' pane: listed, one chosen and two ticked (a long name cut
-    // short), and Add's name being typed.
+    // The presets' pane: listed, one active and modified with two checked,
+    // an unchecked tab active while another is checked, and Save As naming.
     let folder = tempfile::tempdir().unwrap();
     let presets = folder.path().join("Export Presets");
-    for (name, adding) in [("export-presets", false), ("export-presets-add", true)] {
+    for (name, mode) in [
+        ("export-presets", "dirty-batch"),
+        ("export-presets-excluded", "excluded"),
+        ("export-presets-none", "none"),
+        ("export-presets-add", "adding"),
+    ] {
         let presets = presets.clone();
         crate::app::ui::shots::shot(
             name,
@@ -1338,21 +1343,48 @@ fn shots_of_export() {
             move |e, _| {
                 draft(e);
                 e.exports.presets.open(presets.clone());
-                for name in [
+                for preset in [
                     "Full size TIFF",
                     "Web 2048",
                     "A contact sheet for the client, small",
                 ] {
                     e.exports
                         .presets
-                        .save(name, &e.exports.draft.clone())
+                        .save(preset, &e.exports.draft.clone())
                         .unwrap();
                 }
-                e.exports.presets.chosen = Some("Web 2048".into());
-                e.exports.presets.ticked =
-                    ["Full size TIFF".to_string(), "Web 2048".to_string()].into();
-                if adding {
-                    e.exports.presets.naming = Some("Instagram".into());
+                match mode {
+                    "dirty-batch" => {
+                        e.exports
+                            .presets
+                            .switch_to(
+                                presets::TabId::Preset("Web 2048".into()),
+                                &mut e.exports.draft,
+                            )
+                            .unwrap();
+                        e.exports.draft.quality = 82;
+                        e.exports.presets.ticked = [
+                            presets::TabId::Preset("Full size TIFF".into()),
+                            presets::TabId::Preset("Web 2048".into()),
+                        ]
+                        .into();
+                    }
+                    "excluded" => {
+                        e.exports.presets.ticked =
+                            [presets::TabId::Preset("Full size TIFF".into())].into();
+                    }
+                    "none" => e.exports.presets.ticked.clear(),
+                    "adding" => {
+                        e.exports
+                            .presets
+                            .switch_to(
+                                presets::TabId::Preset("Web 2048".into()),
+                                &mut e.exports.draft,
+                            )
+                            .unwrap();
+                        e.exports.presets.naming = Some("Instagram".into());
+                    }
+                    _ => {}
                 }
                 e.exports.dialog = true;
             },
@@ -1910,7 +1942,27 @@ fn a_file_goes_to_the_destination_before_the_export_ends_and_is_held_until_then(
     e.delivery_photo(&id, 0, &written);
     answered(&mut e, &id, Step::File(0)).unwrap();
     // Its files and the one still planned are held from a later export.
-    assert_eq!(e.delivery_holds(&targets[1]), Some("Index File"));
+    assert_eq!(e.delivery_holds([targets[1].as_path()]), Some("Index File"));
+    // In a folder not made yet, spelled in other case too: a case-insensitive
+    // volume makes the two one folder once the first export creates it.
+    let later = dir.path().join("later");
+    let planned = [later.join("Web/a.tif"), later.join("Web/b.tif")];
+    e.begin_delivery(&photos, &planned, &chosen).expect("begun");
+    assert_eq!(
+        e.delivery_holds([later.join("web/b.tif").as_path()]),
+        Some("Index File")
+    );
+    assert_eq!(
+        e.delivery_holds([later.join("gone/../web/b.tif").as_path()]),
+        Some("Index File")
+    );
+    let sigma = [later.join("\u{3a3}/a.tif")];
+    e.begin_delivery(&photos[..1], &sigma, &chosen)
+        .expect("begun");
+    assert_eq!(
+        e.delivery_holds([later.join("\u{3c2}/a.tif").as_path()]),
+        Some("Index File")
+    );
     // A real export set to overwrite the held file names its copy apart,
     // though its settings say Overwrite, and the held bytes stay.
     let mut over = settings(&out);
@@ -1962,7 +2014,7 @@ fn a_delivery_between_its_requests_ends_when_its_extension_is_disabled() {
             .set_enabled("dev.rawmakase.destinations", false),
     );
     e.extensions_frame(&ctx);
-    assert!(e.delivery_holds(&target).is_none());
+    assert!(e.delivery_holds([target.as_path()]).is_none());
     assert!(
         e.core.messages.line().contains("Index File"),
         "{}",
@@ -2097,7 +2149,7 @@ fn a_delivery_the_host_ended_says_why_not_that_it_stopped() {
         "{}",
         e.core.messages.line()
     );
-    assert!(e.delivery_holds(&target).is_none());
+    assert!(e.delivery_holds([target.as_path()]).is_none());
 }
 
 #[test]
@@ -2242,15 +2294,20 @@ fn export_presets_save_list_and_remove_the_settings_shown() -> anyhow::Result<()
     presets.open(dir.path().join("Export Presets"));
     assert!(presets.names.is_empty());
     let web = settings(&dir.path().join("web"));
-    presets.save("Web", &web)?;
-    presets.save("archive", &settings(&dir.path().join("full")))?;
+    presets.save_as("Web", &web)?;
+    presets.save_as("archive", &settings(&dir.path().join("full")))?;
     assert_eq!(presets.names, ["archive", "Web"]);
-    assert_eq!(presets.chosen.as_deref(), Some("archive"));
+    assert_eq!(presets.active, presets::TabId::Preset("archive".into()));
+    assert_eq!(
+        presets.ticked,
+        [presets::TabId::Preset("archive".into())].into()
+    );
     assert_eq!(presets.load("Web").and_then(|s| s.folder), web.folder);
-    presets.ticked.insert("archive".into());
-    presets.remove("archive")?;
+    let mut dummy = ExportSettings::default();
+    presets.remove("archive", &mut dummy)?;
     assert_eq!(presets.names, ["Web"]);
-    assert!(presets.ticked.is_empty() && presets.chosen.is_none());
+    assert_eq!(presets.active, presets::TabId::Custom);
+    assert_eq!(presets.ticked, [presets::TabId::Custom].into());
     // Listed whatever its extension's case, and read, updated and removed
     // as that file; a file Add couldn't have named (`..` would export to the
     // folder's parent) and a folder are not listed.
@@ -2267,7 +2324,7 @@ fn export_presets_save_list_and_remove_the_settings_shown() -> anyhow::Result<()
         presets.load("Web").and_then(|s| s.folder),
         Some(dir.path().join("elsewhere"))
     );
-    presets.remove("Web")?;
+    presets.remove("Web", &mut dummy)?;
     assert_eq!(listing(&folder), ["...json", "Folder.json"]);
     assert!(presets.names.is_empty());
     assert_eq!(presets::valid_name("  Web 2048 "), Ok("Web 2048"));
@@ -2284,39 +2341,72 @@ fn export_presets_save_list_and_remove_the_settings_shown() -> anyhow::Result<()
     Ok(())
 }
 
-/// Ticked presets each export the photos into a folder named after them,
-/// inside their own folder and subfolder, so presets sharing one keep apart;
-/// one that asks about existing files holds the rest until it is answered.
+/// Checked presets sharing a folder write into subfolders named after them
+/// when `batch_subfolders` is on, or directly to that folder when off;
+/// presets targeting different folders never add an extra subfolder; one that
+/// asks about existing files holds the rest until it is answered.
 #[test]
 fn ticked_presets_export_the_photos_once_with_each() -> anyhow::Result<()> {
     let (dir, mut e, ids, ctx) = editor()?;
     e.exports.unsaved_settings = true;
     e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let out = dir.path().join("out");
-    let (full, web) = (out.join("Full"), out.join("Exported/Web"));
+    let (full, web) = (out.join("Full"), out.join("Web"));
     e.exports.presets.open(dir.path().join("Export Presets"));
     e.exports.presets.save("Full", &settings(&out))?;
     e.exports.presets.save(
         "Web",
         &ExportSettings {
             format: Format::Jpeg,
-            subfolder: true,
             ..settings(&out)
         },
     )?;
     let tick_both = |e: &mut Editor| {
         e.exports.scope = e.export_scope().expect("a photo to export");
-        e.exports.presets.ticked = ["Full".to_string(), "Web".to_string()].into();
+        e.exports.presets.ticked = [
+            presets::TabId::Preset("Full".into()),
+            presets::TabId::Preset("Web".into()),
+        ]
+        .into();
     };
     tick_both(&mut e);
     e.export_ticked().map_err(anyhow::Error::msg)?;
     wait(&mut e, &ctx);
-    assert_eq!(listing(&out), ["Exported", "Full"]);
+    assert_eq!(listing(&out), ["Full", "Web"]);
     assert_eq!(listing(&full), ["a.tif"]);
     assert_eq!(listing(&web), ["a.jpg"]);
 
+    // With `batch_subfolders` off, both write directly to `out` (different extensions),
+    // and reopening the dialog preserves that preference.
+    e.exports.presets.batch_subfolders = false;
+    e.exports.presets.open(dir.path().join("Export Presets"));
+    assert!(!e.exports.presets.batch_subfolders);
+    tick_both(&mut e);
+    e.export_ticked().map_err(anyhow::Error::msg)?;
+    wait(&mut e, &ctx);
+    assert_eq!(listing(&out), ["Full", "Web", "a.jpg", "a.tif"]);
+    e.exports.presets.batch_subfolders = true;
+
+    // Presets with distinct folders never get an extra subfolder.
+    let distinct = dir.path().join("distinct");
+    e.exports.presets.save("Full", &settings(&distinct))?;
+    e.exports.presets.save(
+        "Web",
+        &ExportSettings {
+            format: Format::Jpeg,
+            subfolder: true,
+            ..settings(&distinct)
+        },
+    )?;
+    tick_both(&mut e);
+    e.export_ticked().map_err(anyhow::Error::msg)?;
+    wait(&mut e, &ctx);
+    assert_eq!(listing(&distinct), ["Exported", "a.tif"]);
+    assert_eq!(listing(&distinct.join("Exported")), ["a.jpg"]);
+
     // Again: Full asks about a.tif, and Web waits for the answer.
-    std::fs::remove_file(web.join("a.jpg"))?;
+    let web_distinct = distinct.join("Exported");
+    std::fs::remove_file(web_distinct.join("a.jpg"))?;
     tick_both(&mut e);
     e.export_ticked().map_err(anyhow::Error::msg)?;
     assert!(e.exports.pending.is_some());
@@ -2326,7 +2416,7 @@ fn ticked_presets_export_the_photos_once_with_each() -> anyhow::Result<()> {
     e.plan_export(pending, Some(Existing::Skip));
     e.export_later();
     wait(&mut e, &ctx);
-    assert_eq!(listing(&web), ["a.jpg"]);
+    assert_eq!(listing(&web_distinct), ["a.jpg"]);
 
     // A preset without a folder: nothing is exported.
     e.exports.presets.save(
@@ -2334,17 +2424,758 @@ fn ticked_presets_export_the_photos_once_with_each() -> anyhow::Result<()> {
         &ExportSettings {
             destination: Destination::Folder,
             folder: None,
-            ..settings(&out)
+            ..settings(&distinct)
         },
     )?;
-    std::fs::remove_file(web.join("a.jpg"))?;
+    std::fs::remove_file(web_distinct.join("a.jpg"))?;
     tick_both(&mut e);
-    e.exports.presets.ticked.insert("Nowhere".into());
+    e.exports
+        .presets
+        .ticked
+        .insert(presets::TabId::Preset("Nowhere".into()));
     assert_eq!(
         e.export_ticked(),
         Err("Export preset “Nowhere” has no folder to export to".to_string())
     );
-    assert!(listing(&web).is_empty() && e.exports.queued.is_empty());
+    assert!(listing(&web_distinct).is_empty() && e.exports.queued.is_empty());
+    assert!(e.exports.pending.is_none() && e.exports.presets.later.is_empty());
+    Ok(())
+}
+
+/// Editing a checked preset exports its live settings without overwriting the
+/// saved preset on disk, and a single checked preset writes directly to its
+/// configured folder without adding an extra subfolder.
+#[test]
+fn editing_a_ticked_preset_exports_the_live_settings_without_overwriting_disk() -> anyhow::Result<()>
+{
+    let (dir, mut e, ids, ctx) = editor()?;
+    e.exports.unsaved_settings = true;
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
+    let saved_out = dir.path().join("saved");
+    let live_out = dir.path().join("live");
+    e.exports.presets.open(dir.path().join("Export Presets"));
+    e.exports.presets.save("TIFF", &settings(&saved_out))?;
+    e.exports
+        .presets
+        .switch_to(presets::TabId::Preset("TIFF".into()), &mut e.exports.draft)
+        .map_err(anyhow::Error::msg)?;
+    e.exports.draft.format = Format::Jpeg;
+    e.exports.draft.folder = Some(live_out.clone());
+    assert!(e.exports.presets.is_dirty("TIFF", &e.exports.draft));
+
+    // Single checked preset: exports live edits directly into `live_out`.
+    e.exports.scope = e.export_scope().expect("a photo to export");
+    e.exports.presets.ticked = [presets::TabId::Preset("TIFF".into())].into();
+    e.export_ticked().map_err(anyhow::Error::msg)?;
+    wait(&mut e, &ctx);
+    assert_eq!(listing(&live_out), ["a.jpg"]);
+    assert!(!saved_out.exists());
+    assert_eq!(
+        e.exports.presets.load("TIFF").map(|s| s.format),
+        Some(Format::Tiff)
+    );
+
+    // Multiple checked presets while another tab is active: the inactive
+    // dirty preset still exports its live edits, each in its own subfolder.
+    let batch_out = dir.path().join("batch");
+    e.exports.draft.folder = Some(batch_out.clone());
+    e.exports.presets.save(
+        "Web",
+        &ExportSettings {
+            format: Format::Png,
+            ..settings(&batch_out)
+        },
+    )?;
+    e.exports
+        .presets
+        .switch_to(presets::TabId::Custom, &mut e.exports.draft)
+        .map_err(anyhow::Error::msg)?;
+    assert!(e.exports.presets.is_dirty("TIFF", &e.exports.draft));
+    e.exports.scope = e.export_scope().expect("a photo to export");
+    e.exports.presets.ticked = [
+        presets::TabId::Preset("TIFF".into()),
+        presets::TabId::Preset("Web".into()),
+    ]
+    .into();
+    e.export_ticked().map_err(anyhow::Error::msg)?;
+    wait(&mut e, &ctx);
+    assert_eq!(listing(&batch_out.join("TIFF")), ["a.jpg"]);
+    assert_eq!(listing(&batch_out.join("Web")), ["a.png"]);
+    Ok(())
+}
+
+/// An Update that fails may have replaced the file before the folder failed to
+/// sync: Revert and the modified dot then go by what the file holds, not by the
+/// settings it had before.
+#[cfg(unix)]
+#[test]
+fn a_failed_update_compares_with_the_file_as_it_is() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("Export Presets");
+    let mut presets = presets::ExportPresets::default();
+    presets.open(folder.clone());
+    let saved = settings(&dir.path().join("tiff"));
+    presets.save("TIFF", &saved)?;
+    let mut draft = saved.clone();
+    presets
+        .switch_to(presets::TabId::Preset("TIFF".into()), &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    let edited = ExportSettings {
+        quality: 55,
+        ..saved.clone()
+    };
+    // Writable and searchable but not readable: the file can be replaced,
+    // but the folder can't be opened to sync it.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o300))?;
+    let readable = std::fs::read_dir(&folder).is_ok();
+    let result = presets.save("TIFF", &edited);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+    if readable {
+        // Running as root: permissions don't stop it.
+        return Ok(());
+    }
+    assert!(result.is_err());
+    let on_disk = ExportSettings::load_from(&folder.join("TIFF.json"));
+    assert_eq!(
+        on_disk.is_some_and(|s| s == edited),
+        !presets.is_dirty("TIFF", &edited)
+    );
+    draft = edited.clone();
+    assert!(presets.revert("TIFF", &mut draft));
+    assert_eq!(
+        Some(draft),
+        ExportSettings::load_from(&folder.join("TIFF.json"))
+    );
+    Ok(())
+}
+
+/// An Update that fails with nothing readable in the preset's place keeps the
+/// tab modified, so Update can be tried again once the file is free.
+#[test]
+fn a_failed_update_with_no_readable_file_stays_modified() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("Export Presets");
+    let mut presets = presets::ExportPresets::default();
+    presets.open(folder.clone());
+    let saved = settings(&dir.path().join("tiff"));
+    presets.save("TIFF", &saved)?;
+    let mut draft = saved.clone();
+    presets
+        .switch_to(presets::TabId::Preset("TIFF".into()), &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    draft.quality = 55;
+    std::fs::remove_file(folder.join("TIFF.json"))?;
+    std::fs::create_dir(folder.join("TIFF.json"))?;
+    assert!(presets.save("TIFF", &draft).is_err());
+    assert!(presets.is_dirty("TIFF", &draft));
+    std::fs::remove_dir(folder.join("TIFF.json"))?;
+    presets.save("TIFF", &draft)?;
+    assert!(!presets.is_dirty("TIFF", &draft));
+    Ok(())
+}
+
+/// On a case-sensitive volume `web.json` can be a second entry, a hard link, to
+/// `Web.json`'s file: renaming `Web` to `web` would leave both, so it is refused.
+#[cfg(unix)]
+#[test]
+fn a_case_only_rename_onto_a_hard_link_is_refused() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("Export Presets");
+    let mut presets = presets::ExportPresets::default();
+    presets.open(folder.clone());
+    presets.save("Web", &settings(&dir.path().join("web")))?;
+    assert!(!presets.rename_conflicts("Web", "web"));
+    if std::fs::hard_link(folder.join("Web.json"), folder.join("web.json")).is_err() {
+        // A case-insensitive volume: `web.json` is `Web.json`.
+        return Ok(());
+    }
+    assert!(presets.rename_conflicts("Web", "web"));
+    Ok(())
+}
+
+/// Duplicating a preset that isn't the active tab still switches away from
+/// the active one: the Send To text typed there is kept, as on any switch.
+#[test]
+fn duplicating_an_inactive_preset_keeps_send_to_text_being_typed() -> anyhow::Result<()> {
+    let (dir, mut e, _, _ctx) = editor()?;
+    load_destinations(&mut e, dir.path());
+    let index = "dev.rawmakase.destinations/index";
+    e.exports.presets.open(dir.path().join("Export Presets"));
+    e.exports
+        .presets
+        .save("Web", &settings(&dir.path().join("web")))?;
+    e.exports.draft = ExportSettings {
+        send_to: Some(index.into()),
+        ..settings(&dir.path().join("custom"))
+    };
+    e.exports
+        .option_form()
+        .type_draft(index, "heading", "Our Wedding");
+    e.duplicate_export_preset("Web");
+    assert_eq!(
+        e.exports.presets.active,
+        presets::TabId::Preset("Web Copy".into())
+    );
+    e.switch_export_tab(presets::TabId::Custom);
+    assert_eq!(
+        e.exports.draft.send_to_options[index].get("heading"),
+        Some(&serde_json::json!("Our Wedding"))
+    );
+    Ok(())
+}
+
+/// Duplicate skips a copy name a file in the folder already has, whatever the
+/// case of its extension, even one added since the list was read.
+#[test]
+fn duplicate_skips_a_copy_name_added_on_disk() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("Export Presets");
+    let mut presets = presets::ExportPresets::default();
+    presets.open(folder.clone());
+    let web = settings(&dir.path().join("web"));
+    presets.save("Web", &web)?;
+    web.save_to(&folder.join("Web Copy.JSON"))?;
+    let mut draft = web.clone();
+    let copy = presets
+        .duplicate("Web", &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(copy, "Web Copy 2");
+    Ok(())
+}
+
+/// Switching tabs preserves unsaved edits per tab, Revert restores the saved
+/// preset from disk, and Save As from Custom transfers Custom's check mark.
+#[test]
+fn switching_tabs_preserves_unsaved_edits_and_revert_restores_disk() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut presets = presets::ExportPresets::default();
+    presets.open(dir.path().join("Export Presets"));
+    let tiff_saved = settings(&dir.path().join("tiff"));
+    presets.save("TIFF", &tiff_saved)?;
+
+    let mut draft = ExportSettings {
+        quality: 77,
+        ..settings(&dir.path().join("custom"))
+    };
+    assert_eq!(presets.ticked, [presets::TabId::Custom].into());
+
+    // Single-export mode: switching Custom -> TIFF moves the tick to TIFF.
+    presets
+        .switch_to(presets::TabId::Preset("TIFF".into()), &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(draft, tiff_saved);
+    assert_eq!(
+        presets.ticked,
+        [presets::TabId::Preset("TIFF".into())].into()
+    );
+    assert!(!presets.is_dirty("TIFF", &draft));
+    draft.quality = 55;
+    assert!(presets.is_dirty("TIFF", &draft));
+
+    // Batch mode (2 ticked): switching tabs preserves both ticks.
+    presets.ticked.insert(presets::TabId::Custom);
+    presets
+        .switch_to(presets::TabId::Custom, &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(draft.quality, 77);
+    assert!(presets.is_dirty("TIFF", &draft));
+    assert_eq!(presets.ticked.len(), 2);
+
+    // Switch back to TIFF: unsaved edit is still there, Revert restores disk.
+    presets
+        .switch_to(presets::TabId::Preset("TIFF".into()), &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(draft.quality, 55);
+    assert!(presets.revert("TIFF", &mut draft));
+    assert_eq!(draft, tiff_saved);
+    assert!(!presets.is_dirty("TIFF", &draft));
+
+    // Save As from Custom moves Custom's tick to the newly saved preset
+    // and keeps Custom's live settings stashed.
+    presets
+        .switch_to(presets::TabId::Custom, &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    presets.save_as("My Export", &draft)?;
+    assert_eq!(presets.active, presets::TabId::Preset("My Export".into()));
+    assert!(!presets.ticked.contains(&presets::TabId::Custom));
+    assert!(
+        presets
+            .ticked
+            .contains(&presets::TabId::Preset("My Export".into()))
+    );
+    assert_eq!(
+        presets
+            .live_settings(&presets::TabId::Custom, &draft)
+            .map(|s| s.quality),
+        Some(77)
+    );
+
+    // Renaming a dirty, checked, active preset preserves its unsaved edits,
+    // check mark, and active state.
+    draft.quality = 61;
+    assert!(presets.is_dirty("My Export", &draft));
+    presets.rename("My Export", "Client Web")?;
+    assert_eq!(presets.active, presets::TabId::Preset("Client Web".into()));
+    assert!(
+        presets
+            .ticked
+            .contains(&presets::TabId::Preset("Client Web".into()))
+    );
+    assert!(presets.is_dirty("Client Web", &draft));
+    assert_eq!(presets.load("Client Web").map(|s| s.quality), Some(77));
+    assert!(presets.load("My Export").is_none());
+
+    // Duplicating a preset copies its live settings under a unique Copy name
+    // and activates the copy.
+    let copy1 = presets
+        .duplicate("Client Web", &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(copy1, "Client Web Copy");
+    assert_eq!(presets.active, presets::TabId::Preset(copy1.clone()));
+    assert_eq!(draft.quality, 61);
+    assert_eq!(presets.load(&copy1).map(|s| s.quality), Some(61));
+    let copy2 = presets
+        .duplicate("Client Web", &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(copy2, "Client Web Copy 2");
+
+    // Duplicating a preset at the 240-byte UTF-8 limit truncates by bytes as
+    // well as characters so the copy name stays valid and terminates.
+    let unicode_name = "猫".repeat(80);
+    assert!(presets::valid_name(&unicode_name).is_ok());
+    presets.save(&unicode_name, &draft)?;
+    let unicode_copy = presets
+        .duplicate(&unicode_name, &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    assert!(presets::valid_name(&unicode_copy).is_ok());
+    assert!(unicode_copy.len() <= 240);
+
+    // Creating a new preset with `save_as` while a modified saved preset is
+    // active preserves the outgoing preset's unsaved live edits.
+    let mut presets = presets::ExportPresets::default();
+    presets.open(dir.path().join("SaveAs Presets"));
+    let mut draft = ExportSettings {
+        quality: 77,
+        ..settings(&dir.path().join("a"))
+    };
+    presets.save_as("A", &draft)?;
+    draft.quality = 55;
+    assert!(presets.is_dirty("A", &draft));
+    presets.save_as("B", &draft)?;
+    assert_eq!(presets.active, presets::TabId::Preset("B".into()));
+    assert!(presets.is_dirty("A", &draft));
+    presets
+        .switch_to(presets::TabId::Preset("A".into()), &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(draft.quality, 55);
+
+    // Deleting the active preset restores Custom's saved draft instead of
+    // leaving the deleted preset's settings in Custom.
+    let mut presets = presets::ExportPresets::default();
+    presets.open(dir.path().join("Delete Presets"));
+    let custom_folder = dir.path().join("custom");
+    let preset_folder = dir.path().join("preset-a");
+    let mut draft = settings(&custom_folder);
+    presets.save("A", &settings(&preset_folder))?;
+    presets
+        .switch_to(presets::TabId::Preset("A".into()), &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(draft.folder, Some(preset_folder));
+    presets.remove("A", &mut draft)?;
+    assert_eq!(presets.active, presets::TabId::Custom);
+    assert_eq!(draft.folder, Some(custom_folder));
+
+    // Folder-sharing detection checks every selected photo's folder and
+    // resolves filesystem aliases (symlinks / relative segments).
+    let folder_a = dir.path().join("src-a");
+    let folder_b = dir.path().join("src-b");
+    std::fs::create_dir_all(&folder_a)?;
+    std::fs::create_dir_all(&folder_b)?;
+    let mut presets = presets::ExportPresets::default();
+    presets.open(dir.path().join("Share Presets"));
+    presets.save(
+        "Beside",
+        &ExportSettings {
+            destination: Destination::SameFolder,
+            folder: None,
+            ..Default::default()
+        },
+    )?;
+    presets.save("ToB", &settings(&folder_b))?;
+    presets.ticked = [
+        presets::TabId::Preset("Beside".into()),
+        presets::TabId::Preset("ToB".into()),
+    ]
+    .into();
+    let photo_a = folder_a.join("one.dng");
+    let photo_b = folder_b.join("two.dng");
+    assert!(!presets.shares_folder([photo_a.as_path()], &draft));
+    assert!(presets.shares_folder([photo_a.as_path(), photo_b.as_path()], &draft));
+
+    // Cross-photo overlap: tab A writes `/src-a/Exported/one.dng` beside its
+    // original while tab B writes `/src-a/one.dng` into subfolder `Exported`.
+    let nested = folder_a.join("Exported");
+    std::fs::create_dir_all(&nested)?;
+    presets.save(
+        "BesideSub",
+        &ExportSettings {
+            destination: Destination::SameFolder,
+            folder: None,
+            subfolder: true,
+            subfolder_name: "Exported".into(),
+            ..Default::default()
+        },
+    )?;
+    presets.ticked = [
+        presets::TabId::Preset("Beside".into()),
+        presets::TabId::Preset("BesideSub".into()),
+    ]
+    .into();
+    let photo_nested = nested.join("one.dng");
+    assert!(presets.shares_folder([photo_a.as_path(), photo_nested.as_path()], &draft));
+
+    #[cfg(unix)]
+    {
+        let alias = dir.path().join("src-b-link");
+        std::os::unix::fs::symlink(&folder_b, &alias)?;
+        presets.save("ToAlias", &settings(&alias))?;
+        presets.ticked = [
+            presets::TabId::Preset("ToB".into()),
+            presets::TabId::Preset("ToAlias".into()),
+        ]
+        .into();
+        assert!(presets.shares_folder([photo_a.as_path()], &draft));
+
+        // Nonexistent segment followed by `..` landing on a symlink still
+        // resolves to the symlink target.
+        presets.save(
+            "ViaMissingParent",
+            &ExportSettings {
+                subfolder: true,
+                subfolder_name: "missing/../src-b-link".into(),
+                ..settings(dir.path())
+            },
+        )?;
+        presets.ticked = [
+            presets::TabId::Preset("ToB".into()),
+            presets::TabId::Preset("ViaMissingParent".into()),
+        ]
+        .into();
+        assert!(presets.shares_folder([photo_a.as_path()], &draft));
+    }
+
+    // Bare relative and `./`-prefixed relative nonexistent destinations resolve
+    // to the same folder.
+    presets.save(
+        "BareRel",
+        &settings(std::path::Path::new("nonexistent-export-rel")),
+    )?;
+    presets.save(
+        "DotRel",
+        &settings(std::path::Path::new("./nonexistent-export-rel")),
+    )?;
+    presets.ticked = [
+        presets::TabId::Preset("BareRel".into()),
+        presets::TabId::Preset("DotRel".into()),
+    ]
+    .into();
+    assert!(presets.shares_folder([photo_a.as_path()], &draft));
+
+    // Nonexistent destinations differing only in case are treated as shared so
+    // case-insensitive volumes still separate their outputs.
+    presets.save(
+        "SubUpper",
+        &ExportSettings {
+            subfolder: true,
+            subfolder_name: "Web".into(),
+            ..settings(&folder_a)
+        },
+    )?;
+    presets.save(
+        "SubLower",
+        &ExportSettings {
+            subfolder: true,
+            subfolder_name: "web".into(),
+            ..settings(&folder_a)
+        },
+    )?;
+    presets.ticked = [
+        presets::TabId::Preset("SubUpper".into()),
+        presets::TabId::Preset("SubLower".into()),
+    ]
+    .into();
+    assert!(presets.shares_folder([photo_a.as_path()], &draft));
+    Ok(())
+}
+
+/// A checked tab's watermark is checked before a batch starts: one not
+/// saved, and a graphic one whose image has gone, each stop it.
+#[test]
+fn a_watermark_that_cant_be_drawn_is_found_before_a_batch() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let marks = crate::watermark::Watermarks::in_data_dir(dir.path());
+    let marks_dir = marks.dir().expect("a watermarks folder");
+    std::fs::create_dir_all(marks_dir)?;
+    let logo = crate::watermark::Watermark {
+        name: "Logo".into(),
+        style: crate::watermark::Style::Graphic,
+        image: Some("logo.png".into()),
+        ..Default::default()
+    };
+    std::fs::write(marks_dir.join("Logo.json"), serde_json::to_string(&logo)?)?;
+    let with = |name: &str| ExportSettings {
+        watermark: true,
+        watermark_name: name.into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        presets::watermark_problem(&ExportSettings::default(), &marks),
+        None
+    );
+    assert_eq!(
+        presets::watermark_problem(&with("Nobody's"), &marks).as_deref(),
+        Some("watermark not found: Nobody's")
+    );
+    assert_eq!(
+        presets::watermark_problem(&with("Logo"), &marks).as_deref(),
+        Some("watermark image not found: Logo")
+    );
+    std::fs::create_dir_all(marks_dir.join("images"))?;
+    std::fs::write(marks_dir.join("images/logo.png"), b"")?;
+    assert_eq!(presets::watermark_problem(&with("Logo"), &marks), None);
+    Ok(())
+}
+
+/// Regression tests for review findings: disambiguated Custom tab label,
+/// missing watermark validation before batch start, case-only rename conflict
+/// protection, unreadable-dir rename preservation, and `Existing::Ask` between
+/// two checked tabs sharing an empty folder with batch subfolders off.
+#[test]
+fn export_presets_handle_custom_label_watermarks_renames_and_same_folder_ask() -> anyhow::Result<()>
+{
+    let (dir, mut e, ids, ctx) = editor()?;
+    e.exports.unsaved_settings = true;
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
+    let preset_dir = dir.path().join("Export Presets");
+    e.exports.presets.open(preset_dir.clone());
+
+    // Built-in Custom tab disambiguates its label when a preset is named Custom.
+    assert_eq!(
+        e.exports.presets.tab_label(&presets::TabId::Custom),
+        "Custom"
+    );
+    let out = dir.path().join("out");
+    e.exports.presets.save("Custom", &settings(&out))?;
+    assert_eq!(
+        e.exports.presets.tab_label(&presets::TabId::Custom),
+        "Custom (Unsaved)"
+    );
+    assert_eq!(
+        e.exports
+            .presets
+            .tab_label(&presets::TabId::Preset("Custom".into())),
+        "Custom"
+    );
+
+    // Missing watermark on a checked tab rejects the whole batch before
+    // starting any other checked tab.
+    e.exports.presets.save("Valid", &settings(&out))?;
+    e.exports.draft = ExportSettings {
+        watermark: true,
+        watermark_name: "No Such Watermark".into(),
+        ..settings(&out)
+    };
+    e.exports.scope = e.export_scope().expect("a photo to export");
+    e.exports.presets.ticked = [
+        presets::TabId::Custom,
+        presets::TabId::Preset("Valid".into()),
+    ]
+    .into();
+    let err = e
+        .export_ticked()
+        .expect_err("missing watermark should reject the batch");
+    assert!(err.contains("No Such Watermark"), "got: {err}");
+    assert!(
+        e.exports.queued.is_empty()
+            && e.exports.pending.is_none()
+            && e.exports.presets.later.is_empty()
+    );
+
+    // Two checked JPEG presets targeting the same empty folder with batch
+    // subfolders off and `Existing::Ask`: the first queues `a.jpg` and the
+    // second immediately asks about the collision instead of silently skipping.
+    let same = dir.path().join("same-jpg");
+    let jpg = ExportSettings {
+        format: Format::Jpeg,
+        existing: Existing::Ask,
+        ..settings(&same)
+    };
+    e.exports.presets.save("First", &jpg)?;
+    e.exports.presets.save("Second", &jpg)?;
+    e.exports.presets.batch_subfolders = false;
+    e.exports.presets.ticked = [
+        presets::TabId::Preset("First".into()),
+        presets::TabId::Preset("Second".into()),
+    ]
+    .into();
+    e.exports.scope = e.export_scope().expect("a photo to export");
+    e.export_ticked().map_err(anyhow::Error::msg)?;
+    assert_eq!(e.exports.queued.len(), 1);
+    let pending = e
+        .exports
+        .pending
+        .take()
+        .expect("second tab should immediately ask about the queued collision");
+    e.plan_export(pending, Some(Existing::Unique));
+    wait(&mut e, &ctx);
+    assert_eq!(listing(&same), ["a-2.jpg", "a.jpg"]);
+
+    // Case-only rename must not overwrite a distinct preset file on a
+    // case-sensitive filesystem.
+    let upper = preset_dir.join("CaseTest.json");
+    let lower = preset_dir.join("casetest.json");
+    settings(&dir.path().join("upper")).save_to(&upper)?;
+    settings(&dir.path().join("lower")).save_to(&lower)?;
+    let case_sensitive = std::fs::symlink_metadata(&upper)
+        .ok()
+        .zip(std::fs::symlink_metadata(&lower).ok())
+        .is_some_and(|(a, b)| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                a.ino() != b.ino()
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (a, b);
+                false
+            }
+        });
+    if case_sensitive {
+        e.exports.presets.open(preset_dir.clone());
+        assert!(e.exports.presets.rename_conflicts("CaseTest", "casetest"));
+        assert!(e.exports.presets.rename("CaseTest", "casetest").is_err());
+        assert_eq!(
+            ExportSettings::load_from(&lower).and_then(|s| s.folder),
+            Some(dir.path().join("lower"))
+        );
+        // Nor one whose extension differs in case, which the list would show
+        // as the renamed preset afterwards.
+        std::fs::rename(&lower, preset_dir.join("casetest.JSON"))?;
+        e.exports.presets.open(preset_dir);
+        assert!(e.exports.presets.rename_conflicts("CaseTest", "casetest"));
+        assert!(e.exports.presets.rename("CaseTest", "casetest").is_err());
+        assert!(upper.exists());
+    }
+
+    // Rename succeeds even if the preset directory is not readable (mode 0300)
+    // and preserves in-memory list and tab state instead of clearing them.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.path().join("Locked Presets");
+        let mut p = presets::ExportPresets::default();
+        p.open(locked.clone());
+        let mut draft = settings(&out);
+        p.save("Alpha", &draft)?;
+        p.switch_to(presets::TabId::Preset("Alpha".into()), &mut draft)
+            .map_err(anyhow::Error::msg)?;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o300))?;
+        let readable = std::fs::read_dir(&locked).is_ok();
+        let renamed = if !readable {
+            let res = p.rename("Alpha", "Beta");
+            assert!(res.is_ok(), "rename should succeed under 0300: {res:?}");
+            assert_eq!(p.active, presets::TabId::Preset("Beta".into()));
+            assert!(p.names.iter().any(|n| n == "Beta"));
+            assert!(p.ticked.contains(&presets::TabId::Preset("Beta".into())));
+            true
+        } else {
+            false
+        };
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700))?;
+        let _ = readable || renamed;
+    }
+
+    // Saving an inactive `Custom` tab while a saved preset has unsaved edits
+    // preserves the active preset's edits and transfers `Custom`'s check mark.
+    {
+        let mut p = presets::ExportPresets::default();
+        p.open(dir.path().join("Inactive Custom Presets"));
+        let custom_out = dir.path().join("custom-out");
+        let web_out = dir.path().join("web-out");
+        let web_edited_out = dir.path().join("web-edited-out");
+        let mut draft = settings(&custom_out);
+        p.save("Web", &settings(&web_out))?;
+        p.switch_to(presets::TabId::Preset("Web".into()), &mut draft)
+            .map_err(anyhow::Error::msg)?;
+        draft.folder = Some(web_edited_out.clone());
+        p.ticked = [presets::TabId::Custom, presets::TabId::Preset("Web".into())].into();
+        let custom_live = p
+            .live_settings(&presets::TabId::Custom, &draft)
+            .expect("stashed Custom settings");
+        p.save_as_from(
+            &presets::TabId::Custom,
+            "SavedCustom",
+            &custom_live,
+            &mut draft,
+        )?;
+        assert_eq!(p.active, presets::TabId::Preset("SavedCustom".into()));
+        assert_eq!(draft.folder, Some(custom_out));
+        assert!(
+            p.ticked
+                .contains(&presets::TabId::Preset("SavedCustom".into()))
+        );
+        assert!(!p.ticked.contains(&presets::TabId::Custom));
+        assert_eq!(
+            p.live_settings(&presets::TabId::Preset("Web".into()), &draft)
+                .and_then(|s| s.folder),
+            Some(web_edited_out)
+        );
+    }
+
+    // The footer showed the checked folders as distinct; a symlink pointed
+    // at the other folder since must not add subfolders without asking.
+    #[cfg(unix)]
+    {
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        std::fs::create_dir_all(&first)?;
+        std::fs::create_dir_all(&second)?;
+        let link = dir.path().join("moving-link");
+        std::os::unix::fs::symlink(&second, &link)?;
+        e.exports.presets.open(dir.path().join("Link Presets"));
+        e.exports.presets.batch_subfolders = true;
+        e.exports.presets.save("ToFirst", &settings(&first))?;
+        e.exports.presets.save("ToLink", &settings(&link))?;
+        e.exports.presets.ticked = [
+            presets::TabId::Preset("ToFirst".into()),
+            presets::TabId::Preset("ToLink".into()),
+        ]
+        .into();
+        e.exports.scope = e.export_scope().expect("a photo to export");
+        let photos = e.exports.scope.photos.clone();
+        assert!(
+            !e.exports
+                .presets
+                .shares_folder_cached(&photos, &e.exports.draft)
+        );
+        std::fs::remove_file(&link)?;
+        std::os::unix::fs::symlink(&first, &link)?;
+        let err = e
+            .export_ticked()
+            .expect_err("a changed answer should be shown first");
+        assert!(err.contains("folders have changed"), "got: {err}");
+        assert!(e.exports.queued.is_empty() && e.exports.presets.later.is_empty());
+        // Now shown, it holds; exporting again goes ahead.
+        assert!(
+            e.exports
+                .presets
+                .shares_folder_cached(&photos, &e.exports.draft)
+        );
+        e.export_ticked().map_err(anyhow::Error::msg)?;
+        wait(&mut e, &ctx);
+        assert_eq!(listing(&first), ["ToFirst", "ToLink"]);
+    }
     Ok(())
 }
 

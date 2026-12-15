@@ -782,6 +782,126 @@ fn an_overwrite_takes_the_exact_name_over_one_in_other_case() {
 }
 
 #[test]
+fn queued_only_skip_writes_if_earlier_batch_never_creates_file_and_case_folded_dirs_conflict()
+-> anyhow::Result<()> {
+    let f = fixture(&["a.dng"])?;
+    let photos = f.batch_photos()?;
+    let upper = f.out().join("Web");
+    let lower = f.out().join("web");
+
+    // Nonexistent directory names differing only in case trigger Ask when an
+    // earlier queued batch targets the same filename.
+    let s_lower = ExportSettings {
+        existing: Existing::Ask,
+        ..settings(&lower)
+    };
+    let conflicts = plan_with_queued(
+        &photos,
+        &s_lower,
+        &crate::export_settings::UserFolders::default(),
+        None,
+        &[upper.join("a.tif")],
+    )
+    .expect_err("case-different nonexistent folders should report a conflict");
+    assert!(matches!(conflicts, Unplanned::Conflicts(c) if c.len() == 1));
+
+    // Answering Skip for a target that is only queued (not on disk) defers the
+    // skip to write time: if the earlier batch is removed/cancelled and never
+    // creates the file, this batch still writes it.
+    let plan = plan_with_queued(
+        &photos,
+        &s_lower,
+        &crate::export_settings::UserFolders::default(),
+        Some(Existing::Skip),
+        &[lower.join("a.tif")],
+    )
+    .expect("Skip answer should plan cleanly");
+    assert_eq!(plan.entries[0].write, Write::Create);
+    assert_eq!(plan.late, Existing::Skip);
+    Ok(())
+}
+
+/// A name queued for an earlier batch in a folder spelled in other case may be
+/// another folder's on a case-sensitive volume: Overwrite keeps this batch's own
+/// spelling of the file rather than taking the queued one's.
+#[test]
+fn an_overwrite_keeps_its_own_spelling_over_a_queued_name() -> anyhow::Result<()> {
+    let f = fixture(&["a.dng"])?;
+    let photos = f.batch_photos()?;
+    let lower = f.out().join("web");
+    let s = ExportSettings {
+        existing: Existing::Overwrite,
+        ..settings(&lower)
+    };
+    let plan = plan_with_queued(
+        &photos,
+        &s,
+        &crate::export_settings::UserFolders::default(),
+        None,
+        &[f.out().join("Web").join("A.TIF")],
+    )
+    .expect("Overwrite plans without asking");
+    assert_eq!(plan.entries[0].target, lower.join("a.tif"));
+    Ok(())
+}
+
+/// What is on disk is looked up in the folder as spelled: on a case-sensitive
+/// volume `Web` and `web` are two folders, and a file in one is not in the
+/// other. Only names given to queued batches are matched across case.
+#[test]
+fn files_on_disk_are_found_in_their_own_folder_only() {
+    let upper = PathBuf::from("/nonexistent-export-out/Web");
+    let lower = PathBuf::from("/nonexistent-export-out/web");
+    let mut reserved = Reservations::default();
+    reserved.on_disk.insert(
+        upper.clone(),
+        [("a.tif".to_string(), vec![OsString::from("a.tif")])].into(),
+    );
+    assert_eq!(
+        reserved.existing(&upper.join("a.tif")),
+        Some(upper.join("a.tif"))
+    );
+    assert_eq!(reserved.existing(&lower.join("a.tif")), None);
+    reserved.add_queued(&upper.join("a.tif"));
+    assert_eq!(
+        reserved.existing(&lower.join("a.tif")),
+        Some(lower.join("a.tif"))
+    );
+    assert_eq!(reserved.existing_on_disk(&lower.join("a.tif")), None);
+}
+
+#[test]
+fn folder_key_matches_spellings_of_one_folder() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real)?;
+    let key = folder_key(&real.join("Missing"));
+    assert_eq!(folder_key(&real.join("missing")), key);
+    assert_eq!(folder_key(&real.join("x/../Missing")), key);
+    assert_eq!(folder_key(&real.join("./Missing")), key);
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link)?;
+        assert_eq!(folder_key(&link.join("Missing")), key);
+        assert_eq!(folder_key(&dir.path().join("gone/../link/Missing")), key);
+    }
+    assert_ne!(folder_key(&dir.path().join("other")), folder_key(&real));
+    // Letters whose cases lower-casing alone keeps apart, and an accent
+    // composed or not: one folder on a case-insensitive volume.
+    assert_eq!(folder_key(&real.join("Σ")), folder_key(&real.join("ς")));
+    assert_eq!(
+        folder_key(&real.join("Caf\u{e9}")),
+        folder_key(&real.join("cafe\u{301}"))
+    );
+    assert_eq!(
+        folder_key(Path::new("nonexistent-export-rel")),
+        folder_key(Path::new("./nonexistent-export-rel"))
+    );
+    Ok(())
+}
+
+#[test]
 fn sequence_numbers_follow_the_photos_chosen_and_a_failure_keeps_its_number() -> Result<()> {
     let f = fixture(&["a.dng", "b.dng", "c.dng"])?;
     let mut photos = f.batch_photos()?;

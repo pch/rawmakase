@@ -626,7 +626,9 @@ impl Editor {
                 (session.theme_chosen || session.theme.is_some()).then(|| session.theme.clone()),
                 fastframe_text::TextRendering::platform_default(),
             ),
-            exports: Default::default(),
+            exports: crate::app::export::Exports::with_batch_subfolders(
+                !session.no_export_batch_subfolders,
+            ),
             waiting: if recovered {
                 crate::app::catalog::Waiting::restoring_after_crash(place)
             } else {
@@ -751,6 +753,7 @@ impl Editor {
                 external_editors: self.edit_in.editors().to_vec(),
                 edit_in_color_space: Some(self.edit_in.space_name()),
                 ai_denoise_neural_engine: self.core.ai_denoise().neural_engine(),
+                no_export_batch_subfolders: !self.exports.batch_subfolders(),
                 ..Default::default()
             },
             self.session_path(),
