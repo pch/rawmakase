@@ -427,10 +427,11 @@ impl ExportPresets {
         if let Err(e) = settings.save_to(&path) {
             // The file may have been replaced before the folder failed to
             // sync: Revert and the modified dot compare with what is there.
-            match ExportSettings::load_from(&path) {
-                Some(base) => self.saved.insert(name.to_string(), base),
-                None => self.saved.remove(name),
-            };
+            // One that can't be read keeps the last baseline, so the tab stays
+            // modified and Update can be tried again.
+            if let Some(base) = ExportSettings::load_from(&path) {
+                self.saved.insert(name.to_string(), base);
+            }
             return Err(e);
         }
         self.saved.insert(name.to_string(), settings.clone());

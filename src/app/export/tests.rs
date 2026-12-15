@@ -2550,6 +2550,31 @@ fn a_failed_update_compares_with_the_file_as_it_is() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// An Update that fails with nothing readable in the preset's place keeps the
+/// tab modified, so Update can be tried again once the file is free.
+#[test]
+fn a_failed_update_with_no_readable_file_stays_modified() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("Export Presets");
+    let mut presets = presets::ExportPresets::default();
+    presets.open(folder.clone());
+    let saved = settings(&dir.path().join("tiff"));
+    presets.save("TIFF", &saved)?;
+    let mut draft = saved.clone();
+    presets
+        .switch_to(presets::TabId::Preset("TIFF".into()), &mut draft)
+        .map_err(anyhow::Error::msg)?;
+    draft.quality = 55;
+    std::fs::remove_file(folder.join("TIFF.json"))?;
+    std::fs::create_dir(folder.join("TIFF.json"))?;
+    assert!(presets.save("TIFF", &draft).is_err());
+    assert!(presets.is_dirty("TIFF", &draft));
+    std::fs::remove_dir(folder.join("TIFF.json"))?;
+    presets.save("TIFF", &draft)?;
+    assert!(!presets.is_dirty("TIFF", &draft));
+    Ok(())
+}
+
 /// On a case-sensitive volume `web.json` can be a second entry, a hard link, to
 /// `Web.json`'s file: renaming `Web` to `web` would leave both, so it is refused.
 #[cfg(unix)]
