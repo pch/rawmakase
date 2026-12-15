@@ -37,10 +37,11 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # items) so it acts as a ratchet as internal submodules narrow behind frontend
 # adapters. Raised for the magnifier's zoom reader (`Source`, `Turn`,
 # `Regions::{lens, request_lens, release_lens, reads, lens_unreadable}`),
-# `Renderer::clear_pane`, `Session::magnifier_modes`, and
-# `Context::PhotoViews`, which the app reads across the crate boundary, and
-# by 1 for `Session::no_export_batch_subfolders`.
-APP_ITEM_BUDGET = 4208
+# `Renderer::clear_pane`, `Session::magnifier_modes`, `Context::PhotoViews`,
+# `Session::slider_keys`, the 6 unbound Masking shortcut bindings in
+# `registry::bindings`, and `Session::no_export_batch_subfolders`, which the
+# app reads across the crate boundary.
+APP_ITEM_BUDGET = 4215
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (

@@ -122,6 +122,10 @@ enum PenEvent {
     Gone,
 }
 
+/// Synthetic pointer position emitted on pen cancel so egui marks a pressed
+/// stylus as dragged before releasing it without clicking buttons underneath.
+pub(crate) const CANCEL_POS: Pos2 = egui::pos2(-1.0e6, -1.0e6);
+
 impl PenEvent {
     fn add_to(self, events: &mut Vec<Event>, zoom: f32, modifiers: egui::Modifiers) {
         let to_points = |pos: Pos2| egui::pos2(pos.x / zoom, pos.y / zoom);
@@ -143,7 +147,7 @@ impl PenEvent {
             Self::Cancel { pos, button } => {
                 // Mark the press as a drag before releasing at its last point.
                 // A removed tool must not activate the button it was held over.
-                events.push(Event::PointerMoved(egui::pos2(-1.0e6, -1.0e6)));
+                events.push(Event::PointerMoved(CANCEL_POS));
                 events.push(pointer_button(pos, button, false));
             }
             Self::Gone => events.push(Event::PointerGone),

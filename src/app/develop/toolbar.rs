@@ -213,7 +213,7 @@ impl Editor {
                             }
                             let keys = format!("{shift}K");
                             if menu_item(ui, "Slider Keys", &keys, true, self.view.slider_keys.on) {
-                                self.view.slider_keys.on ^= true;
+                                self.toggle_slider_keys();
                                 ui.close();
                             }
                             self.transfer_items(ui);
@@ -328,6 +328,10 @@ impl Editor {
                 }
                 crate::app::view::navigator::ZoomChoice::Picked(level) => {
                     self.set_zoom(level);
+                }
+                crate::app::view::navigator::ZoomChoice::Refit(level) => {
+                    self.view.zoom.fit_keeping(level);
+                    self.set_zoom(0.);
                 }
             }
         }
