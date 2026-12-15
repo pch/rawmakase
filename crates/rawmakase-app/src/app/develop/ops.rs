@@ -408,13 +408,14 @@ pub fn apply_param_batch(
     (*recipe != before).then(|| Step::new(name.to_string(), String::new()))
 }
 
-/// Applies one or more keyboard slider steps to a global setting or mask
-/// adjustment, returning `None` if the mask or local parameter does not exist.
+/// Applies one or more slider deltas (in signed multiples of `KeyStep`) to a
+/// global setting or mask adjustment, returning `None` if the mask or local
+/// parameter does not exist.
 pub fn apply_key_steps(
     recipe: &mut Recipe,
     id: ParameterId,
     mask: Option<usize>,
-    steps: &[(KeyStep, bool)],
+    steps: &[(KeyStep, f32)],
     photo: Option<&Metadata>,
 ) -> Option<KeyStepOutcome> {
     if let Some(index) = mask {
@@ -423,9 +424,9 @@ pub fn apply_key_steps(
         let label = format!("{} {}", m.display_name(index), id.descriptor().label);
         let before = m.adjust;
         let mut adjust = m.adjust;
-        for &(size, up) in steps {
+        for &(size, amount) in steps {
             let value = local.value_mut(&mut adjust);
-            *value = local.key_stepped(*value, size, up);
+            *value = local.key_stepped_by(*value, size, amount);
         }
         let text = Param::Setting(id).local_set(&mut adjust, None, 0).ok()?;
         let changed = adjust != before;
@@ -442,8 +443,8 @@ pub fn apply_key_steps(
         let before = *id.value_mut(recipe);
         change_setting(recipe, id, photo, |r| {
             let value = id.value_mut(r);
-            for &(size, up) in steps {
-                *value = id.key_stepped(*value, size, up);
+            for &(size, amount) in steps {
+                *value = id.key_stepped_by(*value, size, amount);
             }
         });
         let value = *id.value_mut(recipe);
@@ -575,14 +576,8 @@ mod tests {
     #[test]
     fn apply_key_steps_and_curve_match_expected_steps() {
         let mut recipe = Recipe::default();
-        let outcome = apply_key_steps(
-            &mut recipe,
-            Exposure,
-            None,
-            &[(KeyStep::Normal, true)],
-            None,
-        )
-        .unwrap();
+        let outcome =
+            apply_key_steps(&mut recipe, Exposure, None, &[(KeyStep::Normal, 1.)], None).unwrap();
         assert!(outcome.changed);
         assert!(recipe.exposure > 0.0);
         assert_eq!(outcome.label, "Exposure");

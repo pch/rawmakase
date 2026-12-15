@@ -1088,6 +1088,8 @@ fn compare_keys_step_the_candidate_and_swap() {
             .is_some()
     );
     assert!(tap(Place::Compare, Key::N, SHIFT).get("view").is_none());
+    // Shift+Z shows the magnifier, as in the Loupe; Z alone zooms.
+    assert!(tap(Place::Compare, Key::Z, SHIFT).is("magnifier", "true"));
     // B acts on the active photo, whatever the modifiers.
     let o = tap(Place::Compare, Key::B, NONE);
     assert!(o.is("photos", &photos_with(&[(3, "r0f0_q")])), "{o:?}");
@@ -2306,6 +2308,7 @@ fn every_default_shortcut_changes_something_from_its_places_start() {
         (Grid, Key::U, cmd_shift, "auto settings"),
         (Grid, Key::OpenBracket, cmd, "rotate left"),
         (Grid, Key::CloseBracket, cmd, "rotate right"),
+        (Grid, Key::Z, shift, "magnifier"),
         // The Loupe.
         (Loupe, Key::ArrowLeft, none, "previous"),
         (Loupe, Key::ArrowUp, none, "previous by Up"),
@@ -2335,6 +2338,7 @@ fn every_default_shortcut_changes_something_from_its_places_start() {
         (Compare, Key::Escape, none, "close"),
         (Compare, Key::E, none, "Loupe"),
         (Compare, Key::Enter, none, "Loupe by Enter"),
+        (Compare, Key::Z, shift, "magnifier"),
         (Compare, Key::N, none, "Survey"),
         (Survey, Key::B, none, "Quick Collection"),
         (Survey, Key::ArrowLeft, none, "previous"),
@@ -2343,6 +2347,7 @@ fn every_default_shortcut_changes_something_from_its_places_start() {
         (Survey, Key::E, none, "Loupe"),
         (Survey, Key::Enter, none, "Loupe by Enter"),
         (Survey, Key::C, none, "Compare"),
+        (Survey, Key::Z, shift, "magnifier"),
         // Develop.
         (Develop, Key::Num0, cmd, "100%"),
         (Develop, Key::Equals, cmd, "zoom in"),

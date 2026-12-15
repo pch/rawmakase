@@ -103,9 +103,7 @@ impl Catalog {
                 .into_iter()
                 .map(|change| change.check_stored(w))
                 .collect::<Result<Vec<_>>>()?;
-            for change in &checked {
-                super::edit_rows::write_edit(w, change, &edited_at)?;
-            }
+            super::edit_rows::write_edits(w, &checked, &edited_at)?;
             Ok(checked)
         })?;
         checked.iter().for_each(|change| change.committed());
@@ -217,6 +215,32 @@ impl Catalog {
         [texts.recipe, texts.lightroom, texts.local].hash(&mut hasher);
         Ok(hasher.finish())
     }
+    /// Changes whenever anything a save of the photo's edit writes does: its
+    /// recipe, export options, identity, spots and masks, Lightroom settings
+    /// and History. Read before what is built from them, a change made since
+    /// shows as a different value.
+    pub fn edit_state(&self, id: PhotoId) -> Result<u64> {
+        edit_state(&self.db, id)
+    }
+    /// The photo's [`Self::edit_state`], its [`Self::edit_record`] and its
+    /// History as stored, to read with [`super::decode_history`], all from
+    /// one state of the catalog: what is built from them is checked against
+    /// that state.
+    pub fn edit_start(
+        &self,
+        id: PhotoId,
+    ) -> Result<(u64, crate::edits::EditRecord, Option<Vec<u8>>)> {
+        self.db.snapshot(|s| {
+            Ok((
+                edit_state(s, id)?,
+                super::edit_records::edit_record(s, id, &self.assets)?,
+                s.read_optional(
+                    sql!("SELECT data FROM develop_history WHERE photo=?"),
+                    &[&id],
+                )?,
+            ))
+        })
+    }
     /// Whether the photo has an edit of its own: a saved recipe or Lightroom
     /// settings. Cheaper than reading either.
     pub fn has_edit(&self, id: PhotoId) -> Result<bool> {
@@ -301,4 +325,39 @@ pub(super) fn lightroom_time(created: f64) -> Option<String> {
     }
     let unix_ms = (julian_ms + 0.5) as i64 - UNIX_JD_MS as i64;
     Some(rawmakase_model::time::utc_text(unix_ms.div_euclid(1000)))
+}
+
+/// [`Catalog::edit_state`], read through `db`.
+pub(super) fn edit_state(db: &impl Reads, id: PhotoId) -> Result<u64> {
+    use std::hash::{Hash, Hasher};
+    row! {
+        struct State {
+            recipe: Option<String>,
+            export: Option<String>,
+            identity: Option<String>,
+            lightroom: Option<String>,
+            local: Option<String>,
+            history: Option<Vec<u8>>,
+        }
+    }
+    let state: State = db.read_one(
+        sql!(
+            "SELECT recipe, export_options, identity, lightroom_develop,
+             (SELECT data FROM local_edits WHERE photo=photos.id),
+             (SELECT data FROM develop_history WHERE photo=photos.id)
+             FROM photos WHERE id=?"
+        ),
+        &[&id],
+    )?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    [
+        state.recipe,
+        state.export,
+        state.identity,
+        state.lightroom,
+        state.local,
+    ]
+    .hash(&mut hasher);
+    state.history.hash(&mut hasher);
+    Ok(hasher.finish())
 }

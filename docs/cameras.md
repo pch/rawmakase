@@ -172,7 +172,8 @@ Camera Raw follows the custom function. RAWmakase also follows Fujifilm's exposu
 and takes the stop off below a row's `lowest_iso`: the Sony A7, A7R, A7R II, A7 III, A7R III,
 A7 IV and A7R IV, whose ISO 50, 64 and 80 are extended settings under a native 100 (Adobe DNG
 Converter 18.7 on 32 dataset photos of these bodies: always exactly 1 EV under the row; the
-A7S III's and HX99's ISO 80 is native and keeps the row). On the 20 such photos with Camera
+A7S III's and HX99's ISO 80 is native and keeps the row), and the A7CR (confirmed against
+Lightroom Classic on six ISO 50, 64 and 80 photos). On the 20 dataset photos with Camera
 Raw default renders, median dE00 went from about 10 to 0.4. Extended low ISO on other makes
 (Olympus ISO LOW) is not handled yet.
 

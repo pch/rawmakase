@@ -987,6 +987,43 @@ impl Editor {
         }
         None
     }
+    /// Starts a new AI selection mask for `feature` from a keyboard shortcut,
+    /// opening Masking first and warning if the generator is unavailable or busy.
+    pub(in crate::app) fn request_feature_selection(&mut self, feature: Feature) {
+        self.view.set_tool(crate::app::develop::state::Tool::Mask);
+        self.view.masking.end_pending_drag();
+        if self.selection.running().is_some() {
+            self.core.messages.warn("Another selection is running");
+            return;
+        }
+        if self.selection.prompt.is_some() {
+            self.core
+                .messages
+                .warn("Set up or dismiss the selection above first");
+            return;
+        }
+        if let Some(why) = self.selection_unavailable() {
+            self.core.messages.warn(why);
+            return;
+        }
+        let tile = self
+            .core
+            .extensions
+            .mask_tiles()
+            .into_iter()
+            .find(|(offer, _)| offer.feature() == Some(feature));
+        match tile {
+            Some((_, Some(why))) => self.core.messages.warn(why),
+            Some((generator, None)) => self.request_selection(Request {
+                generator,
+                target: Target::NewMask,
+            }),
+            None => self
+                .core
+                .messages
+                .warn("Enable AI Masks in Preferences > Extensions to use this mask"),
+        }
+    }
     /// Starts a selection, or asks what it needs first: an extension that can
     /// run. What its generator needs set up it says when asked.
     pub(in crate::app) fn request_selection(&mut self, request: Request) {

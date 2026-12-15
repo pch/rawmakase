@@ -289,10 +289,14 @@ impl Editor {
                     if library.loupe_open() && !popup {
                         live.push(Context::LoupeZoom);
                     }
+                    // So do the magnifier's, in every view of photos.
+                    if !popup {
+                        live.push(Context::PhotoViews);
+                    }
                 }
             }
             Module::Develop => {
-                live.extend([Context::Develop, Context::LoupeZoom]);
+                live.extend([Context::Develop, Context::LoupeZoom, Context::PhotoViews]);
                 // As `slider_keys` takes keys: not behind a dialog, while typing
                 // or while the photo is not ready.
                 if self.view.slider_keys.on && self.basic_keys_ready(ctx) {
@@ -478,6 +482,8 @@ impl Editor {
         self.take_library_messages();
         self.poll_preview_builds();
         self.compare_one_to_one();
+        self.hover_one_to_one();
+        self.place_faces();
         self.poll_editable_builds();
     }
     /// `host.visible`-gated polls that run after the Develop frame, preserving
@@ -689,6 +695,8 @@ impl Editor {
             // The catalog's sidebar, drawn before the bar, runs the window's
             // height; the filmstrip and toolbar take the rest of its width.
             self.library_action(sidebar, &ctx);
+            // Before the filmstrip and the toolbar, which show the magnifier.
+            self.show_magnifier_in_view();
             if self.panel_shown(WorkspacePanel::Filmstrip) {
                 self.status_bar(ui);
                 self.filmstrip(ui);
@@ -799,12 +807,23 @@ impl Editor {
             // Reading metadata can bring in the reference photo's Lightroom edit.
             self.load_reference();
         }
+        // The files a read left as they were are listed once nothing else is
+        // asked, and stay until the user closes the list.
+        if self.modal.is_none()
+            && let Some(library) = &mut self.core.library
+        {
+            let (left, partial) = library.take_reread_left_out();
+            if !left.is_empty() || !partial.is_empty() {
+                self.modal = Some(crate::app::Modal::ReadMetadataLeftOut(left, partial));
+            }
+        }
         self.remove_copy_window(&ctx);
         self.remove_folder_window(&ctx);
         self.catalog_exported_window(&ctx);
         self.folder_sync_window(&ctx);
         self.discard_for_find_window(&ctx);
         self.read_metadata_window(&ctx);
+        self.read_metadata_left_out_window(&ctx);
         self.merge_hdr_window(&ctx);
         self.merge_pano_window(&ctx);
         self.edit_in_window(&ctx);
@@ -839,6 +858,7 @@ impl Editor {
         self.develop_rotate_keys(&ctx);
         // After the photo views and every key that may turn the magnifier on.
         self.magnifier_cue(&ctx);
+        self.remember_magnifier_mode();
         // A press that ran neither of two commands on one key says so.
         for report in FrameKeys::of(&ctx).take_reports() {
             self.core.messages.warn(report);
@@ -974,6 +994,19 @@ impl Editor {
                 && self.core.library.as_ref().is_some_and(|l| l.loupe_open())
             {
                 self.zoom_keys(ctx);
+            }
+            // Compare, Survey and the grid show the magnifier by the Loupe's
+            // key.
+            if self.core.module == Module::Library
+                && !egui::Popup::is_any_open(ctx)
+                && self
+                    .core
+                    .library
+                    .as_ref()
+                    .is_some_and(|l| !l.loupe_open() && !l.people_open())
+                && self.keys(ctx).take(&bindings::MAGNIFIER).is_some()
+            {
+                self.toggle_magnifier();
             }
             // Develop has its own keys; the log is the same.
             if self.core.module == Module::Library {
@@ -1937,13 +1970,30 @@ impl Editor {
         ui: &mut egui::Ui,
         chrome: bool,
     ) -> crate::app::library::Action {
-        let loupe = self
+        // Before the toolbars, whose menu chooses this view's mode.
+        self.show_magnifier_in_view();
+        let library = self
             .core
             .library
             .as_ref()
-            .is_some_and(|l| !l.session.photos().is_empty() && l.loupe_open());
+            .filter(|l| !l.session.photos().is_empty());
+        let loupe = library.is_some_and(|l| l.loupe_open());
+        let compare = library.is_some_and(|l| l.compare_open());
+        let grid = library.is_some_and(|l| {
+            !(l.loupe_open() || l.compare_open() || l.survey_open() || l.people_open())
+        });
+        let survey = library.is_some_and(|l| l.survey_open());
         if loupe && chrome {
             self.library_loupe_toolbar(ui);
+        }
+        if compare && chrome {
+            self.library_compare_toolbar(ui);
+        }
+        if grid && chrome {
+            self.library_grid_toolbar(ui);
+        }
+        if survey && chrome {
+            self.library_survey_toolbar(ui);
         }
         let photo_area = ui.available_rect_before_wrap().shrink(PHOTO_MARGIN);
         let magnify = self.view.magnifier.on && self.magnifier_blocked().is_none();
@@ -1968,6 +2018,7 @@ impl Editor {
                     &mut self.view.zoom,
                     chrome,
                     magnifier,
+                    self.view.minimap.corner,
                     self.view.backdrop,
                 );
                 let develops = l.loupe_develops();
@@ -2001,6 +2052,100 @@ impl Editor {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         self.zoom_controls(ui, 32.);
+                    });
+                });
+            });
+    }
+    /// Compare's toolbar, under the photos: its own commands, then the
+    /// magnifier's controls, which are the editor's, and Done on the right.
+    pub(in crate::app) fn library_compare_toolbar(&mut self, ui: &mut egui::Ui) {
+        // On the photo's backdrop, as the photos above it.
+        let frame = egui::Frame::new()
+            .fill(theme::palette(ui.ctx()).photo_backdrop())
+            .inner_margin(inset::BAR);
+        egui::Panel::bottom("library-compare-toolbar")
+            .frame(frame)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(mut library) = self.library_host() {
+                        library.compare_toolbar_start(ui);
+                    }
+                    ui.add_space(space::L);
+                    self.toolbar_magnifier(ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(mut library) = self.library_host() {
+                            library.compare_toolbar_end(ui);
+                        }
+                    });
+                });
+            });
+    }
+    /// The magnifier's controls on the Library's bars, beside what comes
+    /// before them; they are laid out right to left, as on the Loupe's
+    /// toolbar.
+    fn toolbar_magnifier(&mut self, ui: &mut egui::Ui) {
+        let height = ui.spacing().interact_size.y;
+        let width = crate::app::view::magnifier::CONTROLS_WIDTH;
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, height),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| self.magnifier_controls(ui, true, height),
+        );
+    }
+    /// The grid's toolbar, under it: the view buttons, sort, cell style and
+    /// count on the left, then the magnifier's controls, and the thumbnails'
+    /// size on the right.
+    pub(in crate::app) fn library_grid_toolbar(&mut self, ui: &mut egui::Ui) {
+        // On the photo's backdrop, as the grid above it.
+        egui::Panel::bottom("library-grid-toolbar")
+            .frame(egui::Frame::new().fill(theme::palette(ui.ctx()).photo_backdrop()))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .fill(theme::palette(ui.ctx()).tone(Tone::FIELD))
+                    .inner_margin(inset::BAR)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            if let Some(mut library) = self.library_host() {
+                                library.grid_toolbar_start(ui);
+                            }
+                            ui.add_space(space::L);
+                            self.toolbar_magnifier(ui);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if let Some(mut library) = self.library_host() {
+                                        library.grid_toolbar_end(ui);
+                                    }
+                                },
+                            );
+                        });
+                    });
+            });
+    }
+    /// Survey's toolbar, under the photos: the view buttons and the count on
+    /// the left, then the magnifier's controls, and Done on the right.
+    pub(in crate::app) fn library_survey_toolbar(&mut self, ui: &mut egui::Ui) {
+        // On the photo's backdrop, as the photos above it.
+        let frame = egui::Frame::new()
+            .fill(theme::palette(ui.ctx()).photo_backdrop())
+            .inner_margin(inset::BAR);
+        egui::Panel::bottom("library-survey-toolbar")
+            .frame(frame)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(mut library) = self.library_host() {
+                        library.survey_toolbar_start(ui);
+                    }
+                    ui.add_space(space::L);
+                    self.toolbar_magnifier(ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(mut library) = self.library_host() {
+                            library.survey_toolbar_end(ui);
+                        }
                     });
                 });
             });
@@ -2314,7 +2459,7 @@ impl Editor {
                 self.view.toggle_clipping_both();
             }
             if self.keys(ctx).take(&b::SLIDER_KEYS).is_some() {
-                self.view.slider_keys.on ^= true;
+                self.toggle_slider_keys();
             }
             if self.keys(ctx).take(&b::HISTOGRAM).is_some() {
                 self.toggle_histogram();
@@ -2391,9 +2536,11 @@ impl Editor {
             if self.view.is(Tool::Guided) {
                 self.guided_keys(ctx);
             }
-            // New masks: K brush, M linear, Shift+M radial, Shift+J color range.
+            // New masks: K brush, M linear, Shift+M radial, Shift+J color range,
+            // plus unbound-by-default luminance range and AI selection masks.
             {
                 use crate::app::develop::tools::mask_tool::Kind;
+                use crate::app::develop::tools::subject_mask::Feature;
                 let kind = if self.keys(ctx).take(&b::NEW_BRUSH_MASK).is_some() {
                     Some(Kind::Brush)
                 } else if let Some((i, _)) = self
@@ -2403,11 +2550,26 @@ impl Editor {
                     Some(if i == 1 { Kind::Radial } else { Kind::Linear })
                 } else if self.keys(ctx).take(&b::NEW_COLOR_RANGE_MASK).is_some() {
                     Some(Kind::Color)
+                } else if self.keys(ctx).take(&b::NEW_LUMINANCE_RANGE_MASK).is_some() {
+                    Some(Kind::Luminance)
                 } else {
                     None
                 };
                 if let Some(kind) = kind {
                     self.create_mask(kind, None);
+                } else if let Some((i, _)) = self.keys(ctx).take_first(&[
+                    &b::NEW_OBJECT_MASK,
+                    &b::NEW_SUBJECT_MASK,
+                    &b::NEW_SKY_MASK,
+                    &b::NEW_BACKGROUND_MASK,
+                ]) {
+                    let feature = [
+                        Feature::Object,
+                        Feature::Subject,
+                        Feature::Sky,
+                        Feature::Background,
+                    ][i];
+                    self.request_feature_selection(feature);
                 }
             }
             // The commands with no key by default that the user gave one, as
@@ -2608,7 +2770,22 @@ impl Editor {
             );
             strip_outcome = Some((strip, selected));
         }
+        // The magnifier over the strip's photos, as in the Library.
+        let magnify = self.view.magnifier.on && self.magnifier_blocked().is_none();
+        self.sync_library_ui();
+        if let (Some(core), Some(lib_ui)) = (
+            self.core.library.as_deref_mut(),
+            self.library_ui.as_deref_mut(),
+        ) {
+            crate::app::library::LibraryHost { core, ui: lib_ui }.hover_lens_ui(
+                ui,
+                magnify.then_some(&mut self.view.magnifier),
+                true,
+                self.view.minimap.corner,
+            );
+        }
         self.take_library_messages();
+
         if let Some((strip, selected)) = strip_outcome {
             if let Some(click) = strip.transfer {
                 self.transfer_clicked(click);

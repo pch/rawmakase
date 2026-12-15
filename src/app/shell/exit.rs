@@ -72,6 +72,7 @@ impl Editor {
         self.preview.before.task.invalidate();
         self.preview.reference.task.invalidate();
         self.preview.magnifier.task.invalidate();
+        self.preview.before_magnifier.task.invalidate();
         self.reference.cancel_load();
         self.merge_hdr.cancel();
         self.merge_pano.close_dialog();

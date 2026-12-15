@@ -1,8 +1,9 @@
 //! Slider Keys, a mode of Develop as LrSuperKeys is for Lightroom: hold a
-//! slider's letter (E for Exposure) and press the arrows or turn the wheel to
-//! move it, Shift by more and Option by less. Up and Right raise it. Like a
-//! slider's drag, the change is one History step once the letter is let go.
-//! With a mask selected in Masking, the mask's slider moves instead.
+//! slider's letter (E for Exposure) and press the arrows, turn the wheel, or
+//! drag up and down on the photo to move it, Shift by more and Option by less.
+//! Up and Right raise it. Like a slider's drag, the change is one History step
+//! once the letter is let go. With a mask selected in Masking, the mask's
+//! slider moves instead.
 //!
 //! Each slider's key is a command of the key map (`slider_keys:exposure` and
 //! the rest, in the Slider Keys context), so Preferences > Shortcuts changes
@@ -10,7 +11,7 @@
 //! as the Basic panel's keys are. While the mode is on, a press of one is its
 //! own in Develop: it runs no command, and alone it changes nothing. A press
 //! with other modifiers (Shift+W, Cmd+E) is the command's; so is a key of the
-//! open tool (Crop's X and A). It is off at each start.
+//! open tool (Crop's X and A). The on/off state is saved in the session.
 //!
 //! The keys and the wheel are read in `raw_input_hook`, before egui
 //! ([`Editor::slider_key_input`]), and matched with the key map's chords
@@ -56,12 +57,33 @@ pub(in crate::app) static KEYS: [(&Binding, ParameterId); 13] = [
 
 /// A trackpad's scroll, in points, for one step; a mouse wheel's notch is one.
 const WHEEL_POINTS: f32 = 12.;
+/// Vertical pointer drag over the photo, in points, equal to one key step
+/// (applied continuously per pixel rather than quantized to whole steps).
+const DRAG_POINTS: f32 = 16.;
+/// Synthetic pointer position emitted by Wayland stylus cancel
+/// (`window_platform::tablet::PenEvent::Cancel`); never real drag travel.
+#[cfg(target_os = "linux")]
+const TABLET_CANCEL_POS: egui::Pos2 = crate::window_platform::tablet::CANCEL_POS;
+#[cfg(not(target_os = "linux"))]
+const TABLET_CANCEL_POS: egui::Pos2 = egui::pos2(-1.0e6, -1.0e6);
+
+/// A primary-button drag over the photo while a slider key is held.
+#[derive(Clone, Copy)]
+struct Drag {
+    /// The last pointer Y coordinate, in points.
+    last_y: f32,
+    /// False once the held key is released or interrupted, while still waiting
+    /// to consume the matching pointer release so egui never sees an orphan one.
+    active: bool,
+}
 
 #[derive(Default)]
 pub(in crate::app) struct SliderKeys {
     pub(in crate::app) on: bool,
     /// The slider whose key is held, named as on a RAW file.
     held: Option<Held>,
+    /// A primary-button drag over the photo started while a slider key was held.
+    drag: Option<Drag>,
     /// Counts the letters taken up: each hold is a History step of its own.
     hold: u32,
     /// The places of the keys down, from their press to their release: a
@@ -70,10 +92,10 @@ pub(in crate::app) struct SliderKeys {
     /// The places of the arrows pressed while a key was held: their repeats
     /// are the mode's until they are let go, though the key is let go first.
     arrows: Vec<KeyCode>,
-    /// The steps the arrows and wheel asked for, in order: what they move, the
-    /// step's size, and up. A step waits for the next frame when another
-    /// target's step is ahead of it.
-    steps: Vec<(Target, KeyStep, bool)>,
+    /// The steps the arrows, wheel and drag asked for, in order: what they
+    /// move, the step's size, and signed step count (continuous for drag). A
+    /// step waits for the next frame when another target's step is ahead of it.
+    steps: Vec<(Target, KeyStep, f32)>,
     /// This frame's steps wait for the next: another key or the pointer was
     /// pressed with them, an edit of its own.
     wait: bool,
@@ -106,6 +128,17 @@ struct Target {
 }
 
 impl SliderKeys {
+    /// Creates Slider Keys state with `on` restored from the session.
+    pub(in crate::app) fn new(on: bool) -> Self {
+        Self {
+            on,
+            ..Default::default()
+        }
+    }
+    /// Whether a slider-key drag over the photo is currently active.
+    pub(in crate::app) fn dragging(&self) -> bool {
+        self.drag.is_some_and(|d| d.active)
+    }
     /// Keeps [`Self::down`] up to date with `event`; whether it is a repeat.
     fn track(&mut self, event: &egui::Event) -> bool {
         match event {
@@ -201,6 +234,12 @@ fn size(modifiers: Mods) -> KeyStep {
 }
 
 impl Editor {
+    /// Toggles Slider Keys mode and saves the choice to the session.
+    pub(in crate::app) fn toggle_slider_keys(&mut self) {
+        self.view.slider_keys.on ^= true;
+        let _ = self.save_session();
+    }
+
     /// What a step of `id` in the hold `hold` moves now: the selected mask's
     /// slider in Masking.
     fn slider_target(&self, id: ParameterId, hold: u32) -> Target {
@@ -229,12 +268,16 @@ impl Editor {
         let tool = self.key_tool();
         let photo = self.core.document.catalog_photo;
         let mask = self.slider_target(ParameterId::Exposure, 0).mask;
+        let viewport = self.view.viewport_rect;
+        let pointer_down = ctx.input(|i| i.pointer.any_down());
+        let mut drag_mods = mods_from_egui(ctx.input(|i| i.modifiers));
         let keys = &mut self.view.slider_keys;
         if !ready {
             for event in &raw.events {
                 keys.track(event);
             }
             keys.held = None;
+            keys.drag = None;
             keys.scrolled = 0.;
             keys.steps.clear();
             keys.wait = false;
@@ -266,19 +309,87 @@ impl Editor {
                 // The window lost the keys: none is held any more.
                 egui::Event::WindowFocused(false) => {
                     keys.held = None;
+                    keys.drag = None;
                     keys.scrolled = 0.;
                     return true;
                 }
-                egui::Event::PointerButton { pressed: true, .. } => {
-                    others = true;
+                egui::Event::PointerGone => {
+                    keys.drag = None;
                     return true;
+                }
+                egui::Event::ModifiersChanged(modifiers) => {
+                    drag_mods = mods_from_egui(*modifiers);
+                    return true;
+                }
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                } => {
+                    drag_mods = mods_from_egui(*modifiers);
+                    if *pressed {
+                        let cmd = modifiers.command || modifiers.ctrl;
+                        let over_viewport = viewport.is_some_and(|r| r.contains(*pos))
+                            && ctx
+                                .layer_id_at(*pos)
+                                .is_none_or(|layer| layer.order == egui::Order::Background);
+                        if *button == egui::PointerButton::Primary
+                            && keys.drag.is_none()
+                            && !pointer_down
+                            && over_viewport
+                            && keys.held.is_some_and(|h| !cmd || h.chord)
+                        {
+                            keys.drag = Some(Drag {
+                                last_y: pos.y,
+                                active: true,
+                            });
+                            return false;
+                        }
+                        if let Some(d) = &mut keys.drag {
+                            d.active = false;
+                        }
+                        others = true;
+                        return true;
+                    }
+                    if *button == egui::PointerButton::Primary && keys.drag.is_some() {
+                        keys.drag = None;
+                        return false;
+                    }
+                    return true;
+                }
+                egui::Event::PointerMoved(pos) => {
+                    let Some(drag) = &mut keys.drag else {
+                        return true;
+                    };
+                    if *pos == TABLET_CANCEL_POS {
+                        drag.active = false;
+                        return false;
+                    }
+                    if !drag.active {
+                        return true;
+                    }
+                    let cmd = drag_mods.contains(Mods::CMD) || drag_mods.contains(Mods::CTRL);
+                    if let Some(id) = keys.held.filter(|h| !cmd || h.chord).map(|h| h.id) {
+                        let dy = drag.last_y - pos.y;
+                        drag.last_y = pos.y;
+                        if dy.is_finite() && dy != 0. {
+                            keys.steps
+                                .push((target(id), size(drag_mods), dy / DRAG_POINTS));
+                        }
+                    } else {
+                        drag.last_y = pos.y;
+                    }
+                    return false;
                 }
                 egui::Event::Key {
                     key,
                     physical_key,
                     pressed: false,
+                    modifiers,
                     ..
                 } => {
+                    drag_mods = mods_from_egui(*modifiers);
                     if keys.held.is_none_or(|h| {
                         h.place != place(key_from_egui(*key), physical_key.map(key_from_egui))
                     }) {
@@ -286,6 +397,9 @@ impl Editor {
                     }
                     keys.held = None;
                     keys.scrolled = 0.;
+                    if let Some(d) = &mut keys.drag {
+                        d.active = false;
+                    }
                     return false;
                 }
                 egui::Event::MouseWheel {
@@ -309,8 +423,11 @@ impl Editor {
                     let whole = keys.scrolled.trunc();
                     keys.scrolled -= whole;
                     for _ in 0..whole.abs() as usize {
-                        keys.steps
-                            .push((target(id), size(mods_from_egui(*modifiers)), whole > 0.));
+                        keys.steps.push((
+                            target(id),
+                            size(mods_from_egui(*modifiers)),
+                            if whole > 0. { 1. } else { -1. },
+                        ));
                     }
                     return false;
                 }
@@ -319,6 +436,7 @@ impl Editor {
             let Some(press) = press_from_egui(event) else {
                 return true;
             };
+            drag_mods = press.mods;
             let chord = press.mods.contains(Mods::CMD) || press.mods.contains(Mods::CTRL);
             let at = place(press.key, press.physical);
             let holding = keys.held.is_some_and(|h| h.place == at);
@@ -340,7 +458,8 @@ impl Editor {
                 if !keys.arrows.contains(&at) {
                     keys.arrows.push(at);
                 }
-                keys.steps.push((target(h.id), size(press.mods), up));
+                keys.steps
+                    .push((target(h.id), size(press.mods), if up { 1. } else { -1. }));
                 return false;
             }
             // An arrow pressed for a step, the key let go first: its repeats
@@ -374,6 +493,9 @@ impl Editor {
             if let Some(id) = slider.filter(|_| !repeat) {
                 // A press of a slider's key takes it up: each hold its own step.
                 keys.scrolled = 0.;
+                if let Some(d) = &mut keys.drag {
+                    d.active = false;
+                }
                 keys.hold = keys.hold.wrapping_add(1);
                 keys.held = Some(Held {
                     id,
@@ -383,6 +505,9 @@ impl Editor {
                 return false;
             }
             if !crate::app::shell::keymap::is_modifier(press.key) {
+                if let Some(d) = &mut keys.drag {
+                    d.active = false;
+                }
                 others = true;
             }
             true
@@ -499,10 +624,10 @@ impl Editor {
             self.finish_gesture();
         }
         let keys = &mut self.view.slider_keys;
-        let steps: Vec<(KeyStep, bool)> = keys
+        let steps: Vec<(KeyStep, f32)> = keys
             .steps
             .drain(..ahead)
-            .map(|(_, size, up)| (size, up))
+            .map(|(_, size, amount)| (size, amount))
             .collect();
         if !keys.steps.is_empty() {
             self.core.wake_now();
@@ -539,6 +664,9 @@ impl Editor {
 
     /// The held slider's name and value, over the top of the photo.
     pub(in crate::app) fn slider_keys_label(&self, ctx: &egui::Context) {
+        if self.view.slider_keys.dragging() {
+            ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
         let Some((label, value)) = &self.view.slider_keys.shown else {
             return;
         };

@@ -1299,9 +1299,8 @@ fn shots_of_the_filmstrip_bar_buttons() {
 }
 
 /// Auto Sync steps queued while Read Metadata from Files is reading settle
-/// before the reread commits — so neither does a reread of the open photo
-/// spuriously abort nor does a stale Auto Sync batch overwrite another photo's
-/// freshly-read sidecar develop settings.
+/// before the reread commits, so a reread of the open photo doesn't abort,
+/// and a photo Auto Sync edits meanwhile keeps that edit and is listed.
 #[test]
 fn auto_sync_waiting_during_reread_settles_before_sidecar_develop_commits() -> anyhow::Result<()> {
     let (_d, mut e, photos) = auto_syncing()?;
@@ -1319,11 +1318,11 @@ fn auto_sync_waiting_during_reread_settles_before_sidecar_develop_commits() -> a
             </rdf:RDF>
         </x:xmpmeta>"#,
     )?;
-    e.core
-        .library
-        .as_mut()
-        .unwrap()
-        .read_metadata_from_files(&[b.0])?;
+    e.core.library.as_mut().unwrap().read_metadata_from_files(
+        &[b.0],
+        Default::default(),
+        Default::default(),
+    )?;
     // Edit A while reread is active without drawing yet: Auto Sync queues a
     // Waiting batch targeting B that `auto_sync_held()` holds until reread
     // hands off to `flush()`.
@@ -1343,26 +1342,29 @@ fn auto_sync_waiting_during_reread_settles_before_sidecar_develop_commits() -> a
         .clear();
         std::thread::sleep(Duration::from_millis(5));
     }
-    // B must hold the freshly-read sidecar develop settings (+1.50), NOT be
-    // overwritten by the earlier Auto Sync batch (-0.5).
-    {
-        let cat = e.core.library.as_ref().unwrap().session.catalog();
-        let rec = cat.edit_record(b.0)?;
-        assert!(
-            rec.lightroom()
-                .is_some_and(|x| x.contains(r#"crs:Exposure2012="+1.50""#)),
-            "expected sidecar develop on B, got {:?}",
-            rec.lightroom()
-        );
-        assert!(rec.saved(&b.1)?.is_none());
-    }
-    // Undoing Read Metadata from Files restores B to the settled Auto Sync edit (-0.5).
-    e.sync_undo();
-    assert!(e.command_history(false));
+    // Auto Sync edited B while its file was read: B keeps that edit (-0.5),
+    // with no step of the read's, and is listed.
     {
         let cat = e.core.library.as_ref().unwrap().session.catalog();
         assert_eq!(cat.load_edit(b.0, &b.1)?.unwrap().recipe.exposure, -0.5);
+        let history = cat.load_history(b.0).readable()?;
+        assert!(
+            history
+                .as_ref()
+                .is_none_or(|h| h.steps.iter().all(|s| s.name != "From Metadata")),
+            "{history:?}"
+        );
     }
+    let Some(crate::app::Modal::ReadMetadataLeftOut(lines, _)) = e.modal.take() else {
+        panic!("B is not listed");
+    };
+    assert_eq!(
+        lines,
+        [format!(
+            "{}: edited while its file was read; read it again",
+            b.1.display()
+        )]
+    );
 
     // Case 2: Read Metadata from Files targets the open photo A
     // (`open_has_develop == true`) while Auto Sync has a waiting batch.
@@ -1378,11 +1380,11 @@ fn auto_sync_waiting_during_reread_settles_before_sidecar_develop_commits() -> a
             </rdf:RDF>
         </x:xmpmeta>"#,
     )?;
-    e.core
-        .library
-        .as_mut()
-        .unwrap()
-        .read_metadata_from_files(&[a.0])?;
+    e.core.library.as_mut().unwrap().read_metadata_from_files(
+        &[a.0],
+        Default::default(),
+        Default::default(),
+    )?;
     e.change_edit(None, |r| r.exposure = -0.25);
     e.sync_undo();
     assert!(!e.auto_sync.waiting.is_empty());
@@ -1398,13 +1400,20 @@ fn auto_sync_waiting_during_reread_settles_before_sidecar_develop_commits() -> a
         .clear();
         std::thread::sleep(Duration::from_millis(5));
     }
-    wait(&mut e, "A to reopen with sidecar edit", |e| {
+    // A was edited while its file was read: it keeps that edit, synced to B,
+    // and is listed.
+    wait(&mut e, "A to reopen", |e| {
         e.core.document.full().is_some() && e.core.document.pending_lightroom.is_none()
     });
-    assert_eq!(e.core.document.edit.recipe().exposure, 1.25);
+    assert_eq!(e.core.document.edit.recipe().exposure, -0.25);
     {
         let cat = e.core.library.as_ref().unwrap().session.catalog();
+        assert_eq!(cat.load_edit(a.0, &a.1)?.unwrap().recipe.exposure, -0.25);
         assert_eq!(cat.load_edit(b.0, &b.1)?.unwrap().recipe.exposure, -0.25);
     }
+    assert!(matches!(
+        e.modal.take(),
+        Some(crate::app::Modal::ReadMetadataLeftOut(lines, _)) if lines.len() == 1
+    ));
     Ok(())
 }

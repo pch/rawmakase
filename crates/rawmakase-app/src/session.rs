@@ -600,6 +600,16 @@ pub struct Session {
         skip_serializing_if = "Option::is_none"
     )]
     pub minimap_corner: Option<String>,
+    /// The magnifier's mode in each photo view, by the view's key to the
+    /// mode's (`app::view::magnifier::Screen::key`, `Mode::key`). A view
+    /// missing, or a name this version does not know, follows the pointer;
+    /// entries it doesn't know are written back as they were read.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub magnifier_modes: std::collections::BTreeMap<String, String>,
     /// The Crop tool's guide overlay.
     #[serde(default, deserialize_with = "lenient")]
     pub crop_guides: CropGuideLayout,
@@ -610,6 +620,13 @@ pub struct Session {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub histogram_hidden: bool,
+    /// Develop's Slider Keys mode is turned on; off by default.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub slider_keys: bool,
     /// Develop's vectorscope under the histogram; not written while it is hidden
     /// with its other choices at their defaults.
     #[serde(

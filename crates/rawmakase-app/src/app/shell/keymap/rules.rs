@@ -241,7 +241,7 @@ pub fn level(context: Context) -> u8 {
     use Context::*;
     match context {
         Everywhere => 0,
-        Library | Develop | LoupeZoom => 1,
+        Library | Develop | LoupeZoom | PhotoViews => 1,
         SliderKeys => 2,
         Grid | Loupe | Compare | Survey | People | Tool(_) => 3,
         ShortcutSheet => 4,
@@ -254,6 +254,8 @@ impl Context {
         use Context::*;
         let library_view = |c| matches!(c, Grid | Loupe | Compare | Survey | People);
         let develop = |c| matches!(c, Develop | SliderKeys | Tool(_));
+        let photos =
+            |c| matches!(c, Library | LoupeZoom | Grid | Loupe | Compare | Survey) || develop(c);
         let (a, b) = (self, other);
         // The reference card is a modal window: nothing else takes keys then.
         if a == ShortcutSheet || b == ShortcutSheet {
@@ -269,6 +271,8 @@ impl Context {
                 && [a, b].iter().any(|c| matches!(c, Develop | SliderKeys)))
             || (a == LoupeZoom && (b == Loupe || b == Library || develop(b)))
             || (b == LoupeZoom && (a == Loupe || a == Library || develop(a)))
+            || (a == PhotoViews && photos(b))
+            || (b == PhotoViews && photos(a))
     }
 }
 

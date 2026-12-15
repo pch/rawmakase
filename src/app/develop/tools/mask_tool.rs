@@ -383,7 +383,7 @@ impl MaskTool {
     }
     /// Ends a gradient or range box being drawn: what it started for no longer
     /// waits or is being replaced.
-    fn end_pending_drag(&mut self) {
+    pub(in crate::app::develop::tools) fn end_pending_drag(&mut self) {
         if matches!(self.drag, Drag::Create { .. } | Drag::Sample { .. }) {
             self.drag = Drag::None;
         }
@@ -786,6 +786,16 @@ impl Editor {
         }
         if keys.take(&b::MASK_SWITCH_BRUSH).is_some() {
             t.set_brush(if t.brush == 0 { 1 } else { 0 });
+        }
+        if keys.take(&b::MASK_INVERT).is_some()
+            && let Some(m) = self.selected_mask()
+        {
+            self.view.masking.last_row_click = None;
+            self.change_edit(None, |r| {
+                if let Some(mask) = r.masks.get_mut(m) {
+                    mask.invert ^= true;
+                }
+            });
         }
         if !crate::app::ui::range_bar::has_focus(ctx)
             && keys.take(&b::MASK_DELETE).is_some()

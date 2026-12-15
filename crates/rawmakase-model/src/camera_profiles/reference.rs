@@ -145,6 +145,21 @@ mod tests {
         assert!(close(baseline_exposure(&at("ILCE-7RM3", 80.)), -0.85));
         assert!(close(baseline_exposure(&at("ILCE-7RM3", 50.)), -0.85));
         assert!(close(baseline_exposure(&at("ILCE-7M3", 64.)), -0.65));
+        // A7CR (ILCE-7CR): native ISO 100 (+0.30), extended ISO 50/64/80 take a stop off (-0.70),
+        // both full-size and M-size (sraw) files.
+        assert_eq!(baseline_exposure(&at("ILCE-7CR", 100.)), 0.3);
+        assert!(close(baseline_exposure(&at("ILCE-7CR", 80.)), -0.7));
+        assert!(close(baseline_exposure(&at("ILCE-7CR", 64.)), -0.7));
+        assert!(close(baseline_exposure(&at("ILCE-7CR", 50.)), -0.7));
+        assert!(close(baseline_exposure(&at("A7CR", 80.)), -0.7));
+        assert!(close(
+            baseline_exposure(&Metadata {
+                sraw: true,
+                ..at("ILCE-7CR", 64.)
+            }),
+            -0.7
+        ));
+        assert_eq!(baseline_exposure(&at("ILCE-7CR", 0.)), 0.3);
         assert_eq!(baseline_exposure(&at("ILCE-7SM3", 80.)), 0.15);
         // A raw without an ISO keeps the row.
         assert_eq!(baseline_exposure(&at("ILCE-7RM3", 0.)), 0.15);

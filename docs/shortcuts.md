@@ -135,13 +135,13 @@ afterwards, and the message line says what happened.
 ## Slider Keys
 
 Shift+K or Slider Keys in the photo's menu turns on Slider Keys in Develop:
-hold a slider's letter and press the arrows or turn the wheel to move it, Shift
-by more and Option by less. Up and Right raise it. While the mode is on, the
-status bar at the bottom says "Slider Keys On". The slider is lit in its panel
-while it moves, and the change is one History step once the letter is let go.
-An arrow still held after its letter is let go moves nothing, rather than move
-on to the next photo, until it is let go or another letter is held. With a mask
-selected in Masking, the mask's slider moves.
+hold a slider's letter and press the arrows, turn the wheel, or drag up and down
+on the photo to move it, Shift by more and Option by less. Up and Right raise
+it. While the mode is on, the status bar at the bottom says "Slider Keys On".
+The slider is lit in its panel while it moves, and the change is one History step
+once the letter is let go. An arrow still held after its letter is let go moves
+nothing, rather than move on to the next photo, until it is let go or another
+letter is held. With a mask selected in Masking, the mask's slider moves.
 
 | Letter | Slider | Letter | Slider |
 | --- | --- | --- | --- |
@@ -161,7 +161,8 @@ them. The default letters go by their place on the keyboard, named as on a US
 keyboard, as the Basic panel's keys do. While the mode is on, these letters pressed alone
 run no command in Develop, and alone they change nothing. Pressed with a
 modifier they keep their commands (Shift+W still opens Masking), and an open
-tool keeps its own keys (Crop's X and A). It is off at each start.
+tool keeps its own keys (Crop's X and A). Its on/off state is remembered across
+restarts.
 
 ## Keyboard layouts
 
@@ -374,11 +375,17 @@ names where they have one. Fixed commands keep their keys.
 | `generate:send` | Send the area painted to its generator |
 | `mask:back` | Stop aiming, drop the mask not yet drawn, or close Masking |
 | `mask:overlay` | Show or hide the mask overlay |
+| `mask:invert` | Invert the selected mask (no key by default) |
 | `mask:switch_brush` | Switch between brushes A and B |
 | `mask:new_brush` | New brush mask |
 | `mask:new_linear` | New linear gradient mask |
 | `mask:new_radial` | New radial gradient mask |
 | `mask:new_color_range` | New color range mask |
+| `mask:new_luminance_range` | New luminance range mask (no key by default) |
+| `mask:new_object` | New object mask (no key by default) |
+| `mask:new_subject` | New subject mask (no key by default) |
+| `mask:new_sky` | New sky mask (no key by default) |
+| `mask:new_background` | New background mask (no key by default) |
 | `basic:next` | Select the next Basic slider |
 | `basic:previous` | Select the previous Basic slider |
 | `basic:increase` | Raise the selected Basic slider (Shift: more, Option: less) |

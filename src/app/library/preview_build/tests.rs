@@ -1666,3 +1666,98 @@ fn compare_reports_building_on_the_frame_it_queues_a_one_to_one_preview() {
         "compare.building must be true right after compare_one_to_one queues a build"
     );
 }
+
+/// The camera's preview stands in for a RAW's 1:1 preview framed as its
+/// edit frames it: not at all with the raw defaults; and not in place of a
+/// Lightroom edit, whose crop and turn aren't worked out without the RAW's
+/// metadata, so that the lens never maps the whole preview onto a cropped
+/// thumbnail.
+#[test]
+fn a_lightroom_edit_leaves_the_camera_preview_unframed() {
+    use crate::raw_defaults::{DefaultChoice, RawDefaults};
+    let raw = Path::new("photo.RAF");
+    let wrap = |s: RawDefaults| DevelopDefaults::with_presets(s, |_| None);
+    let defaults = wrap(RawDefaults::default());
+    let none = EditRecord::default();
+    assert_eq!(
+        stand_in_framing(&none, raw, &defaults, Some("Fujifilm X-T5")),
+        Some(Framing::default())
+    );
+    let lightroom = EditRecord {
+        lightroom: Some("s = { CropLeft = 0.5 }".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        stand_in_framing(&lightroom, raw, &defaults, Some("Fujifilm X-T5")),
+        None
+    );
+    let preset = DefaultChoice::Preset {
+        id: "crop-preset".into(),
+        name: "Crop".into(),
+    };
+    let master_preset = wrap(RawDefaults {
+        master: preset.clone(),
+        ..Default::default()
+    });
+    assert_eq!(
+        stand_in_framing(&none, raw, &master_preset, Some("Fujifilm X-T5")),
+        None
+    );
+    let mut camera_preset = RawDefaults::default();
+    camera_preset.set_camera("Fujifilm X-T5", preset.clone());
+    let camera_preset_disabled = wrap(camera_preset.clone());
+    assert_eq!(
+        stand_in_framing(&none, raw, &camera_preset_disabled, Some("Fujifilm X-T5")),
+        Some(Framing::default()),
+        "disabled camera overrides do not withhold framing"
+    );
+    camera_preset.camera_overrides = true;
+    let camera_preset = wrap(camera_preset);
+    assert_eq!(
+        stand_in_framing(&none, raw, &camera_preset, Some("Fujifilm X-T5")),
+        None
+    );
+    assert_eq!(
+        stand_in_framing(&none, raw, &camera_preset, Some("Canon EOS R5")),
+        Some(Framing::default()),
+        "a preset for another brand does not withhold framing for this camera"
+    );
+    let mut alias_preset = RawDefaults {
+        camera_overrides: true,
+        ..Default::default()
+    };
+    alias_preset.set_camera("Canon EOS Rebel T8i", preset.clone());
+    let alias_preset = wrap(alias_preset);
+    assert_eq!(
+        stand_in_framing(&none, raw, &alias_preset, Some("EOS 850D")),
+        None,
+        "a regional camera alias without brand cannot rule out a framing preset"
+    );
+    let mut style_preset = RawDefaults::default();
+    style_preset.set_style("Fujifilm X-T5", "Acros", preset);
+    let style_preset = wrap(style_preset);
+    assert_eq!(
+        stand_in_framing(&none, raw, &style_preset, Some("Fujifilm X-T5")),
+        None
+    );
+    assert_eq!(
+        stand_in_framing(&none, raw, &style_preset, Some("X-T5")),
+        None,
+        "model-only catalog camera name matches make+model style preset"
+    );
+    assert_eq!(
+        stand_in_framing(&none, raw, &style_preset, Some("Canon EOS R5")),
+        Some(Framing::default()),
+        "a picture-style preset for another brand does not withhold framing"
+    );
+    assert_eq!(
+        stand_in_framing(&none, raw, &style_preset, None),
+        None,
+        "unknown camera conservatively withholds framing when any style preset exists"
+    );
+    let jpeg = Path::new("photo.jpg");
+    assert_eq!(
+        stand_in_framing(&lightroom, jpeg, &master_preset, Some("Fujifilm X-T5")),
+        Some(Framing::default())
+    );
+}

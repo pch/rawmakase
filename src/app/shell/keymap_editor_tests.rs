@@ -128,6 +128,34 @@ fn one_key_in_the_grid_and_in_develop_is_no_conflict() {
     }
 }
 
+/// The magnifier works over the grid, Compare and Survey as well as the Loupe
+/// and Develop, so its keys meet the grid's there: a grid command outranks it
+/// on a key they share, either way round, as a view's command outranks one of
+/// the whole Library.
+#[test]
+fn the_magnifier_gives_way_to_a_grid_command_on_its_key() {
+    let mut f = Fixture::new(Place::Grid);
+    rebind(&mut f, "grid:cell_style", &["Shift+Z"]);
+    let changed = tap(&mut f, Key::Z, Modifiers::SHIFT);
+    assert!(touches(&changed, "cells"), "{changed:?}");
+    assert!(!touches(&changed, "magnifier"), "{changed:?}");
+
+    let mut f = Fixture::new(Place::Grid);
+    rebind(&mut f, "magnifier", &["J"]);
+    let changed = tap(&mut f, Key::J, NONE);
+    assert!(touches(&changed, "cells"), "{changed:?}");
+    assert!(!touches(&changed, "magnifier"), "{changed:?}");
+    // Elsewhere a key of its own is the magnifier's.
+    for place in [Place::Compare, Place::Survey, Place::Loupe] {
+        let mut f = Fixture::new(place);
+        rebind(&mut f, "magnifier", &["F9"]);
+        assert!(
+            touches(&tap(&mut f, Key::F9, NONE), "magnifier"),
+            "{place:?}"
+        );
+    }
+}
+
 /// Rebinding a command whose default keys differ only in their modifiers
 /// from its neighbours' runs that command, not the one the modifiers chose.
 #[test]

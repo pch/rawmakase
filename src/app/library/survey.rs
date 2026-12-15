@@ -5,7 +5,7 @@
 use super::Action;
 use super::grid::filter_caption;
 use super::stage::MARGIN;
-use crate::app::ui::design::{Tone, inset, space, text};
+use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::theme;
 use crate::catalog::PhotoId;
 use eframe::egui::{self, Rect, Vec2};
@@ -148,23 +148,14 @@ impl<
             keys.take_press(press);
         }
     }
-    /// Survey in place of the grid: the photos tiled, with a toolbar.
-    pub(super) fn survey(&mut self, ui: &mut egui::Ui, chrome: bool) -> Action {
+    /// Survey in place of the grid: the photos tiled. Its toolbar is the
+    /// editor's (`Editor::library_survey_toolbar`), drawn before it. While
+    /// the magnifier's loupe `parks`, it parks over the tiles.
+    pub(super) fn survey(&mut self, ui: &mut egui::Ui, parks: bool) -> Action {
         let palette = theme::palette(ui.ctx());
         if self.selection.active.is_none() {
             self.close_survey();
             return Action::None;
-        }
-        // On the photo's backdrop, as the view above it.
-        if chrome {
-            egui::Panel::bottom("library-survey-toolbar")
-                .frame(
-                    egui::Frame::new()
-                        .fill(palette.photo_backdrop())
-                        .inner_margin(inset::BAR),
-                )
-                .show_separator_line(false)
-                .show(ui, |ui| self.survey_toolbar(ui));
         }
         let area = ui.available_rect_before_wrap();
         ui.allocate_rect(area, egui::Sense::hover());
@@ -176,7 +167,10 @@ impl<
             .iter()
             .zip(tiles(area.shrink(MARGIN), ids.len(), self.aspect(&ids)))
         {
-            self.survey_tile(ui, *id, rect);
+            self.survey_tile(ui, *id, rect, parks);
+        }
+        if parks {
+            self.note_parked_room(ui, area);
         }
         // The previews of every photo shown stay while they are shown.
         self.commit_preview_slot(super::PreviewSlot::Survey, ids.len());
@@ -199,37 +193,41 @@ impl<
             shapes.iter().sum::<f32>() / shapes.len() as f32
         }
     }
-    fn survey_toolbar(&mut self, ui: &mut egui::Ui) {
+    /// The toolbar's left part: the view buttons and the count. The
+    /// magnifier's controls follow it, and then [`Self::survey_toolbar_end`];
+    /// the editor lays them out (`Editor::library_survey_toolbar`).
+    pub(in crate::app) fn survey_toolbar_start(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
-        ui.horizontal(|ui| {
-            self.view_buttons(ui);
-            ui.add_space(space::L);
-            let count = self.surveyed().len();
-            ui.label(filter_caption(
-                &palette,
-                &match count {
-                    1 => "1 photo".to_string(),
-                    n if n > MOST => format!("{MOST} of {n} photos selected, up to the active one"),
-                    n => format!("{n} photos"),
-                },
-            ));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let done = ui
-                    .add(egui::Button::new(egui::RichText::new("Done").size(text::SMALL)).small())
-                    .on_hover_text("Back to the grid (Esc)");
-                if done.clicked() {
-                    self.close_survey();
-                }
-                ui.label(filter_caption(
-                    &palette,
-                    "Click to make active · × or Cmd+click to take out",
-                ));
-            });
-        });
+        self.view_buttons(ui);
+        ui.add_space(space::L);
+        let count = self.surveyed().len();
+        ui.label(filter_caption(
+            &palette,
+            &match count {
+                1 => "1 photo".to_string(),
+                n if n > MOST => format!("{MOST} of {n} photos selected, up to the active one"),
+                n => format!("{n} photos"),
+            },
+        ));
+    }
+    /// The toolbar's right part, laid out right to left: Done, and how to
+    /// make a photo active or take it out.
+    pub(in crate::app) fn survey_toolbar_end(&mut self, ui: &mut egui::Ui) {
+        let palette = theme::palette(ui.ctx());
+        let done = ui
+            .add(egui::Button::new(egui::RichText::new("Done").size(text::SMALL)).small())
+            .on_hover_text("Back to the grid (Esc)");
+        if done.clicked() {
+            self.close_survey();
+        }
+        ui.label(filter_caption(
+            &palette,
+            "Click to make active · × or Cmd+click to take out",
+        ));
     }
     /// One surveyed photo in `rect`: a click makes it active, a double-click
     /// opens it in the Loupe, Cmd+click or its × takes it out.
-    fn survey_tile(&mut self, ui: &mut egui::Ui, id: PhotoId, rect: Rect) {
+    fn survey_tile(&mut self, ui: &mut egui::Ui, id: PhotoId, rect: Rect, parks: bool) {
         let palette = theme::palette(ui.ctx());
         let Some(photo) = self.photo(id).cloned() else {
             return;
@@ -240,7 +238,7 @@ impl<
             egui::Sense::click(),
         );
         let active = self.selection.active == Some(id);
-        let shown = self.stage_photo(
+        let drawn = self.stage_photo(
             ui,
             rect,
             &photo,
@@ -251,14 +249,27 @@ impl<
             None,
             true,
         );
+        let shown = drawn.map(|(at, _, _)| at);
+        let close = shown
+            .filter(|_| response.hovered() && self.selection.selected.len() > 1)
+            .map(|at| {
+                Rect::from_center_size(at.right_top() + Vec2::new(-14., 14.), Vec2::splat(20.))
+            });
+        // The magnifier's lens over the photo, though not over its ×, which
+        // keeps the pointer; the wheel over the lens sets its level.
+        let on_close = close.is_some_and(|close| ui.rect_contains_pointer(close));
+        if let Some((at, texture, what)) = drawn {
+            let under = super::hover_lens::Under::Survey;
+            if parks {
+                self.note_photo(ui, &photo, at, (texture, what), under);
+            }
+            if response.hovered() && !on_close {
+                self.hover_target(ui, &photo, at, (texture, what), under);
+            }
+        }
         // The × shows on the hovered photo while more than one is surveyed.
         let mut dropped = false;
-        if let Some(at) = shown
-            && response.hovered()
-            && self.selection.selected.len() > 1
-        {
-            let close =
-                Rect::from_center_size(at.right_top() + Vec2::new(-14., 14.), Vec2::splat(20.));
+        if let Some(close) = close {
             let button = ui.interact(
                 close,
                 egui::Id::new(("library-survey-drop", id)),

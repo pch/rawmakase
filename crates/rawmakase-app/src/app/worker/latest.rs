@@ -73,6 +73,10 @@ impl<T: Send + 'static> Latest<T> {
     pub fn submit_to(&self, lane: usize, job: T) -> Option<T> {
         self.slot.submit_to(lane, job)
     }
+    /// Drops any pending job queued in `lane` without waking the worker.
+    pub(crate) fn clear_lane(&self, lane: usize) -> Option<T> {
+        self.slot.clear_lane(lane)
+    }
     /// Where another worker submits jobs to this one, which stays owned here.
     pub fn mailbox(&self) -> Mailbox<T> {
         Mailbox(self.slot.clone())
@@ -106,6 +110,11 @@ impl<T> Slot<T> {
         drop(jobs);
         self.wake.notify_one();
         replaced
+    }
+    fn clear_lane(&self, lane: usize) -> Option<T> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let last = jobs.len() - 1;
+        jobs[lane.min(last)].take()
     }
 }
 /// The message a caught panic carries.

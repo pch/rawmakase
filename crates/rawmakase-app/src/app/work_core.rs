@@ -224,11 +224,14 @@ impl AppCore {
                 .lensfun
                 .running()
                 .map(|job| work("lensfun", job.running_text())),
-            Kind::MetadataReread => self
-                .library
-                .as_ref()
-                .is_some_and(|l| l.rereading())
-                .then(|| work("metadata", "Reading metadata from files…")),
+            Kind::MetadataReread => self.library.as_ref().and_then(|l| {
+                if l.reread_is_ready() {
+                    Some(work("metadata", "Saving metadata read from files…"))
+                } else {
+                    l.rereading()
+                        .then(|| work("metadata", "Reading metadata from files…"))
+                }
+            }),
             Kind::CatalogWork => self.catalog_work().map(|text| work("catalog", text)),
             Kind::Import => self
                 .importing

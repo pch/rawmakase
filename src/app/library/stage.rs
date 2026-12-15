@@ -1,6 +1,7 @@
 //! Photos shown large, side by side, as Compare and Survey show them: each
 //! fitted to its place with its edit at the size shown (see `screen`), the
 //! grid's preview standing in until it is ready, and a caption below.
+use super::hover_lens::Drawn;
 use super::previews::EditSource;
 use super::screen::Shown;
 use crate::app::library::photo_metadata::{flag_icon, label_color};
@@ -24,6 +25,14 @@ const STAMP_AGE: f64 = 0.5;
 #[derive(Debug, Default)]
 pub(super) struct Stamps(HashMap<PhotoId, (u64, f64)>);
 
+impl Stamps {
+    /// Drops the cached edit stamp of photo `id`, so the next read queries the
+    /// catalog at once.
+    pub(super) fn forget(&mut self, id: PhotoId) {
+        self.0.remove(&id);
+    }
+}
+
 impl<
     C: std::ops::DerefMut<Target = super::LibraryCore>,
     U: std::ops::DerefMut<Target = super::LibraryUi>,
@@ -32,7 +41,8 @@ impl<
     /// Draws `photo` fitted to `rect`, or enlarged to `zoomed` and cut to
     /// its place, outlined when `active`, with its caption below (led by
     /// `role`, e.g. "Select"), and with `show_note` a note on what is shown
-    /// (offline, loading). Returns where the photo is drawn.
+    /// (offline, loading). Returns where the photo is drawn, the texture
+    /// drawn there and what it shows.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn stage_photo(
         &mut self,
@@ -45,14 +55,14 @@ impl<
         screen_slot: super::ScreenSlot,
         zoomed: Option<Rect>,
         show_note: bool,
-    ) -> Option<Rect> {
+    ) -> Option<(Rect, egui::TextureId, Drawn)> {
         let palette = theme::palette(ui.ctx());
         let captioned = captioned(rect);
         let image_area = image_area(rect);
         let (texture, note) =
             self.stage_preview(ui.ctx(), photo, image_area, preview_slot, screen_slot);
         let ppp = ui.ctx().pixels_per_point();
-        let shown = texture.map(|texture| {
+        let shown = texture.map(|(texture, drawn)| {
             let at = zoomed.unwrap_or_else(|| fitted_rect(image_area, texture.size_vec2(), ppp));
             let uv = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
             ui.painter()
@@ -66,7 +76,7 @@ impl<
                     egui::StrokeKind::Outside,
                 );
             }
-            at
+            (at, texture.id(), drawn)
         });
         if let Some(note) = note.filter(|_| show_note) {
             ui.painter().text(
@@ -84,8 +94,8 @@ impl<
         }
         shown
     }
-    /// The photo's screen preview, or the grid's until it is ready, and a
-    /// note on what is shown.
+    /// The photo's screen preview, or the grid's until it is ready, with
+    /// what it shows, and a note on what is shown.
     fn stage_preview(
         &mut self,
         ctx: &egui::Context,
@@ -93,10 +103,12 @@ impl<
         area: Rect,
         preview_slot: super::PreviewSlot,
         screen_slot: super::ScreenSlot,
-    ) -> (Option<egui::TextureHandle>, Option<String>) {
+    ) -> (Option<(egui::TextureHandle, Drawn)>, Option<String>) {
         self.request_previews_in(preview_slot, photo);
         self.sync_textures(ctx);
-        let stand_in = self.texture(photo).cloned();
+        let stand_in = self
+            .drawn_texture(photo)
+            .map(|(texture, drawn)| (texture.clone(), drawn));
         if !self.is_available(&photo.path) {
             let note = match stand_in {
                 Some(_) => "Offline: showing the cached preview",
@@ -125,7 +137,7 @@ impl<
                 let texture = ui
                     .gpu
                     .screen_texture(ctx, &key, buffer)
-                    .cloned()
+                    .map(|texture| (texture.clone(), Drawn::Edit))
                     .or(stand_in);
                 (texture, None)
             }

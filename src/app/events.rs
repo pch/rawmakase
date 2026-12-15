@@ -428,6 +428,8 @@ impl Editor {
                     file,
                     status,
                 } if id == self.core.document.load_id() => {
+                    self.preview.refining_full =
+                        full.fast && !self.core.document.opened_from_copy();
                     self.core.document.set_image(full);
                     self.core.document.image_file = file;
                     self.core.document.finish_load(id);
@@ -469,7 +471,16 @@ impl Editor {
                     stage,
                     ..
                 } if id == self.preview.magnifier.task.id() => {
-                    self.magnifier_rendered(ctx, preview, stage, id);
+                    self.magnifier_rendered(Pane::Magnifier, ctx, preview, stage, id);
+                }
+                Event::Rendered {
+                    id,
+                    pane: Pane::BeforeMagnifier,
+                    preview,
+                    stage,
+                    ..
+                } if id == self.preview.before_magnifier.task.id() => {
+                    self.magnifier_rendered(Pane::BeforeMagnifier, ctx, preview, stage, id);
                 }
                 Event::Rendered {
                     id,
@@ -614,6 +625,7 @@ impl Editor {
                 } if id == self.core.document.load_id() => {
                     self.core.document.failed = Some(error.clone());
                     self.core.messages.fail_on(Topic::Load, error);
+                    self.preview.refining_full = false;
                     self.core.document.finish_load(id);
                     // No render is coming to take over from the stored preview,
                     // or from the camera's: the photo shows it couldn't be opened.
@@ -670,6 +682,14 @@ impl Editor {
                 } if id == self.preview.magnifier.task.id() => {
                     self.core.messages.warn(format!("Magnifier: {error}"));
                     self.preview.magnifier.task.finish(id);
+                }
+                Event::Failed {
+                    id,
+                    task: TaskKind::Render(Pane::BeforeMagnifier),
+                    error,
+                } if id == self.preview.before_magnifier.task.id() => {
+                    self.core.messages.warn(format!("Magnifier: {error}"));
+                    self.preview.before_magnifier.task.finish(id);
                 }
                 Event::Extensions(done) => self.extension_done(*done),
                 Event::MergeHdr(done) => self.merge_hdr_done(*done),

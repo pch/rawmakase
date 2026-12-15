@@ -362,8 +362,11 @@ Auto refuses a blank or flat frame.
 - Camera scans (RAWs), scanner DNGs (one-channel linear DNGs among them, which open
   as monochrome) and rendered files (TIFF, JPEG and the other formats Develop opens).
   A rendered file's decoded values are its pseudo-scene (`develop::rendered`), so the
-  conversion reads the file's own linear values from it; such a photo renders its
-  conversion on the CPU. RAWs render it on the GPU too.
+  conversion reads the file's own linear values from it: Camera Raw's default
+  rendering of the pseudo-scene (`rendered::rendered_from_scene`), applied before the
+  conversion. Both render on the GPU as on the CPU; for a rendered file the GPU port
+  reads that rendering's white curve and tone curve from tables
+  (`rendered::gpu_tables`).
 - **Scanner TIFFs** convert from the light their samples hold. A scanner's TIFF with
   an ICC profile is converted through it, and one without is taken as sRGB, as any
   rendered file is. SilverFast's HDR and HDRi scans are raw scanner RGB with no

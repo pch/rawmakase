@@ -6,7 +6,7 @@
 //! straightening and the user's rotation and flips. A spot stays on the dust particle
 //! whatever those settings do.
 use super::Geometry;
-use crate::camera_data::CameraImage;
+use crate::camera_data::{CameraImage, Metadata};
 use crate::develop::recipe::RenderedRecipe;
 use crate::model::image_frame::ImageFrame;
 use crate::model::recipe::Recipe;
@@ -28,7 +28,22 @@ pub(crate) struct LensMap<'a> {
 impl<'a> LensMap<'a> {
     pub(crate) fn new(im: &'a CameraImage, r: &Recipe) -> Option<Self> {
         let chromatic = crate::lens::auto_ca::measured(im).filter(|_| r.lens_ca);
-        let lens = match r.lens_correction(&im.metadata) {
+        Self::with(&im.metadata, [im.width, im.height], r, chromatic)
+    }
+    /// The map of positions for a photo of metadata `m` that isn't decoded, at its
+    /// full size. Without the lateral chromatic aberration measured on its pixels,
+    /// which moves only red and blue, so green's positions are the decoded photo's.
+    fn for_metadata(m: &'a Metadata, r: &Recipe) -> Option<Self> {
+        Self::with(m, [m.width.max(1), m.height.max(1)], r, None)
+    }
+    /// For a photo of metadata `m` decoded at `size` pixels.
+    fn with(
+        m: &'a Metadata,
+        size: [u32; 2],
+        r: &Recipe,
+        chromatic: Option<&'a [crate::optics::Radial; 2]>,
+    ) -> Option<Self> {
+        let lens = match r.lens_correction(m) {
             Some(lens) => lens,
             // Measured chromatic aberration and manual Vignetting are applied while
             // sampling, as lens corrections are, also without lens data.
@@ -41,17 +56,17 @@ impl<'a> LensMap<'a> {
         };
         // Camera data standing in for an Adobe profile's distortion renders, and is
         // framed, as that profile is.
-        let stand_in = crate::lens::lcp::stand_in_as_profile(&im.metadata, &lens);
+        let stand_in = crate::lens::lcp::stand_in_as_profile(m, &lens);
         let as_profile = stand_in.is_some();
         let lens = stand_in.map_or(lens, std::borrow::Cow::Owned);
-        let (w, h) = (im.width as f32, im.height as f32);
-        let amount = r.lens_amounts(&im.metadata)[0];
-        let [cx, cy] = Self::centre(im, r);
+        let (w, h) = (size[0] as f32, size[1] as f32);
+        let amount = r.lens_amounts(m)[0];
+        let [cx, cy] = Self::centre_of(m, r);
         Some(Self {
             chromatic,
             center: [cx * w, cy * h],
             half: (w * w + h * h).sqrt() * 0.5,
-            fill: Self::fill(im, &lens, amount, as_profile),
+            fill: Self::fill(m, size, &lens, amount, as_profile),
             lens,
             amount,
         })
@@ -60,8 +75,12 @@ impl<'a> LensMap<'a> {
     /// else the one Remove Chromatic Aberration measured about (the camera's, also when
     /// an edit leaves its correction off). Vignetting shares it (`VignetteField`).
     pub(crate) fn centre(im: &CameraImage, r: &Recipe) -> [f32; 2] {
-        r.lens_correction(&im.metadata)
-            .map_or_else(|| crate::lens::auto_ca::centre(&im.metadata), |l| l.centre)
+        Self::centre_of(&im.metadata, r)
+    }
+    /// [`Self::centre`] for a photo of metadata `m`.
+    fn centre_of(m: &Metadata, r: &Recipe) -> [f32; 2] {
+        r.lens_correction(m)
+            .map_or_else(|| crate::lens::auto_ca::centre(m), |l| l.centre)
     }
     /// The camera's built-in lens distortion at 100%, when the file ships one on by
     /// default. Used by `measurement_source` to clamp optical black corners that the
@@ -77,7 +96,7 @@ impl<'a> LensMap<'a> {
             chromatic: None,
             center: [lens.centre[0] * w, lens.centre[1] * h],
             half: (w * w + h * h).sqrt() * 0.5,
-            fill: Self::fill(im, lens, 1., false),
+            fill: Self::fill(&im.metadata, [im.width, im.height], lens, 1., false),
             lens: std::borrow::Cow::Borrowed(lens),
             amount: 1.,
         })
@@ -89,18 +108,18 @@ impl<'a> LensMap<'a> {
     /// Adobe profile (`as_profile`) is framed as that profile is instead: by the
     /// default crop's edge, zooming out too.
     fn fill(
-        im: &CameraImage,
+        m: &Metadata,
+        size: [u32; 2],
         lens: &crate::optics::LensCorrection,
         amount: f32,
         as_profile: bool,
     ) -> f32 {
-        let m = &im.metadata;
         let sony = !as_profile
             && lens.source == crate::optics::LensCorrection::SONY_BUILTIN
             && m.make.eq_ignore_ascii_case("sony");
-        let inset = ImageFrame::new(im).inset;
+        let inset = ImageFrame::for_metadata(m).inset;
         let [l, t, rt, b] = m.camera_crop.filter(|_| sony).unwrap_or([0., 0., 1., 1.]);
-        let (w, h) = (im.width as f32, im.height as f32);
+        let (w, h) = (size[0] as f32, size[1] as f32);
         let x = |v: f32| (inset[0] + v * inset[2]) * w;
         let y = |v: f32| (inset[1] + v * inset[3]) * h;
         let frame = [x(l), y(t), x(rt), y(b)];
@@ -167,6 +186,18 @@ impl<'a> ViewMapping<'a> {
             geometry: Geometry::new(im, r, 0),
             frame: ImageFrame::new(im),
             lens: LensMap::new(im, r),
+        }
+    }
+    /// The mapping for a photo of metadata `m` that isn't decoded, such as one
+    /// the Library shows a stored render of: where its points are as `r`
+    /// renders it. Its positions are the decoded photo's; what needs the
+    /// photo's pixels measured (Upright's and Straighten's Auto, before they
+    /// are) is the recipe's to have.
+    pub fn for_metadata(m: &'a Metadata, r: &Recipe) -> Self {
+        Self {
+            geometry: Geometry::for_metadata(m, r),
+            frame: ImageFrame::for_metadata(m),
+            lens: LensMap::for_metadata(m, r),
         }
     }
     pub fn frame(&self) -> &ImageFrame {
@@ -256,6 +287,52 @@ mod tests {
                 (p[0] - back[0]).abs() < 1e-4 && (p[1] - back[1]).abs() < 1e-4,
                 "{p:?} {view:?} {back:?}"
             );
+        }
+    }
+    /// From metadata alone, as for a photo not decoded, the mapping places
+    /// points where it does from the decoded photo, through the crop,
+    /// straightening, turn, Upright and the camera's lens distortion, and from
+    /// a half-size draft as from the full-size photo.
+    #[test]
+    fn view_mapping_from_metadata_places_points_as_the_decoded_photo_does() {
+        let mut im = image(6);
+        im.metadata.lens = Some(crate::optics::LensCorrection {
+            source: "Nikon built-in".into(),
+            default_on: true,
+            distortion: Some(crate::optics::Radial {
+                knots: vec![0., 0.6, 1.2],
+                values: vec![1., 1.02, 1.08],
+            }),
+            centre: [0.4, 0.55],
+            ..Default::default()
+        });
+        let mut r = Recipe {
+            crop: [0.1, 0.05, 0.8, 0.9],
+            straighten: 7.,
+            rotation: 1,
+            flip_x: true,
+            ..Default::default()
+        };
+        r.transform.vertical = 0.3;
+        r.upright.mode = crate::model::transform::UprightMode::Vertical;
+        r.upright.corrections = vec![[1., 0., 0., 0., 1., 0., 0., 0., 1.]; 5];
+        r.upright.corrections[4] = [1.1, 0.02, -0.05, 0.03, 1.05, -0.02, 0.2, 0.01, 1.];
+        let decoded = ViewMapping::new(&im, &r);
+        assert!(decoded.lens.is_some(), "the lens is corrected");
+        let mut draft = im.clone();
+        draft.width = 150;
+        draft.height = 100;
+        let draft = ViewMapping::new(&draft, &r);
+        let metadata = ViewMapping::for_metadata(&im.metadata, &r);
+        assert_eq!(metadata.frame().aspect(), decoded.frame().aspect());
+        for p in [[0.3, 0.4], [0.5, 0.5], [0.7, 0.2], [0.95, 0.9]] {
+            let want = decoded.to_view_in_front(p).unwrap();
+            for got in [&metadata, &draft].map(|m| m.to_view_in_front(p).unwrap()) {
+                assert!(
+                    (want[0] - got[0]).abs() < 1e-4 && (want[1] - got[1]).abs() < 1e-4,
+                    "{p:?}: {want:?} {got:?}"
+                );
+            }
         }
     }
     #[test]
