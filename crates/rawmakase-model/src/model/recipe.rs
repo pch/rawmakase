@@ -1183,6 +1183,36 @@ impl Recipe {
     pub fn use_camera_baseline(&mut self, m: &Metadata) {
         self.camera_exposure = crate::camera_profiles::reference::baseline_exposure(m);
     }
+    /// Scales white-balance `gains` with the DNG SDK rule used by
+    /// [`CameraProfile::white_balance`](crate::camera_profiles::CameraProfile::white_balance):
+    /// divide by `min_c(gains[c] * m.wb[c])` so no raw channel is darkened.
+    /// For normal Bayer RAWs (`m.wb[1] == 1`, red/blue `>= 1`), `[1.; 3]`
+    /// stays `[1.; 3]`; when a channel of `m.wb` is below 1 (such as linear
+    /// raw DNGs and Sony YCbCr small RAWs whose residual WB sits around 1),
+    /// this keeps As Shot, eyedropper picks, Custom WB, and scene-tone
+    /// as-shot measurements in the same exposure frame.
+    fn normalize_profile_wb(gains: [f32; 3], m: &Metadata) -> [f32; 3] {
+        if !gains.iter().all(|v| v.is_finite()) || !m.wb.iter().all(|v| v.is_finite()) {
+            return gains;
+        }
+        let least = (0..3)
+            .map(|c| gains[c] * m.wb[c].max(1e-6))
+            .fold(f32::MAX, f32::min);
+        if least.is_finite() && least > 1e-6 {
+            gains.map(|v| (v / least).clamp(0.01, 100.))
+        } else {
+            gains
+        }
+    }
+    /// As-shot white-balance gains for `m` under a color profile's DNG SDK
+    /// scaling, or `[1.; 3]` for rendered/monochrome photos or without a color
+    /// profile's as-shot white balance.
+    pub fn as_shot_wb(m: &Metadata, has_profile_wb: bool) -> [f32; 3] {
+        if m.is_rendered() || m.monochrome || !has_profile_wb {
+            return [1.; 3];
+        }
+        Self::normalize_profile_wb([1.; 3], m)
+    }
     pub fn reset_white_balance(&mut self, m: &Metadata) {
         if m.is_rendered() {
             self.incremental_temperature = 0.;
@@ -1197,21 +1227,7 @@ impl Recipe {
         let [temperature, tint] = values.unwrap_or([estimate_temperature(m), 0.]);
         self.temperature = temperature.clamp(TEMPERATURE_MIN, TEMPERATURE_MAX);
         self.tint = tint.clamp(-TINT_LIMIT, TINT_LIMIT);
-        // `CameraProfile::white_balance` scales gains by 1 / min(gains * m.wb)
-        // so no raw channel is darkened (the DNG SDK rule). Match that scale
-        // at As Shot when a channel of `m.wb` is below 1 (such as linear raw
-        // DNGs and Sony YCbCr small RAWs whose residual WB sits around 1).
-        let scale = if !m.monochrome && values.is_some() {
-            let least = m.wb.into_iter().fold(f32::MAX, f32::min);
-            if least.is_finite() && least > 1e-6 && least < 1. {
-                (1. / least).min(100.)
-            } else {
-                1.
-            }
-        } else {
-            1.
-        };
-        self.wb = [scale; 3];
+        self.wb = Self::as_shot_wb(m, values.is_some());
         self.auto_white_balance = None;
     }
     pub fn sync_white_balance_controls(&mut self, m: &Metadata) {
@@ -1311,6 +1327,13 @@ impl Recipe {
         }
         self.wb = gains;
         self.sync_white_balance_controls(m);
+        if self
+            .color_profile(m)
+            .and_then(|p| p.white_balance(self.temperature, self.tint, m))
+            .is_some()
+        {
+            self.wb = Self::normalize_profile_wb(self.wb, m);
+        }
     }
     pub fn update_wb(&mut self, m: &Metadata) {
         if m.is_rendered() || m.monochrome {
@@ -2530,5 +2553,30 @@ mod tests {
             .map(|c| as_shot.wb[c] * m.wb[c])
             .fold(f32::MAX, f32::min);
         assert!((least - 1.).abs() < 1e-4, "least={least}");
+
+        // Picking a neutral gray pixel with the eyedropper keeps the same
+        // DNG SDK scale instead of darkening back to [1; 3], and picking an
+        // off-neutral color matches `update_wb` at the solved Temp and Tint.
+        for pick in [[1.; 3], [0.8, 1., 1.2]] {
+            let mut picked = as_shot.clone();
+            picked.pick_white_balance(pick, &m);
+            let mut from_controls = picked.clone();
+            from_controls.update_wb(&m);
+            for c in 0..3 {
+                assert!(
+                    (picked.wb[c] - from_controls.wb[c]).abs() < 1e-3,
+                    "pick {pick:?}: picked {:?} vs controls {:?}",
+                    picked.wb,
+                    from_controls.wb,
+                );
+            }
+            let picked_least = (0..3)
+                .map(|c| picked.wb[c] * m.wb[c])
+                .fold(f32::MAX, f32::min);
+            assert!(
+                (picked_least - 1.).abs() < 1e-4,
+                "pick {pick:?}: least={picked_least}"
+            );
+        }
     }
 }
