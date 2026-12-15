@@ -179,6 +179,23 @@ pub(super) fn in_own_folder(mut settings: ExportSettings, name: &str) -> ExportS
     settings
 }
 
+/// Why `settings` can't be exported with its watermark from `marks`: it
+/// names none there, or a graphic one whose image has gone.
+pub(super) fn watermark_problem(
+    settings: &ExportSettings,
+    marks: &crate::watermark::Watermarks,
+) -> Option<String> {
+    if !settings.watermark {
+        return None;
+    }
+    let name = &settings.watermark_name;
+    match marks.named(name) {
+        None => Some(format!("watermark not found: {name}")),
+        Some(w) if w.image_missing(marks) => Some(format!("watermark image not found: {name}")),
+        Some(_) => None,
+    }
+}
+
 /// The height of the sidebar's buttons and name field.
 const BUTTON: f32 = size::FIELD;
 
@@ -1526,22 +1543,8 @@ impl Editor {
                 .map_err(|e| format!("Export preset “{label}”: {e}"))?;
             // Checked here, before any tab starts, as rendering would stop
             // on it only once this tab's turn came.
-            if settings.watermark {
-                match watermarks.named(&settings.watermark_name) {
-                    None => {
-                        return Err(format!(
-                            "Export preset “{label}”: watermark not found: {}",
-                            settings.watermark_name
-                        ));
-                    }
-                    Some(w) if w.image_missing(&watermarks) => {
-                        return Err(format!(
-                            "Export preset “{label}”: watermark image not found: {}",
-                            settings.watermark_name
-                        ));
-                    }
-                    Some(_) => {}
-                }
+            if let Some(why) = watermark_problem(&settings, &watermarks) {
+                return Err(format!("Export preset “{label}”: {why}"));
             }
             let subfolder = use_subfolders.then(|| match &tab {
                 TabId::Custom => custom_folder.clone(),

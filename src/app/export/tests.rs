@@ -2749,6 +2749,44 @@ fn switching_tabs_preserves_unsaved_edits_and_revert_restores_disk() -> anyhow::
     Ok(())
 }
 
+/// A checked tab's watermark is checked before a batch starts: one not
+/// saved, and a graphic one whose image has gone, each stop it.
+#[test]
+fn a_watermark_that_cant_be_drawn_is_found_before_a_batch() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let marks = crate::watermark::Watermarks::in_data_dir(dir.path());
+    let marks_dir = marks.dir().expect("a watermarks folder");
+    std::fs::create_dir_all(marks_dir)?;
+    let logo = crate::watermark::Watermark {
+        name: "Logo".into(),
+        style: crate::watermark::Style::Graphic,
+        image: Some("logo.png".into()),
+        ..Default::default()
+    };
+    std::fs::write(marks_dir.join("Logo.json"), serde_json::to_string(&logo)?)?;
+    let with = |name: &str| ExportSettings {
+        watermark: true,
+        watermark_name: name.into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        presets::watermark_problem(&ExportSettings::default(), &marks),
+        None
+    );
+    assert_eq!(
+        presets::watermark_problem(&with("Nobody's"), &marks).as_deref(),
+        Some("watermark not found: Nobody's")
+    );
+    assert_eq!(
+        presets::watermark_problem(&with("Logo"), &marks).as_deref(),
+        Some("watermark image not found: Logo")
+    );
+    std::fs::create_dir_all(marks_dir.join("images"))?;
+    std::fs::write(marks_dir.join("images/logo.png"), b"")?;
+    assert_eq!(presets::watermark_problem(&with("Logo"), &marks), None);
+    Ok(())
+}
+
 /// Regression tests for review findings: disambiguated Custom tab label,
 /// missing watermark validation before batch start, case-only rename conflict
 /// protection, unreadable-dir rename preservation, and `Existing::Ask` between
@@ -2803,29 +2841,6 @@ fn export_presets_handle_custom_label_watermarks_renames_and_same_folder_ask() -
             && e.exports.pending.is_none()
             && e.exports.presets.later.is_empty()
     );
-
-    // Nor when a graphic watermark's image has gone.
-    let marks = e.watermarks();
-    let logo = crate::watermark::Watermark {
-        name: "Logo".into(),
-        style: crate::watermark::Style::Graphic,
-        image: Some("logo.png".into()),
-        ..Default::default()
-    };
-    let marks_dir = marks.dir().expect("a watermarks folder");
-    std::fs::create_dir_all(marks_dir)?;
-    std::fs::write(marks_dir.join("Logo.json"), serde_json::to_string(&logo)?)?;
-    e.exports.draft.watermark_name = "Logo".into();
-    e.exports.presets.ticked = [
-        presets::TabId::Custom,
-        presets::TabId::Preset("Valid".into()),
-    ]
-    .into();
-    let err = e
-        .export_ticked()
-        .expect_err("a missing watermark image should reject the batch");
-    assert!(err.contains("watermark image not found"), "got: {err}");
-    assert!(e.exports.queued.is_empty() && e.exports.presets.later.is_empty());
 
     // Two checked JPEG presets targeting the same empty folder with batch
     // subfolders off and `Existing::Ask`: the first queues `a.jpg` and the
