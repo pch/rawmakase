@@ -1943,6 +1943,15 @@ fn a_file_goes_to_the_destination_before_the_export_ends_and_is_held_until_then(
     answered(&mut e, &id, Step::File(0)).unwrap();
     // Its files and the one still planned are held from a later export.
     assert_eq!(e.delivery_holds(&targets[1]), Some("Index File"));
+    // In a folder not made yet, spelled in other case too: a case-insensitive
+    // volume makes the two one folder once the first export creates it.
+    let later = dir.path().join("later");
+    let planned = [later.join("Web/a.tif"), later.join("Web/b.tif")];
+    e.begin_delivery(&photos, &planned, &chosen).expect("begun");
+    assert_eq!(
+        e.delivery_holds(&later.join("web/b.tif")),
+        Some("Index File")
+    );
     // A real export set to overwrite the held file names its copy apart,
     // though its settings say Overwrite, and the held bytes stay.
     let mut over = settings(&out);

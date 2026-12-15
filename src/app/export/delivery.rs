@@ -150,13 +150,20 @@ impl Editor {
     /// Whether a delivery under way writes to the folder of `path`, and so
     /// may hold a file there a later export would replace: its own files,
     /// and any name it takes while its export runs (a `-2`). Returns the
-    /// destination's name.
+    /// destination's name. Folders are compared without case: before either
+    /// exists, `Web` and `web` are one folder on a case-insensitive volume,
+    /// and on a case-sensitive one holding too much only names files apart.
     pub(super) fn delivery_holds(&self, path: &Path) -> Option<&str> {
-        let folder = same_file(path).parent()?.to_path_buf();
+        let fold = |p: &Path| p.to_string_lossy().to_lowercase();
+        let folder = fold(same_file(path).parent()?);
         self.exports
             .deliveries
             .values()
-            .find(|d| d.paths.iter().any(|p| p.parent() == Some(folder.as_path())))
+            .find(|d| {
+                d.paths
+                    .iter()
+                    .any(|p| p.parent().is_some_and(|p| fold(p) == folder))
+            })
             .map(|d| d.to.name.as_str())
     }
 
