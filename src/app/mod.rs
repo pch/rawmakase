@@ -800,6 +800,9 @@ enum Modal {
     CatalogExported(Box<crate::app::catalog::export_catalog::Exported>),
     /// Photos waiting for the user to confirm Read Metadata from Files.
     ReadMetadata(Vec<PhotoId>),
+    /// The photos Read Metadata from Files left as they were, and those it
+    /// read in part, "path: why".
+    ReadMetadataLeftOut(Vec<String>, Vec<String>),
     /// A folder change waiting for the user's answer.
     FolderQuestion(crate::app::catalog::folder_locations::FolderQuestion),
     /// Find on Disk's review, held while the user decides whether to discard

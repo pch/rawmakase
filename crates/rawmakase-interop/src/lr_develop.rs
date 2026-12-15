@@ -522,6 +522,9 @@ fn convert_preset(
         crate::xmp::FITTED_PROFILE_KEY,
     ];
     let lensfun: Vec<&str> = crate::xmp::LENSFUN_KEYS.to_vec();
+    // Every group and key is tried on, and the accepted ones applied to, the
+    // photo's own defaults: worked out once, as they are the same each time.
+    let base = Recipe::with_profiles(m, profiles);
     for (keep_look, keys) in [
         (false, vec!["WhiteBalance", "Temperature", "Tint"]),
         (
@@ -559,13 +562,7 @@ fn convert_preset(
         if p.settings.is_empty() && p.look.is_empty() {
             continue;
         }
-        match p.apply(
-            &Recipe::with_profiles(m, profiles),
-            m,
-            profiles,
-            image,
-            &none,
-        ) {
+        match p.apply(&base, m, profiles, image, &none) {
             Ok(_) => accepted.settings.extend(p.settings),
             Err(e) => {
                 if keep_look {
@@ -575,13 +572,16 @@ fn convert_preset(
             }
         }
     }
+    // Each remaining setting is tried on its own, in a copy of the preset
+    // without its other settings or look.
+    let mut alone = preset.clone();
+    alone.look.clear();
+    alone.settings.clear();
     for (key, value) in &preset.settings {
         if grouped.contains(key) {
             continue;
         }
-        let mut p = preset.clone();
-        p.look.clear();
-        p.settings.clear();
+        let mut p = alone.clone();
         p.settings.insert(key.clone(), value.clone());
         // A tone slider is read with Auto, whose placeholder it may hold.
         if crate::xmp::AUTO_TONE_KEYS.contains(&key.as_str())
@@ -600,20 +600,13 @@ fn convert_preset(
             p.settings
                 .insert("LensProfileEnable".into(), enable.clone());
         }
-        match p.apply(
-            &Recipe::with_profiles(m, profiles),
-            m,
-            profiles,
-            image,
-            &none,
-        ) {
+        match p.apply(&base, m, profiles, image, &none) {
             Ok(_) => {
                 accepted.settings.insert(key.clone(), value.clone());
             }
             Err(e) => warnings.push(e.to_string()),
         }
     }
-    let base = Recipe::with_profiles(m, profiles);
     let mut recipe = accepted.apply(&base, m, profiles, image, &none)?;
     if let Some((asked, used)) = accepted.profile_substitute(m, profiles) {
         warnings.push(format!("{asked} isn't imported; rendered with {used}"));

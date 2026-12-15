@@ -325,6 +325,13 @@ impl History {
         self.label(step);
         self.push(before, current);
     }
+    /// [`Self::set`], as a step even when `target` is the edit as it is: Lightroom
+    /// lists every read of a file's settings, whether or not it changed them.
+    pub fn set_always(&mut self, target: &Recipe, current: &mut Recipe, step: Step) {
+        let before = std::mem::replace(current, target.clone());
+        self.label(step);
+        self.push_step(before, current, true);
+    }
     /// Names the step being made, e.g. by the slider being dragged.
     pub fn label(&mut self, step: Step) {
         self.label = Some(step);
@@ -427,8 +434,12 @@ impl History {
     }
     /// Adds a step without keeping it for the undo log.
     fn push(&mut self, before: Recipe, after: &Recipe) -> bool {
+        self.push_step(before, after, false)
+    }
+    /// [`Self::push`]; with `always`, a step even when nothing changed.
+    fn push_step(&mut self, before: Recipe, after: &Recipe, always: bool) -> bool {
         let label = self.label.take();
-        if before == *after {
+        if before == *after && !always {
             return false;
         }
         let mut step = label.unwrap_or_else(|| describe(&before, after));
@@ -726,6 +737,37 @@ fn mask_step(before: &Recipe, after: &Recipe) -> Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_read_again_unchanged_are_a_step_of_their_own() {
+        let mut current = Recipe {
+            exposure: 0.5,
+            ..Recipe::default()
+        };
+        let mut history = History::restored(
+            SavedHistory {
+                origin: Recipe::default(),
+                steps: vec![SavedStep {
+                    name: "Exposure".into(),
+                    value: "+0.50".into(),
+                    recipe: current.clone(),
+                }],
+                applied: 1,
+            },
+            &current,
+        );
+        let read = current.clone();
+        history.set_always(&read, &mut current, Step::new("From Metadata", ""));
+        let saved = history.saved(&current);
+        let names: Vec<_> = saved.steps.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Exposure", "From Metadata"]);
+        assert_eq!(saved.applied, 2);
+        assert_eq!(saved.steps[1].recipe, read);
+        // Undone, it leaves the edit as it was.
+        assert!(history.undo(&mut current));
+        assert_eq!(current, read);
+        assert_eq!(history.steps().1, 1);
+    }
 
     #[test]
     fn a_point_color_range_step_shows_its_points_in_percent() {

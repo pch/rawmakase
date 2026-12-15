@@ -251,14 +251,7 @@ impl Catalog {
     /// The rasters a write that refers to `ids` has to store or find. A catalog of
     /// a format without raster masks is upgraded as it opens, so none reaches one.
     pub(super) fn assets_of<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Result<Assets> {
-        let mut required: Vec<String> = ids.into_iter().map(str::to_string).collect();
-        required.sort();
-        required.dedup();
-        if required.is_empty() {
-            return Ok(Assets::default());
-        }
-        let unsaved = mask_assets::unsaved(required.iter().map(String::as_str));
-        Ok(Assets { unsaved, required })
+        assets_of(ids)
     }
     /// A reader of this catalog's rasters for the mask asset store. It opens its
     /// own connection the first time one is needed, so it can be called from any
@@ -301,4 +294,16 @@ impl AssetLoader for CatalogAssets {
         data.map(|bytes| Bitmap::decompress(&bytes).map_err(|e| corrupt(&e)))
             .transpose()
     }
+}
+
+/// The mask rasters `ids` name, and which of them aren't saved yet.
+pub(super) fn assets_of<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<Assets> {
+    let mut required: Vec<String> = ids.into_iter().map(str::to_string).collect();
+    required.sort();
+    required.dedup();
+    if required.is_empty() {
+        return Ok(Assets::default());
+    }
+    let unsaved = mask_assets::unsaved(required.iter().map(String::as_str));
+    Ok(Assets { unsaved, required })
 }
