@@ -2,12 +2,17 @@
 //! catalog's setting on and the models installed, the photos' faces are found in
 //! the background and grouped on a thread of their own
 //! ([`rawmakase_app::app::library::people`]), and shown in the People view
-//! ([`view`]) and over the Loupe ([`boxes`]). Naming, confirming, rejecting, merging
+//! ([`view`]) and over the Loupe ([`boxes`]), and the magnifier shows their eyes
+//! ([`eyes`]). Naming, confirming, rejecting, merging
 //! and removing people are each one step for Undo
 //! ([`rawmakase_app::app::library::people::PeopleCommand`]).
 mod boxes;
 mod crops;
+mod eyes;
+pub(in crate::app) mod placing;
 mod view;
+
+pub(in crate::app) use eyes::Shows;
 
 use super::{LibraryCore, LibraryHost, LibraryUi};
 use crate::catalog::StoredFace;
@@ -25,6 +30,9 @@ pub(in crate::app::library) struct PeopleUi {
     pub(in crate::app::library) show_boxes: bool,
     /// The faces' cut-outs, made on a thread of their own.
     crops: Option<crops::Crops>,
+    /// The geometry of the edits the Library's views show rendered, which
+    /// Track Eyes places faces through, worked out on a thread of its own.
+    placing: Option<placing::Placing>,
 }
 
 impl LibraryUi {
@@ -50,6 +58,14 @@ impl PeopleUi {
         }
         if retry {
             self.crops.as_mut().map(crops::Crops::retry);
+        }
+    }
+
+    /// The file at `path` was saved again: the geometry Track Eyes placed its
+    /// renders' faces through is worked out again from it.
+    pub(in crate::app::library) fn renew(&mut self, path: &std::path::Path) {
+        if let Some(placing) = self.placing.as_mut() {
+            placing.renew(path);
         }
     }
 }
@@ -118,6 +134,9 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         let mut stopping = self.core.close_people();
         if let Some(crops) = self.ui.people.crops.take() {
             stopping.push(crate::app::task::Stopping::new(crops.stop()));
+        }
+        if let Some(mut placing) = self.ui.people.placing.take() {
+            stopping.push(placing.stop());
         }
         stopping
     }

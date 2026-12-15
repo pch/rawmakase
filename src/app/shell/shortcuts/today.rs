@@ -19,6 +19,7 @@ pub(super) const LIBRARY: &[Shortcut] = &[
     ("Cmd+L", "Turn the filters off / on"),
     ("Cmd+F", "Search in the Library"),
     ("J", "Cycle the grid cell style"),
+    ("Shift+Z", "Magnifier over the thumbnails and the filmstrip"),
     ("Delete", "Move to Trash, or remove from the catalog"),
     ("Alt+Delete", "Remove from the catalog"),
     ("Cmd+Alt+Shift+Delete", "Move to Trash"),
@@ -60,6 +61,10 @@ pub(super) const COMPARE: &[Shortcut] = &[
         "Toggle zoom / fit (both while focus is linked)",
     ),
     ("drag", "Pan"),
+    (
+        "Shift+Z",
+        "Magnifier over both photos while focus is linked; wheel: magnification",
+    ),
     ("G / Esc", "Back to the grid"),
 ];
 pub(super) const SURVEY: &[Shortcut] = &[
@@ -67,6 +72,7 @@ pub(super) const SURVEY: &[Shortcut] = &[
     ("Arrows", "Move the active photo"),
     ("click", "Make a photo active for rating keys"),
     ("Cmd+click", "Take a photo out"),
+    ("Shift+Z", "Magnifier over the photos; wheel: magnification"),
     ("G / Esc", "Back to the grid"),
 ];
 pub(super) const RATING: &[Shortcut] = &[

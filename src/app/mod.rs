@@ -567,6 +567,9 @@ impl Editor {
                 // The level the view last drew at, so the first frame doesn't
                 // take the restored level for a change and render again.
                 zoom_key: (zoom.on, zoom.level),
+                magnifier: crate::app::view::magnifier::Magnifier::from_session(
+                    &session.magnifier_modes,
+                ),
                 minimap: crate::app::view::minimap::Minimap::in_corner(
                     crate::app::view::minimap::Corner::from_key(session.minimap_corner.as_deref()),
                 ),
@@ -718,6 +721,7 @@ impl Editor {
                 look_list: self.core.looks.view == crate::app::presets::PresetView::List,
                 backdrop: self.view.backdrop.key().map(str::to_owned),
                 minimap_corner: Some(self.view.minimap.corner.key().into()),
+                magnifier_modes: self.view.magnifier.to_session(),
                 crop_guides: crate::app::develop::tools::crop_tool::guides_to_session(
                     self.view.crop_guides,
                 ),

@@ -102,7 +102,7 @@ pub(in crate::app) fn zoom_slider(
             ui.id().with("zoom-track"),
             Sense::click_and_drag(),
         )
-        .on_hover_text("Zoom · Cmd+1 fits, Cmd+0 is 100%");
+        .on_hover_text("Zoom · Double-click or Cmd+1 fits, Cmd+0 is 100%");
     let mut chosen = None;
     if out.clicked() {
         chosen = Some(ZoomChoice::Moved(stepped(current, fit, false)));
@@ -131,6 +131,20 @@ pub(in crate::app) fn zoom_slider(
                 from_t(t)
             },
         ));
+    }
+    // A double-click returns to Fit, as it returns other sliders to their
+    // default. Its second click also counts as a click on the track, so this
+    // comes after the click handling above and replaces that choice. Its first
+    // click has already moved the zoom, so each click keeps the click-to-zoom
+    // level from before it, for a double-click to put back.
+    let before_click = drag.id.with("before-click");
+    if drag.double_clicked() {
+        let level = ui
+            .data(|d| d.get_temp::<f32>(before_click))
+            .unwrap_or_else(|| zoom.saved_level());
+        chosen = Some(ZoomChoice::Refit(level));
+    } else if drag.clicked() {
+        ui.data_mut(|d| d.insert_temp(before_click, zoom.saved_level()));
     }
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&menu));
     let menu_hovered = menu.hovered() || open;
@@ -578,5 +592,72 @@ mod tests {
         // Clicking the minus button at Fit steps below Fit.
         let minus = click_at(16., Zoom::default()).expect("minus from fit");
         assert!((minus.level() - fit / std::f32::consts::SQRT_2).abs() < 1e-4);
+    }
+
+    /// Double-clicking the zoom slider's track returns to Fit, as a double-click
+    /// returns other sliders to their default, wherever on the track it lands,
+    /// and leaves the click-to-zoom level as it was before the first click.
+    #[test]
+    fn a_double_click_on_the_zoom_slider_fits() {
+        use super::{Zoom, ZoomChoice, zoom_slider};
+        use eframe::egui::{self, Pos2, Rect, Vec2};
+        let fit = 0.25;
+        // Near the right end of the track, far from Fit's tick (see the track
+        // geometry in the test above).
+        let at = Pos2::new(140., 16.);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let double_click = |mut zoom: Zoom| {
+            let ctx = egui::Context::default();
+            let mut last = None;
+            for events in [
+                vec![],
+                vec![egui::Event::PointerMoved(at), button(true)],
+                vec![button(false)],
+                vec![button(true)],
+                vec![button(false)],
+            ] {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300., 64.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        // Applied as the toolbar applies it, so the second
+                        // click sees what the first one did.
+                        match zoom_slider(ui, zoom, Some(fit), 236., 32.) {
+                            Some(c @ ZoomChoice::Moved(level)) => {
+                                zoom.set_transient(level, fit);
+                                last = Some(c);
+                            }
+                            Some(c @ ZoomChoice::Picked(level)) => {
+                                zoom.set(level);
+                                last = Some(c);
+                            }
+                            Some(c @ ZoomChoice::Refit(level)) => {
+                                zoom.fit_keeping(level);
+                                last = Some(c);
+                            }
+                            None => {}
+                        }
+                    },
+                );
+                out.textures_delta.clear();
+            }
+            (last, zoom)
+        };
+        let mut zoomed = Zoom::from_session(Some(2.));
+        zoomed.on = true;
+        for start in [Zoom::from_session(Some(2.)), zoomed] {
+            let (last, end) = double_click(start);
+            assert_eq!(last, Some(ZoomChoice::Refit(2.)), "from {start:?}");
+            assert!(!end.on, "from {start:?}");
+            assert_eq!(end.saved_level(), 2., "from {start:?}");
+        }
     }
 }

@@ -86,7 +86,7 @@ fn group_of(command: &Command, bindings: &[&Binding]) -> &'static str {
     }
     match bindings.first().map(|b| b.context) {
         Some(Context::Library | Context::Grid) => "Library grid",
-        Some(Context::Loupe | Context::LoupeZoom) => "Loupe",
+        Some(Context::Loupe | Context::LoupeZoom | Context::PhotoViews) => "Loupe",
         Some(Context::Compare) => "Compare",
         Some(Context::Survey) => "Survey",
         Some(Context::People) => "People",
@@ -107,6 +107,7 @@ fn place(context: Context) -> &'static str {
         Context::Survey => "Survey",
         Context::People => "the People view",
         Context::LoupeZoom => "the Loupe and Develop",
+        Context::PhotoViews => "the Library's photos and Develop",
         Context::Develop => "Develop",
         Context::SliderKeys => "Slider Keys",
         Context::Tool(Tool::Crop) => "Crop",

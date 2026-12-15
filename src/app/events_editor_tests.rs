@@ -459,11 +459,20 @@ fn a_failed_magnifier_render_leaves_edit_and_sides_untouched() {
         e.preview.reference.task.id(),
     );
     let (magnifier, _) = e.preview.magnifier.task.start();
+    let (before_magnifier, _) = e.preview.before_magnifier.task.start();
     e.core
         .tx
         .send(Event::Failed {
             id: magnifier,
             task: TaskKind::Render(Pane::Magnifier),
+            error: "Rendering failed".into(),
+        })
+        .unwrap();
+    e.core
+        .tx
+        .send(Event::Failed {
+            id: before_magnifier,
+            task: TaskKind::Render(Pane::BeforeMagnifier),
             error: "Rendering failed".into(),
         })
         .unwrap();
@@ -473,6 +482,8 @@ fn a_failed_magnifier_render_leaves_edit_and_sides_untouched() {
     assert_eq!(e.preview.reference.task.id(), reference);
     assert_eq!(e.preview.magnifier.task.id(), magnifier);
     assert!(!e.preview.magnifier.task.is_running());
+    assert_eq!(e.preview.before_magnifier.task.id(), before_magnifier);
+    assert!(!e.preview.before_magnifier.task.is_running());
 }
 
 /// A failed edit render finishes only the edit task without disturbing Before.

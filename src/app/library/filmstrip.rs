@@ -420,6 +420,17 @@ impl<
             mark,
             response.hovered(),
         );
+        if response.hovered()
+            && let Some(texture) = self.drawn_texture(photo).map(|(t, drawn)| (t.id(), drawn))
+        {
+            self.hover_target(
+                ui,
+                photo,
+                image,
+                texture,
+                super::hover_lens::Under::Filmstrip,
+            );
+        }
         // The badge collapses or expands the stack, as in the grid.
         let mut badge_clicked = false;
         if let Some(place) = photo.stack
@@ -486,9 +497,14 @@ impl<
             return (develop.map(Pick::Develop), edited);
         }
         let context = crate::app::ui::widgets::context_clicked(&response);
-        let clicked = response
-            .on_hover_text(format!("{}{}", photo.filename, cell::copy_suffix(photo)))
-            .clicked();
+        // The lens over the photo leaves out its tip, which would sit beside
+        // it.
+        let response = if self.ui.hover_lens.over(photo.id) {
+            response
+        } else {
+            response.on_hover_text(format!("{}{}", photo.filename, cell::copy_suffix(photo)))
+        };
+        let clicked = response.clicked();
         ((clicked && !context).then_some(Pick::Show(photo.id)), false)
     }
 }

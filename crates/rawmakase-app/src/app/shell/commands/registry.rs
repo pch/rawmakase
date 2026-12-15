@@ -366,8 +366,8 @@ macro_rules! bindings {
 pub mod bindings {
     use super::*;
     use Context::{
-        Compare, Develop, Everywhere, Grid, Library, Loupe, LoupeZoom, People, ShortcutSheet,
-        Survey,
+        Compare, Develop, Everywhere, Grid, Library, Loupe, LoupeZoom, People, PhotoViews,
+        ShortcutSheet, Survey,
     };
 
     const NONE: Mods = Mods::NONE;
@@ -697,7 +697,7 @@ pub mod bindings {
         ZOOM_IN = b("zoom:in", LoupeZoom, &[d(&[Key::Equals, Key::Plus], CMD)]);
         ZOOM_OUT = b("zoom:out", LoupeZoom, &[d(&[Key::Minus], CMD)]);
         ZOOM = b("zoom", LoupeZoom, &[d(&[Key::Z], NONE).once_per_press()]);
-        MAGNIFIER = b("magnifier", LoupeZoom, &[d(&[Key::Z], SHIFT).once_per_press()]);
+        MAGNIFIER = b("magnifier", PhotoViews, &[d(&[Key::Z], SHIFT).once_per_press()]);
 
         // Develop (`Editor::develop_delete_key`, `Editor::develop_shortcuts`).
         DEVELOP_DELETE = b("delete", Develop, &[

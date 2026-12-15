@@ -94,6 +94,8 @@ pub(crate) struct LibraryUi {
     keyword_sets: keyword_sets::KeywordSetPanel,
     loupe: loupe::Loupe,
     compare: compare::Compare,
+    /// The magnifier over Survey's photos, the grid's and the filmstrip's.
+    hover_lens: hover_lens::HoverLens,
     /// What the People view and the Loupe show of finding people.
     people: people::PeopleUi,
     stamps: stage::Stamps,
@@ -124,6 +126,7 @@ impl LibraryUi {
         keyword_sets: &crate::keyword_sets::KeywordSets,
     ) -> Self {
         let compare = compare::Compare::new(wake.clone());
+        let hover_lens = hover_lens::HoverLens::new(wake.clone());
         let loupe = loupe::Loupe::new(wake);
         let mut map = map::Map::new();
         map.keep_tiles_in(libraries.cache_dir.as_deref());
@@ -151,6 +154,7 @@ impl LibraryUi {
             capture_time: None,
             loupe,
             compare,
+            hover_lens,
             people: Default::default(),
             stamps: Default::default(),
             loupe_info: Default::default(),
@@ -182,12 +186,15 @@ impl LibraryUi {
         }
         if let Some(display) = signals.display_changed {
             self.compare.set_display(&display);
+            self.hover_lens.regions.set_display(display.clone());
             self.loupe.set_display(display);
         }
         for path in signals.renewed_files {
             // A file saved again is read again, from its new version, and its
             // 1:1 preview looked up again once rebuilt.
             self.forget_compare_one_to_one();
+            self.hover_lens.forget_one_to_one();
+            self.people.renew(&path);
             self.loupe.renew(&path);
         }
         if signals.gpu_prune_previews {
@@ -195,6 +202,7 @@ impl LibraryUi {
         }
         if signals.one_to_one_stale {
             self.forget_compare_one_to_one();
+            self.hover_lens.forget_one_to_one();
         }
         if signals.gpu_prune_screen {
             self.gpu.prune_screen(&core.screen);
@@ -290,6 +298,18 @@ impl<C: Deref<Target = LibraryCore>, U: Deref<Target = LibraryUi>> LibraryHost<C
     /// The photo's preview: its edit once rendered, else the embedded one.
     pub(super) fn texture(&self, photo: &Photo) -> Option<&egui::TextureHandle> {
         self.ui.gpu.preview_texture(photo, &self.core.cache)
+    }
+
+    /// [`Self::texture`], and whether it is the edit's render or the photo
+    /// as its file holds it, which for a RAW is the camera's preview,
+    /// neither cropped nor turned by the edit.
+    fn drawn_texture(&self, photo: &Photo) -> Option<(&egui::TextureHandle, hover_lens::Drawn)> {
+        let drawn = if self.core.cache.has_edited(photo.id) {
+            hover_lens::Drawn::Edit
+        } else {
+            hover_lens::Drawn::File
+        };
+        self.texture(photo).map(|texture| (texture, drawn))
     }
 
     /// The Library's cached preview for a photo, if one is loaded.
@@ -538,6 +558,9 @@ use rawmakase_app::app::library::filter;
 mod filter_bar;
 use rawmakase_app::app::library::folder_selection;
 mod grid;
+mod hover_lens;
+#[cfg(test)]
+mod hover_lens_tests;
 #[cfg(test)]
 mod import_stacks_tests;
 mod info;
