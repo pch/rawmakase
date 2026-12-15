@@ -169,9 +169,11 @@ impl Inversion {
     }
 
     /// The constants the GPU port reads (`slot::NEGATIVE`): on, black & white, the base's
-    /// log2, the black point in base-2 units, the stretch, the white and the scale.
-    pub(crate) fn gpu(&self) -> [f32; 17] {
-        let mut out = [0.; 17];
+    /// log2, the black point in base-2 units, the stretch, the white and the scale,
+    /// and whether the photo is a rendered file, whose linear values the port renders
+    /// from its pseudo-scene first (`rendered::gpu_tables`).
+    pub(crate) fn gpu(&self) -> [f32; 18] {
+        let mut out = [0.; 18];
         out[0] = 1.;
         out[1] = self.black_white as u8 as f32;
         out[2..5].copy_from_slice(&self.log_base);
@@ -179,13 +181,8 @@ impl Inversion {
         out[8..11].copy_from_slice(&self.stretch);
         out[11..14].copy_from_slice(&self.white);
         out[14..17].copy_from_slice(&self.scale);
+        out[17] = self.rendered as u8 as f32;
         out
-    }
-
-    /// Whether the GPU port renders this conversion: a RAW's, not a rendered file's,
-    /// whose linear values the port doesn't reconstruct.
-    pub(crate) fn on_gpu(&self) -> bool {
-        !self.rendered
     }
 
     #[inline]

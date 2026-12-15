@@ -807,12 +807,23 @@ impl Editor {
             // Reading metadata can bring in the reference photo's Lightroom edit.
             self.load_reference();
         }
+        // The files a read left as they were are listed once nothing else is
+        // asked, and stay until the user closes the list.
+        if self.modal.is_none()
+            && let Some(library) = &mut self.core.library
+        {
+            let (left, partial) = library.take_reread_left_out();
+            if !left.is_empty() || !partial.is_empty() {
+                self.modal = Some(crate::app::Modal::ReadMetadataLeftOut(left, partial));
+            }
+        }
         self.remove_copy_window(&ctx);
         self.remove_folder_window(&ctx);
         self.catalog_exported_window(&ctx);
         self.folder_sync_window(&ctx);
         self.discard_for_find_window(&ctx);
         self.read_metadata_window(&ctx);
+        self.read_metadata_left_out_window(&ctx);
         self.merge_hdr_window(&ctx);
         self.merge_pano_window(&ctx);
         self.edit_in_window(&ctx);

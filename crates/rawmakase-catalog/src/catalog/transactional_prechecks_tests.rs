@@ -787,3 +787,202 @@ fn add_folder_and_remove_folders_serialize_with_concurrent_writer() -> Result<()
     assert_eq!(result?.len(), 1);
     Ok(())
 }
+
+/// A read's write takes the write lock before it checks each photo's edit:
+/// another window saving a photo in between makes that photo skipped and
+/// listed, not the whole read fail on a stale snapshot.
+#[test]
+fn read_metadata_edits_serialize_with_concurrent_writer() -> Result<()> {
+    let (_dir, catalog_path, _folder, photos) = catalog(&["a.ARW", "b.ARW"])?;
+    let (a, file_a) = photos[0].clone();
+    let (b, file_b) = photos[1].clone();
+    let source_a = Identity::read(&file_a)?;
+    let cat = Catalog::open(&catalog_path)?;
+    let states: std::collections::HashMap<_, _> =
+        [(a, cat.edit_state(a)?), (b, cat.edit_state(b)?)].into();
+    let (hit_busy, result) = run_against_immediate_blocker(
+        &catalog_path,
+        cat,
+        move |tx| write_edit_in_tx(tx, a, &source_a, 2.5),
+        move |cat| {
+            let sources = [Identity::read(&file_a)?, Identity::read(&file_b)?];
+            let read = recipe(0.5);
+            let export = ExportOptions::default();
+            let edits: Vec<_> = [(a, &file_a), (b, &file_b)]
+                .into_iter()
+                .zip(&sources)
+                .map(|((id, file), source)| EditToSave {
+                    id,
+                    original: file.into(),
+                    source,
+                    recipe: &read,
+                    export: &export,
+                    history: HistoryUpdate::Keep,
+                })
+                .collect();
+            let reads = vec![
+                (a, file_a.clone(), FileMetadata::default()),
+                (b, file_b.clone(), FileMetadata::default()),
+            ];
+            cat.apply_file_metadata_with_edits(
+                &reads,
+                &[],
+                Merge::Overwrite,
+                None,
+                edits
+                    .iter()
+                    .map(crate::catalog::PreparedEdit::new)
+                    .collect::<Result<_>>()?,
+                &states,
+            )
+        },
+    )?;
+    assert!(
+        hit_busy,
+        "the read's write must wait for the lock: {:?}",
+        result.as_ref().err()
+    );
+    let written = result?;
+    assert_eq!(written.report.changed, [photos[0].1.clone()]);
+    assert_eq!(written.changed, [a]);
+    let check = Catalog::open(&catalog_path)?;
+    let exposure = |id, file: &Path| -> Result<f32> {
+        Ok(check.load_edit(id, file)?.unwrap().recipe.exposure)
+    };
+    assert_eq!(exposure(a, &photos[0].1)?, 2.5);
+    assert_eq!(exposure(b, &photos[1].1)?, 0.5);
+    Ok(())
+}
+
+/// Undo of a read takes the write lock before it checks each photo's edit:
+/// another window saving the photo in between keeps that edit, and the Undo
+/// doesn't fail on a lock it can't upgrade.
+#[test]
+fn undoing_a_read_serializes_with_concurrent_writer() -> Result<()> {
+    let (_dir, catalog_path, _folder, photos) = catalog(&["a.ARW"])?;
+    let (a, file_a) = photos[0].clone();
+    let source_a = Identity::read(&file_a)?;
+    let cat = Catalog::open(&catalog_path)?;
+    let values = cat.metadata_snapshot(&[a])?;
+    let before = cat.edit_row_snapshots(&[a])?;
+    // The read's edit, as its write left it.
+    let mut other = Connection::open(&catalog_path)?;
+    let tx = other.transaction()?;
+    write_edit_in_tx(&tx, a, &source_a, 0.5)?;
+    tx.commit()?;
+    let after = cat.edit_row_snapshots(&[a])?;
+    let (hit_busy, result) = run_against_immediate_blocker(
+        &catalog_path,
+        cat,
+        move |tx| write_edit_in_tx(tx, a, &source_a, 2.5),
+        move |cat| cat.restore_metadata_with_edits(&values, &values, &[], &[], &before, &after),
+    )?;
+    assert!(
+        hit_busy,
+        "the Undo must wait for the lock: {:?}",
+        result.as_ref().err()
+    );
+    assert_eq!(result?, [a]);
+    let check = Catalog::open(&catalog_path)?;
+    assert_eq!(check.load_edit(a, &file_a)?.unwrap().recipe.exposure, 2.5);
+    Ok(())
+}
+
+/// A photo whose write ends the whole transaction (a full disk, say) stops
+/// the read: the photos after it are not written outside the transaction.
+#[test]
+fn a_read_whose_transaction_is_lost_writes_nothing_more() -> Result<()> {
+    let (_dir, catalog_path, _folder, photos) = catalog(&["a.ARW", "b.ARW"])?;
+    let (a, file_a) = photos[0].clone();
+    let (b, file_b) = photos[1].clone();
+    let mut cat = Catalog::open(&catalog_path)?;
+    cat.db_for_tests().execute_batch(&format!(
+        "CREATE TEMP TRIGGER lost BEFORE UPDATE ON photos WHEN NEW.id = {}
+         BEGIN SELECT RAISE(ROLLBACK, 'disk full'); END;",
+        a.0
+    ))?;
+    let rated = |rating: i32| FileMetadata {
+        descriptive: crate::xmp::descriptive::Read {
+            rating: Some(rating),
+            ..Default::default()
+        },
+        develop: None,
+    };
+    let reads = vec![(a, file_a, rated(3)), (b, file_b, rated(4))];
+    let written = cat.apply_file_metadata_with_edits(
+        &reads,
+        &[],
+        Merge::Overwrite,
+        None,
+        Vec::new(),
+        &Default::default(),
+    );
+    assert!(written.is_err());
+    let check = Catalog::open(&catalog_path)?;
+    let rating = |id: PhotoId| {
+        check
+            .photos()
+            .unwrap()
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .rating
+    };
+    assert_eq!((rating(a), rating(b)), (0, 0));
+    Ok(())
+}
+
+/// A read gives what it changed of each photo's descriptive metadata as its
+/// write found and left it, the location the camera gave included, and
+/// nothing of a photo it changed only the rating of.
+#[test]
+fn a_read_gives_the_metadata_its_write_changed() -> Result<()> {
+    let (_dir, catalog_path, _folder, photos) = catalog(&["a.ARW", "b.ARW"])?;
+    let (a, file_a) = photos[0].clone();
+    let (b, file_b) = photos[1].clone();
+    let mut cat = Catalog::open(&catalog_path)?;
+    let read = |read: crate::xmp::descriptive::Read| FileMetadata {
+        descriptive: read,
+        develop: None,
+    };
+    let location = crate::metadata::Location::At {
+        lat: 1.,
+        lon: 2.,
+        alt: None,
+    };
+    let written = cat.apply_file_metadata_with_edits(
+        &[
+            (
+                a,
+                file_a,
+                read(crate::xmp::descriptive::Read {
+                    rating: Some(3),
+                    ..Default::default()
+                }),
+            ),
+            (
+                b,
+                file_b,
+                read(crate::xmp::descriptive::Read {
+                    title: Some(crate::metadata::Value::Set(crate::metadata::LangAlt::new(
+                        "Harbour",
+                    ))),
+                    ..Default::default()
+                }),
+            ),
+        ],
+        &[(b, location.clone())],
+        Merge::Overwrite,
+        None,
+        Vec::new(),
+        &Default::default(),
+    )?;
+    assert_eq!(written.metadata.len(), 1);
+    let (before, after) = &written.metadata[0];
+    assert_eq!(before.photo, b);
+    assert_eq!(before.descriptive.title, None);
+    assert!(after.descriptive.title.is_some());
+    assert_eq!(after.descriptive.location, Some(location));
+    assert_eq!(&cat.metadata_snapshot(&[b])?[0], after);
+    Ok(())
+}

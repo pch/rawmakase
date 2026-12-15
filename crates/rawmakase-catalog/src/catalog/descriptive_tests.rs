@@ -555,3 +555,23 @@ fn undoing_another_field_keeps_a_note_written_since() -> Result<()> {
     assert_eq!(cat.note(ids[0])?, "Written elsewhere");
     Ok(())
 }
+
+/// Undo puts back only the fields its change made: a keyword, caption or
+/// note given since, by another window say, stays.
+#[test]
+fn undo_leaves_fields_its_change_left_alone() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog(1)?;
+    let before = cat.metadata_snapshot(&ids)?;
+    cat.set_text(&ids, TextField::Title, "Harbour")?;
+    let after = cat.metadata_snapshot(&ids)?;
+    cat.add_keywords(&ids, &[vec!["Later".to_string()]])?;
+    cat.set_text(&ids, TextField::Caption, "Later")?;
+    cat.restore_metadata(&before, &after)?;
+    assert_eq!(cat.descriptive(ids[0])?.title, None);
+    assert_eq!(cat.descriptive(ids[0])?.caption, set("Later"));
+    assert_eq!(cat.metadata_snapshot(&ids)?[0].keywords.len(), 1);
+    // With no other side, everything goes back.
+    cat.restore_metadata(&before, &[])?;
+    assert_eq!(cat.metadata_snapshot(&ids)?, before);
+    Ok(())
+}

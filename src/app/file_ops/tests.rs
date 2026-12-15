@@ -398,11 +398,11 @@ fn rated_sidecar(rating: u8) -> String {
 fn a_file_operation_stops_read_metadata_from_files() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     std::fs::write(d.path().join("photos/a.RAF.xmp"), rated_sidecar(5))?;
-    e.core
-        .library
-        .as_mut()
-        .unwrap()
-        .read_metadata_from_files(&[ids[0]])?;
+    e.core.library.as_mut().unwrap().read_metadata_from_files(
+        &[ids[0]],
+        Default::default(),
+        Default::default(),
+    )?;
     e.request_photo_removal(vec![ids[1]]);
     assert!(
         e.core
@@ -440,7 +440,7 @@ fn what_files_said_before_the_catalog_was_read_again_is_dropped() -> anyhow::Res
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
     std::fs::write(d.path().join("photos/a.RAF.xmp"), rated_sidecar(5))?;
     let library = e.core.library.as_mut().unwrap();
-    library.read_metadata_from_files(&[ids[0]])?;
+    library.read_metadata_from_files(&[ids[0]], Default::default(), Default::default())?;
     // Another change read the catalog again meanwhile.
     library.refresh()?;
     let until = Instant::now() + Duration::from_secs(10);

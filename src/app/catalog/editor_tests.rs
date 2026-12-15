@@ -1004,7 +1004,7 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
         .library
         .as_mut()
         .unwrap()
-        .read_metadata_from_files(&[photo.id])?;
+        .read_metadata_from_files(&[photo.id], Default::default(), Default::default())?;
 
     // Drive frames until Read Metadata from Files completes and reopens Develop.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -1041,8 +1041,8 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
     wait_open(&mut editor, &ctx);
     assert_eq!(editor.core.document.edit.recipe().exposure, 0.75);
 
-    // An unsaved Develop edit made before Read Metadata from Files commits is
-    // flushed first so Undo restores that edit instead of losing it.
+    // An unsaved Develop edit made before Read Metadata from Files starts is
+    // saved first, so the read steps over it and Undo restores it.
     editor.core.document.edit.setup_mut().exposure = -0.5;
     editor.core.document.edit.save_state_mut().mark_changed();
     std::fs::write(
@@ -1056,12 +1056,7 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
             </rdf:RDF>
         </x:xmpmeta>"#,
     )?;
-    editor
-        .core
-        .library
-        .as_mut()
-        .unwrap()
-        .read_metadata_from_files(&[photo.id])?;
+    editor.read_metadata(&[photo.id]);
     // A modal file dialog (`ChoosingFile`) defers committing the ready reread
     // until the dialog closes so `reopen_synced` -> `load_raw` succeeds.
     assert!(editor.core.activity.begin_dialog());
@@ -1117,4 +1112,51 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
     wait_open(&mut editor, &ctx);
     assert_eq!(editor.core.document.edit.recipe().exposure, -0.5);
     Ok(())
+}
+
+/// The list of photos a Read Metadata from Files left, for
+/// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]): a few of each kind, and
+/// a long list with long paths.
+#[test]
+fn shots_of_the_read_metadata_left_out_list() {
+    let line = |name: &str, why: &str| format!("/Volumes/Photos/2026/Faire/{name}: {why}");
+    let edited = "edited while its file was read; read it again";
+    let few = (
+        vec![
+            line("DSC_0001.NEF", edited),
+            line(
+                "DSC_0002.NEF",
+                "its develop settings can't be used (no camera profile for this camera)",
+            ),
+        ],
+        vec![line(
+            "DSC_0003.NEF",
+            "DSC_0003.xmp: ToneCurvePV2012 could not be read",
+        )],
+    );
+    let many = (
+        (0..300)
+            .map(|n| {
+                format!(
+                    "/Volumes/SanDisk Extreme Pro 55AF Media/Timelapse/2026-12-05 Holiday \
+                     Faire, Main Street at dusk/DSC_{n:04}.NEF: {edited}"
+                )
+            })
+            .collect(),
+        Vec::new(),
+    );
+    for (name, (left, partial)) in [
+        ("read-metadata-left-out", few),
+        ("read-metadata-left-out-many", many),
+    ] {
+        crate::app::ui::shots::shot(
+            name,
+            egui::Vec2::new(900., 600.),
+            |e, _| {
+                e.onboarding.visible = false;
+                e.modal = Some(Modal::ReadMetadataLeftOut(left, partial));
+            },
+            |e, ctx| e.read_metadata_left_out_window(ctx),
+        );
+    }
 }

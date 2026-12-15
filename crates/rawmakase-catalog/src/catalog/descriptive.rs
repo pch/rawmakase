@@ -219,25 +219,7 @@ impl Catalog {
     /// What `restore_metadata` needs to put these photos back as they are.
     pub fn metadata_snapshot(&self, ids: &[PhotoId]) -> Result<Vec<MetadataSnapshot>> {
         ids.iter()
-            .map(|id| {
-                Ok(MetadataSnapshot {
-                    photo: *id,
-                    descriptive: read(&self.db, *id)?,
-                    keywords: self.db.read(
-                        sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
-                        &[id],
-                    )?,
-                    given: self.db.read(
-                        sql!("SELECT keyword FROM face_keywords WHERE photo=?"),
-                        &[id],
-                    )?,
-                    captured: self
-                        .db
-                        .read_optional(sql!("SELECT captured FROM photos WHERE id=?"), &[id])?
-                        .context("Unknown photo")?,
-                    note: note(&self.db, *id)?,
-                })
-            })
+            .map(|id| metadata_snapshot(&self.db, *id))
             .collect()
     }
     /// Snapshots `ids`' raw edit rows (`recipe`, `local_edits`,
@@ -263,18 +245,32 @@ impl Catalog {
         snapshots: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
     ) -> Result<()> {
-        self.restore_metadata_with_edits(snapshots, other, &[])
+        self.restore_metadata_with_edits(snapshots, other, &[], &[], &[], &[])
+            .map(|_| ())
     }
     /// [`Self::restore_metadata`], also restoring `edits` in the same
     /// transaction when Read Metadata from Files replaced photos' develop
-    /// settings.
+    /// settings: each only while the photo's settings are still its side in
+    /// `expected` (the change's other side), so an edit saved since stays.
+    /// When and how they were saved, and History, are not compared: a local
+    /// edit undone and saved again leaves the read's settings. Also sets
+    /// `ratings`: of each photo with a side in `ratings_other`, only the
+    /// fields the two sides differ in, so a field changed only since stays.
+    /// Returns the photos whose edits were left.
     pub fn restore_metadata_with_edits(
         &mut self,
         snapshots: &[MetadataSnapshot],
         other: &[MetadataSnapshot],
+        ratings: &[super::Ratings],
+        ratings_other: &[super::Ratings],
         edits: &[super::edit_rows::EditRowSnapshot],
-    ) -> Result<()> {
-        self.db.write(|w| {
+        expected: &[super::edit_rows::EditRowSnapshot],
+    ) -> Result<Vec<PhotoId>> {
+        // The lock is taken first: each photo's edit is checked before it is
+        // put back, and another writer must wait rather than fail the Undo.
+        let sides: HashMap<PhotoId, &MetadataSnapshot> =
+            other.iter().map(|o| (o.photo, o)).collect();
+        self.db.write_immediate(|w| {
             for s in snapshots {
                 let now = read(w, s.photo)?;
                 let mut now_keywords: Vec<i64> = w.read(
@@ -286,17 +282,47 @@ impl Catalog {
                 target_keywords.sort_unstable();
                 target_keywords.dedup();
 
-                // The time it sorts by goes back only with its capture override:
-                // one filled in from the file since stays.
-                let capture_changed = now.capture != s.descriptive.capture;
+                // A field the change left alone stays as it is now, so one
+                // changed elsewhere since isn't undone: a location the camera's
+                // EXIF gave in the background, a keyword added.
+                let side = sides.get(&s.photo);
+                let kept = |same: fn(&MetadataSnapshot, &MetadataSnapshot) -> bool| {
+                    side.is_some_and(|o| same(o, s))
+                };
                 let mut restored = s.descriptive.clone();
-                let location_kept = other
-                    .iter()
-                    .find(|o| o.photo == s.photo)
-                    .is_some_and(|o| o.descriptive.location == s.descriptive.location);
-                if location_kept {
+                if kept(|o, s| o.descriptive.title == s.descriptive.title) {
+                    restored.title = now.title.clone();
+                }
+                if kept(|o, s| o.descriptive.caption == s.descriptive.caption) {
+                    restored.caption = now.caption.clone();
+                }
+                if kept(|o, s| o.descriptive.copyright == s.descriptive.copyright) {
+                    restored.copyright = now.copyright.clone();
+                }
+                if kept(|o, s| o.descriptive.creator == s.descriptive.creator) {
+                    restored.creator = now.creator.clone();
+                }
+                if kept(|o, s| o.descriptive.capture == s.descriptive.capture) {
+                    restored.capture = now.capture.clone();
+                }
+                if kept(|o, s| o.descriptive.location == s.descriptive.location) {
                     restored.location = now.location.clone();
                 }
+                let keywords_kept = kept(|o, s| {
+                    let mut a = o.keywords.clone();
+                    let mut b = s.keywords.clone();
+                    a.sort_unstable();
+                    a.dedup();
+                    b.sort_unstable();
+                    b.dedup();
+                    a == b
+                });
+                if keywords_kept {
+                    target_keywords = now_keywords.clone();
+                }
+                // The time it sorts by goes back only with its capture override:
+                // one filled in from the file since stays.
+                let capture_changed = now.capture != restored.capture;
 
                 let mut mask = SidecarFields::EMPTY;
                 if now.title != restored.title {
@@ -342,10 +368,7 @@ impl Catalog {
                 write(w, s.photo, &restored)?;
                 // As the location: a note the change left alone stays as it
                 // is now, so one written elsewhere since isn't undone.
-                let note_kept = other
-                    .iter()
-                    .find(|o| o.photo == s.photo)
-                    .is_some_and(|o| o.note == s.note);
+                let note_kept = kept(|o, s| o.note == s.note);
                 if !note_kept {
                     write_note(w, s.photo, &s.note)?;
                 }
@@ -357,41 +380,69 @@ impl Catalog {
                 }
                 // Only the difference: a keyword the photo keeps is never taken off
                 // and given again, which would forget that naming gave it.
-                let has: Vec<i64> = w.read(
-                    sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
-                    &[&s.photo],
-                )?;
-                for keyword in has.iter().filter(|k| !s.keywords.contains(k)) {
-                    w.execute(
-                        sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
-                        &[&s.photo, keyword],
+                if !keywords_kept {
+                    let has: Vec<i64> = w.read(
+                        sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
+                        &[&s.photo],
                     )?;
-                }
-                for keyword in &s.keywords {
-                    // Taken off since, its trigger forgot that naming gave it: so it
-                    // is again while a face in the photo (its master's, for a virtual
-                    // copy) is still confirmed as the person it names, as a Keyword
-                    // List change undone puts it back.
-                    if tag_photo(w, s.photo, *keyword)? && s.given.contains(keyword) {
+                    for keyword in has.iter().filter(|k| !s.keywords.contains(k)) {
                         w.execute(
-                            sql!(
-                                "INSERT INTO face_keywords(photo, keyword)
-                                 SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM photos ph
-                                     JOIN faces f ON f.photo = COALESCE(ph.master_id, ph.id)
-                                     JOIN people p ON p.id = f.person
-                                     WHERE ph.id=?1 AND p.keyword=?2 AND f.state='confirmed')
-                                 ON CONFLICT DO NOTHING"
-                            ),
+                            sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
                             &[&s.photo, keyword],
                         )?;
+                    }
+                    for keyword in &s.keywords {
+                        // Taken off since, its trigger forgot that naming gave it: so it
+                        // is again while a face in the photo (its master's, for a virtual
+                        // copy) is still confirmed as the person it names, as a Keyword
+                        // List change undone puts it back.
+                        if tag_photo(w, s.photo, *keyword)? && s.given.contains(keyword) {
+                            w.execute(
+                                sql!(
+                                    "INSERT INTO face_keywords(photo, keyword)
+                                     SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM photos ph
+                                         JOIN faces f ON f.photo = COALESCE(ph.master_id, ph.id)
+                                         JOIN people p ON p.id = f.person
+                                         WHERE ph.id=?1 AND p.keyword=?2 AND f.state='confirmed')
+                                     ON CONFLICT DO NOTHING"
+                                ),
+                                &[&s.photo, keyword],
+                            )?;
+                        }
                     }
                 }
                 super::sidecar::enqueue_if_auto(w, &[s.photo], mask)?;
             }
+            let others: HashMap<PhotoId, &super::Ratings> =
+                ratings_other.iter().map(|o| (o.0, o)).collect();
+            let ratings = ratings
+                .iter()
+                .map(|r| {
+                    let Some(o) = others.get(&r.0) else {
+                        return Ok(r.clone());
+                    };
+                    let now = super::ratings_in(w, r.0)?;
+                    Ok((
+                        r.0,
+                        if r.1 != o.1 { r.1 } else { now.1 },
+                        if r.2 != o.2 { r.2 } else { now.2 },
+                        if r.3 != o.3 { r.3.clone() } else { now.3 },
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            super::set_metadata_in(w, &ratings)?;
+            let mut left = Vec::new();
             for edit in edits {
+                if let Some(expected) = expected.iter().find(|e| e.photo == edit.photo)
+                    && !super::edit_rows::snapshot_edit_rows(&*w, edit.photo)?
+                        .same_settings(expected)
+                {
+                    left.push(edit.photo);
+                    continue;
+                }
                 super::edit_rows::restore_edit_rows(w, edit)?;
             }
-            Ok(())
+            Ok(left)
         })
     }
     /// A photo's keywords, each with its path from the top, by path.
@@ -672,6 +723,26 @@ fn write_note(w: &mut Write<'_>, id: PhotoId, text: &str) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// [`Catalog::metadata_snapshot`] of photo `id`, as `db` has it.
+pub(super) fn metadata_snapshot(db: &impl Reads, id: PhotoId) -> Result<MetadataSnapshot> {
+    Ok(MetadataSnapshot {
+        photo: id,
+        descriptive: read(db, id)?,
+        keywords: db.read(
+            sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
+            &[&id],
+        )?,
+        given: db.read(
+            sql!("SELECT keyword FROM face_keywords WHERE photo=?"),
+            &[&id],
+        )?,
+        captured: db
+            .read_optional(sql!("SELECT captured FROM photos WHERE id=?"), &[&id])?
+            .context("Unknown photo")?,
+        note: note(db, id)?,
+    })
 }
 
 pub(super) fn read(db: &impl Reads, id: PhotoId) -> Result<Descriptive> {
