@@ -36,8 +36,8 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # measured count (+ small cross-platform margin for OS-specific `platform`
 # items) so it acts as a ratchet as internal submodules narrow behind frontend
 # adapters. Raised for the magnifier's zoom reader (`Source`, `Turn`,
-# `Regions::{lens, request_lens, release_lens, reads, lens_unreadable,
-# with_previews, source}`), `Session::magnifier_modes`, and
+# `Regions::{lens, request_lens, release_lens, reads, lens_unreadable}`),
+# `Renderer::clear_pane`, `Session::magnifier_modes`, and
 # `Context::PhotoViews`, which the app reads across the crate boundary.
 APP_ITEM_BUDGET = 4207
 # A path into a crate under the library, as rustdoc prints a re-exported type.

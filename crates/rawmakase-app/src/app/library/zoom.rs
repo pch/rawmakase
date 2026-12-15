@@ -196,11 +196,15 @@ pub struct Regions {
 }
 impl Regions {
     pub fn new(wake: Wake) -> Self {
-        Self::with_previews(wake, crate::catalog_environment::previews().clone())
+        Self::new_with_previews(wake, crate::catalog_environment::previews().clone())
     }
     /// Reading stored 1:1 previews from `cache`, rather than the data
     /// folder's.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_previews(wake: Wake, cache: crate::catalog::preview_cache::Previews) -> Self {
+        Self::new_with_previews(wake, cache)
+    }
+    fn new_with_previews(wake: Wake, cache: crate::catalog::preview_cache::Previews) -> Self {
         let (tx, results) = channel();
         let mut held: Option<Held> = None;
         let worker = Latest::with_lanes(2, move |job: Option<RegionJob>| {
@@ -246,6 +250,7 @@ impl Regions {
         self.asked[Lane::View as usize].pending
     }
     /// Where the regions held, or asked for, are read from.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn source(&self) -> &Source {
         &self.source
     }
