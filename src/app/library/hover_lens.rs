@@ -130,6 +130,9 @@ pub(super) struct HoverLens {
     /// glass points per screen point, which it shows the table at between
     /// photos.
     pub(super) zoom: Option<f32>,
+    /// The pass in which the pointer is on a control over a photo that keeps
+    /// it from the lens, as Survey's ×; see [`super::LibraryHost::withhold_hover_lens`].
+    withheld: Option<u64>,
 }
 
 /// What a view drew for a photo: its edit's render, or the photo as its
@@ -250,6 +253,7 @@ impl HoverLens {
             empty: false,
             table: Vec::new(),
             zoom: None,
+            withheld: None,
         }
     }
     /// Whether the lens that follows the pointer was last drawn with an
@@ -366,6 +370,13 @@ impl<
             under,
         });
     }
+    /// Keeps the lens off the pointer this pass: it is on a control over a
+    /// photo that keeps the pointer, as Survey's ×. The lens that follows
+    /// the pointer stays away, as over the photo itself it would, and Track
+    /// Pointer's parked loupe keeps showing where the pointer last was.
+    pub(super) fn withhold_hover_lens(&mut self, ui: &egui::Ui) {
+        self.ui.hover_lens.withheld = Some(ui.ctx().cumulative_pass_nr());
+    }
     /// Notes `area`, the part of the grid, Survey or the filmstrip in view
     /// this pass, once the view has drawn it, as part of the table the lens
     /// moves over, and as where the lens that follows the pointer stays out
@@ -421,7 +432,8 @@ impl<
         let lens = &mut self.ui.hover_lens;
         let target = lens.target.take().filter(|t| t.pass == pass);
         let room = lens.room.take().filter(|(p, _)| *p == pass);
-        let area = lens.area.take().filter(|(p, _, _)| *p == pass);
+        let withheld = lens.withheld == Some(pass);
+        let area = lens.area.take().filter(|(p, _, _)| *p == pass && !withheld);
         let table: Vec<Table> = std::mem::take(&mut lens.table)
             .into_iter()
             .filter(|(p, _)| *p == pass)
@@ -444,7 +456,8 @@ impl<
             && !magnifier.follows()
         {
             lens.wants = None;
-            self.hover_lens_parked_in(ui, magnifier, target, &cells, &table, room, minimap);
+            let over = area.map(|(_, area, _)| area);
+            self.hover_lens_parked_in(ui, magnifier, target, &cells, &table, over, room, minimap);
             let lib_ui = &mut *self.ui;
             lib_ui.gpu.prune_hover_lens(&lib_ui.hover_lens.regions);
             return;
@@ -541,6 +554,9 @@ impl<
     /// as over prints on a table, the `table` the views drew: past the
     /// photo's edges the photos beside it, and off any photo, or over one
     /// still to be read, the photos near it at the zoom it last showed one.
+    /// Track Pointer follows the pointer onto the table only `over` the
+    /// part of a view that has it ([`Self::note_lens_area`]): not under a
+    /// menu, nor while something is dragged, nor on Survey's ×.
     #[allow(clippy::too_many_arguments)]
     fn hover_lens_parked_in(
         &mut self,
@@ -549,6 +565,7 @@ impl<
         target: Option<Target>,
         cells: &[Target],
         table: &[Table],
+        over: Option<Rect>,
         room: Rect,
         minimap: Corner,
     ) {
@@ -560,22 +577,24 @@ impl<
         let lens = &mut self.ui.hover_lens;
         lens.waits = false;
         // With Track Pointer, the pointer on the table, off the photos and
-        // the loupe, in the view the loupe is in.
+        // the loupe, in the view the loupe is in, where that view has it.
         let on_loupe = |p: egui::Pos2| lens.loupe.is_some_and(|(_, at, _)| at.contains(p));
         let tracked = pointer.filter(|p| {
             magnifier.tracks_pointer()
                 && target.is_none()
                 && room.contains(*p)
-                && table.iter().any(|t| t.area.contains(*p))
+                && over.is_some_and(|over| over.contains(*p))
                 && !on_loupe(*p)
         });
         if lens.active != active {
             lens.active = active;
             lens.kept = active;
+            magnifier.leave_table();
         }
         // The pointer is tracked only on the photo it is noted on: on none,
         // as on Survey's ×, the loupe keeps showing where it last was.
         let pointer_on_photo = target.is_some();
+        let on_grid_photo = target.as_ref().is_some_and(|t| t.under != Under::Filmstrip);
         let shows = match target {
             Some(t) if t.under == Under::Filmstrip => pointer.map(|p| (t, Some(p))),
             _ if magnifier.shows_under_glass() => {
@@ -611,8 +630,11 @@ impl<
             magnifier.track_on_table(ui, at, photo.at);
         }
         // Over no photo, it shows the table where Stay in Place's glass is,
-        // or where Track Pointer's pointer is; else it is empty.
-        let table_aim = match tracked {
+        // or where Track Pointer's pointer is, on the table or on a photo of
+        // the grid or Survey still to be read, whose thumbnail shows there
+        // until its pixels come; else it is empty.
+        let on_unread = pointer.filter(|_| magnifier.tracks_pointer() && on_grid_photo);
+        let table_aim = match tracked.or(on_unread) {
             Some(at) => Some(Some(at)),
             None => magnifier.shows_under_glass().then_some(None),
         };
@@ -835,8 +857,14 @@ impl<
                 return Reading::None;
             }
             // A pixel of it is read first, to learn its size.
-            lens.regions
-                .request_lens(photo.id, &photo.path, &source, [0.5, 0.5], [1, 1]);
+            lens.regions.request_lens(
+                photo.id,
+                &photo.path,
+                &source,
+                [0.5, 0.5],
+                [1, 1],
+                usize::MAX,
+            );
             return Reading::Pending;
         };
         Reading::Ready(Box::new(Read {
@@ -880,11 +908,16 @@ impl<
             (x as f32 + w as f32 / 2.) / full[0] as f32,
             (y as f32 + h as f32 / 2.) / full[1] as f32,
         ];
+        let largest = ctx.input(|i| i.max_texture_side);
         let lib_ui = &mut *self.ui;
-        lib_ui
-            .hover_lens
-            .regions
-            .request_lens(photo.id, &photo.path, source, centre, [w, h]);
+        lib_ui.hover_lens.regions.request_lens(
+            photo.id,
+            &photo.path,
+            source,
+            centre,
+            [w, h],
+            largest,
+        );
         lib_ui.gpu.prune_hover_lens(&lib_ui.hover_lens.regions);
         let lens = &mut lib_ui.hover_lens;
         let [fw, fh] = full.map(|v| v as f32);

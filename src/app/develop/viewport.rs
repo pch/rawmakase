@@ -52,6 +52,9 @@ pub(in crate::app) struct Placeholder {
     pub(in crate::app) shape: Vec2,
     /// Where it is drawn.
     pub(in crate::app) at: Rect,
+    /// The part of `at` the viewport shows: a camera preview of the whole
+    /// frame is cut to the edit's crop, and the view to its pane.
+    pub(in crate::app) seen: Rect,
     /// Whether it is the stored render of the photo's edit
     /// ([`crate::app::develop::state::PreviewState::stand_in`]) rather than the
     /// Library's preview.
@@ -241,6 +244,7 @@ impl Editor {
             texture,
             shape,
             at,
+            seen: at.intersect(area).intersect(ui.clip_rect()),
             stored: self.preview.stand_in.is_some(),
         });
         if let (Some((texture, _)), Some(at)) = (thumb, at) {
@@ -386,11 +390,10 @@ impl Editor {
     pub(in crate::app) fn viewport_ui(&mut self, ui: &mut egui::Ui) -> egui::Response {
         let (whole, response) =
             ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        ui.painter().rect_filled(
-            whole,
-            0.,
-            crate::app::view::backdrop::fill(self.view.backdrop, &theme::palette(ui.ctx())),
-        );
+        let backdrop =
+            crate::app::view::backdrop::fill(self.view.backdrop, &theme::palette(ui.ctx()));
+        ui.painter().rect_filled(whole, 0., backdrop);
+        self.view.magnifier.note_backdrop(ui, whole, backdrop);
         // As in Lightroom, a right click around the photo chooses the backdrop.
         // On the photo too while no tool is open: nothing else takes it there,
         // and the margin alone is a small target.
@@ -651,6 +654,7 @@ impl Editor {
                             texture: texture.id(),
                             shape: texture.size_vec2(),
                             at,
+                            seen: at.intersect(clipped.clip_rect()),
                             stored: false,
                         });
                     }

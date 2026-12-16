@@ -912,7 +912,7 @@ fn the_cue_shows_in_survey_and_not_in_the_grid() -> Result<()> {
     let regions_held = {
         let library = e.library_host().unwrap();
         let regions = &mut library.ui.hover_lens.regions;
-        regions.request_lens(ids[0], &path, &Source::File, [0.5, 0.5], [1, 1]);
+        regions.request_lens(ids[0], &path, &Source::File, [0.5, 0.5], [1, 1], usize::MAX);
         regions.holds()
     };
     assert!(regions_held);
@@ -1108,7 +1108,7 @@ fn the_grid_s_parked_loupe_reads_a_file_given_a_failed_photo_s_id() -> Result<()
     let gone = directory.path().join("gone.jpg");
     std::fs::write(&gone, b"not a jpeg")?;
     let regions = &mut library.ui.hover_lens.regions;
-    regions.request_lens(ids[0], &gone, &Source::File, [0.5, 0.5], [1, 1]);
+    regions.request_lens(ids[0], &gone, &Source::File, [0.5, 0.5], [1, 1], usize::MAX);
     regions.wait();
     assert!(regions.lens_unreadable(ids[0], &gone, &Source::File));
     frames.previews(&mut library);
@@ -1944,5 +1944,165 @@ fn the_following_lens_takes_a_new_level_between_photos() -> Result<()> {
     let zoom = library.ui.hover_lens.zoom.expect("a zoom");
     let want = frames.magnifier.level(scale) / scale;
     assert!((zoom - want).abs() < 1e-3 * want, "{zoom} for {want}");
+    Ok(())
+}
+
+/// Presses the pointer at `from` and drags it to `to`, in steps, without
+/// letting it go.
+fn drag_without_drop(frames: &mut Frames, library: &mut Library, from: egui::Pos2, to: egui::Pos2) {
+    frames.draw(
+        library,
+        from,
+        vec![egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    for k in 1..=10 {
+        frames.frame(library, from.lerp(to, k as f32 / 10.));
+    }
+}
+
+/// Track Pointer's parked loupe in the grid keeps showing where it was while
+/// a photo is dragged, as towards a folder: the pointer off the photos then
+/// carries the drag, not the loupe's aim, nor its crosshair.
+#[test]
+fn the_grid_s_parked_loupe_keeps_its_aim_while_a_photo_is_dragged() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Track);
+    let (_directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg", "c.jpg"], &frames.ctx)?;
+    let ids = ids(&library);
+    frames.previews(&mut library);
+    let cell = frames.cell(ids[1]);
+    frames.settle(&mut library, cell.center());
+    let aimed = |library: &Library| library.ui.hover_lens.aimed.expect("the parked loupe");
+    assert!(aimed(&library).distance(cell.center()) < 1.);
+    let below = cell.center_bottom() + egui::vec2(0., 40.);
+    drag_without_drop(&mut frames, &mut library, cell.center(), below);
+    assert!(frames.ctx.dragged_id().is_some(), "a photo is dragged");
+    assert!(
+        aimed(&library).distance(cell.center()) < 1.,
+        "{:?}",
+        aimed(&library)
+    );
+    let cursor = frames.ctx.output(|o| o.cursor_icon);
+    assert_ne!(cursor, egui::CursorIcon::Crosshair);
+    Ok(())
+}
+
+/// Track Pointer's parked loupe in the grid over a photo it can't read
+/// shows the table at the pointer, the photo's thumbnail there, as it did
+/// in the gap beside it, rather than going empty.
+#[test]
+fn the_grid_s_parked_loupe_shows_the_table_over_an_unread_photo() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Track);
+    let (_directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg"], &frames.ctx)?;
+    let ids = ids(&library);
+    let a = library.photo(ids[0]).unwrap().path.clone();
+    std::fs::write(&a, b"not a jpeg")?;
+    frames.previews(&mut library);
+    frames.settle(&mut library, frames.cell(ids[1]).center());
+    assert!(library.ui.hover_lens.scale.is_some(), "b shown");
+    let over_a = frames.cell(ids[0]).center() + egui::vec2(20., 10.);
+    frames.settle(&mut library, over_a);
+    assert!(
+        library
+            .ui
+            .hover_lens
+            .regions
+            .lens_unreadable(ids[0], &a, &Source::File)
+    );
+    let aimed = library.ui.hover_lens.aimed.expect("the parked loupe");
+    assert!(aimed.distance(over_a) < 1., "{aimed:?}");
+    let shapes = frames.shapes(&mut library, over_a, vec![]);
+    let loupe = library.ui.hover_lens.loupe().expect("the parked loupe");
+    let (centre, radius) = (loupe.center(), loupe.width() / 2. - 11.);
+    let preview = shapes.iter().any(|s| match &s.shape {
+        egui::Shape::Mesh(m) => {
+            m.texture_id != egui::TextureId::default()
+                && m.vertices.len() > 4
+                && m.vertices
+                    .iter()
+                    .all(|v| v.pos.distance(centre) <= radius + 0.5)
+        }
+        _ => false,
+    });
+    assert!(preview, "a's preview on the table in the glass");
+    Ok(())
+}
+
+/// Survey's × keeps the pointer from the magnifier: the lens that follows
+/// the pointer stays away, and Track Pointer's parked loupe keeps showing
+/// the point it last had on the photo.
+#[test]
+fn survey_s_remove_button_keeps_the_pointer_from_the_magnifier() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Track);
+    let (_directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg"], &frames.ctx)?;
+    let ids = ids(&library);
+    frames.previews(&mut library);
+    library.select_all();
+    library.open_survey();
+    frames.frame(&mut library, egui::Pos2::ZERO);
+    let tile = frames
+        .ctx
+        .read_response(egui::Id::new(("library-survey", ids[1])))
+        .expect("a tile")
+        .rect;
+    frames.settle(&mut library, tile.center());
+    let close = frames
+        .ctx
+        .read_response(egui::Id::new(("library-survey-drop", ids[1])))
+        .expect("the × of the hovered tile")
+        .rect;
+    // The last point on the photo, beside its ×.
+    let beside = close.center() - egui::vec2(0., -close.height());
+    frames.settle(&mut library, beside);
+    let aimed = |library: &Library| library.ui.hover_lens.aimed.expect("the parked loupe");
+    let was = aimed(&library);
+    assert!(was.distance(beside) < 1., "{was:?}");
+    frames.settle(&mut library, close.center());
+    assert!(aimed(&library).distance(was) < 1., "{:?}", aimed(&library));
+    assert_ne!(
+        frames.ctx.output(|o| o.cursor_icon),
+        egui::CursorIcon::Crosshair
+    );
+    frames.magnifier.set_mode(Mode::Follow);
+    frames.settle(&mut library, close.center());
+    assert!(library.ui.hover_lens.shown.is_none());
+    assert!(!library.ui.hover_lens.empty_glass(), "no lens over the ×");
+    Ok(())
+}
+
+/// Track Pointer's point on the table, past the photo it showed, is that
+/// photo's: another made active, as a key does with the pointer away from
+/// the grid, shows the last point the pointer had on a photo, not one off
+/// the new photo's edge.
+#[test]
+fn another_photo_made_active_leaves_the_table_point_behind() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Track);
+    let (_directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg", "c.jpg"], &frames.ctx)?;
+    let ids = ids(&library);
+    frames.previews(&mut library);
+    let (b, c) = (frames.cell(ids[1]), frames.cell(ids[2]));
+    frames.settle(&mut library, b.center());
+    frames.settle(&mut library, b.center_bottom() + egui::vec2(0., 40.));
+    // Away from the grid, over the filmstrip, c is made active.
+    let away = egui::pos2(5., 795.);
+    frames.settle(&mut library, away);
+    library.selection.active = Some(ids[2]);
+    frames.settle(&mut library, away);
+    let aimed = library.ui.hover_lens.aimed.expect("the parked loupe");
+    // b's middle, carried to c.
+    let carried = c.min + (b.center() - b.min);
+    assert!(aimed.distance(carried) < 1., "{aimed:?} {carried:?}");
     Ok(())
 }

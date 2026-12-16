@@ -578,11 +578,11 @@ impl<
         }
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-        ui.painter().rect_filled(
-            rect,
-            0.,
-            crate::app::view::backdrop::fill(backdrop, &palette),
-        );
+        let fill = crate::app::view::backdrop::fill(backdrop, &palette);
+        ui.painter().rect_filled(rect, 0., fill);
+        if let Some(m) = magnifier.as_deref_mut() {
+            m.note_backdrop(ui, rect, fill);
+        }
         // A right click anywhere chooses the backdrop, on the photo too, as
         // nothing else takes it there.
         let action = crate::app::view::backdrop::menu(&response, backdrop)
@@ -845,7 +845,15 @@ impl<
                             (x as f32 + w as f32 / 2.) / size[0] as f32,
                             (y as f32 + h as f32 / 2.) / size[1] as f32,
                         ];
-                        regions.request_lens(photo.id, &photo.path, &source, centre, [w, h]);
+                        let largest = ui.ctx().input(|i| i.max_texture_side);
+                        regions.request_lens(
+                            photo.id,
+                            &photo.path,
+                            &source,
+                            centre,
+                            [w, h],
+                            largest,
+                        );
                         gpu.prune_zoom(regions);
                         let [fw, fh] = size.map(|v| v as f32);
                         let reads = regions.reads(photo.id, &photo.path, &source);
@@ -873,7 +881,8 @@ impl<
                             crate::app::view::magnifier::stand_in_size(long, shape)
                         })) =>
                 {
-                    magnifier.stand_in(ui, texture.id(), at, size, rect, minimap, &eyes);
+                    let seen = at.intersect(rect);
+                    magnifier.stand_in(ui, texture.id(), (at, seen), size, rect, minimap, &eyes);
                 }
                 None => {
                     magnifier.wait(ui, rect, minimap, people);
