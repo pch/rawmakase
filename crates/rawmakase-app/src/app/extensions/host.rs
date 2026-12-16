@@ -894,6 +894,10 @@ impl Host {
                 return;
             }
         };
+        self.reload_with_state(store, state);
+    }
+
+    fn reload_with_state(&mut self, store: Store, state: State) {
         let mut found: Vec<Found> = Vec::new();
         for bundled in
             rawmakase_extensions::bundled::discover(BUNDLED, &self.search_dirs).into_iter()
@@ -1447,27 +1451,33 @@ impl Host {
                 && mtimes(&e.dir, e.program.as_deref(), &e.manifest.filters) != e.mtimes
         });
         if changed {
-            // Validate that `extensions.json` can be read before stopping programs
-            // or clearing live folder state; otherwise a transient store-read error
-            // would lose the original watch baseline.
-            let Some(store) = self.store.as_ref() else {
+            // Read `extensions.json` once before stopping programs or clearing
+            // live folder state so a transient store-read error never loses the
+            // original watch baseline or creates a TOCTOU double-read.
+            let Some(store) = self.store.clone() else {
                 return;
             };
-            if let Err(e) = State::read(store.data_dir()) {
-                self.errors.push(e.to_string());
-                return;
-            }
+            let state = match State::read(store.data_dir()) {
+                Ok(state) => state,
+                Err(e) => {
+                    let msg = e.to_string();
+                    if self.errors.last().map(String::as_str) != Some(msg.as_str()) {
+                        self.errors.push(msg);
+                    }
+                    return;
+                }
+            };
             for e in &mut self.extensions {
                 if e.origin == Origin::Developer
                     && mtimes(&e.dir, e.program.as_deref(), &e.manifest.filters) != e.mtimes
                 {
                     Self::end(e, ErrorCode::Cancelled);
                     e.mtimes = mtimes(&e.dir, e.program.as_deref(), &e.manifest.filters);
-                    // Taken for a new extension by `reload`.
+                    // Taken for a new extension by `reload_with_state`.
                     e.dir = PathBuf::new();
                 }
             }
-            self.reload();
+            self.reload_with_state(store, state);
         }
     }
 

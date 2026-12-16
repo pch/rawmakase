@@ -129,9 +129,6 @@ impl FilterHost {
     pub(crate) fn sync_from_extensions(&self, extensions: &[Extension]) -> bool {
         let mut sig = Vec::new();
         for ext in extensions {
-            if ext.manifest.filters.is_empty() && ext.problem.is_none() {
-                continue;
-            }
             let mut times = Vec::with_capacity(ext.manifest.filters.len() * 2 + 1);
             times.push(file_mtime(
                 &ext.dir.join(rawmakase_extensions::protocol::manifest::FILE),
@@ -150,11 +147,13 @@ impl FilterHost {
         }
 
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        let sig_changed = guard.last_signature != sig;
         let has_cached_error = guard.cache.values().any(|c| c.compiled.is_err());
-        if guard.last_signature == sig && !has_cached_error {
+        if !sig_changed && !has_cached_error {
             return false;
         }
         guard.last_signature = sig;
+        let mut retried_changed = false;
 
         // `FilterRegistry::clear` keeps `gpu_disabled` keyed by content_digest, so unchanged
         // digests keep their GPU-disabled state while modified kernels get a new digest and
@@ -220,9 +219,17 @@ impl FilterHost {
                     match cached {
                         Some(res) => res,
                         None => {
+                            let prev_err = guard
+                                .cache
+                                .get(&key)
+                                .and_then(|c| c.compiled.as_ref().err())
+                                .cloned();
                             let res =
                                 CompiledFilter::load_from_dir(&ext_id, &ext_name, spec, &ext.dir)
                                     .map_err(|e| e.to_string());
+                            if res.is_ok() || res.as_ref().err() != prev_err.as_ref() {
+                                retried_changed = true;
+                            }
                             guard.cache.insert(
                                 key.clone(),
                                 CachedEntry {
@@ -266,8 +273,11 @@ impl FilterHost {
 
         guard.cache.retain(|k, _| live_keys.contains(k));
         guard.descriptors = next_descriptors;
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        true
+        let changed = sig_changed || retried_changed;
+        if changed {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+        changed
     }
 
     /// Captures a detached immutable snapshot of the currently loaded filter registry and
@@ -418,7 +428,14 @@ impl FilterHost {
                 photo_affected = true;
                 issues.insert(n.message.clone());
                 if n.kind == FilterNoticeKind::MissingExtension {
-                    missing_exts.insert(n.extension_id.clone());
+                    let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
+                    let ext_missing = matches!(
+                        guard.statuses.get(&n.extension_id),
+                        None | Some(ExtensionStatus::Missing)
+                    );
+                    if ext_missing {
+                        missing_exts.insert(n.extension_id.clone());
+                    }
                 }
             }
             if photo_affected {
@@ -658,10 +675,10 @@ pub fn load_host_from_data_dir(data_dir: &Path) -> FilterHost {
                 extension_name: ext_name.clone(),
             },
         };
+        guard.statuses.insert(id.clone(), status.clone());
         if manifest.filters.is_empty() && !matches!(status, ExtensionStatus::Incompatible { .. }) {
             continue;
         }
-        guard.statuses.insert(id.clone(), status.clone());
         if !matches!(status, ExtensionStatus::Incompatible { .. }) {
             for spec in &manifest.filters {
                 match CompiledFilter::load_from_dir(id, &ext_name, spec, &dir) {
@@ -716,11 +733,10 @@ pub fn load_host_from_data_dir(data_dir: &Path) -> FilterHost {
                 extension_name: ext_name.clone(),
             },
         };
+        guard.statuses.insert(id.clone(), status.clone());
         if manifest.filters.is_empty() && !matches!(status, ExtensionStatus::Incompatible { .. }) {
-            guard.statuses.remove(id);
             continue;
         }
-        guard.statuses.insert(id.clone(), status.clone());
         if !matches!(status, ExtensionStatus::Incompatible { .. }) {
             for spec in &manifest.filters {
                 match CompiledFilter::load_from_dir(id, &ext_name, spec, &dev.path) {
