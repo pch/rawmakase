@@ -474,6 +474,16 @@ impl Editor {
         failed: impl FnOnce(String) -> Done + Send + 'static,
     ) {
         self.extension_page.busy = true;
+        self.spawn_extension_task(work, failed);
+    }
+
+    /// Runs `work` on a background thread reporting [`Event::Extensions`]
+    /// without marking install/update actions busy.
+    pub(in crate::app) fn spawn_extension_task(
+        &mut self,
+        work: impl FnOnce() -> Done + Send + 'static,
+        failed: impl FnOnce(String) -> Done + Send + 'static,
+    ) {
         crate::app::task::spawn(
             self.core.tx.clone(),
             self.core.wake.clone(),
@@ -544,6 +554,17 @@ impl Editor {
                         .core
                         .messages
                         .fail(format!("Updates not checked: {why}")),
+                }
+            }
+            Done::RegistryLoaded(result) => {
+                self.extension_page.registry_busy = false;
+                match result {
+                    Ok(loaded) => {
+                        self.extension_page.registry = super::page::RegistryState::Loaded(loaded);
+                    }
+                    Err(why) => {
+                        self.extension_page.registry = super::page::RegistryState::Failed(why);
+                    }
                 }
             }
         }

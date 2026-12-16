@@ -129,6 +129,8 @@ pub enum Done {
     Inspected(PathBuf, Result<Box<rawmakase_extensions::Manifest>, String>),
     /// Check for Updates finished.
     Checked(Result<Box<rawmakase_extensions::github::Checked>, String>),
+    /// The community (unofficial) extension registry finished loading.
+    RegistryLoaded(Result<rawmakase_extensions::registry::Loaded, String>),
     /// A proposal's worker finished, or panicked.
     Proposed(Box<Finished>),
     /// A read's worker finished, or panicked.

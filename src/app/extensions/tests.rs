@@ -2502,3 +2502,372 @@ fn setting_change_during_handshake_reaches_the_program() {
     let first = result(&outcomes, "Show Settings").unwrap().clone();
     assert_eq!(first, Ok(json!({"step": 1.25})));
 }
+
+fn sample_registry() -> rawmakase_extensions::registry::Registry {
+    let target = rawmakase_extensions::current_target();
+    rawmakase_extensions::registry::Registry {
+        schema: rawmakase_extensions::registry::SCHEMA,
+        generated_at: Some("2026-12-16T10:00:00Z".into()),
+        extensions: vec![
+            rawmakase_extensions::registry::Entry {
+                id: "pro.stanczak.web-gallery".into(),
+                name: "Web Gallery".into(),
+                summary: "Client photo galleries straight from a RAWmakase export: cover, \
+                          masonry grid, lightbox and favorites."
+                    .into(),
+                author: "boredmarcin".into(),
+                repository: "https://github.com/boredmarcin/rawmakase-gallery".into(),
+                license: Some("MIT".into()),
+                contributions: vec!["export-destination".into()],
+                releases: vec![rawmakase_extensions::registry::Release {
+                    version: "0.5.0".into(),
+                    rawmakase: ">=0.9".into(),
+                    api: Some(4),
+                    targets: vec![target.clone()],
+                }],
+            },
+            rawmakase_extensions::registry::Entry {
+                id: "dev.community.tether-watch".into(),
+                name: "Studio Tether & Watched Folder Helper With a Notably Long Name".into(),
+                summary: "Imports arriving camera captures from a watched folder into the open \
+                          catalog automatically."
+                    .into(),
+                author: "studio-tools".into(),
+                repository: "https://github.com/studio-tools/rawmakase-tether".into(),
+                license: Some("Apache-2.0".into()),
+                contributions: vec!["source".into(), "command".into()],
+                releases: vec![rawmakase_extensions::registry::Release {
+                    version: "1.2.0".into(),
+                    rawmakase: ">=99.0".into(),
+                    api: Some(4),
+                    targets: vec![target],
+                }],
+            },
+        ],
+    }
+}
+
+fn node_texts(tree: &egui::accesskit::TreeUpdate) -> Vec<&str> {
+    tree.nodes
+        .iter()
+        .filter_map(|(_, n)| n.label().or_else(|| n.value()))
+        .collect()
+}
+
+fn node_y0(tree: &egui::accesskit::TreeUpdate, text: &str) -> f64 {
+    tree.nodes
+        .iter()
+        .find_map(|(_, n)| {
+            (n.label() == Some(text) || n.value() == Some(text))
+                .then(|| n.bounds().map(|b| b.y0))
+                .flatten()
+        })
+        .unwrap_or_else(|| panic!("{text} not found in AccessKit tree"))
+}
+
+#[test]
+fn installed_and_browse_tabs_split_official_and_unofficial_and_align_controls() {
+    let mut f = fixture(&["a.png"]);
+    let e = &mut f.editor;
+    // Installed tab: Official (bundled) appears above Unofficial (example).
+    let tree = extensions_page(e);
+    assert_eq!(
+        e.extension_page.tab(),
+        super::page::ExtensionsTab::Installed
+    );
+    let texts = node_texts(&tree);
+    assert!(texts.contains(&"Installed"), "{texts:?}");
+    assert!(texts.contains(&"Browse"), "{texts:?}");
+    assert!(
+        node_y0(&tree, "MIDI") < node_y0(&tree, "Example"),
+        "Official extensions appear above Unofficial ones"
+    );
+
+    // Browse tab: pre-populate registry so the test makes no network calls.
+    e.extension_page
+        .set_registry(super::page::RegistryState::Loaded(
+            rawmakase_extensions::registry::Loaded {
+                registry: sample_registry(),
+                offline_reason: None,
+            },
+        ));
+    e.extension_page.show_browse();
+    let tree = window_frame(e, Vec::new());
+    let texts = node_texts(&tree);
+    assert!(texts.contains(&"AI Retouch"), "{texts:?}");
+    assert!(texts.contains(&"Web Gallery"), "{texts:?}");
+    assert!(
+        node_y0(&tree, "AI Retouch") < node_y0(&tree, "Web Gallery"),
+        "Official section appears above Unofficial section in Browse"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|l| l.contains("Requires RAWmakase >=99.0")),
+        "disabled install reason must be stated inline: {texts:?}"
+    );
+
+    // Search field and contribution filter dropdown share height and vertical middle.
+    let filter_bounds = tree
+        .nodes
+        .iter()
+        .find_map(|(_, n)| {
+            (n.label() == Some("Extension type"))
+                .then(|| n.bounds())
+                .flatten()
+        })
+        .expect("extension type dropdown");
+    let search_bounds = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| {
+            (n.role() == egui::accesskit::Role::TextInput)
+                .then(|| n.bounds())
+                .flatten()
+        })
+        .min_by(|a, b| {
+            let da = ((a.y0 + a.y1) / 2. - (filter_bounds.y0 + filter_bounds.y1) / 2.).abs();
+            let db = ((b.y0 + b.y1) / 2. - (filter_bounds.y0 + filter_bounds.y1) / 2.).abs();
+            da.total_cmp(&db)
+        })
+        .expect("search text input");
+    let search_mid = (search_bounds.y0 + search_bounds.y1) / 2.;
+    let filter_mid = (filter_bounds.y0 + filter_bounds.y1) / 2.;
+    let search_h = search_bounds.y1 - search_bounds.y0;
+    let filter_h = filter_bounds.y1 - filter_bounds.y0;
+    assert!(
+        (search_mid - filter_mid).abs() <= 1.0,
+        "search mid {search_mid} vs filter mid {filter_mid}"
+    );
+    assert!(
+        (search_h - filter_h).abs() <= 1.0,
+        "search height {search_h} vs filter height {filter_h}"
+    );
+    // Trailing Install buttons align with the filter dropdown's right edge.
+    let install_right_edges: Vec<f64> = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| {
+            (n.label() == Some("Install…"))
+                .then(|| n.bounds().map(|b| b.x1))
+                .flatten()
+        })
+        .collect();
+    assert!(install_right_edges.len() >= 2, "{install_right_edges:?}");
+    for edge in &install_right_edges {
+        assert!(
+            (*edge - filter_bounds.x1).abs() <= 2.0,
+            "Install right edge {edge} vs filter right edge {}",
+            filter_bounds.x1
+        );
+    }
+
+    // Filtering by search narrows the unofficial list.
+    e.extension_page.set_search("gallery");
+    let tree = window_frame(e, Vec::new());
+    let texts = node_texts(&tree);
+    assert!(texts.contains(&"Web Gallery"));
+    assert!(
+        !texts.iter().any(|l| l.contains("Studio Tether")),
+        "non-matching extension hidden: {texts:?}"
+    );
+
+    // Filtering by contribution type works too.
+    e.extension_page.set_search("");
+    e.extension_page
+        .set_kind_filter(Some("export-destination".into()));
+    let tree = window_frame(e, Vec::new());
+    let texts = node_texts(&tree);
+    assert!(texts.contains(&"Web Gallery"));
+    assert!(!texts.iter().any(|l| l.contains("Studio Tether")));
+}
+
+/// Visual shots of Preferences > Extensions (Installed Official/Unofficial
+/// split and Browse states), for `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
+#[test]
+fn shots_of_extensions_registry() {
+    use rawmakase_extensions::registry::{Entry, Loaded, Registry, Release};
+    let dir = tempfile::tempdir().unwrap();
+    let example_dir = dir.path().join("example");
+    std::fs::create_dir_all(&example_dir).unwrap();
+    std::fs::write(
+        example_dir.join(rawmakase_extensions::protocol::manifest::FILE),
+        "[extension]\nid = \"pro.stanczak.installed-demo\"\nname = \"Installed Community Tool\"\n\
+         version = \"0.3.0\"\nrawmakase = \">=0.1\"\napi = 1\n\
+         description = \"An unofficial extension installed from a developer folder.\"\n",
+    )
+    .unwrap();
+    let data = dir.path().join("data");
+    rawmakase_extensions::store::Store::new(&data)
+        .add_developer(&example_dir)
+        .unwrap();
+    let missing_prog = dir.path().join("no-such-program");
+
+    let setup_host = move |e: &mut Editor| {
+        let missing = rawmakase_extensions::session::Launch {
+            program: missing_prog.clone(),
+            args: Vec::new(),
+            dir: std::path::PathBuf::new(),
+            env: Vec::new(),
+            log: std::path::PathBuf::new(),
+        };
+        e.core.extensions = Host::start_for_tests(&data, missing, Duration::from_secs(30));
+        e.onboarding.visible = false;
+        e.open_preferences(crate::app::preferences::Tab::Extensions);
+    };
+
+    // 1. Installed tab with Official + Unofficial split.
+    {
+        let setup_host = setup_host.clone();
+        crate::app::ui::shots::shot(
+            "extensions-installed-split",
+            egui::Vec2::new(1100., 760.),
+            move |e, _| {
+                setup_host(e);
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+    }
+
+    // 2. Browse tab: Official + Unofficial (compatible, installed, incompatible, long name).
+    {
+        let setup_host = setup_host.clone();
+        let mut reg = sample_registry();
+        let target = rawmakase_extensions::current_target();
+        reg.extensions.insert(
+            1,
+            Entry {
+                id: "pro.stanczak.installed-demo".into(),
+                name: "Installed Community Tool".into(),
+                summary: "Already installed on this computer — clicking Installed opens its page."
+                    .into(),
+                author: "community".into(),
+                repository: "https://github.com/community/installed-demo".into(),
+                license: Some("MIT".into()),
+                contributions: vec!["command".into()],
+                releases: vec![Release {
+                    version: "0.3.0".into(),
+                    rawmakase: ">=0.1".into(),
+                    api: Some(1),
+                    targets: vec![target],
+                }],
+            },
+        );
+        crate::app::ui::shots::shot(
+            "extensions-browse-loaded",
+            egui::Vec2::new(1100., 760.),
+            move |e, _| {
+                setup_host(e);
+                e.extension_page
+                    .set_registry(super::page::RegistryState::Loaded(Loaded {
+                        registry: reg,
+                        offline_reason: None,
+                    }));
+                e.extension_page.show_browse();
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+    }
+
+    // 2b. Browse tab: incompatible + already-installed rows visible at top.
+    {
+        let setup_host = setup_host.clone();
+        let mut reg = sample_registry();
+        reg.extensions.remove(0);
+        let target = rawmakase_extensions::current_target();
+        reg.extensions.insert(
+            0,
+            Entry {
+                id: "pro.stanczak.installed-demo".into(),
+                name: "Installed Community Tool".into(),
+                summary: "Already installed on this computer — clicking Installed opens its page."
+                    .into(),
+                author: "community".into(),
+                repository: "https://github.com/community/installed-demo".into(),
+                license: Some("MIT".into()),
+                contributions: vec!["command".into()],
+                releases: vec![Release {
+                    version: "0.3.0".into(),
+                    rawmakase: ">=0.1".into(),
+                    api: Some(1),
+                    targets: vec![target],
+                }],
+            },
+        );
+        crate::app::ui::shots::shot(
+            "extensions-browse-states",
+            egui::Vec2::new(1100., 760.),
+            move |e, _| {
+                setup_host(e);
+                e.extension_page
+                    .set_registry(super::page::RegistryState::Loaded(Loaded {
+                        registry: reg,
+                        offline_reason: None,
+                    }));
+                e.extension_page.show_browse();
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+    }
+
+    // 3. Browse tab: empty search result.
+    {
+        let setup_host = setup_host.clone();
+        crate::app::ui::shots::shot(
+            "extensions-browse-empty",
+            egui::Vec2::new(1100., 760.),
+            move |e, _| {
+                setup_host(e);
+                e.extension_page
+                    .set_registry(super::page::RegistryState::Loaded(Loaded {
+                        registry: sample_registry(),
+                        offline_reason: None,
+                    }));
+                e.extension_page.set_search("nonexistent");
+                e.extension_page.show_browse();
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+    }
+
+    // 4. Browse tab: error loading registry.
+    {
+        let setup_host = setup_host.clone();
+        crate::app::ui::shots::shot(
+            "extensions-browse-error",
+            egui::Vec2::new(1100., 760.),
+            move |e, _| {
+                setup_host(e);
+                e.extension_page
+                    .set_registry(super::page::RegistryState::Failed(
+                    "Could not reach https://pch.github.io/rawmakase-extensions/registry.json: \
+                     dns failed"
+                        .into(),
+                ));
+                e.extension_page.show_browse();
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+    }
+
+    // 5. Browse tab: offline cached fallback.
+    {
+        crate::app::ui::shots::shot(
+            "extensions-browse-offline",
+            egui::Vec2::new(1100., 760.),
+            move |e, _| {
+                setup_host(e);
+                e.extension_page
+                    .set_registry(super::page::RegistryState::Loaded(Loaded {
+                        registry: Registry {
+                            extensions: vec![sample_registry().extensions.remove(0)],
+                            ..sample_registry()
+                        },
+                        offline_reason: Some("connection timed out".into()),
+                    }));
+                e.extension_page.show_browse();
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+    }
+}

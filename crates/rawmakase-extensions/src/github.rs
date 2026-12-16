@@ -24,32 +24,47 @@ const MAX_CANDIDATES: usize = 10;
 /// The largest releases list read.
 const MAX_LISTING: u64 = 8 << 20;
 
+/// What a conditional GET ([`Fetch::get_conditional`]) answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fetched {
+    /// HTTP 304 Not Modified: the caller's cached body is still current.
+    NotModified,
+    /// A response body, with its `ETag` header when the server sent one.
+    Body {
+        bytes: Vec<u8>,
+        etag: Option<String>,
+    },
+}
+
 /// Reads a URL; [`Https`] in the app, a table of answers in tests.
 pub trait Fetch {
     /// The body at `url`, at most `limit` bytes, failing past it.
     fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>>;
+    /// Like [`Fetch::get`], sending `If-None-Match` when `etag` is given.
+    fn get_conditional(&self, url: &str, limit: u64, _etag: Option<&str>) -> Result<Fetched> {
+        self.get(url, limit)
+            .map(|bytes| Fetched::Body { bytes, etag: None })
+    }
 }
 
 /// HTTPS only, through ureq with rustls and bundled roots.
 pub struct Https;
-impl Fetch for Https {
-    fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
-        let agent = ureq::Agent::config_builder()
+impl Https {
+    fn agent() -> ureq::Agent {
+        ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(20)))
             .timeout_recv_response(Some(Duration::from_secs(30)))
             .timeout_recv_body(Some(Duration::from_secs(120)))
             .https_only(true)
             .user_agent("RAWmakase")
             .build()
-            .new_agent();
-        let mut response = agent
-            .get(url)
-            .header(
-                "Accept",
-                "application/vnd.github+json, application/octet-stream",
-            )
-            .call()
-            .map_err(|e| Error::new(format!("Could not reach {url}: {e}")))?;
+            .new_agent()
+    }
+    fn read_body(
+        url: &str,
+        limit: u64,
+        mut response: ureq::http::Response<ureq::Body>,
+    ) -> Result<Vec<u8>> {
         if response
             .body()
             .content_length()
@@ -68,6 +83,39 @@ impl Fetch for Https {
             return Err(Error::new(format!("{url} is larger than expected")));
         }
         Ok(out)
+    }
+}
+impl Fetch for Https {
+    fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        let response = Self::agent()
+            .get(url)
+            .header(
+                "Accept",
+                "application/vnd.github+json, application/octet-stream",
+            )
+            .call()
+            .map_err(|e| Error::new(format!("Could not reach {url}: {e}")))?;
+        Self::read_body(url, limit, response)
+    }
+    fn get_conditional(&self, url: &str, limit: u64, etag: Option<&str>) -> Result<Fetched> {
+        let agent = Self::agent();
+        let mut request = agent.get(url).header("Accept", "application/json");
+        if let Some(etag) = etag {
+            request = request.header("If-None-Match", etag);
+        }
+        let response = request
+            .call()
+            .map_err(|e| Error::new(format!("Could not reach {url}: {e}")))?;
+        if response.status().as_u16() == 304 {
+            return Ok(Fetched::NotModified);
+        }
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let bytes = Self::read_body(url, limit, response)?;
+        Ok(Fetched::Body { bytes, etag })
     }
 }
 
@@ -161,12 +209,38 @@ pub fn inspect(
     })
 }
 
+/// Finds and downloads the newest package of `url`'s releases that runs here,
+/// refusing one whose manifest declares an id other than `expected_id`.
+pub fn inspect_expected(
+    store: &Store,
+    fetch: &dyn Fetch,
+    url: &str,
+    expected_id: &str,
+    app: &semver::Version,
+) -> Result<Offer> {
+    let offer = inspect(store, fetch, url, app)?;
+    if offer.manifest.extension.id != expected_id {
+        return Err(Error::new(format!(
+            "{} publishes {}, not {expected_id}",
+            offer.repository, offer.manifest.extension.id
+        )));
+    }
+    Ok(offer)
+}
+
 /// The extensions RAWmakase vouches for without bundling them: each id with
 /// the one GitHub repository whose releases are its official ones.
 pub const OFFICIAL: &[(&str, &str)] = &[(
     "dev.pch.ai-remove",
     "https://github.com/pch/rawmakase-ai-retouch",
 )];
+
+/// The listed GitHub repository for an [`OFFICIAL`] extension id, if any.
+pub fn official_repository(id: &str) -> Option<&'static str> {
+    OFFICIAL
+        .iter()
+        .find_map(|(listed, repo)| (*listed == id).then_some(*repo))
+}
 
 /// Whether extension `id`, installed from `from`'s releases, is one of
 /// the [`OFFICIAL`] extensions. The id alone proves nothing, since any
