@@ -624,6 +624,7 @@ fn prepare_record(
             BatchChange::AutoSync(_)
             | BatchChange::AutoSettings
             | BatchChange::NegativeLevels
+            | BatchChange::ConvertNegative(_)
             | BatchChange::Turn(_),
         ) => (false, false),
         (Some(_), BatchChange::MatchTotalExposures | BatchChange::Proposed(_)) => (true, false),
@@ -695,6 +696,9 @@ fn prepare_record(
     } else {
         Vec::new()
     };
+    // Whether the photo starts from the defaults alone: it has no saved edit, and
+    // no sidecar brought it Lightroom's settings.
+    let mut from_defaults = false;
     let (before, export, starting_warnings) = match saved_edit {
         Some(saved) => (
             EditBefore::Saved(Box::new(saved.recipe)),
@@ -703,6 +707,7 @@ fn prepare_record(
         ),
         None => {
             let resolved = edits::resolve(record, &target.path, &metadata, &profiles, defaults)?;
+            from_defaults = resolved.origin == Origin::Defaults;
             let warnings = starting_warnings(resolved.origin, resolved.warnings);
             let before = match resolved.origin {
                 Origin::Saved => EditBefore::Saved(Box::new(resolved.recipe)),
@@ -716,6 +721,17 @@ fn prepare_record(
     // Auto Negative Levels has nothing to measure on a photo without a conversion:
     // it is left as it is, and not decoded.
     if *change == BatchChange::NegativeLevels && before.recipe().negative.is_none() {
+        return Ok(PreparedWithoutHistory {
+            edit: None,
+            notes: Vec::new(),
+        });
+    }
+    // A source's new negative is converted only while nothing has edited it: an
+    // edit it came with (a saved one, a sidecar's) or defaults that already convert
+    // it are someone's choice, and stay. Such a photo's pixels are not decoded.
+    if matches!(change, BatchChange::ConvertNegative(_))
+        && (!from_defaults || before.recipe().negative.is_some())
+    {
         return Ok(PreparedWithoutHistory {
             edit: None,
             notes: Vec::new(),
@@ -770,6 +786,25 @@ fn prepare_record(
                 recipe,
                 notes: Vec::new(),
             }
+        }
+        // The Negative panel's Film choice, then its Auto. A frame Auto can't level
+        // (blank or flat inside the crop) keeps the conversion with its levels not
+        // measured, as choosing the film alone leaves it, and says why.
+        BatchChange::ConvertNegative(film) => {
+            use crate::model::negative::FilmType;
+            let film = film.unwrap_or(match metadata.monochrome {
+                true => FilmType::BlackWhite,
+                false => FilmType::Colour,
+            });
+            let mut recipe = start.clone();
+            recipe.set_negative_film(Some(film));
+            let mut notes = Vec::new();
+            let image = photo.image(decoding, cancel)?;
+            if let Err(e) = level_negative(image, &mut recipe, cancel) {
+                cancel.check("Batch cancelled")?;
+                notes.push(format!("levels not measured: {e:#}"));
+            }
+            settings_groups::Transferred { recipe, notes }
         }
         BatchChange::AutoSync(c) => {
             use crate::app::worker::AutoKind;

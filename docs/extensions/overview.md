@@ -117,6 +117,14 @@ stays when the extension is gone.
   isn't a photo, is hidden or outside the folder, or whose folder is linked
   elsewhere or ambiguous, is refused and listed with why; Add Folder… asks
   about an ambiguous one.
+- **Negatives.** A film scanner's source may say its files are negatives
+  (`negative`: `color`, `bw` or `auto`). The photos the report added are then
+  converted as the Negative panel's Film choice and Auto convert one, in a
+  batch of their own after the reply; a photo the catalog had already, or one
+  that came with an edit or a conversion, is left as it is. Off unless the
+  report asks: the batch saves the open edit, shows its progress window,
+  holds the catalog while it runs and is a command of Undo, as the user's
+  own batches are ([`source.report`](protocol.md#sourcereport-request)).
 - **Busy.** While other work holds the catalog (adding or synchronizing a
   folder, a batch edit, a file operation, another report), a report is
   answered `busy`; the SDK's `Host::report` tries again for up to a minute.

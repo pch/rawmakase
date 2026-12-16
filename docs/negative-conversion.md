@@ -64,6 +64,15 @@ Each action (the film type, a picked or cleared base, Auto, Reset) is one Histor
 step, named "Negative". Color's step includes the profile it sets, so Undo takes
 back both.
 
+### Converting a scanner's photos as they arrive
+
+A photo source (an extension that adds a scanner's files to the catalog) may say its
+files are negatives and of which film. Each photo it adds then gets the Film choice
+and Auto of the steps above as its edit, in a batch named **Convert Negatives** that
+one Undo takes back. A photo that came with an edit or a conversion, or that the
+catalog had already, is left as it is, and nothing is converted unless the source
+asks ([`source.report`](extensions/protocol.md#sourcereport-request)).
+
 ### Levelling a roll
 
 A roll's frames share their film and base, not their levels: each frame needs Auto
