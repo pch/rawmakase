@@ -234,6 +234,7 @@ impl CatalogSession {
             deletions,
             Vec::new(),
             &Default::default(),
+            &|_| None,
         )
         .and_then(|written| {
             written.listed?;
@@ -244,6 +245,10 @@ impl CatalogSession {
     /// settings as converted with their History, in the same transaction
     /// ([`crate::catalog::Catalog::apply_file_metadata_with_edits`]). What
     /// was written stays written when the photos can't be listed again.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one read's checks, all in its write"
+    )]
     pub(crate) fn apply_file_metadata_with_edits(
         &mut self,
         ids: &[PhotoId],
@@ -252,6 +257,7 @@ impl CatalogSession {
         deletions: i64,
         ready: Vec<crate::catalog::PreparedEdit>,
         states: &std::collections::HashMap<PhotoId, u64>,
+        files: &dyn Fn(PhotoId) -> Option<(PathBuf, String)>,
     ) -> Result<Committed<crate::catalog::FilesWritten>> {
         self.changed();
         let value = self.catalog.apply_file_metadata_with_edits(
@@ -261,6 +267,7 @@ impl CatalogSession {
             Some(deletions),
             ready,
             states,
+            files,
         )?;
         Ok(Committed {
             value,
