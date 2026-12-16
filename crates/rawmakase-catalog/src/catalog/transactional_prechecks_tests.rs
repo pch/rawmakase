@@ -908,6 +908,7 @@ fn a_read_whose_transaction_is_lost_writes_nothing_more() -> Result<()> {
             ..Default::default()
         },
         develop: None,
+        sidecar_only: false,
     };
     let reads = vec![(a, file_a, rated(3)), (b, file_b, rated(4))];
     let written = cat.apply_file_metadata_with_edits(
@@ -946,6 +947,7 @@ fn a_read_gives_the_metadata_its_write_changed() -> Result<()> {
     let read = |read: crate::xmp::descriptive::Read| FileMetadata {
         descriptive: read,
         develop: None,
+        sidecar_only: false,
     };
     let location = crate::metadata::Location::At {
         lat: 1.,
@@ -1006,6 +1008,7 @@ fn a_read_checks_each_file_just_before_writing_its_photo() -> Result<()> {
             ..Default::default()
         },
         develop: None,
+        sidecar_only: false,
     };
     let read_len = std::fs::metadata(&file_a)?.len();
     let files = |id: PhotoId| {
@@ -1048,5 +1051,60 @@ fn a_read_checks_each_file_just_before_writing_its_photo() -> Result<()> {
         .rating;
     assert_eq!(rating, 0);
     assert_eq!(cat.metadata_snapshot(&[a])?[0].descriptive.location, None);
+    Ok(())
+}
+
+/// A photo's location is written with the rest of it, right after its file is
+/// checked, not once other photos' files have been.
+#[test]
+fn a_reads_location_is_written_with_its_photo() -> Result<()> {
+    let (_dir, catalog_path, _folder, photos) = catalog(&["a.ARW", "b.ARW"])?;
+    let (a, file_a) = photos[0].clone();
+    let (b, file_b) = photos[1].clone();
+    let mut cat = Catalog::open(&catalog_path)?;
+    let checked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (now, log) = (checked.clone(), written.clone());
+    cat.db_mut_for_tests().update_hook(Some(
+        move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+            if table == "photo_location" {
+                log.lock()
+                    .unwrap()
+                    .push(now.load(std::sync::atomic::Ordering::SeqCst));
+            }
+        },
+    ))?;
+    let rated = |rating| FileMetadata {
+        descriptive: crate::xmp::descriptive::Read {
+            rating: Some(rating),
+            ..Default::default()
+        },
+        develop: None,
+        ..Default::default()
+    };
+    cat.apply_file_metadata_with_edits(
+        &[(a, file_a, rated(2)), (b, file_b, rated(3))],
+        &[(
+            a,
+            crate::metadata::Location::At {
+                lat: 1.,
+                lon: 2.,
+                alt: None,
+            },
+        )],
+        Merge::Overwrite,
+        None,
+        Vec::new(),
+        &Default::default(),
+        &|_| {
+            checked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            None
+        },
+    )?;
+    cat.db_mut_for_tests()
+        .update_hook(None::<fn(rusqlite::hooks::Action, &str, &str, i64)>)?;
+    let written = written.lock().unwrap().clone();
+    assert!(!written.is_empty());
+    assert!(written.iter().all(|&n| n == 1), "{written:?}");
     Ok(())
 }

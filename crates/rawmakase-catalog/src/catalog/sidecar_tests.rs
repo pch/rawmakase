@@ -1077,6 +1077,7 @@ fn fill_empty_does_not_write_sidecar_develop_underneath_existing_recipe() -> Res
             ..Default::default()
         },
         develop: Some(lrt_sidecar(4, "+1.50", "5000", "0")),
+        sidecar_only: false,
     };
     let report = cat.apply_file_metadata(
         &[(id, folder.join("Merged.DNG"), meta)],

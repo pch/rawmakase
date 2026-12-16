@@ -1544,6 +1544,41 @@ mod tests {
                     .unwrap();
             },
         )?);
+        // Missing when read, its sidecar rewritten before the write.
+        changed(read_one_photo(
+            r#"xmp:Rating="2""#,
+            |raw| std::fs::remove_file(raw).unwrap(),
+            |raw, _| {
+                std::fs::write(
+                    raw.with_extension("xmp"),
+                    "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>",
+                )
+                .unwrap()
+            },
+        )?);
+        // Put back by another file of the same size and times, as Windows
+        // gives a file created where one was just deleted the deleted one's
+        // creation time.
+        #[cfg(windows)]
+        changed(read_one_photo(
+            r#"xmp:Rating="2""#,
+            |_| {},
+            |raw, _| {
+                use std::os::windows::fs::FileTimesExt;
+                let m = std::fs::metadata(raw).unwrap();
+                let times = std::fs::FileTimes::new()
+                    .set_modified(m.modified().unwrap())
+                    .set_created(m.created().unwrap());
+                std::fs::remove_file(raw).unwrap();
+                std::fs::write(raw, b"synthetic RAW").unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(raw)
+                    .unwrap()
+                    .set_times(times)
+                    .unwrap();
+            },
+        )?);
         Ok(())
     }
 
@@ -1566,6 +1601,111 @@ mod tests {
         assert_eq!(partial.len(), 1, "{partial:?}");
         assert!(partial[0].contains("missing"), "{partial:?}");
         assert_eq!(undone, Some(0));
+        // Only develop settings, which need the file: nothing is read.
+        let OneRead {
+            rating,
+            history,
+            left,
+            partial,
+            undone,
+        } = read_one_photo(
+            r#"crs:HasSettings="True" crs:Exposure2012="+0.50""#,
+            |raw| std::fs::remove_file(raw).unwrap(),
+            |_, _| {},
+        )?;
+        assert_eq!(rating, 0);
+        assert!(!history);
+        assert!(partial.is_empty(), "{partial:?}");
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(undone, None);
+        // A sidecar the read ignores, rewritten before the write: the read
+        // holds.
+        let OneRead { rating, left, .. } = read_one_photo(
+            r#"xmp:Rating="2""#,
+            |raw| {
+                std::fs::remove_file(raw).unwrap();
+                let mut both = raw.as_os_str().to_owned();
+                both.push(".xmp");
+                std::fs::copy(raw.with_extension("xmp"), both).unwrap();
+            },
+            |raw, _| {
+                let used = crate::catalog::sidecars(raw);
+                assert_eq!(used.len(), 2, "{used:?}");
+                std::fs::write(&used[1], "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>").unwrap();
+            },
+        )?;
+        assert_eq!(rating, 2);
+        assert!(left.is_empty(), "{left:?}");
+        Ok(())
+    }
+
+    /// The face regions a missing original may hold are unknown, so a read of
+    /// its sidecar alone keeps those the catalog has, as a file that can't be
+    /// opened does.
+    #[test]
+    fn a_missing_originals_face_regions_are_kept() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = std::fs::canonicalize(dir.path())?.join("photos");
+        std::fs::create_dir(&photos)?;
+        let raw = photos.join("a.ARW");
+        std::fs::write(&raw, b"synthetic raw")?;
+        let sidecar = |body: &str| {
+            std::fs::write(
+                photos.join("a.xmp"),
+                format!(
+                    r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+ xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+ xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#">{body}</rdf:Description></rdf:RDF></x:xmpmeta>"#
+                ),
+            )
+        };
+        sidecar(
+            r#"<xmp:Rating>1</xmp:Rating><mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Name>Ann</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>"#,
+        )?;
+        let catalog_path = dir.path().join("regions.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+        let (mut core, _) = headless_core(Instant::now());
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
+        core.replace_library_core(lib);
+        let library = core.library.as_mut().unwrap();
+        let a = library.session.photos()[0].id;
+        let regions = |library: &mut crate::LibraryCore| -> i64 {
+            library
+                .session
+                .catalog_mut_for_tests()
+                .db_for_tests()
+                .query_row("SELECT count(*) FROM faces WHERE model='mwg-rs'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(regions(library), 1, "the import reads the region");
+        std::fs::remove_file(&raw)?;
+        sidecar("<xmp:Rating>2</xmp:Rating>")?;
+        library.read_metadata_from_files(&[a], Default::default(), Default::default())?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while library.reread.is_some() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            library.poll_reread();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(library.photo(a).unwrap().rating, 2);
+        assert_eq!(regions(library), 1);
+        // A sidecar whose regions are none of them faces has no faces either.
+        sidecar(
+            r#"<xmp:Rating>3</xmp:Rating><mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Name>Rex</mwg-rs:Name><mwg-rs:Type>Pet</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>"#,
+        )?;
+        library.read_metadata_from_files(&[a], Default::default(), Default::default())?;
+        while library.reread.is_some() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            library.poll_reread();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(library.photo(a).unwrap().rating, 3);
+        assert_eq!(regions(library), 1);
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
         Ok(())
     }
 

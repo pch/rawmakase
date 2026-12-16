@@ -416,6 +416,10 @@ pub struct FileMetadata {
     pub descriptive: Read,
     /// Raw XMP packet holding unapplied `crs:*` develop settings, when present.
     pub develop: Option<String>,
+    /// Read from a sidecar alone, the photo's own file missing: the face
+    /// regions that file may hold are unknown, so the catalog's are kept
+    /// unless the sidecar has faces.
+    pub sidecar_only: bool,
 }
 impl FileMetadata {
     /// Each descriptive field and the develop packet from `self`, else from
@@ -424,6 +428,7 @@ impl FileMetadata {
         Self {
             descriptive: self.descriptive.or(fallback.descriptive),
             develop: self.develop.or(fallback.develop),
+            sidecar_only: self.sidecar_only || fallback.sidecar_only,
         }
     }
 }
@@ -432,6 +437,7 @@ impl From<Read> for FileMetadata {
         Self {
             descriptive,
             develop: None,
+            sidecar_only: false,
         }
     }
 }
@@ -533,6 +539,7 @@ pub(in crate::catalog) fn read_file_listed(
             Some(FileMetadata {
                 descriptive: s_desc.or(i_desc),
                 develop,
+                sidecar_only: false,
             })
         }
         (Some((descriptive, dev)), None) => Some(FileMetadata {
@@ -541,6 +548,7 @@ pub(in crate::catalog) fn read_file_listed(
                 DevelopXmp::Present(xmp) => Some(xmp),
                 DevelopXmp::Absent | DevelopXmp::Suppressed => None,
             },
+            sidecar_only: false,
         }),
         (None, Some((descriptive, dev))) => Some(FileMetadata {
             descriptive,
@@ -552,6 +560,7 @@ pub(in crate::catalog) fn read_file_listed(
                     DevelopXmp::Absent | DevelopXmp::Suppressed => None,
                 }
             },
+            sidecar_only: false,
         }),
         (None, None) => None,
     };
@@ -577,6 +586,12 @@ pub(super) fn apply(
     merge: Merge,
     regions: bool,
 ) -> Result<()> {
+    let faces = read
+        .descriptive
+        .faces
+        .as_ref()
+        .is_some_and(|f| !f.is_empty());
+    let regions = regions && (faces || !read.sidecar_only);
     apply_descriptive(w, id, &read.descriptive, merge, regions)?;
     if let Some(develop) = &read.develop {
         super::edit_rows::write_sidecar_develop(w, id, develop, merge == Merge::Overwrite)?;
@@ -749,6 +764,13 @@ impl Catalog {
                 None => true,
             };
             let mut prepared = prepared;
+            // A photo read is given its location with the rest of it.
+            let mut located = std::collections::HashMap::new();
+            for (id, location) in locations {
+                located.entry(*id).or_insert(location);
+            }
+            let read_ids: std::collections::HashSet<PhotoId> =
+                reads.iter().map(|(id, ..)| *id).collect();
             // Each photo's file is checked just before that photo is written,
             // with no other catalog write able to come in between.
             // A photo is checked once: one refused stays refused.
@@ -793,6 +815,9 @@ impl Catalog {
                     let ratings_before = super::ratings_in(w, *id)?;
                     let metadata_before = super::descriptive::metadata_snapshot(&*w, *id)?;
                     apply(w, *id, read, merge, regions)?;
+                    if let Some(location) = located.get(id) {
+                        super::descriptive::fill_location(w, *id, location)?;
+                    }
                     let ratings_after = super::ratings_in(w, *id)?;
                     if let Some(checked) = &checked {
                         super::edit_rows::write_edit_sharing(w, checked, &edited_at, &mut assets)?;
@@ -825,16 +850,14 @@ impl Catalog {
                     }
                 }
             }
-            // A photo left as it was gets no location either.
-            let snapped: std::collections::HashSet<PhotoId> = metadata
-                .iter()
-                .map(|m: &super::MetadataSnapshot| m.photo)
-                .collect();
+            // A photo with only a location gets it now, once its file is
+            // checked; a photo left as it was gets none.
+            let mut snapped = std::collections::HashSet::new();
             for (id, location) in locations {
-                if left.contains(id) || file_left(*id, &mut report, &mut written) {
+                if read_ids.contains(id) || file_left(*id, &mut report, &mut written) {
                     continue;
                 }
-                if !snapped.contains(id) {
+                if snapped.insert(*id) {
                     metadata.push(super::descriptive::metadata_snapshot(&*w, *id)?);
                 }
                 super::descriptive::fill_location(w, *id, location)?;

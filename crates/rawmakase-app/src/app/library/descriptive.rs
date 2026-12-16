@@ -53,14 +53,19 @@ type PhotoRead = (
     Option<FileSeen>,
 );
 
-/// A photo's file as it was read (none: it was missing), checked again before
-/// what was read is written.
-type FileSeen = Option<Seen>;
+/// A photo's files as they were read, checked again before what was read is
+/// written: its own file (none: it was missing) and, when that is missing,
+/// the sidecar read in its place (the first; others are ignored).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileSeen {
+    original: Option<Seen>,
+    sidecar: Option<(std::path::PathBuf, Option<Seen>)>,
+}
 
-/// What one stat tells of a file: its size and times and, on Unix, which file
-/// it is. A file moved over another, or written to, differs in one of them
-/// even with its size and modification time put back, except on Windows,
-/// where only a file moved over another is told apart that way.
+/// What one stat tells of a file: its size, its times and which file it is
+/// (on Windows, opened for no access). A file moved over another, or written
+/// to, differs in one of them even with its size and modification time put
+/// back, except on Windows, where a file rewritten in place may not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Seen {
     size: u64,
@@ -68,10 +73,12 @@ struct Seen {
     created: Option<std::time::SystemTime>,
     #[cfg(unix)]
     node: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    id: rawmakase_fs::FileId,
 }
 
 /// What one stat tells of the file at `path`, or none if it is missing.
-fn seen(path: &std::path::Path) -> std::io::Result<FileSeen> {
+fn seen(path: &std::path::Path) -> std::io::Result<Option<Seen>> {
     let m = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -82,13 +89,38 @@ fn seen(path: &std::path::Path) -> std::io::Result<FileSeen> {
         use std::os::unix::fs::MetadataExt;
         (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
     };
+    #[cfg(windows)]
+    let id = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        rawmakase_fs::handle_id(&file).map_err(std::io::Error::other)?
+    };
     Ok(Some(Seen {
         size: m.len(),
         modified: m.modified().ok(),
         created: m.created().ok(),
         #[cfg(unix)]
         node,
+        #[cfg(windows)]
+        id,
     }))
+}
+
+/// What [`seen`] tells of the photo at `path`'s files.
+fn files_seen(path: &std::path::Path) -> std::io::Result<FileSeen> {
+    let original = seen(path)?;
+    let sidecar = match original {
+        Some(_) => None,
+        None => crate::catalog::sidecars(path)
+            .into_iter()
+            .next()
+            .map(|sidecar| Ok::<_, std::io::Error>((sidecar.clone(), seen(&sidecar)?)))
+            .transpose()?,
+    };
+    Ok(FileSeen { original, sidecar })
 }
 
 /// The History step a read adds to each photo whose file has develop settings.
@@ -207,12 +239,18 @@ fn read_photo(
         let mut read = read_file(path);
         if identity.is_none()
             && let Some(r) = read.0.as_mut()
-            && r.develop.take().is_some()
         {
-            read.1.unreadable.push((
-                path.to_path_buf(),
-                "its develop settings need the photo's file, which is missing".to_owned(),
-            ));
+            r.sidecar_only = true;
+            if r.develop.take().is_some() {
+                read.1.unreadable.push((
+                    path.to_path_buf(),
+                    "its develop settings need the photo's file, which is missing".to_owned(),
+                ));
+                // Develop settings alone: nothing of it is read.
+                if r.descriptive == Default::default() {
+                    read.0 = None;
+                }
+            }
         }
         // The file is opened again only when the camera's counts.
         let location = crate::catalog_session::camera_location(read.0.as_ref(), &read.1, || {
@@ -251,7 +289,7 @@ fn read_unchanged<T>(
             .downcast_ref::<std::io::Error>()
             .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     };
-    let before = seen(path)?;
+    let before = files_seen(path)?;
     let identity = match crate::storage::Identity::read(path) {
         Ok(identity) => Some(identity),
         Err(e) if missing(&e) => None,
@@ -264,7 +302,7 @@ fn read_unchanged<T>(
         Err(e) => return Err(e),
     };
     ensure!(
-        now == identity && seen(path)? == before,
+        now == identity && files_seen(path)? == before,
         "{CHANGED_WHILE_READ}"
     );
     Ok((value, before))
@@ -804,7 +842,7 @@ impl LibraryCore {
                 // no longer the photo's. One stat checks it, which reads none
                 // of it (see `Seen` for what that can't tell).
                 let path = reread.paths.get(&id)?;
-                let why = match seen(path) {
+                let why = match files_seen(path) {
                     Ok(now) if reread.seen.get(&id) == Some(&now) => return None,
                     Ok(_) => CHANGED_WHILE_READ.to_owned(),
                     Err(e) => format!("its file can't be checked ({e})"),
