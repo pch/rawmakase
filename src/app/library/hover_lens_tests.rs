@@ -2128,6 +2128,40 @@ fn survey_s_remove_button_over_an_unread_photo_keeps_its_last_point() -> Result<
     Ok(())
 }
 
+/// Track Pointer's parked loupe over a photo it can't read, made active
+/// with the pointer away from the grid, shows the table where it would
+/// show the photo, at the last point the pointer had on a photo, rather
+/// than going empty.
+#[test]
+fn an_unread_photo_made_active_shows_the_table_at_the_last_point() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Track);
+    let (_directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg"], &frames.ctx)?;
+    let ids = ids(&library);
+    let b = library.photo(ids[1]).unwrap().path.clone();
+    std::fs::write(&b, b"not a jpeg")?;
+    frames.previews(&mut library);
+    let (on_a, on_b) = (frames.cell(ids[0]), frames.cell(ids[1]));
+    let pointer = on_a.center() + egui::vec2(20., 10.);
+    frames.settle(&mut library, pointer);
+    let away = egui::pos2(5., 795.);
+    frames.settle(&mut library, away);
+    library.selection.active = Some(ids[1]);
+    frames.settle(&mut library, away);
+    assert!(
+        library
+            .ui
+            .hover_lens
+            .regions
+            .lens_unreadable(ids[1], &b, &Source::File)
+    );
+    let aimed = library.ui.hover_lens.aimed.expect("the parked loupe");
+    let carried = on_b.min + (pointer - on_a.min);
+    assert!(aimed.distance(carried) < 1., "{aimed:?} {carried:?}");
+    Ok(())
+}
+
 /// Track Pointer's point on the table, past the photo it showed, is that
 /// photo's: another made active, as a key does with the pointer away from
 /// the grid, shows the last point the pointer had on a photo, not one off

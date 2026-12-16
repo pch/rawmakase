@@ -639,7 +639,7 @@ impl<
         let last = shows
             .as_ref()
             .filter(|_| magnifier.tracks_pointer())
-            .and_then(|(photo, _)| magnifier.table_point(photo.at));
+            .map(|(photo, _)| magnifier.last_point(photo.at));
         let table_aim = match tracked.or(on_unread).or(last) {
             Some(at) => Some(Some(at)),
             None => magnifier.shows_under_glass().then_some(None),

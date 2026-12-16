@@ -55,6 +55,9 @@ pub(in crate::app) struct Placeholder {
     /// The part of `at` the viewport shows: a camera preview of the whole
     /// frame is cut to the edit's crop, and the view to its pane.
     pub(in crate::app) seen: Rect,
+    /// Where the photo is drawn once its pixels come: `at` cut to the
+    /// edit's crop.
+    pub(in crate::app) photo: Rect,
     /// Whether it is the stored render of the photo's edit
     /// ([`crate::app::develop::state::PreviewState::stand_in`]) rather than the
     /// Library's preview.
@@ -245,6 +248,7 @@ impl Editor {
             shape,
             at,
             seen: at.intersect(area).intersect(ui.clip_rect()),
+            photo: at,
             stored: self.preview.stand_in.is_some(),
         });
         if let (Some((texture, _)), Some(at)) = (thumb, at) {
@@ -655,6 +659,7 @@ impl Editor {
                             shape: texture.size_vec2(),
                             at,
                             seen: at.intersect(clipped.clip_rect()),
+                            photo: rect,
                             stored: false,
                         });
                     }

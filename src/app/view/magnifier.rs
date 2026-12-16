@@ -320,6 +320,51 @@ impl Eyes {
     fn offered(&self) -> bool {
         *self != Eyes::Off
     }
+    /// The eyes placed as fractions of `from` on the screen, as fractions
+    /// of `to`.
+    fn moved(&self, from: Rect, to: Rect) -> Eyes {
+        match self {
+            Eyes::Found { photo, at, main } if from != to => Eyes::Found {
+                photo: *photo,
+                at: at
+                    .iter()
+                    .map(|eye| {
+                        let p = (from.lerp_inside(Vec2::from(eye.at)) - to.min) / to.size();
+                        Eye {
+                            at: [p.x, p.y],
+                            face: eye.face * from.width() / to.width(),
+                            id: eye.id,
+                        }
+                    })
+                    .collect(),
+                main: *main,
+            },
+            eyes => eyes.clone(),
+        }
+    }
+}
+/// Where a preview standing in for a photo while its pixels load is on
+/// the screen ([`Magnifier::stand_in`]).
+#[derive(Clone, Copy, Debug)]
+pub(in crate::app) struct StandInAt {
+    /// Where the preview is drawn.
+    pub(in crate::app) at: Rect,
+    /// The part of `at` its view shows.
+    pub(in crate::app) seen: Rect,
+    /// Where the photo will be drawn once its pixels come: `at` but for a
+    /// camera preview of the whole frame of a cropped photo, drawn past the
+    /// crop and cut to it.
+    pub(in crate::app) photo: Rect,
+}
+impl StandInAt {
+    /// A preview drawn at `at` in place of the photo, of which `seen` shows.
+    pub(in crate::app) fn whole(at: Rect, seen: Rect) -> Self {
+        Self {
+            at,
+            seen,
+            photo: at,
+        }
+    }
 }
 
 /// Whether the magnifier is shown, and at what level.
@@ -378,9 +423,10 @@ pub(in crate::app) struct Magnifier {
     /// the views of one photo reuse, so that their loupe shows the last
     /// point on the photo rather than one off it.
     table_track: Option<(Screen, [f32; 2])>,
-    /// The backdrop a view of one photo drew around it, in which pass and
-    /// where ([`Self::note_backdrop`]).
-    backdrop: Option<(u64, Rect, Color32)>,
+    /// The backdrops the views of one photo drew around them, in which pass
+    /// and where ([`Self::note_backdrop`]): Develop's, and its Reference
+    /// View's beside it.
+    backdrops: Vec<(u64, Rect, Color32)>,
     /// The parked loupe's glass's centre, as a fraction of the view's width
     /// and height: it stays where it was put as the photo pans and zooms under
     /// it, so it is never lost off screen, and keeps its place as the window
@@ -430,7 +476,7 @@ impl Default for Magnifier {
             faces: [None; 2],
             track: None,
             table_track: None,
-            backdrop: None,
+            backdrops: Vec::new(),
             at: None,
             diameter: DIAMETER,
             wheel: 0.,
@@ -637,18 +683,22 @@ impl Magnifier {
         self.long = Some(size[0].max(size[1])).filter(|l| *l > 0);
     }
     /// Notes `fill`, the backdrop chosen for the view of one photo that
-    /// `ui` drew in `area` this pass (Develop, the Library's Loupe): a glass
+    /// `ui` drew in `area` this pass (Develop and its Reference View, the
+    /// Library's Loupe): a glass
     /// aimed there shows it past the photo's edges, as the view does,
     /// rather than the theme's.
     pub(in crate::app) fn note_backdrop(&mut self, ui: &egui::Ui, area: Rect, fill: Color32) {
-        self.backdrop = Some((ui.ctx().cumulative_pass_nr(), area, fill));
+        let pass = ui.ctx().cumulative_pass_nr();
+        self.backdrops.retain(|(drawn, ..)| *drawn == pass);
+        self.backdrops.push((pass, area, fill));
     }
     /// The backdrop noted this pass where the glass aims at `aim`, if any.
     fn backdrop_at(&self, ui: &egui::Ui, aim: Pos2) -> Option<Color32> {
         let pass = ui.ctx().cumulative_pass_nr();
-        self.backdrop
-            .filter(|(drawn, area, _)| *drawn == pass && area.contains(aim))
-            .map(|(_, _, fill)| fill)
+        self.backdrops
+            .iter()
+            .find(|(drawn, area, _)| *drawn == pass && area.contains(aim))
+            .map(|(_, _, fill)| *fill)
     }
     /// The long edge the photo `id`, of the file at `path`, is taken to have
     /// while its size is unknown: the one the catalog records for it, which
@@ -687,22 +737,22 @@ impl Magnifier {
         };
         long.or(self.long)
     }
-    /// The parked loupe in `room` over a stand-in for the photo at `at`, of
-    /// which its view shows `seen`, while its own pixels load: the preview
-    /// `texture` drawn there,
-    /// enlarged in the glass as though the photo were `size` pixels (a
+    /// The parked loupe in `room` over a stand-in for a photo while its own
+    /// pixels load: the preview `texture` drawn where `drawn` says,
+    /// enlarged in the glass as though the preview were `size` pixels (a
     /// guess, by [`stand_in_size`]), so the glass shows the photo softly at
     /// once and sharpens when its pixels come in, rather than going blank.
-    /// Nothing is read at that size. With Track Eyes it shows an eye of
-    /// `eyes`, placed on the preview as on the photo; while they are still
-    /// being placed ([`Eyes::Placing`]) it waits, empty, rather than show
-    /// another part of the photo first.
+    /// Nothing is read at that size. Track Pointer's point is kept on the
+    /// photo, where it stays as the photo's pixels replace the preview.
+    /// With Track Eyes it shows an eye of `eyes`, placed as fractions of
+    /// the preview; while they are still being placed ([`Eyes::Placing`])
+    /// it waits, empty, rather than show another part of the photo first.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::app) fn stand_in(
         &mut self,
         ui: &egui::Ui,
         texture: egui::TextureId,
-        (at, seen): (Rect, Rect),
+        drawn: StandInAt,
         size: [u32; 2],
         room: Rect,
         minimap: Corner,
@@ -711,9 +761,14 @@ impl Magnifier {
         if *eyes == Eyes::Placing {
             return self.wait(ui, room, minimap, true);
         }
+        let StandInAt { at, seen, photo } = drawn;
         let scale = view_scale(at, size, ui.ctx().pixels_per_point());
-        let hover = ui.ctx().pointer_hover_pos().filter(|p| seen.contains(*p));
-        let placed = self.place(ui, hover, at, room, scale, minimap, eyes)?;
+        // Not under a menu or while something is dragged.
+        let hover = ui.ctx().pointer_hover_pos().filter(|p| {
+            seen.contains(*p) && ui.rect_contains_pointer(seen) && ui.ctx().dragged_id().is_none()
+        });
+        let eyes = eyes.moved(at, photo);
+        let placed = self.place(ui, hover, photo, room, scale, minimap, &eyes)?;
         let level = self.level_of(&placed, scale);
         let lens = placed.lens(at, size, level, ui.ctx().pixels_per_point());
         match lens.map(|lens| lens.seen_in(at, seen, size)) {
@@ -868,11 +923,17 @@ impl Magnifier {
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }
-    /// Track Pointer's point that [`Self::track_on_table`] last kept in this
-    /// screen, around the photo drawn at `photo`.
-    pub(in crate::app) fn table_point(&self, photo: Rect) -> Option<Pos2> {
-        let (_, [x, y]) = self.table_track.filter(|(s, _)| *s == self.screen)?;
-        Some(photo.lerp_inside(Vec2::new(x, y)))
+    /// Track Pointer's last point around the photo drawn at `photo`, as the
+    /// parked loupe aims with the pointer on none: where
+    /// [`Self::track_on_table`] kept it in this screen, else the last point
+    /// on a photo, else the photo's middle.
+    pub(in crate::app) fn last_point(&self, photo: Rect) -> Pos2 {
+        let on_table = self.table_track.filter(|(s, _)| *s == self.screen);
+        let [x, y] = on_table
+            .map(|(_, t)| t)
+            .or(self.track)
+            .unwrap_or([0.5, 0.5]);
+        photo.lerp_inside(Vec2::new(x, y))
     }
     /// Forgets Track Pointer's point on the table beside the photo the
     /// parked loupe showed ([`Self::track_on_table`]), as another photo is
@@ -1131,12 +1192,7 @@ impl Magnifier {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             shows
         } else if tracks {
-            let on_table = self.table_track.filter(|(s, _)| *s == self.screen);
-            let [x, y] = on_table
-                .map(|(_, t)| t)
-                .or(self.track)
-                .unwrap_or([0.5, 0.5]);
-            photo.lerp_inside(Vec2::new(x, y))
+            self.last_point(photo)
         } else {
             centre
         };
@@ -3379,20 +3435,21 @@ impl Editor {
             None => self.view.magnifier.wait(ui, room, minimap, people),
         }
     }
-    /// The preview `stand_in` (its texture, where it is drawn and the part of
-    /// that the viewport shows, and its size) that
+    /// The preview `stand_in` (its texture, where it and the photo are on
+    /// the screen, and its size) that
     /// the parked loupe shows enlarged while the open photo loads, and the
     /// size the photo is taken to have meanwhile: the long edge the catalog
     /// records for it, or the last photo's.
     fn develop_stand_in(
         &mut self,
         stand_in: Option<crate::app::develop::viewport::Placeholder>,
-    ) -> Option<(egui::TextureId, (Rect, Rect), [u32; 2])> {
+    ) -> Option<(egui::TextureId, StandInAt, [u32; 2])> {
         let crate::app::develop::viewport::Placeholder {
             texture,
             shape,
             at,
             seen,
+            photo,
             ..
         } = stand_in?;
         let id = self.core.document.catalog_photo?;
@@ -3403,7 +3460,8 @@ impl Editor {
             let info = catalog.photo_info(id).ok().flatten()?;
             info.dimensions.map(|(w, h)| w.max(h))
         })?;
-        Some((texture, (at, seen), stand_in_size(long, shape)?))
+        let drawn = StandInAt { at, seen, photo };
+        Some((texture, drawn, stand_in_size(long, shape)?))
     }
     /// What Track Eyes shows on the preview `stand_in` standing in for the
     /// open photo while it loads, as fractions of where it is drawn: on the
@@ -5333,7 +5391,7 @@ mod tests {
                         .stand_in(
                             ui,
                             texture,
-                            (photo, photo),
+                            StandInAt::whole(photo, photo),
                             [3000, 2000],
                             photo,
                             Corner::default(),
@@ -5354,6 +5412,96 @@ mod tests {
         assert!(painted, "the stand-in, enlarged");
         let (_, painted) = draw(&Eyes::Placing);
         assert!(!painted, "an empty glass while the eyes are placed");
+    }
+
+    /// A camera preview of the whole frame stands in for a cropped photo,
+    /// drawn past the crop and cut to it: Track Pointer's point is kept on
+    /// the photo, so the glass shows the same point once the photo's pixels
+    /// replace the preview, and before the pointer has been on it, the
+    /// photo's middle rather than a cropped-out part. Track Eyes' eye,
+    /// placed on the preview, stays where it is on the screen.
+    #[test]
+    fn a_stand_in_cut_to_the_crop_tracks_the_photo() {
+        let ctx = egui::Context::default();
+        let mut m = Magnifier {
+            on: true,
+            modes: [Mode::Track; Screen::COUNT],
+            ..Default::default()
+        };
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 400.));
+        // The crop, the frame's top right quarter.
+        let photo = Rect::from_min_max(Pos2::new(300., 0.), Pos2::new(600., 200.));
+        let drawn = StandInAt {
+            at: view,
+            seen: photo,
+            photo,
+        };
+        let texture = egui::TextureId::Managed(1);
+        let aim = |m: &mut Magnifier, pointer: Option<Pos2>, eyes: &Eyes, loaded: bool| {
+            let mut aim = None;
+            let events = pointer.map(egui::Event::PointerMoved).into_iter();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(view),
+                    events: events.collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    let placed = match loaded {
+                        false => m.stand_in(
+                            ui,
+                            texture,
+                            drawn,
+                            [3000, 2000],
+                            view,
+                            Corner::default(),
+                            eyes,
+                        ),
+                        true => m.place(ui, None, photo, view, 0.4, Corner::default(), eyes),
+                    };
+                    aim = placed.map(|p| p.aim);
+                },
+            );
+            output.textures_delta.clear();
+            aim.expect("parked")
+        };
+        let near = |a: Pos2, b: Pos2| assert!(a.distance(b) < 0.01, "{a:?} {b:?}");
+        near(aim(&mut m, None, &Eyes::Off, false), photo.center());
+        let pointer = Pos2::new(450., 150.);
+        near(aim(&mut m, Some(pointer), &Eyes::Off, false), pointer);
+        near(aim(&mut m, None, &Eyes::Off, true), pointer);
+        // An eye at (480, 100) on the screen, as a fraction of the preview.
+        m.modes = [Mode::Eyes; Screen::COUNT];
+        let eyes = Eyes::Found {
+            photo: 1,
+            at: found(&[[0.8, 0.25]]),
+            main: 0,
+        };
+        near(aim(&mut m, None, &eyes, false), Pos2::new(480., 100.));
+    }
+
+    /// The glass shows the backdrop of the view it aims into: Develop's or
+    /// its Reference View's, noted this pass, and none from a pass before.
+    #[test]
+    fn the_glass_shows_the_backdrop_of_the_view_it_aims_into() {
+        let ctx = egui::Context::default();
+        let mut m = Magnifier::default();
+        let left = Rect::from_min_max(Pos2::ZERO, Pos2::new(100., 100.));
+        let right = Rect::from_min_max(Pos2::new(100., 0.), Pos2::new(200., 100.));
+        let mut pass = |note: bool| {
+            let mut seen = [None; 2];
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                if note {
+                    m.note_backdrop(ui, left, Color32::WHITE);
+                    m.note_backdrop(ui, right, Color32::BLACK);
+                }
+                seen = [Pos2::new(50., 50.), Pos2::new(150., 50.)].map(|p| m.backdrop_at(ui, p));
+            });
+            output.textures_delta.clear();
+            seen
+        };
+        assert_eq!(pass(true), [Some(Color32::WHITE), Some(Color32::BLACK)]);
+        assert_eq!(pass(false), [None, None]);
     }
 
     /// Track Eyes fits the level to the face: the highest at which the glass
@@ -5961,7 +6109,7 @@ mod tests {
                             e.view.magnifier.stand_in(
                                 ui,
                                 texture,
-                                (photo, photo),
+                                StandInAt::whole(photo, photo),
                                 size,
                                 view,
                                 Corner::default(),

@@ -10,6 +10,7 @@ use crate::app::preferences::monitor::DisplayProfile;
 use crate::app::ui::design::text;
 use crate::app::ui::theme;
 use crate::app::view::backdrop::Backdrop;
+use crate::app::view::magnifier::StandInAt;
 use crate::app::view::navigator::Zoom;
 use crate::app::worker::Latest;
 use crate::catalog::{Photo, PhotoId};
@@ -881,8 +882,8 @@ impl<
                             crate::app::view::magnifier::stand_in_size(long, shape)
                         })) =>
                 {
-                    let seen = at.intersect(rect);
-                    magnifier.stand_in(ui, texture.id(), (at, seen), size, rect, minimap, &eyes);
+                    let drawn = StandInAt::whole(at, at.intersect(rect));
+                    magnifier.stand_in(ui, texture.id(), drawn, size, rect, minimap, &eyes);
                 }
                 None => {
                     magnifier.wait(ui, rect, minimap, people);
