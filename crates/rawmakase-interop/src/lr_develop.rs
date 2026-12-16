@@ -213,7 +213,12 @@ pub fn convert_develop(
     let mut old = std::collections::BTreeMap::new();
     for (key, value) in &fields {
         if value.starts_with('{') {
-            if key == "Look" && !value[1..value.len() - 1].trim().is_empty() {
+            let table_body = value
+                .strip_prefix('{')
+                .and_then(|s| s.strip_suffix('}'))
+                .with_context(|| format!("Invalid {key}"))?
+                .trim();
+            if key == "Look" && !table_body.is_empty() {
                 let look = develop_fields(&format!("s = {value}"))?;
                 if let Some(name) = look.get("Name") {
                     preset.look = serde_json::from_str(name)?;
@@ -280,7 +285,30 @@ pub fn convert_develop(
                 };
                 curve.validate()?;
                 preset.curves.insert(key.clone(), curve);
-            } else if !value[1..value.len() - 1].trim().is_empty() {
+            } else if crate::xmp::EXTENDED_CURVE_KEYS.contains(&key.as_str()) {
+                if !table_body.is_empty() {
+                    let parsed: Result<Option<crate::color::curve::ToneCurve>> = (|| {
+                        let values = table_body
+                            .split(',')
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.trim().parse::<f32>())
+                            .collect::<std::result::Result<Vec<_>, _>>()?;
+                        ensure!(values.len() % 2 == 0 && values.len() >= 4, "Invalid {key}");
+                        let raw: Vec<[f32; 2]> = values.as_chunks::<2>().0.to_vec();
+                        crate::xmp::parse_extended_curve(&raw)
+                    })(
+                    );
+                    match parsed {
+                        Ok(Some(curve)) => {
+                            preset.curves.insert(key.clone(), curve);
+                        }
+                        Ok(None) => warnings.push(format!(
+                            "{key} with points beyond 0–255 is not supported yet"
+                        )),
+                        Err(e) => warnings.push(format!("{key}: {e:#}")),
+                    }
+                }
+            } else if !table_body.is_empty() {
                 warnings.push(key.clone())
             }
         } else {
@@ -311,16 +339,7 @@ pub fn convert_develop(
             {
                 continue;
             }
-            if matches!(
-                key.as_str(),
-                "Exposure"
-                    | "Contrast"
-                    | "Brightness"
-                    | "Shadows"
-                    | "Clarity"
-                    | "FillLight"
-                    | "HighlightRecovery"
-            ) {
+            if crate::xmp::LEGACY_TONE_KEYS.contains(&key.as_str()) {
                 if legacy {
                     match value.parse::<f64>() {
                         Ok(v) => _ = old.insert(key.clone(), v),
@@ -403,16 +422,7 @@ fn convert_xmp_develop(
         {
             continue;
         }
-        if matches!(
-            key.as_str(),
-            "Exposure"
-                | "Contrast"
-                | "Brightness"
-                | "Shadows"
-                | "Clarity"
-                | "FillLight"
-                | "HighlightRecovery"
-        ) {
+        if crate::xmp::LEGACY_TONE_KEYS.contains(&key.as_str()) {
             if legacy {
                 match value.parse::<f64>() {
                     Ok(v) => _ = old.insert(key, v),

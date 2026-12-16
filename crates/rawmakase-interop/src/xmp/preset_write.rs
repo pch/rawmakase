@@ -254,7 +254,9 @@ pub(crate) fn group_of_key(key: &str) -> Option<SettingGroup> {
         "EnableRetouch" => SpotRemoval,
         "HasCrop" | "CropConstrainToWarp" => Crop,
         "HDREditMode" => HighDynamicRange,
-        _ if starts("Parametric") || starts("ToneCurve") => ToneCurve,
+        _ if starts("Parametric") || starts("ToneCurve") || starts("ExtendedToneCurve") => {
+            ToneCurve
+        }
         _ if starts("HueAdjustment")
             || starts("SaturationAdjustment")
             || starts("LuminanceAdjustment") =>

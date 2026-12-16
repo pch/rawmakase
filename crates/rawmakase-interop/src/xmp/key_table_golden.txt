@@ -539,10 +539,10 @@ off AutoTone=["-0", "-1", "7", "50", "-100", "100", "5500", "x"] error Invalid b
 jpeg AutoTone=["0", "1", "True"] ok | writes || lenient same
 jpeg AutoTone=["-0", "-1", "7", "50", "-100", "100", "5500", "x"] error Invalid boolean AutoTone || lenient warns ["Invalid boolean AutoTone", "Invalid boolean AutoTone"]
 # AutoWhiteVersion group None
-plain AutoWhiteVersion=["0", "-0", "1e-7", "-1e-7", "+0.5", "-0.5", "0.49", "0.51", "1", "-1", "2.4", "2.005", "2.015", "5", "7.99", "8", "8.01", "-8", "-8.01", "-12.5", "25", "33.3", "49.5", "50", "-75", "99.5", "100", "-100", "100.01", "150", "180", "360", "2000", "5500", "50000", "50001", "inf", "-inf", "NaN", "x", "True", "False", "Custom", "As Shot"] error Unsupported preset settings: AutoWhiteVersion || lenient warns ["Unsupported preset settings: AutoWhiteVersion"]
-rich AutoWhiteVersion=["0", "-0", "1", "-1", "7", "50", "-100", "100", "5500", "True", "x"] error Unsupported preset settings: AutoWhiteVersion || lenient warns ["Unsupported preset settings: AutoWhiteVersion"]
-off AutoWhiteVersion=["0", "-0", "1", "-1", "7", "50", "-100", "100", "5500", "True", "x"] error Unsupported preset settings: AutoWhiteVersion || lenient warns ["Unsupported preset settings: AutoWhiteVersion"]
-jpeg AutoWhiteVersion=["0", "-0", "1", "-1", "7", "50", "-100", "100", "5500", "True", "x"] error Unsupported preset settings: AutoWhiteVersion || lenient warns ["Unsupported preset settings: AutoWhiteVersion"]
+plain AutoWhiteVersion=["0", "-0", "1e-7", "-1e-7", "+0.5", "-0.5", "0.49", "0.51", "1", "-1", "2.4", "2.005", "2.015", "5", "7.99", "8", "8.01", "-8", "-8.01", "-12.5", "25", "33.3", "49.5", "50", "-75", "99.5", "100", "-100", "100.01", "150", "180", "360", "2000", "5500", "50000", "50001", "inf", "-inf", "NaN", "x", "True", "False", "Custom", "As Shot"] ok | writes || lenient same
+rich AutoWhiteVersion=["0", "-0", "1", "-1", "7", "50", "-100", "100", "5500", "True", "x"] ok | writes || lenient same
+off AutoWhiteVersion=["0", "-0", "1", "-1", "7", "50", "-100", "100", "5500", "True", "x"] ok | writes || lenient same
+jpeg AutoWhiteVersion=["0", "-0", "1", "-1", "7", "50", "-100", "100", "5500", "True", "x"] ok | writes || lenient same
 # Blacks2012 group Some(Blacks)
 plain Blacks2012=["0"] ok | writes || lenient same
 plain Blacks2012=["-0"] ok .blacks=-0.0 | writes || lenient same

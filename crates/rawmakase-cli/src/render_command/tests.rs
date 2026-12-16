@@ -1349,3 +1349,105 @@ fn render_treats_beside_raw_xmp_without_sidecar_attr_as_photo_settings() {
     let err = refused.result.unwrap_err().to_string();
     assert!(err.contains("Adobe Standard"), "{err}");
 }
+
+/// Lightroom Classic sidecars with Auto Tone digests, AutoWhiteVersion,
+/// ToggleStyle provenance, leftover PV2003/2010 keys on PV2012+, or an in-range
+/// ExtendedToneCurvePV2012 render through `render --xmp`, while an active
+/// ExtendedToneCurvePV2012 with points beyond 255 is still refused (#1617).
+#[test]
+fn render_accepts_lightroom_sidecar_bookkeeping_and_refuses_active_extended_curve() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "DSC00001.dng");
+    let desktop = Desktop {
+        context: &context_for,
+        libraries: &Default::default(),
+        raw_defaults: &RawDefaults::default,
+        catalog_edit: None,
+        legacy_sidecar: None,
+        filter_resolver: None,
+    };
+
+    // Reporter's minimal AutoWhiteVersion repro + full Lightroom bookkeeping & in-range extended curve.
+    let sidecar_ok = dir.path().join("DSC00001.xmp");
+    std::fs::write(
+        &sidecar_ok,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+         <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+           crs:Version="16.3" crs:ProcessVersion="15.4"
+           crs:CameraProfile="Adobe Standard"
+           crs:WhiteBalance="Auto" crs:Temperature="5400" crs:Tint="+7"
+           crs:Exposure2012="+0.30"
+           crs:AutoToneDigest="0A3B3C334432A54B8079C60E590EB6BF"
+           crs:AutoToneDigestNoSat="F461B0AE1912DE98569842030004DE7B"
+           crs:AutoWhiteVersion="134348800"
+           crs:ToggleStyleAmount="1"
+           crs:ToggleStyleDigest="FF2A0BD923C99B2991011DB61C0B98B7"
+           crs:Brightness="+50" crs:Contrast="+25" crs:Shadows="5"
+           crs:ExtendedToneCurveName2012="Linear">
+           <crs:ExtendedToneCurvePV2012>
+            <rdf:Seq>
+             <rdf:li>0, 0</rdf:li>
+             <rdf:li>255, 255</rdf:li>
+            </rdf:Seq>
+           </crs:ExtendedToneCurvePV2012>
+          </rdf:Description>
+         </rdf:RDF>
+        </x:xmpmeta>"#,
+    )
+    .unwrap();
+    let out_ok = dir.path().join("ok.tif");
+    let ok = run(|console| {
+        render(
+            &Render {
+                input: photo.clone(),
+                output: out_ok.clone(),
+                xmp: Some(sidecar_ok.clone()),
+                max_edge: 64,
+                ..Default::default()
+            },
+            &desktop,
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(ok.result.is_ok(), "{:?}: {}", ok.result, ok.err);
+    assert!(out_ok.is_file());
+
+    // An active ExtendedToneCurvePV2012 with points beyond 255 is still refused strictly.
+    std::fs::write(
+        &sidecar_ok,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+         <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+           crs:Version="16.3" crs:ProcessVersion="15.4" crs:Exposure2012="+0.30">
+           <crs:ExtendedToneCurvePV2012>
+            <rdf:Seq>
+             <rdf:li>0, 0</rdf:li>
+             <rdf:li>128, 180</rdf:li>
+             <rdf:li>255, 255</rdf:li>
+             <rdf:li>300, 320</rdf:li>
+            </rdf:Seq>
+           </crs:ExtendedToneCurvePV2012>
+          </rdf:Description>
+         </rdf:RDF>
+        </x:xmpmeta>"#,
+    )
+    .unwrap();
+    let refused = run(|console| {
+        render(
+            &Render {
+                input: photo,
+                output: dir.path().join("ext.tif"),
+                xmp: Some(sidecar_ok),
+                max_edge: 64,
+                ..Default::default()
+            },
+            &desktop,
+            Cancel::NEVER,
+            console,
+        )
+    });
+    let err = refused.result.unwrap_err().to_string();
+    assert!(err.contains("ExtendedToneCurvePV2012"), "{err}");
+}

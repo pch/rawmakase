@@ -347,6 +347,26 @@ fn parse_descriptions(
             };
             curve.validate()?;
             curves.insert(name.to_string(), curve);
+        } else if super::EXTENDED_CURVE_KEYS.contains(&name) {
+            let mut raw = Vec::new();
+            for item in node.descendants().filter(|n| n.has_tag_name((RDF, "li"))) {
+                let v = item
+                    .text()
+                    .context("Empty curve point")?
+                    .split(',')
+                    .map(|s| s.trim().parse::<f32>())
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                ensure!(v.len() == 2, "Invalid curve point");
+                raw.push([v[0], v[1]]);
+            }
+            match super::parse_extended_curve(&raw)? {
+                Some(curve) => {
+                    curves.insert(name.to_string(), curve);
+                }
+                None => blockers.push(format!(
+                    "{name} with points beyond 0–255 is not supported yet"
+                )),
+            }
         } else if super::local::KEYS.contains(&name) {
             let value = super::local::Node::from_xml(node);
             if !value.is_empty() {
