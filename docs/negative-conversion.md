@@ -64,6 +64,42 @@ Each action (the film type, a picked or cleared base, Auto, Reset) is one Histor
 step, named "Negative". Color's step includes the profile it sets, so Undo takes
 back both.
 
+### From the command line
+
+`rawmakase render` (and `rawmakase-cli render`) converts a scan with two options, both
+off unless given, so a render without them is what it always was:
+
+```sh
+rawmakase render scan.dng positive.jpg --negative auto --auto-levels
+```
+
+- `--negative color` and `--negative bw` set the film, as the panel's **Film** choice
+  does: a conversion the edit already has keeps its base and takes the new film, its
+  levels carried over as the panel carries them (B&W has one density for all three
+  channels); a new one has no levels measured yet. Color on the default look also takes
+  RAWmakase Standard as the profile, as in the panel.
+- `--negative auto` keeps a conversion the edit already has exactly as it is (a
+  `--recipe`'s, or the catalog's edit with `--catalog`). Without one it takes the film
+  from the file: B&W for a monochrome DNG (one sample a pixel) and for a rendered file,
+  such as a TIFF, whose every pixel is grey; Color for any other. Nothing is guessed
+  from the picture, so black & white film scanned in colour needs `--negative bw`.
+- `--auto-levels` measures the conversion's levels on this frame, inside the edit's
+  crop, as the panel's **Auto** does: only the levels change, and a picked film base
+  is kept. The edit needs a conversion, its own or `--negative`'s; without one, and for
+  a frame Auto can't level (blank, flat, or with too little unclipped film), the
+  command fails and writes nothing. Given with an edit that already has levels, it
+  measures them again. An Upright or Straighten Auto the starting edit hasn't measured
+  yet is measured only when the photo is written, as for `--auto`, so the levels are
+  then measured in the uncorrected frame.
+
+It is not `--auto`, the Basic panel's Auto tone. The order is fixed, whatever the
+order on the command line: the starting edit (`--recipe`, else the catalog's or the raw
+defaults), `--exposure` and `--profile`, `--xmp`, then `--negative`, `--auto-levels`,
+`--auto-wb` and `--auto`. The two Autos of the Basic panel so measure the positive, as
+they do in the app. With `--fast` the levels are measured on the half-size decode. The
+film chosen and each step are printed, and `--save-recipe` saves the edit with the
+conversion, to render the rest of a roll with `--recipe`.
+
 ### Levelling a roll
 
 A roll's frames share their film and base, not their levels: each frame needs Auto

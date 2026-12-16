@@ -1451,3 +1451,254 @@ fn render_accepts_lightroom_sidecar_bookkeeping_and_refuses_active_extended_curv
     let err = refused.result.unwrap_err().to_string();
     assert!(err.contains("ExtendedToneCurvePV2012"), "{err}");
 }
+
+/// A synthetic scan of a negative in `dir`: a 16-bit PNG whose film is thin
+/// (bright) at the left and dense (dark) at the right, in grey, or with an
+/// orange mask's cast when `orange`.
+fn negative_scan(dir: &Path, name: &str, orange: bool) -> PathBuf {
+    let path = dir.join(name);
+    let cast = if orange { [1., 0.7, 0.45] } else { [1.; 3] };
+    image::ImageBuffer::<image::Rgb<u16>, _>::from_fn(96, 64, |x, y| {
+        let t = 0.8 * x as f32 / 95. + 0.2 * y as f32 / 63.;
+        let v = 0.85 * 10f32.powf(-(0.2 + 1.2 * t));
+        image::Rgb(cast.map(|c: f32| (65535. * (v * c).powf(1. / 2.2)) as u16))
+    })
+    .save(&path)
+    .unwrap();
+    path
+}
+
+/// What a `render` of a scan made: how it ended and what it printed, the
+/// recipe it rendered with, and the mean of the output's left and right
+/// quarters, 0 to 1.
+struct Converted {
+    run: Run,
+    recipe: Option<Recipe>,
+    /// Where that recipe was saved, as a preset `--recipe` takes.
+    preset: PathBuf,
+    sides: Option<[f32; 2]>,
+}
+
+/// `render` of `scan` to a small TIFF, saving the recipe it used.
+fn converted(scan: &Path, change: impl FnOnce(&mut Render)) -> Converted {
+    static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = scan.parent().unwrap();
+    let n = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let recipe = dir.join(format!("negative-{n}.json"));
+    let mut options = Render {
+        input: scan.to_path_buf(),
+        output: dir.join(format!("positive-{n}.tif")),
+        save_recipe: Some(recipe.clone()),
+        ..Default::default()
+    };
+    change(&mut options);
+    let run = run(|console| {
+        render(
+            &options,
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    let sides = run.result.is_ok().then(|| {
+        let out = image::open(&options.output).unwrap().into_luma16();
+        let mean = |from: u32, to: u32| {
+            let sum: f64 = (from..to)
+                .flat_map(|x| (0..out.height()).map(move |y| (x, y)))
+                .map(|(x, y)| f64::from(out.get_pixel(x, y).0[0]))
+                .sum();
+            (sum / f64::from((to - from) * out.height()) / 65535.) as f32
+        };
+        let w = out.width();
+        [mean(0, w / 4), mean(w - w / 4, w)]
+    });
+    Converted {
+        recipe: presets::load_preset(&recipe).ok().map(|p| p.recipe),
+        preset: recipe,
+        run,
+        sides,
+    }
+}
+
+/// Without `--negative` and `--auto-levels` a scan renders as the file it is, no
+/// conversion in its edit. `--negative` converts it, as the Negative panel's Film
+/// choice does, with the levels not measured; `--auto-levels` then measures them as
+/// the panel's Auto does, and the scan's dense film renders bright.
+#[test]
+fn negative_and_auto_levels_convert_a_scan() {
+    use rawmakase_model::model::negative::FilmType;
+    let dir = tempfile::tempdir().unwrap();
+    let scan = negative_scan(dir.path(), "scan.png", false);
+    let plain = converted(&scan, |_| {});
+    assert!(plain.run.result.is_ok(), "{}", plain.run.err);
+    assert_eq!(plain.recipe.unwrap().negative, None);
+    let [thin, dense] = plain.sides.unwrap();
+    assert!(thin > dense, "the scan as it is: {thin} {dense}");
+    assert!(!plain.run.err.contains("Negative"), "{}", plain.run.err);
+
+    let chosen = converted(&scan, |o| o.negative = Some(NegativeArg::Bw));
+    assert!(chosen.run.result.is_ok(), "{}", chosen.run.err);
+    let unmeasured = chosen.recipe.unwrap().negative.expect("a conversion");
+    assert_eq!(unmeasured.film, FilmType::BlackWhite);
+    assert!(
+        chosen.run.err.contains("Negative: bw"),
+        "{}",
+        chosen.run.err
+    );
+    assert!(!chosen.run.err.contains("levels"), "{}", chosen.run.err);
+
+    let levelled = converted(&scan, |o| {
+        o.negative = Some(NegativeArg::Bw);
+        o.auto_levels = true;
+    });
+    assert!(levelled.run.result.is_ok(), "{}", levelled.run.err);
+    let measured = levelled.recipe.unwrap().negative.expect("a conversion");
+    assert_eq!(measured.film, FilmType::BlackWhite);
+    assert_ne!(
+        (measured.dmin, measured.dmax),
+        (unmeasured.dmin, unmeasured.dmax),
+        "levels not measured"
+    );
+    assert_eq!(measured.base, unmeasured.base);
+    let [thin, dense] = levelled.sides.unwrap();
+    assert!(dense > thin + 0.2, "not a positive: {thin} {dense}");
+    assert!(
+        levelled.run.err.contains("Auto negative levels"),
+        "{}",
+        levelled.run.err
+    );
+}
+
+/// `--negative auto` takes the film from the file: black & white for a grey
+/// one, colour for one whose pixels have colour. `color` and `bw` say it
+/// whatever the file.
+#[test]
+fn negative_auto_takes_the_film_from_the_file() {
+    use rawmakase_model::model::negative::FilmType;
+    let dir = tempfile::tempdir().unwrap();
+    let grey = negative_scan(dir.path(), "grey.png", false);
+    let orange = negative_scan(dir.path(), "orange.png", true);
+    let film = |scan: &Path, asked: NegativeArg| {
+        let made = converted(scan, |o| o.negative = Some(asked));
+        assert!(made.run.result.is_ok(), "{}", made.run.err);
+        made.recipe.unwrap().negative.expect("a conversion").film
+    };
+    assert_eq!(film(&grey, NegativeArg::Auto), FilmType::BlackWhite);
+    assert_eq!(film(&orange, NegativeArg::Auto), FilmType::Colour);
+    assert_eq!(film(&grey, NegativeArg::Color), FilmType::Colour);
+    assert_eq!(film(&orange, NegativeArg::Bw), FilmType::BlackWhite);
+    // A grey file stored as RGB over its whole range, black and white included,
+    // is grey: its channels decode apart by rounding alone.
+    let ramp = dir.path().join("ramp.png");
+    image::ImageBuffer::<image::Rgb<u16>, _>::from_fn(256, 256, |x, y| {
+        image::Rgb([(y * 256 + x) as u16; 3])
+    })
+    .save(&ramp)
+    .unwrap();
+    assert_eq!(film(&ramp, NegativeArg::Auto), FilmType::BlackWhite);
+    // A camera's RAW is a colour file.
+    let raw = chart(dir.path(), "chart.dng");
+    assert_eq!(film(&raw, NegativeArg::Auto), FilmType::Colour);
+}
+
+/// A conversion the edit starts with is kept: `--negative auto` leaves a
+/// recipe's film, base and levels as they are, on a file it would have called
+/// colour. `--auto-levels` alone measures that conversion's levels and keeps
+/// its film, and `--negative color` changes its film alone.
+#[test]
+fn a_recipes_conversion_is_kept() {
+    use rawmakase_model::model::negative::FilmType;
+    let dir = tempfile::tempdir().unwrap();
+    let orange = negative_scan(dir.path(), "orange.png", true);
+    let first = converted(&orange, |o| {
+        o.negative = Some(NegativeArg::Bw);
+        o.auto_levels = true;
+    });
+    assert!(first.run.result.is_ok(), "{}", first.run.err);
+    let saved = first.recipe.unwrap().negative.expect("a conversion");
+    let preset = first.preset;
+
+    let kept = converted(&orange, |o| {
+        o.recipe = Some(preset.clone());
+        o.negative = Some(NegativeArg::Auto);
+    });
+    assert!(kept.run.result.is_ok(), "{}", kept.run.err);
+    assert_eq!(kept.recipe.unwrap().negative, Some(saved.clone()));
+    assert!(kept.run.err.contains("Negative: bw"), "{}", kept.run.err);
+
+    let other = negative_scan(dir.path(), "other.png", false);
+    let levelled = converted(&other, |o| {
+        o.recipe = Some(preset.clone());
+        o.auto_levels = true;
+    });
+    assert!(levelled.run.result.is_ok(), "{}", levelled.run.err);
+    let again = levelled.recipe.unwrap().negative.expect("a conversion");
+    assert_eq!(again.film, FilmType::BlackWhite);
+    assert_ne!((again.dmin, again.dmax), (saved.dmin, saved.dmax));
+
+    let recoloured = converted(&orange, |o| {
+        o.recipe = Some(preset.clone());
+        o.negative = Some(NegativeArg::Color);
+    });
+    assert!(recoloured.run.result.is_ok(), "{}", recoloured.run.err);
+    let changed = recoloured.recipe.unwrap().negative.expect("a conversion");
+    assert_eq!(changed.film, FilmType::Colour);
+    assert_eq!((changed.dmin, changed.dmax), (saved.dmin, saved.dmax));
+}
+
+/// `--auto-levels` on an edit without a conversion is refused before anything is
+/// written, and so is a frame Auto can't level; `--auto`, the Basic panel's, is
+/// another thing and runs after it, on the positive.
+#[test]
+fn auto_levels_needs_a_conversion_and_runs_before_auto() {
+    let dir = tempfile::tempdir().unwrap();
+    let scan = negative_scan(dir.path(), "scan.png", false);
+    let refused = converted(&scan, |o| o.auto_levels = true);
+    let why = format!("{:#}", refused.run.result.unwrap_err());
+    assert!(why.contains("--negative"), "{why}");
+    assert!(refused.sides.is_none() && refused.recipe.is_none());
+
+    let flat = dir.path().join("flat.png");
+    image::ImageBuffer::<image::Rgb<u16>, _>::from_pixel(96, 64, image::Rgb([30000; 3]))
+        .save(&flat)
+        .unwrap();
+    let unlevelled = converted(&flat, |o| {
+        o.negative = Some(NegativeArg::Bw);
+        o.auto_levels = true;
+    });
+    assert!(unlevelled.run.result.is_err());
+    assert!(unlevelled.recipe.is_none());
+
+    let both = converted(&scan, |o| {
+        o.negative = Some(NegativeArg::Auto);
+        o.auto_levels = true;
+        o.auto_wb = true;
+        o.auto = true;
+    });
+    assert!(both.run.result.is_ok(), "{}", both.run.err);
+    let at = |what: &str| {
+        both.run
+            .err
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {}", both.run.err))
+    };
+    assert!(at("Negative: bw") < at("Auto negative levels"));
+    assert!(at("Auto negative levels") < at("Auto white balance"));
+    assert!(at("Auto white balance") < at("Auto ("));
+    let levelled = converted(&scan, |o| {
+        o.negative = Some(NegativeArg::Auto);
+        o.auto_levels = true;
+    });
+    assert_eq!(
+        both.recipe.unwrap().negative,
+        levelled.recipe.unwrap().negative,
+        "Auto tone changed the conversion"
+    );
+}

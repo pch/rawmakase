@@ -474,6 +474,110 @@ impl Photo {
             .map(|r| Recipe(turned_on(&recipe.0, r)))
             .map_err(Error::of)
     }
+
+    /// The film `image`, this photo's decode, is a negative of, as far as the
+    /// file says: [`Film::BlackWhite`] for a monochrome photo
+    /// ([`Metadata::monochrome`](crate::Metadata::monochrome), a one-sample
+    /// DNG) and for a rendered file (a TIFF, a PNG…) whose every pixel is
+    /// grey, as a file of one sample a pixel decodes; [`Film::Color`] for
+    /// any other. Nothing is guessed from the picture: black & white film
+    /// scanned in colour is a colour file.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
+    /// not this photo's decode.
+    pub fn film_of(&self, image: &Image) -> Result<Film> {
+        self.decoded_here(image)?;
+        let camera = image.camera();
+        let grey = camera.metadata.monochrome
+            || (camera.metadata.is_rendered() && is_grey(&camera.pixels[..]));
+        Ok(if grey { Film::BlackWhite } else { Film::Color })
+    }
+
+    /// `recipe` converting a negative of `film`, as the Negative panel's Film
+    /// choice sets it: a conversion the recipe has keeps its film base, with
+    /// its levels carried to the new film as the panel carries them; a new
+    /// one has neither measured yet; and Color on the default
+    /// look, RAWmakase Color, takes RAWmakase Standard as its profile.
+    pub fn convert_negative(&self, recipe: &Recipe, film: Film) -> Recipe {
+        let mut converted = recipe.0.clone();
+        // As the panel: a conversion measured in an earlier release's decode of
+        // this scan is carried into the current one before its film changes, so
+        // its levels are averaged in the values they render in.
+        if let Some(n) = converted.negative.as_mut() {
+            *n = n.for_photo(self.facts());
+        }
+        converted.set_negative_film(Some(film.model()));
+        Recipe(converted)
+    }
+
+    /// `recipe` with its negative conversion's levels measured on `image`,
+    /// this photo's decode, as the Negative panel's Auto measures them, inside
+    /// the recipe's crop: only the levels change, so the film, a picked film
+    /// base and every other setting are kept. Not the Basic panel's Auto
+    /// ([`auto_tone`](Self::auto_tone)), which measures the positive this
+    /// gives.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
+    /// not this photo's decode. An error too for a recipe without a
+    /// conversion ([`convert_negative`](Self::convert_negative)) and for a
+    /// frame Auto can't level: one blank or flat inside the crop, or with too
+    /// little unclipped film there.
+    pub fn auto_negative_levels(
+        &self,
+        recipe: &Recipe,
+        image: &Image,
+        cancel: Cancel<'_>,
+    ) -> Result<Recipe> {
+        self.decoded_here(image)?;
+        let measured =
+            develop::auto_negative(image.camera(), &recipe.0, cancel).map_err(Error::of)?;
+        let mut levelled = recipe.0.clone();
+        if let Some(n) = levelled.negative.as_mut() {
+            *n = n.with_levels_of(&measured.conversion);
+        }
+        Ok(Recipe(levelled))
+    }
+}
+
+/// The kind of film a scan is a negative of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Film {
+    /// A colour negative, orange mask and all.
+    Color,
+    /// A black & white negative.
+    BlackWhite,
+}
+
+impl Film {
+    fn model(self) -> rawmakase_model::model::negative::FilmType {
+        use rawmakase_model::model::negative::FilmType;
+        match self {
+            Film::Color => FilmType::Colour,
+            Film::BlackWhite => FilmType::BlackWhite,
+        }
+    }
+    pub(crate) fn of(film: rawmakase_model::model::negative::FilmType) -> Self {
+        use rawmakase_model::model::negative::FilmType;
+        match film {
+            FilmType::Colour => Film::Color,
+            FilmType::BlackWhite => Film::BlackWhite,
+        }
+    }
+}
+
+/// Whether every pixel of `pixels` is grey: its channels within a thousandth
+/// of the largest, or within 0.0001 of each other in dark pixels. A grey file
+/// stored as RGB decodes to channels that differ by the rounding of its colour
+/// conversion, a few hundred-thousandths whatever the level; a colour scan's
+/// noise, and an orange mask, are far outside both.
+fn is_grey(pixels: &[[f32; 3]]) -> bool {
+    use rayon::prelude::*;
+    pixels.par_iter().all(|p| {
+        let (low, high) = p.iter().fold((f32::MAX, f32::MIN), |(low, high), v| {
+            (low.min(*v), high.max(*v))
+        });
+        high - low <= (high.abs() * 1e-3).max(1e-4)
+    })
 }
 
 /// Measures what `recipe` has yet to measure of the photo on `image`, its

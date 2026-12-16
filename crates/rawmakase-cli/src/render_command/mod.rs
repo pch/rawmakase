@@ -25,7 +25,7 @@
 use anyhow::{Context as _, Result, anyhow, ensure};
 use rawmakase_cancel::Cancel;
 use rawmakase_core::{
-    self as library, AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings,
+    self as library, AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings, Film,
     GuidedUpright, Parameter, RawDefaults,
 };
 use rawmakase_decode::{camera_look, decode, libraries, photo};
@@ -76,6 +76,15 @@ pub enum HdrGamutArg {
     Rec709,
 }
 
+/// `render --negative`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum NegativeArg {
+    /// B&W for a monochrome DNG or a grey TIFF, color for any other file.
+    Auto,
+    Color,
+    Bw,
+}
+
 // `rawmakase render`'s options, parsed by clap: a field's doc comment is its
 // `--help` text, so the ones the help leaves out are plain comments.
 #[derive(Clone, Debug, Default, clap::Args)]
@@ -119,6 +128,18 @@ pub struct Render {
     /// Apply Auto white balance, as the WB menu's Auto does (before --auto).
     #[arg(long)]
     pub auto_wb: bool,
+    /// Convert a film negative, as the Negative panel's Film choice does: color,
+    /// bw, or auto, which keeps a conversion the edit already has and else takes
+    /// bw for a monochrome DNG or a grey TIFF and color for any other file. The
+    /// levels are measured only with --auto-levels.
+    #[arg(long, value_enum)]
+    pub negative: Option<NegativeArg>,
+    /// Measure the negative conversion's levels on this frame, as the Negative
+    /// panel's Auto does (after --negative, before --auto-wb and --auto). Not
+    /// --auto, the Basic panel's. The edit needs a conversion: its own or
+    /// --negative's.
+    #[arg(long)]
+    pub auto_levels: bool,
     /// Write the photo at a stage of the pipeline instead, as a 32-bit float TIFF
     /// of linear ProPhoto RGB at full size (docs/scene-tone-stage.md).
     #[arg(long, value_enum)]
@@ -493,6 +514,34 @@ pub fn render(
         if let Some(e) = o.exposure {
             photo.set(&mut edit, Parameter::Exposure, e)?;
         }
+    }
+    if let Some(asked) = o.negative {
+        let film = match asked {
+            NegativeArg::Color => Some(Film::Color),
+            NegativeArg::Bw => Some(Film::BlackWhite),
+            // The edit's own conversion, a recipe's or a catalog's, is someone's
+            // choice and stays; only a photo without one is given the file's.
+            NegativeArg::Auto if edit.negative().is_some() => None,
+            NegativeArg::Auto => Some(photo.film_of(image()?)?),
+        };
+        if let Some(film) = film {
+            edit = photo.convert_negative(&edit, film);
+        }
+        let film = match edit.negative() {
+            Some(Film::Color) => "color",
+            Some(Film::BlackWhite) => "bw",
+            None => "none",
+        };
+        writeln!(console.err, "Negative: {film}")?;
+    }
+    if o.auto_levels {
+        ensure!(
+            edit.negative().is_some(),
+            "--auto-levels measures a negative conversion: add --negative, or start from an edit that has one"
+        );
+        let t = Instant::now();
+        edit = photo.auto_negative_levels(&edit, image()?, cancel)?;
+        writeln!(console.err, "Auto negative levels ({:?})", t.elapsed())?;
     }
     if o.auto_wb {
         let t = Instant::now();
