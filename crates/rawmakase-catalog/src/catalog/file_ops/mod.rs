@@ -68,7 +68,7 @@ pub use folder::folder_name_problem;
 pub(in crate::catalog) use import::reserved as reserved_for_import;
 pub use import::{
     DateFolders, Duplicate, ExtensionCase, ImportMetadata, ImportOutcome, ImportPlan,
-    ImportRequest, ImportSource, Organize, PlannedPhoto, ScannedFile, execute_import,
+    ImportRequest, ImportSource, ImportStep, Organize, PlannedPhoto, ScannedFile, execute_import,
     import_companions, plan_import, scan_file, suspected_duplicates,
 };
 pub use journal::OperationId;

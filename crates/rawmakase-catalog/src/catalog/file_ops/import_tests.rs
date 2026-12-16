@@ -202,8 +202,19 @@ fn a_card_is_imported_by_date_and_added_as_add_folder_adds() -> Result<()> {
             "DSCF0001.RAF".into(),
             Some("2024-05-01T10:00:00.000".into()),
             Some(before.len() as i64),
-            true
+            // Still read in the background, for the camera's GPS.
+            false
         ))
+    );
+    // Its capture time is the photo's from the start all the same.
+    let added = fx.cat.photos_of(&imported)?;
+    let captured = |id| added.iter().find(|p| p.id == id).unwrap().captured.clone();
+    assert_eq!(captured(imported[0]), "2024-05-01T10:00:00.000");
+    assert_eq!(captured(imported[2]), "");
+    let unread = fx.cat.photos_to_read_exif_capture()?;
+    assert!(
+        imported.iter().all(|id| unread.contains(id)),
+        "each is read for its location: {unread:?}"
     );
     assert_eq!(fx.cat.import_facts(imported[2])?.unwrap().1, None);
     // Previous Import, as an import batch of its own.
@@ -656,7 +667,12 @@ fn add_folder_and_synchronize_leave_out_what_an_import_is_copying() -> Result<()
     );
     assert_eq!(finish[0].state, ItemState::Done);
     let id = fx.photo("imports/DSCF0001.RAF");
-    assert!(fx.cat.import_facts(id)?.unwrap().3, "the import's facts");
+    let kind: String = fx.cat.db_for_tests().query_row(
+        "SELECT b.kind FROM photo_imports i JOIN import_batches b ON b.id=i.batch WHERE i.photo=?",
+        [id.0],
+        |r| r.get(0),
+    )?;
+    assert_eq!(kind, "copy", "the import added it, not Add Folder");
     assert!(fx.cat.previous_import()?.contains(&id));
     Ok(())
 }
@@ -1678,5 +1694,62 @@ fn apply_during_import_enqueues_matching_sidecar_fields() -> Result<()> {
             | crate::xmp::sidecar::SidecarFields::COPYRIGHT
             | crate::xmp::sidecar::SidecarFields::KEYWORDS
     );
+    Ok(())
+}
+
+/// Each photo is told of once it is in the catalog, where another
+/// connection sees it and can change it while the rest is copied; and the
+/// run's photos share one import batch, whatever folders it makes on the way.
+#[test]
+fn each_photo_can_be_used_as_soon_as_it_is_told_of() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    let names = ["DSCF0001.RAF", "DSCF0002.RAF", "DSCF0003.RAF"];
+    let dir = card(&fx, &names);
+    let library = fx.root.join("imports");
+    std::fs::create_dir_all(&library)?;
+    // A day each: each makes its folder just before it is copied.
+    let sources = (names.iter().zip(["01", "02", "03"]))
+        .map(|(n, day)| source(&dir.join(n), Some(&format!("2024-05-{day}T10:00:00.000"))))
+        .collect();
+    let mut request = request(
+        &library,
+        sources,
+        Organize::ByDate(DateFolders::YearThenDate),
+    );
+    // One that can't be copied is decided too, and adds nothing.
+    request.sources[1].file.identity.prefix_hash = "changed".into();
+    let disk = Faulty::default();
+    let plan = import::plan_with(&fx.cat, &disk, &request)?;
+    let mut other = Catalog::open(fx.cat.location())?;
+    let mut steps = Vec::new();
+    let outcome = import::execute_telling(
+        &mut fx.cat,
+        &request,
+        &plan,
+        &NoTrash,
+        Cancel::NEVER,
+        &disk,
+        &mut |step| {
+            for photo in other.photos_of(&step.added).unwrap() {
+                assert!(photo.path.is_file());
+                other
+                    .set_metadata_of(&[(photo.id, 4, 1, String::new())])
+                    .unwrap();
+            }
+            steps.push(step);
+        },
+    )?;
+    let (imported, skipped) = ran(outcome);
+    assert_eq!((imported.len(), skipped.len()), (2, 1));
+    let told: Vec<PhotoId> = steps.iter().flat_map(|s| s.added.clone()).collect();
+    assert_eq!(told, imported);
+    assert_eq!(steps.iter().map(|s| s.decided).collect::<Vec<_>>(), [1; 3]);
+    assert!(steps[1].added.is_empty());
+    for photo in fx.cat.photos_of(&imported)? {
+        assert_eq!((photo.rating, photo.flag), (4, 1), "the import kept it");
+    }
+    let mut previous = fx.cat.previous_import()?;
+    previous.sort();
+    assert_eq!(previous, imported);
     Ok(())
 }
