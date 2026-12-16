@@ -41,6 +41,7 @@
     <a class="brand" href="#top"><img src="{{ "rawmakase.svg" | relURL }}" alt="" width="28" height="28"> RAWmakase</a>
     <nav>
       <a href="#features">Features</a>
+      <a href="#headless">Headless</a>
       <a href="#download">Download</a>
       <a href="{{ $repo }}/releases">Changelog</a>
       <a href="{{ $repo }}">GitHub</a>
@@ -100,6 +101,91 @@
       <p class="aside">Rendering aims for close, not exact, parity with Lightroom.</p>
     </section>
 
+    <section class="feature headless wrap" id="headless">
+      <header class="section-head">
+        <p class="kicker">Headless &amp; server</p>
+        <h2>Run the same engine on a server.</h2>
+        <p>Develop RAWs in containers, CI, AWS Lambda or your own render server with no display or GPU — using the same Lightroom presets, camera profiles and rendering engine as the desktop app.</p>
+      </header>
+      <div class="headless-grid">
+        <div class="terminal" data-tabs>
+          <div class="terminal-bar">
+            <div class="tabs" role="tablist" aria-label="Headless usage modes">
+              <button type="button" class="tab" role="tab" id="tab-serve" aria-selected="true" aria-controls="panel-serve" data-tab="serve">HTTP server</button>
+              <button type="button" class="tab" role="tab" id="tab-worker" aria-selected="false" aria-controls="panel-worker" data-tab="worker">Worker</button>
+              <button type="button" class="tab" role="tab" id="tab-cli" aria-selected="false" aria-controls="panel-cli" data-tab="cli">CLI</button>
+            </div>
+            <button type="button" class="term-copy" data-copy-panel aria-label="Copy command">{{ partial "icon.html" "copy-simple" }}<span class="label">Copy</span><span class="copied" aria-live="polite"></span></button>
+          </div>
+          <div class="terminal-body">
+            <pre class="code-panel" role="tabpanel" id="panel-serve" aria-labelledby="tab-serve" data-panel="serve"><code><span class="c"># Start the HTTP server with memory limits and S3 profiles</span>
+<span class="k">rawmakase-cli</span> serve \
+  --config /etc/rawmakase/server.toml \
+  --listen 127.0.0.1:8484
+
+<span class="c"># Render from S3 to S3 with a Lightroom XMP preset</span>
+<span class="k">curl</span> http://127.0.0.1:8484/v1/jobs \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "source": {
+      "kind": "s3", "profile": "originals",
+      "key": "2026/IMG_0412.CR3"
+    },
+    "destination": {
+      "kind": "s3", "profile": "exports",
+      "key": "renders/IMG_0412.jpg"
+    },
+    "xmp": {"path": "presets/portrait.xmp"},
+    "max_edge": 2400, "quality": 85
+  }'</code></pre>
+            <pre class="code-panel" role="tabpanel" id="panel-worker" aria-labelledby="tab-worker" data-panel="worker" hidden><code><span class="c"># Pipe JSON-lines jobs from a queue; reports stream to stdout</span>
+<span class="k">rawmakase-cli</span> worker \
+  --allow-root /srv/photos \
+  --allow-output-root /srv/exports \
+  &lt; jobs.jsonl
+
+<span class="c"># Each line in jobs.jsonl names a source, edit and output</span>
+{
+  "id": "order-1182",
+  "source": {
+    "kind": "local", "path": "2026/IMG_0412.CR3"
+  },
+  "destination": {
+    "kind": "s3", "profile": "exports",
+    "key": "renders/IMG_0412.jpg"
+  },
+  "xmp": {"path": "presets/portrait.xmp"},
+  "max_edge": 2400, "quality": 85
+}</code></pre>
+            <pre class="code-panel" role="tabpanel" id="panel-cli" aria-labelledby="tab-cli" data-panel="cli" hidden><code><span class="c"># Import profiles and AI Denoise once in your container</span>
+<span class="k">export</span> RAWMAKASE_DATA_DIR=/opt/rawmakase/data
+<span class="k">rawmakase-cli</span> import-profiles /path/to/profiles/
+<span class="k">rawmakase-cli</span> install-model
+
+<span class="c"># Develop a photo directly — no window, display or GPU</span>
+<span class="k">rawmakase-cli</span> render photo.ARW out.jpg \
+  --xmp preset.xmp \
+  --max-edge 2400 --quality 85</code></pre>
+          </div>
+        </div>
+
+        <dl class="headless-points">
+          {{- range .Params.server }}
+          <div><dt>{{ .name }}</dt><dd>{{ .text | markdownify }}</dd></div>
+          {{- end }}
+        </dl>
+      </div>
+      <ul class="use-cases">
+        {{- range .Params.use_cases }}
+        <li><h3>{{ .name }}</h3><p>{{ .text }}</p></li>
+        {{- end }}
+      </ul>
+      <div class="headless-foot">
+        <a class="text-link" href="{{ $repo }}/blob/main/docs/headless.md">Read the headless rendering guide →</a>
+        <a class="text-link muted" href="#download-headless">Download rawmakase-cli ↓</a>
+      </div>
+    </section>
+
     <section class="feature free wrap">
       <header class="section-head">
         <h2>No subscription. No catch.</h2>
@@ -151,6 +237,18 @@
         </article>
       </div>
 
+      <article class="platform headless-dl" id="download-headless">
+        <div class="headless-dl-copy">
+          <h3>Headless CLI <span>Linux · no display or GPU</span></h3>
+          <p class="note">Standalone <code>rawmakase-cli</code> for servers, containers and scripts — ready for Amazon Linux 2023, AWS Lambda, RHEL 9, Ubuntu 22.04+ and Debian 12+ (glibc 2.34+). See the <a href="{{ $repo }}/blob/main/docs/headless.md">headless guide</a> for server setup and S3 profiles.</p>
+        </div>
+        <ul class="files">
+          <li><a href="{{ $dl }}rawmakase-cli-{{ $v }}-x86_64-linux.tar.gz"><b>Linux x86_64</b><code>rawmakase-cli-{{ $v }}-x86_64-linux.tar.gz</code>{{ partial "icon.html" "download-simple" }}</a></li>
+          <li><a href="{{ $dl }}rawmakase-cli-{{ $v }}-aarch64-linux.tar.gz"><b>Linux aarch64 (ARM64)</b><code>rawmakase-cli-{{ $v }}-aarch64-linux.tar.gz</code>{{ partial "icon.html" "download-simple" }}</a></li>
+          <li><button type="button" class="copy" data-copy="cargo build --release -p rawmakase-cli" aria-label="Copy Cargo build command"><b>Build from source (macOS, Windows, Linux)</b><code>cargo build --release -p rawmakase-cli</code>{{ partial "icon.html" "copy-simple" }}<span class="copied" aria-live="polite"></span></button></li>
+        </ul>
+      </article>
+
       <div class="agent">
         <div class="agent-copy">
           <h3>Let your agent install it</h3>
@@ -183,6 +281,28 @@
           clearTimeout(b._t); b._t = setTimeout(function () { l.textContent = ""; }, 1600);
         });
       });
+    });
+    document.querySelectorAll("[data-tabs]").forEach(function (box) {
+      var tabs = box.querySelectorAll("[data-tab]");
+      var panels = box.querySelectorAll("[data-panel]");
+      var copyBtn = box.querySelector("[data-copy-panel]");
+      tabs.forEach(function (tab) {
+        tab.addEventListener("click", function () {
+          var name = tab.dataset.tab;
+          tabs.forEach(function (t) { t.setAttribute("aria-selected", String(t === tab)); });
+          panels.forEach(function (p) { p.hidden = p.dataset.panel !== name; });
+        });
+      });
+      if (copyBtn) {
+        copyBtn.addEventListener("click", function () {
+          var active = box.querySelector("[data-panel]:not([hidden])");
+          if (!active) return;
+          navigator.clipboard.writeText(active.textContent.trim()).then(function () {
+            var l = copyBtn.querySelector(".copied"); l.textContent = "Copied";
+            clearTimeout(copyBtn._t); copyBtn._t = setTimeout(function () { l.textContent = ""; }, 1600);
+          });
+        });
+      }
     });
     (function () {
       var ua = navigator.userAgent, os = /Mac/.test(ua) ? "mac" : /Linux|X11/.test(ua) && !/Android/.test(ua) ? "linux" : /Win/.test(ua) ? "windows" : null;

@@ -1,7 +1,7 @@
 ---
 title: "RAWmakase"
 tagline: "A fast RAW photo editor. Free and open source."
-lede: "RAWmakase is a free RAW photo editor for macOS, Linux and Windows, with no subscription and no lock-in. Library and Develop tools, AI Denoise and one-click subject and sky masks, all on a GPU that keeps up with you. Bring your existing catalog, presets and camera profiles along."
+lede: "RAWmakase is a free RAW photo editor for macOS, Linux and Windows, with no subscription and no lock-in. Library and Develop tools, AI Denoise and one-click subject and sky masks, all on a GPU that keeps up with you. Bring your existing catalog, presets and camera profiles along — or run the same engine headless on a Linux server."
 free:
   - name: "Free"
     text: "No price, no subscription, no trial. Every feature, for everyone."
@@ -31,6 +31,22 @@ more:
     text: "Add commands, panels, mask generators, watched folders and tethering with the Rust SDK. MIDI controllers and an MCP server for AI agents are built in."
   - name: "Linux first-class"
     text: "Native .deb, .rpm, Arch and AppImage builds, tested with every release."
-  - name: "Command line & headless"
-    text: "Render, export and import catalogs without the GUI, even on a server or in a container with no display or GPU."
+  - name: "Headless & server rendering"
+    text: "Run rawmakase-cli in scripts, containers, HTTP render servers or queue workers with direct S3 input and output — no display or GPU needed."
+server:
+  - name: "HTTP server & queue worker"
+    text: "Run `rawmakase-cli serve` for HTTP/JSON render jobs, or pipe JSON-lines jobs into `rawmakase-cli worker` from any queue."
+  - name: "Direct S3 input & output"
+    text: "Read RAWs and upload finished exports straight to S3-compatible storage, with ETag checks, multipart uploads and safe no-clobber writes."
+  - name: "Predictable under load"
+    text: "Per-job memory limits, allow-listed folders, deterministic render digests for caching, disconnect cancellation and graceful shutdown."
+  - name: "Built for containers & Lambda"
+    text: "Ready-to-run Linux `x86_64` and `aarch64` builds for Amazon Linux 2023, AWS Lambda, RHEL 9, Ubuntu 22.04+ and Debian 12+, with AI Denoise support."
+use_cases:
+  - name: "Studio & event pipelines"
+    text: "Auto-render RAW uploads from S3 into web galleries, proofs and client exports using your Lightroom presets."
+  - name: "Photo apps & backends"
+    text: "Self-host RAW rendering, thumbnails and preset previews behind your own API, with no per-image fees."
+  - name: "Batch scripts & automation"
+    text: "Develop folders, inspect metadata and generate thumbnails from CI, containers, cron or AWS Lambda."
 ---
