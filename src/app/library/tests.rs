@@ -652,6 +652,8 @@ fn metadata_edits_persist_toggle_and_advance_through_filtered_photos() -> Result
     assert_eq!(library.photo(ids[0]).unwrap().label, "Client approved");
     assert!(library.labels().contains(&"Client approved".into()));
     library.edit_metadata(ids[0], Edit::ToggleLabel("Red".into()), false)?;
+    // Cached labels drop the custom label once no photo carries it.
+    assert!(!library.labels().contains(&"Client approved".into()));
     library.edit_metadata(ids[0], Edit::ToggleLabel("Red".into()), false)?;
     assert_eq!(library.photo(ids[0]).unwrap().label, "");
     library.filters.flags = [0].into();

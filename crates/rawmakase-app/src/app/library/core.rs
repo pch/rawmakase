@@ -211,6 +211,8 @@ pub struct LibraryCore {
     /// Cached per-extension photo usage counts (`extension_id -> count`), invalidated
     /// whenever catalog edits or photo lists change.
     filter_usage_counts_cache: std::cell::RefCell<Option<HashMap<String, usize>>>,
+    /// Cached built-in + custom color labels, keyed by `session.query_revision()`.
+    labels_cache: std::cell::RefCell<Option<(u64, Vec<String>)>>,
 }
 
 impl LibraryCore {
@@ -293,6 +295,7 @@ impl LibraryCore {
             extension_filters_gen: 0,
             filter_badges_cache: std::cell::RefCell::new((0, HashMap::new())),
             filter_usage_counts_cache: std::cell::RefCell::new(None),
+            labels_cache: std::cell::RefCell::new(None),
         };
         s.reloaded();
         if let Some(available) = prechecked_availability {
@@ -373,9 +376,11 @@ impl LibraryCore {
     /// The offline photo the Loupe shows that a stored preview can stand in for:
     /// one it would develop (see [`Self::loupe_develops`]).
     pub fn loupe_offline_developed(&self) -> Option<PhotoId> {
+        if !self.loupe_open() {
+            return None;
+        }
         let photo = self.selection.active.and_then(|id| self.photo(id))?;
-        (self.loupe_open() && !self.is_available(&photo.path) && self.develops(photo))
-            .then_some(photo.id)
+        (!self.is_available(&photo.path) && self.develops(photo)).then_some(photo.id)
     }
     /// The identity of the stored preview the Loupe shows for an offline photo it
     /// would develop.
@@ -390,9 +395,11 @@ impl LibraryCore {
     /// one, which its defaults reproduce, and offline photos are shown by the
     /// Loupe's own, quicker preview instead.
     pub fn loupe_develops(&self) -> Option<PhotoId> {
+        if !self.loupe_open() {
+            return None;
+        }
         let photo = self.selection.active.and_then(|id| self.photo(id))?;
-        (self.loupe_open() && self.is_available(&photo.path) && self.develops(photo))
-            .then_some(photo.id)
+        (self.is_available(&photo.path) && self.develops(photo)).then_some(photo.id)
     }
     /// Whether `photo` is shown developed: a RAW always, a JPEG, TIFF or PNG once
     /// it has an edit of its own.
@@ -761,7 +768,7 @@ impl LibraryCore {
         }
     }
     pub fn photo(&self, id: PhotoId) -> Option<&Photo> {
-        place::find_photo(self.session.photos(), id)
+        self.session.photo(id)
     }
     /// What photo `id` is developed from, as Develop would open it: its saved edit
     /// (checked as Develop checks it), else its Lightroom edit, else the defaults;
@@ -804,21 +811,26 @@ impl LibraryCore {
         place::navigate_visible(self.session.photos(), &self.visible, id, delta)
     }
     pub fn labels(&self) -> Vec<String> {
+        let revision = self.session.query_revision();
+        let mut cache = self.labels_cache.borrow_mut();
+        if let Some((cached_rev, labels)) = cache.as_ref()
+            && *cached_rev == revision
+        {
+            return labels.clone();
+        }
         let mut labels: Vec<String> = super::undo_commands::LABELS
             .iter()
             .map(|s| (*s).into())
             .collect();
-        let mut custom: Vec<_> = self
-            .session
-            .photos()
-            .iter()
-            .map(|p| &p.label)
-            .filter(|s| !s.is_empty() && !labels.contains(s))
-            .cloned()
-            .collect();
-        custom.sort();
-        custom.dedup();
-        labels.extend(custom);
+        let mut custom = std::collections::BTreeSet::new();
+        for p in self.session.photos() {
+            let label = p.label.as_str();
+            if !label.is_empty() && !super::undo_commands::LABELS.contains(&label) {
+                custom.insert(label);
+            }
+        }
+        labels.extend(custom.into_iter().map(str::to_owned));
+        *cache = Some((revision, labels.clone()));
         labels
     }
     /// Waits for the drives check the Folders panel started.
