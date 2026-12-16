@@ -1974,7 +1974,7 @@ fn render_to_staged_file(
             format: job.output.format,
             hdr: job.output.settings.hdr,
             ai_denoise: true,
-            infrared_dust: false,
+            infrared_dust: heals_infrared_dust(job.edit.base_recipe.as_deref()),
         });
         reservation.adjust(exact, cancel).map_err(|e| match e {
             ReserveError::Cancelled => RenderPhaseError::Cancelled,

@@ -76,9 +76,10 @@ pub struct MemoryEstimateInput {
     pub hdr: Option<HdrOutput>,
     /// Whether AI Denoise renders for this recipe.
     pub ai_denoise: bool,
-    /// Whether the recipe turns on Infrared Dust Removal for a rendered source,
-    /// which heals a film scan from its infrared plane. Counted whether or not
-    /// the file has a plane, which only decoding finds out for certain.
+    /// Whether the recipe turns on Infrared Dust Removal, which heals a film scan
+    /// (a rendered file, or a scanner's linear DNG) from its infrared plane.
+    /// Counted whether or not the file has a plane, which only decoding finds
+    /// out for certain.
     pub infrared_dust: bool,
 }
 
@@ -112,7 +113,7 @@ pub fn estimate_job_bytes(input: &MemoryEstimateInput) -> u64 {
             .saturating_add(AI_DENOISE_FIXED_BYTES)
             .saturating_add(src_px.saturating_mul(AI_DENOISE_BYTES_PER_PIXEL));
     }
-    if input.infrared_dust && !input.is_raw {
+    if input.infrared_dust {
         total = total.saturating_add(src_px.saturating_mul(INFRARED_DUST_BYTES_PER_PIXEL));
     }
     total
@@ -479,10 +480,10 @@ mod tests {
         );
     }
 
-    /// Infrared Dust Removal on a rendered scan reserves its plane, its healed
-    /// copy and its mask; a RAW has no infrared plane to heal from.
+    /// Infrared Dust Removal reserves the scan's plane, its healed copy and its
+    /// mask, for a rendered scan and for a RAW (a scanner's DNG) alike.
     #[test]
-    fn infrared_dust_removal_reserves_for_a_rendered_scan_only() {
+    fn infrared_dust_removal_reserves_for_a_scan() {
         let scan = MemoryEstimateInput {
             width: 6000,
             height: 4000,
@@ -499,6 +500,7 @@ mod tests {
             ..scan
         });
         assert_eq!(on - off, 24_000_000 * INFRARED_DUST_BYTES_PER_PIXEL);
+        // A scanner's DNG is a RAW with a plane, and is healed the same way.
         let raw = MemoryEstimateInput {
             is_raw: true,
             ..scan
@@ -507,8 +509,8 @@ mod tests {
             estimate_job_bytes(&MemoryEstimateInput {
                 infrared_dust: true,
                 ..raw
-            }),
-            estimate_job_bytes(&raw)
+            }) - estimate_job_bytes(&raw),
+            24_000_000 * INFRARED_DUST_BYTES_PER_PIXEL
         );
     }
 
