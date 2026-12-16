@@ -189,13 +189,27 @@ fn make_rank(e: &Identity, m: &Metadata) -> Option<u8> {
     )
 }
 
-/// Parameters interpolated in focal length, focus `distance` in metres (0 when
-/// unknown) and, for vignetting, APEX aperture.
+/// How [`interpolate`] selects a focus-distance slice among calibration entries.
+#[derive(Clone, Copy, Debug)]
+enum FocusQuery {
+    /// Nearest calibrated focus distance (largest finite `1 / distance`).
+    Near,
+    /// A specific distance in metres (`f32::INFINITY` selects infinity / farthest).
+    Metres(f32),
+}
+
+/// Focus distance Camera Raw 19.0 assumes for `PerspectiveModel` (optical centre,
+/// distortion, lateral CA) when a photo records none, and the middle candidate in
+/// its three-point missing-distance vignetting rule.
+const DEFAULT_FOCUS_METRES: f32 = 3.;
+
+/// Parameters interpolated in focal length, focus distance (`FocusQuery`) and,
+/// for vignetting, APEX aperture.
 fn interpolate<T: Copy>(
     entries: &[&Entry],
     focal: f32,
     aperture: Option<f32>,
-    distance: f32,
+    distance: FocusQuery,
     get: impl Fn(&Entry) -> Option<T>,
     mix: impl Fn(T, T, f32) -> T,
 ) -> Option<(T, f32)> {
@@ -211,17 +225,21 @@ fn interpolate<T: Copy>(
     let hi = focals.iter().find(|f| **f >= focal).or(focals.last())?;
     let inv = |d: Option<f32>| {
         d.filter(|d| d.is_finite() && *d > 0.)
-            .map_or(0., |d| 1. / d)
+            .map(|d| 1. / d)
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.)
+    };
+    let want = match distance {
+        FocusQuery::Near => f32::INFINITY,
+        FocusQuery::Metres(d) => inv(Some(d)),
     };
     let at_focal = |f: f32| -> Option<(T, f32)> {
         let here: Vec<&&&Entry> = with.iter().filter(|e| e.focal == f).collect();
-        // Blend the two entries around the photo's focus distance in 1/distance, which
-        // is 0 at infinity. Past either end the nearest entry applies, so a photo
-        // without a distance takes the farthest, as Lightroom does without distance data.
+        // Blend the two entries around the requested focus distance in 1/distance,
+        // which is 0 at infinity; requests past either end clamp to the nearest entry.
         let mut keys: Vec<f32> = here.iter().map(|e| inv(e.distance)).collect();
         keys.sort_by(f32::total_cmp);
         keys.dedup();
-        let want = inv(Some(distance));
         let (k0, k1) = (
             *keys.iter().rev().find(|k| **k <= want).or(keys.first())?,
             *keys.iter().find(|k| **k >= want).or(keys.last())?,
@@ -359,6 +377,8 @@ fn correction_from(entries: &[Entry], m: &Metadata, which: LensEntries) -> Optio
     let long = w.max(h);
     let size = [m.width as f32, m.height as f32];
     let half = size[0].hypot(size[1]) * 0.5;
+    let known_distance = (m.focus_distance > 0.).then_some(m.focus_distance);
+    let perspective_focus = FocusQuery::Metres(known_distance.unwrap_or(DEFAULT_FOCUS_METRES));
     // The profile's optical centre is a fraction of the photo; ours of the decoded
     // image. Distortion the camera keeps (PreferMetadataDistort) brings its own.
     let builtin = camera_distortion(m).filter(|_| first.prefer_metadata_distortion);
@@ -368,7 +388,7 @@ fn correction_from(entries: &[Entry], m: &Metadata, which: LensEntries) -> Optio
             &found,
             focal,
             None,
-            m.focus_distance,
+            perspective_focus,
             |e| e.centre,
             |a, b, t| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t),
         )
@@ -381,18 +401,22 @@ fn correction_from(entries: &[Entry], m: &Metadata, which: LensEntries) -> Optio
             [(left + c[0] * w) / size[0], (top + c[1] * h) / size[1]]
         }),
     };
-    // Put every model in our half-diagonal coordinate before interpolating.
-    // Raw coefficients from different focal normalizations are not comparable:
-    // k_n * (r * scale)^(2n) becomes (k_n * scale^(2n)) * r^(2n).
+    // Convert our half-diagonal radius to a calibration entry's model radius.
     // Use the calibration entry's focal length for missing FocalLengthX, including
     // at clamped endpoints, never the requested photo focal length.
-    let normalized = |e: &Entry, model: RadialModel| {
+    let entry_scale = |e: &Entry, focal_x: Option<f32>| {
         let format = crop_factor(m)
             .map(|c| c / e.sensor_factor)
             .filter(|r| (r.ln()).abs() > 1.1f32.ln())
             .unwrap_or(1.);
-        let fx = (model.focal_x.unwrap_or(e.focal * e.sensor_factor / 36.) * format).max(1e-3);
-        let scale2 = (half / (fx * long)).powi(2);
+        let fx = (focal_x.unwrap_or(e.focal * e.sensor_factor / 36.) * format).max(1e-3);
+        half / (fx * long)
+    };
+    // Put every polynomial in our half-diagonal coordinate before interpolating.
+    // Raw coefficients from different focal normalizations are not comparable:
+    // k_n * (r * scale)^(2n) becomes (k_n * scale^(2n)) * r^(2n).
+    let normalized = |e: &Entry, model: RadialModel| {
+        let scale2 = entry_scale(e, model.focal_x).powi(2);
         [
             model.params[0] * scale2,
             model.params[1] * scale2 * scale2,
@@ -438,27 +462,68 @@ fn correction_from(entries: &[Entry], m: &Metadata, which: LensEntries) -> Optio
             &found,
             focal,
             None,
-            m.focus_distance,
+            perspective_focus,
             |e| e.distortion.map(|p| normalized(e, p)),
             mix3,
         )
         .map(|(k, _)| extended(&|r| poly(k, r))),
     };
+    // Sample each entry's attenuation on the common half-diagonal knots before
+    // interpolating so polynomial and piecewise entries blend seamlessly. When a
+    // photo records no focus distance, Camera Raw 19.0 evaluates {near, 3 m,
+    // infinity} at each entry's nominal focal scale and selects the whole curve
+    // with the largest corner attenuation (weakest corner brightening) to avoid
+    // over-brightening corners on lenses whose vignetting varies with focus.
+    let corner_score = |focus: FocusQuery| -> Option<f32> {
+        interpolate(
+            &found,
+            focal,
+            av,
+            focus,
+            |e| {
+                let v = e.vignette.as_ref()?;
+                Some(v.eval(reach * entry_scale(e, None)))
+            },
+            |a, b, t| a + (b - a) * t,
+        )
+        .map(|(atten, _)| atten)
+    };
+    let vignette_focus = match known_distance {
+        Some(d) => FocusQuery::Metres(d),
+        None => [
+            FocusQuery::Near,
+            FocusQuery::Metres(DEFAULT_FOCUS_METRES),
+            FocusQuery::Metres(f32::INFINITY),
+        ]
+        .into_iter()
+        .filter_map(|q| corner_score(q).map(|atten| (q, atten)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(FocusQuery::Metres(f32::INFINITY), |(q, _)| q),
+    };
     let vignetting = interpolate(
         &found,
         focal,
         av,
-        m.focus_distance,
-        |e| e.vignette.map(|p| normalized(e, p)),
-        mix3,
+        vignette_focus,
+        |e| {
+            let v = e.vignette.as_ref()?;
+            let scale = entry_scale(e, v.focal_x);
+            Some(std::array::from_fn::<f32, 33, _>(|i| {
+                v.eval(knot(i) * scale)
+            }))
+        },
+        |a, b, t| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t),
     )
-    .map(|(k, _)| curve(&|r| 1. / poly(k, r).max(0.2)));
+    .map(|(atten, _)| Radial {
+        knots: (0..=32).map(knot).collect(),
+        values: atten.into_iter().map(|a| 1. / a.max(0.2)).collect(),
+    });
     let chroma = |get: fn(&Entry) -> Option<Chromatic>| {
         interpolate(
             &found,
             focal,
             None,
-            m.focus_distance,
+            perspective_focus,
             |e| get(e).map(|(s, p)| (s, normalized(e, p))),
             |a, b, t| (a.0 + (b.0 - a.0) * t, mix3(a.1, b.1, t)),
         )
@@ -1563,10 +1628,11 @@ mod tests {
             let c = correction(&entries, &m).unwrap();
             c.vignetting_gain(1.)
         };
-        let (far, near) = (at(0.), at(1.));
-        assert!(far != near);
+        let (far, near) = (at(f32::INFINITY), at(1.));
+        assert!(far > near);
+        // Unknown focus distance picks the weaker corner boost (here, near).
+        assert_eq!(at(0.), near);
         // Past either end the nearest entry applies; between them the gain blends.
-        assert_eq!(at(f32::INFINITY), far);
         assert_eq!(at(0.5), near);
         assert!((at(1.5) - far).abs() < (near - far).abs());
     }
@@ -2318,3 +2384,7 @@ mod index_tests;
 #[cfg(test)]
 #[path = "lcp_normalization_tests.rs"]
 mod normalization_tests;
+
+#[cfg(test)]
+#[path = "lcp_vignette_tests.rs"]
+mod vignette_tests;

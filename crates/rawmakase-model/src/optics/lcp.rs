@@ -6,8 +6,10 @@
 //! fractions of the image's width and height) in units of FocalLengthX × the
 //! long edge (FocalLength × SensorFormatFactor / 36 when not given), r² = x² + y²,
 //! distortion maps ideal to observed radius by 1 + k1 r² + k2 r⁴ + k3 r⁶, vignetting
-//! darkens by 1 + a1 r² + a2 r⁴ + a3 r⁶, and the red/blue chromatic models scale the
-//! radius relative to green the same way, times their ScaleFactor.
+//! darkens by a `VignetteModelPiecewiseParam` lookup table (linear in model radius r,
+//! clamped at both ends) when a valid one is present or else 1 + a1 r² + a2 r⁴ + a3 r⁶,
+//! and the red/blue chromatic models scale the radius relative to green the same way,
+//! times their ScaleFactor.
 use super::LensCorrection;
 use crate::xml::ns::{RDF, ST_CAMERA};
 use anyhow::{Context, Result, ensure};
@@ -28,6 +30,91 @@ fn radial_model(node: roxmltree::Node, prefix: &str) -> Option<RadialModel> {
     Some(RadialModel {
         focal_x: number(node, "FocalLengthX").filter(|v| *v > 0.),
         params: params(node, prefix)?,
+    })
+}
+
+/// A vignetting model and its own focal normalization. Like [`RadialModel`],
+/// it does not inherit `PerspectiveModel`'s `FocalLengthX`. When a valid
+/// `VignetteModelPiecewiseParam` table is present, Camera Raw evaluates it
+/// instead of `VignetteModelParam1..3`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct VignetteModel {
+    pub focal_x: Option<f32>,
+    pub params: Option<[f32; 3]>,
+    pub piecewise: Vec<[f32; 2]>,
+}
+
+impl VignetteModel {
+    /// Evaluates radial attenuation (1 at centre, smaller toward dark corners)
+    /// at model radius `r` (in units of `FocalLengthX` × the long edge).
+    /// Piecewise tables interpolate linearly between knots and hold their
+    /// endpoint values outside the knot range.
+    pub(crate) fn eval(&self, r: f32) -> f32 {
+        if !self.piecewise.is_empty() {
+            let i = self.piecewise.partition_point(|p| p[0] < r);
+            if i == 0 {
+                return self.piecewise[0][1];
+            }
+            if i >= self.piecewise.len() {
+                return self.piecewise[self.piecewise.len() - 1][1];
+            }
+            let [r0, v0] = self.piecewise[i - 1];
+            let [r1, v1] = self.piecewise[i];
+            return v0 + (v1 - v0) * ((r - r0) / (r1 - r0));
+        }
+        let [k1, k2, k3] = self.params.unwrap_or([0.; 3]);
+        let r2 = r * r;
+        1. + k1 * r2 + k2 * r2 * r2 + k3 * r2 * r2 * r2
+    }
+}
+
+/// Parses `<stCamera:VignetteModelPiecewiseParam>` (`<rdf:li>r, v</rdf:li>`).
+/// Returns an empty list if absent, malformed, or degenerate (fewer than two
+/// knots, non-finite values, negative radius, non-positive attenuation, or
+/// non-strictly-increasing radii — Adobe writes duplicate-radius stubs in some
+/// profiles).
+fn piecewise(node: roxmltree::Node) -> Vec<[f32; 2]> {
+    let Some(pw) = node.children().find(|c| {
+        c.tag_name().namespace() == Some(ST_CAMERA)
+            && c.tag_name().name() == "VignetteModelPiecewiseParam"
+    }) else {
+        return Vec::new();
+    };
+    let mut pts = Vec::new();
+    for li in pw
+        .descendants()
+        .filter(|n| n.tag_name().namespace() == Some(RDF) && n.tag_name().name() == "li")
+    {
+        let Some(text) = li.text() else {
+            return Vec::new();
+        };
+        let Some((r, v)) = text.split_once(',') else {
+            return Vec::new();
+        };
+        let (Ok(r), Ok(v)) = (r.trim().parse::<f32>(), v.trim().parse::<f32>()) else {
+            return Vec::new();
+        };
+        if !r.is_finite() || !v.is_finite() || r < 0. || v <= 0. {
+            return Vec::new();
+        }
+        pts.push([r, v]);
+    }
+    if pts.len() < 2 || !pts.windows(2).all(|w| w[0][0] < w[1][0]) {
+        return Vec::new();
+    }
+    pts
+}
+
+fn vignette_model(node: roxmltree::Node) -> Option<VignetteModel> {
+    let params = params(node, "VignetteModelParam");
+    let piecewise = piecewise(node);
+    if params.is_none() && piecewise.is_empty() {
+        return None;
+    }
+    Some(VignetteModel {
+        focal_x: number(node, "FocalLengthX").filter(|v| *v > 0.),
+        params,
+        piecewise,
     })
 }
 
@@ -55,7 +142,7 @@ pub struct Entry {
     pub distance: Option<f32>,
     pub(crate) sensor_factor: f32,
     pub(crate) distortion: Option<RadialModel>,
-    pub(crate) vignette: Option<RadialModel>,
+    pub(crate) vignette: Option<VignetteModel>,
     pub(crate) red: Option<Chromatic>,
     pub(crate) blue: Option<Chromatic>,
     /// PerspectiveModel's optical centre (ImageXCenter, ImageYCenter), in fractions of
@@ -179,7 +266,7 @@ pub fn parse(text: &str) -> Result<Vec<Entry>> {
             distortion: perspective.and_then(|p| radial_model(p, "RadialDistortParam")),
             vignette: perspective
                 .and_then(|p| model(p, "VignetteModel"))
-                .and_then(|v| radial_model(v, "VignetteModelParam")),
+                .and_then(vignette_model),
             red: chromatic("ChromaticRedGreenModel"),
             blue: chromatic("ChromaticBlueGreenModel"),
             centre: perspective
