@@ -731,6 +731,13 @@ impl State {
         }
         let mut added = 0;
         for item in items {
+            // A quiet build under way of a photo now asked for stops: it
+            // gives the grid no thumbnail, and once it stored the preview the
+            // request would find it fresh and give none either.
+            if item.asked && self.running == Some((item.photo, item.kind, false)) {
+                self.cancel.store(true, Ordering::Relaxed);
+                self.cancel = Arc::default();
+            }
             let waiting = self
                 .waiting
                 .iter_mut()
@@ -1047,5 +1054,31 @@ mod tests {
         assert_eq!(state.enqueue(vec![item(true, Some(7), "asked")]), 1);
         assert_eq!(state.waiting[0].ticket, Some(7));
         assert_eq!(state.progress.total, 1);
+    }
+
+    /// A quiet build under way of a photo then asked for is cancelled, so the
+    /// request builds it with its ticket rather than finding it fresh; one
+    /// asked for already, or of another kind, carries on.
+    #[test]
+    fn asking_for_a_photo_being_built_quietly_cancels_that_build() {
+        let mut state = State {
+            running: Some((PhotoId(1), PreviewKind::OneToOne, false)),
+            ..Default::default()
+        };
+        let cancel = state.cancel.clone();
+        state.enqueue(vec![item(true, Some(7), "asked")]);
+        assert!(!cancel.load(Ordering::Relaxed));
+        state.running = Some((PhotoId(1), PreviewKind::Standard, true));
+        state.enqueue(vec![item(true, Some(7), "asked")]);
+        assert!(!cancel.load(Ordering::Relaxed));
+        state.running = Some((PhotoId(1), PreviewKind::Standard, false));
+        state.enqueue(vec![item(false, None, "quiet")]);
+        assert!(!cancel.load(Ordering::Relaxed));
+        state.enqueue(vec![item(true, Some(7), "asked")]);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(
+            !state.cancel.load(Ordering::Relaxed),
+            "the next build carries on"
+        );
     }
 }

@@ -94,9 +94,11 @@ impl Editor {
         // has the previews asked for follow its edit. Neither the module
         // (`add_to_library` shows the Library before opening the photo
         // dropped) nor `open_raw` (which shows Develop after this) tells
-        // which: the photo is Develop's until another module's frame checks it.
+        // which: the photo is Develop's until a check away from Develop
+        // takes it, as this one does, so the next photo, opened outside
+        // Develop, isn't taken for one Develop left too.
         if let Some(left) = self.core.document.catalog_photo {
-            let develop = self.core.stand_ins.held_by_develop() && photo != Some(left);
+            let develop = photo != Some(left) && self.core.stand_ins.check_away();
             self.left_photo(left, develop);
         }
         let neighbour = photo.and_then(|id| self.neighbour_of(id));

@@ -280,7 +280,8 @@ impl Editor {
         builder.maintain(Op::MoveIntent(catalog.clone(), moved.to_vec()));
     }
     /// A photo leaving the catalog takes its requests along, so a later photo
-    /// given its id starts without any.
+    /// given its id starts without any, and its builds: one under way, asked
+    /// for or not, stores nothing for a photo that is gone.
     pub(in crate::app) fn forget_preview_intent(&mut self, id: PhotoId) {
         let Some(library) = &self.core.library else {
             return;
@@ -289,6 +290,9 @@ impl Editor {
         let wake = self.core.wake.clone();
         let builder = self.core.preview_builds.builder(&wake);
         builder.drop_waiting(Some(&[id]), &PreviewKind::ALL);
+        for kind in PreviewKind::ALL {
+            builder.cancel_running(Some(&[id]), kind);
+        }
         builder.maintain(Op::ForgetIntent(catalog, vec![id]));
     }
 

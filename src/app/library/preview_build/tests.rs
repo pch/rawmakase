@@ -919,7 +919,12 @@ fn in_library(e: &mut Editor) {
     e.left_develop();
 }
 /// Opens `id` as Develop or the Loupe would, leaving the photo open before.
+/// In Develop, a frame of it was drawn first, which makes the photo open
+/// Develop's again.
 fn open(e: &mut Editor, id: PhotoId) {
+    if e.core.module == crate::app::Module::Develop {
+        e.core.stand_ins.in_develop();
+    }
     let path = path_of(e, id);
     assert!(e.load_raw(path, Some(id)));
 }
@@ -1151,6 +1156,50 @@ fn dropping_a_photo_on_develop_builds_the_left_photos_standard_preview() {
     assert_eq!(e.core.document.catalog_photo, Some(b));
     assert_eq!(e.core.module, crate::app::Module::Develop);
     wait_fresh(&cache, &e, a);
+}
+
+/// Develop's photo left by the Loupe opening another, before a Library frame
+/// checked it (its save was pending), is Develop's departure: the photo the
+/// Loupe opened is not taken for one too on the next Library frame.
+#[test]
+fn the_loupe_taking_over_develop_s_photo_builds_only_that_one() {
+    let (_dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
+    let (a, b) = (ids[0], ids[1]);
+    save_edit(&mut e, b, 1.);
+    in_develop(&mut e);
+    open(&mut e, a);
+    save_edit(&mut e, a, 1.);
+    // The Library shown, its first frames leaving the photo unchecked.
+    e.core.module = crate::app::Module::Library;
+    open(&mut e, b);
+    in_library(&mut e);
+    wait_fresh(&cache, &e, a);
+    wait_idle(&e);
+    assert_eq!(renders_of(&path_of(&e, b)), 0);
+}
+
+/// A photo leaving the catalog while its quiet build is under way stores no
+/// preview of it.
+#[test]
+fn a_photo_removed_while_built_quietly_stores_no_preview() {
+    let (_dir, mut e, ids, cache) = editor(&["slow-gone.ARW", "b.ARW"]);
+    let named = |e: &Editor, name: &str| {
+        ids.iter()
+            .copied()
+            .find(|id| path_of(e, *id).ends_with(name))
+            .unwrap()
+    };
+    let (gone, b) = (named(&e, "slow-gone.ARW"), named(&e, "b.ARW"));
+    let path = path_of(&e, gone);
+    in_develop(&mut e);
+    open(&mut e, gone);
+    save_edit(&mut e, gone, 1.);
+    open(&mut e, b);
+    wait_started(&path);
+    e.forget_preview_intent(gone);
+    release(&path);
+    wait_idle(&e);
+    assert!(!fresh(&cache, &e, gone));
 }
 
 #[test]
