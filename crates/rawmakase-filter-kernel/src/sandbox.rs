@@ -347,10 +347,14 @@ impl SlotPool {
         engine: &Engine,
         module: &Module,
         concurrency_cap: usize,
-    ) -> Result<SlotGuard<'a>> {
+        cancel: &AtomicBool,
+    ) -> Result<SlotGuard<'a>, KernelFault> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let cap = concurrency_cap.clamp(1, guard.max_slots);
         loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(KernelFault::Cancelled);
+            }
             if guard.in_use < cap {
                 if let Some(slot) = guard.idle.pop() {
                     guard.in_use += 1;
@@ -385,7 +389,8 @@ impl SlotPool {
                         pool: self,
                         armed: true,
                     };
-                    let slot = WorkerSlot::new(engine, module)?;
+                    let slot = WorkerSlot::new(engine, module)
+                        .map_err(|e| KernelFault::TrapOrFuel(format!("worker init failed: {e}")))?;
                     reservation.armed = false;
                     return Ok(SlotGuard {
                         pool: self,
@@ -394,7 +399,11 @@ impl SlotPool {
                     });
                 }
             }
-            guard = self.cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+            let (g, _) = self
+                .cvar
+                .wait_timeout(guard, Duration::from_millis(5))
+                .unwrap_or_else(|e| e.into_inner());
+            guard = g;
         }
     }
 
@@ -780,10 +789,9 @@ impl WasmFilterKernel {
         // Acquire a concurrency-capped worker slot BEFORE allocating host
         // `tile_src`/`tile_mask` buffers so blocked Rayon threads never pin
         // hundreds of MiB of idle haloed tile copies on high-core CPUs.
-        let mut slot_guard = self
-            .pool
-            .acquire(&self.engine, &self.module, concurrency_cap)
-            .map_err(|e| KernelFault::TrapOrFuel(format!("worker init failed: {e}")))?;
+        let mut slot_guard =
+            self.pool
+                .acquire(&self.engine, &self.module, concurrency_cap, &args.cancel)?;
         if args.cancel.load(Ordering::Relaxed) {
             return Err(KernelFault::Cancelled);
         }
@@ -877,6 +885,18 @@ impl WasmFilterKernel {
                 in_ptrs[k] = ptr;
             }
             let out_ptr = slot.ensure_buf(3, p_bytes).map_err(map_guest_err)?;
+            // Zero-initialize the guest output buffer before every pass so a filter
+            // returning success after a partial write can never leak pixels from a
+            // previous tile or photo.
+            let out_start = out_ptr as usize;
+            let out_end = out_start
+                .checked_add(p_bytes as usize)
+                .ok_or_else(|| KernelFault::TrapOrFuel("output buffer offset overflow".into()))?;
+            let mem = slot.memory.data_mut(&mut slot.store);
+            let out_slice = mem
+                .get_mut(out_start..out_end)
+                .ok_or_else(|| KernelFault::TrapOrFuel("output buffer out of bounds".into()))?;
+            out_slice.fill(0);
 
             let mask_ptr = if let Some(ref tm) = tile_mask {
                 let m_bytes = (pw * ph * 4) as u32;
@@ -1100,4 +1120,36 @@ pub fn compute_halo(passes: &[KernelPass], render_scale: f32) -> (usize, usize, 
         fy = fy.saturating_add(final_up);
     }
     (fx as usize, fy as usize, align as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_pool_acquire_returns_cancelled_while_waiting_for_busy_slot() {
+        let engine = Engine::default();
+        let module = Module::new(&engine, b"\0asm\x01\0\0\0").unwrap();
+        let pool = Arc::new(SlotPool::new(1));
+        // Reserve the single slot directly so `acquire` blocks deterministically
+        // without needing a long-running WASM loop.
+        {
+            let mut g = pool.state.lock().unwrap();
+            g.created = 1;
+            g.in_use = 1;
+        }
+        let cancel_b = Arc::new(AtomicBool::new(false));
+        let pool_t = pool.clone();
+        let cb = cancel_b.clone();
+        let handle = thread::spawn(move || {
+            let res = pool_t.acquire(&engine, &module, 1, &cb);
+            res.err()
+        });
+        thread::sleep(Duration::from_millis(10));
+        cancel_b.store(true, Ordering::Relaxed);
+        assert_eq!(handle.join().unwrap(), Some(KernelFault::Cancelled));
+        // The first render's reservation remains intact.
+        let g = pool.state.lock().unwrap();
+        assert_eq!(g.in_use, 1);
+    }
 }

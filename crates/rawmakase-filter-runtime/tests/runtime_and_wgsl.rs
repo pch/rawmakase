@@ -346,3 +346,73 @@ fn apply(_px: vec2<u32>) -> vec4<f32> {
         compiled.passes_u8_mask[0].wgsl
     );
 }
+
+#[test]
+fn compile_rejects_unpersistable_default_params_and_distinguishes_removed_filter() {
+    use rawmakase_extension_protocol::manifest::{FilterParam, FilterParamControl};
+    use rawmakase_filter_runtime::{CompiledFilter, ExtensionStatus, FilterRegistry};
+    use rawmakase_model::model::filters::{FilterInstance, FilterStage};
+    use rawmakase_model::model::recipe::Recipe;
+    use std::collections::BTreeMap;
+
+    // 1. Oversized default parameter (> 64 KiB JSON) must be rejected at compile time.
+    let huge = "x".repeat(70_000);
+    let mut oversized = sample_filter(false);
+    oversized.params = vec![FilterParam {
+        id: "stock".into(),
+        name: "Stock".into(),
+        help: None,
+        section: None,
+        control: FilterParamControl::Choice(vec![huge.clone()]),
+        default: serde_json::json!(huge),
+        step: None,
+        unit: None,
+        centred: false,
+        visible_when: None,
+    }];
+    let err = CompiledFilter::compile_from_bytes(
+        "dev.test.ext",
+        "Test Ext",
+        &oversized,
+        &[],
+        "fn apply(_px: vec2<u32>) -> vec4<f32> { return sample_in0(0, 0); }",
+    )
+    .err()
+    .expect("oversized default params must be rejected");
+    assert!(
+        err.to_string().contains("persistence limits"),
+        "unexpected error: {err:#}"
+    );
+
+    // 2. Installed extension that no longer provides a saved filter id must not claim
+    // the extension isn't installed.
+    let registry = FilterRegistry::default();
+    let mut recipe = Recipe::default();
+    recipe.filters.push(FilterInstance {
+        instance_id: "i-1".into(),
+        extension_id: "dev.test.ext".into(),
+        filter_id: "retired-glow".into(),
+        enabled: true,
+        stage: FilterStage::Display,
+        params_version: 1,
+        seed: 1,
+        params: BTreeMap::new(),
+    });
+    let resolved = registry.resolve_filters(&recipe, &|id| {
+        if id == "dev.test.ext" {
+            ExtensionStatus::Enabled {
+                extension_name: "Test Optics".into(),
+            }
+        } else {
+            ExtensionStatus::Missing
+        }
+    });
+    assert_eq!(resolved.notices.len(), 1);
+    assert!(
+        resolved.notices[0]
+            .message
+            .contains("Test Optics no longer provides filter retired-glow"),
+        "unexpected notice: {}",
+        resolved.notices[0].message
+    );
+}

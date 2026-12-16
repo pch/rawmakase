@@ -52,6 +52,7 @@ fn settings(folder: &std::path::Path) -> ExportSettings {
 /// settings as the last export's.
 fn export(e: &mut Editor, scope: Scope, settings: ExportSettings) -> anyhow::Result<()> {
     let batch = e.batch_photos(&scope, false, true)?;
+    let filter_host = e.core.extensions.filters.snapshot();
     e.plan_export(
         Pending {
             batch,
@@ -60,6 +61,7 @@ fn export(e: &mut Editor, scope: Scope, settings: ExportSettings) -> anyhow::Res
             left_out: scope.left_out,
             conflicts: Vec::new(),
             filter_preflight: None,
+            filter_host,
             group: None,
         },
         None,

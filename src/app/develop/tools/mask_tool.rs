@@ -3823,6 +3823,23 @@ impl Editor {
                 .masks
                 .get(m)
                 .is_some_and(|mask| !mask.filters.is_empty());
+        let has_mask_filters_before = draft
+            .masks
+            .get(m)
+            .is_some_and(|mask| !mask.filters.is_empty());
+        if filters_shown
+            && has_mask_filters_before
+            && widgets::solo_mode_active(ui)
+            && LOCAL_GROUPS
+                .iter()
+                .any(|group| widgets::section_is_open(ui, group.key))
+        {
+            widgets::set_section_open_explicit(
+                ui,
+                crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY,
+                false,
+            );
+        }
         let mut enable_ext = None;
         let mut prev_open = false;
         if filters_shown {

@@ -1010,7 +1010,13 @@ fn render<'a>(
     }
     let filters = Arc::new(match &batch.filter_resolver {
         Some(resolve) => (resolve.0)(&recipe),
-        None => crate::develop::filters::ResolvedFilters::none(),
+        None => {
+            anyhow::ensure!(
+                !recipe.has_active_filters(),
+                "Export requires a filter resolver for active extension filters"
+            );
+            crate::develop::filters::ResolvedFilters::none()
+        }
     });
     let prepared = job::prepare_with_backend(
         &job::Photo {

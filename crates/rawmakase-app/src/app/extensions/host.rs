@@ -1447,6 +1447,16 @@ impl Host {
                 && mtimes(&e.dir, e.program.as_deref(), &e.manifest.filters) != e.mtimes
         });
         if changed {
+            // Validate that `extensions.json` can be read before stopping programs
+            // or clearing live folder state; otherwise a transient store-read error
+            // would lose the original watch baseline.
+            let Some(store) = self.store.as_ref() else {
+                return;
+            };
+            if let Err(e) = State::read(store.data_dir()) {
+                self.errors.push(e.to_string());
+                return;
+            }
             for e in &mut self.extensions {
                 if e.origin == Origin::Developer
                     && mtimes(&e.dir, e.program.as_deref(), &e.manifest.filters) != e.mtimes

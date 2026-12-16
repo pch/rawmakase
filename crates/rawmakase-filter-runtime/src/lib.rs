@@ -119,6 +119,26 @@ impl CompiledFilter {
         );
         let content_digest =
             compute_content_digest(extension_id, filter, wasm_bytes, wgsl_source.as_bytes());
+        // Reject manifests whose default parameter map cannot be persisted in a recipe
+        // (for example, exceeding `MAX_PARAMS_JSON_BYTES`), rather than accepting them
+        // and failing later on catalog save.
+        let default_instance = FilterInstance {
+            instance_id: "default-check".into(),
+            extension_id: extension_id.to_string(),
+            filter_id: filter.id.clone(),
+            enabled: true,
+            stage: map_stage(filter.stage),
+            params_version: filter.params_version,
+            seed: 0,
+            params: filter
+                .params
+                .iter()
+                .map(|p| (p.id.clone(), p.default.clone()))
+                .collect(),
+        };
+        default_instance
+            .validate()
+            .context("filter default parameters exceed persistence limits")?;
         let wasm = Arc::new(WasmFilterKernel::compile(wasm_bytes)?);
         let gpu = Arc::new(wgsl::compile_filter_wgsl(filter, wgsl_source)?);
         let passes = build_resolved_passes(filter);
@@ -501,6 +521,11 @@ fn resolve_one(
     }
 
     let Some(compiled) = compiled_map.get(&key) else {
+        let ext_name = match &ext_status {
+            ExtensionStatus::Enabled { extension_name }
+            | ExtensionStatus::Disabled { extension_name } => extension_name.as_str(),
+            _ => inst.extension_id.as_str(),
+        };
         notices.push(FilterNotice {
             instance_id: inst.instance_id.clone(),
             extension_id: inst.extension_id.clone(),
@@ -508,10 +533,7 @@ fn resolve_one(
             filter_name: inst.filter_id.clone(),
             mask_group,
             kind: FilterNoticeKind::MissingExtension,
-            message: format!(
-                "Needs {} from {}, which isn't installed",
-                inst.filter_id, inst.extension_id
-            ),
+            message: format!("{ext_name} no longer provides filter {}", inst.filter_id),
         });
         hasher.update(b"missing_f:");
         hasher.update(inst.instance_id.as_bytes());

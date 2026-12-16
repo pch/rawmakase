@@ -75,6 +75,9 @@ struct Pending {
     conflicts: Vec<PathBuf>,
     /// Preflight extension-filter issues waiting for user confirmation before queueing.
     filter_preflight: Option<crate::app::extensions::filters::ExportFilterPreflight>,
+    /// Detached filter registry snapshot captured before preflight so the queued
+    /// export renders with the exact same registry that passed preflight.
+    filter_host: crate::app::extensions::filters::FilterHost,
     /// Multi-tab export group this batch belongs to, if started by `export_ticked`.
     group: Option<u64>,
 }
@@ -815,12 +818,20 @@ impl Editor {
                 return;
             }
         };
-        let skip_preflight =
-            confirmed_filter_gen.is_some_and(|g| g == self.core.extensions.filters.generation());
+        let filter_host = self.core.extensions.filters.snapshot();
+        let skip_preflight = confirmed_filter_gen.is_some_and(|g| g == filter_host.generation());
         let preflight = if skip_preflight {
             Default::default()
         } else {
-            self.preflight_batch_filters(&batch)
+            match self.preflight_batch_filters(&batch, &filter_host) {
+                Ok(preflight) => preflight,
+                Err(e) => {
+                    self.core.messages.fail(format!(
+                        "Export stopped: a photo's edit could not be read for filter preflight: {e:#}"
+                    ));
+                    return;
+                }
+            }
         };
         let pending = Pending {
             batch,
@@ -829,6 +840,7 @@ impl Editor {
             left_out: scope.left_out,
             conflicts: Vec::new(),
             filter_preflight: (!preflight.is_empty()).then_some(preflight),
+            filter_host,
             group,
         };
         if pending.filter_preflight.is_some() {
@@ -848,7 +860,7 @@ impl Editor {
         let group = pending.group;
         if proceed {
             if let Some(group) = group {
-                let filter_gen = self.core.extensions.filters.generation();
+                let filter_gen = pending.filter_host.generation();
                 for queued in &mut self.exports.presets.later {
                     if queued.group == group {
                         queued.confirmed_filter_gen = Some(filter_gen);
@@ -865,12 +877,14 @@ impl Editor {
         }
     }
 
-    /// Scans `batch`'s captured edits for missing, incompatible, failed-migration, or
-    /// HDR-skipped active extension filters before queueing the export.
+    /// Scans `batch`'s captured edits against `filter_host` for missing,
+    /// incompatible, failed-migration, or HDR-skipped active extension filters
+    /// before queueing the export.
     fn preflight_batch_filters(
         &self,
         batch: &[BatchPhoto],
-    ) -> crate::app::extensions::filters::ExportFilterPreflight {
+        filter_host: &crate::app::extensions::filters::FilterHost,
+    ) -> anyhow::Result<crate::app::extensions::filters::ExportFilterPreflight> {
         let mut owned = Vec::new();
         for photo in batch {
             match &photo.edit {
@@ -880,7 +894,7 @@ impl Editor {
                     }
                 }
                 Edit::Catalog(record) => {
-                    if let Ok(Some(recipe)) = record.stored_recipe()
+                    if let Some(recipe) = record.stored_recipe()?
                         && recipe.has_filters()
                     {
                         owned.push(recipe);
@@ -889,7 +903,7 @@ impl Editor {
             }
         }
         let refs: Vec<&crate::model::recipe::Recipe> = owned.iter().collect();
-        self.core.extensions.filters.preflight_export(&refs)
+        Ok(filter_host.preflight_export(&refs))
     }
 
     /// Sets up an Export filter preflight warning modal directly, for UI `shots_` tests.
@@ -898,6 +912,7 @@ impl Editor {
         &mut self,
         preflight: crate::app::extensions::filters::ExportFilterPreflight,
     ) {
+        let filter_host = self.core.extensions.filters.snapshot();
         self.exports.pending = Some(Pending {
             batch: Vec::new(),
             settings: ExportSettings::default(),
@@ -905,6 +920,7 @@ impl Editor {
             left_out: Vec::new(),
             conflicts: Vec::new(),
             filter_preflight: Some(preflight),
+            filter_host,
             group: None,
         });
     }
@@ -1076,7 +1092,7 @@ impl Editor {
             }
             Some(_) => None,
         };
-        let filter_host = self.core.extensions.filters.snapshot();
+        let filter_host = pending.filter_host;
         let planned_targets: Vec<PathBuf> = plan
             .entries
             .iter()
@@ -1150,6 +1166,7 @@ impl Editor {
             Some(Existing::Unique),
         ) {
             Ok(plan) => {
+                let filter_host = self.core.extensions.filters.snapshot();
                 let pending = Pending {
                     batch,
                     settings,
@@ -1157,6 +1174,7 @@ impl Editor {
                     left_out: scope.left_out,
                     conflicts: Vec::new(),
                     filter_preflight: None,
+                    filter_host,
                     group: None,
                 };
                 self.queue_batch(pending, plan, Some(editing));

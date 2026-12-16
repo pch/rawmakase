@@ -150,7 +150,8 @@ impl FilterHost {
         }
 
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
-        if guard.last_signature == sig {
+        let has_cached_error = guard.cache.values().any(|c| c.compiled.is_err());
+        if guard.last_signature == sig && !has_cached_error {
             return false;
         }
         guard.last_signature = sig;
@@ -164,9 +165,6 @@ impl FilterHost {
         let mut live_keys = BTreeSet::new();
 
         for ext in extensions {
-            if ext.manifest.filters.is_empty() && ext.problem.is_none() {
-                continue;
-            }
             let ext_id = ext.id().to_owned();
             let ext_name = ext.manifest.extension.name.clone();
             let dir_str = ext.dir.to_string_lossy().into_owned();
@@ -194,6 +192,9 @@ impl FilterHost {
                 )
             };
             guard.statuses.insert(ext_id.clone(), rt_status.clone());
+            if ext.manifest.filters.is_empty() && ext.problem.is_none() {
+                continue;
+            }
 
             for spec in &ext.manifest.filters {
                 let key = (ext_id.clone(), spec.id.clone());
@@ -209,7 +210,8 @@ impl FilterHost {
                         .cache
                         .get(&key)
                         .filter(|c| {
-                            c.dir_str == dir_str
+                            c.compiled.is_ok()
+                                && c.dir_str == dir_str
                                 && c.mtimes == mt
                                 && c.extension_name == ext_name
                                 && c.spec == *spec

@@ -175,7 +175,7 @@ pub struct Params {
     pub amount: f32,
 }
 
-fn apply_pass(
+fn run_pass(
     _pass_index: u32,
     _ctx: &FilterCtx,
     p: &Params,
@@ -197,7 +197,7 @@ fn apply_pass(
     0
 }
 
-rawmakase_extension::export_filter!(Params, apply_pass);
+rawmakase_extension::export_filter!(Params, run_pass);
 "#;
 
 const FILTER_WGSL: &str = r#"// GPU WGSL kernel matching src/lib.rs bit-for-bit.

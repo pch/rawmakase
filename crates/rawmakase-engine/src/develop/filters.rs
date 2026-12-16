@@ -407,7 +407,7 @@ impl ResolvedFilters {
             ) {
                 Ok(out) => *buf = out,
                 Err(FilterFault::Cancelled) => {
-                    cancel.check("Render cancelled")?;
+                    return Err(rawmakase_cancel::Cancelled::new("Render cancelled").into());
                 }
                 Err(fault) => {
                     let reason = match fault {
@@ -670,4 +670,78 @@ pub fn filter_halo_at(passes: &[ResolvedPass], render_scale: f32) -> (u32, u32, 
         fy = fy.saturating_add(final_up);
     }
     (fx, fy, align)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct AlwaysCancelKernel;
+    impl CpuFilterKernel for AlwaysCancelKernel {
+        fn apply_tiled(
+            &self,
+            _args: CpuApplyArgs<'_>,
+            _cancel: Cancel<'_>,
+        ) -> Result<Vec<f32>, FilterFault> {
+            Err(FilterFault::Cancelled)
+        }
+    }
+
+    #[test]
+    fn kernel_cancelled_fault_propagates_even_when_cancel_token_is_clear() {
+        let mut buf = vec![0.5f32; 4];
+        let filter = ResolvedFilter {
+            instance_id: "f-1".into(),
+            extension_id: "dev.test.ext".into(),
+            filter_id: "cancel".into(),
+            filter_name: "Cancel".into(),
+            stage: FilterStage::Display,
+            mask_group: None,
+            mask_amount: 1.0,
+            mask_blend: MaskBlend::Auto,
+            seed: 1,
+            hdr: false,
+            content_digest: [0; 32],
+            num_buffers: 0,
+            passes: vec![ResolvedPass {
+                kind: FilterPassKind::Point,
+                reach: 0,
+                scale_div: 1,
+                inputs: vec![0],
+                output: usize::MAX,
+            }],
+            params_bytes: Arc::from([]),
+            cpu: Arc::new(AlwaysCancelKernel),
+            gpu: Arc::new(GpuFilterProgram {
+                passes_f32_mask: Vec::new(),
+                passes_u8_mask: Vec::new(),
+            }),
+            gpu_disabled: false,
+        };
+        let resolved = ResolvedFilters {
+            display: vec![filter],
+            ..ResolvedFilters::none()
+        };
+        let mut notices = Vec::new();
+        let err = resolved
+            .apply_cpu_rgba_rec2020(
+                FilterStage::Display,
+                &mut buf,
+                1,
+                1,
+                [0, 0],
+                [1, 1],
+                [1, 1],
+                1.0,
+                false,
+                None,
+                Cancel::NEVER,
+                &mut notices,
+            )
+            .unwrap_err();
+        assert!(
+            err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some(),
+            "expected Cancelled error, got: {err:#}"
+        );
+    }
 }

@@ -432,15 +432,16 @@ fn level_plan(
             let mut halo_l = halo_x.min(avail_l);
             let mut halo_t = halo_y.min(avail_t);
             if align > 1 {
-                let raw_ox = (x as f32 * scale_x).round() as u32;
-                let rem_x = raw_ox.saturating_sub(halo_l) % align;
+                // Use the exact same `avail_l`/`avail_t` integer origin for phase
+                // alignment so `halo_l + rem_x <= avail_l` always holds and
+                // `origin_x`/`origin_y` remain aligned even at the image edge.
+                let rem_x = (avail_l - halo_l) % align;
                 if rem_x != 0 {
-                    halo_l = (halo_l + rem_x).min(avail_l);
+                    halo_l += rem_x;
                 }
-                let raw_oy = (y as f32 * scale_y).round() as u32;
-                let rem_y = raw_oy.saturating_sub(halo_t) % align;
+                let rem_y = (avail_t - halo_t) % align;
                 if rem_y != 0 {
-                    halo_t = (halo_t + rem_y).min(avail_t);
+                    halo_t += rem_y;
                 }
             }
             let halo_r = halo_x.min(avail_r);
@@ -456,8 +457,8 @@ fn level_plan(
             g.subrect([u0, v0, u1, v1], bw, bh);
             let base = [0, 0, bw, bh];
             let crop = [halo_l, halo_t, pw, ph];
-            let origin_x = ((x as f32 * scale_x).round() as u32).saturating_sub(halo_l);
-            let origin_y = ((y as f32 * scale_y).round() as u32).saturating_sub(halo_t);
+            let origin_x = avail_l - halo_l;
+            let origin_y = avail_t - halo_t;
             let full_w = (eff_w.round() as u32).max(origin_x + bw);
             let full_h = (eff_h.round() as u32).max(origin_y + bh);
             let spread = develop::pipeline::footprint_spread(footprint);

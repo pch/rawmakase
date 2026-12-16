@@ -65,6 +65,8 @@ enum ApplyBody {
     Oom,
     /// Writes `f32::NAN` to pixel 0 of `out`.
     WriteNan,
+    /// Copies `in0` into `out` when `params[0] != 0.0`, otherwise returns 0 without writing `out`.
+    CopyOnlyWhenParamNonZero,
 }
 
 /// Builds a valid WASM binary implementing RAWmakase filter ABI v1.
@@ -272,6 +274,22 @@ fn build_test_wasm(body: ApplyBody, with_host_import: bool, migrate_json: Option
             b.extend_from_slice(&f32::NAN.to_le_bytes());
             b.extend_from_slice(&[0x38, 0x02, 0x00]);
             b.extend_from_slice(&[0x41, 0x00, 0x0b]);
+            push_body(&mut code, &b);
+        }
+        ApplyBody::CopyOnlyWhenParamNonZero => {
+            let mut b = Vec::new();
+            // 0 locals: if f32.load(params) != 0.0 { out[0] = in0[0] } return 0
+            b.push(0x00);
+            b.extend_from_slice(&[0x20, 0x02, 0x2a, 0x02, 0x00]); // f32.load(params)
+            b.push(0x43);
+            b.extend_from_slice(&0.0f32.to_le_bytes());
+            b.push(0x5c); // f32.ne
+            b.extend_from_slice(&[0x04, 0x40]); // if
+            for off in [0u8, 4, 8, 12] {
+                b.extend_from_slice(&[0x20, 0x07, 0x20, 0x03, 0x2a, 0x02, off, 0x38, 0x02, off]);
+            }
+            b.push(0x0b); // end if
+            b.extend_from_slice(&[0x41, 0x00, 0x0b]); // return 0
             push_body(&mut code, &b);
         }
     }
@@ -771,4 +789,62 @@ fn concurrent_cancel_is_isolated_per_render_and_huge_table_is_rejected() {
         !err.to_string().is_empty(),
         "expected non-empty error for oversized WASM table"
     );
+}
+
+#[test]
+fn guest_output_buffer_is_zeroed_between_runs_on_partial_write() {
+    let wasm = build_test_wasm(ApplyBody::CopyOnlyWhenParamNonZero, false, None);
+    let kernel = WasmFilterKernel::compile(&wasm).unwrap();
+    let passes = point_pass();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let src_a = vec![0.75f32, 0.5, 0.25, 1.0];
+    let first = kernel
+        .apply_tiled(TiledApplyArgs {
+            passes: &passes,
+            num_buffers: 0,
+            params_bytes: &1.0f32.to_le_bytes(),
+            src: &src_a,
+            mask: None,
+            width: 1,
+            height: 1,
+            origin: [0, 0],
+            full_size: [1, 1],
+            photo_size: [1, 1],
+            render_scale: 1.0,
+            seed: 1,
+            is_hdr: false,
+            mask_amount: 1.0,
+            mask_blend: MaskBlend::Auto,
+            filter_index: 0,
+            tile_size: 64,
+            cancel: cancel.clone(),
+        })
+        .unwrap();
+    assert_eq!(&first[..3], &[0.75, 0.5, 0.25]);
+
+    // Second run reuses the pooled worker slot and returns 0 without writing `out`:
+    // pixels from the first run must not leak through.
+    let second = kernel
+        .apply_tiled(TiledApplyArgs {
+            passes: &passes,
+            num_buffers: 0,
+            params_bytes: &0.0f32.to_le_bytes(),
+            src: &src_a,
+            mask: None,
+            width: 1,
+            height: 1,
+            origin: [0, 0],
+            full_size: [1, 1],
+            photo_size: [1, 1],
+            render_scale: 1.0,
+            seed: 2,
+            is_hdr: false,
+            mask_amount: 1.0,
+            mask_blend: MaskBlend::Auto,
+            filter_index: 0,
+            tile_size: 64,
+            cancel,
+        })
+        .unwrap();
+    assert_eq!(&second[..3], &[0.0, 0.0, 0.0]);
 }

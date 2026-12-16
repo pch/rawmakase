@@ -284,8 +284,68 @@ fn parse_workspace_members(cargo_toml: &str) -> Vec<String> {
     out
 }
 
+/// Matches a single path segment against a Cargo workspace glob pattern (`*` and `?`).
+fn glob_match_segment(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Expands a Cargo workspace member path (which may contain `*` / `?` globs in any
+/// path segment, such as `filters/skin-*` or `crates/*/filter`) into matching directories.
+fn expand_member_glob(base: &Path, segments: &[&str], out: &mut Vec<PathBuf>) {
+    let Some((&seg, rest)) = segments.split_first() else {
+        if base.is_dir() {
+            out.push(base.to_path_buf());
+        }
+        return;
+    };
+    if seg.contains('*') || seg.contains('?') {
+        if let Ok(entries) = std::fs::read_dir(base) {
+            let mut subdirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|name| glob_match_segment(seg, name))
+                })
+                .collect();
+            subdirs.sort();
+            for sub in subdirs {
+                expand_member_glob(&sub, rest, out);
+            }
+        }
+    } else {
+        expand_member_glob(&base.join(seg), rest, out);
+    }
+}
+
 /// Discovers Cargo crate directories under `dir` that declare a `cdylib` library target
-/// (either the root `Cargo.toml` or workspace member directories, including `/*` globs).
+/// (either the root `Cargo.toml` or workspace member directories, including glob patterns).
 fn find_cdylib_crates(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut crates = Vec::new();
     let root_toml = dir.join("Cargo.toml");
@@ -294,23 +354,14 @@ fn find_cdylib_crates(dir: &Path) -> Result<Vec<PathBuf>> {
         if has_cdylib_target(&text) {
             crates.push(dir.to_path_buf());
         }
-        // Check workspace members (e.g. `filter/` or `filters/*`) when root is a workspace.
+        // Check workspace members (e.g. `filter/`, `filters/*`, `filters/skin-*`) when root is a workspace.
         let mut candidate_dirs = Vec::new();
         for member in parse_workspace_members(&text) {
-            if let Some(prefix) = member.strip_suffix("/*") {
-                let parent = dir.join(prefix);
-                if let Ok(entries) = std::fs::read_dir(&parent) {
-                    let mut subdirs: Vec<PathBuf> = entries
-                        .flatten()
-                        .map(|e| e.path())
-                        .filter(|p| p.is_dir())
-                        .collect();
-                    subdirs.sort();
-                    candidate_dirs.extend(subdirs);
-                }
-            } else {
-                candidate_dirs.push(dir.join(member));
-            }
+            let segments: Vec<&str> = member
+                .split(['/', '\\'])
+                .filter(|s| !s.is_empty() && *s != ".")
+                .collect();
+            expand_member_glob(dir, &segments, &mut candidate_dirs);
         }
         for member_dir in candidate_dirs {
             let member_toml = member_dir.join("Cargo.toml");
@@ -402,22 +453,38 @@ fn build_filter_wasm(dir: &Path, m: &Manifest, extra: &[String]) -> Result<()> {
                 .unwrap_or("")
                 .replace('-', "_");
             let id_stem = filter.id.replace('-', "_");
-            let Some(src) = emitted_wasms.iter().find(|p| {
-                let s = p
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .replace('-', "_");
-                s == dest_stem || s == id_stem
-            }) else {
-                let emitted: Vec<String> = emitted_wasms
-                    .iter()
-                    .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(String::from))
-                    .collect();
-                return Err(format!(
-                    "filter '{}' (cpu = '{}') did not match any built .wasm artifact (expected stem '{}' or '{}', built: {:?})",
-                    filter.id, filter.cpu, dest_stem, id_stem, emitted
-                ));
+            let matches: Vec<&PathBuf> = emitted_wasms
+                .iter()
+                .filter(|p| {
+                    let s = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .replace('-', "_");
+                    s == dest_stem || s == id_stem
+                })
+                .collect();
+            let src = match matches.as_slice() {
+                [only] => *only,
+                [] => {
+                    let emitted: Vec<String> = emitted_wasms
+                        .iter()
+                        .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(String::from))
+                        .collect();
+                    return Err(format!(
+                        "filter '{}' (cpu = '{}') did not match any built .wasm artifact (expected stem '{}' or '{}', built: {:?})",
+                        filter.id, filter.cpu, dest_stem, id_stem, emitted
+                    ));
+                }
+                many => {
+                    let names: Vec<String> = many.iter().map(|p| p.display().to_string()).collect();
+                    return Err(format!(
+                        "filter '{}' (cpu = '{}') matched multiple built .wasm artifacts ({}); give each filter a unique artifact stem",
+                        filter.id,
+                        filter.cpu,
+                        names.join(", ")
+                    ));
+                }
             };
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -534,8 +601,22 @@ fn validate_filters_wgsl(dir: &Path, strict: bool) -> Result<()> {
 fn test_filters(dir: &Path, cpu_only: bool) -> Result<()> {
     use std::sync::{Arc, atomic::AtomicBool};
     let m = manifest(dir)?;
+    if m.program.is_some() && dir.join("Cargo.toml").is_file() {
+        let cargo_bin = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let status = std::process::Command::new(&cargo_bin)
+            .arg("test")
+            .current_dir(dir)
+            .status()
+            .map_err(|e| format!("running cargo test: {e}"))?;
+        if !status.success() {
+            return Err(format!("cargo test exited with {status}"));
+        }
+    }
     if m.filters.is_empty() {
-        return Err("manifest declares no [[filter]] entries".into());
+        if m.program.is_some() {
+            return Ok(());
+        }
+        return Err("manifest declares no [program] or [[filter]] entries".into());
     }
     for f in &m.filters {
         let wasm_bytes = std::fs::read(dir.join(&f.cpu)).map_err(|e| format!("{}: {e}", f.cpu))?;
@@ -954,5 +1035,35 @@ members =
 
         let found = find_cdylib_crates(dir.path()).unwrap();
         assert_eq!(found, vec![filt]);
+    }
+
+    #[test]
+    fn workspace_cdylib_discovery_expands_prefix_globs_and_filter_template_avoids_duplicate_apply_pass()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let root_toml = r#"[workspace]
+members = ["filters/skin-*"]
+"#;
+        std::fs::write(dir.path().join("Cargo.toml"), root_toml).unwrap();
+        let skin_smooth = dir.path().join("filters/skin-smooth");
+        let grain = dir.path().join("filters/grain");
+        std::fs::create_dir_all(&skin_smooth).unwrap();
+        std::fs::create_dir_all(&grain).unwrap();
+        let cdylib_toml =
+            "[package]\nname = \"filt\"\nversion = \"0.1.0\"\n[lib]\ncrate-type = [\"cdylib\"]\n";
+        std::fs::write(skin_smooth.join("Cargo.toml"), cdylib_toml).unwrap();
+        std::fs::write(grain.join("Cargo.toml"), cdylib_toml).unwrap();
+        assert_eq!(find_cdylib_crates(dir.path()).unwrap(), vec![skin_smooth]);
+
+        // Filter template must not define `fn apply_pass` alongside `export_filter!`,
+        // which emits `pub extern "C" fn apply_pass` in the same module.
+        let ext = dir.path().join("sample-filter");
+        new(&ext, Template::Filter, "dev.me.sample-filter", ">=0.1").unwrap();
+        let lib_rs = std::fs::read_to_string(ext.join("src/lib.rs")).unwrap();
+        assert!(
+            !lib_rs.contains("fn apply_pass("),
+            "template must not collide with export_filter!'s apply_pass export"
+        );
+        assert!(lib_rs.contains("export_filter!(Params, run_pass)"));
     }
 }
