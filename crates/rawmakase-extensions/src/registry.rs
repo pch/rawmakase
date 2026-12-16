@@ -159,17 +159,21 @@ impl Entry {
             if !target_ok {
                 continue;
             }
-            let api_ok = release.api.is_none_or(|api| api <= API);
-            let version_ok =
-                semver::VersionReq::parse(&release.rawmakase).is_ok_and(|req| req.matches(app));
+            let api_ok = release.api.is_none_or(|api| (1..=API).contains(&api));
+            let parsed_req = semver::VersionReq::parse(&release.rawmakase);
+            let version_ok = parsed_req.as_ref().is_ok_and(|req| req.matches(app));
             if api_ok && version_ok {
                 return Compatibility::Compatible {
                     version: release.version.clone(),
                 };
             }
             if target_mismatch_reason.is_none() {
-                target_mismatch_reason = Some(if !version_ok {
+                target_mismatch_reason = Some(if parsed_req.is_err() {
+                    "Incompatible RAWmakase version requirement".to_string()
+                } else if !version_ok {
                     format!("Requires RAWmakase {}", release.rawmakase)
+                } else if release.api == Some(0) {
+                    "Invalid extension API level".to_string()
                 } else {
                     "Requires a newer RAWmakase".to_string()
                 });
@@ -285,10 +289,13 @@ pub struct Loaded {
 }
 
 #[derive(Serialize, Deserialize)]
-struct CacheMeta {
+struct CacheEntry {
     url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     etag: Option<String>,
+    /// Raw registry JSON text, re-parsed through [`Registry::parse`] on every
+    /// read so security and schema invariants are always re-checked.
+    body: String,
 }
 
 /// `<data>/extension-cache/_registry/`, which cannot collide with any reverse-DNS
@@ -298,37 +305,41 @@ fn cache_dir(data_dir: &Path) -> PathBuf {
 }
 
 fn read_cache(data_dir: &Path, url: &str) -> Option<(Registry, Option<String>)> {
-    let dir = cache_dir(data_dir);
-    let meta: CacheMeta =
-        serde_json::from_slice(&std::fs::read(dir.join("meta.json")).ok()?).ok()?;
-    if meta.url != url {
+    let bytes = std::fs::read(cache_dir(data_dir).join("cache.json")).ok()?;
+    let cached: CacheEntry = serde_json::from_slice(&bytes).ok()?;
+    if cached.url != url {
         return None;
     }
-    let bytes = std::fs::read(dir.join("registry.json")).ok()?;
-    let registry = Registry::parse(&bytes).ok()?;
-    Some((registry, meta.etag))
+    let registry = Registry::parse(cached.body.as_bytes()).ok()?;
+    Some((registry, cached.etag))
 }
 
 fn write_cache(data_dir: &Path, url: &str, bytes: &[u8], etag: Option<String>) {
+    let Ok(body) = std::str::from_utf8(bytes) else {
+        return;
+    };
     let dir = cache_dir(data_dir);
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let meta = CacheMeta {
+    let entry = CacheEntry {
         url: url.to_string(),
         etag,
+        body: body.to_string(),
     };
-    let Ok(meta_bytes) = serde_json::to_vec(&meta) else {
+    let Ok(encoded) = serde_json::to_vec(&entry) else {
         return;
     };
-    let _ = write_atomic(&dir, "registry.json", bytes);
-    let _ = write_atomic(&dir, "meta.json", &meta_bytes);
+    let _ = write_atomic(&dir, "cache.json", &encoded);
 }
 
 fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     let staged = dir.join(format!(".{name}.{}.tmp", crate::random_suffix()));
     let written = (|| -> std::io::Result<()> {
-        std::fs::write(&staged, bytes)?;
+        let mut file = std::fs::File::create_new(&staged)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(&staged, dir.join(name))
     })();
     if written.is_err() {
@@ -509,6 +520,24 @@ mod tests {
             }
         );
 
+        let mut zero_api = entry.clone();
+        zero_api.releases[0].api = Some(0);
+        assert_eq!(
+            zero_api.compatibility(&semver::Version::new(0, 13, 1), "linux-x86_64"),
+            Compatibility::Incompatible {
+                reason: "Invalid extension API level".into()
+            }
+        );
+
+        let mut bad_req = entry.clone();
+        bad_req.releases[0].rawmakase = "".into();
+        assert_eq!(
+            bad_req.compatibility(&semver::Version::new(0, 13, 1), "linux-x86_64"),
+            Compatibility::Incompatible {
+                reason: "Incompatible RAWmakase version requirement".into()
+            }
+        );
+
         let mut any_target = entry.clone();
         any_target.releases[0].targets = vec![ANY_TARGET.into()];
         assert!(
@@ -593,6 +622,19 @@ mod tests {
 
         // Plain HTTP is refused.
         assert!(load(dir.path(), &fetch, "http://example.org/registry.json").is_err());
+
+        // A single atomic cache file is kept, and a corrupt one doesn't break a live fetch.
+        let cache_file = cache_dir(dir.path()).join("cache.json");
+        assert!(cache_file.is_file());
+        std::fs::write(&cache_file, b"{corrupt").unwrap();
+        *fetch.response.borrow_mut() = Ok(Fetched::Body {
+            bytes: sample_json(),
+            etag: Some("\"v2\"".into()),
+        });
+        let recovered = load(dir.path(), &fetch, DEFAULT_URL).unwrap();
+        assert_eq!(recovered.registry, loaded.registry);
+        assert_eq!(recovered.offline_reason, None);
+        assert_eq!(fetch.seen_etags.borrow().last(), Some(&None));
     }
 
     #[test]

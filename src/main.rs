@@ -256,7 +256,7 @@ enum ExtensionsCommand {
     #[command(visible_alias = "browse")]
     Search {
         /// Optional search terms (matches id, name, summary, author or type).
-        query: Option<String>,
+        query: Vec<String>,
     },
     /// Install an extension by its id (from the official list or community
     /// registry), from a package file (.rmext), or from a GitHub repository's
@@ -1085,7 +1085,7 @@ fn extensions(command: ExtensionsCommand) -> Result<()> {
             }
         }
         ExtensionsCommand::Search { query } => {
-            let query = query.as_deref().unwrap_or("");
+            let query = query.join(" ");
             let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
             let official_matches: Vec<_> = github::OFFICIAL
                 .iter()
@@ -1116,7 +1116,7 @@ fn extensions(command: ExtensionsCommand) -> Result<()> {
                 .registry
                 .extensions
                 .iter()
-                .filter(|e| e.matches_query(query))
+                .filter(|e| e.matches_query(&query))
                 .collect();
             if matches.is_empty() {
                 println!("  (none matching)");
@@ -1136,7 +1136,7 @@ fn extensions(command: ExtensionsCommand) -> Result<()> {
             }
         }
         ExtensionsCommand::Install { from, yes } => {
-            let is_file = std::path::Path::new(&from).exists()
+            let is_file = std::path::Path::new(&from).is_file()
                 || from.ends_with(".rmext")
                 || from.contains('/')
                 || from.contains('\\');
@@ -1144,6 +1144,18 @@ fn extensions(command: ExtensionsCommand) -> Result<()> {
                 let offer = github::inspect(&store, &github::Https, &from, &app)?;
                 install_github_offer(&store, offer, &app, yes)?;
             } else if !is_file && rawmakase_extensions::protocol::manifest::is_extension_id(&from) {
+                if from.starts_with(rawmakase_extensions::store::OFFICIAL) {
+                    if BUNDLED_EXTENSIONS.contains(&from.as_str()) {
+                        anyhow::bail!(
+                            "{from} is a bundled extension that ships with RAWmakase; enable it \
+                             with `rawmakase extensions enable {from}`"
+                        );
+                    }
+                    anyhow::bail!(
+                        "{from} is a reserved official extension id and isn't installed from the \
+                         community registry"
+                    );
+                }
                 let offer = if let Some(repo) = github::official_repository(&from) {
                     github::inspect_expected(&store, &github::Https, repo, &from, &app)?
                 } else {
