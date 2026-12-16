@@ -1,5 +1,5 @@
 //! An AVIF still: our reading of its container ([`rawmakase_interop::isobmff`]),
-//! its AV1 decoded by rav1d ([`super::av1`]) and turned into RGB with the
+//! its AV1 decoded by heifer-av1-dec ([`super::av1`]) and turned into RGB with the
 //! matrix and range it says.
 //!
 //! The color comes from the `colr` boxes: an ICC profile, or one built from
@@ -19,23 +19,28 @@ use rayon::prelude::*;
 use std::path::Path;
 use yuv::{YuvChromaSubsampling, YuvGrayImage, YuvPlanarImage, YuvRange, YuvStandardMatrix};
 
-pub(super) struct AvifFile {
+pub(super) struct AvifFile<R = std::fs::File> {
     width: u32,
     height: u32,
     /// More than 8 bits per sample, from `pixi` or `av1C`.
     deep: bool,
     /// The file and its boxes, to read the primary item's AV1 data from when
     /// decoding; `None` for a tiled image, which is not read.
-    source: Option<(std::fs::File, Heif)>,
+    source: Option<(R, Heif)>,
     icc: Option<Vec<u8>>,
     nclx: Option<Nclx>,
     orientation: Orientation,
     refused: Option<Unsupported>,
 }
 
-impl AvifFile {
+impl AvifFile<std::fs::File> {
     pub(super) fn open(path: &Path) -> Result<Self> {
-        let mut file = std::fs::File::open(path)?;
+        Self::open_reader(std::fs::File::open(path)?)
+    }
+}
+
+impl<R: std::io::Read + std::io::Seek> AvifFile<R> {
+    pub(super) fn open_reader(mut file: R) -> Result<Self> {
         let heif = Heif::read(&mut file).ok_or_else(|| anyhow!("Could not read the AVIF file"))?;
         let primary = heif
             .item(heif.primary)
@@ -115,21 +120,6 @@ fn matrix(code: u8) -> Option<YuvStandardMatrix> {
         2 | 5 | 6 => YuvStandardMatrix::Bt601,
         _ => return None,
     })
-}
-
-/// A plane of 16-bit samples as `u16`s and its stride in them: borrowed
-/// when aligned (rav1d's planes are), copied otherwise.
-fn words(bytes: &[u8], stride: usize) -> (std::borrow::Cow<'_, [u16]>, u32) {
-    let words = match bytemuck::try_cast_slice(bytes) {
-        Ok(words) => std::borrow::Cow::Borrowed(words),
-        Err(_) => bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_ne_bytes(*c))
-            .collect(),
-    };
-    (words, (stride / 2) as u32)
 }
 
 /// A 10- or 12-bit 4:2:0 `image` as RGB of its depth, with yuv's bilinear
@@ -237,12 +227,12 @@ fn to_rgb(picture: &av1::Picture, nclx: Option<Nclx>) -> Result<Vec<u8>> {
     let m = matrix(code)
         .ok_or_else(|| anyhow!("AVIF images with matrix coefficients {code} can't be read"))?;
     let depth = picture.depth();
-    let (y, ys) = picture.plane(0);
-    let (u, us) = picture.plane(1);
-    let (v, vs) = picture.plane(2);
     let stride = w * 3;
     let failed = |e: yuv::YuvError| anyhow!("Could not convert the AVIF image: {e:?}");
     if depth == 8 {
+        let (y, ys) = picture.plane(0);
+        let (u, us) = picture.plane(1);
+        let (v, vs) = picture.plane(2);
         let image = YuvPlanarImage {
             y_plane: y,
             y_stride: ys as u32,
@@ -269,21 +259,21 @@ fn to_rgb(picture: &av1::Picture, nclx: Option<Nclx>) -> Result<Vec<u8>> {
         .map_err(failed)?;
         return Ok(rgb);
     }
-    let (y16, ys) = words(y, ys);
-    let (u16s, us) = words(u, us);
-    let (v16, vs) = words(v, vs);
+    let (y16, ys) = picture.plane16(0);
+    let (u16s, us) = picture.plane16(1);
+    let (v16, vs) = picture.plane16(2);
     let image = YuvPlanarImage {
-        y_plane: &y16,
+        y_plane: y16,
         y_stride: ys,
-        u_plane: &u16s,
+        u_plane: u16s,
         u_stride: us,
-        v_plane: &v16,
+        v_plane: v16,
         v_stride: vs,
         width: w,
         height: h,
     };
     let gray = YuvGrayImage {
-        y_plane: &y16,
+        y_plane: y16,
         y_stride: ys,
         width: w,
         height: h,
@@ -315,8 +305,8 @@ fn identity(picture: &av1::Picture) -> Result<Vec<u8>> {
         picture.depth(),
     );
     // R, G, B from planes V, Y, U.
-    let planes = [picture.plane(2), picture.plane(0), picture.plane(1)];
     if depth == 8 {
+        let planes = [picture.plane(2), picture.plane(0), picture.plane(1)];
         let mut out = Vec::with_capacity(w * h * 3);
         for row in 0..h {
             for x in 0..w {
@@ -325,7 +315,7 @@ fn identity(picture: &av1::Picture) -> Result<Vec<u8>> {
         }
         return Ok(out);
     }
-    let planes = planes.map(|(data, stride)| words(data, stride));
+    let planes = [picture.plane16(2), picture.plane16(0), picture.plane16(1)];
     let mut samples = Vec::with_capacity(w * h * 3);
     for row in 0..h {
         for x in 0..w {
@@ -339,7 +329,7 @@ fn identity(picture: &av1::Picture) -> Result<Vec<u8>> {
     Ok(heif::widen(&samples, depth))
 }
 
-impl ImageDecoder for AvifFile {
+impl<R: std::io::Read + std::io::Seek> ImageDecoder for AvifFile<R> {
     fn dimensions(&self) -> (u32, u32) {
         (self.width, self.height)
     }
