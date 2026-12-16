@@ -93,6 +93,9 @@ pub struct CatalogSession {
     catalog: Catalog,
     /// The catalog's photos, without macOS "._" metadata files.
     photos: Vec<Photo>,
+    /// Lazy `PhotoId -> index` lookup into `photos`, cleared whenever `photos`
+    /// changes length or order.
+    photo_index: std::cell::RefCell<Option<HashMap<PhotoId, usize>>>,
     /// Folders, each counting the photos in `photos` it holds.
     folders: Vec<Folder>,
     collections: Vec<Collection>,
@@ -162,6 +165,25 @@ impl CatalogSession {
     /// The catalog's photos, without macOS "._" metadata files.
     pub fn photos(&self) -> &[Photo] {
         &self.photos
+    }
+    /// Photo `id`, indexed on first lookup and invalidated whenever [`Self::photos`]
+    /// changes length or order.
+    pub(crate) fn photo(&self, id: PhotoId) -> Option<&Photo> {
+        let mut index = self.photo_index.borrow_mut();
+        let map = index.get_or_insert_with(|| {
+            self.photos
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.id, i))
+                .collect()
+        });
+        let &pos = map.get(&id)?;
+        self.photos.get(pos)
+    }
+    /// Clears the cached `PhotoId -> index` table after `self.photos` changes
+    /// length or order.
+    pub(super) fn invalidate_photo_index(&mut self) {
+        *self.photo_index.get_mut() = None;
     }
     /// Every keyword of the catalog, Lightroom's hidden root left out.
     pub fn keywords(&self) -> &[crate::catalog::ListedKeyword] {
@@ -323,6 +345,7 @@ impl CatalogSession {
     /// catalog lists them, after capture times were filled in or read again.
     pub fn sort_photos_by_capture_time(&mut self) {
         self.photos.sort_by(crate::catalog::sort::capture_order);
+        self.invalidate_photo_index();
     }
     /// Forgets the photos, folders, roots, collection members and Previous
     /// Import when the catalog could not be read again after a change made
@@ -332,6 +355,7 @@ impl CatalogSession {
     pub fn forget_lists(&mut self) {
         self.changed();
         self.photos.clear();
+        self.invalidate_photo_index();
         self.folders.clear();
         self.roots.clear();
         self.collection_photos.clear();
@@ -345,6 +369,8 @@ impl CatalogSession {
     /// The photos as listed, for a test to set up flags or capture times.
     #[cfg(any(test, feature = "test-support"))]
     pub fn photos_mut_for_tests(&mut self) -> &mut Vec<Photo> {
+        self.changed();
+        self.invalidate_photo_index();
         &mut self.photos
     }
     pub fn open(location: &CatalogLocation) -> Result<Opened> {
@@ -370,6 +396,7 @@ impl CatalogSession {
         let mut session = Self {
             catalog,
             photos: Vec::new(),
+            photo_index: std::cell::RefCell::new(None),
             folders: Vec::new(),
             collections: Vec::new(),
             collection_photos: HashMap::new(),
@@ -586,6 +613,7 @@ impl CatalogSession {
         let smart_rules = self.catalog.smart_rules()?;
         let sidecar_settings = self.catalog.sidecar_settings()?;
         self.photos = photos;
+        self.invalidate_photo_index();
         self.set_keywords(keywords);
         self.recent_keywords = recent_keywords;
         self.previous_import = previous_import;
@@ -1483,6 +1511,48 @@ mod tests {
         session.remove_virtual_copy(a)?;
         assert_eq!(session.photos.len(), 1);
         assert_eq!(session.folders[0].count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn photo_index_stays_consistent_across_reorders_and_removals() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        for name in ["a.jpg", "b.jpg", "c.jpg"] {
+            image::RgbImage::new(8, 8).save(folder.join(name))?;
+        }
+        let path = directory.path().join("library.rawmakase");
+        Catalog::create(&path)?.add_folder(&folder)?;
+        let Opened { mut session, .. } = CatalogSession::open(&CatalogLocation::from(&path))?;
+        let ids: Vec<PhotoId> = session.photos().iter().map(|p| p.id).collect();
+        for &id in &ids {
+            assert_eq!(session.photo(id).map(|p| p.id), Some(id));
+        }
+        assert!(session.photo(PhotoId(999_999)).is_none());
+
+        // Capture-time re-sort changes indices in `photos`; lookups must still match.
+        session.photos_mut_for_tests()[0].captured = "2026-01-03T00:00:00".into();
+        session.photos_mut_for_tests()[1].captured = "2026-01-01T00:00:00".into();
+        session.photos_mut_for_tests()[2].captured = "2026-01-02T00:00:00".into();
+        session.sort_photos_by_capture_time();
+        assert_eq!(session.photos()[0].id, ids[1]);
+        for &id in &ids {
+            assert_eq!(session.photo(id).map(|p| p.id), Some(id));
+        }
+
+        // Virtual copy creation + removal invalidates and keeps lookups accurate.
+        let copy = session.create_virtual_copy(ids[0], None)?.value;
+        assert_eq!(session.photo(copy).map(|p| p.id), Some(copy));
+        session.remove_virtual_copy(copy)?;
+        assert!(session.photo(copy).is_none());
+        for &id in &ids {
+            assert_eq!(session.photo(id).map(|p| p.id), Some(id));
+        }
+
+        // `forget_lists` clears the index too.
+        session.forget_lists();
+        assert!(session.photo(ids[0]).is_none());
         Ok(())
     }
 
