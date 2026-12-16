@@ -1178,6 +1178,20 @@ fn the_loupe_taking_over_develop_s_photo_builds_only_that_one() {
     assert_eq!(renders_of(&path_of(&e, b)), 0);
 }
 
+/// Photos opened in Develop one after another with no frame between them, as
+/// automation can, are each left by Develop.
+#[test]
+fn photos_opened_in_develop_within_a_frame_are_each_left_by_develop() {
+    let (_dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW", "c.ARW"]);
+    let (a, b, c) = (ids[0], ids[1], ids[2]);
+    in_develop(&mut e);
+    e.open_raw(path_of(&e, c), Some(c));
+    e.open_raw(path_of(&e, a), Some(a));
+    save_edit(&mut e, a, 1.);
+    e.open_raw(path_of(&e, b), Some(b));
+    wait_fresh(&cache, &e, a);
+}
+
 /// A photo leaving the catalog while its quiet build is under way stores no
 /// preview of it.
 #[test]

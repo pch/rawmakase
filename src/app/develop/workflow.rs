@@ -51,6 +51,9 @@ impl Editor {
     pub(in crate::app) fn open_raw(&mut self, path: PathBuf, photo: Option<PhotoId>) {
         if self.load_raw(path, photo) {
             self.core.module = Module::Develop;
+            // The photo opened is Develop's now, not from its first frame
+            // only: another opened before then leaves it as Develop does.
+            self.core.stand_ins.in_develop();
         }
     }
     /// Starts loading a RAW as the document, staying in the module shown:

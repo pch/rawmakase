@@ -2304,14 +2304,16 @@ impl Editor {
         let max_edge = self.render_edges(&g).fit;
         let rect = Rect::NOTHING;
         // The view's render stands in until the lens's lands only while it
-        // shows this edit: not Before alone, the whole photo around the crop
-        // being drawn, or a slider's Alt view.
+        // shows this edit: not the camera's JPEG before the first render,
+        // Before alone, the whole photo around the crop being drawn, or a
+        // slider's Alt view.
         let fitted = self
             .preview
             .texture
             .as_ref()
             .filter(|_| {
-                !self.view.compare.renders_before_alone()
+                !self.preview.embedded
+                    && !self.view.compare.renders_before_alone()
                     && !self.view.is(crate::app::develop::state::Tool::Crop)
                     && !self.preview.texture_alt_view
             })
@@ -6742,8 +6744,8 @@ mod tests {
         recipe.lens_manual_distortion = 0.5;
         recipe.panels.set(Panel::Transform, PanelState::Off);
         assert_eq!(editor.strip_live_pane(1.).expect("a pane").size, [400, 300]);
-        // The view's render of the edit stands in; Before alone, or a
-        // slider's Alt view, doesn't.
+        // The view's render of the edit stands in; the camera's JPEG,
+        // Before alone, or a slider's Alt view, doesn't.
         editor.preview.texture = Some(
             ctx.load_texture(
                 "photo",
@@ -6754,6 +6756,9 @@ mod tests {
         );
         let fitted = |editor: &Editor| editor.strip_live_pane(1.).expect("a pane").fitted;
         assert!(fitted(&editor).is_some());
+        editor.preview.embedded = true;
+        assert!(fitted(&editor).is_none());
+        editor.preview.embedded = false;
         editor.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
         assert!(fitted(&editor).is_none());
         editor.view.compare = crate::app::develop::before_after::Compare::Off;
