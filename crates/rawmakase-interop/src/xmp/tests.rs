@@ -4912,6 +4912,20 @@ fn extended_tone_curve_overrides_standard_curve_and_refuses_active_points_beyond
     );
     assert_eq!(r_ext.curve.points.len(), 3);
 
+    // An invalid optional ExtendedToneCurvePV2012 in a catalog Lua record warns
+    // and keeps the rest of the edit rather than discarding the photo's edit.
+    let lua_bad_ext = r#"s = { ProcessVersion = "15.4", Exposure2012 = 0.5, ToneCurvePV2012 = { 0, 0, 128, 180, 255, 255 }, ExtendedToneCurvePV2012 = { 0, 0, 128, 100, 128, 120, 255, 255 } }"#;
+    let (r_bad_ext, w_bad_ext) =
+        crate::lr_develop::convert_develop(lua_bad_ext, &Metadata::default(), &[], None)?;
+    assert!((r_bad_ext.exposure - 0.5).abs() < 1e-6);
+    assert_eq!(r_bad_ext.curve.points.len(), 3);
+    assert!(
+        w_bad_ext
+            .iter()
+            .any(|w| w.contains("ExtendedToneCurvePV2012")),
+        "{w_bad_ext:?}"
+    );
+
     // 5. Malformed extended curves (negative coordinates, or malformed Lua table trailing bytes) fail cleanly.
     let bad = seq("ExtendedToneCurvePV2012", &["-10, -10", "255, 255"]);
     assert!(parse_photo_settings(Path::new("bad.xmp"), &xml("", &bad)).is_err());

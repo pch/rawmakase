@@ -312,7 +312,17 @@ fn read(path: &Path) -> Result<SavedCurve> {
     );
     let text = std::fs::read_to_string(path)?;
     let preset = crate::xmp::parse(path, &text)?;
-    ensure!(preset.blockers.is_empty(), "{}", preset.blockers.join("; "));
+    let curve_blockers: Vec<_> = preset
+        .blockers
+        .iter()
+        .filter(|b| {
+            crate::xmp::EXTENDED_CURVE_KEYS
+                .iter()
+                .any(|k| b.starts_with(k))
+        })
+        .cloned()
+        .collect();
+    ensure!(curve_blockers.is_empty(), "{}", curve_blockers.join("; "));
     let get = |key: &str| preset.curves.get(key).cloned();
     let keys = preset.point_curve_keys();
     let rgb = keys
@@ -320,6 +330,7 @@ fn read(path: &Path) -> Result<SavedCurve> {
         .find_map(|prefix| get(prefix))
         .context("No point curve in the file")?;
     let channel_set = |prefix: &str| -> Option<[ToneCurve; 3]> {
+        get(prefix)?;
         let [red, green, blue] = ["Red", "Green", "Blue"].map(|c| get(&format!("{prefix}{c}")));
         Some([red?, green?, blue?])
     };
@@ -628,12 +639,41 @@ mod tests {
  </rdf:RDF>
 </x:xmpmeta>"#,
         )?;
+        // Orphan extended RGB without an extended master falls back to standard RGB (matching Preset::apply),
+        // and an unrelated preset blocker does not hide a valid saved curve.
+        std::fs::write(
+            d.path().join("OrphanExtRgb.xmp"),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   crs:Version="16.3" crs:ProcessVersion="15.4" crs:HasSettings="True">
+   <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
+   <crs:ToneCurvePV2012Red><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>128, 140</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012Red>
+   <crs:ToneCurvePV2012Green><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012Green>
+   <crs:ToneCurvePV2012Blue><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012Blue>
+   <crs:ExtendedToneCurvePV2012Red><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>128, 200</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ExtendedToneCurvePV2012Red>
+   <crs:ExtendedToneCurvePV2012Green><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ExtendedToneCurvePV2012Green>
+   <crs:ExtendedToneCurvePV2012Blue><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ExtendedToneCurvePV2012Blue>
+   <crs:UnknownStructured><rdf:Seq><rdf:li>1</rdf:li></rdf:Seq></crs:UnknownStructured>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        )?;
         let list = store.list();
-        assert_eq!(list.curves.len(), 1);
-        assert_eq!(list.curves[0].name, "InRange");
+        assert_eq!(list.curves.len(), 2);
+        let in_range = list.curves.iter().find(|c| c.name == "InRange").unwrap();
         assert_eq!(
-            points(&list.curves[0].curve.rgb),
+            points(&in_range.curve.rgb),
             [[0, 0], [128, 160], [255, 255]]
+        );
+        let orphan = list
+            .curves
+            .iter()
+            .find(|c| c.name == "OrphanExtRgb")
+            .unwrap();
+        assert_eq!(
+            points(&orphan.curve.channels[0]),
+            [[0, 0], [128, 140], [255, 255]]
         );
         assert_eq!(list.errors.len(), 1, "{:?}", list.errors);
         assert!(

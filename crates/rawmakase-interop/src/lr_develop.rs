@@ -287,20 +287,25 @@ pub fn convert_develop(
                 preset.curves.insert(key.clone(), curve);
             } else if crate::xmp::EXTENDED_CURVE_KEYS.contains(&key.as_str()) {
                 if !table_body.is_empty() {
-                    let values = table_body
-                        .split(',')
-                        .filter(|s| !s.trim().is_empty())
-                        .map(|s| s.trim().parse::<f32>())
-                        .collect::<std::result::Result<Vec<_>, _>>()?;
-                    ensure!(values.len() % 2 == 0 && values.len() >= 4, "Invalid {key}");
-                    let raw: Vec<[f32; 2]> = values.as_chunks::<2>().0.to_vec();
-                    match crate::xmp::parse_extended_curve(&raw)? {
-                        Some(curve) => {
+                    let parsed: Result<Option<crate::color::curve::ToneCurve>> = (|| {
+                        let values = table_body
+                            .split(',')
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| s.trim().parse::<f32>())
+                            .collect::<std::result::Result<Vec<_>, _>>()?;
+                        ensure!(values.len() % 2 == 0 && values.len() >= 4, "Invalid {key}");
+                        let raw: Vec<[f32; 2]> = values.as_chunks::<2>().0.to_vec();
+                        crate::xmp::parse_extended_curve(&raw)
+                    })(
+                    );
+                    match parsed {
+                        Ok(Some(curve)) => {
                             preset.curves.insert(key.clone(), curve);
                         }
-                        None => warnings.push(format!(
+                        Ok(None) => warnings.push(format!(
                             "{key} with points beyond 0–255 is not supported yet"
                         )),
+                        Err(e) => warnings.push(format!("{key}: {e:#}")),
                     }
                 }
             } else if !table_body.is_empty() {
