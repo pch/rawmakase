@@ -1531,10 +1531,12 @@ mod tests {
         }
         assert!(session.photo(PhotoId(999_999)).is_none());
 
-        // Capture-time re-sort changes indices in `photos`; lookups must still match.
+        // Capture-time re-sort changes indices in `photos`; populate the index
+        // immediately before sorting so stale entries would be caught.
         session.photos_mut_for_tests()[0].captured = "2026-01-03T00:00:00".into();
         session.photos_mut_for_tests()[1].captured = "2026-01-01T00:00:00".into();
         session.photos_mut_for_tests()[2].captured = "2026-01-02T00:00:00".into();
+        assert_eq!(session.photo(ids[0]).map(|p| p.id), Some(ids[0]));
         session.sort_photos_by_capture_time();
         assert_eq!(session.photos()[0].id, ids[1]);
         for &id in &ids {

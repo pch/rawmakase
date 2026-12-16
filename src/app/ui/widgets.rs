@@ -4380,10 +4380,11 @@ pub(in crate::app) fn paint_spinner(ui: &egui::Ui, rect: Rect, color: Option<Col
     if !ui.is_rect_visible(rect) {
         return;
     }
-    // ~30 fps keeps the 1 turn/s hairline arc smooth without pinning the UI
-    // thread at full display refresh rate while background work runs.
+    // egui subtracts its predicted frame time (~16.7 ms at 60 Hz) from
+    // `request_repaint_after`, so 50 ms lands near ~30 fps on 60 Hz displays
+    // instead of repainting every frame while background work runs.
     ui.ctx()
-        .request_repaint_after(std::time::Duration::from_millis(33));
+        .request_repaint_after(std::time::Duration::from_millis(50));
     let radius = rect.width().min(rect.height()) / 2. - 1.;
     let time = ui.input(|i| i.time);
     // egui's sweep: a turn a second, the arc growing and shrinking.
@@ -4734,8 +4735,9 @@ mod dropdown_layout_tests {
             delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         }
         assert!(
-            delay > std::time::Duration::ZERO && delay <= std::time::Duration::from_millis(33),
-            "expected throttled spinner repaint in (0, 33ms], got {delay:?}"
+            delay >= std::time::Duration::from_millis(25)
+                && delay <= std::time::Duration::from_millis(50),
+            "expected throttled spinner repaint in [25ms, 50ms], got {delay:?}"
         );
     }
 }
