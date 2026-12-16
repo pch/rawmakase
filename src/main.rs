@@ -17,9 +17,10 @@ struct DesktopRender {
     render: rawmakase::render_command::Render,
     /// Start from the photo's edit in this RAWmakase catalog (a virtual copy's is
     /// the master's): its saved edit, else its Lightroom edit, else the raw
-    /// defaults. Without it, a legacy sidecar, else the raw defaults chosen in
-    /// Preferences. `--recipe` comes before both.
-    #[arg(long)]
+    /// defaults. Without it, `--sidecar` or a legacy sidecar, else the raw
+    /// defaults chosen in Preferences. `--recipe` comes before `--catalog` and
+    /// conflicts with `--sidecar`.
+    #[arg(long, conflicts_with = "sidecar")]
     catalog: Option<PathBuf>,
 }
 #[derive(Parser)]
@@ -119,10 +120,11 @@ enum Command {
     /// report. Opens no window, catalog, photo or GPU, so the window's lines
     /// say so.
     SystemInfo,
-    /// Render one RAW with several XMP sidecars, developing it once: for comparisons
-    /// with Camera Raw. `jobs` is a JSON list of {"xmp", "output", "max_edge",
-    /// "color_space"}; existing outputs are skipped. A job's `color_space` (srgb,
-    /// adobe-rgb or prophoto) replaces --color-space.
+    /// Render one RAW with several XMP sidecars or presets, developing it once:
+    /// for comparisons with Camera Raw. `jobs` is a JSON list of {"xmp",
+    /// "sidecar", "output", "max_edge", "color_space"} (each job sets `xmp`,
+    /// `sidecar`, or both); existing outputs are skipped. A job's `color_space`
+    /// (srgb, adobe-rgb or prophoto) replaces --color-space.
     RenderBatch(rawmakase::render_command::RenderBatch),
     /// Write a photo's thumbnail, made from what the file holds (a RAW's
     /// embedded preview, a JPEG, PNG, TIFF or HEIC decoded), upright, without
@@ -1319,6 +1321,33 @@ mod tests {
                 ..
             })) if path == Path::new("photos.rawmakase")
         ));
+    }
+
+    /// Desktop `rawmakase render` accepts `--sidecar`, lets it compose with
+    /// `--xmp`, and rejects `--sidecar` combined with `--recipe` or `--catalog`.
+    #[test]
+    fn desktop_render_sidecar_flag_and_conflicts() {
+        let parse = |args: &[&str]| {
+            Args::try_parse_from(
+                ["rawmakase", "render", "in.dng", "out.tif"]
+                    .iter()
+                    .chain(args),
+            )
+        };
+        let ok = parse(&["--sidecar", "other/in.xmp", "--xmp", "look.xmp"]).unwrap();
+        assert!(matches!(
+            ok.command,
+            Some(Command::Render(DesktopRender {
+                render: Render {
+                    sidecar: Some(ref s),
+                    xmp: Some(ref x),
+                    ..
+                },
+                catalog: None,
+            })) if s == Path::new("other/in.xmp") && x == Path::new("look.xmp")
+        ));
+        assert!(parse(&["--sidecar", "other/in.xmp", "--recipe", "r.json"]).is_err());
+        assert!(parse(&["--sidecar", "other/in.xmp", "--catalog", "c.rawmakase"]).is_err());
     }
 
     /// `--quality` takes the Export dialog's range, for `render` and `render-batch`,
