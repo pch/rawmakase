@@ -1157,6 +1157,7 @@ fn extensions(command: ExtensionsCommand) -> Result<()> {
                     );
                 }
                 let offer = if let Some(repo) = github::official_repository(&from) {
+                    registry::check_publisher_binding(&data_dir, &from, repo)?;
                     github::inspect_expected(&store, &github::Https, repo, &from, &app)?
                 } else {
                     let url = registry::url()?;
@@ -1172,6 +1173,7 @@ fn extensions(command: ExtensionsCommand) -> Result<()> {
                              `rawmakase extensions search` or pass a GitHub repository URL"
                         )
                     })?;
+                    registry::check_publisher_binding(&data_dir, &from, &entry.repository)?;
                     registry::inspect(&store, &github::Https, entry, &app)?
                 };
                 install_github_offer(&store, offer, &app, yes)?;

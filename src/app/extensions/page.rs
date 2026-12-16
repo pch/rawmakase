@@ -1025,7 +1025,16 @@ impl Editor {
         self.extension_work(
             move || {
                 super::Done::Offered(
-                    github::inspect_expected(&store, &github::Https, &url, &expected_id, &app)
+                    registry::check_publisher_binding(store.data_dir(), &expected_id, &url)
+                        .and_then(|()| {
+                            github::inspect_expected(
+                                &store,
+                                &github::Https,
+                                &url,
+                                &expected_id,
+                                &app,
+                            )
+                        })
                         .map(Box::new)
                         .map_err(|e| e.to_string()),
                 )

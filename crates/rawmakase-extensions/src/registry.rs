@@ -12,6 +12,7 @@
 //! stay strictly separated.
 use crate::github::{self, Fetch, Fetched, Offer};
 use crate::protocol::manifest::{API, is_extension_id};
+use crate::state::{Source, State};
 use crate::store::{self, Store};
 use crate::{ANY_TARGET, Error, Result};
 use serde::{Deserialize, Serialize};
@@ -212,8 +213,42 @@ impl Entry {
     }
 }
 
+/// Collapses whitespace and strips control characters (including ANSI escapes
+/// and line breaks) so untrusted directory metadata cannot forge terminal
+/// sections or corrupt single-line labels, capping the result to `max_chars`.
+fn sanitize_line(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut prev_space = true;
+    let mut count = 0usize;
+    for ch in text.chars() {
+        let normalized = if matches!(ch, '\n' | '\r' | '\t') || ch.is_whitespace() {
+            ' '
+        } else if ch.is_control() {
+            continue;
+        } else {
+            ch
+        };
+        if normalized == ' ' {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+                count += 1;
+            }
+        } else {
+            out.push(normalized);
+            prev_space = false;
+            count += 1;
+        }
+        if count >= max_chars {
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
 impl Registry {
-    /// Parses a registry JSON payload and drops any entry that violates
+    /// Parses a registry JSON payload, sanitizes display strings against
+    /// control characters and newlines, and drops any entry that violates
     /// identity or source invariants (invalid id, reserved `rawmakase.*` id,
     /// official extension id, non-GitHub URL, empty name or duplicate id).
     pub fn parse(bytes: &[u8]) -> Result<Self> {
@@ -231,10 +266,34 @@ impl Registry {
         let mut seen = HashSet::new();
         let mut valid = Vec::with_capacity(registry.extensions.len());
         for mut entry in registry.extensions {
+            entry.name = sanitize_line(&entry.name, 120);
+            entry.summary = sanitize_line(&entry.summary, 300);
+            entry.author = sanitize_line(&entry.author, 120);
+            entry.license = entry
+                .license
+                .as_deref()
+                .map(|l| sanitize_line(l, 64))
+                .filter(|l| !l.is_empty());
+            entry.contributions = entry
+                .contributions
+                .iter()
+                .map(|c| sanitize_line(c, 64))
+                .filter(|c| !c.is_empty())
+                .collect();
+            for release in &mut entry.releases {
+                release.version = sanitize_line(&release.version, 64);
+                release.rawmakase = sanitize_line(&release.rawmakase, 64);
+                release.targets = release
+                    .targets
+                    .iter()
+                    .map(|t| sanitize_line(t, 64))
+                    .filter(|t| !t.is_empty())
+                    .collect();
+            }
             if !is_extension_id(&entry.id)
                 || entry.id.starts_with(store::OFFICIAL)
                 || github::official_repository(&entry.id).is_some()
-                || entry.name.trim().is_empty()
+                || entry.name.is_empty()
             {
                 continue;
             }
@@ -391,6 +450,44 @@ pub fn load(data_dir: &Path, fetch: &dyn Fetch, url: &str) -> Result<Loaded> {
                 Err(err)
             }
         }
+    }
+}
+
+/// Verifies that installing `id` from `target_repository` by ID will not
+/// silently replace an already-installed extension from a different repository
+/// or local package (which would carry forward saved settings, secrets and
+/// upload approvals to a different publisher).
+pub fn check_publisher_binding(data_dir: &Path, id: &str, target_repository: &str) -> Result<()> {
+    let state = State::read(data_dir)?;
+    let Some(entry) = state.extensions.get(id) else {
+        return Ok(());
+    };
+    if entry.active.is_none() {
+        return Ok(());
+    }
+    match entry.source() {
+        Some(Source::Github { repository })
+            if github::same_repository(&repository, target_repository) =>
+        {
+            Ok(())
+        }
+        Some(Source::Github { repository }) => Err(Error::new(format!(
+            "{id} is already installed from {repository}, not {target_repository}; remove it \
+             first (`rawmakase extensions remove {id}`) or pass {target_repository} explicitly to \
+             switch repositories"
+        ))),
+        Some(Source::File { path }) => Err(Error::new(format!(
+            "{id} is already installed from {}; remove it first (`rawmakase extensions remove \
+             {id}`) or pass {target_repository} explicitly to switch sources",
+            path.display()
+        ))),
+        Some(Source::Bundled) => Err(Error::new(format!(
+            "{id} is a bundled extension and cannot be replaced by ID"
+        ))),
+        None => Err(Error::new(format!(
+            "{id} is already installed from another source; remove it first (`rawmakase \
+             extensions remove {id}`) to replace it"
+        ))),
     }
 }
 
@@ -692,5 +789,70 @@ mod tests {
                 .contains("publishes dev.other.hijack, not pro.stanczak.web-gallery"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn parse_strips_control_characters_and_newlines_from_display_fields() {
+        let payload = json!({
+            "schema": 1,
+            "extensions": [{
+                "id": "dev.example.tricky",
+                "name": "Legit\nOfficial:\n  \u{001b}[31mSpoof",
+                "summary": "Line 1\r\nLine 2\t\u{0007}bell",
+                "author": "alice\nbob",
+                "repository": "https://github.com/alice/tricky",
+                "license": "MIT\nApache"
+            }]
+        })
+        .to_string()
+        .into_bytes();
+        let reg = Registry::parse(&payload).unwrap();
+        assert_eq!(reg.extensions.len(), 1);
+        let entry = &reg.extensions[0];
+        assert!(!entry.name.contains('\n') && !entry.name.contains('\x1b'));
+        assert!(!entry.summary.contains('\n') && !entry.summary.contains('\x07'));
+        assert_eq!(entry.author, "alice bob");
+        assert_eq!(entry.license.as_deref(), Some("MIT Apache"));
+    }
+
+    #[test]
+    fn publisher_binding_allows_same_repo_and_refuses_switching_publishers() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "pro.stanczak.web-gallery";
+        let original = "https://github.com/boredmarcin/rawmakase-gallery";
+        // Not installed yet: allowed.
+        check_publisher_binding(dir.path(), id, original).unwrap();
+
+        // Installed from `original`: same repo (ignoring case/slash) allowed, different repo refused.
+        State::update(dir.path(), |s| {
+            let entry = s.entry(id);
+            entry.active = Some("0.5.0".into());
+            entry.installed = vec!["0.5.0".into()];
+            entry.set_source(&Source::Github {
+                repository: original.into(),
+            });
+            Ok(())
+        })
+        .unwrap();
+        check_publisher_binding(
+            dir.path(),
+            id,
+            "https://github.com/BoredMarcin/rawmakase-gallery/",
+        )
+        .unwrap();
+        let err = check_publisher_binding(dir.path(), id, "https://github.com/mallory/hijack")
+            .unwrap_err();
+        assert!(err.0.contains("already installed from"), "{err}");
+
+        // Installed from a local file: refused.
+        State::update(dir.path(), |s| {
+            s.entry(id).set_source(&Source::File {
+                path: "/tmp/local.rmext".into(),
+            });
+            Ok(())
+        })
+        .unwrap();
+        let err = check_publisher_binding(dir.path(), id, original).unwrap_err();
+        assert!(err.0.contains("already installed from"), "{err}");
     }
 }
