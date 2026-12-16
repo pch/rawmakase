@@ -2162,6 +2162,97 @@ fn an_unread_photo_made_active_shows_the_table_at_the_last_point() -> Result<()>
     Ok(())
 }
 
+/// The filmstrip shows the grid's parked loupe a photo at the point the
+/// pointer is on in the strip: over one it can't read, its glass is empty
+/// rather than showing the table, at the point the pointer last had on
+/// another photo with Track Pointer, or under its glass with Stay in Place.
+#[test]
+fn the_grid_s_parked_loupe_over_an_unread_strip_photo_is_empty() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Track);
+    let (_directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg"], &frames.ctx)?;
+    let ids = ids(&library);
+    let b = library.photo(ids[1]).unwrap().path.clone();
+    std::fs::write(&b, b"not a jpeg")?;
+    frames.previews(&mut library);
+    frames.settle(
+        &mut library,
+        frames.cell(ids[0]).center() + egui::vec2(20., 10.),
+    );
+    let y = 800. - super::filmstrip::HEIGHT / 2. + 4.;
+    let mut x = 0.;
+    let over = loop {
+        assert!(x < 1200., "no strip cell for the second photo");
+        let at = egui::pos2(x, y);
+        frames.frame(&mut library, at);
+        if library.ui.hover_lens.hovered() == Some(ids[1]) {
+            break at;
+        }
+        x += 4.;
+    };
+    frames.settle(&mut library, over);
+    assert!(
+        library
+            .ui
+            .hover_lens
+            .regions
+            .lens_unreadable(ids[1], &b, &Source::File)
+    );
+    // Whether the glass shows a photo: the table's thumbnails in it.
+    let shows_a_photo = |frames: &mut Frames, library: &mut Library, pointer| {
+        let shapes = frames.shapes(library, pointer, vec![]);
+        let loupe = library.ui.hover_lens.loupe().expect("the parked loupe");
+        let (centre, radius) = (loupe.center(), loupe.width() / 2. - 11.);
+        shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Mesh(m) => {
+                m.texture_id != egui::TextureId::default()
+                    && m.vertices
+                        .iter()
+                        .all(|v| v.pos.distance(centre) <= radius + 0.5)
+            }
+            _ => false,
+        })
+    };
+    let aimed = library.ui.hover_lens.aimed.expect("the parked loupe");
+    assert!(!aimed.x.is_finite(), "an empty glass, not {aimed:?}");
+    assert!(
+        !shows_a_photo(&mut frames, &mut library, over),
+        "Track Pointer"
+    );
+    // Stay in Place, its glass over a, showing the table there anywhere
+    // but over the strip's photo.
+    frames.magnifier.set_mode(Mode::Parked);
+    let a = frames.cell(ids[0]).center();
+    let at = (1..10)
+        .flat_map(|x| (1..10).map(move |y| [x as f32 / 10., y as f32 / 10.]))
+        .min_by_key(|at| {
+            frames.magnifier.park_at(*at);
+            frames.settle(&mut library, egui::pos2(600., 300.));
+            let loupe = library.ui.hover_lens.loupe().expect("the parked loupe");
+            loupe.center().distance(a) as u32
+        })
+        .unwrap();
+    frames.magnifier.park_at(at);
+    frames.settle(&mut library, egui::pos2(600., 300.));
+    let off_strip = library
+        .ui
+        .hover_lens
+        .loupe()
+        .expect("the parked loupe")
+        .center();
+    assert!(
+        shows_a_photo(&mut frames, &mut library, egui::pos2(600., 300.)),
+        "a under the glass, {off_strip:?} {a:?}"
+    );
+    frames.settle(&mut library, over);
+    assert!(
+        !shows_a_photo(&mut frames, &mut library, over),
+        "Stay in Place"
+    );
+    Ok(())
+}
+
 /// Track Pointer's point on the table, past the photo it showed, is that
 /// photo's: another made active, as a key does with the pointer away from
 /// the grid, shows the last point the pointer had on a photo, not one off

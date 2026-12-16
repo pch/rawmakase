@@ -631,7 +631,9 @@ impl<
         // the grid or Survey still to be read, whose thumbnail shows there
         // until its pixels come. With the pointer withheld from it, as on
         // Survey's ×, it shows where the pointer last was around the photo
-        // it shows; else it is empty.
+        // it shows. Over a photo the filmstrip hands it, at the point the
+        // pointer is on in the strip, it never shows the table: as
+        // elsewhere, the glass is empty.
         let on_unread = pointer.filter(|_| magnifier.tracks_pointer() && on_grid_photo);
         if let (Some(at), Some((photo, _))) = (tracked.or(on_unread), &shows) {
             magnifier.track_on_table(ui, at, photo.at);
@@ -641,6 +643,7 @@ impl<
             .filter(|_| magnifier.tracks_pointer())
             .map(|(photo, _)| magnifier.last_point(photo.at));
         let table_aim = match tracked.or(on_unread).or(last) {
+            _ if !on_table => None,
             Some(at) => Some(Some(at)),
             None => magnifier.shows_under_glass().then_some(None),
         };
