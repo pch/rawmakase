@@ -93,12 +93,14 @@ fn missing_focus_distance_vignette_picks_least_attenuated_of_near_three_metres_a
             "unknown={unknown}"
         );
     }
-    // Known intermediate distance still blends in 1/distance.
+    // Known intermediate distance still blends in 1/distance, and tiny positive
+    // subnormal distances whose 1/d overflows f32 still clamp to near.
     let mid = gain(&far_darker, 3.);
     assert!(
         mid > near + 0.1 && mid < far - 0.1,
         "near={near} mid={mid} far={far}"
     );
+    assert!((gain(&far_darker, 1e-40) - near).abs() < 1e-6);
 
     // Stronger falloff at near: missing distance picks far.
     let near_darker = build(&[(0.75, -0.60), (10000., -0.20)]);
@@ -393,4 +395,23 @@ fn mixed_piecewise_and_polynomial_entries_interpolate_in_attenuation_space() {
         c.vignetting_gain(1.),
         1. / 0.60
     );
+}
+
+#[test]
+fn non_finite_corner_score_does_not_beat_valid_candidates() {
+    // At nominal FocalLength=1 / SensorFormatFactor=1, r_nom ~= 21.63 so r_nom^6 ~= 1e8.
+    // Near has large finite coefficients that overflow to +inf / NaN at r_nom, while far
+    // is a normal finite curve. Missing focus distance must ignore non-finite scores and
+    // select far.
+    let overflowing = r#"<stCamera:VignetteModel stCamera:FocalLengthX="100" stCamera:VignetteModelParam1="0" stCamera:VignetteModelParam2="1e34" stCamera:VignetteModelParam3="-1e31"/>"#;
+    let valid_far = poly_vignette(Some(1.), 1., [-0.30, 0., 0.]);
+    let xml = wrap_entries(&format!(
+        "{}{}",
+        synthetic_entry(1., 3., Some(0.5), "", overflowing),
+        synthetic_entry(1., 3., Some(10000.), "", &valid_far),
+    ));
+    let entries = parse(&xml).unwrap();
+    let unknown = correction(&entries, &photo(1., 2f32.powf(1.5), 0.)).unwrap();
+    let far = correction(&entries, &photo(1., 2f32.powf(1.5), f32::INFINITY)).unwrap();
+    assert!((unknown.vignetting_gain(1.) - far.vignetting_gain(1.)).abs() < 1e-5);
 }

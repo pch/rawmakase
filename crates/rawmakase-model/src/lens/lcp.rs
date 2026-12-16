@@ -231,7 +231,8 @@ fn interpolate<T: Copy>(
     };
     let want = match distance {
         FocusQuery::Near => f32::INFINITY,
-        FocusQuery::Metres(d) => inv(Some(d)),
+        FocusQuery::Metres(d) if d.is_finite() && d > 0. => 1. / d,
+        FocusQuery::Metres(_) => 0.,
     };
     let at_focal = |f: f32| -> Option<(T, f32)> {
         let here: Vec<&&&Entry> = with.iter().filter(|e| e.focal == f).collect();
@@ -496,7 +497,11 @@ fn correction_from(entries: &[Entry], m: &Metadata, which: LensEntries) -> Optio
             FocusQuery::Metres(f32::INFINITY),
         ]
         .into_iter()
-        .filter_map(|q| corner_score(q).map(|atten| (q, atten)))
+        .filter_map(|q| {
+            corner_score(q)
+                .filter(|a| a.is_finite())
+                .map(|atten| (q, atten))
+        })
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map_or(FocusQuery::Metres(f32::INFINITY), |(q, _)| q),
     };
