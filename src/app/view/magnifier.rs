@@ -868,6 +868,12 @@ impl Magnifier {
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }
+    /// Track Pointer's point that [`Self::track_on_table`] last kept in this
+    /// screen, around the photo drawn at `photo`.
+    pub(in crate::app) fn table_point(&self, photo: Rect) -> Option<Pos2> {
+        let (_, [x, y]) = self.table_track.filter(|(s, _)| *s == self.screen)?;
+        Some(photo.lerp_inside(Vec2::new(x, y)))
+    }
     /// Forgets Track Pointer's point on the table beside the photo the
     /// parked loupe showed ([`Self::track_on_table`]), as another photo is
     /// made active: it shows the last point the pointer had on a photo.

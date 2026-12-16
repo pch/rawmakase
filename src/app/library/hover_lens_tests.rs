@@ -2080,6 +2080,54 @@ fn survey_s_remove_button_keeps_the_pointer_from_the_magnifier() -> Result<()> {
     Ok(())
 }
 
+/// Survey's × over a photo the loupe can't read keeps Track Pointer's
+/// parked loupe on the point the pointer last had on it, the table there,
+/// rather than leaving its glass empty.
+#[test]
+fn survey_s_remove_button_over_an_unread_photo_keeps_its_last_point() -> Result<()> {
+    use crate::app::view::magnifier::Mode;
+    let mut frames = Frames::new();
+    frames.magnifier.set_mode(Mode::Track);
+    let (_directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg"], &frames.ctx)?;
+    let ids = ids(&library);
+    let b = library.photo(ids[1]).unwrap().path.clone();
+    std::fs::write(&b, b"not a jpeg")?;
+    frames.previews(&mut library);
+    library.select_all();
+    library.open_survey();
+    frames.frame(&mut library, egui::Pos2::ZERO);
+    let tile = |frames: &Frames, id| {
+        frames
+            .ctx
+            .read_response(egui::Id::new(("library-survey", id)))
+            .expect("a tile")
+            .rect
+    };
+    // a is shown first, so the loupe has a zoom for the table.
+    frames.settle(&mut library, tile(&frames, ids[0]).center());
+    frames.settle(&mut library, tile(&frames, ids[1]).center());
+    let close = frames
+        .ctx
+        .read_response(egui::Id::new(("library-survey-drop", ids[1])))
+        .expect("the × of the hovered tile")
+        .rect;
+    let beside = close.center() - egui::vec2(0., -close.height());
+    frames.settle(&mut library, beside);
+    assert!(
+        library
+            .ui
+            .hover_lens
+            .regions
+            .lens_unreadable(ids[1], &b, &Source::File)
+    );
+    let aimed = |library: &Library| library.ui.hover_lens.aimed.expect("the parked loupe");
+    let was = aimed(&library);
+    assert!(was.distance(beside) < 1., "{was:?}");
+    frames.settle(&mut library, close.center());
+    assert!(aimed(&library).distance(was) < 1., "{:?}", aimed(&library));
+    Ok(())
+}
+
 /// Track Pointer's point on the table, past the photo it showed, is that
 /// photo's: another made active, as a key does with the pointer away from
 /// the grid, shows the last point the pointer had on a photo, not one off

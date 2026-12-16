@@ -626,15 +626,21 @@ impl<
         // With no photo to show, it names the level the toolbar does, at
         // the zoom of the photo it last showed, and shows the table at it.
         magnifier.over_scale(self.ui.hover_lens.scale.unwrap_or(0.));
-        if let (Some(at), Some((photo, _))) = (tracked, &shows) {
-            magnifier.track_on_table(ui, at, photo.at);
-        }
         // Over no photo, it shows the table where Stay in Place's glass is,
         // or where Track Pointer's pointer is, on the table or on a photo of
         // the grid or Survey still to be read, whose thumbnail shows there
-        // until its pixels come; else it is empty.
+        // until its pixels come. With the pointer withheld from it, as on
+        // Survey's ×, it shows where the pointer last was around the photo
+        // it shows; else it is empty.
         let on_unread = pointer.filter(|_| magnifier.tracks_pointer() && on_grid_photo);
-        let table_aim = match tracked.or(on_unread) {
+        if let (Some(at), Some((photo, _))) = (tracked.or(on_unread), &shows) {
+            magnifier.track_on_table(ui, at, photo.at);
+        }
+        let last = shows
+            .as_ref()
+            .filter(|_| magnifier.tracks_pointer())
+            .and_then(|(photo, _)| magnifier.table_point(photo.at));
+        let table_aim = match tracked.or(on_unread).or(last) {
             Some(at) => Some(Some(at)),
             None => magnifier.shows_under_glass().then_some(None),
         };
