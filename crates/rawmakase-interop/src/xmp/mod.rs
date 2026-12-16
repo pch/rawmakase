@@ -88,7 +88,81 @@ pub(crate) const PROCESS_VERSION: &str = "15.4";
 /// Whether a `ProcessVersion` value is from before process version 2012 (6.7), whose
 /// controls and point curve Lightroom keeps apart from the 2012 ones.
 pub(crate) fn before_process_2012(version: &str) -> bool {
-    version.parse::<f32>().is_ok_and(|v| v < 6.7)
+    version
+        .parse::<f32>()
+        .is_ok_and(|v| v.is_finite() && v < 6.7)
+}
+/// Whether a `ProcessVersion` value is explicitly process version 2012 (6.7) or later.
+pub(crate) fn is_process_2012_or_later(version: &str) -> bool {
+    version
+        .parse::<f32>()
+        .is_ok_and(|v| v.is_finite() && v >= 6.7)
+}
+/// Process version 2003/2010 basic tone controls that Lightroom leaves alongside
+/// their 2012 counterparts on upgraded photos and ignores under PV2012+.
+pub(crate) const LEGACY_TONE_KEYS: [&str; 7] = [
+    "Exposure",
+    "Contrast",
+    "Brightness",
+    "Shadows",
+    "Clarity",
+    "FillLight",
+    "HighlightRecovery",
+];
+/// Camera Raw's extended point-curve element names (master and RGB channels).
+pub(crate) const EXTENDED_CURVE_KEYS: [&str; 4] = [
+    "ExtendedToneCurvePV2012",
+    "ExtendedToneCurvePV2012Red",
+    "ExtendedToneCurvePV2012Green",
+    "ExtendedToneCurvePV2012Blue",
+];
+/// Interprets an `ExtendedToneCurvePV2012*` point list in Camera Raw's 0–255+
+/// units.
+///
+/// - Points all within `0..=255` validate and normalize as a regular
+///   [`ToneCurve`]; Camera Raw 19.0.1 renders them identically to
+///   `ToneCurvePV2012*` and lets them override it.
+/// - A strictly linear identity curve (`y == x` at every point, starting at
+///   `(0, 0)` and reaching at least `255`) reduces to [`ToneCurve::default`]
+///   even when it carries an extra point beyond `255` (Camera Raw 19.0.1
+///   renders zero pixel difference).
+/// - Valid non-identity curves with any coordinate beyond `255` return
+///   `Ok(None)` so strict callers refuse them and lenient/catalog callers warn
+///   and fall back to `ToneCurvePV2012*`.
+/// - Malformed point lists (wrong count, non-finite, negative, or
+///   non-increasing inputs) return `Err`.
+pub(crate) fn parse_extended_curve(raw: &[[f32; 2]]) -> anyhow::Result<Option<ToneCurve>> {
+    use anyhow::ensure;
+    ensure!(
+        (2..=crate::color::curve::MAX_POINTS).contains(&raw.len()),
+        "Curve needs 2–32 points"
+    );
+    ensure!(
+        raw.iter().flatten().all(|v| v.is_finite() && *v >= 0.),
+        "Invalid curve point"
+    );
+    ensure!(
+        raw.windows(2)
+            .all(|p| (p[1][0] - p[0][0]) / 255. >= crate::color::curve::MIN_INPUT_SPACING),
+        "Curve points must have distinct increasing inputs"
+    );
+    if raw.iter().flatten().all(|&v| v <= 255.) {
+        let points = raw.iter().map(|&[x, y]| [x / 255., y / 255.]).collect();
+        let curve = ToneCurve {
+            points,
+            smooth: true,
+            natural: true,
+        };
+        curve.validate()?;
+        return Ok(Some(curve));
+    }
+    let identity = raw[0] == [0., 0.]
+        && raw.last().is_some_and(|p| p[0] >= 255.)
+        && raw.iter().all(|&[x, y]| x == y);
+    if identity {
+        return Ok(Some(ToneCurve::default()));
+    }
+    Ok(None)
 }
 impl Preset {
     /// AI Denoise Amount (`0..=100`) requested by an Enhance filter in this
@@ -100,18 +174,20 @@ impl Preset {
             .filter(|a| a.is_finite() && (0. ..=100.).contains(a))
     }
 
-    /// The point-curve key prefixes these settings render, first choice first. Before
-    /// process version 2012, Lightroom renders the `ToneCurve` set and ignores the
-    /// `ToneCurvePV2012` set that Lightroom 5 stores beside it (#1079).
-    pub(crate) fn point_curve_keys(&self) -> [&'static str; 2] {
+    /// The point-curve key prefixes these settings render, first choice first.
+    /// In Camera Raw 19.0.1, `ExtendedToneCurvePV2012` overrides
+    /// `ToneCurvePV2012` whenever present. Before process version 2012,
+    /// Lightroom renders the `ToneCurve` set and ignores the `ToneCurvePV2012`
+    /// set that Lightroom 5 stores beside it (#1079).
+    pub(crate) fn point_curve_keys(&self) -> [&'static str; 3] {
         let legacy = self
             .settings
             .get("ProcessVersion")
             .is_some_and(|v| before_process_2012(v));
         if legacy {
-            ["ToneCurve", "ToneCurvePV2012"]
+            ["ToneCurve", "ExtendedToneCurvePV2012", "ToneCurvePV2012"]
         } else {
-            ["ToneCurvePV2012", "ToneCurve"]
+            ["ExtendedToneCurvePV2012", "ToneCurvePV2012", "ToneCurve"]
         }
     }
 }

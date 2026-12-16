@@ -118,7 +118,18 @@ const METADATA: &[&str] = &[
     "Group",
     "ToneCurveName",
     "ToneCurveName2012",
+    "ExtendedToneCurveName2012",
     "CameraProfileDigest",
+    // Bookkeeping/provenance keys Camera Raw writes alongside resolved edits;
+    // verified 0 pixel diff in Camera Raw 19.0.1 (#1617).
+    "AutoToneDigest",
+    "AutoToneDigestNoSat",
+    "AutoToneDigestPV2",
+    "AutoWhiteVersion",
+    "ToggleStyleAmount",
+    "ToggleStyleDigest",
+    "MissingCameraProfile",
+    "MissingCameraProfileDigest",
     "ShowInPresets",
     "ShowInQuickActions",
     "OverrideLookVignette",
@@ -693,8 +704,8 @@ impl Preset {
         for (slider, value) in crs::PARAMETRIC_SPLITS.iter().zip(&mut r.effects.splits) {
             settings.assign(*slider, value, 0.01, 0.99)?;
         }
-        let [first, second] = self.point_curve_keys();
-        if let Some(c) = self.curves.get(first).or_else(|| self.curves.get(second)) {
+        let keys = self.point_curve_keys();
+        if let Some(c) = keys.iter().find_map(|prefix| self.curves.get(*prefix)) {
             r.curve = c.clone();
         }
         // Camera Raw reads the Red, Green and Blue curves only as the full set, with
@@ -705,7 +716,7 @@ impl Preset {
                 ["Red", "Green", "Blue"].map(|name| self.curves.get(&format!("{prefix}{name}")));
             Some([red?, green?, blue?])
         };
-        if let Some(set) = channel_set(first).or_else(|| channel_set(second)) {
+        if let Some(set) = keys.iter().find_map(|prefix| channel_set(prefix)) {
             r.effects.channels = set.map(Clone::clone);
         }
         Ok(())
@@ -1372,6 +1383,13 @@ impl Preset {
         let mut neutral = vec!["EnableDistractionRemoval"];
         if at_rest("Glow") {
             neutral.extend(["GlowRange", "GlowSpread", "GlowStyle", "GlowWarmth"]);
+        }
+        // Upgraded PV2012+ sidecars can retain inert PV2003/2010 tone keys beside
+        // the active 2012 sliders; Camera Raw ignores them under ProcessVersion >= 6.7.
+        if v.get("ProcessVersion")
+            .is_some_and(|pv| super::is_process_2012_or_later(pv))
+        {
+            neutral.extend(super::LEGACY_TONE_KEYS);
         }
         settings.seen.extend(neutral.into_iter().map(String::from));
         // Tables a look or a filter names, which Lightroom writes beside the settings

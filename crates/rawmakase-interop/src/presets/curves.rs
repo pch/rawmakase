@@ -312,17 +312,20 @@ fn read(path: &Path) -> Result<SavedCurve> {
     );
     let text = std::fs::read_to_string(path)?;
     let preset = crate::xmp::parse(path, &text)?;
+    ensure!(preset.blockers.is_empty(), "{}", preset.blockers.join("; "));
     let get = |key: &str| preset.curves.get(key).cloned();
-    let [first, second] = preset.point_curve_keys();
-    let rgb = get(first)
-        .or_else(|| get(second))
+    let keys = preset.point_curve_keys();
+    let rgb = keys
+        .iter()
+        .find_map(|prefix| get(prefix))
         .context("No point curve in the file")?;
     let channel_set = |prefix: &str| -> Option<[ToneCurve; 3]> {
         let [red, green, blue] = ["Red", "Green", "Blue"].map(|c| get(&format!("{prefix}{c}")));
         Some([red?, green?, blue?])
     };
-    let channels = channel_set(first)
-        .or_else(|| channel_set(second))
+    let channels = keys
+        .iter()
+        .find_map(|prefix| channel_set(prefix))
         .unwrap_or_default();
     let name = path
         .file_stem()
@@ -591,6 +594,53 @@ mod tests {
             list.errors
                 .iter()
                 .any(|e| e.contains("Huge.xmp") && e.contains("Too large"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn extended_curve_files_override_standard_within_255_and_report_beyond_255() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let store = SavedCurves {
+            dir: d.path().to_path_buf(),
+        };
+        std::fs::write(
+            d.path().join("InRange.xmp"),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   crs:Version="16.3" crs:ProcessVersion="15.4" crs:HasSettings="True">
+   <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
+   <crs:ExtendedToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>128, 160</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ExtendedToneCurvePV2012>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        )?;
+        std::fs::write(
+            d.path().join("HdrExtended.xmp"),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   crs:Version="16.3" crs:ProcessVersion="15.4" crs:HasSettings="True">
+   <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
+   <crs:ExtendedToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>128, 180</rdf:li><rdf:li>255, 255</rdf:li><rdf:li>300, 320</rdf:li></rdf:Seq></crs:ExtendedToneCurvePV2012>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        )?;
+        let list = store.list();
+        assert_eq!(list.curves.len(), 1);
+        assert_eq!(list.curves[0].name, "InRange");
+        assert_eq!(
+            points(&list.curves[0].curve.rgb),
+            [[0, 0], [128, 160], [255, 255]]
+        );
+        assert_eq!(list.errors.len(), 1, "{:?}", list.errors);
+        assert!(
+            list.errors[0].contains("HdrExtended.xmp")
+                && list.errors[0].contains("ExtendedToneCurvePV2012"),
+            "{:?}",
+            list.errors
         );
         Ok(())
     }

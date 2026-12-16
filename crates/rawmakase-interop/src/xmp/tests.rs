@@ -4739,3 +4739,246 @@ fn an_exports_people_are_written_as_face_regions() {
     );
     assert!(!none.contains("mwg-rs"));
 }
+
+/// Lightroom / Camera Raw bookkeeping keys (verified 0 pixel diff in Camera Raw
+/// 19.0.1) do not block strict XMP application or produce spurious catalog
+/// import warnings, and by themselves do not mark a sidecar as carrying develop
+/// settings (#1617).
+#[test]
+fn lightroom_bookkeeping_keys_do_not_block_strict_or_catalog_apply() -> Result<()> {
+    let none = crate::lens::lensfun::installed::Handle::none();
+    let m = Metadata {
+        wb: [2., 1., 1.5],
+        daylight_wb: [2., 1., 1.5],
+        ..Default::default()
+    };
+    let attrs = r#"
+        c:Version="16.3"
+        c:ProcessVersion="15.4"
+        c:WhiteBalance="Auto"
+        c:Temperature="5400"
+        c:Tint="+7"
+        c:Exposure2012="+0.30"
+        c:AutoToneDigest="0A3B3C334432A54B8079C60E590EB6BF"
+        c:AutoToneDigestNoSat="F461B0AE1912DE98569842030004DE7B"
+        c:AutoToneDigestPV2="11223344556677889900AABBCCDDEEFF"
+        c:AutoWhiteVersion="134348800"
+        c:ToggleStyleAmount="1"
+        c:ToggleStyleDigest="FF2A0BD923C99B2991011DB61C0B98B7"
+        c:MissingCameraProfile="Missing Look"
+        c:MissingCameraProfileDigest="00112233445566778899AABBCCDDEEFF"
+        c:ExtendedToneCurveName2012="Linear""#;
+    let packet = xml(attrs, "");
+    let preset = parse_photo_settings(Path::new("DSC00001.xmp"), &packet)?;
+    let recipe = preset.apply(&Recipe::default(), &m, &[], None, &none)?;
+    assert!((recipe.exposure - 0.3).abs() < 1e-6);
+    assert_eq!(recipe.temperature, 5400.);
+    assert_eq!(recipe.tint, 7.);
+
+    // Catalog Lua record and XMP packet convert with zero warnings.
+    let lua = r#"s = {
+        ProcessVersion = "15.4",
+        Exposure2012 = 0.3,
+        AutoToneDigest = "0A3B3C334432A54B8079C60E590EB6BF",
+        AutoToneDigestNoSat = "F461B0AE1912DE98569842030004DE7B",
+        AutoWhiteVersion = 134348800,
+        ToggleStyleAmount = 1,
+        ToggleStyleDigest = "FF2A0BD923C99B2991011DB61C0B98B7",
+    }"#;
+    let (_, lua_warnings) = crate::lr_develop::convert_develop(lua, &m, &[], None)?;
+    assert!(lua_warnings.is_empty(), "{lua_warnings:?}");
+    let (_, xmp_warnings) = crate::lr_develop::convert_develop(&packet, &m, &[], None)?;
+    assert!(xmp_warnings.is_empty(), "{xmp_warnings:?}");
+
+    // A packet holding only bookkeeping keys without HasSettings="True" has no develop edits.
+    let meta_only = xml(
+        r#"c:AutoWhiteVersion="134348800" c:AutoToneDigest="0A3B3C334432A54B8079C60E590EB6BF" c:ToggleStyleAmount="1" c:ToggleStyleDigest="FF2A0BD923C99B2991011DB61C0B98B7""#,
+        "",
+    );
+    assert_eq!(extract_develop_xmp(&meta_only)?, DevelopXmp::Absent);
+    Ok(())
+}
+
+/// `ExtendedToneCurvePV2012*` takes precedence over `ToneCurvePV2012*` in Camera
+/// Raw 19.0.1: curves inside `0..=255` and strictly linear identity curves apply
+/// directly, while non-identity curves with points beyond `255` block strict
+/// application and warn + fall back to `ToneCurvePV2012*` in lenient / catalog
+/// conversion (#1617).
+#[test]
+fn extended_tone_curve_overrides_standard_curve_and_refuses_active_points_beyond_255() -> Result<()>
+{
+    let none = crate::lens::lensfun::installed::Handle::none();
+    let seq = |tag: &str, pts: &[&str]| {
+        let items: String = pts.iter().map(|p| format!("<r:li>{p}</r:li>")).collect();
+        format!("<c:{tag}><r:Seq>{items}</r:Seq></c:{tag}>")
+    };
+
+    // 1. In-range ExtendedToneCurvePV2012 overrides ToneCurvePV2012 (both master and RGB).
+    let body = format!(
+        "{}{}{}{}{}{}{}{}",
+        seq("ToneCurvePV2012", &["0, 0", "255, 255"]),
+        seq("ToneCurvePV2012Red", &["0, 0", "255, 255"]),
+        seq("ToneCurvePV2012Green", &["0, 0", "255, 255"]),
+        seq("ToneCurvePV2012Blue", &["0, 0", "255, 255"]),
+        seq(
+            "ExtendedToneCurvePV2012",
+            &["0, 0", "64, 16", "192, 240", "255, 255"]
+        ),
+        seq(
+            "ExtendedToneCurvePV2012Red",
+            &["0, 0", "128, 160", "255, 255"]
+        ),
+        seq("ExtendedToneCurvePV2012Green", &["0, 0", "255, 255"]),
+        seq("ExtendedToneCurvePV2012Blue", &["0, 0", "255, 255"]),
+    );
+    let r = parse_photo_settings(
+        Path::new("s.xmp"),
+        &xml(r#"c:ProcessVersion="15.4""#, &body),
+    )?
+    .apply(&Recipe::default(), &Metadata::default(), &[], None, &none)?;
+    assert_eq!(r.curve.points.len(), 4);
+    assert!((r.curve.points[1][0] - 64. / 255.).abs() < 1e-6);
+    assert!((r.curve.points[1][1] - 16. / 255.).abs() < 1e-6);
+    assert_eq!(r.effects.channels[0].points.len(), 3);
+    assert!((r.effects.channels[0].points[1][1] - 160. / 255.).abs() < 1e-6);
+
+    // 2. Identity ExtendedToneCurvePV2012 (in-range OR extended linear y == x) overrides
+    // a non-identity ToneCurvePV2012 to linear, matching Camera Raw 19.0.1.
+    for ext_pts in [
+        &["0, 0", "255, 255"][..],
+        &["0, 0", "255, 255", "300, 300"][..],
+    ] {
+        let body = format!(
+            "{}{}",
+            seq("ToneCurvePV2012", &["0, 0", "128, 180", "255, 255"]),
+            seq("ExtendedToneCurvePV2012", ext_pts),
+        );
+        let r = parse_photo_settings(
+            Path::new("id.xmp"),
+            &xml(r#"c:ProcessVersion="15.4""#, &body),
+        )?
+        .apply(&Recipe::default(), &Metadata::default(), &[], None, &none)?;
+        assert_eq!(r.curve, ToneCurve::default(), "{ext_pts:?}");
+    }
+
+    // 3. Non-identity point beyond 255 (or shifted black point with extended point)
+    // is refused strictly, and warns + falls back to ToneCurvePV2012 leniently.
+    for ext_pts in [
+        &["0, 0", "128, 180", "255, 255", "300, 320"][..],
+        &["10, 10", "255, 255", "300, 300"][..],
+    ] {
+        let body = format!(
+            "{}{}",
+            seq("ToneCurvePV2012", &["0, 0", "128, 180", "255, 255"]),
+            seq("ExtendedToneCurvePV2012", ext_pts),
+        );
+        let parsed = parse_photo_settings(
+            Path::new("ext.xmp"),
+            &xml(r#"c:ProcessVersion="15.4""#, &body),
+        )?;
+        let err = parsed
+            .apply(&Recipe::default(), &Metadata::default(), &[], None, &none)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("ExtendedToneCurvePV2012"),
+            "{ext_pts:?}: {err}"
+        );
+
+        let (lenient, warnings) =
+            parsed.apply_lenient(&Recipe::default(), &Metadata::default(), &[], None, &none)?;
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("ExtendedToneCurvePV2012")),
+            "{ext_pts:?}: {warnings:?}"
+        );
+        assert_eq!(lenient.curve.points.len(), 3);
+        assert!((lenient.curve.points[1][1] - 180. / 255.).abs() < 1e-6);
+    }
+
+    // 4. Lightroom catalog Lua records handle ExtendedToneCurvePV2012 the same way.
+    let lua_ok = r#"s = { ProcessVersion = "15.4", ToneCurvePV2012 = { 0, 0, 128, 180, 255, 255 }, ExtendedToneCurvePV2012 = { 0, 0, 255, 255 } }"#;
+    let (r_ok, w_ok) = crate::lr_develop::convert_develop(lua_ok, &Metadata::default(), &[], None)?;
+    assert_eq!(r_ok.curve, ToneCurve::default());
+    assert!(w_ok.is_empty(), "{w_ok:?}");
+
+    let lua_ext = r#"s = { ProcessVersion = "15.4", ToneCurvePV2012 = { 0, 0, 128, 180, 255, 255 }, ExtendedToneCurvePV2012 = { 0, 0, 128, 180, 255, 255, 300, 320 } }"#;
+    let (r_ext, w_ext) =
+        crate::lr_develop::convert_develop(lua_ext, &Metadata::default(), &[], None)?;
+    assert!(
+        w_ext.iter().any(|w| w.contains("ExtendedToneCurvePV2012")),
+        "{w_ext:?}"
+    );
+    assert_eq!(r_ext.curve.points.len(), 3);
+
+    // 5. Malformed extended curves (negative coordinates, or malformed Lua table trailing bytes) fail cleanly.
+    let bad = seq("ExtendedToneCurvePV2012", &["-10, -10", "255, 255"]);
+    assert!(parse_photo_settings(Path::new("bad.xmp"), &xml("", &bad)).is_err());
+    assert!(
+        crate::lr_develop::convert_develop(
+            "s = { ExtendedToneCurvePV2012 = {}é }",
+            &Metadata::default(),
+            &[],
+            None,
+        )
+        .is_err()
+    );
+
+    // 6. Preset group classification maps ExtendedToneCurve* to ToneCurve.
+    assert_eq!(
+        preset_write::group_of_key("ExtendedToneCurvePV2012"),
+        Some(crate::model::settings_groups::SettingGroup::ToneCurve)
+    );
+    Ok(())
+}
+
+/// Real Lightroom PV2012+ sidecars sometimes carry leftover PV2003/2010 tone
+/// keys beside the active 2012 sliders. Under an explicit `ProcessVersion >= 6.7`
+/// those legacy keys are ignored; without `ProcessVersion` or under `< 6.7` they
+/// are still refused strictly (#1617).
+#[test]
+fn legacy_tone_keys_are_ignored_on_explicit_process_version_2012_and_refused_otherwise()
+-> Result<()> {
+    let none = crate::lens::lensfun::installed::Handle::none();
+    let pv2012 = xml(
+        r#"c:ProcessVersion="15.4"
+           c:Exposure2012="+1.32"
+           c:Contrast2012="+6"
+           c:Shadows2012="+42"
+           c:Brightness="+50"
+           c:Contrast="+25"
+           c:Shadows="5"
+           c:Exposure="0.00"
+           c:Clarity="+10"
+           c:FillLight="0"
+           c:HighlightRecovery="0""#,
+        "",
+    );
+    let r = parse_photo_settings(Path::new("pv154.xmp"), &pv2012)?.apply(
+        &Recipe::default(),
+        &Metadata::default(),
+        &[],
+        None,
+        &none,
+    )?;
+    assert!((r.exposure - 1.32).abs() < 1e-6);
+    assert!((r.contrast - 0.06).abs() < 1e-6);
+    assert!((r.shadows - 0.42).abs() < 1e-6);
+
+    for attrs in [
+        r#"c:Brightness="+50" c:Contrast="+25" c:Shadows="5""#,
+        r#"c:ProcessVersion="5.7" c:Brightness="+50" c:Contrast="+25" c:Shadows="5""#,
+        r#"c:ProcessVersion="oops" c:Brightness="+50""#,
+        r#"c:ProcessVersion="inf" c:Brightness="+50""#,
+        r#"c:ProcessVersion="-inf" c:Brightness="+50""#,
+        r#"c:ProcessVersion="NaN" c:Brightness="+50""#,
+    ] {
+        let err = parse_photo_settings(Path::new("old.xmp"), &xml(attrs, ""))?
+            .apply(&Recipe::default(), &Metadata::default(), &[], None, &none)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Brightness"), "{attrs}: {err}");
+    }
+    Ok(())
+}
