@@ -2295,11 +2295,27 @@ impl Editor {
             return None;
         }
         let image = self.core.document.largest().cloned()?;
-        let recipe = self.settings_on_screen().clone();
+        // Switched-off panels left out, as the thumbnail renders them: with
+        // Transform off, a stored Constrain Crop would otherwise frame the
+        // lens smaller than the photo rendered.
+        let recipe = self.settings_on_screen().as_rendered().into_owned();
         let g = Geometry::new(&image, &recipe, 0);
         let size = [g.width, g.height];
         let max_edge = self.render_edges(&g).fit;
         let rect = Rect::NOTHING;
+        // The view's render stands in until the lens's lands only while it
+        // shows this edit: not Before alone, the whole photo around the crop
+        // being drawn, or a slider's Alt view.
+        let fitted = self
+            .preview
+            .texture
+            .as_ref()
+            .filter(|_| {
+                !self.view.compare.renders_before_alone()
+                    && !self.view.is(crate::app::develop::state::Tool::Crop)
+                    && !self.preview.texture_alt_view
+            })
+            .map(|t| t.id());
         Some(DevelopPaneInfo {
             pane: DevelopPane::After,
             render_pane: crate::app::worker::Pane::Magnifier,
@@ -2309,7 +2325,7 @@ impl Editor {
             rect,
             clip: rect,
             area: rect,
-            fitted: self.preview.texture.as_ref().map(|t| t.id()),
+            fitted,
             max_edge,
             size,
             scale: view_scale(rect, size, ppp),
@@ -6709,6 +6725,40 @@ mod tests {
         ));
         assert_eq!(editor.preview.magnifier.source, Some(DevelopPane::After));
         assert!(!reads, "the Library's reader is left alone");
+    }
+
+    /// The lens over the strip's thumbnail of the photo open frames the
+    /// photo as the thumbnail renders it, with switched-off panels left out,
+    /// and lets the view's render stand in only while that shows the edit.
+    #[test]
+    fn the_strip_s_live_lens_frames_and_stands_in_as_the_thumbnail_renders() {
+        use crate::model::panels::{Panel, PanelState};
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut editor, _) = developing_from_the_strip(&ctx, dir.path(), [400, 300]);
+        // With Transform off, its Constrain Crop doesn't frame the photo.
+        let recipe = editor.core.document.edit.setup_mut();
+        recipe.constrain_crop = true;
+        recipe.lens_manual_distortion = 0.5;
+        recipe.panels.set(Panel::Transform, PanelState::Off);
+        assert_eq!(editor.strip_live_pane(1.).expect("a pane").size, [400, 300]);
+        // The view's render of the edit stands in; Before alone, or a
+        // slider's Alt view, doesn't.
+        editor.preview.texture = Some(
+            ctx.load_texture(
+                "photo",
+                egui::ColorImage::filled([200, 150], Color32::GRAY),
+                egui::TextureOptions::LINEAR,
+            )
+            .into(),
+        );
+        let fitted = |editor: &Editor| editor.strip_live_pane(1.).expect("a pane").fitted;
+        assert!(fitted(&editor).is_some());
+        editor.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
+        assert!(fitted(&editor).is_none());
+        editor.view.compare = crate::app::develop::before_after::Compare::Off;
+        editor.preview.texture_alt_view = true;
+        assert!(fitted(&editor).is_none());
     }
 
     #[test]

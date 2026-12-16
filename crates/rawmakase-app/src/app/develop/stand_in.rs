@@ -130,6 +130,13 @@ impl StandIns {
     pub fn check_away(&mut self) -> bool {
         !std::mem::replace(&mut self.checked_away, true)
     }
+    /// Whether the photo opened is still Develop's: Develop was the module
+    /// last shown, and no other module has checked the photo since. Code
+    /// that switches module before opening another photo (dropping a photo
+    /// on the window) leaves it Develop's until a frame of the other module.
+    pub fn held_by_develop(&self) -> bool {
+        !self.checked_away
+    }
     /// Takes a prepared preview for `wanted`, or submits an opening read for
     /// `load` when none is cached.
     pub fn take_or_request(&mut self, load: u64, wanted: Wanted) -> Option<StandIn> {

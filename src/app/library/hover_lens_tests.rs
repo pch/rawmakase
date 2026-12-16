@@ -352,6 +352,41 @@ fn the_grid_magnifies_a_raw_s_camera_preview_through_its_crop() -> Result<()> {
 /// Parked Track Pointer over a cropped RAW standing in with its camera preview
 /// aims at the centre of the edit's crop (`target.at`) when stepped to without
 /// hovering, not the centre of the uncropped camera preview (`read.frame`).
+/// A Standard preview found stored but gone when read, evicted for the
+/// cache's budget without the lens being told, gives way to the RAW's camera
+/// preview rather than leaving the photo with no lens.
+#[test]
+fn a_standard_preview_gone_when_read_falls_back_to_the_camera_s() -> Result<()> {
+    let mut frames = Frames::new();
+    let (_directory, mut library, _cache) = catalog(&["a.dng"], &frames.ctx)?;
+    let ids = ids(&library);
+    frames.previews(&mut library);
+    library
+        .cache
+        .insert_edited(ids[0], &image::RgbImage::new(300, 200));
+    library.sync_textures(&frames.ctx);
+    let over = frames.cell(ids[0]).center();
+    frames.frame(&mut library, over);
+    found(&mut library, Framing::default(), false);
+    let mut standard = library.ui.hover_lens.found_for_tests(ids[0]).unwrap();
+    standard.standard = true;
+    library.set_hover_one_to_one(ids[0], standard);
+    frames.settle(&mut library, over);
+    let regions = &library.ui.hover_lens.regions;
+    assert!(
+        regions.reads(
+            ids[0],
+            &library.photo(ids[0]).unwrap().path,
+            &Source::Embedded(Turn::default())
+        ),
+        "{:?}",
+        regions.source()
+    );
+    assert!(regions.lens.is_some());
+    assert!(library.ui.hover_lens.shown.as_ref().expect("a lens").camera);
+    Ok(())
+}
+
 #[test]
 fn parked_track_pointer_defaults_to_crop_centre_of_camera_preview() -> Result<()> {
     use crate::app::view::magnifier::Mode;

@@ -84,20 +84,22 @@ impl Editor {
         self.core.stand_ins.set_opened(Some((photo, now)));
         true
     }
-    /// The photo open, `photo`, is left. One with an edit has its previews
-    /// follow it and a Standard preview built when none is stored at that
-    /// edit ([`Self::refresh_left_previews`]): edited before previews were
-    /// built on leaving, or with its preview evicted, it would otherwise show
-    /// the camera's preview under the magnifier, or for a JPEG, TIFF or PNG
-    /// nothing. The worker skips a fresh one at the cost of a lookup. One
-    /// left without an edit, its edit reset, has its previews asked for
-    /// follow it, and no Standard preview built: the camera's stands in.
-    pub(in crate::app) fn left_photo(&mut self, photo: PhotoId) {
+    /// The photo open, `photo`, is left. One that `develop` leaves with an
+    /// edit has its previews follow it and a Standard preview built when none
+    /// is stored at that edit ([`Self::refresh_left_previews`]): edited
+    /// before previews were built on leaving, or with its preview evicted, it
+    /// would otherwise show the camera's preview under the magnifier, or for
+    /// a JPEG, TIFF or PNG nothing. The worker skips a fresh one at the cost
+    /// of a lookup. Any other photo left with another edit, by the Loupe or
+    /// with its edit reset, has only its previews asked for follow it: the
+    /// Loupe browsing edited photos builds nothing nobody asked for.
+    pub(in crate::app) fn left_photo(&mut self, photo: PhotoId, develop: bool) {
         let changed = self.take_left_edited(photo);
-        let edited = self
-            .edit_identity(photo)
-            .is_some_and(|(_, record, _)| crate::app::library::preview_build::has_edit(&record));
-        if edited {
+        let quietly = develop
+            && self.edit_identity(photo).is_some_and(|(_, record, _)| {
+                crate::app::library::preview_build::has_edit(&record)
+            });
+        if quietly {
             self.refresh_left_previews(&[photo]);
         } else if changed {
             self.refresh_previews(&[photo]);

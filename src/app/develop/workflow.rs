@@ -89,8 +89,15 @@ impl Editor {
             }
             _ => crate::app::worker::OpenedFrom::Original,
         };
+        // Develop moving on to another photo builds the one left's Standard
+        // preview quietly; the Loupe moving on, or a photo opened again, only
+        // has the previews asked for follow its edit. Neither the module
+        // (`add_to_library` shows the Library before opening the photo
+        // dropped) nor `open_raw` (which shows Develop after this) tells
+        // which: the photo is Develop's until another module's frame checks it.
         if let Some(left) = self.core.document.catalog_photo {
-            self.left_photo(left);
+            let develop = self.core.stand_ins.held_by_develop() && photo != Some(left);
+            self.left_photo(left, develop);
         }
         let neighbour = photo.and_then(|id| self.neighbour_of(id));
         // Moving on cancels the previous photo's prefetch; this photo's waits

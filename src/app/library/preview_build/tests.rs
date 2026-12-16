@@ -877,8 +877,9 @@ fn upkeep_asked_for_before_exit_still_happens() {
     assert_eq!(cache.usage().unwrap().standard, 0);
 }
 
-/// Waits until `path` was rendered `n` times, then a little longer to see no more.
-fn wait_renders(path: &Path, n: usize) {
+/// Waits until `path` was rendered `n` times and the worker has nothing left
+/// to do, to see no more.
+fn wait_renders(e: &Editor, path: &Path, n: usize) {
     let until = Instant::now() + Duration::from_secs(10);
     while renders_of(path) < n {
         assert!(
@@ -888,8 +889,34 @@ fn wait_renders(path: &Path, n: usize) {
         );
         std::thread::sleep(Duration::from_millis(2));
     }
-    std::thread::sleep(Duration::from_millis(100));
+    wait_idle(e);
     assert_eq!(renders_of(path), n);
+}
+/// Waits until the worker has no upkeep, refresh or build left, asked for
+/// or not: builds nobody asked for show no progress for `settle` to see.
+fn wait_idle(e: &Editor) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !e
+        .core
+        .preview_builds
+        .builder
+        .as_ref()
+        .is_none_or(|builder| builder.idle())
+    {
+        assert!(Instant::now() < until, "the worker never went idle");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+/// Develop is shown: a photo `open` leaves is left by Develop.
+fn in_develop(e: &mut Editor) {
+    e.core.module = crate::app::Module::Develop;
+    e.core.stand_ins.in_develop();
+}
+/// A frame of the Library is shown: the photo open is no longer Develop's,
+/// and one `open` leaves is left by the Loupe.
+fn in_library(e: &mut Editor) {
+    e.core.module = crate::app::Module::Library;
+    e.left_develop();
 }
 /// Opens `id` as Develop or the Loupe would, leaving the photo open before.
 fn open(e: &mut Editor, id: PhotoId) {
@@ -911,7 +938,7 @@ fn leaving_a_photo_saved_with_another_edit_builds_it_again() {
     // Saved with another edit, as autosave does, then left.
     save_edit(&mut e, a, 1.);
     open(&mut e, b);
-    wait_renders(&path, 2);
+    wait_renders(&e, &path, 2);
     settle(&mut e);
     assert_eq!(renders_of(&path_of(&e, b)), 0);
 }
@@ -927,7 +954,7 @@ fn an_edit_saved_while_the_first_build_runs_is_built_after_it() {
     save_edit(&mut e, a, 1.);
     open(&mut e, b);
     release(&path);
-    wait_renders(&path, 2);
+    wait_renders(&e, &path, 2);
 }
 
 #[test]
@@ -940,11 +967,11 @@ fn edits_written_elsewhere_rebuild_only_photos_asked_for() {
     save_edit(&mut e, a, 1.);
     save_edit(&mut e, b, 1.);
     e.refresh_previews(&[a, b]);
-    wait_renders(&path_of(&e, a), 2);
+    wait_renders(&e, &path_of(&e, a), 2);
     assert_eq!(renders_of(&path_of(&e, b)), 0);
     // Unchanged since: nothing.
     e.refresh_previews(&[a]);
-    wait_renders(&path_of(&e, a), 2);
+    wait_renders(&e, &path_of(&e, a), 2);
 }
 
 #[test]
@@ -962,15 +989,16 @@ fn another_copy_or_catalog_of_the_same_file_does_not_inherit_requests() {
         .value;
     e.build_previews(&[master], PreviewKind::Standard).unwrap();
     settle(&mut e);
+    in_develop(&mut e);
     open(&mut e, copy);
     save_edit(&mut e, copy, 1.);
     open(&mut e, master);
     // Left edited, the copy's Standard preview is built, but not asked for:
     // its next edit isn't built for it.
-    wait_renders(&path, 2);
+    wait_renders(&e, &path, 2);
     save_edit(&mut e, copy, 3.);
     e.refresh_previews(&[copy]);
-    wait_renders(&path, 2);
+    wait_renders(&e, &path, 2);
     // The same file in a second catalog.
     let other = dir.path().join("other.rawmakase");
     crate::catalog::Catalog::create(&other)
@@ -985,7 +1013,7 @@ fn another_copy_or_catalog_of_the_same_file_does_not_inherit_requests() {
     save_edit(&mut e, there, 2.);
     e.core.document.catalog_photo = Some(there);
     e.refresh_previews(&[there]);
-    wait_renders(&path, 2);
+    wait_renders(&e, &path, 2);
 }
 
 #[test]
@@ -997,7 +1025,7 @@ fn opening_a_photo_whose_preview_went_stale_builds_it_again() {
     // Saved as the app quit, say: no photo was left to notice.
     save_edit(&mut e, ids[0], 1.);
     open(&mut e, ids[0]);
-    wait_renders(&path, 2);
+    wait_renders(&e, &path, 2);
 }
 
 /// Waits until the photo's Standard preview at its edit as it stands is stored.
@@ -1024,6 +1052,7 @@ fn leaving_an_edited_photo_builds_its_standard_preview_quietly() {
     let (_dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
     let (a, b) = (ids[0], ids[1]);
     let path = path_of(&e, a);
+    in_develop(&mut e);
     open(&mut e, a);
     // Left unchanged: nothing to build.
     open(&mut e, b);
@@ -1042,7 +1071,7 @@ fn leaving_an_edited_photo_builds_its_standard_preview_quietly() {
     assert!(e.core.preview_builds.progress().is_none());
     save_edit(&mut e, a, 2.);
     e.refresh_previews(&[a]);
-    std::thread::sleep(Duration::from_millis(100));
+    wait_idle(&e);
     assert_eq!(renders_of(&path), 1);
 }
 
@@ -1057,6 +1086,7 @@ fn leaving_a_jpeg_given_its_first_edit_builds_its_standard_preview() {
     };
     let (jpeg, raw) = (named(&e, "a.JPG"), named(&e, "b.ARW"));
     // Opened as its file, with no edit and so no stored preview to show.
+    in_develop(&mut e);
     open(&mut e, jpeg);
     save_edit(&mut e, jpeg, 1.);
     open(&mut e, raw);
@@ -1070,6 +1100,7 @@ fn leaving_a_photo_edited_before_without_a_standard_preview_builds_one_once() {
     let path = path_of(&e, a);
     // Edited in an earlier session, before previews were built on leaving.
     save_edit(&mut e, a, 1.);
+    in_develop(&mut e);
     open(&mut e, a);
     open(&mut e, b);
     wait_fresh(&cache, &e, a);
@@ -1078,9 +1109,48 @@ fn leaving_a_photo_edited_before_without_a_standard_preview_builds_one_once() {
     open(&mut e, a);
     open(&mut e, b);
     open(&mut e, a);
-    std::thread::sleep(Duration::from_millis(100));
+    wait_idle(&e);
     assert_eq!(renders_of(&path), 1);
     assert_eq!(renders_of(&path_of(&e, b)), 0);
+}
+
+/// The Loupe moving on from an edited photo builds nothing nobody asked for:
+/// only Develop leaving one does.
+#[test]
+fn the_loupe_leaving_an_edited_photo_builds_no_standard_preview() {
+    let (_dir, mut e, ids, _cache) = editor(&["a.ARW", "b.ARW"]);
+    let (a, b) = (ids[0], ids[1]);
+    save_edit(&mut e, a, 1.);
+    // Opened and left in the Library, as the Loupe does.
+    in_library(&mut e);
+    open(&mut e, a);
+    in_library(&mut e);
+    open(&mut e, b);
+    wait_idle(&e);
+    assert_eq!(renders_of(&path_of(&e, a)), 0);
+    // Nor is one built for an edited photo opened again in Develop, which
+    // isn't left.
+    in_develop(&mut e);
+    open(&mut e, b);
+    save_edit(&mut e, b, 1.);
+    open(&mut e, b);
+    wait_idle(&e);
+    assert_eq!(renders_of(&path_of(&e, b)), 0);
+}
+
+/// A photo dropped on the window shows the Library and opens the photo in
+/// Develop in one go: the edited photo Develop held is still left by Develop.
+#[test]
+fn dropping_a_photo_on_develop_builds_the_left_photos_standard_preview() {
+    let (_dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
+    let (a, b) = (ids[0], ids[1]);
+    in_develop(&mut e);
+    open(&mut e, a);
+    save_edit(&mut e, a, 1.);
+    e.add_to_library(path_of(&e, b));
+    assert_eq!(e.core.document.catalog_photo, Some(b));
+    assert_eq!(e.core.module, crate::app::Module::Develop);
+    wait_fresh(&cache, &e, a);
 }
 
 #[test]
@@ -1088,6 +1158,7 @@ fn leaving_develop_for_the_library_builds_the_edited_photos_standard_preview_onc
     let (_dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
     let a = ids[0];
     let path = path_of(&e, a);
+    in_develop(&mut e);
     open(&mut e, a);
     save_edit(&mut e, a, 1.);
     e.core.module = crate::app::Module::Library;
@@ -1097,7 +1168,7 @@ fn leaving_develop_for_the_library_builds_the_edited_photos_standard_preview_onc
     wait_fresh(&cache, &e, a);
     // Opening another photo from the Library leaves it as it was then.
     open(&mut e, ids[1]);
-    std::thread::sleep(Duration::from_millis(100));
+    wait_idle(&e);
     assert_eq!(renders_of(&path), 1);
 }
 
@@ -1109,6 +1180,7 @@ fn leaving_develop_for_the_library_builds_the_edited_photos_standard_preview_onc
 fn the_magnifier_looks_up_a_cleared_standard_preview_again() {
     let (_dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
     let (a, b) = (ids[0], ids[1]);
+    in_develop(&mut e);
     open(&mut e, a);
     save_edit(&mut e, a, 1.);
     open(&mut e, b);
@@ -1158,6 +1230,7 @@ fn asking_for_a_preview_waiting_unasked_counts_it_and_keeps_the_request() {
     e.build_previews(&[slow], PreviewKind::Standard).unwrap();
     wait_started(&held);
     // c is left edited while the worker is busy: its build waits, unasked.
+    in_develop(&mut e);
     open(&mut e, c);
     save_edit(&mut e, c, 1.);
     open(&mut e, d);
@@ -1176,7 +1249,7 @@ fn asking_for_a_preview_waiting_unasked_counts_it_and_keeps_the_request() {
     // Asked for, its next edit is built for it.
     save_edit(&mut e, c, 2.);
     e.refresh_previews(&[c]);
-    wait_renders(&path, 2);
+    wait_renders(&e, &path, 2);
 }
 
 #[test]
@@ -1294,7 +1367,7 @@ fn a_one_to_one_preview_asked_for_is_built_again_after_an_edit() {
     save_edit(&mut e, ids[0], 1.);
     e.refresh_previews(&ids);
     // The 1:1 preview only: no Standard one was asked for.
-    wait_renders(&path, 2);
+    wait_renders(&e, &path, 2);
 }
 
 #[test]

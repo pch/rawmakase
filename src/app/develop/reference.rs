@@ -427,7 +427,7 @@ impl Editor {
             && self.core.stand_ins.check_away()
             && let Some(photo) = self.core.document.catalog_photo
         {
-            self.left_photo(photo);
+            self.left_photo(photo, true);
         }
         if !self.reference.open {
             return;

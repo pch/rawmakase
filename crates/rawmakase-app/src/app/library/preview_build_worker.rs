@@ -401,6 +401,8 @@ struct State {
     one_to_one_dropped: bool,
     /// The same, of Standard previews.
     standard_dropped: bool,
+    /// The worker took an op or a build and hasn't asked for the next yet.
+    working: bool,
 }
 
 struct Shared {
@@ -633,6 +635,14 @@ impl Builder {
                 .standard_dropped,
         )
     }
+    /// Whether the worker has nothing left to do: no upkeep, refresh or
+    /// build waiting or under way, asked for or not. Builds nobody asked for
+    /// show no progress, so tests wait on this to see that none were queued.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn idle(&self) -> bool {
+        let state = self.shared.state.lock().unwrap();
+        !state.working && state.ops.is_empty() && state.waiting.is_empty()
+    }
     /// Whether Standard previews were dropped and not taken yet, leaving it
     /// to `take_standard_dropped`.
     #[cfg(any(test, feature = "test-support"))]
@@ -706,10 +716,12 @@ enum Next {
 
 impl State {
     /// Queues `items`, each in the place of a waiting request for its photo and
-    /// kind; returns how many asked for were added to the progress. A build
-    /// asked for stays asked for when an unasked one takes its place. Nothing
-    /// asked for starts no progress, so the last one's failures stay listed
-    /// until they are dismissed.
+    /// kind; returns how many asked for were added to the progress. An
+    /// unasked build leaves a waiting one that was asked for as it is, with
+    /// its ticket, edit and size: a quiet refresh that looked before the
+    /// request came in must not take its place. Nothing asked for starts no
+    /// progress, so the last one's failures stay listed until they are
+    /// dismissed.
     fn enqueue(&mut self, items: Vec<Item>) -> usize {
         if items.is_empty() {
             return 0;
@@ -718,17 +730,17 @@ impl State {
             self.progress = Progress::default();
         }
         let mut added = 0;
-        for mut item in items {
+        for item in items {
             let waiting = self
                 .waiting
                 .iter_mut()
                 .find(|w| w.photo == item.photo && w.kind == item.kind);
             let counted = match waiting {
+                Some(waiting) if waiting.asked && !item.asked => false,
                 Some(waiting) => {
-                    let was = waiting.asked;
-                    item.asked |= was;
+                    let counted = !waiting.asked && item.asked;
                     *waiting = item;
-                    !was && waiting.asked
+                    counted
                 }
                 None => {
                     let asked = item.asked;
@@ -797,16 +809,19 @@ impl Shared {
     /// giving space back; `None` once closed.
     fn next(&self, release: bool) -> Option<Next> {
         let mut state = self.state.lock().ok()?;
+        state.working = false;
         loop {
             // Upkeep asked for goes through even at exit: a Discard already
             // reported must not come back on the next launch.
             if let Some(op) = state.ops.pop_front() {
+                state.working = true;
                 return Some(Next::Op(op, state.generation));
             }
             if state.closed {
                 return None;
             }
             if let Some(item) = state.waiting.pop_front() {
+                state.working = true;
                 state.running = Some((item.photo, item.kind, item.asked));
                 let cancel = state.cancel.clone();
                 return Some(Next::Build(Box::new(item), cancel));
@@ -989,5 +1004,48 @@ mod tests {
         assert_eq!(state.enqueue(Vec::new()), 0);
         assert_eq!(state.progress.failed.len(), 1, "{:?}", state.progress);
         assert_eq!((state.progress.done, state.progress.total), (2, 2));
+    }
+
+    fn item(asked: bool, ticket: Option<u64>, identity: &str) -> Item {
+        Item {
+            catalog: CatalogLocation::File("c.rawmakase".into()),
+            photo: PhotoId(1),
+            name: "photo.ARW".into(),
+            path: "photo.ARW".into(),
+            record: EditRecord::default(),
+            defaults: Default::default(),
+            libraries: crate::libraries::Libraries {
+                profiles: crate::camera_profiles::ProfileLibrary::none(),
+                ..Default::default()
+            },
+            demosaic: Demosaic::default(),
+            decode_cache: crate::decode_cache::DecodeCache::none(),
+            identity: identity.into(),
+            kind: PreviewKind::Standard,
+            edge: 2048,
+            ticket,
+            asked,
+        }
+    }
+
+    /// A quiet refresh that looked at a photo before it was asked for, and
+    /// queues after, leaves the request waiting as it was: its ticket gives
+    /// the grid the thumbnail, and it is counted once.
+    #[test]
+    fn an_unasked_build_leaves_a_waiting_request_as_it_is() {
+        let mut state = State::default();
+        assert_eq!(state.enqueue(vec![item(true, Some(7), "asked")]), 1);
+        assert_eq!(state.enqueue(vec![item(false, None, "quiet")]), 0);
+        let [waiting] = Vec::from(state.waiting.clone()).try_into().unwrap();
+        assert!(waiting.asked);
+        assert_eq!(waiting.ticket, Some(7));
+        assert_eq!(waiting.identity, "asked");
+        assert_eq!(state.progress.total, 1);
+        // Asked for after it waited unasked, it takes its place and counts.
+        let mut state = State::default();
+        assert_eq!(state.enqueue(vec![item(false, None, "quiet")]), 0);
+        assert_eq!(state.enqueue(vec![item(true, Some(7), "asked")]), 1);
+        assert_eq!(state.waiting[0].ticket, Some(7));
+        assert_eq!(state.progress.total, 1);
     }
 }

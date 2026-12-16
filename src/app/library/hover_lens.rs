@@ -736,8 +736,27 @@ impl<
             .full
             .filter(|_| lens.regions.reads(photo.id, &photo.path, &source));
         let Some(full) = full else {
-            // A photo whose size can't be read has nothing to wait for.
             if lens.regions.lens_unreadable(photo.id, &photo.path, &source) {
+                // A stored preview found but gone when read (evicted for the
+                // cache's budget, which tells the lens nothing, or unreadable)
+                // gives way to the next source down, without a build: a RAW's
+                // camera preview stands in again.
+                let given_up = lens
+                    .found
+                    .as_mut()
+                    .filter(|(id, _)| *id == photo.id)
+                    .and_then(|(_, f)| match source {
+                        Source::Stored(_) => Some(&mut f.stored),
+                        Source::Standard(_) => Some(&mut f.standard),
+                        _ => None,
+                    })
+                    .filter(|kept| **kept)
+                    .map(|kept| *kept = false);
+                if given_up.is_some() {
+                    ctx.request_repaint();
+                    return Reading::Pending;
+                }
+                // A photo whose size can't be read has nothing to wait for.
                 return Reading::None;
             }
             // A pixel of it is read first, to learn its size.
