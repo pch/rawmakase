@@ -14,9 +14,9 @@
 //! The photos are read side by side ([`readers`]), as Add Folder reads new
 //! photos, and sent to the dialog in their paths' order as soon as each is
 //! read and every one before it ([`FoundSome`]), so the dialog shows them
-//! while the rest of the card is read. Their thumbnails are read from the
-//! moment the files are listed, on a worker of their own, and matched to
-//! the photos by path. Suspected duplicates follow once every photo is
+//! while the rest of the card is read; until then it lists them by name
+//! ([`Progress::listed`]). Their thumbnails are read from the moment the
+//! files are listed, side by side too, and matched to the photos by path. Suspected duplicates follow once every photo is
 //! read ([`Scanned`]): a photo is a duplicate of an earlier one of the same
 //! import by the order the import names them in, which only the whole card
 //! gives.
@@ -34,7 +34,7 @@ use crate::catalog::file_ops::{self, Duplicate, ImportSource, ScannedFile};
 use crate::export_settings::NameFields;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc::Sender};
+use std::sync::{Arc, OnceLock, mpsc::Sender};
 
 /// Reads what names take from a photo file no catalog has yet, its capture
 /// time included; why not when it can't be read.
@@ -48,7 +48,9 @@ pub fn file_reader(lenses: crate::photo::LensProfiles) -> FileReader {
 /// How far a scan is.
 #[derive(Clone, Default)]
 pub struct Progress {
-    pub found: Arc<AtomicUsize>,
+    /// The photo files found, in path order, once the source was walked and
+    /// before any of them is read: what the dialog lists by name meanwhile.
+    pub listed: Arc<OnceLock<Vec<PathBuf>>>,
     pub read: Arc<AtomicUsize>,
 }
 
@@ -167,7 +169,7 @@ pub fn scan(
     }
     files.sort();
     folders.sort_by(|a, b| path_of(a).cmp(path_of(b)));
-    source.progress.found.store(files.len(), Ordering::Relaxed);
+    let _ = source.progress.listed.set(files.clone());
     listed(&files);
     if !folders.is_empty() {
         sent(folders);
@@ -420,8 +422,9 @@ fn modified_time(path: &Path) -> Option<String> {
     Some(format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}.000"))
 }
 
-/// Reads the thumbnails of the photo files `photos` on a worker, one
-/// [`Event::ImportThumbnail`] each, until `cancel` is set.
+/// Reads the thumbnails of the photo files `photos` on a worker, several side
+/// by side as the scan reads the photos, one [`Event::ImportThumbnail`] each as
+/// it is read, until `cancel` is set.
 pub fn thumbnails(
     generation: u64,
     photos: Vec<PathBuf>,
@@ -429,29 +432,32 @@ pub fn thumbnails(
     events: Sender<Event>,
     wake: crate::app::shell::host::Wake,
 ) {
+    let repaint = wake.clone();
     crate::app::task::spawn(
         events,
         wake,
         move |events| {
-            for path in photos {
-                if cancel.load(Ordering::Relaxed) {
-                    return;
-                }
-                let image = crate::app::library::thumbnails::thumbnail_of(&path, EDGE)
+            let cancelled = || cancel.load(Ordering::Relaxed);
+            let readers = photos.first().and_then(|p| p.parent()).map_or(1, readers);
+            let read = |path: &PathBuf| {
+                let image = crate::app::library::thumbnails::thumbnail_of(path, EDGE)
                     .ok()
                     .map(RgbBuffer::from_owned_rgb_image);
                 let thumbnail = Thumbnail {
                     generation,
-                    path,
+                    path: path.clone(),
                     image,
                 };
                 if events
                     .send(Event::ImportThumbnail(Box::new(thumbnail)))
                     .is_err()
                 {
-                    return;
+                    // Nobody is left to show the others.
+                    cancel.store(true, Ordering::Relaxed);
                 }
-            }
+                repaint();
+            };
+            in_order(&photos, readers, &cancelled, read, |_| {});
         },
         // A thumbnail that can't be read is left blank.
         |_, _| {},

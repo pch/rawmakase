@@ -43,6 +43,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use rawmakase_app::app::file_ops::import::scan;
 use rawmakase_app::app::file_ops::import::settings;
@@ -62,6 +63,39 @@ struct Row {
     checked: bool,
 }
 
+/// How long a scan may go without reading another photo before the dialog
+/// says the source isn't answering. The hangs measured on macOS 27.2, with a
+/// card in a Mac's own slot, lasted from 9 seconds to over 100, the card idle
+/// meanwhile; a photo's read takes a few milliseconds.
+const NO_ANSWER: Duration = Duration::from_secs(4);
+
+/// When a scan last got further.
+struct Pace {
+    read: usize,
+    since: Instant,
+}
+
+impl Pace {
+    fn new() -> Self {
+        Self {
+            read: 0,
+            since: Instant::now(),
+        }
+    }
+
+    /// How long the scan, with `read` photos read by now, hasn't got
+    /// further, once that is longer than [`NO_ANSWER`].
+    fn stalled(&mut self, read: usize) -> Option<Duration> {
+        if read != self.read {
+            *self = Self {
+                read,
+                ..Self::new()
+            };
+        }
+        Some(self.since.elapsed()).filter(|waited| *waited >= NO_ANSWER)
+    }
+}
+
 /// Where the source's scan is.
 enum Scan {
     /// No source yet.
@@ -69,6 +103,7 @@ enum Scan {
     Reading {
         cancel: Arc<AtomicBool>,
         progress: scan::Progress,
+        pace: Pace,
     },
     Done,
     Failed(String),
@@ -92,6 +127,9 @@ pub(super) struct Importing {
     /// The photos found so far, in path order: the scan adds them as it
     /// reads them, and their suspected duplicates once it is done.
     rows: Vec<Row>,
+    /// How many of the files the scan listed it has answered for: the
+    /// others are shown by name until they are read.
+    answered: usize,
     /// Files and folders the scan couldn't read, with why.
     unreadable: Vec<(PathBuf, String)>,
     /// The thumbnails read, by photo file: one can come in before the
@@ -256,6 +294,7 @@ impl Importing {
     ) {
         self.stop_reads();
         self.rows.clear();
+        self.answered = 0;
         self.unreadable.clear();
         self.textures.clear();
         self.thumbnails = Arc::new(AtomicBool::new(false));
@@ -272,6 +311,7 @@ impl Importing {
         self.scan = Scan::Reading {
             cancel: cancel.clone(),
             progress: progress.clone(),
+            pace: Pace::new(),
         };
         scan::start(
             scan::Source {
@@ -311,6 +351,46 @@ impl Importing {
                 wake.clone(),
             );
         }
+    }
+
+    /// The photo files listed and not read yet.
+    fn waiting(&self) -> &[PathBuf] {
+        match &self.scan {
+            Scan::Reading { progress, .. } => progress
+                .listed
+                .get()
+                .and_then(|listed| listed.get(self.answered..))
+                .unwrap_or_default(),
+            _ => &[],
+        }
+    }
+
+    /// How far the scan under way is, and whether its source stopped
+    /// answering.
+    fn reading(&mut self) -> Option<(String, bool)> {
+        let source = (self.settings.source.as_deref()).map(|s| match drive_name(self, s) {
+            Some(drive) => drive.to_string(),
+            // Its name alone: the line is short, and From above has its path.
+            None => s
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        });
+        let Scan::Reading { progress, pace, .. } = &mut self.scan else {
+            return None;
+        };
+        let read = progress.read.load(Ordering::Relaxed);
+        if let Some(waited) = pace.stalled(read) {
+            let source = source.unwrap_or_else(|| "The source".to_string());
+            let waited = waited.as_secs();
+            return Some((format!("{source} hasn't answered for {waited} s…"), true));
+        }
+        let line = match progress.listed.get().map_or(0, Vec::len) {
+            0 => "Looking for photos…".to_string(),
+            found => format!("Reading {} of {found} photos…", (read + 1).min(found)),
+        };
+        Some((line, false))
     }
 
     /// Stops the scan and the thumbnails being read.
@@ -423,6 +503,7 @@ impl Editor {
             generation: next_task(),
             scan: Scan::None,
             rows: Vec::new(),
+            answered: 0,
             unreadable: Vec::new(),
             textures: HashMap::new(),
             thumbnails: Arc::new(AtomicBool::new(false)),
@@ -488,6 +569,12 @@ impl Editor {
             return;
         }
         for f in found.found {
+            if let Scan::Reading { progress, .. } = &d.scan
+                && let Some(listed) = progress.listed.get()
+                && let Ok(at) = listed.binary_search_by(|p| p.as_path().cmp(scan::path_of(&f)))
+            {
+                d.answered = at + 1;
+            }
             match f {
                 Found::Photo(mut source) => {
                     // The region's number format, as Rename Photos names
@@ -1206,9 +1293,14 @@ fn draw(
 /// What the source menu shows for `source`: the card's or drive's name when
 /// it is one, else the folder.
 fn source_label(d: &Importing, source: &Path) -> String {
+    drive_name(d, source).map_or_else(|| pretty_path(source), str::to_string)
+}
+
+/// The name of the card or drive `source` is, when it is one.
+fn drive_name<'d>(d: &'d Importing, source: &Path) -> Option<&'d str> {
     (d.drives.iter().flatten())
         .find(|drive| drive.card.as_deref().unwrap_or(&drive.mount) == source)
-        .map_or_else(|| pretty_path(source), |drive| drive.name.clone())
+        .map(|drive| drive.name.as_str())
 }
 
 fn source_section(
@@ -1270,13 +1362,16 @@ fn source_section(
         {
             shown.subfolders_changed = true;
         }
-        if let Scan::Reading { progress, .. } = &d.scan
-            && !d.rows.is_empty()
+        if (!d.rows.is_empty() || !d.waiting().is_empty())
+            && let Some((line, stalled)) = d.reading()
         {
-            // The photos read so far are in the well below.
-            let line = reading(progress);
+            // The photos found are in the well below.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                note(ui, line, palette.tone(Tone::LABEL));
+                if stalled {
+                    note(ui, line, palette.warning()).on_hover_text(NO_ANSWER_TIP);
+                } else {
+                    note(ui, line, palette.tone(Tone::LABEL));
+                }
             });
             return;
         }
@@ -1330,10 +1425,14 @@ fn photos_section(
                     "Choose a card or folder to import from.".to_string(),
                     palette.tone(Tone::MUTED),
                 )),
-                Scan::Reading { .. } if !d.rows.is_empty() => None,
-                Scan::Reading { progress, .. } => {
-                    Some((reading(progress), palette.tone(Tone::MUTED)))
-                }
+                Scan::Reading { .. } if !d.rows.is_empty() || !d.waiting().is_empty() => None,
+                Scan::Reading { .. } => d.reading().map(|(line, stalled)| {
+                    let color = match stalled {
+                        true => palette.warning(),
+                        false => palette.tone(Tone::MUTED),
+                    };
+                    (line, color)
+                }),
                 Scan::Failed(why) => Some((why.clone(), palette.warning())),
                 Scan::Done if d.rows.is_empty() && d.unreadable.is_empty() => {
                     Some(("No photos here.".to_string(), palette.tone(Tone::MUTED)))
@@ -1376,6 +1475,9 @@ fn photos_section(
                             let texture = d.textures.get(&row.source.file.path);
                             cell(ui, palette, row, texture, skip);
                         }
+                        for path in d.waiting() {
+                            waiting_cell(ui, palette, path, d.textures.get(path));
+                        }
                     });
                     for (path, why) in &d.unreadable {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -1385,24 +1487,92 @@ fn photos_section(
         });
 }
 
-/// How far the scan `progress` tells of is: "Reading 140 of 302 photos…".
-fn reading(progress: &scan::Progress) -> String {
-    let (read, found) = (
-        progress.read.load(Ordering::Relaxed),
-        progress.found.load(Ordering::Relaxed),
+/// What to do when the source stops answering. The operating system holds the
+/// reads, so nothing here can end them sooner.
+const NO_ANSWER_TIP: &str = "The system is waiting for the card or its reader. It usually goes \
+    on by itself. If it doesn't, close this window, eject the card and insert it again.";
+
+/// A grid cell's thumbnail edge, in points.
+const CELL_EDGE: f32 = 112.;
+
+/// A grid cell's room, every cell the same size so that the grid's rows line
+/// up: the thumbnail's square and the two caption lines below it.
+fn cell_room(ui: &mut egui::Ui) -> (egui::Rect, egui::Rect) {
+    let lines = size::ROW * 2.;
+    let (cell, _) = ui.allocate_exact_size(
+        Vec2::new(CELL_EDGE, CELL_EDGE + space::XS + lines),
+        egui::Sense::hover(),
     );
-    if found == 0 {
-        "Looking for photos…".to_string()
-    } else {
-        format!("Reading {} of {found} photos…", (read + 1).min(found))
-    }
+    let thumb = egui::Rect::from_min_size(cell.min, Vec2::splat(CELL_EDGE));
+    let below = egui::Rect::from_min_size(
+        egui::pos2(cell.left(), thumb.bottom() + space::XS),
+        Vec2::new(CELL_EDGE, lines),
+    );
+    (thumb, below)
+}
+
+/// Draws `texture`, when it is read, in a cell's square `thumb`.
+fn paint_thumbnail(
+    ui: &egui::Ui,
+    palette: &crate::app::ui::theme::Palette,
+    thumb: egui::Rect,
+    texture: Option<&egui::TextureHandle>,
+    dimmed: bool,
+) {
+    ui.painter()
+        .rect_filled(thumb, radius::CONTROL, palette.tone(Tone::DEEP));
+    let Some(texture) = texture else {
+        return;
+    };
+    let size = texture.size_vec2();
+    let scale = (CELL_EDGE / size.x.max(size.y).max(1.)).min(1.);
+    let image = egui::Rect::from_center_size(thumb.center(), size * scale);
+    let tint = match dimmed {
+        true => egui::Color32::from_white_alpha(70),
+        false => egui::Color32::WHITE,
+    };
+    ui.painter().image(
+        texture.id(),
+        image,
+        egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)),
+        tint,
+    );
+}
+
+/// The caption's place in a cell, `below` its thumbnail: inside the cell,
+/// which already holds its room in the grid. Its text is cut short rather
+/// than wrapped.
+fn cell_caption(ui: &mut egui::Ui, below: egui::Rect) -> egui::Ui {
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(below)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    ui.spacing_mut().item_spacing = Vec2::new(space::XS, 0.);
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    ui
+}
+
+/// A photo found and not read yet: its name, without a checkbox, and its
+/// thumbnail should that be in first.
+fn waiting_cell(
+    ui: &mut egui::Ui,
+    palette: &crate::app::ui::theme::Palette,
+    path: &Path,
+    texture: Option<&egui::TextureHandle>,
+) {
+    let (thumb, below) = cell_room(ui);
+    paint_thumbnail(ui, palette, thumb, texture, true);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let text = egui::RichText::new(&*name)
+        .size(text::SMALL)
+        .color(palette.tone(Tone::FAINT));
+    cell_caption(ui, below).label(text);
 }
 
 /// A photo's thumbnail and checkbox, with what marks it: a suspected
 /// duplicate is greyed out, with no checkbox, while `skip_duplicates`, as in
-/// Lightroom. Every cell is the same size, so the grid's rows line up: the
-/// name is cut short rather than wrapped, and a second line says what marks
-/// the photo.
+/// Lightroom. A second line says what marks the photo.
 fn cell(
     ui: &mut egui::Ui,
     palette: &crate::app::ui::theme::Palette,
@@ -1410,13 +1580,7 @@ fn cell(
     texture: Option<&egui::TextureHandle>,
     skip_duplicates: bool,
 ) {
-    const EDGE: f32 = 112.;
-    let caption = size::ROW * 2.;
-    let (cell, _) = ui.allocate_exact_size(
-        Vec2::new(EDGE, EDGE + space::XS + caption),
-        egui::Sense::hover(),
-    );
-    let thumb = egui::Rect::from_min_size(cell.min, Vec2::splat(EDGE));
+    let (thumb, below) = cell_room(ui);
     let response = ui.interact(
         thumb,
         ui.id().with(&row.source.file.path),
@@ -1424,24 +1588,7 @@ fn cell(
     );
     let importable = row.importable(skip_duplicates);
     let dimmed = !importable || !row.checked;
-    ui.painter()
-        .rect_filled(thumb, radius::CONTROL, palette.tone(Tone::DEEP));
-    if let Some(texture) = texture {
-        let size = texture.size_vec2();
-        let scale = (EDGE / size.x.max(size.y).max(1.)).min(1.);
-        let image = egui::Rect::from_center_size(thumb.center(), size * scale);
-        let tint = if dimmed {
-            egui::Color32::from_white_alpha(70)
-        } else {
-            egui::Color32::WHITE
-        };
-        ui.painter().image(
-            texture.id(),
-            image,
-            egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)),
-            tint,
-        );
-    }
+    paint_thumbnail(ui, palette, thumb, texture, dimmed);
     if importable && response.hovered() {
         ui.painter().rect_stroke(
             thumb,
@@ -1457,18 +1604,7 @@ fn cell(
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let below = egui::Rect::from_min_size(
-        egui::pos2(cell.left(), thumb.bottom() + space::XS),
-        Vec2::new(EDGE, caption),
-    );
-    // Drawn inside the cell, which already holds its room in the grid.
-    let mut ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(below)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    ui.spacing_mut().item_spacing = Vec2::new(space::XS, 0.);
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    let mut ui = cell_caption(ui, below);
     let text = |t: &str, tone: Tone| {
         egui::RichText::new(t)
             .size(text::SMALL)
@@ -1484,7 +1620,7 @@ fn cell(
     } else {
         None
     };
-    ui.allocate_ui(Vec2::new(EDGE, size::ROW), |ui| {
+    ui.allocate_ui(Vec2::new(CELL_EDGE, size::ROW), |ui| {
         if importable {
             ui.checkbox(&mut row.checked, text(&name, Tone::SOFT))
                 .on_hover_text(&name);
@@ -2065,6 +2201,12 @@ impl super::FileOps {
             .collect()
     }
     /// The photos shown with a thumbnail, by name.
+    /// The names of the photos listed and not read yet.
+    pub(in crate::app) fn import_waiting(&mut self) -> Vec<String> {
+        (self.importing().waiting().iter())
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
     pub(in crate::app) fn import_thumbnails(&mut self) -> Vec<String> {
         let d = self.importing();
         (d.rows.iter())
@@ -2149,7 +2291,8 @@ mod shots_tests {
 
     /// What `progress` and the first `shown` of twelve photos (the last
     /// two suspected duplicates, once `done`) put on screen.
-    fn reading(e: &mut Editor, ctx: &egui::Context, dir: &Path, shown: usize, done: bool) {
+    fn reading(e: &mut Editor, ctx: &egui::Context, dir: &Path, shown: usize, state: &str) {
+        let done = state == "done";
         let card = dir.join("DCIM/105LEICA");
         std::fs::create_dir_all(&card).unwrap();
         let photos = dir.join("photos");
@@ -2169,15 +2312,26 @@ mod shots_tests {
             panic!("not open");
         };
         let progress = scan::Progress::default();
-        progress.found.store(12, Ordering::Relaxed);
+        if state != "looking" {
+            let names = (0..12).map(|i| card.join(format!("L10515{:02}.DNG", 11 + i)));
+            let _ = progress.listed.set(names.collect());
+        }
         progress.read.store(shown, Ordering::Relaxed);
         d.scan = match done {
             true => Scan::Done,
             false => Scan::Reading {
                 cancel: Arc::new(AtomicBool::new(false)),
                 progress,
+                pace: Pace {
+                    read: shown,
+                    since: match state {
+                        "stalled" => Instant::now() - Duration::from_secs(12),
+                        _ => Instant::now(),
+                    },
+                },
             },
         };
+        d.answered = shown;
         for i in 0..shown {
             let path = card.join(format!("L10515{:02}.DNG", 11 + i));
             std::fs::write(&path, b"a card's photo").unwrap();
@@ -2212,19 +2366,37 @@ mod shots_tests {
         if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
             return;
         }
-        for (name, shown, done) in [
-            ("import-reading-none-yet", 0, false),
-            ("import-reading-partway", 5, false),
-            ("import-read", 12, true),
+        for (name, shown, state) in [
+            ("import-looking", 0, "looking"),
+            ("import-reading-none-yet", 0, "reading"),
+            ("import-reading-partway", 5, "reading"),
+            ("import-reading-no-answer", 5, "stalled"),
+            ("import-read", 12, "done"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().to_path_buf();
             shot(
                 name,
                 egui::Vec2::new(1200., 820.),
-                move |e, ctx| reading(e, ctx, &path, shown, done),
+                move |e, ctx| reading(e, ctx, &path, shown, state),
                 |e, ctx| e.import_window(ctx),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::*;
+
+    #[test]
+    fn a_scan_is_stalled_only_after_a_while_without_another_photo() {
+        let mut pace = Pace::new();
+        assert_eq!(pace.stalled(0), None);
+        pace.since = Instant::now() - NO_ANSWER * 3;
+        let waited = pace.stalled(0).expect("no photo was read for long");
+        assert_eq!(waited.as_secs(), NO_ANSWER.as_secs() * 3);
+        assert_eq!(pace.stalled(1), None, "it went on");
+        assert_eq!(pace.stalled(1), None, "and has only just read one");
     }
 }

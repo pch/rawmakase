@@ -731,6 +731,39 @@ fn photos_and_thumbnails_are_shown_while_the_card_is_still_read() -> anyhow::Res
     Ok(())
 }
 
+/// Every photo is listed by name once the card is listed, however long the
+/// first takes to read, and is one the import can take only once it is read.
+#[test]
+fn photos_are_listed_by_name_before_any_is_read() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let root = d.path().canonicalize()?;
+    let names = ["A.RAF", "B.RAF", "C.RAF"];
+    let source = card(&root, &names)?;
+    // No read ends until the test lets it.
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    e.file_ops.import_reader = Some(Arc::new(move |_: &Path| {
+        let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        Ok(NameFields::default())
+    }));
+    e.request_import();
+    e.import_source(&source);
+    let listed = frames_until(&mut e, |e| e.file_ops.import_waiting() == names);
+    let rows = e.file_ops.import_rows();
+    release.send(())?;
+    let first = frames_until(&mut e, |e| {
+        e.file_ops.import_rows().len() == 1 && e.file_ops.import_waiting() == ["B.RAF", "C.RAF"]
+    });
+    drop(release);
+    assert!(listed, "the names weren't shown while the first was read");
+    assert!(rows.is_empty(), "a photo not read can't be imported");
+    assert!(first, "a photo read is still among those waiting");
+    settle(&mut e);
+    assert_eq!(e.file_ops.import_rows().len(), 3);
+    assert!(e.file_ops.import_waiting().is_empty());
+    Ok(())
+}
+
 /// The card's photos are read side by side, as Add Folder reads new
 /// photos, and still listed in their names' order: IMG_2, read last here,
 /// comes second. The first is read alone, before the others: its read loads
