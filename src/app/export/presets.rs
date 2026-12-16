@@ -41,6 +41,11 @@ pub(super) struct QueuedExport {
     pub(super) subfolder: Option<String>,
     pub(super) settings: ExportSettings,
     pub(super) scope: Scope,
+    /// Identifies all tabs queued by one `export_ticked` call so confirming or
+    /// cancelling the extension-filter preflight applies to the whole batch.
+    pub(super) group: u64,
+    /// Extension filter host generation already confirmed for this group.
+    pub(super) confirmed_filter_gen: Option<u64>,
 }
 
 /// Destination-relevant fields of `ExportSettings`, used to key the UI's
@@ -114,6 +119,8 @@ pub(super) struct ExportPresets {
     shares_cache: Option<SharesCache>,
     /// The checked tabs still to export with, each with the photos it exports.
     pub(super) later: VecDeque<QueuedExport>,
+    /// Monotonic id assigned to each `export_ticked` group.
+    next_group: u64,
 }
 
 impl Default for ExportPresets {
@@ -134,6 +141,7 @@ impl Default for ExportPresets {
             batch_subfolders: true,
             shares_cache: None,
             later: VecDeque::new(),
+            next_group: 0,
         }
     }
 }
@@ -1546,6 +1554,8 @@ impl Editor {
             String::new()
         };
         let watermarks = self.watermarks();
+        self.exports.presets.next_group = self.exports.presets.next_group.wrapping_add(1);
+        let group = self.exports.presets.next_group;
         let mut later = VecDeque::new();
         for tab in ordered {
             let label = self.exports.presets.tab_label(&tab);
@@ -1578,6 +1588,8 @@ impl Editor {
                 subfolder,
                 settings,
                 scope: self.exports.scope.clone(),
+                group,
+                confirmed_filter_gen: None,
             });
         }
         // After any batch still under way.
@@ -1597,15 +1609,21 @@ impl Editor {
             let Some(next) = self.exports.presets.later.pop_front() else {
                 return;
             };
-            match next.subfolder {
+            let settings = match next.subfolder {
                 Some(name) => {
                     // Export with Previous repeats the preset, not its folder
                     // for this batch.
                     self.exports.save_as = Some(next.settings.clone());
-                    self.export_scope_with(next.scope, in_own_folder(next.settings, &name));
+                    in_own_folder(next.settings, &name)
                 }
-                None => self.export_scope_with(next.scope, next.settings),
-            }
+                None => next.settings,
+            };
+            self.export_scope_with_group(
+                next.scope,
+                settings,
+                Some(next.group),
+                next.confirmed_filter_gen,
+            );
         }
     }
 }

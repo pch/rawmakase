@@ -182,6 +182,26 @@ impl Editor {
                     self.core.document.infrared_heal_for = None;
                     self.context.request_repaint();
                 }
+                Event::FilmDustDetected {
+                    id,
+                    generation,
+                    result,
+                } => self.film_dust_detected(id, generation, result),
+                Event::FilmDustHealed {
+                    id,
+                    generation,
+                    error,
+                } if id == self.core.document.load_id()
+                    && self.core.document.film_dust_heal.id() == generation =>
+                {
+                    self.core.document.film_dust_heal.finish(generation);
+                    let key = self.core.document.film_dust_heal_for.take();
+                    self.core.document.film_dust_heal_failed = match (key, error) {
+                        (Some(k), Some(why)) => Some((k, why)),
+                        _ => None,
+                    };
+                    self.context.request_repaint();
+                }
                 Event::Upright {
                     id,
                     generation,
@@ -266,6 +286,39 @@ impl Editor {
                     match result {
                         Ok(()) => self.core.messages.done("AI Denoise model removed"),
                         Err(e) => self.core.messages.fail(format!("Model not removed: {e}")),
+                    }
+                }
+                Event::FilmDustModelInstalled(result) => {
+                    self.core.film_dust_model.finished(&result);
+                    match result {
+                        Ok(()) => {
+                            self.core.messages.done("AI Film Dust model installed");
+                            // Only for the photo that asked for the model, once its
+                            // full-resolution image is ready.
+                            self.maybe_start_pending_film_dust_detection();
+                        }
+                        Err(crate::model_install::InstallError::Cancelled) => {
+                            self.core.document.film_dust_detect_after_install = None;
+                            self.core
+                                .messages
+                                .note("AI Film Dust model download cancelled");
+                        }
+                        Err(e) => {
+                            self.core.document.film_dust_detect_after_install = None;
+                            self.core
+                                .messages
+                                .fail(format!("AI Film Dust model download failed: {e}"));
+                        }
+                    }
+                }
+                Event::FilmDustModelRemoved(result) => {
+                    self.core.film_dust_model.removed();
+                    match result {
+                        Ok(()) => self.core.messages.done("AI Film Dust model removed"),
+                        Err(e) => self
+                            .core
+                            .messages
+                            .fail(format!("AI Film Dust model not removed: {e}")),
                     }
                 }
                 Event::XmpLibrary { scan, library } => self.presets_scanned(scan, library),
@@ -377,6 +430,9 @@ impl Editor {
                     self.core.document.finish_load(id);
                     // An Upright mode chosen before the photo decoded still needs analysing.
                     self.ensure_analysis();
+                    // A dust detection requested alongside model download may
+                    // have waited for this full-resolution decode.
+                    self.maybe_start_pending_film_dust_detection();
                     if !self.core.document.edit.save_state().is_protected() {
                         // A raw default that could not be used stays explained.
                         let text: String = match self.defaults_note() {
@@ -434,11 +490,15 @@ impl Editor {
                     scope,
                     stage,
                     status,
+                    filter_notices,
                 } => {
                     let Some(request) = self.preview.request(id) else {
                         continue;
                     };
                     self.preview.showing(id);
+                    if id == self.preview.task.id() {
+                        self.core.filter_notices = filter_notices;
+                    }
                     if let Some(recipe) = &request.recipe {
                         self.view.masking.render_shown(recipe);
                     }
@@ -520,23 +580,42 @@ impl Editor {
                             self.start_neighbour_prefetch();
                         }
                         self.preview.task.finish(id);
-                        // The thumbnail is cached under the current edit: an earlier
-                        // render an edit overtook shows, but was not rendered with it.
+                        // The thumbnail is cached under the current edit and the exact
+                        // filter plan that rendered it: an earlier render an edit or
+                        // extension reload overtook is not stored as the current edit's.
                         if id == self.preview.task.id() {
-                            match thumbnail {
-                                Some(small) => {
-                                    self.refresh_library_thumbnail(ctx, small, request.ai);
-                                }
-                                None => {
-                                    self.ask_library_thumbnail();
-                                    if self.preview.deferred_library_thumbnail {
-                                        if self.preview.thumbnail_requested == Some(id) {
-                                            if self.shows_library_edit() {
-                                                self.handoff_deferred_library_thumbnail();
+                            let captured = self
+                                .preview
+                                .submitted_filters
+                                .as_ref()
+                                .filter(|(rid, _, _)| *rid == id)
+                                .map(|(_, fgen, f)| (*fgen, f.clone()));
+                            let filters_current = !self.core.document.edit.recipe().has_filters()
+                                || captured.as_ref().is_none_or(|(fgen, _)| {
+                                    *fgen == self.core.extensions.filters.generation()
+                                });
+                            if filters_current {
+                                let rendered_filters = captured.map(|(_, f)| f);
+                                match thumbnail {
+                                    Some(small) => {
+                                        self.refresh_library_thumbnail(
+                                            ctx,
+                                            small,
+                                            request.ai,
+                                            rendered_filters,
+                                        );
+                                    }
+                                    None => {
+                                        self.ask_library_thumbnail();
+                                        if self.preview.deferred_library_thumbnail {
+                                            if self.preview.thumbnail_requested == Some(id) {
+                                                if self.shows_library_edit() {
+                                                    self.handoff_deferred_library_thumbnail();
+                                                }
+                                                self.preview.deferred_library_thumbnail = false;
+                                            } else {
+                                                self.flush_deferred_library_thumbnail();
                                             }
-                                            self.preview.deferred_library_thumbnail = false;
-                                        } else {
-                                            self.flush_deferred_library_thumbnail();
                                         }
                                     }
                                 }
@@ -568,6 +647,7 @@ impl Editor {
                     self.core.document.failed = Some(error.clone());
                     self.core.messages.fail_on(Topic::Load, error);
                     self.preview.refining_full = false;
+                    self.core.document.film_dust_detect_after_install = None;
                     self.core.document.finish_load(id);
                     // No render is coming to take over from the stored preview,
                     // or from the camera's: the photo shows it couldn't be opened.
@@ -648,6 +728,21 @@ impl Editor {
                 } => self.photo_exported(ticket, index, &outcome),
                 Event::BatchExported { ticket, outcomes } => self.batch_exported(ticket, outcomes),
                 _ => {}
+            }
+        }
+        // Sync extension filter changes (install, enable/disable, dev reload, GPU disable)
+        // to Library previews and Develop renders even when `Recipe` is unchanged.
+        if let Some(library) = &mut self.core.library {
+            library.sync_extension_filters();
+        }
+        let filters_gen = self.core.extensions.filters.generation();
+        if filters_gen != self.core.filters_render_gen {
+            self.core.filters_render_gen = filters_gen;
+            if self.core.document.full().is_some()
+                && (self.core.document.edit.recipe().has_filters()
+                    || self.effective_recipe().has_filters())
+            {
+                self.schedule();
             }
         }
     }
@@ -940,6 +1035,7 @@ impl Editor {
         ctx: &egui::Context,
         small: image::RgbImage,
         ai: crate::app::develop::state::RenderedAi,
+        rendered_filters: Option<std::sync::Arc<crate::develop::filters::ResolvedFilters>>,
     ) {
         use crate::app::develop::state::RenderedAi;
         use crate::app::library::PreviewAi;
@@ -964,7 +1060,14 @@ impl Editor {
                 None => crate::app::library::RenderedFrom::Original(file),
             }
         });
-        library.update_edited(id, rendered, shows, small, self.core.document.edit.recipe());
+        library.update_edited_with_filters(
+            id,
+            rendered,
+            shows,
+            small,
+            self.core.document.edit.recipe(),
+            rendered_filters,
+        );
         if let Some(mut host) = self.library_host() {
             host.sync_textures(ctx);
         }

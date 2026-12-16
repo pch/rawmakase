@@ -132,6 +132,7 @@ pub struct Key {
     frame: Option<ScopeFrame>,
     ai: Option<crate::develop::AiSource>,
     mask: Option<usize>,
+    filters: Arc<crate::develop::filters::ResolvedFilters>,
 }
 impl std::fmt::Debug for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -154,6 +155,7 @@ impl Key {
             frame: None,
             ai: ai.cloned(),
             mask: None,
+            filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
         }
     }
     /// The scope of the preview's `frame`.
@@ -164,7 +166,12 @@ impl Key {
             frame: Some(frame.pixels.clone()),
             ai: None,
             mask: None,
+            filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
         }
+    }
+    /// Attaches resolved extension filters used if the worker renders the photo.
+    pub fn with_filters(self, filters: Arc<crate::develop::filters::ResolvedFilters>) -> Self {
+        Self { filters, ..self }
     }
     /// The scope of what mask `index` of the edit selects, or with `None` of the
     /// whole photo.
@@ -202,6 +209,7 @@ impl PartialEq for Key {
             && self.recipe == other.recipe
             && self.ai == other.ai
             && self.mask == other.mask
+            && self.filters.cache_key() == other.filters.cache_key()
     }
 }
 
@@ -274,6 +282,9 @@ struct Kept {
     /// The Infrared Dust Removal `reduced` was healed by
     /// ([`crate::develop::retouch::infrared::applies`]).
     dust: Option<u32>,
+    /// The AI Film Dust Removal `reduced` was healed by
+    /// ([`crate::develop::retouch::film_dust::applies`]).
+    film_dust: Option<crate::develop::retouch::film_dust::ApplyKey>,
     reduced: CameraImage,
     renderer: crate::develop::PreviewRenderer,
 }
@@ -525,18 +536,22 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, Sc
                 )
             })
         });
-    // With HDR off the SDR rendition's sliders render nothing (`Recipe::resolved`),
-    // so the frame already is what the mask selects from.
-    let unfinished_weighs =
-        ranges && recipe.hdr.is_active() && recipe.hdr.sdr != Default::default();
+    // With HDR off and no extension filters, the frame already is what the range mask selects from.
+    let unfinished_weighs = ranges
+        && ((recipe.hdr.is_active() && recipe.hdr.sdr != Default::default())
+            || recipe.has_filters());
     let pixels: ScopeFrame = match job.key.frame.clone().filter(|_| !unfinished_weighs) {
         Some(frame) => frame,
         None => {
             let kept = keep(job, kept, cancel)?;
-            Arc::new(
-                kept.renderer
-                    .render(&kept.reduced, recipe, EDGE, None, cancel)?,
-            )
+            let mut reduced_recipe = recipe.clone();
+            reduced_recipe.film_dust.enabled = false;
+            kept.renderer.set_filters(job.key.filters.clone());
+            let out = kept
+                .renderer
+                .render(&kept.reduced, &reduced_recipe, EDGE, None, cancel)?;
+            let _ = kept.renderer.take_filter_notices();
+            Arc::new(out)
         }
     };
     let out = &*pixels;
@@ -547,9 +562,19 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, Sc
         .then(|| {
             let mut plain = recipe.clone();
             plain.hdr.sdr = Default::default();
+            plain.filters.clear();
+            for m in &mut plain.masks {
+                m.filters.clear();
+            }
+            plain.film_dust.enabled = false;
             let kept = keep(job, kept, cancel)?;
             kept.renderer
-                .render(&kept.reduced, &plain, EDGE, None, cancel)
+                .set_filters(Arc::new(crate::develop::filters::ResolvedFilters::none()));
+            let out = kept
+                .renderer
+                .render(&kept.reduced, &plain, EDGE, None, cancel);
+            let _ = kept.renderer.take_filter_notices();
+            out
         })
         .transpose()?;
     anyhow::ensure!(!cancel.is_cancelled(), "Render superseded");
@@ -580,21 +605,30 @@ fn keep<'k>(
     let ai = job.key.ai.as_ref().filter(|a| a.fits(&job.image));
     let dust =
         crate::develop::retouch::infrared::applies(&job.image, &job.key.recipe.infrared_dust);
+    let film_dust =
+        crate::develop::retouch::film_dust::applies(&job.image, &job.key.recipe.film_dust);
     let current = kept.as_ref().is_some_and(|k| {
         std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(&job.image))
             && k.ai.as_ref() == ai
             && k.dust == dust
+            && k.film_dust == film_dust
     });
     if !current {
         // The old photo goes before the next is reduced.
         *kept = None;
         let reduce = EDGE * 2;
         let mut renderer = crate::develop::PreviewRenderer::default();
-        renderer.set_ai(ai.map(|a| a.reduced(reduce)));
+        // Healed of film dust at full size, as the photo is, before it is reduced.
+        let healed_ai = match ai {
+            Some(a) => Some(a.healed(&job.image, &job.key.recipe, cancel)?),
+            None => None,
+        };
+        renderer.set_ai(healed_ai.map(|a| a.reduced(reduce)));
         *kept = Some(Kept {
             photo: Arc::downgrade(&job.image),
             ai: ai.cloned(),
             dust,
+            film_dust,
             reduced: crate::develop::quality::healed_preview(
                 &job.image,
                 &job.key.recipe,

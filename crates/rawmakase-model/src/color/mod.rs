@@ -5,6 +5,7 @@ pub mod hdr_curve;
 pub mod hdr_output;
 pub mod hsv;
 pub mod output;
+pub mod rec2020;
 pub use output::OutputSpace;
 
 /// Relative luminance with the Rec. 709 / sRGB weights, in the units of `p`.

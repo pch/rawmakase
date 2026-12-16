@@ -37,12 +37,15 @@ flowchart TD
     remote[rawmakase-remote]
     inference[rawmakase-inference]
     selection[rawmakase-selection]
+    dust[rawmakase-dust]
     faces[rawmakase-faces]
     install[rawmakase-install]
     denoise[rawmakase-denoise]
     aimasks[rawmakase-ai-masks]
     exthost[rawmakase-extensions]
     extprotocol[rawmakase-extension-protocol]
+    filterkernel[rawmakase-filter-kernel]
+    filterrt[rawmakase-filter-runtime]
     sdk[rawmakase-extension]
     cargoext[cargo-rawmakase]
     midi[rawmakase-midi]
@@ -52,7 +55,7 @@ flowchart TD
     app --> appcore & cli & ctl
     app -->|render, render-batch| core
     appcore --> export & decode & catalog & engine & interop & model & editing
-    appcore --> denoise & faces & fs & exthost & hdrmerge & pack & pano & cli
+    appcore --> denoise & dust & faces & fs & exthost & hdrmerge & pack & pano & cli
     cli --> core & export & decode & denoise & engine & fs & inference & install & interop & model & pack & protocol & s3
     s3 --> cancel
     core --> export & editing
@@ -74,14 +77,17 @@ flowchart TD
     mcp --> ctl
     remote --> selection
     selection --> inference
+    dust --> inference
     faces --> inference & pack
     inference --> cancel & pack
     install --> model & pack
     aimasks --> sdk & remote & install & protocol
     exthost --> extprotocol & fs
+    filterkernel --> extprotocol
+    filterrt --> filterkernel & engine & model & cancel & extprotocol
     sdk --> extprotocol
     midi --> sdk
-    cargoext --> exthost & protocol
+    cargoext --> exthost & protocol & filterkernel
 ```
 
 (Edges implied by others are left out: every crate above the model also depends
@@ -113,6 +119,7 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | `rawmakase-export` | Developing and writing exports (through `rawmakase-engine`'s opaque `ExportBackend`), with their watermarks (system default and installed fonts loaded without egui), and writing editable previews | The app, the GUI, a window, or direct `wgpu` types |
 | `rawmakase-inference` | The lazily loaded ONNX Runtime, opened from the first of the paths its caller lists that loads and recorded, so a second one is refused with the reason (finding them is each program's: the app's `environment`, the AI masks extension and the remote worker, over its `runtime_candidates` and `dirs_beside`, which read nothing), the provider choice and the session helpers every model shares, `InferenceError`, and AI Denoise's model (its files named as `rawmakase-pack`'s `PinnedFile`): its contract, tiler and gain fit, packed mosaic in, denoised camera RGB out; on Apple platforms its Neural Engine form, run through Core ML by the converted-model loader (`core_ml`) that Sky's GPU form shares | Every workspace crate but `rawmakase-cancel` and `rawmakase-pack` |
 | `rawmakase-selection` | The selection models (Subject, Background and Sky): their pinned contracts, the image and coverage mappings, automatic selection, edge refinement and their sessions, run through inference's runtime, and on Apple platforms Sky's network converted for Core ML, run through inference's converted-model loader: pixels in, coverage out. Each network's input and answer are values too (`networks`), which the sessions feed and read through, so an app that runs a network its own way hands its answer back and gets the same coverage. The AI masks extension's program runs them; the app never links them | Everything but inference and the pack record |
+| `rawmakase-dust` | AI Film Dust Removal: the pinned `gradusnikov/film-dust` `v0.2.0` (`r8-rgb-syn`, 3-channel RGB + monochrome) model pack, linear scanner/camera RGB and intensity preprocessing, tiled ONNX session through `rawmakase-inference`, and SciPy-exact blocked contrast filter emitting sparse candidates. Saved dust maps render in `rawmakase-engine` without this crate or ONNX Runtime | Everything but `rawmakase-inference`, `rawmakase-pack` and `rawmakase-cancel` |
 | `rawmakase-faces` | Finding people in photos ([People](people.md)): the face models' pinned contracts (YuNet to find faces and their landmarks, SFace to tell them apart) and their pack (its files and folder), the detector's input and its answer read back as faces, alignment to the embedder's template, embeddings as unit vectors, the two sessions run through inference's runtime, and grouping faces into people (incremental density clustering and suggestions for named people, pure and deterministic): pixels in, faces out; faces in, groups and suggestions out. Where faces are stored, when photos are scanned and installing its pack are its callers' | Everything but inference, the pack record and the cancellation token |
 | `rawmakase-denoise` | AI Denoise's service, shared by the app and the command line (re-exported as `rawmakase::ai_denoise`): the queue, the worker and its ONNX session, job keys, the finished-result lookup, `AiBase` for export, and which files its model pack holds and where (`pack`); installing it is the app's. Its callers pass the cache, the model's folder, the runtime libraries to try and the cancel in | The app, the catalog, export, the installer, an HTTP client, the selection models and the GUI; it reaches wgpu only through the renderer, whose `AiSource` it hands on |
 | `rawmakase-install` | What RAWmakase downloads on request, checked and put in a folder its caller names. `models`: installing a model pack, a folder and its files (`rawmakase-pack`'s records), downloaded resumably or copied from a folder, each checked against its size and SHA-256, the receipt that makes a pack installed (whose format and reading are `rawmakase-pack`'s), and the lock across instances; which packs exist, and their folders, are its callers'. `lensfun`: installing, updating and removing Lensfun's lens database, over HTTPS alone (Lensfun publishes no digest), within the archive's limits, published as a version folder and an atomic manifest, under a lock that gives up after five minutes | Everything but the model and `rawmakase-pack` |
@@ -125,7 +132,9 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | `rawmakase-extension-protocol` | What the app and extensions agree on ([extensions](extensions/overview.md)): the manifest and its schema, the protocol's messages, error codes and bounded line framing, host-drawn controls | Every other workspace crate |
 | `rawmakase-extension` | The SDK extension programs are written with: the channel, the run loop, handler traits, receiving and mapping the buffers the app passes (`shm`), a mock host for tests that passes them as the app does | Everything but the extension protocol |
 | `rawmakase-extensions` | The extension host: manifests, `.rmext` packages, installation from a file or GitHub, which installed extensions are official (`github::OFFICIAL`: a listed id from its listed repository), `extensions.json`, the interface secret settings are kept behind (`secrets`), bundled discovery, starting programs in a process group or job object, sessions with deadlines and bounded queues, request buffers in shared memory with their leases and handle passing (`shm`), and running an externally launched adapter's program in place of its launcher (`external`) | Any photo, edit, catalog, renderer, decoder or GUI crate |
-| `cargo-rawmakase` (`tools/`) | The extension author's tool: `new`, `build`, `package`, `release`, `dev` | The same |
+| `rawmakase-filter-kernel` | Pure CPU WASM filter execution (`wasmtime` zero-import sandbox, fuel + epoch cancellation via plain atomic flag, `64 MiB` tile cap), deterministic resampling, std430 parameter packing + monotonic curve LUT evaluation, and canonical SHA-256 `content_digest` | `rawmakase-cancel`, `rawmakase-model`, `rawmakase-engine`, `naga`, `wgpu`, GUI, catalog, decoder, inference |
+| `rawmakase-filter-runtime` | Sole translation boundary between `rawmakase-extension-protocol` / `rawmakase-filter-kernel` and `rawmakase-engine`'s filter interfaces: `naga` WGSL AST validation + `var<private> _rm_iters` loop-termination hardening + `bitcast<u32>` NaN/Inf guard, `FilterRegistry`, `resolve_filters()`, and per-digest GPU session disables | Catalog, decoder, export, CLI, GUI, inference |
+| `cargo-rawmakase` (`tools/`) | The extension author's tool: `new`, `build`, `package`, `test`, `release`, `dev` (reuses `rawmakase-filter-kernel` for WASM contract checks and delegates WGSL/GPU parity to `rawmakase extensions test-filter`) | `rawmakase-cancel`, `rawmakase-model`, `rawmakase-engine`, `naga`, `wgpu`, GUI, catalog, decoder, inference |
 
 The extension crates know no photo, edit or catalog: what an extension's
 requests mean to the editor (applying a proposal, a device's operation) is the
@@ -222,9 +231,10 @@ reads and writes them on a thread of its own, since a store may wait for the use
 unlock it, and sends loaded values to the program in `hello` and
 `setting-changed`; the page, errors, logs and diagnostics never see them.
 
-No value, catalog or rendering crate can reach `rawmakase-inference` or
-`rawmakase-selection`, and the app never reaches the selection models or the
-remote client, so saved masks render without any inference installed and a photo with AI Denoise renders from a
+No value, catalog or rendering crate can reach `rawmakase-inference`,
+`rawmakase-selection` or `rawmakase-dust`, and the app never reaches the
+selection models or the remote client, so saved masks and dust maps render
+without any inference installed and a photo with AI Denoise renders from a
 result handed to it. The app crate re-exports these crates' modules at its root
 (`crate::model`, `crate::xmp`, `crate::catalog`, `crate::develop`…), so paths read
 the same on either side; parsing, persistence and rendering never import the

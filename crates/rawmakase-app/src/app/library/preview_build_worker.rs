@@ -68,6 +68,17 @@ pub fn identity(
     library: &str,
     demosaic: Demosaic,
 ) -> String {
+    identity_with_filter_tag(record, defaults, library, demosaic, None)
+}
+/// Like [`identity`], mixing in an optional resolved extension-filter tag when
+/// the edit uses filters (`None` leaves filterless identities bit-identical).
+pub fn identity_with_filter_tag(
+    record: &EditRecord,
+    defaults: &DevelopDefaults,
+    library: &str,
+    demosaic: Demosaic,
+    filter_tag: Option<[u8; 32]>,
+) -> String {
     let mut h = DefaultHasher::new();
     "preview-identity-1".hash(&mut h);
     record.recipe.hash(&mut h);
@@ -87,9 +98,16 @@ pub fn identity(
     if record.recipe.as_deref().is_some_and(converts_a_negative) {
         crate::develop::negatives_rendered().hash(&mut h);
     }
-    // Likewise an edit with Infrared Dust Removal on follows how it renders.
+    // Likewise an edit with Infrared Dust Removal or AI Film Dust Removal on follows
+    // how each renders.
     if record.recipe.as_deref().is_some_and(removes_infrared_dust) {
         crate::develop::retouch::infrared::rendered().hash(&mut h);
+    }
+    if record.recipe.as_deref().is_some_and(removes_film_dust) {
+        crate::develop::retouch::film_dust::rendered().hash(&mut h);
+    }
+    if let Some(tag) = filter_tag {
+        ("extension filters", tag).hash(&mut h);
     }
     format!("{:016x}", h.finish())
 }
@@ -115,6 +133,17 @@ fn removes_infrared_dust(text: &str) -> bool {
         infrared_dust: Option<crate::model::infrared_dust::InfraredDust>,
     }
     serde_json::from_str::<Fields>(text).is_ok_and(|f| f.infrared_dust.is_some_and(|d| d.enabled))
+}
+
+/// Whether the stored recipe `text` has AI Film Dust Removal on with a saved asset.
+pub fn removes_film_dust(text: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Fields {
+        #[serde(default)]
+        film_dust: Option<crate::model::film_dust::FilmDust>,
+    }
+    serde_json::from_str::<Fields>(text)
+        .is_ok_and(|f| f.film_dust.is_some_and(|d| d.enabled && d.asset.is_some()))
 }
 
 /// Whether a photo has an edit of its own, saved or from Lightroom; the grid
@@ -151,6 +180,8 @@ pub struct Item {
     /// for the magnifier and Develop's stand-in) shows no progress, lists no
     /// failure and records no request, so later edits don't rebuild it.
     pub asked: bool,
+    /// Captured resolved extension filters for the photo's edit, when present.
+    pub filters: Option<Arc<crate::develop::filters::ResolvedFilters>>,
 }
 
 /// How building one photo ended.
@@ -283,7 +314,14 @@ pub fn render(
         Opened::Rendered(image) => image,
     };
     ensure!(!cancel.is_cancelled(), "Cancelled");
-    develop(&mut recipe, &image, item.edge, backend, cancel)
+    develop_with_filters(
+        &mut recipe,
+        &image,
+        item.edge,
+        item.filters.as_deref(),
+        backend,
+        cancel,
+    )
 }
 
 /// The edit `item` captured, worked out for the photo as export does.
@@ -306,14 +344,28 @@ pub fn develop(
     backend: &ExportBackend,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
+    develop_with_filters(recipe, image, edge, None, backend, cancel)
+}
+/// Like [`develop`], applying captured resolved extension filters when present.
+pub(crate) fn develop_with_filters(
+    recipe: &mut Recipe,
+    image: &crate::camera_data::CameraImage,
+    edge: u32,
+    filters: Option<&crate::develop::filters::ResolvedFilters>,
+    backend: &ExportBackend,
+    cancel: Cancel<'_>,
+) -> anyhow::Result<image::RgbImage> {
     crate::develop::upright::complete(recipe, image);
-    let out = backend.render_export(
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let filters = filters.unwrap_or(&empty);
+    let (out, _notices) = backend.render_export_with_filters(
         image,
         &recipe.checked()?,
         None,
         edge,
         crate::color::OutputSpace::Srgb,
         crate::develop::ExportFormat::Rgb8,
+        filters,
         cancel,
     )?;
     let (width, height) = (out.width(), out.height());
@@ -325,7 +377,11 @@ pub fn develop(
 /// Straighten Auto still to be worked out always takes the full decode, which
 /// Develop measures on, and completing it can shrink the photo (Constrain Crop).
 pub fn needs_full(recipe: &Recipe, m: &Metadata, edge: u32) -> bool {
-    if edge == 0 || recipe.upright.needs_analysis() || recipe.straighten_pending() {
+    if edge == 0
+        || recipe.upright.needs_analysis()
+        || recipe.straighten_pending()
+        || (recipe.film_dust.enabled && recipe.film_dust.asset.is_some())
+    {
         return true;
     }
     let g = crate::develop::Geometry::for_metadata(m, recipe);
@@ -1032,6 +1088,7 @@ mod tests {
             edge: 2048,
             ticket,
             asked,
+            filters: None,
         }
     }
 

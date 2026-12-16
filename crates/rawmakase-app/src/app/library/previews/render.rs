@@ -16,7 +16,13 @@ pub fn render_edited(
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
     let (image, recipe) = open_quickly(path, libraries, Some(source), cancel)?;
-    rgb(crate::develop::render_fitted(&image, &recipe, 640, cancel)?)
+    let filters = source
+        .resolved_filters()
+        .cloned()
+        .unwrap_or_else(|| std::sync::Arc::new(crate::develop::filters::ResolvedFilters::none()));
+    let (rendered, _notices) =
+        crate::develop::render_fitted_with_filters(&image, &recipe, 640, filters, cancel)?;
+    rgb(rendered)
 }
 /// [`develop_with_ai`] at the Library's preview size.
 pub fn render_edited_with_ai(
@@ -155,6 +161,9 @@ fn develop_with_ai(
     let ai = crate::develop::AiSource::recover(denoised, cancel)?;
     let mut renderer = crate::develop::PreviewRenderer::default();
     renderer.set_ai(Some(ai));
+    if let Some(filters) = source.resolved_filters() {
+        renderer.set_filters(filters.clone());
+    }
     let edge = within.edge(&plain, &recipe)?;
     let rendered = renderer.render(&plain, &recipe, edge, None, cancel)?;
     anyhow::ensure!(
@@ -173,11 +182,15 @@ pub(crate) fn develop_quickly(
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
     let (image, recipe) = open_quickly(path, libraries, edit, cancel)?;
+    let filters = edit.and_then(EditSource::resolved_filters);
     let edge = within.edge(&image, &recipe)?;
-    finish_quickly(&image, &recipe, edge, cancel)
+    finish_quickly_with_filters(&image, &recipe, filters.map(|f| f.as_ref()), edge, cancel)
 }
 /// `path` opened for a quick render, with the recipe `edit` gives it: a RAW from
-/// the fast half-size decode, a JPEG, PNG or TIFF from the file.
+/// the fast half-size decode, a JPEG, PNG or TIFF from the file. A RAW whose edit
+/// heals AI-detected film dust is decoded at full size, the only size its dust map
+/// fits (as `preview_build_worker::needs_full` decides for a built preview): the
+/// half-size decode would render, and the Library keep, a preview with the dust.
 pub fn open_quickly(
     path: &Path,
     libraries: &crate::libraries::Libraries,
@@ -187,11 +200,20 @@ pub fn open_quickly(
     let opened = crate::photo::open_source(path, &libraries.lenses, cancel)?;
     let recipe = EditSource::recipe(edit, opened.metadata(), path, libraries, cancel)?;
     let image = match opened {
-        crate::photo::Opened::Raw(raw) => raw.develop(crate::camera_data::Decode::Half, cancel)?,
+        crate::photo::Opened::Raw(raw) => raw.develop(quick_decode(&recipe), cancel)?,
         crate::photo::Opened::Rendered(image) => image,
     };
     anyhow::ensure!(!cancel.is_cancelled(), "Cancelled");
     Ok((image, recipe))
+}
+/// The decode a quick render of `recipe` takes a RAW at.
+fn quick_decode(recipe: &Recipe) -> crate::camera_data::Decode {
+    use crate::camera_data::Decode;
+    if recipe.film_dust.enabled && recipe.film_dust.asset.is_some() {
+        Decode::Full(Default::default())
+    } else {
+        Decode::Half
+    }
 }
 pub fn rgb(out: crate::rendered::Rendered) -> anyhow::Result<image::RgbImage> {
     image::RgbImage::from_raw(out.width, out.height, out.rgb8())
@@ -206,10 +228,53 @@ pub fn finish_quickly(
     edge: u32,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
-    rgb(crate::develop::render(
+    finish_quickly_with_filters(image, recipe, None, edge, cancel)
+}
+/// Like [`finish_quickly`], applying resolved extension filters when present.
+pub(crate) fn finish_quickly_with_filters(
+    image: &crate::camera_data::CameraImage,
+    recipe: &Recipe,
+    filters: Option<&crate::develop::filters::ResolvedFilters>,
+    edge: u32,
+    cancel: Cancel<'_>,
+) -> anyhow::Result<image::RgbImage> {
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let filters = filters.unwrap_or(&empty);
+    let (rendered, _notices) = crate::develop::render_with_filters(
         image,
         &recipe.checked()?,
+        None,
         edge,
+        None,
+        filters,
         cancel,
-    )?)
+    )?;
+    rgb(rendered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera_data::Decode;
+    use crate::model::film_dust::FilmDustAsset;
+
+    /// A dust map fits the full-size photo only: the half-size decode never heals.
+    #[test]
+    fn an_edit_healing_film_dust_is_previewed_from_the_full_decode() {
+        let mut recipe = Recipe::default();
+        assert_eq!(quick_decode(&recipe), Decode::Half);
+        recipe.film_dust.enabled = true;
+        assert_eq!(quick_decode(&recipe), Decode::Half);
+        recipe.film_dust.asset = Some(FilmDustAsset {
+            id: format!("sha256:{}", "0".repeat(64)),
+            width: 6000,
+            height: 4000,
+            manifest_sha256: "0".repeat(64),
+            within_contract: false,
+            unknown: Default::default(),
+        });
+        assert!(matches!(quick_decode(&recipe), Decode::Full(_)));
+        recipe.film_dust.enabled = false;
+        assert_eq!(quick_decode(&recipe), Decode::Half);
+    }
 }

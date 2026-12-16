@@ -88,6 +88,7 @@ mod tests {
             lensfun,
             monitor: None,
             library: None,
+            filter_host: None,
             photo,
         }
     }

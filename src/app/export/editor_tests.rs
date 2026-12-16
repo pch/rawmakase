@@ -190,6 +190,7 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
                 cache: editor.core.libraries.decoded.clone(),
                 ai: rawmakase_decode::ai::denoise::AiService::refusing("no AI Denoise in tests"),
                 in_flight: Default::default(),
+                filter_resolver: None,
             },
             batch::Lanes::for_machine(2, None),
             Cancel::NEVER,

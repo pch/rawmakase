@@ -125,6 +125,31 @@ pub struct Document {
     /// sample that found it not yet healed at its sensitivity, and that threshold.
     pub infrared_heal: Task,
     pub infrared_heal_for: Option<u32>,
+    /// AI Film Dust Removal running detection off the UI thread, with its tile
+    /// progress and last error message.
+    pub film_dust_detect: Task,
+    pub film_dust_progress: Option<Arc<crate::app::develop::film_dust::DetectProgress>>,
+    pub film_dust_error: Option<String>,
+    /// Whether removal was on when the detection under way started. Its result
+    /// turns removal on, so one that started with it on is dropped when the edit
+    /// has it off by then: the switch, Undo or History turned it off meanwhile.
+    pub film_dust_detect_on: bool,
+    /// The load ([`Self::load_id`]) of the photo the model was asked for, while it
+    /// waited for it with removal on and nothing detected: detection starts once
+    /// it is installed, on that photo alone, its full image arriving meanwhile or
+    /// not. Cleared when the download or the detection is cancelled or removal is
+    /// switched off, so an install never starts a detection nobody asked for.
+    pub film_dust_detect_after_install: Option<u64>,
+    /// AI Film Dust Removal healing the photo off the UI thread when no render has
+    /// produced the current sensitivity's regions yet.
+    pub film_dust_heal: Task,
+    pub film_dust_heal_for: Option<(Option<u32>, crate::develop::retouch::film_dust::ApplyKey)>,
+    /// Non-cancelled failure from the last background AI film dust heal, keyed by
+    /// `(ir_key, film_dust_key)` so a missing/corrupt asset stops retrying.
+    pub film_dust_heal_failed: Option<(
+        (Option<u32>, crate::develop::retouch::film_dust::ApplyKey),
+        String,
+    )>,
     /// What the running estimate measures: the recipe without the settings Auto sets.
     pub auto_input: Option<Recipe>,
     /// The recipe as Auto last left it; while it is unchanged, Auto has nothing to do.
@@ -508,6 +533,13 @@ impl Document {
         // As does a heal for a range sample: the new image is healed on its own.
         self.infrared_heal.invalidate();
         self.infrared_heal_for = None;
+        self.film_dust_detect.invalidate();
+        self.film_dust_progress = None;
+        self.film_dust_error = None;
+        self.film_dust_detect_on = false;
+        self.film_dust_heal.invalidate();
+        self.film_dust_heal_for = None;
+        self.film_dust_heal_failed = None;
     }
     /// The AI Denoise source a render of `image` with `setting` uses: the latest result,
     /// partial or final, when the setting renders AI Denoise and `image` is this

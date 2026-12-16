@@ -328,7 +328,10 @@ impl Regions {
         self.request_for(Lane::View, photo, path, source, center, size, scale);
     }
     /// As [`Self::request`], the `size` pixels around `center` under the
-    /// magnifier's lens, at 1:1.
+    /// magnifier's lens, at 1:1, or shrunk in the background so that neither
+    /// side is longer than `largest` pixels, the GPU's largest texture: a
+    /// large glass below 1:1 covers more pixels than one texture holds.
+    #[allow(clippy::too_many_arguments)]
     pub fn request_lens(
         &mut self,
         photo: PhotoId,
@@ -336,8 +339,11 @@ impl Regions {
         source: &Source,
         center: [f32; 2],
         size: [u32; 2],
+        largest: usize,
     ) {
-        self.request_for(Lane::Lens, photo, path, source, center, size, 1.);
+        let long = size[0].max(size[1]).max(1) as f32;
+        let scale = (largest.max(1) as f32 / long).min(1.);
+        self.request_for(Lane::Lens, photo, path, source, center, size, scale);
     }
     #[allow(clippy::too_many_arguments)]
     fn request_for(
@@ -605,13 +611,27 @@ mod tests {
         let mut regions = Regions::new(crate::app::shell::host::noop_wake());
         let photo = PhotoId(1);
         regions.request(photo, &path, &Source::File, [0.5, 0.5], [400, 200], 0.25);
-        regions.request_lens(photo, &path, &Source::File, [0.25, 0.5], [60, 60]);
+        regions.request_lens(
+            photo,
+            &path,
+            &Source::File,
+            [0.25, 0.5],
+            [60, 60],
+            usize::MAX,
+        );
         regions.wait();
         let size = |r: &Option<(RgbBuffer, [f32; 4])>| r.as_ref().map(|(b, _)| b.size());
         assert_eq!(size(&regions.region), Some([100, 50]));
         assert_eq!(size(&regions.lens), Some([60, 60]));
         // The lens moves: the view's region stays.
-        regions.request_lens(photo, &path, &Source::File, [0.75, 0.5], [60, 60]);
+        regions.request_lens(
+            photo,
+            &path,
+            &Source::File,
+            [0.75, 0.5],
+            [60, 60],
+            usize::MAX,
+        );
         assert!(!regions.pending());
         regions.wait();
         assert_eq!(size(&regions.region), Some([100, 50]));
@@ -619,7 +639,14 @@ mod tests {
         assert!((rect[0] + rect[2] / 2. - 0.75).abs() < 0.01);
         regions.release_lens();
         assert!(regions.lens.is_none() && regions.region.is_some());
-        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [60, 60]);
+        regions.request_lens(
+            photo,
+            &path,
+            &Source::File,
+            [0.5, 0.5],
+            [60, 60],
+            usize::MAX,
+        );
         regions.release();
         assert!(!regions.holds());
     }
@@ -673,7 +700,7 @@ mod tests {
             quarters: 1,
             ..Turn::default()
         });
-        regions.request_lens(photo, &path, &turned, [0.5, 0.5], [40, 40]);
+        regions.request_lens(photo, &path, &turned, [0.5, 0.5], [40, 40], usize::MAX);
         regions.wait();
         assert!(regions.reads(photo, &path, &turned));
         assert_eq!(regions.full, Some([480, 720]));
@@ -684,7 +711,7 @@ mod tests {
             .expect("the camera preview's pixels")
             .0
             .pixels()[0];
-        regions.request_lens(photo, &path, &turned, [0.95, 0.5], [40, 40]);
+        regions.request_lens(photo, &path, &turned, [0.95, 0.5], [40, 40], usize::MAX);
         regions.wait();
         let (right, _) = regions.lens.as_ref().unwrap();
         assert!(
@@ -706,7 +733,7 @@ mod tests {
             )
             .unwrap();
         let stored = Source::Stored("edit".into());
-        regions.request_lens(photo, &path, &stored, [0.5, 0.5], [40, 40]);
+        regions.request_lens(photo, &path, &stored, [0.5, 0.5], [40, 40], usize::MAX);
         assert_eq!((regions.full, regions.lens.is_some()), (None, false));
         regions.wait();
         assert!(regions.reads(photo, &path, &stored));
@@ -737,18 +764,18 @@ mod tests {
             }
         };
         // The edit turned the photo meanwhile.
-        regions.request_lens(PhotoId(1), &path, &upright, [0.5, 0.5], [8, 8]);
+        regions.request_lens(PhotoId(1), &path, &upright, [0.5, 0.5], [8, 8], usize::MAX);
         let late = stale(&mut regions);
         let turned = Source::Embedded(Turn {
             quarters: 3,
             ..Turn::default()
         });
-        regions.request_lens(PhotoId(1), &path, &turned, [0.5, 0.5], [8, 8]);
+        regions.request_lens(PhotoId(1), &path, &turned, [0.5, 0.5], [8, 8], usize::MAX);
         regions.receive(late());
         assert_eq!((regions.full, regions.lens.is_some()), (None, false));
         // Another photo took its place.
         let late = stale(&mut regions);
-        regions.request_lens(PhotoId(2), &path, &turned, [0.5, 0.5], [8, 8]);
+        regions.request_lens(PhotoId(2), &path, &turned, [0.5, 0.5], [8, 8], usize::MAX);
         regions.receive(late());
         assert_eq!((regions.full, regions.lens.is_some()), (None, false));
         // Its 1:1 preview was stored meanwhile.
@@ -759,6 +786,7 @@ mod tests {
             &Source::Stored("edit".into()),
             [0.5, 0.5],
             [8, 8],
+            usize::MAX,
         );
         regions.receive(late());
         assert_eq!((regions.full, regions.lens.is_some()), (None, false));
@@ -790,6 +818,30 @@ mod tests {
         assert_eq!(regions.error, None);
     }
 
+    /// A lens region larger than the GPU's largest texture is shrunk in the
+    /// background to fit it, still covering the pixels asked for, so the UI
+    /// thread only uploads it.
+    #[test]
+    fn a_lens_region_past_the_largest_texture_is_shrunk_by_the_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.png");
+        image::RgbImage::from_pixel(200, 100, image::Rgb([0, 200, 0]))
+            .save(&path)
+            .unwrap();
+        let mut regions = Regions::new(crate::app::shell::host::noop_wake());
+        let photo = PhotoId(1);
+        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [160, 80], 40);
+        regions.wait();
+        let (buffer, rect) = regions.lens.as_ref().expect("the lens's pixels");
+        assert_eq!(buffer.size(), [40, 20]);
+        assert_eq!(*rect, [0.1, 0.1, 0.8, 0.8]);
+        // Within the limit, it is read at 1:1.
+        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [30, 20], 40);
+        regions.wait();
+        let (buffer, _) = regions.lens.as_ref().expect("the lens's pixels");
+        assert_eq!(buffer.size(), [30, 20]);
+    }
+
     /// A photo id given to another file, as after the photo that had it was
     /// removed, reads the new file, not what was read of the old one.
     #[test]
@@ -804,10 +856,10 @@ mod tests {
             .unwrap();
         let mut regions = Regions::new(crate::app::shell::host::noop_wake());
         let photo = PhotoId(1);
-        regions.request_lens(photo, &red, &Source::File, [0.5, 0.5], [8, 8]);
+        regions.request_lens(photo, &red, &Source::File, [0.5, 0.5], [8, 8], usize::MAX);
         regions.wait();
         assert_eq!(regions.full, Some([64, 32]));
-        regions.request_lens(photo, &blue, &Source::File, [0.5, 0.5], [8, 8]);
+        regions.request_lens(photo, &blue, &Source::File, [0.5, 0.5], [8, 8], usize::MAX);
         assert_eq!(regions.full, None);
         regions.wait();
         assert_eq!(regions.full, Some([128, 96]));
@@ -826,7 +878,7 @@ mod tests {
         std::fs::write(&path, b"not a jpeg").unwrap();
         let mut regions = Regions::new(crate::app::shell::host::noop_wake());
         let photo = PhotoId(1);
-        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [1, 1]);
+        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [1, 1], usize::MAX);
         regions.wait();
         assert!(regions.lens_unreadable(photo, &path, &Source::File));
         assert!(!regions.lens_unreadable(PhotoId(2), &path, &Source::File));
@@ -834,14 +886,14 @@ mod tests {
         image::RgbImage::new(64, 32)
             .save_with_format(&path, image::ImageFormat::Jpeg)
             .unwrap();
-        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [1, 1]);
+        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [1, 1], usize::MAX);
         assert!(
             regions.lens_unreadable(photo, &path, &Source::File),
             "not asked again"
         );
         regions.release();
         assert!(!regions.lens_unreadable(photo, &path, &Source::File));
-        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [1, 1]);
+        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [1, 1], usize::MAX);
         regions.wait();
         assert_eq!(regions.full, Some([64, 32]));
         assert!(!regions.lens_unreadable(photo, &path, &Source::File));
@@ -856,7 +908,7 @@ mod tests {
         let mut regions = Regions::new(crate::app::shell::host::noop_wake());
         let photo = PhotoId(1);
         regions.request(photo, &path, &Source::File, [0.5, 0.5], [16, 16], 1.);
-        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [8, 8]);
+        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [8, 8], usize::MAX);
         let done = |lane: Lane, regions: &Regions, result| Done {
             ticket: regions.asked[lane as usize].ticket,
             lane,
@@ -875,7 +927,14 @@ mod tests {
         assert!(regions.lens.is_some() && regions.region.is_none());
 
         regions.request(photo, &path, &Source::File, [0.25, 0.25], [16, 16], 1.);
-        regions.request_lens(photo, &path, &Source::File, [0.25, 0.25], [8, 8]);
+        regions.request_lens(
+            photo,
+            &path,
+            &Source::File,
+            [0.25, 0.25],
+            [8, 8],
+            usize::MAX,
+        );
         regions.receive(done(Lane::View, &regions, read()));
         regions.receive(done(Lane::Lens, &regions, Err("unreadable".into())));
         assert_eq!(regions.error, None);
@@ -899,7 +958,7 @@ mod tests {
         regions.worker.submit_to(Lane::View as usize, None);
         started_rx.recv().unwrap();
         let photo = PhotoId(1);
-        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [8, 8]);
+        regions.request_lens(photo, &path, &Source::File, [0.5, 0.5], [8, 8], usize::MAX);
         regions.release();
         regions.request(photo, &path, &Source::File, [0.5, 0.5], [16, 16], 1.);
         let queued = regions.worker.submit_to(Lane::Lens as usize, None);

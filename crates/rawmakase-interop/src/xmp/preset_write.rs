@@ -44,6 +44,17 @@ pub(crate) fn new_uuid() -> String {
     format!("{:016X}{:016X}", half(), half())
 }
 
+/// Whether exporting an XMP preset from `r` with `groups` omits any global or
+/// masked extension filters (which are never written to XMP).
+pub fn omits_extension_filters(r: &Recipe, groups: &GroupSelection) -> bool {
+    let global = groups.contains(SettingGroup::ExtensionFilters) && !r.filters.is_empty();
+    let masked = groups.contains(SettingGroup::Masking)
+        && r.masks
+            .iter()
+            .any(crate::model::masks::MaskGroup::has_saved_filters);
+    global || masked
+}
+
 /// The preset for `r`'s settings in `groups`, edited on the photo `shown`.
 pub fn preset(r: &Recipe, shown: &Metadata, info: &PresetInfo, groups: &GroupSelection) -> String {
     // A preset never carries one photo's Upright correction, so Upright Transforms
@@ -52,8 +63,8 @@ pub fn preset(r: &Recipe, shown: &Metadata, info: &PresetInfo, groups: &GroupSel
     groups.set(SettingGroup::UprightTransforms, GroupInclusion::Excluded);
     let groups = &groups;
     // Lightroom's Amount slider, offered when every setting written scales with it.
-    // Spots, masks, a film negative conversion and Infrared Dust Removal (which
-    // Lightroom has no setting for) are never written.
+    // Spots, masks, a film negative conversion, Infrared Dust Removal and extension
+    // filters (which Lightroom has no setting for) are never written.
     let supports_amount = groups
         .groups()
         .filter(|g| {
@@ -63,6 +74,7 @@ pub fn preset(r: &Recipe, shown: &Metadata, info: &PresetInfo, groups: &GroupSel
                     | SettingGroup::Masking
                     | SettingGroup::NegativeConversion
                     | SettingGroup::InfraredDustRemoval
+                    | SettingGroup::ExtensionFilters
             )
         })
         .all(SettingGroup::scales_with_amount);

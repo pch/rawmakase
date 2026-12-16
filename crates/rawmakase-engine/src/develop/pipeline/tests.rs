@@ -298,7 +298,12 @@ fn hdr_master_leaves_rendered_tone_disabled() -> anyhow::Result<()> {
     let lut_hdr = CurveSet::with_photo_measures((&im).into(), &r_hdr, camera_hdr);
     assert!(!lut_hdr.rendered_tone);
     assert!(lut_hdr.hdr.is_some());
-    let gpu_hdr = super::pixel_params::pixel_params_hdr((&im).into(), &r_hdr).expect("supported");
+    let gpu_hdr = super::pixel_params::pixel_params_hdr(
+        (&im).into(),
+        &r_hdr,
+        &crate::develop::filters::ResolvedFilters::none(),
+    )
+    .expect("supported");
     assert_eq!(gpu_hdr.get(super::pixel_params::slot::RENDERED_TONE), &[0.]);
     // SDR base rendition reproduces the SDR base within ±1/255.
     let r_sdr = Recipe::for_rendered(&im.metadata);
@@ -4348,7 +4353,14 @@ fn a_converted_raws_hdr_master_is_refused_and_its_sdr_rendition_is_the_print() {
             "{hdr}: {error}"
         );
         let master = r.resolved_hdr(&negative.metadata).into_owned();
-        assert!(pixel_params::pixel_params_hdr((&negative).into(), &master).is_none());
+        assert!(
+            pixel_params::pixel_params_hdr(
+                (&negative).into(),
+                &master,
+                &crate::develop::filters::ResolvedFilters::none(),
+            )
+            .is_none()
+        );
         let shown = render(&negative, &r.checked().unwrap(), 0, Cancel::NEVER).unwrap();
         let grey = crate::color::luminance(shown.pixels[2 * 8 + 4].map(srgb_decode));
         assert!((grey / 0.18 - 1.).abs() < 0.02, "{hdr}: {grey}");

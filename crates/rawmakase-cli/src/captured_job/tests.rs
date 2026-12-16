@@ -140,6 +140,37 @@ fn the_asset_snapshot_ignores_profiles_imported_after_capture() {
 }
 
 #[test]
+fn captures_refuse_recipes_with_active_extension_filters() {
+    let s = Setup::new();
+    let mut r = rawmakase_model::model::recipe::Recipe::default();
+    r.filters
+        .push(rawmakase_model::model::filters::FilterInstance {
+            instance_id: "f1".into(),
+            extension_id: "dev.test.ext".into(),
+            filter_id: "grain".into(),
+            enabled: true,
+            stage: rawmakase_model::model::filters::FilterStage::Finish,
+            params_version: 1,
+            seed: 1,
+            params: Default::default(),
+        });
+    let recipe_path = s.dir.path().join("in/with-filter.json");
+    std::fs::write(
+        &recipe_path,
+        rawmakase_model::model::saved_format::to_text(&r),
+    )
+    .unwrap();
+    let mut req = request("out.png", None);
+    req["recipe"] = serde_json::json!({"kind": "local", "path": "with-filter.json"});
+    let err = s
+        .capture(req)
+        .expect_err("active extension filters must be refused before queueing");
+    assert_eq!(err.http_status(), 422);
+    assert_eq!(err.code(), "uncarried_extension_filters");
+    assert_eq!(JobReport::rejected(None, &err).http_status(), 422);
+}
+
+#[test]
 fn execution_renders_what_was_captured_even_if_the_file_changes() {
     let s = Setup::new();
     let job = s.capture(request("a.png", None)).unwrap();
@@ -390,4 +421,37 @@ fn sidecar_xmp_beside_relative_source_changes_digest_from_preset_xmp() {
     assert!(!preset_job.edit.xmp.as_ref().unwrap().preset.photo_settings);
     assert_ne!(sidecar_job.render_digest, preset_job.render_digest);
     assert_ne!(sidecar_job.job_digest, preset_job.job_digest);
+}
+
+#[test]
+fn capture_refuses_uncarried_film_dust_map() {
+    use rawmakase_model::model::film_dust::{FilmDust, FilmDustAsset};
+    let recipe = Recipe {
+        film_dust: FilmDust {
+            enabled: true,
+            sensitivity: 50.,
+            asset: Some(FilmDustAsset {
+                id: format!("sha256:{}", "a".repeat(64)),
+                width: 100,
+                height: 80,
+                manifest_sha256: "b".repeat(64),
+                within_contract: true,
+                unknown: Default::default(),
+            }),
+            excluded: Vec::new(),
+            unknown: Default::default(),
+        },
+        ..Default::default()
+    };
+    let err = validate_no_uncarried_mask_assets(&recipe).unwrap_err();
+    assert_eq!(err.http_status(), 422);
+    assert_eq!(err.code(), "uncarried_mask_assets");
+    assert_eq!(
+        err,
+        CaptureError::UncarriedMaskAssets {
+            bitmap_count: 0,
+            patch_count: 0,
+            dust_map_count: 1,
+        }
+    );
 }

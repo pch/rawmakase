@@ -142,8 +142,9 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorKind> {
         // not hold for it.
         Some(ErrorKind::Invalid)
     } else if let Some(e) = cause.downcast_ref::<mask_assets::AssetError>() {
-        use mask_assets::AssetError::{Missing as Raster, PatchMissing};
-        matches!(e, Raster(_) | PatchMissing(_)).then_some(ErrorKind::Missing(Missing::Raster))
+        use mask_assets::AssetError::{DustMissing, Missing as Raster, PatchMissing};
+        matches!(e, Raster(_) | PatchMissing(_) | DustMissing(_))
+            .then_some(ErrorKind::Missing(Missing::Raster))
     } else if let Some(e) = cause.downcast_ref::<recipe_assets::AssetError>() {
         // A camera profile, a Lensfun calibration or a look's settings a
         // catalog's edit names by content.
@@ -231,6 +232,10 @@ mod tests {
         assert_eq!(kind(anyhow::Error::new(raster)), raster_missing);
         let patch = mask_assets::AssetError::PatchMissing("abc".into());
         assert_eq!(kind(anyhow::Error::new(patch)), raster_missing);
+        let dust = mask_assets::AssetError::DustMissing("abc".into());
+        assert_eq!(kind(anyhow::Error::new(dust)), raster_missing);
+        let dust_corrupt = mask_assets::AssetError::DustCorrupt("abc".into(), "short".into());
+        assert_eq!(kind(anyhow::Error::new(dust_corrupt)), ErrorKind::Other);
         let damaged = mask_assets::AssetError::Corrupt("abc".into(), "short".into());
         assert_eq!(kind(anyhow::Error::new(damaged)), ErrorKind::Other);
         let asset = recipe_assets::AssetError::NoSource;

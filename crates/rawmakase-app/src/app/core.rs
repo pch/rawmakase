@@ -168,6 +168,8 @@ pub struct AppCore {
     pub neighbour_prefetch: NeighbourPrefetch,
     /// AI Denoise's model pack installer.
     pub ai_denoise_model: ModelInstaller,
+    /// AI Film Dust Removal's model pack installer.
+    pub film_dust_model: ModelInstaller,
     /// The face models finding people runs: installed, or being installed.
     pub faces_model: ModelInstaller,
     /// The ONNX Runtime libraries the face models are run on, tried in order, as
@@ -181,6 +183,11 @@ pub struct AppCore {
     pub extensions: ExtensionsHost,
     /// What the extensions were last told of the editor.
     pub extensions_told: ExtensionsTold,
+    /// Latest runtime extension filter notices reported by the Develop render worker.
+    pub filter_notices: Vec<crate::develop::filters::FilterNotice>,
+    /// Last `extensions.filters.generation()` rendered in Develop, so installing,
+    /// enabling/disabling, dev-reloading, or GPU-disabling a filter triggers a re-render.
+    pub filters_render_gen: u64,
     /// App update checker and downloader.
     pub updates: Updates,
     /// Build Standard-Sized and 1:1 Previews worker queue.
@@ -319,12 +326,15 @@ impl AppCore {
             reference_loader: init.reference_loader,
             neighbour_prefetch: NeighbourPrefetch::default(),
             ai_denoise_model: init.ai_denoise_model,
+            film_dust_model: ModelInstaller::film_dust(crate::app::develop::film_dust::model_dir()),
             faces_model: init.faces_model,
             onnx_runtime: init.onnx_runtime,
             ai_loupe: init.ai_loupe,
             lensfun: init.lensfun,
             extensions: ExtensionsHost::inert(),
             extensions_told: ExtensionsTold::default(),
+            filter_notices: Vec::new(),
+            filters_render_gen: 0,
             updates: init.updates,
             preview_builds: init.preview_builds,
             editable_builds: EditableBuilds::default(),

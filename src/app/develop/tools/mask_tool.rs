@@ -212,12 +212,17 @@ pub(in crate::app) struct MaskTool {
 /// [`BOX_SOURCE_EDGE`], the identity of its active AI Denoise source, and a
 /// renderer keeping its stages between boxes. A render of the whole photo
 /// instead takes seconds on the UI thread.
+/// Cache keys for Infrared and AI Film Dust Removal on a [`BoxSource`].
+type DustKeys = (
+    Option<u32>,
+    Option<crate::develop::retouch::film_dust::ApplyKey>,
+);
+
 struct BoxSource {
     photo: std::sync::Weak<crate::camera_data::CameraImage>,
     ai: Option<std::sync::Weak<crate::camera_data::CameraImage>>,
-    /// The Infrared Dust Removal `reduced` was healed by
-    /// ([`crate::develop::retouch::infrared::applies`]).
-    dust: Option<u32>,
+    /// The Infrared and AI Film Dust Removal `reduced` was healed by.
+    dust: DustKeys,
     reduced: crate::camera_data::CameraImage,
     renderer: crate::develop::PreviewRenderer,
 }
@@ -1557,20 +1562,42 @@ impl Editor {
         &mut self,
         im: &Arc<crate::camera_data::CameraImage>,
         recipe: &mut crate::model::recipe::Recipe,
-    ) -> Result<(Arc<crate::camera_data::CameraImage>, Option<u32>), SampleDeferred> {
-        use crate::develop::retouch::infrared::{Source, applies, source_now};
-        let dust = applies(im, &recipe.infrared_dust);
-        let source = match source_now(im, &recipe.infrared_dust) {
-            Source::AsIs => im.clone(),
-            Source::Ready(healed) => healed,
-            Source::Pending => {
+    ) -> Result<(Arc<crate::camera_data::CameraImage>, DustKeys), SampleDeferred> {
+        use crate::develop::retouch::{film_dust, infrared};
+        let ir_dust_setting = recipe.infrared_dust.clone();
+        let ir_dust = infrared::applies(im, &ir_dust_setting);
+        let source = match infrared::source_now(im, &ir_dust_setting) {
+            infrared::Source::AsIs => im.clone(),
+            infrared::Source::Ready(healed) => healed,
+            infrared::Source::Pending => {
                 self.core.messages.warn(DUST_PENDING);
-                self.heal_infrared_dust(im, &recipe.infrared_dust);
+                self.heal_infrared_dust(im, &ir_dust_setting);
                 return Err(SampleDeferred);
             }
         };
         recipe.infrared_dust = Default::default();
-        Ok((source, dust))
+        let ai_dust = film_dust::applies(im, &recipe.film_dust);
+        let source = match film_dust::source_now(im, &source, &recipe.film_dust, ir_dust) {
+            film_dust::Source::AsIs => source,
+            film_dust::Source::Ready(healed) => healed,
+            film_dust::Source::Pending => {
+                // A heal that failed (a dust map missing or damaged) fails again:
+                // say why and don't start another.
+                let failed = self
+                    .film_dust_heal_error(im, &ir_dust_setting, &recipe.film_dust)
+                    .map(str::to_string);
+                match failed {
+                    Some(why) => self.core.messages.warn(why),
+                    None => {
+                        self.core.messages.warn(DUST_PENDING);
+                        self.heal_film_dust(im, &ir_dust_setting, &recipe.film_dust, None);
+                    }
+                }
+                return Err(SampleDeferred);
+            }
+        };
+        recipe.film_dust = Default::default();
+        Ok((source, (ir_dust, ai_dust)))
     }
     /// The recipe ranges select from: the edit without its masks, sharpening or
     /// the SDR rendition's sliders, as the renderer weighs range masks.
@@ -1596,10 +1623,38 @@ impl Editor {
         if recipe.validate().is_err() {
             return Ok(Vec::new());
         }
+        let healing = crate::model::recipe::Recipe {
+            infrared_dust: recipe.infrared_dust.clone(),
+            film_dust: recipe.film_dust.clone(),
+            ..Default::default()
+        };
         let (base, dust) = self.range_source(&im, &mut recipe)?;
-        let ai = self
+        // AI Denoise's blend takes its pixels from its source, so the dust healed
+        // on the photo is healed on the source too, as a render heals it. Like
+        // the photo's, that heal is never run on this thread.
+        let ai = match self
             .shown_ai_source(&im, &recipe.ai_denoise)
-            .filter(|a| a.fits(&im));
+            .filter(|a| a.fits(&im))
+        {
+            Some(ai) => match ai.healed_now(&im, &healing) {
+                Some(healed) => Some(healed),
+                None => {
+                    let (ir_dust, film_dust) = (&healing.infrared_dust, &healing.film_dust);
+                    let failed = self
+                        .film_dust_heal_error(&im, ir_dust, film_dust)
+                        .map(str::to_string);
+                    match failed {
+                        Some(why) => self.core.messages.warn(why),
+                        None => {
+                            self.core.messages.warn(DUST_PENDING);
+                            self.heal_film_dust(&im, ir_dust, film_dust, Some(ai));
+                        }
+                    }
+                    return Err(SampleDeferred);
+                }
+            },
+            None => None,
+        };
         let same_ai = |kept: &Option<std::sync::Weak<crate::camera_data::CameraImage>>| match (
             kept.as_ref(),
             ai.as_ref(),
@@ -1619,9 +1674,19 @@ impl Editor {
             let mut renderer = crate::develop::PreviewRenderer::default();
             renderer.set_ai(ai.as_ref().map(|a| a.reduced(BOX_SOURCE_EDGE)));
             let mut reduced = crate::develop::preview(&base, BOX_SOURCE_EDGE);
-            if dust.is_some() {
+            if dust.0.is_some() || dust.1.is_some() {
                 // Healed already: a copy at the photo's size would heal again.
                 reduced.infrared = Default::default();
+            }
+            // A healed image (another image than the photo) is made of recovered
+            // pixels and says so, and its reduced copy is as recovered: the
+            // render below must not rebuild a RAW's highlights on pixels that
+            // have them already. The photo itself, handed over when nothing was
+            // healed, is recovered by the render as before.
+            let recovered_already = !Arc::ptr_eq(&base, &im) && base.recovered.get().is_some();
+            if recovered_already {
+                reduced.pixels.share();
+                let _ = reduced.recovered.set(Arc::new(reduced.clone()));
             }
             *kept = Some(BoxSource {
                 photo: Arc::downgrade(&im),
@@ -2560,6 +2625,7 @@ impl Editor {
                     if let Some(mask) = r.masks.get_mut(i) {
                         mask.amount = 1.;
                         mask.adjust = LocalAdjust::default();
+                        mask.filters.clear();
                     }
                 });
             }
@@ -3748,7 +3814,70 @@ impl Editor {
         );
         ui.add_space(space::M);
 
-        let a = &mut mask.adjust;
+        let filter_host = self.core.extensions.filters.clone();
+        let filter_notices = self.core.filter_notices.clone();
+        let palette = theme::palette(ui.ctx());
+        let filters_shown = filter_host
+            .has_any_enabled_for(rawmakase_extensions::protocol::manifest::FilterScope::Mask)
+            || draft
+                .masks
+                .get(m)
+                .is_some_and(|mask| !mask.filters.is_empty());
+        let has_mask_filters_before = draft
+            .masks
+            .get(m)
+            .is_some_and(|mask| !mask.filters.is_empty());
+        if filters_shown
+            && has_mask_filters_before
+            && widgets::solo_mode_active(ui)
+            && LOCAL_GROUPS
+                .iter()
+                .any(|group| widgets::section_is_open(ui, group.key))
+        {
+            widgets::set_section_open_explicit(
+                ui,
+                crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY,
+                false,
+            );
+        }
+        let mut enable_ext = None;
+        let mut prev_open = false;
+        if filters_shown {
+            let outcome = crate::app::develop::panels::inspector::show_mask_filters(
+                ui,
+                &mut step,
+                m,
+                &mut draft,
+                &filter_host,
+                &filter_notices,
+                &palette,
+            );
+            prev_open = outcome.open;
+            if outcome.close_other_groups {
+                let has_mask_filters = draft
+                    .masks
+                    .get(m)
+                    .is_some_and(|mask| !mask.filters.is_empty());
+                close_other_local_groups(
+                    ui,
+                    crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY,
+                    true,
+                    has_mask_filters,
+                );
+            }
+            if let Some(crate::app::develop::panels::inspector::FilterUiAction::EnableExtension(
+                ext_id,
+            )) = outcome.action
+            {
+                enable_ext = Some(ext_id);
+            }
+        }
+
+        let has_mask_filters = draft
+            .masks
+            .get(m)
+            .is_some_and(|mask| !mask.filters.is_empty());
+        let a = &mut draft.masks[m].adjust;
         // If Slider Keys moved a slider in a folded subsection, open that
         // subsection so the active slider is visible (respecting Solo Mode).
         if let Some(id) = reveal
@@ -3757,12 +3886,11 @@ impl Editor {
         {
             widgets::set_section_open(ui, group.key, true);
             if widgets::solo_mode_active(ui) {
-                close_other_local_groups(ui, group.key);
+                close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
             }
         }
-        let mut prev_open = false;
         for (g, group) in LOCAL_GROUPS.iter().enumerate() {
-            if g > 0 {
+            if g > 0 || filters_shown {
                 ui.add_space(if prev_open { space::M } else { space::XS });
             }
             let mut open = widgets::section_is_open(ui, group.key);
@@ -3770,7 +3898,14 @@ impl Editor {
                 .sliders
                 .iter()
                 .any(|&id| id.value_mut(a).abs() > f32::EPSILON);
-            let reset_clicked = adjustment_group_header(ui, group, &mut open, edited);
+            let reset_clicked = adjustment_group_header(
+                ui,
+                group,
+                &mut open,
+                edited,
+                filters_shown,
+                has_mask_filters,
+            );
             if reset_clicked {
                 for &id in group.sliders {
                     *id.value_mut(a) = 0.;
@@ -3811,6 +3946,9 @@ impl Editor {
                 draft,
             );
         }
+        if let Some(ext_id) = enable_ext {
+            self.set_extension_enabled(&ext_id, true);
+        }
     }
 }
 /// What a click in the mask list asks for, done once the list is drawn.
@@ -3849,9 +3987,11 @@ fn mask_adjustment_rule(ui: &mut egui::Ui) -> Rect {
 fn part_has_settings(part: &MaskComponent) -> bool {
     !matches!(part.shape, MaskShape::Linear { .. })
 }
-/// Whether `mask` has any non-default adjustment sliders or amount to reset.
+/// Whether `mask` has any non-default adjustment sliders, amount, or extension filters to reset.
 fn mask_has_edits(mask: &MaskGroup) -> bool {
-    (mask.amount - 1.).abs() > f32::EPSILON || mask.adjust != LocalAdjust::default()
+    (mask.amount - 1.).abs() > f32::EPSILON
+        || mask.adjust != LocalAdjust::default()
+        || !mask.filters.is_empty()
 }
 /// Minimum height of the scrollable adjustments pane before the drawer unpins
 /// and scrolls as one column.
@@ -3890,7 +4030,7 @@ fn component_name(k: usize, c: &MaskComponent) -> String {
     row_name(&format!("{op}{kind}"), inverted)
 }
 /// The outline of a control the keyboard is on, as Library's filters draw it.
-pub(super) fn focus_ring(ui: &egui::Ui, rect: Rect, response: &egui::Response) {
+pub(in crate::app) fn focus_ring(ui: &egui::Ui, rect: Rect, response: &egui::Response) {
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect,
@@ -4109,10 +4249,26 @@ const LOCAL_GROUPS: [LocalGroup; 4] = {
     ]
 };
 /// Closes every mask adjustment subsection except `keep`, for Solo Mode.
-fn close_other_local_groups(ui: &egui::Ui, keep: &str) {
+/// Only touches `"Mask: Filters"` when that subsection is actually shown; on
+/// empty masks, only clears any explicit expansion so Solo Mode does not
+/// pollute `collapsed` and defeat the non-empty-open default on filtered masks.
+fn close_other_local_groups(
+    ui: &egui::Ui,
+    keep: &str,
+    filters_shown: bool,
+    has_mask_filters: bool,
+) {
     for group in LOCAL_GROUPS {
         if group.key != keep {
             widgets::set_section_open(ui, group.key, false);
+        }
+    }
+    let filters_key = crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY;
+    if filters_shown && keep != filters_key {
+        if has_mask_filters {
+            widgets::set_section_open_explicit(ui, filters_key, false);
+        } else {
+            widgets::clear_section_expanded(ui, filters_key);
         }
     }
 }
@@ -4125,6 +4281,8 @@ fn adjustment_group_header(
     group: &LocalGroup,
     open: &mut bool,
     edited: bool,
+    filters_shown: bool,
+    has_mask_filters: bool,
 ) -> bool {
     let title = group.title;
     let palette = theme::palette(ui.ctx());
@@ -4163,7 +4321,7 @@ fn adjustment_group_header(
                 let next = !solo_on;
                 widgets::set_solo_mode(ui, next);
                 if next {
-                    close_other_local_groups(ui, group.key);
+                    close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
                 }
                 ui.close();
             }
@@ -4173,7 +4331,7 @@ fn adjustment_group_header(
         *open = !*open;
         widgets::set_section_open(ui, group.key, *open);
         if *open && widgets::solo_mode_active(ui) {
-            close_other_local_groups(ui, group.key);
+            close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
         }
     }
     let hovered = toggle.hovered();

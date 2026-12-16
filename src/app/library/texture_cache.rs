@@ -277,7 +277,11 @@ fn prune_region(
 }
 
 /// The texture in `slot` for the region buffer `buf`, uploaded under `name`
-/// with `options` when `buf` is newer.
+/// with `options` when `buf` is newer. The lens's regions come already
+/// shrunk to the GPU's largest texture ([`Regions::request_lens`]); one
+/// larger still is shrunk here
+/// ([`within_texture_limit`](crate::app::view::magnifier::within_texture_limit))
+/// rather than failing to upload.
 fn region_texture<'a>(
     slot: &'a mut Option<(u64, egui::TextureHandle)>,
     ctx: &egui::Context,
@@ -291,8 +295,9 @@ fn region_texture<'a>(
         .is_none_or(|(cached, _)| *cached != generation)
     {
         let pixels = buf.take_pixels()?;
-        let handle = upload_rgb(ctx, name.to_owned(), buf.usize_size(), &pixels, options);
-        *slot = Some((generation, handle));
+        let image = egui::ColorImage::from_rgb(buf.usize_size(), &pixels);
+        let image = crate::app::view::magnifier::within_texture_limit(ctx, image);
+        *slot = Some((generation, ctx.load_texture(name, image, options)));
     }
     slot.as_ref().map(|(_, t)| t)
 }

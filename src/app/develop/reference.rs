@@ -585,11 +585,9 @@ impl Editor {
     fn reference_panel_ui(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
         let whole = ui.max_rect();
-        ui.painter().rect_filled(
-            whole,
-            0.,
-            crate::app::view::backdrop::fill(self.view.backdrop, &palette),
-        );
+        let backdrop = crate::app::view::backdrop::fill(self.view.backdrop, &palette);
+        ui.painter().rect_filled(whole, 0., backdrop);
+        self.view.magnifier.note_backdrop(ui, whole, backdrop);
         let margin = crate::app::shell::workspace::PHOTO_MARGIN;
         let header = Rect::from_min_max(
             Pos2::new(whole.left() + margin, whole.top() + margin),

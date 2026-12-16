@@ -32,11 +32,12 @@ impl Editor {
         let library = self.core.library.as_ref()?;
         let path = library.photo(photo)?.path.clone();
         let record = library.session.catalog().edit_record(photo).ok()?;
-        let identity = crate::app::library::preview_build::identity(
+        let identity = crate::app::library::preview_build::preview_identity(
             &record,
             self.core.raw_defaults(),
             self.core.profile_library(),
             self.core.session.demosaic,
+            &self.core.extensions.filters,
         );
         Some((path, record, identity))
     }

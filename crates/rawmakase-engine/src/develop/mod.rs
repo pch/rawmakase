@@ -19,6 +19,9 @@ pub mod draft;
 use crate::color::curve;
 pub mod effects;
 mod export_image;
+pub mod filters;
+#[cfg(test)]
+mod filters_tests;
 mod geometry;
 pub mod gpu;
 pub mod guided;
@@ -52,7 +55,7 @@ pub use export_image::{ExportFormat, ExportImage, ExportPixels};
 pub use gpu::{
     EXPORT_GPU_ENV, ExportBackend, ExportBackendPolicy, ExportBackendStatus, ExportFallbackKind,
 };
-pub use preview_renderer::{PreviewRenderer, render_fitted};
+pub use preview_renderer::{PreviewRenderer, render_fitted, render_fitted_with_filters};
 pub mod quality;
 mod recipe;
 pub mod red_eye;
@@ -76,9 +79,11 @@ pub use negative::{
 };
 pub(crate) use pipeline::{Camera, camera_stage, render_base};
 pub use pipeline::{
-    MeasureCrop, neutral_pick, pick_fringe, preview, render, render_export, render_region,
-    render_with_ai,
+    MeasureCrop, neutral_pick, pick_fringe, preview, render, render_export,
+    render_export_with_filters, render_region, render_with_ai, render_with_filters,
 };
 pub use quality::{
-    check_hdr_master, render_hdr, render_hdr_preview, render_hdr_region, threshold_master,
+    check_hdr_master, render_hdr, render_hdr_preview, render_hdr_preview_with_filters,
+    render_hdr_region, render_hdr_region_with_filters, render_hdr_with_filters, threshold_master,
+    threshold_master_with_filters,
 };

@@ -1320,7 +1320,7 @@ impl<
                     let (id, path) = (lens.id, lens.path.clone());
                     let source = lens.source.clone();
                     pane.regions
-                        .request_lens(id, &path, &source, [0.5, 0.5], [1, 1]);
+                        .request_lens(id, &path, &source, [0.5, 0.5], [1, 1], usize::MAX);
                 }
             }
         }
@@ -1421,7 +1421,9 @@ impl<
             let mark = source.stand_in.map(|s| {
                 CameraMark::new(egui::Id::new(("magnifier-camera", i)), full, s.dimensions)
             });
-            pane.regions.request_lens(id, &path, &read, centre, [w, h]);
+            let largest = ui.ctx().input(|i| i.max_texture_side);
+            pane.regions
+                .request_lens(id, &path, &read, centre, [w, h], largest);
             lib_ui.gpu.prune_compare_zoom(i, &pane.regions);
             let [fw, fh] = full.map(|v| v as f32);
             let reads = pane.regions.reads(id, &path, &read);

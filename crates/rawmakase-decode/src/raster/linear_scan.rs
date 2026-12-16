@@ -7,7 +7,19 @@
 //! Only the file's top-level facts count. SilverFast also embeds a snapshot of its
 //! scan settings (`OriginalScanFrame`), which contradicts the file it is in (8 bits,
 //! no HDR and an output gamma of 2.2 inside 16-bit HDR scans), so it is never read.
+use std::fs::File;
 use std::path::Path;
+
+/// `file` again from its start, for the next reader of it. The handle is the same
+/// open file, with one position: its readers take turns, each from the start. A
+/// file read this way stays the one that was opened, whatever is done to its path
+/// meanwhile.
+pub(crate) fn again(file: &File) -> Option<File> {
+    use std::io::Seek;
+    let mut file = file.try_clone().ok()?;
+    file.rewind().ok()?;
+    Some(file)
+}
 
 /// SilverFast's XMP namespace.
 const LSI: &str = "LSI/";
@@ -17,6 +29,33 @@ const XMP_LIMIT: u64 = 1 << 20;
 /// The longest `Software` read, in bytes: SilverFast's is about 40.
 const SOFTWARE_LIMIT: u64 = 1024;
 
+/// What the first page of a SilverFast TIFF/DNG without an ICC profile declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScanFacts {
+    pub(crate) software: String,
+    pub(crate) linear: bool,
+    pub(crate) negative: Option<bool>,
+}
+
+/// Top-level SilverFast facts of `file` when its `Software` names SilverFast and
+/// it carries no ICC profile tag; `None` otherwise.
+pub(crate) fn scan_facts(file: &File) -> Option<ScanFacts> {
+    let (software, xmp) = tags(file)?;
+    if !software.trim_start().starts_with("SilverFast") {
+        return None;
+    }
+    let negative = lsi_attribute(&xmp, "Negative").and_then(|v| match v.as_str() {
+        "Yes" => Some(true),
+        "No" => Some(false),
+        _ => None,
+    });
+    Some(ScanFacts {
+        software,
+        linear: declares_linear(&xmp),
+        negative,
+    })
+}
+
 /// Whether the TIFF at `path` is a scan SilverFast wrote and declares linear: its
 /// `Software` names SilverFast and its XMP's `LSI/` facts say an HDR scan at gamma 1
 /// (and its maker notes, when they give a gamma, 1 too). A file that isn't a TIFF,
@@ -24,32 +63,36 @@ const SOFTWARE_LIMIT: u64 = 1024;
 /// profile tag at all (even one whose bytes don't read: the file says the profile
 /// describes its samples) isn't one. Its depth and colour are the caller's to check.
 pub(super) fn declared(path: &Path) -> bool {
-    let Some((software, xmp)) = tags(path) else {
-        return false;
-    };
-    software.trim_start().starts_with("SilverFast") && declares_linear(&xmp)
+    File::open(path)
+        .ok()
+        .and_then(|file| scan_facts(&file))
+        .is_some_and(|f| f.linear)
 }
 
-/// The first page's `Software` and XMP of the TIFF at `path`, each only when its
+/// The first page's `Software` and XMP of the TIFF in `file`, each only when its
 /// size, read from its entry, is within its limit; `None` too for a page with an ICC
 /// profile tag.
-fn tags(path: &Path) -> Option<(String, Vec<u8>)> {
+fn tags(file: &File) -> Option<(String, Vec<u8>)> {
     use std::io::Read;
     use tiff::tags::Tag;
-    let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let mut magic = [0u8; 4];
-    file.read_exact(&mut magic).ok()?;
+    again(file)?.read_exact(&mut magic).ok()?;
     if ![*b"II*\0", *b"MM\0*", *b"II+\0", *b"MM\0+"].contains(&magic) {
         return None;
     }
     // Read from the entry table itself: `tiff` drops an entry of a field type it
     // doesn't know from the directory it reads, so a malformed profile tag would
     // pass unseen.
-    if lists_tag(path, Tag::IccProfile.to_u16()) != Some(false) {
+    if lists_tag(file, Tag::IccProfile.to_u16()) != Some(false) {
         return None;
     }
-    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let mut tiff = tiff::decoder::Decoder::new(file).ok()?;
+    let reader = std::io::BufReader::new(again(file)?);
+    // `tiff` opens the first page as an image and refuses one it can't decode: a
+    // DNG whose IFD0 is the LinearRaw image itself, a photometric interpretation
+    // it has no name for. Its two tags are then read from the entry table.
+    let Ok(mut tiff) = tiff::decoder::Decoder::new(reader) else {
+        return tags_from_entries(file);
+    };
     let mut page = tiff.image_ifd();
     if page.find_entry(Tag::IccProfile).is_some() {
         return None;
@@ -73,12 +116,34 @@ fn tags(path: &Path) -> Option<(String, Vec<u8>)> {
     Some((software, xmp))
 }
 
-/// Whether the first page's entry table of the TIFF at `path` lists `tag`, whatever
+/// [`tags`] read from the first directory's entry table of a classic TIFF, without
+/// opening its image: the same two tags, of the same types, within the same
+/// limits. The caller has refused a page with an ICC profile tag already.
+fn tags_from_entries(file: &File) -> Option<(String, Vec<u8>)> {
+    use rawmakase_model::tiff::{Tiff, kind};
+    const SOFTWARE: u16 = 305;
+    const XMP: u16 = 700;
+    let mut tiff = Tiff::open(again(file)?, 0)?;
+    let first = tiff.first;
+    let ifd = tiff.ifd(first)?;
+    let software = ifd
+        .get(&SOFTWARE)
+        .filter(|e| e.kind == kind::ASCII && u64::from(e.count) <= SOFTWARE_LIMIT)?;
+    let xmp = ifd.get(&XMP).filter(|e| {
+        matches!(e.kind, kind::BYTE | kind::UNDEFINED) && u64::from(e.count) <= XMP_LIMIT
+    })?;
+    let software = tiff.raw(software)?;
+    let software = String::from_utf8(software).ok()?;
+    let xmp = tiff.raw(xmp)?;
+    Some((software.trim_end_matches('\0').to_string(), xmp))
+}
+
+/// Whether the first page's entry table of the TIFF in `file` lists `tag`, whatever
 /// its field type; `None` when the table can't be read, or is longer than a page's
 /// can be. Classic TIFF and BigTIFF, in either byte order.
-fn lists_tag(path: &Path, tag: u16) -> Option<bool> {
+fn lists_tag(file: &File, tag: u16) -> Option<bool> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut file = std::io::BufReader::new(again(file)?);
     let mut head = [0u8; 16];
     file.read_exact(&mut head[..8]).ok()?;
     let little = match &head[..2] {
@@ -146,6 +211,21 @@ fn lists_tag(path: &Path, tag: u16) -> Option<bool> {
     Some(false)
 }
 
+/// The value of the image's top-level `LSI/` property `name`, trimmed; `None` when
+/// absent or contradicted.
+fn lsi_attribute(packet: &[u8], name: &str) -> Option<String> {
+    let mut fact = Fact::Absent;
+    for (n, v) in lsi_properties(packet)? {
+        if n == name {
+            fact.give(&v);
+        }
+    }
+    match fact {
+        Fact::Given(v) => Some(v),
+        _ => None,
+    }
+}
+
 /// Whether the XMP `packet` declares an HDR scan's linear samples: its image's
 /// `LSI/` properties `HDRScan` is `Yes` and `Gamma` is 1, and `GammaMakernotes`, if
 /// given, is 1 too. A property given twice must say the same each time; a packet
@@ -154,34 +234,40 @@ fn lists_tag(path: &Path, tag: u16) -> Option<bool> {
 /// of plain text. That `rdf:RDF` is the packet's root or the root `x:xmpmeta`
 /// wrapper's child; one nested anywhere else (inside a property) is not the image's.
 fn declares_linear(packet: &[u8]) -> bool {
-    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
-    let Ok(text) = std::str::from_utf8(packet) else {
-        return false;
-    };
-    let Ok(doc) = roxmltree::Document::parse(text.trim_end_matches('\0')) else {
-        return false;
-    };
-    const META: &str = "adobe:ns:meta/";
-    let root = doc.root_element();
-    let rdf = match root.has_tag_name((RDF, "RDF")) {
-        true => Some(root),
-        // Early XMP wrote `x:xapmeta`.
-        false if root.has_tag_name((META, "xmpmeta")) || root.has_tag_name((META, "xapmeta")) => {
-            root.children().find(|n| n.has_tag_name((RDF, "RDF")))
-        }
-        false => None,
-    };
-    let Some(rdf) = rdf else {
+    let Some(properties) = lsi_properties(packet) else {
         return false;
     };
     let mut facts = Facts::default();
+    for (name, value) in &properties {
+        facts.give(name, value);
+    }
+    facts.linear()
+}
+
+/// Top-level `LSI/` properties of `packet` under `rdf:RDF` (bare or child of
+/// `x:xmpmeta` / `x:xapmeta`), as attributes or plain-text elements.
+fn lsi_properties(packet: &[u8]) -> Option<Vec<(String, String)>> {
+    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    const META: &str = "adobe:ns:meta/";
+    let text = std::str::from_utf8(packet).ok()?;
+    let doc = roxmltree::Document::parse(text.trim_end_matches('\0')).ok()?;
+    let root = doc.root_element();
+    let rdf = match root.has_tag_name((RDF, "RDF")) {
+        true => root,
+        // Early XMP wrote `x:xapmeta`.
+        false if root.has_tag_name((META, "xmpmeta")) || root.has_tag_name((META, "xapmeta")) => {
+            root.children().find(|n| n.has_tag_name((RDF, "RDF")))?
+        }
+        false => return None,
+    };
+    let mut out = Vec::new();
     for description in rdf
         .children()
         .filter(|n| n.has_tag_name((RDF, "Description")))
     {
         for a in description.attributes() {
             if a.namespace() == Some(LSI) {
-                facts.give(a.name(), a.value());
+                out.push((a.name().to_owned(), a.value().to_owned()));
             }
         }
         for property in description.children().filter(|n| n.is_element()) {
@@ -200,10 +286,10 @@ fn declares_linear(packet: &[u8]) -> bool {
                     .collect(),
                 false => String::new(),
             };
-            facts.give(name.name(), &value);
+            out.push((name.name().to_owned(), value));
         }
     }
-    facts.linear()
+    Some(out)
 }
 
 /// The `LSI/` properties the declaration is made of, as given.
