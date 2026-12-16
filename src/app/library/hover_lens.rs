@@ -246,7 +246,6 @@ pub(super) struct Shown {
     pub(super) at: Rect,
     /// The photo's zoom, in screen pixels per pixel of the image read, as the
     /// magnifier's level counts it.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) scale: f32,
     /// Whether it shows the camera's preview rather than the edit.
     #[cfg_attr(not(test), expect(dead_code))]
@@ -466,7 +465,7 @@ impl<
         let room = lens.room.take().filter(|(p, _)| *p == pass);
         let withheld = lens.withheld == Some(pass);
         let area = lens.area.take().filter(|(p, _, _)| *p == pass && !withheld);
-        let table: Vec<Table> = std::mem::take(&mut lens.table)
+        let mut table: Vec<Table> = std::mem::take(&mut lens.table)
             .into_iter()
             .filter(|(p, _)| *p == pass)
             .map(|(_, item)| item)
@@ -517,6 +516,10 @@ impl<
                     camera: false,
                 });
                 self.ui.hover_lens.target = Some(target);
+                self.ui.hover_lens.table = std::mem::take(&mut table)
+                    .into_iter()
+                    .map(|t| (pass, t))
+                    .collect();
                 true
             }
             Some(target) => self.hover_lens_over(ui, magnifier, target, &table),
@@ -827,18 +830,37 @@ impl<
         self.parked_target(ui.ctx().cumulative_pass_nr())
             .is_some_and(|t| t.id != open)
     }
-    /// Where the filmstrip draws `open`, the photo Develop holds, and the
-    /// part of it in view, while the pointer is on it this pass and the lens
-    /// that follows the pointer is left to Develop to draw
-    /// ([`Self::hover_lens_ui`]'s `live`).
+    /// Where the filmstrip draws `open`, the photo Develop holds, the part of
+    /// it in view, and the filmstrip table drawn this pass, while the pointer
+    /// is on it and the lens that follows the pointer is left to Develop to
+    /// draw ([`Self::hover_lens_ui`]'s `live`).
     pub(in crate::app) fn hover_lens_live(
-        &self,
+        &mut self,
         ui: &egui::Ui,
         open: PhotoId,
-    ) -> Option<[Rect; 2]> {
-        self.parked_target(ui.ctx().cumulative_pass_nr())
+    ) -> Option<(Rect, Rect, Vec<Table>)> {
+        let pass = ui.ctx().cumulative_pass_nr();
+        let [at, view] = self
+            .parked_target(pass)
             .filter(|t| t.id == open && self.ui.hover_lens.over(open))
-            .map(|t| [t.at, t.view])
+            .map(|t| [t.at, t.view])?;
+        let table = std::mem::take(&mut self.ui.hover_lens.table)
+            .into_iter()
+            .filter(|(p, _)| *p == pass)
+            .map(|(_, item)| item)
+            .collect();
+        Some((at, view, table))
+    }
+    /// Records the view scale and table zoom of the live lens Develop drew
+    /// over the open photo in the filmstrip, so the table between photos keeps
+    /// that zoom.
+    pub(in crate::app) fn note_hover_lens_live_zoom(&mut self, scale: f32, zoom: f32) {
+        let lens = &mut self.ui.hover_lens;
+        lens.scale = Some(scale);
+        lens.zoom = Some(zoom).filter(|z| z.is_finite());
+        if let Some(shown) = &mut lens.shown {
+            shown.scale = scale;
+        }
     }
     /// The photo the pointer was over when the lens was last drawn.
     #[cfg(test)]

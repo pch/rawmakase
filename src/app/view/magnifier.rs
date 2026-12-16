@@ -3194,7 +3194,7 @@ impl Editor {
             }
         }
         self.take_library_messages();
-        let (Some([at, view]), Some(mut info)) = (shown, live) else {
+        let (Some((at, view, table)), Some(mut info)) = (shown, live) else {
             return;
         };
         let ppp = ui.ctx().pixels_per_point();
@@ -3213,7 +3213,15 @@ impl Editor {
         else {
             return;
         };
-        self.render_and_paint_lens(ui, &placed, &info, ppp);
+        if let Some(zoom) = self.render_and_paint_lens_with(ui, &placed, &info, ppp, Some(&table))
+            && let (Some(core), Some(lib_ui)) = (
+                self.core.library.as_deref_mut(),
+                self.library_ui.as_deref_mut(),
+            )
+        {
+            crate::app::library::LibraryHost { core, ui: lib_ui }
+                .note_hover_lens_live_zoom(info.scale, zoom);
+        }
     }
     /// The edit of the photo open, as it stands, for the lens over its
     /// thumbnail in the filmstrip: what the thumbnail shows, whatever the
@@ -3948,10 +3956,21 @@ impl Editor {
         info: &DevelopPaneInfo,
         ppp: f32,
     ) {
+        self.render_and_paint_lens_with(ui, placed, info, ppp, None);
+    }
+    /// Schedules the magnifier render for `placed` over `info` and paints the
+    /// lens, over `table` when given (returning the table zoom for the gap
+    /// between thumbnails).
+    fn render_and_paint_lens_with(
+        &mut self,
+        ui: &egui::Ui,
+        placed: &Placed,
+        info: &DevelopPaneInfo,
+        ppp: f32,
+        table: Option<&[Table]>,
+    ) -> Option<f32> {
         let level = self.view.magnifier.level_of(placed, info.scale);
-        let Some(lens) = placed.lens_on_table(info.rect, info.size, level, ppp) else {
-            return;
-        };
+        let lens = placed.lens_on_table(info.rect, info.size, level, ppp)?;
         // The lens that follows the pointer shows only what its pane shows:
         // in the gap between Side by Side's sides, the backdrop rather than
         // pixels both panes cut off. The parked loupe shows the photo around
@@ -3975,7 +3994,20 @@ impl Editor {
             .as_ref()
             .zip(magnifier.shown)
             .map(|(t, r)| (t.id(), r.map(|v| v as f32)));
-        paint_lens(ui, &lens, sharp, info.fitted, info.size);
+        match table {
+            Some(table) => {
+                let [w, h] = info.size.map(|v| v as f32);
+                let fitted = info.fitted.map(|t| (t, [0., 0., w, h]));
+                Some(paint_lens_on_table(
+                    ui, &lens, sharp, fitted, info.size, None, info.rect, info.rect, info.clip,
+                    table,
+                ))
+            }
+            None => {
+                paint_lens(ui, &lens, sharp, info.fitted, info.size);
+                None
+            }
+        }
     }
     /// Drops any pending or cached magnifier render that belonged to the
     /// Reference panel so a closed, replaced, or removed reference photo is
@@ -8433,9 +8465,14 @@ mod tests {
     /// Draws Develop's filmstrip and its magnifier, then the photo, with the
     /// pointer at `pos`, twice: the strip notes the photo under the pointer
     /// as it draws it.
-    fn hover_the_strip(ctx: &egui::Context, editor: &mut Editor, pos: Pos2) {
+    fn hover_the_strip(
+        ctx: &egui::Context,
+        editor: &mut Editor,
+        pos: Pos2,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut shapes = Vec::new();
         for _ in 0..2 {
-            ctx.run_ui(
+            let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 600.))),
                     events: vec![egui::Event::PointerMoved(pos)],
@@ -8451,10 +8488,11 @@ mod tests {
                         editor.reference_and_viewport_ui(ui);
                     });
                 },
-            )
-            .textures_delta
-            .clear();
+            );
+            out.textures_delta.clear();
+            shapes = out.shapes;
         }
+        shapes
     }
 
     #[test]
@@ -8463,7 +8501,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (mut editor, id) = developing_from_the_strip(&ctx, dir.path(), [400, 300]);
         editor.preview.magnifier.clear();
-        hover_the_strip(&ctx, &mut editor, Pos2::new(70., 545.));
+        let shapes = hover_the_strip(&ctx, &mut editor, Pos2::new(70., 545.));
 
         let (hovered, reads) = {
             let lib = editor.library_host().expect("library");
@@ -8488,6 +8526,60 @@ mod tests {
         ));
         assert_eq!(editor.preview.magnifier.source, Some(DevelopPane::After));
         assert!(!reads, "the Library's reader is left alone");
+        // The live filmstrip lens paints over the filmstrip table and records
+        // its view scale, so moving onto the gap beside the thumbnail keeps
+        // the table at that zoom instead of showing a blank sheen glass.
+        let scale = editor
+            .library_host()
+            .expect("library")
+            .hover_magnifier_view()
+            .expect("live filmstrip lens records its scale for the table");
+        assert!(scale > 0., "scale must be positive: {scale}");
+        let (thumb_tex, thumb_rect) = shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(m)
+                    if m.texture_id != egui::TextureId::default() && m.vertices.len() == 4 =>
+                {
+                    let r = s.shape.visual_bounding_rect();
+                    r.contains(Pos2::new(70., 545.))
+                        .then_some((m.texture_id, r))
+                }
+                _ => None,
+            })
+            .next()
+            .expect("test setup: filmstrip thumbnail mesh");
+        assert_ne!(
+            Some(thumb_tex),
+            editor.preview.texture.as_ref().map(|t| t.id()),
+            "test setup: filmstrip thumbnail must use a distinct texture from Develop's preview"
+        );
+        let glass_has_table_photo = |shapes: &[egui::epaint::ClippedShape]| {
+            shapes.iter().any(|s| match &s.shape {
+                egui::Shape::Mesh(m) => m.texture_id == thumb_tex && m.vertices.len() > 4,
+                _ => false,
+            })
+        };
+        assert!(
+            glass_has_table_photo(&shapes),
+            "the live filmstrip lens must paint the filmstrip table beneath it"
+        );
+        // Moving just off the thumbnail into the strip's gap keeps showing the
+        // filmstrip table at the zoom recorded from the live lens.
+        let gap_shapes = hover_the_strip(
+            &ctx,
+            &mut editor,
+            Pos2::new(thumb_rect.right() + 2., thumb_rect.center().y),
+        );
+        assert_eq!(
+            editor.library_host().expect("library").hover_lens_hovered(),
+            None,
+            "test setup: the pointer must be in the filmstrip gap"
+        );
+        assert!(
+            glass_has_table_photo(&gap_shapes),
+            "moving into the filmstrip gap after the live lens must keep showing the table"
+        );
     }
 
     /// The lens over the strip's thumbnail of the photo open frames the
