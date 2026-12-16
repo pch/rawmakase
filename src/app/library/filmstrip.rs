@@ -334,7 +334,7 @@ impl<
         let only_direction =
             std::mem::replace(&mut ui.style_mut().always_scroll_the_only_direction, true);
         self.begin_preview_slot(super::PreviewSlot::Filmstrip);
-        egui::ScrollArea::horizontal()
+        let strip = egui::ScrollArea::horizontal()
             .id_salt(ID)
             .auto_shrink(false)
             .show_viewport(ui, |ui, viewport| {
@@ -381,6 +381,7 @@ impl<
                     }
                 }
             });
+        self.note_lens_area(ui, strip.inner_rect, super::hover_lens::Under::Filmstrip);
         self.commit_preview_slot(super::PreviewSlot::Filmstrip, 0);
         ui.style_mut().always_scroll_the_only_direction = only_direction;
         self.ui.strip.kinetic.end(ui, glide);
@@ -420,8 +421,9 @@ impl<
             mark,
             response.hovered(),
         );
+        let drawn = self.drawn_texture(photo).map(|(t, drawn)| (t.id(), drawn));
         if response.hovered()
-            && let Some(texture) = self.drawn_texture(photo).map(|(t, drawn)| (t.id(), drawn))
+            && let Some(texture) = drawn
         {
             self.hover_target(
                 ui,

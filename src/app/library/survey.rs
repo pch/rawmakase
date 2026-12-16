@@ -169,6 +169,7 @@ impl<
         {
             self.survey_tile(ui, *id, rect, parks);
         }
+        self.note_lens_area(ui, area, super::hover_lens::Under::Survey);
         if parks {
             self.note_parked_room(ui, area);
         }
@@ -250,8 +251,9 @@ impl<
             true,
         );
         let shown = drawn.map(|(at, _, _)| at);
+        // On the pointer's tile, though the × over it, on top, has the hover.
         let close = shown
-            .filter(|_| response.hovered() && self.selection.selected.len() > 1)
+            .filter(|_| response.contains_pointer() && self.selection.selected.len() > 1)
             .map(|at| {
                 Rect::from_center_size(at.right_top() + Vec2::new(-14., 14.), Vec2::splat(20.))
             });
@@ -265,6 +267,9 @@ impl<
             }
             if response.hovered() && !on_close {
                 self.hover_target(ui, &photo, at, (texture, what), under);
+            }
+            if on_close {
+                self.withhold_hover_lens(ui);
             }
         }
         // The × shows on the hovered photo while more than one is surveyed.
