@@ -444,7 +444,7 @@ pub fn check_hdr_file(r: &super::recipe::Recipe, m: &crate::camera_data::Metadat
             && c.points.last() == Some(&[1., 1.])
             && c.points.iter().all(|p| p[0] == p[1])
     };
-    let refused: [(&str, bool); 15] = [
+    let refused: [(&str, bool); 16] = [
         // The master renders the file's light with Exposure applied first
         // (`quality::hdr_file_scene`); a conversion reading it after would take a
         // brighter Exposure for denser film. The SDR rendition renders it.
@@ -510,6 +510,11 @@ pub fn check_hdr_file(r: &super::recipe::Recipe, m: &crate::camera_data::Metadat
         ),
         ("Heal and Clone", !r.retouch.is_empty()),
         ("Red Eye", !r.red_eye.is_blank()),
+        // A dust map heals the photo's own pixels, not the file's light.
+        (
+            "AI Film Dust Removal",
+            r.film_dust.enabled && r.film_dust.asset.is_some(),
+        ),
         (
             "Masks",
             r.masks
@@ -587,7 +592,7 @@ mod tests {
         fine.hdr.sdr.brightness = 0.1;
         assert!(check_for(&fine, &file).is_ok());
         type Change = fn(&mut super::super::recipe::Recipe);
-        let refusals: [(&str, Change); 8] = [
+        let refusals: [(&str, Change); 9] = [
             ("White balance", |r| r.incremental_temperature = 10.),
             // The master renders the file's light after its Exposure, which a
             // conversion would then read as the scan: Exposure would run backwards.
@@ -602,6 +607,18 @@ mod tests {
             ("Transform", |r| r.transform.vertical = 10.),
             ("Color", |r| r.saturation = 10.),
             ("Presence and Effects", |r| r.effects.clarity = 10.),
+            // Kept on when its negative conversion is turned off.
+            ("AI Film Dust Removal", |r| {
+                r.film_dust.enabled = true;
+                r.film_dust.asset = Some(crate::model::film_dust::FilmDustAsset {
+                    id: "abc".into(),
+                    width: 8,
+                    height: 8,
+                    manifest_sha256: "deadbeef".into(),
+                    within_contract: true,
+                    unknown: Default::default(),
+                })
+            }),
         ];
         for (name, change) in refusals {
             let mut edit = r.clone();

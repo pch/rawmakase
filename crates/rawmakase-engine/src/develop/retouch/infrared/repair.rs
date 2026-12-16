@@ -44,7 +44,7 @@ type Patch = (Vec<(usize, [f32; 3])>, bool);
 
 /// How the values to heal relate to the image's.
 #[derive(Clone, Copy)]
-pub(super) enum Space {
+pub(in crate::develop::retouch) enum Space {
     /// The image's own values (a RAW's camera RGB).
     Own,
     /// A rendered file's pseudo-scene, healed as the file's linear values.
@@ -69,12 +69,12 @@ impl Space {
 /// What healing did, for the overlay and the timings: how many regions took a
 /// donor's texture (in any of their pieces) and how many the membrane alone filled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Counts {
-    pub(super) donor: usize,
-    pub(super) diffused: usize,
+pub(in crate::develop::retouch) struct Counts {
+    pub(in crate::develop::retouch) donor: usize,
+    pub(in crate::develop::retouch) diffused: usize,
     /// Pixels left as scanned: those of a piece whose window found no clean film
     /// within [`MAX_MARGIN`], which the membrane would fill with nothing to meet.
-    pub(super) unhealed: usize,
+    pub(in crate::develop::retouch) unhealed: usize,
     /// The most pixels one window held, which bounds what a heal holds at once
     /// with the number of threads healing.
     #[cfg(test)]
@@ -193,7 +193,7 @@ fn margin(bounds: [usize; 4], mask: &[bool], width: usize, height: usize) -> Opt
 /// regions change. `film` marks where a donor may come from, `mask` every defect,
 /// which no donor may cover. Each piece ([`pieces`]) checks `cancel` before it is
 /// healed.
-pub(super) fn heal(
+pub(in crate::develop::retouch) fn heal(
     pixels: &mut [[f32; 3]],
     width: usize,
     mask: &[bool],

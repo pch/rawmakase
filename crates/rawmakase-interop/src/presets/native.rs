@@ -60,8 +60,9 @@ pub fn save_preset(path: &Path, r: &Recipe, m: &Metadata) -> Result<()> {
         )
         .into());
     }
-    // Spot removal is specific to its photo; Lightroom presets never include it.
+    // Spot removal and AI film dust maps are specific to one photo; presets never include them.
     let (mut recipe, local) = r.split_local();
+    recipe.film_dust = Default::default();
     // Auto white balance was estimated for this photo; applied elsewhere its values are
     // just Custom.
     recipe.auto_white_balance = None;
@@ -107,6 +108,10 @@ pub fn load_preset(path: &Path) -> Result<LoadedPreset> {
             .any(crate::model::masks::MaskGroup::has_raster),
         "This preset refers to a photo's selection mask, which a preset cannot hold"
     );
+    anyhow::ensure!(
+        recipe.film_dust.asset.is_none(),
+        "This preset refers to a photo's AI film dust map, which a preset cannot hold"
+    );
     recipe.upright.clear_analysis();
     recipe.validate()?;
     Ok(LoadedPreset {
@@ -135,6 +140,7 @@ pub fn applied_to(
     } = preset;
     preset.retouch = photo.retouch.clone();
     preset.red_eye = photo.red_eye.clone();
+    preset.film_dust = photo.film_dust.clone();
     for panel in [Panel::SpotRemoval, Panel::RedEye] {
         preset.panels.set(panel, photo.panels.state(panel));
     }
@@ -449,5 +455,54 @@ mod tests {
         });
         std::fs::write(&path, value.to_string()).unwrap();
         assert!(load_preset(&path).is_err());
+    }
+
+    #[test]
+    fn presets_strip_reject_and_preserve_film_dust() {
+        use crate::model::film_dust::{FilmDust, FilmDustAsset};
+        let dust = FilmDust {
+            enabled: true,
+            sensitivity: 65.,
+            asset: Some(FilmDustAsset {
+                id: format!("sha256:{}", "e".repeat(64)),
+                width: 320,
+                height: 240,
+                manifest_sha256: "f".repeat(64),
+                within_contract: true,
+                unknown: Default::default(),
+            }),
+            excluded: vec![[0.5, 0.5]],
+            unknown: Default::default(),
+        };
+        let source = Recipe {
+            exposure: 0.5,
+            film_dust: dust.clone(),
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let saved_path = dir.path().join("clean.json");
+        save_preset(&saved_path, &source, &Metadata::default()).unwrap();
+        let loaded = load_preset(&saved_path).unwrap();
+        assert!(loaded.recipe.film_dust.is_default());
+
+        // Applying any preset leaves the target photo's own film dust untouched.
+        let target = Recipe {
+            film_dust: dust.clone(),
+            ..Default::default()
+        };
+        let lensfun = crate::lens::lensfun::installed::Handle::none();
+        let applied = applied_to(loaded, &target, &Metadata::default(), &lensfun);
+        assert_eq!(applied.exposure, 0.5);
+        assert_eq!(applied.film_dust, dust);
+
+        // A hand-crafted preset carrying a film dust asset is refused on load.
+        let bad_path = dir.path().join("bad-dust.json");
+        let value = serde_json::json!({
+            "schema": crate::model::saved_format::FILM_DUST_SCHEMA,
+            "pipeline": crate::model::saved_format::FILM_DUST_SCHEMA,
+            "recipe": source,
+        });
+        std::fs::write(&bad_path, value.to_string()).unwrap();
+        assert!(load_preset(&bad_path).is_err());
     }
 }

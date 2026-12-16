@@ -7,6 +7,7 @@ pub mod clipping;
 pub mod curve_histogram;
 pub mod document;
 pub mod editing_core;
+pub mod film_dust;
 pub mod gestures;
 pub mod hdr_histogram;
 pub mod hdr_preview;

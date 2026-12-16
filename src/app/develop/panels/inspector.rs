@@ -23,7 +23,7 @@ use panels::transform::GuidedAction;
 
 mod ai_denoise;
 mod lens_profile;
-mod lensfun;
+pub(in crate::app) mod lensfun;
 mod panels;
 mod profile_offer;
 /// What the community profile offer says when a profile can be downloaded, for tests.
