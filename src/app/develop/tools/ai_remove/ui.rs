@@ -268,6 +268,7 @@ impl Editor {
             "AI Retouch (experimental) comes as an extension, with your own API key",
         );
         if ui.small_button("Preferences > Extensions…").clicked() {
+            self.extension_page.show_browse();
             self.open_preferences(Tab::Extensions);
         }
     }

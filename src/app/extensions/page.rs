@@ -20,8 +20,8 @@ use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{form_row, menu_item, modal_frame, primary_button};
 use eframe::egui::{self, Color32, Sense, Stroke, Vec2};
-use rawmakase_extensions::github;
 use rawmakase_extensions::protocol::manifest::{Files, PanelPlace, Setting, SettingControl};
+use rawmakase_extensions::{github, registry};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -77,15 +77,59 @@ pub(in crate::app) const AVAILABLE: &[Available] = &[Available {
     repository: "https://github.com/pch/rawmakase-ai-retouch",
 }];
 
+/// Top-level tab of Preferences > Extensions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum ExtensionsTab {
+    /// Installed extensions, split into Official and Unofficial.
+    #[default]
+    Installed,
+    /// Official extensions available to install and the unofficial
+    /// (community) extensions directory.
+    Browse,
+}
+
+impl ExtensionsTab {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Installed => "Installed",
+            Self::Browse => "Browse",
+        }
+    }
+}
+
+/// State of the unofficial (community) extensions directory.
+#[derive(Clone, Debug, Default)]
+pub(in crate::app) enum RegistryState {
+    /// Not fetched yet (opening Installed makes no network requests).
+    #[default]
+    Idle,
+    /// Fetch in flight.
+    Loading,
+    /// Loaded, possibly from cache while offline.
+    Loaded(registry::Loaded),
+    /// Fetch failed with no cached copy to fall back on.
+    Failed(String),
+}
+
 /// What the page keeps between frames.
 #[derive(Default)]
 pub(in crate::app) struct Page {
+    /// Top-level view when no individual extension page is open.
+    tab: ExtensionsTab,
     /// The extension whose own page shows in place of the list.
     open: Option<String>,
     /// The part of that page shown.
     section: Section,
-    /// Background work runs; its buttons wait.
+    /// Background install or update check runs; its buttons wait.
     pub busy: bool,
+    /// Background community registry fetch runs.
+    pub registry_busy: bool,
+    /// State of the community (unofficial) registry.
+    pub(in crate::app) registry: RegistryState,
+    /// Search query in Browse > Unofficial.
+    search: String,
+    /// Contribution kind filter in Browse > Unofficial (`None` = all).
+    kind_filter: Option<String>,
     /// A package downloaded from GitHub or chosen as a file, inspected and
     /// waiting for the user to install it.
     pub offer: Option<Offered>,
@@ -233,6 +277,32 @@ impl Page {
     #[cfg(test)]
     pub(in crate::app) fn problems(&self) -> &[String] {
         &self.problems
+    }
+    /// Shows the Browse tab, closing any open extension detail page.
+    pub(in crate::app) fn show_browse(&mut self) {
+        self.open = None;
+        self.tab = ExtensionsTab::Browse;
+    }
+    /// Sets the loaded or failed community registry state directly in tests.
+    #[cfg(test)]
+    pub(in crate::app) fn set_registry(&mut self, state: RegistryState) {
+        self.registry = state;
+        self.registry_busy = false;
+    }
+    /// Sets the Browse search query directly in tests.
+    #[cfg(test)]
+    pub(in crate::app) fn set_search(&mut self, query: impl Into<String>) {
+        self.search = query.into();
+    }
+    /// Sets the Browse contribution filter directly in tests.
+    #[cfg(test)]
+    pub(in crate::app) fn set_kind_filter(&mut self, kind: Option<String>) {
+        self.kind_filter = kind;
+    }
+    /// The active top-level tab.
+    #[cfg(test)]
+    pub(in crate::app) fn tab(&self) -> ExtensionsTab {
+        self.tab
     }
     /// Back from an extension's page to the list.
     pub(in crate::app) fn back(&mut self) {
@@ -404,43 +474,84 @@ impl Editor {
         }
     }
 
-    /// The list: Check for Updates and Add Extension over a table of the
-    /// extensions, and developer mode under it.
+    /// The top-level Extensions view: Installed | Browse tabs with action
+    /// buttons, then either the installed tables (Official / Unofficial) or
+    /// the Browse directory (Official / Unofficial).
     fn extension_list(&mut self, ui: &mut egui::Ui) {
         let busy = self.extension_page.busy || self.core.activity.is_busy();
-        let count = self.core.extensions.extensions().len();
+        let tab = self.extension_page.tab;
+        let palette = theme::palette(ui.ctx());
+        let mut chosen_tab = None;
         flush(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.add_extension_menu(ui, busy);
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Check for Updates"))
-                        .clicked()
-                    {
-                        self.check_extension_updates();
+            let row = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::XL;
+                for candidate in [ExtensionsTab::Installed, ExtensionsTab::Browse] {
+                    if tab_item(ui, candidate.title(), candidate == tab) {
+                        chosen_tab = Some(candidate);
                     }
-                    if self.extension_page.busy {
-                        ui.spinner();
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = space::S;
+                    self.add_extension_menu(ui, busy);
+                    match tab {
+                        ExtensionsTab::Installed => {
+                            if ui
+                                .add_enabled(!busy, egui::Button::new("Check for Updates"))
+                                .clicked()
+                            {
+                                self.check_extension_updates();
+                            }
+                            if self.extension_page.busy {
+                                ui.spinner();
+                            }
+                        }
+                        ExtensionsTab::Browse => {
+                            let refreshing = self.extension_page.registry_busy;
+                            if ui
+                                .add_enabled(!refreshing, egui::Button::new("Refresh"))
+                                .clicked()
+                            {
+                                self.refresh_extension_registry();
+                            }
+                            if self.extension_page.busy || refreshing {
+                                ui.spinner();
+                            }
+                        }
                     }
                 });
             });
+            ui.painter().hline(
+                ui.max_rect().x_range(),
+                row.response.rect.bottom(),
+                Stroke::new(1., palette.tone(Tone::RAISED)),
+            );
         });
-        ui.add_space(space::S);
-        self.extensions_available(ui);
-        group(ui, "Installed");
+        if let Some(next) = chosen_tab {
+            self.extension_page.tab = next;
+        }
+        ui.add_space(space::M);
+        match self.extension_page.tab {
+            ExtensionsTab::Installed => self.extension_installed(ui),
+            ExtensionsTab::Browse => self.extension_browse(ui, busy),
+        }
+    }
+
+    /// Installed extensions, cleanly split into Official (Bundled + Official)
+    /// and Unofficial (community, GitHub, file, developer folder).
+    fn extension_installed(&mut self, ui: &mut egui::Ui) {
+        let count = self.core.extensions.extensions().len();
         if count == 0 {
+            group(ui, "Installed");
             hint(
                 ui,
-                "No extensions yet. Install one from GitHub or from a .rmext file.",
+                "No extensions yet. Open Browse, or install one from GitHub or a .rmext file.",
             );
         } else {
             let access = self.local_access();
-            let rows: Vec<Row> = self
-                .core
-                .extensions
-                .extensions()
-                .iter()
-                .map(|e| Row {
+            let mut official_rows = Vec::new();
+            let mut unofficial_rows = Vec::new();
+            for e in self.core.extensions.extensions() {
+                let row = Row {
                     id: e.id().to_string(),
                     name: e.name().to_string(),
                     description: e.manifest.extension.description.clone().unwrap_or_default(),
@@ -455,23 +566,33 @@ impl Editor {
                     status: Status::of(e, access),
                     why: Status::of(e, access).explain(e, access),
                     enabled: e.enabled(),
-                })
-                .collect();
-            let mut clicked = None;
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.;
-                table_header(ui);
-                let last = rows.len() - 1;
-                for (i, row) in rows.iter().enumerate() {
-                    if let Some(click) = table_row(ui, row, i == last) {
-                        clicked = Some((row, click));
-                    }
+                };
+                if e.origin == Origin::Bundled || official(e) {
+                    official_rows.push(row);
+                } else {
+                    unofficial_rows.push(row);
                 }
-            });
+            }
+            let mut clicked: Option<(String, bool, RowClick)> = None;
+            if !official_rows.is_empty() {
+                group(ui, "Official");
+                if let Some(hit) = extension_table(ui, &official_rows) {
+                    clicked = Some(hit);
+                }
+            }
+            if !unofficial_rows.is_empty() {
+                if !official_rows.is_empty() {
+                    gap(ui);
+                }
+                group(ui, "Unofficial");
+                if let Some(hit) = extension_table(ui, &unofficial_rows) {
+                    clicked = Some(hit);
+                }
+            }
             match clicked {
-                Some((row, RowClick::Open)) => self.extension_page.select(&row.id),
-                Some((row, RowClick::Switch)) => {
-                    self.set_extension_enabled(&row.id, !row.enabled);
+                Some((id, _, RowClick::Open)) => self.extension_page.select(&id),
+                Some((id, enabled, RowClick::Switch)) => {
+                    self.set_extension_enabled(&id, !enabled);
                 }
                 None => {}
             }
@@ -495,6 +616,265 @@ impl Editor {
             }
             hint(ui, "Load extensions from folders, reloaded as they change");
         });
+    }
+
+    /// Browse directory: Official RAWmakase extensions at top, Unofficial
+    /// (community registry) extensions below with search, filter and trust
+    /// notice.
+    fn extension_browse(&mut self, ui: &mut egui::Ui, busy: bool) {
+        if matches!(self.extension_page.registry, RegistryState::Idle)
+            && !self.extension_page.registry_busy
+        {
+            self.refresh_extension_registry();
+        }
+        let palette = theme::palette(ui.ctx());
+
+        // --- Official ---
+        group(ui, "Official");
+        let last_official = AVAILABLE.len().saturating_sub(1);
+        let mut open_id: Option<String> = None;
+        let mut install_target: Option<(String, String)> = None;
+        for (i, available) in AVAILABLE.iter().enumerate() {
+            let installed = self.core.extensions.get(available.id).is_some();
+            match browse_row(
+                ui,
+                BrowseRow {
+                    id: available.id,
+                    name: available.name,
+                    badge: ("Official", false),
+                    meta: "",
+                    summary: available.line,
+                    repository: available.repository,
+                    installed,
+                    install_enabled: !busy,
+                    disabled_reason: None,
+                },
+                i == 0,
+                i == last_official,
+            ) {
+                Some(BrowseAction::Install) => {
+                    install_target =
+                        Some((available.repository.to_string(), available.id.to_string()));
+                }
+                Some(BrowseAction::OpenInstalled) => open_id = Some(available.id.to_string()),
+                Some(BrowseAction::OpenRepo) => {
+                    let _ = crate::platform::web::open(available.repository);
+                }
+                None => {}
+            }
+        }
+        ui.add_space(space::S);
+        hint(
+            ui,
+            "Official extensions are maintained by RAWmakase and installed from their listed \
+             GitHub repositories.",
+        );
+        gap(ui);
+
+        // --- Unofficial (Community) ---
+        group(ui, "Unofficial");
+        let total_w = ui.available_width();
+        let submit_w = 136.;
+        let notice_w = (total_w - submit_w - space::M).max(160.);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = space::M;
+            ui.allocate_ui_with_layout(
+                Vec2::new(notice_w, 0.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_width(notice_w);
+                    ui.label(
+                        egui::RichText::new(
+                            "Built by third parties and not reviewed by RAWmakase. They run with \
+                             your permissions.",
+                        )
+                        .size(text::LABEL)
+                        .color(palette.warning()),
+                    );
+                },
+            );
+            ui.allocate_ui_with_layout(
+                Vec2::new(submit_w, ui.spacing().interact_size.y),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    if ui
+                        .link(
+                            egui::RichText::new("Submit an extension…")
+                                .size(text::LABEL)
+                                .color(palette.tone(Tone::SECONDARY)),
+                        )
+                        .on_hover_text(registry::SUBMIT_URL)
+                        .clicked()
+                    {
+                        let _ = crate::platform::web::open(registry::SUBMIT_URL);
+                    }
+                },
+            );
+        });
+        ui.add_space(space::M);
+
+        // Search + contribution filter row, sharing dropdown height and style.
+        let filter_width = 168.;
+        crate::app::ui::widgets::dropdown_row(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = space::M;
+            let search_width = (ui.available_width() - filter_width - space::M).max(120.);
+            ui.add(
+                crate::app::ui::widgets::dropdown_text_edit(&mut self.extension_page.search)
+                    .hint_text("Search unofficial extensions…")
+                    .desired_width(search_width),
+            );
+            let selected_label = self
+                .extension_page
+                .kind_filter
+                .as_deref()
+                .and_then(|k| {
+                    registry::CONTRIBUTION_KINDS
+                        .iter()
+                        .find_map(|(id, label)| (*id == k).then_some(*label))
+                })
+                .unwrap_or("All types");
+            crate::app::ui::widgets::named_menu(
+                crate::app::ui::widgets::dropdown(ui, "extension-registry-kind")
+                    .width(filter_width)
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                self.extension_page.kind_filter.is_none(),
+                                "All types",
+                            )
+                            .clicked()
+                        {
+                            self.extension_page.kind_filter = None;
+                        }
+                        for (kind, label) in registry::CONTRIBUTION_KINDS {
+                            let selected =
+                                self.extension_page.kind_filter.as_deref() == Some(*kind);
+                            if ui.selectable_label(selected, *label).clicked() {
+                                self.extension_page.kind_filter = Some((*kind).to_string());
+                            }
+                        }
+                    }),
+                "Extension type",
+            );
+        });
+        ui.add_space(space::M);
+
+        let state = self.extension_page.registry.clone();
+        match state {
+            RegistryState::Idle | RegistryState::Loading => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    hint(ui, "Loading community registry…");
+                });
+            }
+            RegistryState::Failed(why) => {
+                let retry_w = 72.;
+                let msg_w = (ui.available_width() - retry_w - space::M).max(160.);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = space::M;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(msg_w, 0.),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_min_width(msg_w);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Couldn't load the community registry: {why}"
+                                ))
+                                .size(text::LABEL)
+                                .color(palette.warning()),
+                            );
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(retry_w, ui.spacing().interact_size.y),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if ui
+                                .add_enabled(
+                                    !self.extension_page.registry_busy,
+                                    egui::Button::new("Retry"),
+                                )
+                                .clicked()
+                            {
+                                self.refresh_extension_registry();
+                            }
+                        },
+                    );
+                });
+            }
+            RegistryState::Loaded(loaded) => {
+                if let Some(reason) = &loaded.offline_reason {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Showing cached list — couldn't reach the registry ({reason})."
+                        ))
+                        .size(text::LABEL)
+                        .color(palette.warning()),
+                    );
+                    ui.add_space(space::S);
+                }
+                let query = self.extension_page.search.clone();
+                let kind = self.extension_page.kind_filter.clone();
+                let filtered: Vec<&registry::Entry> = loaded
+                    .registry
+                    .extensions
+                    .iter()
+                    .filter(|e| e.matches_query(&query))
+                    .filter(|e| kind.as_deref().is_none_or(|k| e.has_contribution(k)))
+                    .collect();
+                if loaded.registry.extensions.is_empty() {
+                    hint(
+                        ui,
+                        "No unofficial extensions are listed in the registry yet.",
+                    );
+                } else if filtered.is_empty() {
+                    hint(ui, "No unofficial extensions match your search.");
+                } else {
+                    let app = self.core.extensions.app_version().clone();
+                    let target = rawmakase_extensions::current_target();
+                    let last = filtered.len() - 1;
+                    for (i, entry) in filtered.iter().enumerate() {
+                        let installed = self.core.extensions.get(&entry.id).is_some();
+                        let compat = entry.compatibility(&app, &target);
+                        let meta = format_entry_meta(entry, &compat);
+                        let reason = compat.reason();
+                        match browse_row(
+                            ui,
+                            BrowseRow {
+                                id: &entry.id,
+                                name: &entry.name,
+                                badge: ("Not reviewed", true),
+                                meta: &meta,
+                                summary: &entry.summary,
+                                repository: &entry.repository,
+                                installed,
+                                install_enabled: !busy && compat.installable(),
+                                disabled_reason: reason.as_deref(),
+                            },
+                            i == 0,
+                            i == last,
+                        ) {
+                            Some(BrowseAction::Install) => {
+                                install_target = Some((entry.repository.clone(), entry.id.clone()));
+                            }
+                            Some(BrowseAction::OpenInstalled) => open_id = Some(entry.id.clone()),
+                            Some(BrowseAction::OpenRepo) => {
+                                let _ = crate::platform::web::open(&entry.repository);
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(id) = open_id {
+            self.extension_page.select(&id);
+        } else if let Some((repo, expected_id)) = install_target {
+            self.inspect_expected_repository(&repo, &expected_id);
+        }
     }
 
     /// Add Extension: from GitHub, from a file and, in developer mode, from
@@ -615,42 +995,6 @@ impl Editor {
         }
     }
 
-    /// The listed extensions not installed yet, each with Install, which
-    /// finds its latest release as Install from GitHub… does and shows it
-    /// for the user to confirm.
-    fn extensions_available(&mut self, ui: &mut egui::Ui) {
-        let missing: Vec<&Available> = AVAILABLE
-            .iter()
-            .filter(|a| self.core.extensions.get(a.id).is_none())
-            .collect();
-        if missing.is_empty() {
-            return;
-        }
-        group(ui, "Available");
-        let busy = self.extension_page.busy || self.core.activity.is_busy();
-        for available in missing {
-            form_row(ui, available.name, |ui| {
-                if ui
-                    .add_enabled(!busy, egui::Button::new("Install…"))
-                    .on_hover_text(available.repository)
-                    .clicked()
-                {
-                    self.extension_page.repository = available.repository.to_string();
-                    self.inspect_repository();
-                }
-                hint(ui, available.line);
-            });
-        }
-        form_row(ui, "", |ui| {
-            hint(
-                ui,
-                "Official extensions, not bundled with RAWmakase: each installs from \
-                 its own repository's GitHub releases.",
-            );
-        });
-        gap(ui);
-    }
-
     fn inspect_repository(&mut self) {
         let Some(store) = self.core.extensions.store().cloned() else {
             return;
@@ -666,6 +1010,58 @@ impl Editor {
                 )
             },
             |why| super::Done::Offered(Err(why)),
+        );
+    }
+
+    /// Downloads and inspects a repository's newest compatible release,
+    /// verifying that its manifest declares `expected_id`.
+    fn inspect_expected_repository(&mut self, repository: &str, expected_id: &str) {
+        let Some(store) = self.core.extensions.store().cloned() else {
+            return;
+        };
+        let app = self.core.extensions.app_version().clone();
+        let url = repository.to_string();
+        let expected_id = expected_id.to_string();
+        self.extension_work(
+            move || {
+                super::Done::Offered(
+                    registry::check_publisher_binding(store.data_dir(), &expected_id, &url)
+                        .and_then(|()| {
+                            github::inspect_expected(
+                                &store,
+                                &github::Https,
+                                &url,
+                                &expected_id,
+                                &app,
+                            )
+                        })
+                        .map(Box::new)
+                        .map_err(|e| e.to_string()),
+                )
+            },
+            |why| super::Done::Offered(Err(why)),
+        );
+    }
+
+    /// Fetches the unofficial (community) extensions directory off the UI
+    /// thread, falling back to its cached copy when offline.
+    fn refresh_extension_registry(&mut self) {
+        let Some(store) = self.core.extensions.store().cloned() else {
+            return;
+        };
+        let data_dir = store.data_dir().to_path_buf();
+        self.extension_page.registry_busy = true;
+        if !matches!(self.extension_page.registry, RegistryState::Loaded(_)) {
+            self.extension_page.registry = RegistryState::Loading;
+        }
+        self.spawn_extension_task(
+            move || {
+                let loaded = registry::url()
+                    .and_then(|url| registry::load(&data_dir, &github::Https, &url))
+                    .map_err(|e| e.to_string());
+                super::Done::RegistryLoaded(loaded)
+            },
+            |why| super::Done::RegistryLoaded(Err(why)),
         );
     }
 
@@ -1945,6 +2341,238 @@ fn table_row(ui: &mut egui::Ui, row: &Row, last: bool) -> Option<RowClick> {
     }
 }
 
+/// Draws a table of installed extensions and returns whichever row was clicked.
+fn extension_table(ui: &mut egui::Ui, rows: &[Row]) -> Option<(String, bool, RowClick)> {
+    let mut clicked = None;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.;
+        table_header(ui);
+        let last = rows.len() - 1;
+        for (i, row) in rows.iter().enumerate() {
+            if let Some(click) = table_row(ui, row, i == last) {
+                clicked = Some((row.id.clone(), row.enabled, click));
+            }
+        }
+    });
+    clicked
+}
+
+/// Metadata line for a community registry entry: compatible version,
+/// contribution kinds, author and license.
+fn format_entry_meta(entry: &registry::Entry, compat: &registry::Compatibility) -> String {
+    let mut parts = Vec::new();
+    if let registry::Compatibility::Compatible { version } = compat {
+        parts.push(version.clone());
+    }
+    if !entry.contributions.is_empty() {
+        let kinds: Vec<&str> = entry
+            .contributions
+            .iter()
+            .map(|k| registry::contribution_label(k))
+            .collect();
+        parts.push(kinds.join(", "));
+    }
+    if !entry.author.trim().is_empty() {
+        parts.push(format!("by {}", entry.author));
+    }
+    if let Some(license) = &entry.license
+        && !license.trim().is_empty()
+    {
+        parts.push(license.clone());
+    }
+    parts.join(" · ")
+}
+
+struct BrowseRow<'a> {
+    id: &'a str,
+    name: &'a str,
+    badge: (&'static str, bool),
+    meta: &'a str,
+    summary: &'a str,
+    repository: &'a str,
+    installed: bool,
+    install_enabled: bool,
+    disabled_reason: Option<&'a str>,
+}
+
+enum BrowseAction {
+    Install,
+    OpenInstalled,
+    OpenRepo,
+}
+
+/// One row in the Browse tab (Official or Unofficial): name, trust badge,
+/// metadata and summary on the left, GitHub link and Install / Installed on
+/// the right, with any disabled reason stated inline.
+fn browse_row(
+    ui: &mut egui::Ui,
+    row: BrowseRow<'_>,
+    first: bool,
+    last: bool,
+) -> Option<BrowseAction> {
+    let palette = theme::palette(ui.ctx());
+    let mut action = None;
+    let total_width = ui.available_width();
+    let action_width = 136.;
+    let text_width = (total_width - action_width - space::L).max(160.);
+    let button_height = ui.spacing().interact_size.y;
+    let response = ui.push_id(("browse", row.id), |ui| {
+        if !first {
+            ui.add_space(space::M);
+        }
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = space::L;
+            ui.allocate_ui_with_layout(
+                Vec2::new(text_width, 0.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_width(text_width);
+                    ui.spacing_mut().item_spacing.y = space::XS;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = space::S;
+                        ui.label(
+                            egui::RichText::new(row.name)
+                                .size(text::BODY)
+                                .color(palette.tone(Tone::STRONG)),
+                        );
+                        pill_badge(ui, row.badge.0, row.badge.1);
+                        if !row.meta.is_empty() {
+                            ui.label(
+                                egui::RichText::new(row.meta)
+                                    .size(text::SMALL)
+                                    .color(palette.tone(Tone::MUTED)),
+                            );
+                        }
+                    });
+                    if !row.summary.is_empty() {
+                        ui.label(
+                            egui::RichText::new(row.summary)
+                                .size(text::LABEL)
+                                .color(palette.tone(Tone::SECONDARY)),
+                        );
+                    }
+                    if let Some(reason) = row.disabled_reason
+                        && !row.installed
+                    {
+                        ui.label(
+                            egui::RichText::new(reason)
+                                .size(text::SMALL)
+                                .color(palette.warning()),
+                        );
+                    }
+                },
+            );
+            ui.allocate_ui_with_layout(
+                Vec2::new(action_width, button_height),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = space::M;
+                    if row.installed {
+                        if ui
+                            .button("Installed")
+                            .on_hover_text(format!("Open {}", row.name))
+                            .clicked()
+                        {
+                            action = Some(BrowseAction::OpenInstalled);
+                        }
+                    } else {
+                        let button =
+                            ui.add_enabled(row.install_enabled, egui::Button::new("Install…"));
+                        let button = match row.disabled_reason {
+                            Some(why) => button.on_disabled_hover_text(why),
+                            None => button.on_hover_text(row.repository),
+                        };
+                        if button.clicked() {
+                            action = Some(BrowseAction::Install);
+                        }
+                    }
+                    if ui
+                        .link(
+                            egui::RichText::new("GitHub")
+                                .size(text::LABEL)
+                                .color(palette.tone(Tone::MUTED)),
+                        )
+                        .on_hover_text(row.repository)
+                        .clicked()
+                    {
+                        action = Some(BrowseAction::OpenRepo);
+                    }
+                },
+            );
+        });
+        if !last {
+            ui.add_space(space::M);
+        }
+    });
+    if !last {
+        separator(ui, response.response.rect);
+    }
+    action
+}
+
+/// A small rounded badge pill (e.g. `Official` or `Not reviewed`), matching the
+/// installed table's pill styling.
+fn pill_badge(ui: &mut egui::Ui, text: &str, warning: bool) {
+    let palette = theme::palette(ui.ctx());
+    let color = if warning {
+        palette.warning()
+    } else {
+        palette.tone(Tone::SECONDARY)
+    };
+    let galley = ui.painter().layout_no_wrap(
+        text.to_string(),
+        egui::FontId::proportional(text::SMALL),
+        color,
+    );
+    let (rect, _) = ui.allocate_exact_size(galley.size() + Vec2::new(10., 4.), Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        crate::app::ui::design::radius::CONTROL,
+        palette.tone(Tone::RAISED),
+    );
+    ui.painter().galley(
+        rect.center() - galley.size() / 2.,
+        galley,
+        Color32::PLACEHOLDER,
+    );
+}
+
+/// One underline tab item; returns true when clicked while unselected.
+fn tab_item(ui: &mut egui::Ui, title: &str, selected: bool) -> bool {
+    let palette = theme::palette(ui.ctx());
+    let galley = ui.painter().layout_no_wrap(
+        title.to_string(),
+        egui::FontId::proportional(text::BODY),
+        palette.tone(if selected { Tone::STRONG } else { Tone::MUTED }),
+    );
+    let (rect, response) =
+        ui.allocate_exact_size(galley.size() + Vec2::new(0., 14.), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, title)
+    });
+    let at = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.);
+    if response.hovered() && !selected {
+        ui.painter()
+            .galley_with_override_text_color(at, galley, palette.tone(Tone::TEXT));
+    } else {
+        ui.painter().galley(at, galley, Color32::PLACEHOLDER);
+    }
+    if selected {
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.bottom() - 2.),
+                rect.right_bottom(),
+            ),
+            1.,
+            palette.accent(),
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+        && !selected
+}
+
 /// The tabs of an extension's page, with a line under them; the one
 /// clicked, if another.
 fn section_tabs(ui: &mut egui::Ui, sections: &[Section], current: Section) -> Option<Section> {
@@ -1953,44 +2581,7 @@ fn section_tabs(ui: &mut egui::Ui, sections: &[Section], current: Section) -> Op
     let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = space::XL;
         for &section in sections {
-            let selected = section == current;
-            let galley = ui.painter().layout_no_wrap(
-                section.title().to_string(),
-                egui::FontId::proportional(text::BODY),
-                palette.tone(if selected { Tone::STRONG } else { Tone::MUTED }),
-            );
-            let (rect, response) =
-                ui.allocate_exact_size(galley.size() + Vec2::new(0., 14.), Sense::click());
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::SelectableLabel,
-                    true,
-                    selected,
-                    section.title(),
-                )
-            });
-            let at = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.);
-            if response.hovered() && !selected {
-                ui.painter()
-                    .galley_with_override_text_color(at, galley, palette.tone(Tone::TEXT));
-            } else {
-                ui.painter().galley(at, galley, Color32::PLACEHOLDER);
-            }
-            if selected {
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(rect.left(), rect.bottom() - 2.),
-                        rect.right_bottom(),
-                    ),
-                    1.,
-                    palette.accent(),
-                );
-            }
-            if response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-                && !selected
-            {
+            if tab_item(ui, section.title(), section == current) {
                 chosen = Some(section);
             }
         }

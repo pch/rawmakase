@@ -24,32 +24,47 @@ const MAX_CANDIDATES: usize = 10;
 /// The largest releases list read.
 const MAX_LISTING: u64 = 8 << 20;
 
+/// What a conditional GET ([`Fetch::get_conditional`]) answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fetched {
+    /// HTTP 304 Not Modified: the caller's cached body is still current.
+    NotModified,
+    /// A response body, with its `ETag` header when the server sent one.
+    Body {
+        bytes: Vec<u8>,
+        etag: Option<String>,
+    },
+}
+
 /// Reads a URL; [`Https`] in the app, a table of answers in tests.
 pub trait Fetch {
     /// The body at `url`, at most `limit` bytes, failing past it.
     fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>>;
+    /// Like [`Fetch::get`], sending `If-None-Match` when `etag` is given.
+    fn get_conditional(&self, url: &str, limit: u64, _etag: Option<&str>) -> Result<Fetched> {
+        self.get(url, limit)
+            .map(|bytes| Fetched::Body { bytes, etag: None })
+    }
 }
 
 /// HTTPS only, through ureq with rustls and bundled roots.
 pub struct Https;
-impl Fetch for Https {
-    fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
-        let agent = ureq::Agent::config_builder()
+impl Https {
+    fn agent() -> ureq::Agent {
+        ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(20)))
             .timeout_recv_response(Some(Duration::from_secs(30)))
             .timeout_recv_body(Some(Duration::from_secs(120)))
             .https_only(true)
             .user_agent("RAWmakase")
             .build()
-            .new_agent();
-        let mut response = agent
-            .get(url)
-            .header(
-                "Accept",
-                "application/vnd.github+json, application/octet-stream",
-            )
-            .call()
-            .map_err(|e| Error::new(format!("Could not reach {url}: {e}")))?;
+            .new_agent()
+    }
+    fn read_body(
+        url: &str,
+        limit: u64,
+        mut response: ureq::http::Response<ureq::Body>,
+    ) -> Result<Vec<u8>> {
         if response
             .body()
             .content_length()
@@ -68,6 +83,39 @@ impl Fetch for Https {
             return Err(Error::new(format!("{url} is larger than expected")));
         }
         Ok(out)
+    }
+}
+impl Fetch for Https {
+    fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        let response = Self::agent()
+            .get(url)
+            .header(
+                "Accept",
+                "application/vnd.github+json, application/octet-stream",
+            )
+            .call()
+            .map_err(|e| Error::new(format!("Could not reach {url}: {e}")))?;
+        Self::read_body(url, limit, response)
+    }
+    fn get_conditional(&self, url: &str, limit: u64, etag: Option<&str>) -> Result<Fetched> {
+        let agent = Self::agent();
+        let mut request = agent.get(url).header("Accept", "application/json");
+        if let Some(etag) = etag {
+            request = request.header("If-None-Match", etag);
+        }
+        let response = request
+            .call()
+            .map_err(|e| Error::new(format!("Could not reach {url}: {e}")))?;
+        if response.status().as_u16() == 304 {
+            return Ok(Fetched::NotModified);
+        }
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let bytes = Self::read_body(url, limit, response)?;
+        Ok(Fetched::Body { bytes, etag })
     }
 }
 
@@ -147,18 +195,21 @@ pub fn inspect(
     url: &str,
     app: &semver::Version,
 ) -> Result<Offer> {
-    let found = search(store, fetch, url, app, None)?;
-    found.offer.ok_or_else(|| {
-        let mut message = format!(
-            "No release of {} has a package for {} that supports RAWmakase {app}",
-            found.repository,
-            crate::current_target()
-        );
-        if !found.refusals.is_empty() {
-            message += &format!(" ({})", found.refusals.join("; "));
-        }
-        Error::new(message)
-    })
+    search(store, fetch, url, app, None, None)?.into_offer(app)
+}
+
+/// Finds and downloads the newest package of `url`'s releases that runs here
+/// and declares extension id `expected_id`. When a release attaches packages
+/// for multiple extensions, assets named for `expected_id` are selected first;
+/// any package whose manifest declares another id is refused.
+pub fn inspect_expected(
+    store: &Store,
+    fetch: &dyn Fetch,
+    url: &str,
+    expected_id: &str,
+    app: &semver::Version,
+) -> Result<Offer> {
+    search(store, fetch, url, app, None, Some(expected_id))?.into_offer(app)
 }
 
 /// The extensions RAWmakase vouches for without bundling them: each id with
@@ -168,21 +219,31 @@ pub const OFFICIAL: &[(&str, &str)] = &[(
     "https://github.com/pch/rawmakase-ai-retouch",
 )];
 
-/// Whether extension `id`, installed from `from`'s releases, is one of
-/// the [`OFFICIAL`] extensions. The id alone proves nothing, since any
-/// package can claim it; the repository it came from must be the listed one.
-pub fn official(id: &str, from: &str) -> bool {
+/// The listed GitHub repository for an [`OFFICIAL`] extension id, if any.
+pub fn official_repository(id: &str) -> Option<&'static str> {
+    OFFICIAL
+        .iter()
+        .find_map(|(listed, repo)| (*listed == id).then_some(*repo))
+}
+
+/// Whether `a` and `b` name the same GitHub repository (ignoring case,
+/// trailing slashes and `.git`).
+pub fn same_repository(a: &str, b: &str) -> bool {
     let key = |url: &str| {
         repository(url)
             .ok()
             .map(|(o, r)| (o.to_lowercase(), r.to_lowercase()))
     };
-    let Some(from) = key(from) else {
-        return false;
-    };
+    matches!((key(a), key(b)), (Some(ka), Some(kb)) if ka == kb)
+}
+
+/// Whether extension `id`, installed from `from`'s releases, is one of
+/// the [`OFFICIAL`] extensions. The id alone proves nothing, since any
+/// package can claim it; the repository it came from must be the listed one.
+pub fn official(id: &str, from: &str) -> bool {
     OFFICIAL
         .iter()
-        .any(|(listed, at)| *listed == id && key(at).as_ref() == Some(&from))
+        .any(|(listed, at)| *listed == id && same_repository(at, from))
 }
 
 /// What [`search`] found.
@@ -191,6 +252,22 @@ struct Found {
     offer: Option<Offer>,
     /// Why each package downloaded was refused, by release.
     refusals: Vec<String>,
+}
+
+impl Found {
+    fn into_offer(self, app: &semver::Version) -> Result<Offer> {
+        self.offer.ok_or_else(|| {
+            let mut message = format!(
+                "No release of {} has a package for {} that supports RAWmakase {app}",
+                self.repository,
+                crate::current_target()
+            );
+            if !self.refusals.is_empty() {
+                message += &format!(" ({})", self.refusals.join("; "));
+            }
+            Error::new(message)
+        })
+    }
 }
 
 /// [`inspect`], skipping without a download each package of `id` whose
@@ -204,6 +281,7 @@ fn search(
     url: &str,
     app: &semver::Version,
     newer_than: Option<(&str, &semver::Version)>,
+    expected_id: Option<&str>,
 ) -> Result<Found> {
     let (owner, repo) = repository(url)?;
     let repository = format!("https://github.com/{owner}/{repo}");
@@ -215,20 +293,47 @@ fn search(
         .map_err(|e| Error::new(format!("GitHub's list of releases can't be read: {e}")))?;
     let target = crate::current_target();
     let mut refusals = Vec::new();
+    let preferred_id = expected_id.or(newer_than.map(|(id, _)| id));
+    let has_matching_asset = preferred_id.is_some_and(|id| {
+        releases
+            .iter()
+            .filter(|r| !r.draft && !r.prerelease)
+            .any(|r| {
+                r.assets.iter().any(|a| {
+                    asset_version(&a.name, id, &target).is_some()
+                        || asset_version(&a.name, id, crate::ANY_TARGET).is_some()
+                })
+            })
+    });
     let candidates = releases
         .iter()
         .filter(|r| !r.draft && !r.prerelease)
         .filter_map(|r| {
-            // This target's package over one for any target.
-            let ours = |suffix: &str| {
-                r.assets
-                    .iter()
-                    .find(|a| a.name.ends_with(&format!("-{suffix}.{EXTENSION}")))
+            // Prefer assets named for `preferred_id` (this target, then `any`).
+            // Only fall back to another package when no release in the listing
+            // carries `preferred_id`, so a renamed/hijacked repo reports what
+            // it now publishes while monorepo sibling releases are skipped.
+            let pick = |id_filter: Option<&str>| {
+                let find_suffix = |suffix: &str| match id_filter {
+                    Some(id) => r
+                        .assets
+                        .iter()
+                        .find(|a| asset_version(&a.name, id, suffix).is_some()),
+                    None => {
+                        let tail = format!("-{suffix}.{EXTENSION}");
+                        r.assets.iter().find(|a| a.name.ends_with(&tail))
+                    }
+                };
+                find_suffix(&target)
+                    .map(|a| (a, target.as_str()))
+                    .or_else(|| find_suffix(crate::ANY_TARGET).map(|a| (a, crate::ANY_TARGET)))
             };
-            ours(&target)
-                .map(|a| (a, target.as_str()))
-                .or_else(|| ours(crate::ANY_TARGET).map(|a| (a, crate::ANY_TARGET)))
-                .map(|a| (r, a))
+            let matched = preferred_id.and_then(|id| pick(Some(id)));
+            if matched.is_some() || has_matching_asset {
+                matched.map(|a| (r, a))
+            } else {
+                pick(None).map(|a| (r, a))
+            }
         })
         .filter(|(_, (asset, suffix))| {
             newer_than.is_none_or(|(id, installed)| {
@@ -239,6 +344,18 @@ fn search(
     for (release, (asset, _)) in candidates {
         match download(store, fetch, asset).and_then(|file| offer(store, file, app)) {
             Ok((manifest, file)) => {
+                if let Some(expected) = expected_id
+                    && manifest.extension.id != expected
+                {
+                    if let Some(folder) = file.parent() {
+                        let _ = std::fs::remove_dir_all(folder);
+                    }
+                    refusals.push(format!(
+                        "{}: publishes {}, not {expected}",
+                        release.tag_name, manifest.extension.id
+                    ));
+                    continue;
+                }
                 let offer = Offer {
                     manifest,
                     repository: repository.clone(),
@@ -368,7 +485,7 @@ pub fn check_updates(store: &Store, fetch: &dyn Fetch, app: &semver::Version) ->
             // Only packages that may be newer are downloaded; none of them
             // running here means there is no update for this RAWmakase.
             let newer_than = Some((id.as_str(), &current.extension.version));
-            let found = search(store, fetch, &repository, app, newer_than)?;
+            let found = search(store, fetch, &repository, app, newer_than, None)?;
             let Some(offer) = found.offer else {
                 return Ok(None);
             };
@@ -720,5 +837,125 @@ cpu = "filters/gain.wasm"
         ] {
             assert_eq!(v(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn inspect_expected_selects_the_requested_id_from_a_multi_extension_release() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::new(data.path());
+        let app = semver::Version::new(0, 13, 1);
+        let make_pkg = |id: &str, name: &str, version: &str| {
+            let manifest = format!(
+                "[extension]\nid = \"{id}\"\nname = \"{name}\"\nversion = \"{version}\"\n\
+                 rawmakase = \">=0.1\"\napi = 1\n"
+            );
+            let path = data.path().join(format!("{id}-{version}-any.rmext"));
+            package::write(
+                &path,
+                &[(
+                    crate::protocol::manifest::FILE.to_string(),
+                    manifest.into_bytes(),
+                )],
+                None,
+            )
+            .unwrap();
+            std::fs::read(path).unwrap()
+        };
+        let pkg_a = make_pkg("dev.acme.alpha", "Alpha", "1.0.0");
+        let pkg_b = make_pkg("dev.acme.beta", "Beta", "1.0.0");
+        let base = "https://github.com/acme/suite/releases/download/v1.0.0";
+        let listing = json!([{
+            "tag_name": "v1.0.0",
+            "assets": [
+                {
+                    "name": "dev.acme.alpha-1.0.0-any.rmext",
+                    "browser_download_url": format!("{base}/dev.acme.alpha-1.0.0-any.rmext"),
+                    "size": pkg_a.len()
+                },
+                {
+                    "name": "dev.acme.beta-1.0.0-any.rmext",
+                    "browser_download_url": format!("{base}/dev.acme.beta-1.0.0-any.rmext"),
+                    "size": pkg_b.len()
+                }
+            ]
+        }]);
+        let mut table = HashMap::new();
+        table.insert(
+            "https://api.github.com/repos/acme/suite/releases?per_page=30".to_string(),
+            listing.to_string().into_bytes(),
+        );
+        table.insert(format!("{base}/dev.acme.alpha-1.0.0-any.rmext"), pkg_a);
+        table.insert(format!("{base}/dev.acme.beta-1.0.0-any.rmext"), pkg_b);
+        let fetch = Table(table, Default::default());
+        let offer = inspect_expected(
+            &store,
+            &fetch,
+            "https://github.com/acme/suite",
+            "dev.acme.beta",
+            &app,
+        )
+        .unwrap();
+        assert_eq!(offer.manifest.extension.id, "dev.acme.beta");
+        assert_eq!(offer.manifest.extension.name, "Beta");
+
+        // Installing beta and running check_updates skips v1.0.0 with zero package downloads
+        // and picks beta (not alpha) when v1.1.0 arrives.
+        store.install_offer(offer, &app).unwrap();
+        fetch.1.borrow_mut().clear();
+        let checked = check_updates(&store, &fetch, &app).unwrap();
+        assert!(checked.updates.is_empty() && checked.failed.is_empty());
+        assert_eq!(
+            fetch.1.borrow().len(),
+            1,
+            "only the releases listing is fetched when beta is up to date"
+        );
+
+        let pkg_a_next = make_pkg("dev.acme.alpha", "Alpha", "1.1.0");
+        let pkg_b_next = make_pkg("dev.acme.beta", "Beta", "1.1.0");
+        let base_next = "https://github.com/acme/suite/releases/download/v1.1.0";
+        let listing_next = json!([
+            {
+                "tag_name": "v1.1.0",
+                "assets": [
+                    {
+                        "name": "dev.acme.alpha-1.1.0-any.rmext",
+                        "browser_download_url": format!("{base_next}/dev.acme.alpha-1.1.0-any.rmext"),
+                        "size": pkg_a_next.len()
+                    },
+                    {
+                        "name": "dev.acme.beta-1.1.0-any.rmext",
+                        "browser_download_url": format!("{base_next}/dev.acme.beta-1.1.0-any.rmext"),
+                        "size": pkg_b_next.len()
+                    }
+                ]
+            }
+        ]);
+        let mut table_next = HashMap::new();
+        table_next.insert(
+            "https://api.github.com/repos/acme/suite/releases?per_page=30".to_string(),
+            listing_next.to_string().into_bytes(),
+        );
+        table_next.insert(
+            format!("{base_next}/dev.acme.alpha-1.1.0-any.rmext"),
+            pkg_a_next,
+        );
+        table_next.insert(
+            format!("{base_next}/dev.acme.beta-1.1.0-any.rmext"),
+            pkg_b_next,
+        );
+        let fetch_next = Table(table_next, Default::default());
+        let checked = check_updates(&store, &fetch_next, &app).unwrap();
+        assert!(checked.failed.is_empty(), "{:?}", checked.failed);
+        assert_eq!(checked.updates.len(), 1);
+        assert_eq!(checked.updates[0].id, "dev.acme.beta");
+        assert_eq!(
+            checked.updates[0]
+                .offer
+                .manifest
+                .extension
+                .version
+                .to_string(),
+            "1.1.0"
+        );
     }
 }

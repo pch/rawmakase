@@ -8,6 +8,8 @@
 //!   [`state::State::update`].
 //! - [`github`]: installing and updating from a GitHub repository's releases,
 //!   in two steps so the user sees what they are about to trust.
+//! - [`registry`]: browsing the unofficial (community) extensions directory
+//!   and caching it with conditional HTTPS requests.
 //! - [`bundled`]: the extensions that ship with the app.
 //! - [`external`]: running a bundled program its clients start themselves
 //!   (`rawmakase mcp`), unless its extension is disabled.
@@ -26,6 +28,7 @@ pub mod external;
 pub mod github;
 pub mod package;
 mod process;
+pub mod registry;
 pub mod secrets;
 pub mod session;
 pub mod shm;

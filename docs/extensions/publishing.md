@@ -93,3 +93,21 @@ version's `[access]` asks for more.
 Extensions installed this way are marked **Not reviewed**, except the
 official ones RAWmakase lists (`rawmakase_extensions::github::OFFICIAL`),
 installed from the repository listed for them.
+
+## List in the community registry
+
+To make an unofficial extension discoverable inside **Preferences > Extensions >
+Browse** and `rawmakase extensions search` so users can install it without
+pasting a repository link:
+
+1. Publish at least one tagged GitHub release containing `.rmext` packages
+   (built with `cargo rawmakase release`) and a `license` in
+   `rawmakase-extension.toml`.
+2. Open a pull request against
+   <https://github.com/pch/rawmakase-extensions> adding an `[[extension]]`
+   entry (`id`, `repository` and a one-line `summary`) to `extensions.toml`.
+
+The registry's GitHub Action validates the entry against your latest release,
+refreshes release metadata daily, and publishes `registry.json` via GitHub
+Pages. Listing is for discovery only: community extensions remain clearly
+separated under **Unofficial** and marked **Not reviewed**.

@@ -252,12 +252,19 @@ fn parse_reference(json: &str) -> Result<rawmakase::half_check::Reference, Strin
 enum ExtensionsCommand {
     /// The extensions installed, with their version, source and state.
     List,
-    /// Install an extension from a package file (.rmext) or from a GitHub
-    /// repository's releases (https://github.com/owner/repository). Asks first,
-    /// unless --yes: an extension runs with your permissions, and nothing
-    /// installed this way has been reviewed.
+    /// Browse or search official and unofficial (community registry) extensions.
+    #[command(visible_alias = "browse")]
+    Search {
+        /// Optional search terms (matches id, name, summary, author or type).
+        query: Vec<String>,
+    },
+    /// Install an extension by its id (from the official list or community
+    /// registry), from a package file (.rmext), or from a GitHub repository's
+    /// releases (https://github.com/owner/repository). Asks first, unless
+    /// --yes: an extension runs with your permissions, and unofficial ones
+    /// have not been reviewed.
     Install {
-        /// A package file or a repository's URL.
+        /// An extension id, a package file (.rmext) or a GitHub repository URL.
         from: String,
         /// Install without asking.
         #[arg(long)]
@@ -1039,7 +1046,7 @@ fn mcp(data_dir: Option<PathBuf>) -> Result<()> {
 /// `rawmakase extensions`.
 fn extensions(command: ExtensionsCommand) -> Result<()> {
     use rawmakase_extensions::state::{Source, State};
-    use rawmakase_extensions::{github, store::Store};
+    use rawmakase_extensions::{github, registry, store::Store};
     let app = rawmakase_extensions::semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
     let data_dir = rawmakase_protocol::paths::data_dir();
     let store = Store::new(&data_dir);
@@ -1077,25 +1084,99 @@ fn extensions(command: ExtensionsCommand) -> Result<()> {
                 println!("{id}  developer  {}  {state}", entry.path.display());
             }
         }
+        ExtensionsCommand::Search { query } => {
+            let query = query.join(" ");
+            let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+            let official_matches: Vec<_> = github::OFFICIAL
+                .iter()
+                .filter(|(id, repo)| {
+                    let hay = format!("{id} {repo}").to_lowercase();
+                    terms.iter().all(|t| hay.contains(t))
+                })
+                .collect();
+            println!("Official:");
+            if official_matches.is_empty() {
+                println!("  (none matching)");
+            } else {
+                for (id, repo) in official_matches {
+                    println!("  {id}  {repo}");
+                }
+            }
+            println!();
+            println!("Unofficial (community registry, not reviewed):");
+            let url = registry::url()?;
+            let loaded = registry::load(&data_dir, &github::Https, &url)?;
+            if let Some(reason) = &loaded.offline_reason {
+                eprintln!(
+                    "Note: couldn't reach the community registry ({reason}); showing cached list"
+                );
+            }
+            let target = rawmakase_extensions::current_target();
+            let matches: Vec<_> = loaded
+                .registry
+                .extensions
+                .iter()
+                .filter(|e| e.matches_query(&query))
+                .collect();
+            if matches.is_empty() {
+                println!("  (none matching)");
+            } else {
+                for entry in matches {
+                    let compat = match entry.compatibility(&app, &target) {
+                        registry::Compatibility::Compatible { version } => version,
+                        registry::Compatibility::Unknown => "latest".to_string(),
+                        other => format!("incompatible: {}", other.reason().unwrap_or_default()),
+                    };
+                    println!("  {} ({})  {compat}", entry.name, entry.id);
+                    if !entry.summary.is_empty() {
+                        println!("    {}", entry.summary);
+                    }
+                    println!("    {}", entry.repository);
+                }
+            }
+        }
         ExtensionsCommand::Install { from, yes } => {
+            let is_file = std::path::Path::new(&from).is_file()
+                || from.ends_with(".rmext")
+                || from.contains('/')
+                || from.contains('\\');
             if from.starts_with("https://") {
                 let offer = github::inspect(&store, &github::Https, &from, &app)?;
-                describe(
-                    &offer.manifest,
-                    github::official(&offer.manifest.extension.id, &offer.repository),
-                );
-                println!(
-                    "From {} release {} ({})",
-                    offer.repository, offer.release, offer.asset
-                );
-                if !confirm(yes)? {
-                    return Ok(());
+                install_github_offer(&store, offer, &app, yes)?;
+            } else if !is_file && rawmakase_extensions::protocol::manifest::is_extension_id(&from) {
+                if from.starts_with(rawmakase_extensions::store::OFFICIAL) {
+                    if BUNDLED_EXTENSIONS.contains(&from.as_str()) {
+                        anyhow::bail!(
+                            "{from} is a bundled extension that ships with RAWmakase; enable it \
+                             with `rawmakase extensions enable {from}`"
+                        );
+                    }
+                    anyhow::bail!(
+                        "{from} is a reserved official extension id and isn't installed from the \
+                         community registry"
+                    );
                 }
-                let installed = store.install_offer(offer, &app)?;
-                println!(
-                    "Installed {} {}",
-                    installed.manifest.extension.id, installed.manifest.extension.version
-                );
+                let offer = if let Some(repo) = github::official_repository(&from) {
+                    registry::check_publisher_binding(&data_dir, &from, repo)?;
+                    github::inspect_expected(&store, &github::Https, repo, &from, &app)?
+                } else {
+                    let url = registry::url()?;
+                    let loaded = registry::load(&data_dir, &github::Https, &url)?;
+                    if let Some(reason) = &loaded.offline_reason {
+                        eprintln!(
+                            "Note: couldn't reach the community registry ({reason}); using cached list"
+                        );
+                    }
+                    let entry = loaded.registry.get(&from).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "{from} isn't in the official list or community registry; run \
+                             `rawmakase extensions search` or pass a GitHub repository URL"
+                        )
+                    })?;
+                    registry::check_publisher_binding(&data_dir, &from, &entry.repository)?;
+                    registry::inspect(&store, &github::Https, entry, &app)?
+                };
+                install_github_offer(&store, offer, &app, yes)?;
             } else {
                 let path =
                     std::fs::canonicalize(&from).map_err(|e| anyhow::anyhow!("{from}: {e}"))?;
@@ -1173,6 +1254,33 @@ fn extensions(command: ExtensionsCommand) -> Result<()> {
             )?;
         }
     }
+    Ok(())
+}
+
+/// Shows a downloaded GitHub package's manifest and trust notice, asks the
+/// user unless `--yes`, and installs it.
+fn install_github_offer(
+    store: &rawmakase_extensions::store::Store,
+    offer: rawmakase_extensions::github::Offer,
+    app: &rawmakase_extensions::semver::Version,
+    yes: bool,
+) -> Result<()> {
+    describe(
+        &offer.manifest,
+        rawmakase_extensions::github::official(&offer.manifest.extension.id, &offer.repository),
+    );
+    println!(
+        "From {} release {} ({})",
+        offer.repository, offer.release, offer.asset
+    );
+    if !confirm(yes)? {
+        return Ok(());
+    }
+    let installed = store.install_offer(offer, app)?;
+    println!(
+        "Installed {} {}",
+        installed.manifest.extension.id, installed.manifest.extension.version
+    );
     Ok(())
 }
 

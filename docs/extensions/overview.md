@@ -254,6 +254,13 @@ newer RAWmakase (a higher `version`) is never written over.
 
 ## Installing and updating
 
+- **From the directory (by id)**: `rawmakase extensions search [query]` lists
+  official extensions and the unofficial (community) extensions directory
+  (`https://pch.github.io/rawmakase-extensions/registry.json`, cached under
+  `extension-cache/_registry/` with ETag validation and offline fallback).
+  `rawmakase extensions install <id>` looks up an official extension or a
+  listed community extension by id, verifies that its repository publishes that
+  exact id, shows the manifest and trust warning, and installs it.
 - **From a file**: `rawmakase extensions install analog.rmext`. The package
   must be named `<id>-<version>-<target>.rmext`, be for this computer's target
   (or `any` without a program) and support this RAWmakase version.
@@ -292,38 +299,52 @@ manifest is fixed.
 
 ## In the app
 
-**Preferences > Extensions** is a table of every extension: its name, its
-source (Bundled or Developer folder; one installed from a file or GitHub says
-**Not reviewed**, unless it is **Official**) and description, its version
-and any update Check for Updates found, its state (Running; Ready, on with its program
-not running now; Disabled; Failed; Can't run; each explained on hover) and a
-switch that turns it on or off. An extension that can't be read, such as one
-whose manifest needs a newer RAWmakase, is listed under **Couldn't load** with
-the reason. A row opens the
-extension's own page in place of the table ("Preferences / Extensions /
-MIDI"); the back button, the Extensions crumb or Escape return to the table.
-The page has the extension's description and status, its switch, **Update to
-…**, **Stop** (while a command or a delivery runs) and **Retry** (when Failed) over tabs,
-each shown only when the extension has something for it: **Settings** (its
-settings, panels and photo sources; for MCP, local access, which its clients
-need, each turned on or off for the open
-catalog), **Commands** (each with **Run**) and **About** (author, repository,
-declared access, control adapters, log file, **Uninstall…**, which removes its saved keys from the system's credential store too and asks
-first and which a bundled one doesn't have, and its last errors). **Add Extension** has **From
-GitHub…**, which downloads the newest compatible package, and **From File…**,
-which reads a `.rmext`; either shows the package's manifest, its access and
-the **Not reviewed** warning in a dialog, and installs it only when the user
-confirms (a file is read again then, and refused if it changed).
-An installed extension's page says where it came from and **Not reviewed**
-too. **Available**, above the table, lists the official extensions RAWmakase
-doesn't bundle, while they aren't installed (AI Retouch, `dev.pch.ai-remove`):
-**Install…** finds the latest release of its repository as From GitHub… does,
-with the same confirmation. An extension is **Official** in place of Not
-reviewed only when its id is listed (`rawmakase_extensions::github::OFFICIAL`)
-and it was installed from the GitHub repository listed for it; the id alone
-proves nothing, so the same id from a file or a fork stays Not reviewed. Every change is
-written to `extensions.json` first; when that fails, the page says so and
-nothing changes.
+**Preferences > Extensions** has two top-level views, **Installed** and **Browse**, each split cleanly into **Official** and **Unofficial**:
+
+- **Installed** shows tables of loaded extensions separated into **Official**
+  (Bundled and Official GitHub installs) and **Unofficial** (community, GitHub,
+  file and developer-folder installs): each row shows its name, source/trust
+  badge (`Bundled`, `Official`, `Developer folder`, or `Not reviewed`),
+  description, version and any update Check for Updates found, state (Running;
+  Ready, on with its program not running now; Disabled; Failed; Can't run; each
+  explained on hover) and a switch that turns it on or off. Opening Installed
+  makes no network requests.
+- **Browse** lists **Official** extensions RAWmakase doesn't bundle
+  (AI Retouch, `dev.pch.ai-remove`) above **Unofficial** extensions from the
+  community directory (`https://pch.github.io/rawmakase-extensions/registry.json`,
+  fetched only when Browse opens, cached under `extension-cache/_registry/`,
+  with search, contribution-type filter, Refresh and offline cache fallback).
+  Unofficial entries carry a clear warning that they are built by third parties
+  and not reviewed by RAWmakase; incompatible entries state why inline beside
+  their disabled **Install…** button. Clicking **Install…** on any Official or
+  Unofficial entry verifies that the repository publishes the listed id and
+  opens the same confirmation dialog with its manifest, `[access]` and trust
+  notice before installing.
+- An extension that can't be read, such as one
+  whose manifest needs a newer RAWmakase, is listed under **Couldn't load** with
+  the reason. A row opens the
+  extension's own page in place of the table ("Preferences / Extensions /
+  MIDI"); the back button, the Extensions crumb or Escape return to the table.
+  The page has the extension's description and status, its switch, **Update to
+  …**, **Stop** (while a command or a delivery runs) and **Retry** (when Failed) over tabs,
+  each shown only when the extension has something for it: **Settings** (its
+  settings, panels and photo sources; for MCP, local access, which its clients
+  need, each turned on or off for the open
+  catalog), **Commands** (each with **Run**) and **About** (author, repository,
+  declared access, control adapters, log file, **Uninstall…**, which removes its saved keys from the system's credential store too and asks
+  first and which a bundled one doesn't have, and its last errors). **Add Extension** has **From
+  GitHub…**, which downloads the newest compatible package, and **From File…**,
+  which reads a `.rmext`; either shows the package's manifest, its access and
+  the **Not reviewed** warning in a dialog, and installs it only when the user
+  confirms (a file is read again then, and refused if it changed).
+  An installed extension's page says where it came from and **Not reviewed**
+  too. An extension is **Official** in place of Not
+  reviewed only when its id is listed (`rawmakase_extensions::github::OFFICIAL`)
+  and it was installed from the GitHub repository listed for it; the id alone
+  proves nothing, so the same id from a file or a fork stays Not reviewed, and
+  the unofficial registry never shadows `rawmakase.*` or official ids. Every change is
+  written to `extensions.json` first; when that fails, the page says so and
+  nothing changes.
 
 A program starts at its first request (`on-demand`), or after the app's first
 frame (`with-app`), and an `on-demand` program with nothing to do for 5 minutes
