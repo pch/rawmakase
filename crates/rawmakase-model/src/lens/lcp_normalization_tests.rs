@@ -251,7 +251,7 @@ fn installed_zoom_profile_matches_its_calibration_samples() {
                     && other.distance.unwrap_or(f32::INFINITY) > e.distance.unwrap_or(f32::INFINITY)
             })
         {
-            let mut at_inf = m.clone();
+            let mut at_inf = m;
             at_inf.focus_distance = f32::INFINITY;
             let full = correction(&entries, &at_inf).expect("valid full zoom correction");
             for i in 0..=32 {

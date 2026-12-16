@@ -399,19 +399,22 @@ fn mixed_piecewise_and_polynomial_entries_interpolate_in_attenuation_space() {
 
 #[test]
 fn non_finite_corner_score_does_not_beat_valid_candidates() {
-    // At nominal FocalLength=1 / SensorFormatFactor=1, r_nom ~= 21.63 so r_nom^6 ~= 1e8.
-    // Near has large finite coefficients that overflow to +inf / NaN at r_nom, while far
-    // is a normal finite curve. Missing focus distance must ignore non-finite scores and
-    // select far.
-    let overflowing = r#"<stCamera:VignetteModel stCamera:FocalLengthX="100" stCamera:VignetteModelParam1="0" stCamera:VignetteModelParam2="1e34" stCamera:VignetteModelParam3="-1e31"/>"#;
+    // At nominal FocalLength=1 / SensorFormatFactor=1, r_nom ~= 21.63 so r_nom^4 ~= 2.2e5
+    // and r_nom^6 ~= 1e8. Test both pure +inf overflow (beats finite scores under total_cmp
+    // on all architectures) and +inf + (-inf) = NaN overflow.
     let valid_far = poly_vignette(Some(1.), 1., [-0.30, 0., 0.]);
-    let xml = wrap_entries(&format!(
-        "{}{}",
-        synthetic_entry(1., 3., Some(0.5), "", overflowing),
-        synthetic_entry(1., 3., Some(10000.), "", &valid_far),
-    ));
-    let entries = parse(&xml).unwrap();
-    let unknown = correction(&entries, &photo(1., 2f32.powf(1.5), 0.)).unwrap();
-    let far = correction(&entries, &photo(1., 2f32.powf(1.5), f32::INFINITY)).unwrap();
-    assert!((unknown.vignetting_gain(1.) - far.vignetting_gain(1.)).abs() < 1e-5);
+    for overflowing in [
+        r#"<stCamera:VignetteModel stCamera:FocalLengthX="100" stCamera:VignetteModelParam1="0" stCamera:VignetteModelParam2="1e34" stCamera:VignetteModelParam3="0"/>"#,
+        r#"<stCamera:VignetteModel stCamera:FocalLengthX="100" stCamera:VignetteModelParam1="0" stCamera:VignetteModelParam2="1e34" stCamera:VignetteModelParam3="-1e31"/>"#,
+    ] {
+        let xml = wrap_entries(&format!(
+            "{}{}",
+            synthetic_entry(1., 3., Some(0.5), "", overflowing),
+            synthetic_entry(1., 3., Some(10000.), "", &valid_far),
+        ));
+        let entries = parse(&xml).unwrap();
+        let unknown = correction(&entries, &photo(1., 2f32.powf(1.5), 0.)).unwrap();
+        let far = correction(&entries, &photo(1., 2f32.powf(1.5), f32::INFINITY)).unwrap();
+        assert!((unknown.vignetting_gain(1.) - far.vignetting_gain(1.)).abs() < 1e-5);
+    }
 }
