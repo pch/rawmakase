@@ -146,11 +146,13 @@ on, or of the active one, so sweeping or arrowing through a page of photos check
 one's eyes the same way.
 
 While Adapt to Zoom Changes is on, the loupe on a face shows the level fitted to it
-rather than to the view's zoom: the highest of the magnifier's levels (0.5× to 8×) at
-which its glass shows the face's whole width, measured across the face's box as the
-view shows it. Centred on one eye, it then shows the other too, and doesn't miss the
-eye when the landmarks are a little off; a portrait's face shows at 0.5×, a face in a
-group photo larger. A level chosen with the wheel or the menu shows instead, until the
+rather than to the view's zoom: the highest of the magnifier's levels (0.125× to 8×)
+at which its glass shows half the face's width, measured across the face's box as the
+view shows it. Centred on one eye, the eye then shows large while the glass still
+reaches past the brow to about the bridge of the nose, and doesn't miss the eye when
+the landmarks are a little off. A portrait from a medium-format camera, whose face can
+be thousands of pixels across, shows at 0.25× or 0.125×; a face in a group photo,
+larger. A level chosen with the wheel or the menu shows instead, until the
 view's zoom changes.
 
 ## Grouping

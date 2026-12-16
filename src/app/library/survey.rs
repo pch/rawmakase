@@ -169,6 +169,7 @@ impl<
         {
             self.survey_tile(ui, *id, rect, parks);
         }
+        self.note_lens_area(ui, area, super::hover_lens::Under::Survey);
         if parks {
             self.note_parked_room(ui, area);
         }

@@ -164,10 +164,12 @@ fn zoomed_in_the_wheel_steps_the_loupes_magnifier() -> anyhow::Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let steps = [
-        (1., 2),
-        (1., 3),
         (1., 4),
-        (1., 4),
+        (1., 5),
+        (1., 6),
+        (1., 6),
+        (-1., 5),
+        (-1., 4),
         (-1., 3),
         (-1., 2),
         (-1., 1),

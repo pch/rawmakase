@@ -42,6 +42,21 @@ fn embedded_frame(m: &crate::camera_data::Metadata, size: Vec2) -> [f32; 4] {
 /// How long, in seconds, a pinch rests before the level it reached renders.
 const PINCH_REST: f64 = 0.12;
 
+/// A preview Develop draws while the open photo loads, before its first
+/// render ([`Editor::loading_placeholder`]) or before its full-size decode,
+/// for the parked loupe to enlarge in its place.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct Placeholder {
+    pub(in crate::app) texture: egui::TextureId,
+    /// The preview's size, in its own pixels.
+    pub(in crate::app) shape: Vec2,
+    /// Where it is drawn.
+    pub(in crate::app) at: Rect,
+    /// Whether it is the stored render of the photo's edit
+    /// ([`crate::app::develop::state::PreviewState::stand_in`]) rather than the
+    /// Library's preview.
+    pub(in crate::app) stored: bool,
+}
 impl Editor {
     /// Constrains the crop to [`Self::crop_constraint`]; a Free crop is left as it is.
     pub(in crate::app) fn fit_aspect(&mut self) {
@@ -159,8 +174,9 @@ impl Editor {
     }
     /// Before the first image arrives: the Library preview of the photo being
     /// opened with a spinner, or without one if it could not be opened, or a
-    /// hint when nothing is open.
-    fn loading_placeholder(&self, ui: &mut egui::Ui, area: Rect) {
+    /// hint when nothing is open. The preview drawn, which the parked loupe
+    /// shows enlarged meanwhile.
+    fn loading_placeholder(&self, ui: &mut egui::Ui, area: Rect) -> Option<Placeholder> {
         let palette = theme::palette(ui.ctx());
         // A photo counts as opening until its first render arrives, even after
         // the decode has finished; only an empty document shows the hint.
@@ -185,7 +201,7 @@ impl Editor {
                 egui::FontId::proportional(text::TITLE),
                 crate::app::view::backdrop::text(self.view.backdrop, &palette, Tone::FAINT),
             );
-            return;
+            return None;
         }
         // The stored Standard preview, else the Library's.
         let thumb = self
@@ -221,6 +237,12 @@ impl Editor {
             (Some(_), Some(at)) => at.intersect(area),
             _ => area,
         };
+        let drawn = thumb.zip(at).map(|((texture, shape), at)| Placeholder {
+            texture,
+            shape,
+            at,
+            stored: self.preview.stand_in.is_some(),
+        });
         if let (Some((texture, _)), Some(at)) = (thumb, at) {
             ui.painter().with_clip_rect(area).image(
                 texture,
@@ -244,7 +266,7 @@ impl Editor {
                 egui::FontId::proportional(text::LABEL),
                 palette.tone(Tone::TEXT),
             );
-            return;
+            return drawn;
         }
         let spinner =
             Rect::from_center_size(badge.left_center() + Vec2::new(20., 0.), Vec2::splat(14.));
@@ -256,6 +278,7 @@ impl Editor {
             egui::FontId::proportional(text::LABEL),
             palette.tone(Tone::TEXT),
         );
+        drawn
     }
     /// Sets an explicit zoom level (menu pick, `Cmd+0`, `Cmd+1`); 0 means Fit.
     pub(in crate::app) fn set_zoom(&mut self, level: f32) {
@@ -458,7 +481,7 @@ impl Editor {
             .then(|| self.preview.texture.clone().or(region_texture.clone()))
             .flatten();
         let Some(texture) = shown else {
-            self.loading_placeholder(ui, whole);
+            let stand_in = self.loading_placeholder(ui, whole);
             // The reference's points still work while the photo loads.
             self.reference_sample_points(ui);
             // The parked loupe stays where it was, as the photo it shows loads,
@@ -466,7 +489,7 @@ impl Editor {
             // couldn't be opened or shown.
             if self.view.magnifier.on && self.view.is(Tool::None) {
                 let failed = self.placeholder_failure().is_some();
-                self.magnifier_waiting_ui(ui, whole, failed);
+                self.magnifier_waiting_ui(ui, whole, failed, stand_in);
             }
             return response;
         };
@@ -566,6 +589,9 @@ impl Editor {
             .and_then(|then| then.turns_to(shown))
             .unwrap_or(0);
         let mut gpu_whole = None;
+        // The preview drawn upright and where, for the parked loupe to
+        // enlarge until the full-size image is decoded.
+        let mut shown_preview = None;
         // Whether the whole render can stand in for the current Crop frame, upright or
         // turned to the current angle.
         let mut whole_crop_ready = false;
@@ -619,6 +645,14 @@ impl Editor {
                 None => {
                     for id in std::iter::once(texture.id()).chain(hdr) {
                         clipped.add(turned_image(id, at, turns));
+                    }
+                    if turns == 0 {
+                        shown_preview = Some(Placeholder {
+                            texture: texture.id(),
+                            shape: texture.size_vec2(),
+                            at,
+                            stored: false,
+                        });
                     }
                 }
             }
@@ -789,11 +823,12 @@ impl Editor {
             && follows
             && self.core.document.largest().is_some()
             && response.hover_pos().is_some_and(|p| {
-                (panes.after.clip.contains(p) && rect.contains(p))
-                    || panes
-                        .before
-                        .zip(before_rect)
-                        .is_some_and(|(pane, r)| pane.clip.contains(p) && r.contains(p))
+                // The lens shows over the canvas around the photos too, and
+                // the gap between Before and After.
+                panes
+                    .before
+                    .map_or(panes.after.clip, |b| panes.after.clip.union(b.clip))
+                    .contains(p)
             });
         let sizes_tool = !self.view.compare.shows_before()
             && !hand_held
@@ -886,6 +921,7 @@ impl Editor {
                     hovered: response.hovered(),
                     dragged: response.dragged(),
                     on_minimap,
+                    shown: shown_preview,
                 }),
             );
         } else if self.view.magnifier.on

@@ -713,6 +713,18 @@ impl<
             .then(|| self.hover_lens_point_on(ui, photo.id))
             .flatten();
         let people = self.finds_people();
+        // Until the photo's size is known, the parked loupe takes it to be as
+        // large as the catalog records, or as the last photo it showed.
+        let guess = match magnifier.as_deref_mut() {
+            Some(m) if !m.follows() && self.ui.loupe.full.is_none() => {
+                let catalog = self.session.catalog();
+                m.guess_long(photo.id, &photo.path, || {
+                    let info = catalog.photo_info(photo.id).ok().flatten()?;
+                    info.dimensions.map(|(w, h)| w.max(h))
+                })
+            }
+            _ => None,
+        };
         let lib_ui = &mut *self.ui;
         let read_failed = matches!(lib_ui.loupe.state, State::Failed(_));
         let regions = &mut lib_ui.loupe.regions;
@@ -806,6 +818,7 @@ impl<
             // parked loupe stays where it was, and only its glass waits.
             match shown.zip(size) {
                 Some((photo_at, size)) => {
+                    magnifier.note_size(size);
                     let scale = crate::app::view::magnifier::view_scale(photo_at, size, ppp);
                     let hover = response.hover_pos();
                     let placed = match strip_point {
@@ -818,11 +831,14 @@ impl<
                             minimap,
                             &eyes,
                         )),
-                        None => magnifier.place(ui, hover, photo_at, rect, scale, minimap, &eyes),
+                        // The lens that follows the pointer shows over the
+                        // backdrop around the photo too, as over a table.
+                        None => magnifier
+                            .place_on_canvas(ui, hover, photo_at, rect, scale, minimap, &eyes),
                     };
                     let level = placed.as_ref().map(|p| magnifier.level_of(p, scale));
                     if let Some((placed, level)) = placed.zip(level)
-                        && let Some(lens) = placed.lens(photo_at, size, level, ppp)
+                        && let Some(lens) = placed.lens_on_table(photo_at, size, level, ppp)
                     {
                         let [x, y, w, h] = lens.region(size);
                         let centre = [
@@ -847,6 +863,17 @@ impl<
                 // a zoomed region still to come brings its size.
                 None if read_failed && !regions.pending() => {
                     magnifier.empty(ui, rect, minimap, people);
+                }
+                // The preview shown stands in, enlarged, while the photo's
+                // own pixels load.
+                None if !magnifier.follows()
+                    && let Some(((at, texture), size)) =
+                        shown.zip(texture.as_ref()).zip(guess.and_then(|long| {
+                            let shape = texture.as_ref()?.size_vec2();
+                            crate::app::view::magnifier::stand_in_size(long, shape)
+                        })) =>
+                {
+                    magnifier.stand_in(ui, texture.id(), at, size, rect, minimap, &eyes);
                 }
                 None => {
                     magnifier.wait(ui, rect, minimap, people);

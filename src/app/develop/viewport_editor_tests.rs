@@ -3447,3 +3447,59 @@ fn scrolling_over_a_larger_before_pane_reaches_its_edges() {
         e.view.zoom.pan
     );
 }
+
+/// While the RAW decodes, Develop shows the camera's JPEG; the parked loupe
+/// shows that JPEG enlarged in its glass, standing in for the photo as the
+/// stored preview does, rather than an empty glass until the decode lands.
+#[test]
+fn the_parked_loupe_enlarges_the_camera_jpeg_while_the_raw_decodes() -> anyhow::Result<()> {
+    let (_directory, mut e, ids) = crate::app::testing::editor_with_catalog(&["a.ARW"])?;
+    let ctx = e.context.clone();
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    let (load, _) = e.core.document.start_load();
+    e.core.document.metadata = Some(Metadata {
+        width: 6000,
+        height: 4000,
+        wb: [1.; 3],
+        ..Default::default()
+    });
+    e.core
+        .tx
+        .send(crate::app::worker::Event::Embedded {
+            id: load,
+            image: image::RgbImage::new(150, 100),
+        })
+        .unwrap();
+    e.events(&ctx);
+    assert!(e.preview.embedded);
+    assert!(e.core.document.largest().is_none(), "still decoding");
+    e.view
+        .magnifier
+        .set_mode(crate::app::view::magnifier::Mode::Parked);
+    e.view.magnifier.note_size([6000, 4000]);
+    e.toggle_magnifier();
+    let jpeg = e.preview.texture.as_ref().unwrap().id();
+    // The JPEG cut to the round glass: a mesh of more than a rectangle's
+    // four corners. Over two frames, as the loupe reads its place from the
+    // frame before.
+    let mut in_glass = false;
+    for _ in 0..2 {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 400.))),
+                ..Default::default()
+            },
+            |ui| {
+                e.viewport_ui(ui);
+            },
+        );
+        output.textures_delta.clear();
+        in_glass = output.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::epaint::Shape::Mesh(mesh)
+                if mesh.texture_id == jpeg && mesh.vertices.len() > 4)
+        });
+    }
+    assert!(in_glass, "the camera JPEG, enlarged in the glass");
+    Ok(())
+}

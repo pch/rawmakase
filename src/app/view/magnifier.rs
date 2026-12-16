@@ -32,8 +32,8 @@
 //! are sharp; with more than one face, the arrows on its rim step from one
 //! face to the next. There Adapt to Zoom Changes fits the level to the face
 //! rather than the zoom, lower than the one chosen too ([`fit_face`]): the
-//! highest at which the glass shows the whole face, so that it shows both
-//! eyes and never misses the one it is on, down to 0.5× for a portrait. It needs the faces finding people keeps
+//! highest at which the glass shows half the face, so that it shows the eye
+//! large and never misses it, down to 0.125× for a portrait. It needs the faces finding people keeps
 //! (Preferences › Catalog › People), and is offered greyed out without them.
 //!
 //! In Develop's Before/After views, Before alone magnifies Before; Side by Side
@@ -70,8 +70,10 @@
 //! than the circle, at full resolution, so small moves need no new render.
 //! Until that render lands, the fitted preview is magnified in its place.
 //! While the photo under a parked loupe is still loading, as when stepping to
-//! the next one, the loupe stays where it is, as the app's controls do, and
-//! only its glass waits, empty with a spinner ([`Magnifier::wait`]).
+//! the next one, the loupe stays where it is, as the app's controls do. Its
+//! glass shows the preview standing in for the photo, enlarged, and sharpens
+//! as the photo's pixels come in ([`Magnifier::stand_in`]); with no preview
+//! yet, it waits empty ([`Magnifier::wait`]).
 use crate::app::Editor;
 use crate::app::develop::state::Picture;
 use crate::app::ui::design::text;
@@ -83,10 +85,13 @@ use std::{path::PathBuf, sync::Arc};
 
 /// Screen pixels per image pixel the magnifier offers, as its menu names them (1×
 /// is 100%, whatever the view's zoom); the wheel steps through them. 0.5× shows
-/// a whole face around an eye at Fit, where 1× shows little more than the eye.
-/// 8× lets the lens still magnify the view zoomed in to 400%, and on a small
+/// a whole face around an eye at Fit, where 1× shows little more than the eye;
+/// 0.25× and 0.125× show an eye and the face around it in a portrait from a medium-format camera,
+/// whose face can be thousands of pixels across. 8× lets the lens still magnify the view zoomed in to 400%, and on a small
 /// high-density display, where 4× of an image pixel is little to see.
-const LEVELS: [(f32, &str); 5] = [
+const LEVELS: [(f32, &str); 7] = [
+    (0.125, "0.125×"),
+    (0.25, "0.25×"),
     (0.5, "0.5×"),
     (1., "1×"),
     (2., "2×"),
@@ -94,15 +99,60 @@ const LEVELS: [(f32, &str); 5] = [
     (8., "8×"),
 ];
 /// Index into [`LEVELS`] of the level chosen until another is: 1×.
-const FIRST_LEVEL: usize = 1;
+const FIRST_LEVEL: usize = 3;
 /// How the lens samples a texture of the photo's pixels: enlarged, as hard
-/// squares, and below 1× averaged, so that 0.5× doesn't skip every other
-/// pixel and show fine detail and noise sharper than they are.
+/// squares, and below 1× smoothly. Smooth sampling averages at most two
+/// texels each way, so at 0.25× and 0.125× it takes only some of the pixels
+/// under each display pixel, and fine detail and noise can look sharper
+/// than they are.
 pub(in crate::app) const TEXELS: egui::TextureOptions = egui::TextureOptions {
     magnification: egui::TextureFilter::Nearest,
     minification: egui::TextureFilter::Linear,
     ..egui::TextureOptions::NEAREST
 };
+/// `image`, a region of the photo for the lens, shrunk to the largest
+/// texture the GPU takes, by averaging blocks of its pixels. Only a region
+/// for a level below 1× is that large, as a big glass at 0.125× over a
+/// medium-format photo is; the lens shrinks it further on screen, so nothing
+/// it shows is lost. The lens places a texture by the region it was read
+/// from, not by its pixels, so a shrunk one lands where the region does.
+pub(in crate::app) fn within_texture_limit(
+    ctx: &egui::Context,
+    image: egui::ColorImage,
+) -> egui::ColorImage {
+    shrink_to(image, ctx.input(|i| i.max_texture_side))
+}
+
+/// `image` shrunk by a whole factor until neither side is longer than
+/// `largest` pixels, each pixel the mean of the block it replaces (`Color32`
+/// is premultiplied, so the mean of the bytes is the mean of the colors).
+fn shrink_to(image: egui::ColorImage, largest: usize) -> egui::ColorImage {
+    let [w, h] = image.size;
+    let factor = w.max(h).div_ceil(largest.max(1));
+    if factor <= 1 {
+        return image;
+    }
+    let size = [w.div_ceil(factor), h.div_ceil(factor)];
+    let mut pixels = Vec::with_capacity(size[0] * size[1]);
+    for by in 0..size[1] {
+        for bx in 0..size[0] {
+            let mut sum = [0u32; 4];
+            let mut count = 0;
+            for y in by * factor..((by + 1) * factor).min(h) {
+                for x in bx * factor..((bx + 1) * factor).min(w) {
+                    let pixel = image.pixels[y * w + x].to_array();
+                    for (s, v) in sum.iter_mut().zip(pixel) {
+                        *s += u32::from(v);
+                    }
+                    count += 1;
+                }
+            }
+            let [r, g, b, a] = sum.map(|s| ((s + count / 2) / count) as u8);
+            pixels.push(Color32::from_rgba_premultiplied(r, g, b, a));
+        }
+    }
+    egui::ColorImage::new(size, pixels)
+}
 /// How many times a change of zoom has the lens enlarge the view at least,
 /// while Adapt to Zoom Changes is on: a lens no larger than the photo beside
 /// it shows little new. Short
@@ -116,10 +166,15 @@ const LEAST_MAGNIFICATION: f32 = 2.;
 /// level focus is checked at, down to a Fit of 1/6; [`LEVELS`] double, so
 /// between twice and six times the view there is always one.
 const MOST_MAGNIFICATION: f32 = 6.;
+/// The lowest level a change of zoom sets, while Adapt to Zoom Changes is on:
+/// the levels below it show a photo whole rather than its detail, so the
+/// lens shows them only when chosen, or with Track Eyes for a large face
+/// ([`fit_face`]). Over the grid's small thumbnails, the lens still shows 0.5×.
+const LEAST_ADAPTED: f32 = 0.5;
 /// The toolbar's loupe control: its button, and its level menu naming the level
 /// or, short of room, a chevron alone.
 const BUTTON_WIDTH: f32 = 32.;
-const LEVEL_WIDTH: f32 = 50.;
+const LEVEL_WIDTH: f32 = 58.;
 const LEVEL_NARROW_WIDTH: f32 = 22.;
 pub(in crate::app) const CONTROLS_WIDTH: f32 = BUTTON_WIDTH + 1. + LEVEL_WIDTH;
 pub(in crate::app) const CONTROLS_NARROW_WIDTH: f32 = BUTTON_WIDTH + 1. + LEVEL_NARROW_WIDTH;
@@ -244,7 +299,7 @@ pub(in crate::app) enum Eyes {
     },
 }
 /// The eye Track Eyes shows of a face, and how wide the face is, so that its
-/// Auto level shows the whole face ([`fit_face`]).
+/// Auto level shows enough of the face around it ([`fit_face`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::app) struct Eye {
     /// Where the eye is, as fractions of the photo's place on the screen.
@@ -330,6 +385,16 @@ pub(in crate::app) struct Magnifier {
     /// placed over: the parked loupe names the level it showed there while
     /// the next photo loads ([`Self::wait`]).
     view: Option<f32>,
+    /// The long edge, in image pixels, of the last photo the lens showed
+    /// whose size was known ([`Self::note_size`]): the next photo is taken
+    /// to be as large until its own size is known, as photos stepped through
+    /// mostly come from one camera.
+    long: Option<u32>,
+    /// The long edge the catalog records for a photo, by its id and file, as
+    /// last looked up ([`Self::guess_long`]), so it is looked up once per
+    /// photo rather than every frame while the photo loads. The file tells
+    /// apart photos of one id in two catalogs.
+    recorded: Option<(crate::catalog::PhotoId, std::path::PathBuf, Option<u32>)>,
 }
 impl Default for Magnifier {
     fn default() -> Self {
@@ -350,6 +415,8 @@ impl Default for Magnifier {
             wheel: 0.,
             fresh: false,
             view: None,
+            long: None,
+            recorded: None,
         }
     }
 }
@@ -428,6 +495,11 @@ impl Magnifier {
     /// views then look up for it ([`Eyes::Found`]).
     pub(in crate::app) fn tracks_eyes(&self) -> bool {
         self.mode() == Mode::Eyes
+    }
+    /// Whether the parked loupe shows what the pointer is on, with Track
+    /// Pointer.
+    pub(in crate::app) fn tracks_pointer(&self) -> bool {
+        self.mode() == Mode::Track
     }
     /// Whether the parked loupe shows what is under its own glass, with Stay
     /// in Place alone, rather than what the pointer or an eye is on.
@@ -537,6 +609,65 @@ impl Magnifier {
         let room = view.width().min(view.height()) - 2. * BEZEL;
         self.diameter.min(room).max(2. * BEZEL) / 2.
     }
+    /// Notes `size`, in image pixels, as the size of the photo the lens
+    /// shows: the next photo is taken to be as large until its own size is
+    /// known ([`Self::guess_long`]).
+    pub(in crate::app) fn note_size(&mut self, size: [u32; 2]) {
+        self.long = Some(size[0].max(size[1])).filter(|l| *l > 0);
+    }
+    /// The long edge the photo `id`, of the file at `path`, is taken to have
+    /// while its size is unknown: the one the catalog records for it, which
+    /// `recorded` looks up once per photo, else the last photo's
+    /// ([`Self::note_size`]).
+    pub(in crate::app) fn guess_long(
+        &mut self,
+        id: crate::catalog::PhotoId,
+        path: &std::path::Path,
+        recorded: impl FnOnce() -> Option<u32>,
+    ) -> Option<u32> {
+        let long = match &self.recorded {
+            Some((was, at, long)) if *was == id && at == path => *long,
+            _ => {
+                let long = recorded().filter(|l| *l > 0);
+                self.recorded = Some((id, path.to_path_buf(), long));
+                long
+            }
+        };
+        long.or(self.long)
+    }
+    /// The parked loupe in `room` over a stand-in for the photo at `at`
+    /// while its own pixels load: the preview `texture` drawn there,
+    /// enlarged in the glass as though the photo were `size` pixels (a
+    /// guess, by [`stand_in_size`]), so the glass shows the photo softly at
+    /// once and sharpens when its pixels come in, rather than going blank.
+    /// Nothing is read at that size. With Track Eyes it shows an eye of
+    /// `eyes`, placed on the preview as on the photo; while they are still
+    /// being placed ([`Eyes::Placing`]) it waits, empty, rather than show
+    /// another part of the photo first.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app) fn stand_in(
+        &mut self,
+        ui: &egui::Ui,
+        texture: egui::TextureId,
+        at: Rect,
+        size: [u32; 2],
+        room: Rect,
+        minimap: Corner,
+        eyes: &Eyes,
+    ) -> Option<Placed> {
+        if *eyes == Eyes::Placing {
+            return self.wait(ui, room, minimap, true);
+        }
+        let scale = view_scale(at, size, ui.ctx().pixels_per_point());
+        let hover = ui.ctx().pointer_hover_pos().filter(|p| at.contains(*p));
+        let placed = self.place(ui, hover, at, room, scale, minimap, eyes)?;
+        let level = self.level_of(&placed, scale);
+        match placed.lens(at, size, level, ui.ctx().pixels_per_point()) {
+            Some(lens) => paint_lens(ui, &lens, None, Some(texture), size),
+            None => paint_waiting(ui, &placed, level, None),
+        }
+        Some(placed)
+    }
     /// Notes `scale`, in screen pixels per image pixel, as the zoom of the
     /// photos the parked loupe is over where it has none to show, so that
     /// it names the level the toolbar does ([`Self::wait`]).
@@ -573,7 +704,30 @@ impl Magnifier {
             return self.under_pointer(ui, hover, photo, view, scale, true);
         }
         let id = egui::Id::new("magnifier-parked");
-        Some(self.parked(ui, id, hover, None, photo, view, scale, minimap, eyes))
+        Some(self.parked(ui, id, hover, None, photo, view, scale, minimap, eyes, None))
+    }
+    /// As [`Self::place`] over a view of one photo, Develop's or the
+    /// Loupe's, whose `canvas` around the photo is the table it lies on: the
+    /// lens that follows the pointer shows wherever the pointer is on the
+    /// canvas, past the photo's edges too, as the parked loupe does, rather
+    /// than vanishing as the pointer leaves the photo. Its glass shows what
+    /// is under it ([`Placed::lens_on_table`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app) fn place_on_canvas(
+        &mut self,
+        ui: &egui::Ui,
+        hover: Option<Pos2>,
+        photo: Rect,
+        canvas: Rect,
+        scale: f32,
+        minimap: Corner,
+        eyes: &Eyes,
+    ) -> Option<Placed> {
+        if self.follows() {
+            self.view = Some(scale);
+            return self.under_pointer(ui, hover, canvas, canvas, scale, true);
+        }
+        self.place(ui, hover, photo, canvas, scale, minimap, eyes)
     }
     /// As [`Self::place`] for the parked loupe, showing the point `shows` of
     /// the photo at `photo` rather than what is under it or what the pointer
@@ -594,7 +748,18 @@ impl Magnifier {
         eyes: &Eyes,
     ) -> Placed {
         let id = egui::Id::new("magnifier-parked");
-        self.parked(ui, id, None, Some(shows), photo, view, scale, minimap, eyes)
+        self.parked(
+            ui,
+            id,
+            None,
+            Some(shows),
+            photo,
+            view,
+            scale,
+            minimap,
+            eyes,
+            None,
+        )
     }
     /// The level the loupe `placed` by [`Self::place_showing`] shows: the
     /// one it showed over the view it is parked in, or with Track Eyes,
@@ -604,12 +769,12 @@ impl Magnifier {
     }
     /// The parked loupe in `view` while the photo under it loads, and there is
     /// nothing yet to magnify or no size to magnify it by: it stays where it
-    /// is, as the app's controls do, and only its glass waits, empty, with a
-    /// spinner. It takes the pointer as it always does, to be moved, resized
+    /// is, as the app's controls do, and only its glass waits, empty. It
+    /// takes the pointer as it always does, to be moved, resized
     /// or have its menu opened, and names the level it last showed. Its menu
     /// offers Track Eyes when `people`, the catalog finding people in the
     /// photo. Where it is drawn; nothing for the lens that follows the
-    /// pointer, which shows only over a photo.
+    /// pointer, which shows the table by [`Self::table_beside_pointer`].
     pub(in crate::app) fn wait(
         &mut self,
         ui: &egui::Ui,
@@ -617,11 +782,41 @@ impl Magnifier {
         minimap: Corner,
         people: bool,
     ) -> Option<Placed> {
-        self.empty_glass(ui, view, minimap, people, true)
+        self.empty_glass(ui, view, minimap, people, None, None)
     }
-    /// The parked loupe in `view` with an empty glass, as [`Self::wait`]
-    /// without its spinner: over a photo in the filmstrip it has nothing of
-    /// to show, as one offline, or in the grid over no photo.
+    /// The parked loupe in `view` over no photo it can show, in the grid or
+    /// Survey, as [`Self::empty`] but showing the `table` under its glass:
+    /// the photos the view drew there and the backdrop between them, at its
+    /// level for the photo it last showed, whose zoom
+    /// ([`Self::over_scale`]) it keeps; the level is read after the wheel
+    /// or the menu has set it this frame. Without that zoom, its glass is
+    /// empty. It shows the table under it, or with `aim` (Track Pointer's
+    /// pointer on the table), there.
+    pub(in crate::app) fn over_table(
+        &mut self,
+        ui: &egui::Ui,
+        view: Rect,
+        minimap: Corner,
+        people: bool,
+        table: &[Table],
+        aim: Option<Pos2>,
+    ) -> Option<Placed> {
+        self.empty_glass(ui, view, minimap, people, Some(table), aim)
+    }
+    /// Track Pointer's point with the pointer at `at` on the table, off the
+    /// photo drawn at `photo` that the parked loupe shows: the glass follows
+    /// the pointer past the photo's edge onto the table, as over the photo,
+    /// rather than stopping where the pointer left it.
+    pub(in crate::app) fn track_on_table(&mut self, ui: &egui::Ui, at: Pos2, photo: Rect) {
+        let p = (at - photo.min) / photo.size();
+        if p.x.is_finite() && p.y.is_finite() {
+            self.track = Some([p.x, p.y]);
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+    /// The parked loupe in `view` with an empty glass, as [`Self::wait`]:
+    /// over a photo in the filmstrip it has nothing of to show, as one
+    /// offline, or in the grid over no photo.
     pub(in crate::app) fn empty(
         &mut self,
         ui: &egui::Ui,
@@ -629,7 +824,7 @@ impl Magnifier {
         minimap: Corner,
         people: bool,
     ) -> Option<Placed> {
-        self.empty_glass(ui, view, minimap, people, false)
+        self.empty_glass(ui, view, minimap, people, None, None)
     }
     fn empty_glass(
         &mut self,
@@ -637,17 +832,17 @@ impl Magnifier {
         view: Rect,
         minimap: Corner,
         people: bool,
-        spinner: bool,
+        table: Option<&[Table]>,
+        aim: Option<Pos2>,
     ) -> Option<Placed> {
         if self.follows() {
             return None;
         }
         let scale = self.view.unwrap_or(1.);
-        let level = self.level(scale);
         // With no face to fit, the loupe would forget the level fitted to the
         // last photo's, and name another until the next photo's is in.
         let fitted = self.fitted;
-        let placed = self.parked(
+        let mut placed = self.parked(
             ui,
             egui::Id::new("magnifier-parked"),
             None,
@@ -657,9 +852,17 @@ impl Magnifier {
             scale,
             minimap,
             if people { &Eyes::Unread } else { &Eyes::Off },
+            table,
         );
         self.fitted = fitted;
-        paint_waiting(ui, &placed, level, spinner);
+        if let Some(aim) = aim {
+            placed.aim = aim;
+        }
+        // After placing it, which reads the wheel and the menu.
+        let level = self.level(scale);
+        let zoom = Some(level / scale).filter(|z| z.is_finite() && *z > 0.);
+        let table = table.zip(zoom);
+        paint_waiting(ui, &placed, level, table);
         Some(placed)
     }
     /// The lens beside the pointer at `hover`, showing what it is on, when
@@ -681,6 +884,39 @@ impl Magnifier {
         if wheel {
             self.read_wheel(ui, scale);
         }
+        Some(self.beside_pointer(ui, aim))
+    }
+    /// The lens that follows the pointer at `hover` while that is in
+    /// `area`, a view of photos shown small, but not on one it can show:
+    /// between them, or on one it has nothing of to show yet or at all. Its
+    /// glass stays beside the pointer, so that it doesn't vanish between one
+    /// photo and the next, and shows the `table` under it: the photos the
+    /// views drew there, at `zoom` times their size on screen, the zoom of
+    /// the last photo it showed, and the backdrop between them. Before it
+    /// has shown one, its glass is empty. Where it is drawn; nothing while
+    /// the loupe is parked, or with the pointer outside `area`.
+    pub(in crate::app) fn table_beside_pointer(
+        &mut self,
+        ui: &egui::Ui,
+        hover: Option<Pos2>,
+        area: Rect,
+        table: &[Table],
+        zoom: Option<f32>,
+    ) -> Option<Placed> {
+        if !self.follows() {
+            return None;
+        }
+        let aim = hover.filter(|p| area.contains(*p))?;
+        let placed = self
+            .beside_pointer(ui, aim)
+            .kept_in(ui.ctx().content_rect());
+        let level = self.level(self.view.unwrap_or(1.));
+        paint_waiting(ui, &placed, level, zoom.map(|zoom| (table, zoom)));
+        Some(placed)
+    }
+    /// The lens beside the pointer `aim`, on the side the window has room
+    /// on, sliding round the pointer to it.
+    fn beside_pointer(&self, ui: &egui::Ui, aim: Pos2) -> Placed {
         let radius = self.diameter / 2.;
         let ctx = ui.ctx();
         let target = side(aim, radius, ctx.content_rect());
@@ -695,7 +931,7 @@ impl Magnifier {
         };
         let angle = ctx.animate_value_with_time(id, target, SIDE_TIME);
         ctx.data_mut(|d| d.insert_temp(id.with("at"), angle));
-        Some(Placed {
+        Placed {
             centre: aim + beside(angle, radius),
             aim,
             radius,
@@ -705,7 +941,8 @@ impl Magnifier {
             badge_hot: false,
             faces: None,
             fitted: None,
-        })
+            off_photo: false,
+        }
     }
     /// The parked loupe, in `view`, its centre anywhere in it, over the photo
     /// or the backdrop around it, and the rest of it free to hang off the
@@ -720,6 +957,12 @@ impl Magnifier {
     /// one of `eyes`, and the arrows on its rim step to the next; where there
     /// is none, it tracks the pointer, and its rim says why. With `shows`, it
     /// shows that point of the photo in place of any but an eye.
+    ///
+    /// Left in place where zoomed in it would show none of a photo, of those
+    /// on the `table` (between the grid's photos), or beside the photo at
+    /// `photo`, Stay in Place has nothing to magnify: it stays as it is while
+    /// held, open to the view's zoom, its ring dimmed, and only zooms in
+    /// once put down where some of a photo comes inside its ring.
     #[allow(clippy::too_many_arguments)]
     fn parked(
         &mut self,
@@ -732,6 +975,7 @@ impl Magnifier {
         scale: f32,
         minimap: Corner,
         eyes: &Eyes,
+        table: Option<&[Table]>,
     ) -> Placed {
         let mut radius = self.parked_radius(view);
         let mut centre = self.parked_centre(view, minimap);
@@ -824,17 +1068,25 @@ impl Magnifier {
         } else {
             centre
         };
-        // Held, the glass widens to show where it is going, as far as the
-        // view's own zoom, where it is clear; tracking the pointer or an eye,
-        // it shows that point wherever it goes.
-        let held = ui.ctx().animate_bool_with_time(
-            id.with("held"),
-            body.dragged() && self.mode() == Mode::Parked,
-            CONTEXT_TIME,
-        );
+        // Held, or left with nothing to magnify, the glass widens to show
+        // where it is going, as far as the view's own zoom, where it is clear;
+        // tracking the pointer or an eye, it shows that point wherever it goes.
         // A lens showing the photo smaller than the view, as it can with Adapt
         // to Zoom Changes off, has nothing to open to.
         let open = self.level(scale) / scale;
+        // What the glass would show zoomed in: its ring, on the screen.
+        let reach = radius / open.max(1.);
+        let parked = self.mode() == Mode::Parked && shows.is_none();
+        let off_photo = parked
+            && match table {
+                Some(table) => !photo_within(ui.ctx(), table, centre, reach),
+                None => photo.is_positive() && photo.distance_sq_to_pos(centre) >= reach * reach,
+            };
+        let held = ui.ctx().animate_bool_with_time(
+            id.with("held"),
+            parked && (body.dragged() || off_photo),
+            CONTEXT_TIME,
+        );
         let held = if open > 1. { held } else { 0. };
         Placed {
             centre,
@@ -846,6 +1098,7 @@ impl Magnifier {
             badge_hot: badge.hovered(),
             faces,
             fitted,
+            off_photo,
         }
     }
     /// The tab on the top of the parked loupe's rim with Track Eyes, for a
@@ -993,6 +1246,17 @@ const POINTER: f32 = 10.;
 /// side.
 const SIDE_TIME: f32 = 0.15;
 
+/// The size, in image pixels, of a photo whose preview is `shape` in size,
+/// taken to be `long` pixels along its long edge: the preview's shape, which
+/// is already turned and cropped as the photo shows, at that long edge.
+pub(in crate::app) fn stand_in_size(long: u32, shape: Vec2) -> Option<[u32; 2]> {
+    if shape.x <= 0. || shape.y <= 0. || long == 0 {
+        return None;
+    }
+    let k = long as f32 / shape.x.max(shape.y);
+    Some([shape.x, shape.y].map(|side| ((side * k).round() as u32).max(1)))
+}
+
 /// Where the glass of `radius` sits from the pointer, as an angle from it:
 /// above and to its right, unless the glass would be cut off by the edge of
 /// `bounds`, the window: then to its left, or below it, or both.
@@ -1094,8 +1358,8 @@ pub(in crate::app) struct Placed {
     /// rest, and while the parked loupe is held, up to its level over the
     /// view's zoom, where the glass shows the photo as the view does.
     context: f32,
-    /// How far the held glass has widened, from 0 at rest to 1 at the view's
-    /// zoom, where it is clear glass over the photo, as sharp as the view: a
+    /// How far the held glass, or one left with nothing to magnify, has
+    /// widened, from 0 zoomed in to 1 at the view's zoom, where it is clear glass over the photo, as sharp as the view: a
     /// wider glass would have only the screen-sized preview to stretch.
     clear: f32,
     /// The view a parked loupe is seen through, and clipped to.
@@ -1108,6 +1372,9 @@ pub(in crate::app) struct Placed {
     /// With Track Eyes, the level fitted to the face it shows, as an index
     /// into [`LEVELS`]; see [`Magnifier::level_of`].
     fitted: Option<usize>,
+    /// The parked loupe's centre is off the photos, where Stay in Place has
+    /// nothing to magnify; see [`Magnifier::parked`].
+    off_photo: bool,
 }
 
 /// The tab on the parked loupe's rim with Track Eyes; see
@@ -1158,7 +1425,15 @@ impl Placed {
     }
     /// This following lens mirrored onto `to` (clipped to `view`) at `aim`.
     pub(in crate::app) fn mirrored_at(&self, aim: Pos2, to: Rect, view: Rect) -> Option<Placed> {
-        if self.parked.is_some() || !view.contains(aim) || !to.contains(aim) {
+        if !to.contains(aim) {
+            return None;
+        }
+        self.mirrored_on_canvas(aim, view)
+    }
+    /// This following lens mirrored to `aim` anywhere on the `canvas` of
+    /// another photo, on it or beside it.
+    fn mirrored_on_canvas(&self, aim: Pos2, canvas: Rect) -> Option<Placed> {
+        if self.parked.is_some() || !canvas.contains(aim) {
             return None;
         }
         Some(Placed {
@@ -1171,7 +1446,13 @@ impl Placed {
             badge_hot: false,
             faces: None,
             fitted: None,
+            off_photo: false,
         })
+    }
+    /// The point on the screen the glass shows.
+    #[cfg(test)]
+    pub(in crate::app) fn aim(&self) -> Pos2 {
+        self.aim
     }
     /// The square the glass and its bezel fill.
     pub(in crate::app) fn bounds(&self) -> Rect {
@@ -1214,8 +1495,32 @@ impl Placed {
         level: f32,
         ppp: f32,
     ) -> Option<Lens<'_>> {
+        self.lens_aimed(photo, size, level, ppp, self.parked.is_some())
+    }
+    /// As [`Self::lens`] for the lens that follows the pointer over photos
+    /// laid out like prints on a table (the grid, Survey, the filmstrip), or
+    /// over one photo on the canvas around it (Develop, the Loupe): it
+    /// shows what is under it as the parked loupe does, the table past the
+    /// photo's edges too, so a photo's edge slides into the glass as it
+    /// comes near rather than the glass filling at once.
+    pub(in crate::app) fn lens_on_table(
+        &self,
+        photo: Rect,
+        size: [u32; 2],
+        level: f32,
+        ppp: f32,
+    ) -> Option<Lens<'_>> {
+        self.lens_aimed(photo, size, level, ppp, true)
+    }
+    fn lens_aimed(
+        &self,
+        photo: Rect,
+        size: [u32; 2],
+        level: f32,
+        ppp: f32,
+        free: bool,
+    ) -> Option<Lens<'_>> {
         let diameter = 2. * self.radius;
-        let free = self.parked.is_some();
         let aim = Aim::new(self.aim, photo, size, level, ppp, diameter, free)?;
         let context = self.context.max(1.);
         let shown = Aim::new(self.aim, photo, size, level / context, ppp, diameter, free)?;
@@ -1258,24 +1563,30 @@ fn least(view: f32) -> usize {
 
 /// Index into [`LEVELS`] of the highest level that enlarges a view drawn at
 /// `view` screen pixels per image pixel at most [`MOST_MAGNIFICATION`] times,
-/// or the lowest one.
+/// and no lower than [`LEAST_ADAPTED`].
 fn most(view: f32) -> usize {
-    let wanted = view * MOST_MAGNIFICATION * (1. + 1e-3);
+    let wanted = (view * MOST_MAGNIFICATION).max(LEAST_ADAPTED) * (1. + 1e-3);
     LEVELS
         .iter()
         .rposition(|(level, _)| *level <= wanted)
         .unwrap_or(0)
 }
 
+/// How much of a face's width the glass shows at least with Track Eyes
+/// ([`fit_face`]). As the levels double, it shows between this and twice
+/// this. At half, a glass centred on one eye reaches a quarter of the face
+/// either side of it: past the brow and lashes to about the bridge of the
+/// nose, room enough for landmarks a little off the eye. A whole face showed
+/// an eye small, as little as a tenth of the glass.
+const FACE_SHOWN: f32 = 0.5;
+
 /// Index into [`LEVELS`] of the level at which a glass `diameter` points
-/// across shows the whole of a face `face` points wide on a view drawn at
-/// `view` screen pixels per image pixel: the highest that does, or the lowest
-/// when none does. Centred on one eye, the glass then shows the other too, and
-/// the brows and lashes around them, so that it never misses the eye when the
-/// landmarks are a little off; a level of the face's pixels alone would show
-/// a large face's eye bigger than the glass.
+/// across shows [`FACE_SHOWN`] of a face `face` points wide on a view drawn
+/// at `view` screen pixels per image pixel: the highest that does, or the
+/// lowest when none does.
 fn fit_face(face: f32, diameter: f32, view: f32) -> usize {
-    let most = view * diameter / face.max(f32::MIN_POSITIVE) * (1. + 1e-3);
+    let shown = FACE_SHOWN * face.max(f32::MIN_POSITIVE);
+    let most = view * diameter / shown * (1. + 1e-3);
     LEVELS
         .iter()
         .rposition(|(level, _)| *level <= most)
@@ -1358,6 +1669,10 @@ pub(in crate::app) struct DevelopViewport {
     pub(in crate::app) hovered: bool,
     pub(in crate::app) dragged: bool,
     pub(in crate::app) on_minimap: bool,
+    /// The preview drawn for the photo, upright, and where: the camera's
+    /// JPEG or a render of a half-size decode stands in, enlarged, in the
+    /// parked loupe until the full-size image is decoded.
+    pub(in crate::app) shown: Option<crate::app::develop::viewport::Placeholder>,
 }
 
 /// The magnifier's render: its own task and texture, like Before's.
@@ -1785,6 +2100,352 @@ pub(in crate::app) fn paint_lens_with(
     size: [u32; 2],
     mark: Option<&CameraMark>,
 ) {
+    paint_lens_over(ui, lens, sharp, fitted, size, mark, None);
+}
+
+/// A view of photos shown small (the grid, Survey, the filmstrip) as the
+/// table the lens moves over: the layer the view drew on, how many shapes
+/// that layer held once it had, and the part of the window it fills, past
+/// which it is hidden. The glass shows what the view drew there, magnified:
+/// the photos, and the cells, numbers and names around them. Only the
+/// shapes drawn by then count, not the parked loupe's own, drawn later on
+/// the same layer.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::app) struct Table {
+    layer: egui::LayerId,
+    drawn: usize,
+    pub(in crate::app) area: Rect,
+}
+impl Table {
+    /// The view `ui` has drawn in `area`, as it is now.
+    pub(in crate::app) fn drawn(ui: &egui::Ui, area: Rect) -> Self {
+        let layer = ui.layer_id();
+        let drawn = ui
+            .ctx()
+            .graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0));
+        Self {
+            layer,
+            drawn,
+            area: area.intersect(ui.clip_rect()),
+        }
+    }
+}
+
+/// [`paint_lens_with`] for the lens over the photo drawn at `frame` among
+/// others on the `table`: the photos beside it that come under the glass
+/// show there too, at the zoom the glass shows the photo at, so the lens
+/// moves over them as over prints on a table. Like them, the photo shows
+/// only where it is `seen`, the part of it its view shows, not where it is
+/// scrolled out of view. `drawn` is where its view drew it: `frame`, or
+/// the part of it that a camera preview of the edit's crop fills. Returns
+/// the zoom, in glass points per screen point, which the glass keeps
+/// between photos ([`Magnifier::table_beside_pointer`]): at its level, not
+/// as widened while the parked loupe is held.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app) fn paint_lens_on_table(
+    ui: &egui::Ui,
+    lens: &Lens,
+    sharp: Option<(egui::TextureId, [f32; 4])>,
+    fitted: Option<(egui::TextureId, [f32; 4])>,
+    size: [u32; 2],
+    mark: Option<&CameraMark>,
+    frame: Rect,
+    drawn: Rect,
+    seen: Rect,
+    table: &[Table],
+) -> f32 {
+    // Image pixels per screen point over the photo, over image pixels per
+    // point of the glass.
+    let per_point = size[0] as f32 / frame.width().max(1.);
+    let zoom = per_point / lens.shown.k;
+    let on_table = TableUnder {
+        table,
+        zoom,
+        drawn,
+        seen,
+    };
+    paint_lens_over(ui, lens, sharp, fitted, size, mark, Some(on_table));
+    per_point / lens.aim.k
+}
+
+/// The table [`paint_lens_over`] paints the photo on: the photos beside it,
+/// the zoom, where the view drew the photo, and the part of it its view
+/// shows.
+#[derive(Clone, Copy)]
+struct TableUnder<'a> {
+    table: &'a [Table],
+    zoom: f32,
+    drawn: Rect,
+    seen: Rect,
+}
+
+/// The `glass` circle at `centre`, of `radius`, as a polygon.
+fn glass_circle(centre: Pos2, radius: f32) -> Vec<Pos2> {
+    const SEGMENTS: u32 = 96;
+    (0..SEGMENTS)
+        .map(|i| centre + Vec2::angled(i as f32 / SEGMENTS as f32 * std::f32::consts::TAU) * radius)
+        .collect()
+}
+
+/// The least length, in points, of the longer side of an image the views
+/// draw that the table takes as a photo rather than as an icon beside one,
+/// which fades with the cells' other details. The smallest thumbnails' long
+/// side is several times this, however narrow a panorama's short side; icons
+/// and badges are smaller both ways.
+const PHOTO_LEAST: f32 = 32.;
+
+/// Whether `shape` is a photo the views drew, by [`PHOTO_LEAST`].
+fn is_photo(shape: &egui::Shape) -> bool {
+    let size = shape.visual_bounding_rect().size();
+    shape.texture_id() != egui::TextureId::default() && size.max_elem() >= PHOTO_LEAST
+}
+
+/// Whether a photo the views of the `table` drew comes within `reach` screen
+/// points of `at`, as far as its view shows it.
+fn photo_within(ctx: &egui::Context, table: &[Table], at: Pos2, reach: f32) -> bool {
+    ctx.graphics(|layers| {
+        table.iter().any(|view| {
+            layers.get(view.layer).is_some_and(|shapes| {
+                shapes.all_entries().take(view.drawn).any(|c| {
+                    let seen = c
+                        .shape
+                        .visual_bounding_rect()
+                        .intersect(c.clip_rect)
+                        .intersect(view.area);
+                    is_photo(&c.shape)
+                        && seen.is_positive()
+                        && seen.distance_sq_to_pos(at) < reach * reach
+                })
+            })
+        })
+    })
+}
+
+/// The zooms, in glass points per screen point, at and below which the
+/// glass shows the table's cells, numbers and names in full, and at and
+/// above which it shows none of them.
+const TABLE_DETAIL: (f32, f32) = (1.05, 1.5);
+
+/// What the views of the `table` drew under the glass `placed`, at `zoom`
+/// glass points per screen point about the point it aims at, cut to the
+/// glass and to the parts of the views in sight; `alpha` fades it with the
+/// glass. It is drawn again from the shapes the views drew this pass,
+/// shaped at the glass's own resolution. Magnified, it shows only the
+/// photos, on the backdrop: the cells, numbers and names around them,
+/// drawn for the screen, would show their rendering enlarged. They fade in
+/// as the glass comes to the view's own zoom, as the parked loupe's does
+/// while it is carried ([`TABLE_DETAIL`]).
+///
+/// With `over`, where the view drew the photo the glass paints over the
+/// table, it draws only what the view drew on that photo after it, as its
+/// badges, for the glass to paint again over its own pixels. With no photo
+/// drawn there, it draws nothing.
+fn paint_table(
+    painter: &egui::Painter,
+    placed: &Placed,
+    table: &[Table],
+    zoom: f32,
+    alpha: f32,
+    over: Option<Rect>,
+) {
+    use egui::epaint::{ClippedShape, Primitive, Tessellator};
+    let (centre, aim, radius) = (placed.centre, placed.aim, placed.radius);
+    if !(zoom.is_finite() && zoom > 0.) {
+        return;
+    }
+    let reach = Rect::from_center_size(aim, Vec2::splat(2. * radius / zoom));
+    let (clear, gone) = TABLE_DETAIL;
+    let detail = ((gone - zoom) / (gone - clear)).clamp(0., 1.);
+    let plain = egui::TextureId::default();
+    let ctx = painter.ctx();
+    let shapes: Vec<ClippedShape> = ctx.graphics(|layers| {
+        table
+            .iter()
+            .filter_map(|view| Some((view, layers.get(view.layer)?)))
+            .flat_map(|(view, shapes)| {
+                let reach = reach.intersect(view.area);
+                // Past the photo the glass paints, the last drawn where it
+                // is, and on it.
+                let (from, on) = match over {
+                    Some(frame) => {
+                        let at = |c: &ClippedShape| {
+                            let r = c.shape.visual_bounding_rect();
+                            is_photo(&c.shape)
+                                && (r.min - frame.min).length() < 1.
+                                && (r.max - frame.max).length() < 1.
+                        };
+                        let from = shapes
+                            .all_entries()
+                            .take(view.drawn)
+                            .enumerate()
+                            .filter(|(_, c)| at(c))
+                            .last()
+                            .map_or(view.drawn, |(i, _)| i + 1);
+                        (from, Some(frame))
+                    }
+                    None => (0, None),
+                };
+                shapes
+                    .all_entries()
+                    .take(view.drawn)
+                    .skip(from)
+                    .filter_map(move |c| {
+                        if on.is_some_and(|frame| {
+                            is_photo(&c.shape) || !c.shape.visual_bounding_rect().intersects(frame)
+                        }) {
+                            return None;
+                        }
+                        let clip_rect = c.clip_rect.intersect(reach);
+                        let drawn = !matches!(c.shape, egui::Shape::Callback(_))
+                            && (detail > 0. || is_photo(&c.shape))
+                            && clip_rect.is_positive()
+                            && c.shape.visual_bounding_rect().intersects(clip_rect);
+                        drawn.then(|| ClippedShape {
+                            clip_rect,
+                            shape: c.shape.clone(),
+                        })
+                    })
+            })
+            .collect()
+    });
+    let ppp = ctx.pixels_per_point();
+    let options = ctx.tessellation_options(|o| *o);
+    let font = ctx.fonts(|f| f.font_image_size());
+    let to_glass = egui::emath::TSTransform::new(centre.to_vec2() - aim.to_vec2() * zoom, zoom);
+    let mut tessellator = Tessellator::new(ppp * zoom, options, font, Vec::new());
+    // One shape at a time, in the order the views drew them, so a cell's
+    // fill stays under its photo: magnified, only a photo's own pixels show,
+    // not its frame, nor the icons and text beside it.
+    for shape in shapes {
+        let of_photo = is_photo(&shape.shape);
+        for part in tessellator.tessellate_shapes(vec![shape]) {
+            let Primitive::Mesh(mesh) = part.primitive else {
+                continue;
+            };
+            let clip = to_glass * part.clip_rect;
+            let alpha = if of_photo && mesh.texture_id != plain {
+                alpha
+            } else {
+                alpha * detail
+            };
+            if alpha <= 0. {
+                continue;
+            }
+            let cut = cut_to_glass(&mesh, to_glass, clip, centre, radius, alpha);
+            if !cut.is_empty() {
+                painter.add(cut);
+            }
+        }
+    }
+}
+
+/// The triangles of `mesh`, moved by `to_glass`, cut to `clip` and to the
+/// glass circle at `centre` of `radius`, faded by `alpha`.
+fn cut_to_glass(
+    mesh: &egui::Mesh,
+    to_glass: egui::emath::TSTransform,
+    clip: Rect,
+    centre: Pos2,
+    radius: f32,
+    alpha: f32,
+) -> egui::Mesh {
+    use egui::epaint::Vertex;
+    const SIDES: usize = 96;
+    let mut out = egui::Mesh::with_texture(mesh.texture_id);
+    let bounds = clip.intersect(Rect::from_center_size(centre, Vec2::splat(2. * radius)));
+    if !bounds.is_positive() {
+        return out;
+    }
+    // The glass as the polygon of `SIDES` sides inside its circle: how far
+    // inside side `i` a point is.
+    let half = std::f32::consts::PI / SIDES as f32;
+    let side = |i: usize, p: Pos2| {
+        let normal = Vec2::angled((2 * i + 1) as f32 * half);
+        radius * half.cos() - (p - centre).dot(normal)
+    };
+    let inner = radius * half.cos();
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let mut corners: Vec<Vertex> = tri
+            .iter()
+            .map(|i| {
+                let v = mesh.vertices[*i as usize];
+                Vertex {
+                    pos: to_glass * v.pos,
+                    uv: v.uv,
+                    color: v.color.gamma_multiply(alpha),
+                }
+            })
+            .collect();
+        let hull = Rect::from_points(&corners.iter().map(|v| v.pos).collect::<Vec<_>>());
+        if !hull.intersects(bounds) {
+            continue;
+        }
+        if !corners.iter().all(|v| clip.contains(v.pos)) {
+            for edge in 0..4 {
+                corners = cut_polygon(corners, |p| match edge {
+                    0 => p.x - clip.left(),
+                    1 => clip.right() - p.x,
+                    2 => p.y - clip.top(),
+                    _ => clip.bottom() - p.y,
+                });
+            }
+        }
+        if !corners.iter().all(|v| v.pos.distance(centre) <= inner) {
+            for i in 0..SIDES {
+                corners = cut_polygon(corners, |p| side(i, p));
+            }
+        }
+        if corners.len() < 3 {
+            continue;
+        }
+        let first = out.vertices.len() as u32;
+        out.vertices.extend_from_slice(&corners);
+        for i in 2..corners.len() as u32 {
+            out.add_triangle(first, first + i - 1, first + i);
+        }
+    }
+    out
+}
+
+/// The convex polygon of `corners` cut to where `inside` is not negative,
+/// its corners' texture coordinates and colours carried along the cut
+/// (Sutherland and Hodgman's clipping, for one edge).
+fn cut_polygon(
+    corners: Vec<egui::epaint::Vertex>,
+    inside: impl Fn(Pos2) -> f32,
+) -> Vec<egui::epaint::Vertex> {
+    let mut out = Vec::with_capacity(corners.len() + 1);
+    for (i, &p) in corners.iter().enumerate() {
+        let q = corners[(i + 1) % corners.len()];
+        let (dp, dq) = (inside(p.pos), inside(q.pos));
+        if dp >= 0. {
+            out.push(p);
+        }
+        if (dp >= 0.) != (dq >= 0.) {
+            let t = dp / (dp - dq);
+            let [a, b] = [p.color.to_array(), q.color.to_array()];
+            let mix = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8;
+            out.push(egui::epaint::Vertex {
+                pos: p.pos + (q.pos - p.pos) * t,
+                uv: p.uv + (q.uv - p.uv) * t,
+                color: Color32::from_rgba_premultiplied(mix(0), mix(1), mix(2), mix(3)),
+            });
+        }
+    }
+    out
+}
+
+/// [`paint_lens_with`], with the photos of the `table` beside it at its
+/// zoom, when given.
+fn paint_lens_over(
+    ui: &egui::Ui,
+    lens: &Lens,
+    sharp: Option<(egui::TextureId, [f32; 4])>,
+    fitted: Option<(egui::TextureId, [f32; 4])>,
+    size: [u32; 2],
+    mark: Option<&CameraMark>,
+    table: Option<TableUnder>,
+) {
     let placed = lens.placed;
     let painter = lens_painter(ui, placed);
     let (pos, radius) = (placed.centre, placed.radius);
@@ -1794,57 +2455,85 @@ pub(in crate::app) fn paint_lens_with(
     let opaque = 1. - placed.clear;
     paint_body(&painter, pos, radius, placed.parked.is_some(), placed.clear);
     painter.circle_filled(pos, radius, palette.photo_backdrop().gamma_multiply(opaque));
+    if let Some(on) = table {
+        paint_table(&painter, placed, on.table, on.zoom, opaque, None);
+    }
     let aim = &lens.shown;
     let sharp = sharp.filter(|(_, r)| aim.covered_by(*r, size));
     let mark = mark.filter(|_| sharp.is_some());
-    let source = sharp.or(fitted);
-    if let Some((texture, [x, y, w, h])) = source {
-        let (centre, k) = (aim.centre, aim.k);
-        let uv = |d: Vec2| Pos2::new((centre[0] + d.x * k - x) / w, (centre[1] + d.y * k - y) / h);
-        // The glass, cut to the photo's edges, past which the backdrop shows.
-        let photo = Rect::from_min_max(
-            pos - Vec2::from(centre) / k,
-            pos + (Vec2::new(size[0] as f32, size[1] as f32) - Vec2::from(centre)) / k,
-        );
-        const SEGMENTS: u32 = 96;
-        let circle = (0..SEGMENTS)
-            .map(|i| {
-                pos + Vec2::angled(i as f32 / SEGMENTS as f32 * std::f32::consts::TAU) * radius
-            })
-            .collect();
-        let shown = clip_to(circle, photo);
-        if shown.len() >= 3 {
-            let mut mesh = egui::Mesh::with_texture(texture);
-            for (i, p) in shown.iter().enumerate() {
-                mesh.vertices.push(egui::epaint::Vertex {
-                    pos: *p,
-                    uv: uv(*p - pos),
-                    color: Color32::WHITE.gamma_multiply(opaque),
-                });
-                if i >= 2 {
-                    mesh.add_triangle(0, i as u32 - 1, i as u32);
-                }
-            }
-            painter.add(mesh);
+    // The glass, cut to the photo's edges, past which the backdrop shows: on
+    // the table, to the part of it the photo drawn there shows, as a camera
+    // preview standing in for a cropped edit shows more.
+    let (centre, k) = (aim.centre, aim.k);
+    let [x0, y0, w0, h0] = match (table, fitted) {
+        (Some(_), Some((_, part))) => part,
+        _ => [0., 0., size[0] as f32, size[1] as f32],
+    };
+    let photo = Rect::from_min_max(
+        pos + (Vec2::new(x0, y0) - Vec2::from(centre)) / k,
+        pos + (Vec2::new(x0 + w0, y0 + h0) - Vec2::from(centre)) / k,
+    );
+    // On the table, only the part of it its view shows.
+    let photo = match table {
+        Some(on) => {
+            let to_glass = |p: Pos2| pos + (p - placed.aim) * on.zoom;
+            photo.intersect(Rect::from_min_max(
+                to_glass(on.seen.min),
+                to_glass(on.seen.max),
+            ))
         }
+        None => photo,
+    };
+    let shown = clip_to(glass_circle(pos, radius), photo);
+    let paint = |(texture, [x, y, w, h]): (egui::TextureId, [f32; 4]), alpha: f32| {
+        if shown.len() < 3 {
+            return;
+        }
+        let uv = |d: Vec2| Pos2::new((centre[0] + d.x * k - x) / w, (centre[1] + d.y * k - y) / h);
+        let mut mesh = egui::Mesh::with_texture(texture);
+        for (i, p) in shown.iter().enumerate() {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: *p,
+                uv: uv(*p - pos),
+                color: Color32::WHITE.gamma_multiply(opaque * alpha),
+            });
+            if i >= 2 {
+                mesh.add_triangle(0, i as u32 - 1, i as u32);
+            }
+        }
+        painter.add(mesh);
+    };
+    // The 1:1 pixels fade in over the enlarged preview as they come in, so
+    // the glass sharpens rather than snapping from soft to sharp. A new
+    // photo, by its preview and size, starts from the preview.
+    let key = egui::Id::new("lens-sharp")
+        .with(fitted.map(|(t, _)| t))
+        .with(size);
+    let fade = ui
+        .ctx()
+        .animate_bool_with_time(key, sharp.is_some(), SHARPEN_TIME);
+    match (sharp, fitted) {
+        (Some(sharp), Some(fitted)) if fade < 1. => {
+            paint(fitted, 1.);
+            paint(sharp, fade);
+        }
+        (Some(sharp), _) => paint(sharp, 1.),
+        (None, Some(fitted)) => paint(fitted, 1.),
+        (None, None) => {}
     }
-    // Fades in as the glass widens, on what the glass will show.
-    let held = placed.clear;
-    if held > 0.01 {
-        let target = pos + Vec2::from(lens.aim.centre) / aim.k - Vec2::from(aim.centre) / aim.k;
-        let r = radius / lens.context;
-        let alpha = (held * 255.) as u8;
-        painter.circle_stroke(
-            target,
-            r + 1.,
-            Stroke::new(3., Color32::from_black_alpha(alpha / 2)),
-        );
-        painter.circle_stroke(
-            target,
-            r,
-            Stroke::new(1.5, Color32::from_white_alpha(alpha)),
-        );
+    // What the view drew on the photo, as its badges, over its pixels.
+    if let Some(on) = table {
+        paint_table(&painter, placed, on.table, on.zoom, opaque, Some(on.drawn));
     }
+    let target = pos + Vec2::from(lens.aim.centre) / aim.k - Vec2::from(aim.centre) / aim.k;
+    paint_held_mark(
+        ui.ctx(),
+        &painter,
+        placed,
+        target,
+        radius / lens.context,
+        !placed.off_photo,
+    );
     let controls = placed.parked.map(|_| (lens.level, placed.badge_hot));
     paint_trim(&painter, pos, radius, controls);
     if let Some(tab) = placed.faces.as_ref().filter(|t| !t.said.is_empty()) {
@@ -1892,23 +2581,94 @@ fn lens_painter(ui: &egui::Ui, placed: &Placed) -> egui::Painter {
     }
 }
 
-/// The parked loupe `placed` while the photo loads ([`Magnifier::wait`]): its
-/// body and trim as ever, naming `level`, around an empty glass with a
-/// spinner in it.
-fn paint_waiting(ui: &egui::Ui, placed: &Placed, level: f32, spinner: bool) {
+/// The lens `placed` with no photo of its own to show, as while the parked
+/// loupe's photo loads with no preview to stand in for it
+/// ([`Magnifier::wait`]): its body and trim as ever, the parked loupe's
+/// naming `level`, around the `table` under it at its zoom, when given, or
+/// else an empty glass with a sheen. The lens that follows the pointer shows
+/// the pointer as a crosshair, as over a photo.
+fn paint_waiting(ui: &egui::Ui, placed: &Placed, level: f32, table: Option<(&[Table], f32)>) {
     let painter = lens_painter(ui, placed);
     let (pos, radius) = (placed.centre, placed.radius);
     let palette = crate::app::ui::theme::palette(ui.ctx());
-    paint_body(&painter, pos, radius, true, 0.);
+    let parked = placed.parked.is_some();
+    paint_body(&painter, pos, radius, parked, 0.);
     painter.circle_filled(pos, radius, palette.photo_backdrop());
-    if spinner {
-        let spinner = Rect::from_center_size(pos, Vec2::splat(SPINNER.min(radius)));
-        crate::app::ui::widgets::paint_spinner(ui, spinner, None);
+    match table {
+        // Held, the glass widens towards the view's own zoom.
+        Some((table, zoom)) => {
+            paint_table(
+                &painter,
+                placed,
+                table,
+                zoom / placed.context.max(1.),
+                1.,
+                None,
+            );
+        }
+        None => paint_sheen(&painter, pos, radius),
     }
-    paint_trim(&painter, pos, radius, Some((level, placed.badge_hot)));
+    let mark = radius / placed.context.max(1.);
+    paint_held_mark(ui.ctx(), &painter, placed, pos, mark, false);
+    let controls = parked.then_some((level, placed.badge_hot));
+    paint_trim(&painter, pos, radius, controls);
+    if !parked {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        hide_cue(ui.ctx());
+    }
 }
-/// The spinner's size in the waiting loupe's glass, in points.
-const SPINNER: f32 = 18.;
+/// The circle the parked loupe `placed` shows while held, or left where it
+/// has nothing to magnify, as its glass widens: around what it will
+/// magnify, at `target`, of radius `r`. It fades in as the glass widens.
+/// Where no photo comes inside it (`on_photo` false), it stays, dimmed, as a
+/// mark on the glass would, and it brightens and dims as it is carried on
+/// and off the photos.
+fn paint_held_mark(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    placed: &Placed,
+    target: Pos2,
+    r: f32,
+    on_photo: bool,
+) {
+    let lit = ctx.animate_bool_with_time(egui::Id::new("magnifier-held-mark"), on_photo, SIDE_TIME);
+    let held = placed.clear * (HELD_MARK_OFF + (1. - HELD_MARK_OFF) * lit);
+    if held <= 0.01 {
+        return;
+    }
+    let alpha = (held * 255.) as u8;
+    painter.circle_stroke(
+        target,
+        r + 1.,
+        Stroke::new(3., Color32::from_black_alpha(alpha / 2)),
+    );
+    painter.circle_stroke(
+        target,
+        r,
+        Stroke::new(1.5, Color32::from_white_alpha(alpha)),
+    );
+}
+/// How bright the held loupe's mark ([`paint_held_mark`]) is off the
+/// photos, as a fraction of how bright it is over one.
+const HELD_MARK_OFF: f32 = 0.35;
+
+/// A soft light across the upper left of an empty glass of `radius` at
+/// `centre`, as on the cue's glass ([`paint_cue`]), so it reads as glass
+/// rather than a hole: faint, and fading out towards its edge.
+fn paint_sheen(painter: &egui::Painter, centre: Pos2, radius: f32) {
+    let at = centre + Vec2::new(-0.38, -0.42) * radius;
+    let size = Vec2::new(0.62, 0.34) * radius;
+    for k in 0..6 {
+        let grow = 1. - k as f32 * 0.14;
+        painter.add(egui::Shape::ellipse_filled(
+            at,
+            size * grow,
+            Color32::from_white_alpha(4),
+        ));
+    }
+}
+/// Seconds the 1:1 pixels take to fade in over the enlarged preview.
+const SHARPEN_TIME: f32 = 0.12;
 
 impl Editor {
     /// The toolbar's loupe control, one split button as Before's is, and as
@@ -2245,24 +3005,28 @@ impl Editor {
             None => (None, None),
         };
         self.refresh_develop_magnifier_scale([after.as_ref(), before.as_ref(), reference.as_ref()]);
+        if let Some(after) = &after {
+            self.view.magnifier.note_size(after.size);
+        }
         if self.view.magnifier.follows() {
             self.view.develop_magnifier.loupe = None;
             if reference.as_ref().is_some_and(|r| r.dragged) {
                 hide_cue(ui.ctx());
                 return;
             }
+            // Anywhere on a photo's canvas, around the photo too, as on a
+            // table; only the app's controls around it put the lens away.
             if let (Some(ref_info), Some(pos)) = (&reference, ui.ctx().pointer_hover_pos())
                 && ref_info.hovered
                 && ref_info.clip.contains(pos)
-                && ref_info.rect.contains(pos)
             {
                 self.set_develop_magnifier_scale(ref_info.pane, ref_info.photo_id, ref_info.scale);
                 let none = Eyes::default();
-                if let Some(placed) = self.view.magnifier.place(
+                if let Some(placed) = self.view.magnifier.place_on_canvas(
                     ui,
                     Some(pos),
                     ref_info.rect,
-                    ref_info.area,
+                    ref_info.clip,
                     ref_info.scale,
                     minimap,
                     &none,
@@ -2280,98 +3044,44 @@ impl Editor {
             let Some(pos) = vp.hover else {
                 return;
             };
+            // Before where it shows beside the edit and is nearer the
+            // pointer, as in the gap between the two sides, and otherwise
+            // the edit. The lens shows over both sides and the gap.
+            let target = match &before {
+                Some(b) if b.clip.distance_sq_to_pos(pos) < after.clip.distance_sq_to_pos(pos) => b,
+                _ => after,
+            };
+            let canvas = before
+                .as_ref()
+                .map_or(after.clip, |b| after.clip.union(b.clip));
             let none = Eyes::default();
-            match self.view.compare {
-                crate::app::develop::before_after::Compare::SideBySide(_) => {
-                    if after.clip.contains(pos) && after.rect.contains(pos) {
-                        self.set_develop_magnifier_scale(after.pane, after.photo_id, after.scale);
-                        if let Some(placed) = self.view.magnifier.place(
-                            ui,
-                            Some(pos),
-                            after.rect,
-                            after.area,
-                            after.scale,
-                            minimap,
-                            &none,
-                        ) {
-                            self.render_and_paint_lens(ui, &placed, after, ppp);
-                            if let Some(b) = &before
-                                && let Some(mirror) = mirrored_develop_lens(
-                                    &self.view.magnifier,
-                                    &placed,
-                                    after,
-                                    b,
-                                    ppp,
-                                )
-                            {
-                                self.render_and_paint_lens(ui, &mirror, b, ppp);
-                            }
-                        }
-                    } else if let Some(b) = &before
-                        && b.clip.contains(pos)
-                        && b.rect.contains(pos)
-                    {
-                        self.set_develop_magnifier_scale(b.pane, b.photo_id, b.scale);
-                        if let Some(placed) = self.view.magnifier.place(
-                            ui,
-                            Some(pos),
-                            b.rect,
-                            b.area,
-                            b.scale,
-                            minimap,
-                            &none,
-                        ) {
-                            self.render_and_paint_lens(ui, &placed, b, ppp);
-                            if let Some(mirror) =
-                                mirrored_develop_lens(&self.view.magnifier, &placed, b, after, ppp)
-                            {
-                                self.render_and_paint_lens(ui, &mirror, after, ppp);
-                            }
-                        }
-                    }
-                }
-                crate::app::develop::before_after::Compare::Split(_) => {
-                    let target = match &before {
-                        Some(b) if b.clip.contains(pos) && !after.clip.contains(pos) => b,
-                        _ => after,
-                    };
-                    if target.rect.contains(pos) {
-                        self.set_develop_magnifier_scale(
-                            target.pane,
-                            target.photo_id,
-                            target.scale,
-                        );
-                        if let Some(placed) = self.view.magnifier.place(
-                            ui,
-                            Some(pos),
-                            target.rect,
-                            target.area,
-                            target.scale,
-                            minimap,
-                            &none,
-                        ) {
-                            self.render_and_paint_lens(ui, &placed, target, ppp);
-                        }
-                    }
-                }
-                crate::app::develop::before_after::Compare::Off
-                | crate::app::develop::before_after::Compare::BeforeOnly => {
-                    if after.rect.contains(pos) {
-                        self.set_develop_magnifier_scale(after.pane, after.photo_id, after.scale);
-                        if let Some(placed) = self.view.magnifier.place(
-                            ui,
-                            Some(pos),
-                            after.rect,
-                            after.area,
-                            after.scale,
-                            minimap,
-                            &none,
-                        ) {
-                            self.render_and_paint_lens(ui, &placed, after, ppp);
-                        }
-                    }
-                }
-                crate::app::develop::before_after::Compare::CameraThumbnail => {}
+            self.set_develop_magnifier_scale(target.pane, target.photo_id, target.scale);
+            let Some(placed) = self.view.magnifier.place_on_canvas(
+                ui,
+                Some(pos),
+                target.rect,
+                canvas,
+                target.scale,
+                minimap,
+                &none,
+            ) else {
+                return;
+            };
+            self.render_and_paint_lens(ui, &placed, target, ppp);
+            // Side by side, the other side shows the same point.
+            let other = if std::ptr::eq(target, after) {
+                before.as_ref()
+            } else {
+                Some(after)
+            };
+            if matches!(
+                self.view.compare,
+                crate::app::develop::before_after::Compare::SideBySide(_)
+            ) && let Some(other) = other
+                && let Some(mirror) =
+                    mirrored_develop_lens(&self.view.magnifier, &placed, target, other, ppp)
+            {
+                self.render_and_paint_lens(ui, &mirror, other, ppp);
             }
             return;
         }
@@ -2393,8 +3103,9 @@ impl Editor {
         if ref_area.is_some() {
             ui.set_clip_rect(saved_clip.union(room));
         }
+        let shown = main.as_ref().and_then(|vp| vp.shown);
         self.parked_develop_magnifier_ui(
-            ui, room, main_room, minimap, ppp, after, before, reference, ref_area,
+            ui, room, main_room, minimap, ppp, after, before, reference, ref_area, shown,
         );
         ui.set_clip_rect(saved_clip);
     }
@@ -2406,6 +3117,7 @@ impl Editor {
         ui: &mut egui::Ui,
         area: Rect,
         failed: bool,
+        stand_in: Option<crate::app::develop::viewport::Placeholder>,
     ) {
         let ppp = ui.ctx().pixels_per_point();
         let minimap = self.view.minimap.corner;
@@ -2421,7 +3133,6 @@ impl Editor {
                 if let Some(pos) = ui.ctx().pointer_hover_pos()
                     && ref_info.hovered
                     && ref_info.clip.contains(pos)
-                    && ref_info.rect.contains(pos)
                 {
                     self.set_develop_magnifier_scale(
                         ref_info.pane,
@@ -2429,11 +3140,11 @@ impl Editor {
                         ref_info.scale,
                     );
                     let none = Eyes::default();
-                    if let Some(placed) = self.view.magnifier.place(
+                    if let Some(placed) = self.view.magnifier.place_on_canvas(
                         ui,
                         Some(pos),
                         ref_info.rect,
-                        ref_info.area,
+                        ref_info.clip,
                         ref_info.scale,
                         minimap,
                         &none,
@@ -2490,6 +3201,7 @@ impl Editor {
                 None,
                 Some(ref_info),
                 ref_area,
+                None,
             );
         } else {
             self.view.develop_magnifier.scale = None;
@@ -2508,12 +3220,112 @@ impl Editor {
                 }
             } else if failed {
                 self.view.magnifier.empty(ui, room, minimap, people)
+            } else if let Some((texture, at, size)) = self.develop_stand_in(stand_in) {
+                // The preview shown stands in, enlarged, while the photo loads.
+                let eyes = self.develop_stand_in_eyes(stand_in, people);
+                self.view
+                    .magnifier
+                    .stand_in(ui, texture, at, size, room, minimap, &eyes)
             } else {
                 self.view.magnifier.wait(ui, room, minimap, people)
             };
             self.view.develop_magnifier.loupe = drawn.map(|p| p.bounds());
         }
         ui.set_clip_rect(saved_clip);
+    }
+    /// The parked loupe's glass over the open photo while it has no pane to
+    /// sample: `waiting` for it to load, the preview `shown` until its
+    /// full-size decode, the camera's JPEG or a half-size render, stands in,
+    /// enlarged, and with none it waits empty; not waiting, as when it
+    /// couldn't be opened, the glass is empty.
+    fn main_loading_glass(
+        &mut self,
+        ui: &egui::Ui,
+        room: Rect,
+        minimap: Corner,
+        waiting: bool,
+        shown: Option<crate::app::develop::viewport::Placeholder>,
+    ) -> Option<Placed> {
+        let people = self.magnifier_offers_eyes();
+        if !waiting {
+            self.view.develop_magnifier.scale = None;
+            return self.view.magnifier.empty(ui, room, minimap, people);
+        }
+        match self.develop_stand_in(shown) {
+            Some((texture, at, size)) => {
+                let eyes = self.develop_stand_in_eyes(shown, people);
+                self.view
+                    .magnifier
+                    .stand_in(ui, texture, at, size, room, minimap, &eyes)
+            }
+            None => self.view.magnifier.wait(ui, room, minimap, people),
+        }
+    }
+    /// The preview `stand_in` (its texture, size and where it is drawn) that
+    /// the parked loupe shows enlarged while the open photo loads, and the
+    /// size the photo is taken to have meanwhile: the long edge the catalog
+    /// records for it, or the last photo's.
+    fn develop_stand_in(
+        &mut self,
+        stand_in: Option<crate::app::develop::viewport::Placeholder>,
+    ) -> Option<(egui::TextureId, Rect, [u32; 2])> {
+        let crate::app::develop::viewport::Placeholder {
+            texture, shape, at, ..
+        } = stand_in?;
+        let id = self.core.document.catalog_photo?;
+        let library = self.core.library.as_ref()?;
+        let path = library.photo(id)?.path.clone();
+        let catalog = library.session.catalog();
+        let long = self.view.magnifier.guess_long(id, &path, || {
+            let info = catalog.photo_info(id).ok().flatten()?;
+            info.dimensions.map(|(w, h)| w.max(h))
+        })?;
+        Some((texture, at, stand_in_size(long, shape)?))
+    }
+    /// What Track Eyes shows on the preview `stand_in` standing in for the
+    /// open photo while it loads, as fractions of where it is drawn: on the
+    /// stored render of its edit, its faces placed through that edit as the
+    /// Library places them on its renders; on the Library's preview of a
+    /// photo shown as its file holds it, as they were found. On the
+    /// Library's preview of a photo it develops, which may not show its
+    /// edit, they can't be placed until the photo is open
+    /// ([`Eyes::Placing`]). `people` is whether finding people is on.
+    fn develop_stand_in_eyes(
+        &mut self,
+        stand_in: Option<crate::app::develop::viewport::Placeholder>,
+        people: bool,
+    ) -> Eyes {
+        use crate::app::library::people::Shows;
+        let off = if people { Eyes::Unread } else { Eyes::Off };
+        let (Some(stand_in), Some(id)) = (stand_in, self.core.document.catalog_photo) else {
+            return off;
+        };
+        if !self.view.magnifier.tracks_eyes() {
+            return off;
+        }
+        let identity = self
+            .core
+            .stand_ins
+            .opened()
+            .filter(|(opened, _)| stand_in.stored && *opened == id)
+            .map(|(_, identity)| identity.clone());
+        let Some(mut library) = self.library_host() else {
+            return off;
+        };
+        match identity {
+            Some(identity) => {
+                library.library_magnifier_eyes(true, id, stand_in.at, Shows::Rendered(&identity))
+            }
+            None if !stand_in.stored
+                && library
+                    .photo(id)
+                    .cloned()
+                    .is_some_and(|p| !library.develops(&p)) =>
+            {
+                library.library_magnifier_eyes(true, id, stand_in.at, Shows::AsFound)
+            }
+            None => Eyes::Placing,
+        }
     }
     /// Places and paints the single parked loupe across whichever Develop panes
     /// are visible in `room`.
@@ -2529,6 +3341,7 @@ impl Editor {
         before: Option<DevelopPaneInfo>,
         reference: Option<DevelopPaneInfo>,
         ref_area: Option<Rect>,
+        shown: Option<crate::app::develop::viewport::Placeholder>,
     ) {
         // The filmstrip feeds the parked loupe: another photo there shows in
         // it, and this one shows the point the pointer is on.
@@ -2557,15 +3370,7 @@ impl Editor {
                         self.view.compare,
                         crate::app::develop::before_after::Compare::CameraThumbnail
                     ));
-            if !waiting {
-                self.view.develop_magnifier.scale = None;
-            }
-            let people = self.magnifier_offers_eyes();
-            let drawn = if waiting {
-                self.view.magnifier.wait(ui, room, minimap, people)
-            } else {
-                self.view.magnifier.empty(ui, room, minimap, people)
-            };
+            let drawn = self.main_loading_glass(ui, room, minimap, waiting, shown);
             self.view.develop_magnifier.loupe = drawn.map(|p| p.bounds());
             return;
         }
@@ -2631,13 +3436,7 @@ impl Editor {
                 return;
             }
             if after.is_none() && main_area.distance_sq_to_pos(centre) < loaded_dist {
-                let people = self.magnifier_offers_eyes();
-                let drawn = if main_waiting {
-                    self.view.magnifier.wait(ui, room, minimap, people)
-                } else {
-                    self.view.develop_magnifier.scale = None;
-                    self.view.magnifier.empty(ui, room, minimap, people)
-                };
+                let drawn = self.main_loading_glass(ui, room, minimap, main_waiting, shown);
                 self.view.develop_magnifier.loupe = drawn.map(|p| p.bounds());
                 return;
             }
@@ -2691,13 +3490,7 @@ impl Editor {
                 return;
             }
             if kept != DevelopPane::Reference && after.is_none() {
-                let people = self.magnifier_offers_eyes();
-                let drawn = if main_waiting {
-                    self.view.magnifier.wait(ui, room, minimap, people)
-                } else {
-                    self.view.develop_magnifier.scale = None;
-                    self.view.magnifier.empty(ui, room, minimap, people)
-                };
+                let drawn = self.main_loading_glass(ui, room, minimap, main_waiting, shown);
                 self.view.develop_magnifier.loupe = drawn.map(|p| p.bounds());
                 return;
             }
@@ -2858,7 +3651,7 @@ impl Editor {
         ppp: f32,
     ) {
         let level = self.view.magnifier.level_of(placed, info.scale);
-        let Some(lens) = placed.lens(info.rect, info.size, level, ppp) else {
+        let Some(lens) = placed.lens_on_table(info.rect, info.size, level, ppp) else {
             return;
         };
         self.schedule_magnifier(
@@ -3030,7 +3823,7 @@ impl Editor {
     /// A magnifier render arrived for `pane`. Its texels are image pixels, each
     /// drawn across a whole number of screen pixels at 1× and above, so it is
     /// sampled as hard pixels there: even squares at any level, and no
-    /// half-pixel blur at 1×. At 0.5× it is averaged ([`TEXELS`]).
+    /// half-pixel blur at 1×. Below 1× it is sampled smoothly ([`TEXELS`]).
     pub(in crate::app) fn magnifier_rendered(
         &mut self,
         pane: crate::app::worker::Pane,
@@ -3051,7 +3844,8 @@ impl Editor {
                 image, display_rgb, ..
             } => {
                 let size = [image.width as usize, image.height as usize];
-                let image = egui::ColorImage::from_rgb(size, &display_rgb);
+                let image =
+                    within_texture_limit(ctx, egui::ColorImage::from_rgb(size, &display_rgb));
                 Picture::upload_with(
                     &mut self.magnifier_preview_mut(pane).texture,
                     ctx,
@@ -3077,7 +3871,10 @@ impl Editor {
                 rgba,
             } => {
                 let size = [width as usize, height as usize];
-                let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                let image = within_texture_limit(
+                    ctx,
+                    egui::ColorImage::from_rgba_unmultiplied(size, &rgba),
+                );
                 Picture::upload_with(
                     &mut self.magnifier_preview_mut(pane).texture,
                     ctx,
@@ -3111,9 +3908,10 @@ impl Editor {
 /// Mirrors a following lens from `from` onto `to` through their rendered
 /// [`crate::develop::ViewMapping`]s so paired Before/After lenses sample the
 /// same source point even when After has a crop or constrained transform.
-/// Returns `None` if the source point is cropped out, behind the camera in
-/// `to`, or (when the two panes have different geometry) if either lens would
-/// clamp its sample center inward to fit the glass and diverge from the other.
+/// Off the photo, on the canvas around it, it sits as far beside the other
+/// photo. Returns `None` if the source point is cropped out, behind the
+/// camera in `to`, or if the two lenses would centre on different points of
+/// the source.
 fn mirrored_develop_lens(
     magnifier: &Magnifier,
     placed: &Placed,
@@ -3125,8 +3923,14 @@ fn mirrored_develop_lens(
     if size.x <= 0. || size.y <= 0. {
         return None;
     }
-    let u = ((placed.aim.x - from.rect.left()) / size.x).clamp(0., 1.);
-    let v = ((placed.aim.y - from.rect.top()) / size.y).clamp(0., 1.);
+    let u = (placed.aim.x - from.rect.left()) / size.x;
+    let v = (placed.aim.y - from.rect.top()) / size.y;
+    // Off the photo, on the canvas around it, the other lens sits as far
+    // beside the other photo, where only their edges show.
+    if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+        let aim = to.rect.min + Vec2::new(u, v) * to.rect.size();
+        return placed.mirrored_on_canvas(aim, to.clip);
+    }
     let from_map = crate::develop::ViewMapping::new(&from.image, &from.recipe);
     let to_map = crate::develop::ViewMapping::new(&to.image, &to.recipe);
     let img = from_map.to_image(u, v);
@@ -3139,17 +3943,16 @@ fn mirrored_develop_lens(
         to.rect.top() + tv * to.rect.height(),
     );
     let mirror = placed.mirrored_at(aim, to.rect, to.area)?;
-    // Compare the actual (possibly edge-clamped) lens centres in source image
-    // space: equal mappings clamp identically and stay paired, while differing
-    // crop, transform or lens distortion can clamp only one pane (or clamp them
-    // differently) so they would centre on different details.
-    let from_lens = placed.lens(
+    // Compare the lens centres in source image space, so that a mapping that
+    // doesn't round-trip never pairs lenses on different details.
+    let from_lens = placed.lens_on_table(
         from.rect,
         from.size,
         magnifier.level_of(placed, from.scale),
         ppp,
     )?;
-    let to_lens = mirror.lens(to.rect, to.size, magnifier.level_of(&mirror, to.scale), ppp)?;
+    let to_lens =
+        mirror.lens_on_table(to.rect, to.size, magnifier.level_of(&mirror, to.scale), ppp)?;
     let from_src = from_map.to_image(
         from_lens.aim.centre[0] / from.size[0] as f32,
         from_lens.aim.centre[1] / from.size[1] as f32,
@@ -3219,6 +4022,14 @@ mod tests {
         let flipped: Vec<Eye> = faces.iter().rev().copied().collect();
         assert_eq!(chosen(&m, &eyes(flipped)), Some(1), "the same person");
         assert_eq!(chosen(&m, &eyes(faces[..1].to_vec())), Some(0));
+    }
+
+    /// Index into [`LEVELS`] of `level`.
+    fn index(level: f32) -> usize {
+        LEVELS
+            .iter()
+            .position(|(l, _)| *l == level)
+            .expect("a level the menu offers")
     }
 
     /// An editor in Develop with an 800-pixel square photo open, its preview
@@ -3330,6 +4141,49 @@ mod tests {
         assert!(editor.preview.magnifier.texture.is_none());
     }
 
+    /// The lens that follows the pointer stays out on the canvas beside the
+    /// photo, as the parked loupe does, rather than vanishing at its edge:
+    /// it shows the crosshair there, and renders the photo's edge it shows.
+    #[test]
+    fn the_following_lens_moves_over_the_canvas_beside_the_photo() {
+        let ctx = egui::Context::default();
+        let mut editor = developing(&ctx);
+        editor.toggle_magnifier();
+        assert!(editor.view.magnifier.follows());
+        // A wide view: the square photo fits in its middle, between margins.
+        let frame = |editor: &mut Editor, at: Pos2| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 300.))),
+                    events: vec![egui::Event::PointerMoved(at)],
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.viewport_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output.platform_output.cursor_icon
+        };
+        let beside = Pos2::new(280., 150.);
+        let mut cursor = egui::CursorIcon::Default;
+        for _ in 0..4 {
+            cursor = frame(&mut editor, beside);
+        }
+        let photo = editor.view.shown_rect.expect("the photo drawn");
+        assert!(!photo.contains(beside), "{photo:?}");
+        assert!(photo.left() - beside.x < 50., "near the photo's edge");
+        assert_eq!(cursor, egui::CursorIcon::Crosshair);
+        let asked = editor.preview.magnifier.submitted.clone().expect("a job");
+        assert_eq!(asked.region[0], 0, "the photo's left edge");
+
+        // Far out on the canvas too, where the glass shows only the backdrop.
+        assert_eq!(
+            frame(&mut editor, Pos2::new(20., 150.)),
+            egui::CursorIcon::Crosshair
+        );
+    }
+
     /// The parked loupe reads the wheel over its glass and heel, and leaves
     /// it to the view in the corners of its square outside them, as the grid
     /// scrolls there.
@@ -3390,6 +4244,67 @@ mod tests {
         let above = schedule(&mut editor, false);
         assert_ne!(above, below);
         assert!(!editor.preview.magnifier.minified);
+    }
+
+    /// Shrinking a region averages each block of pixels it replaces, the
+    /// last block of a side that doesn't divide evenly too.
+    #[test]
+    fn shrinking_a_region_averages_its_pixels() {
+        let grey = |v| Color32::from_gray(v);
+        let image = egui::ColorImage::new([5, 1], [0, 100, 200, 50, 7].map(grey).to_vec());
+        let shrunk = shrink_to(image.clone(), 2);
+        assert_eq!(shrunk.size, [2, 1]);
+        assert_eq!(shrunk.pixels, [grey(100), grey(29)]);
+        assert_eq!(shrink_to(image.clone(), 5), image, "already small enough");
+    }
+
+    /// A region wider than the GPU's largest texture, as a large glass at
+    /// 0.125× over a medium-format photo renders, is shown shrunk to fit it,
+    /// not refused.
+    #[test]
+    fn a_region_larger_than_a_texture_is_shrunk_to_fit() {
+        let ctx = egui::Context::default();
+        let mut editor = developing(&ctx);
+        let image = editor.core.document.full().cloned().expect("the photo");
+        let largest = ctx.input(|i| i.max_texture_side);
+        let (w, h) = (largest * 2 + 1, 3);
+        editor.schedule_magnifier(
+            crate::app::worker::Pane::Magnifier,
+            DevelopPane::After,
+            image,
+            Recipe::default(),
+            [0, 0, w as u32, h as u32],
+            true,
+            800,
+        );
+        let task = editor.preview.magnifier.task.id();
+        let surface = crate::app::worker::PreviewSurface::CpuRgb8 {
+            image: crate::rendered::Rendered {
+                width: w as u32,
+                height: h as u32,
+                pixels: vec![[0.5; 3]; w * h],
+            },
+            display_rgb: vec![128; w * h * 3],
+            navigator: None,
+        };
+        editor.magnifier_rendered(
+            crate::app::worker::Pane::Magnifier,
+            &ctx,
+            surface,
+            crate::app::worker::RenderStage::Fit,
+            task,
+        );
+        let size = editor
+            .preview
+            .magnifier
+            .texture
+            .as_ref()
+            .expect("shown")
+            .size_vec2();
+        assert!(
+            size.x <= largest as f32 && size.y >= 1.,
+            "{size:?} within {largest}"
+        );
     }
 
     /// The lens shows its rendered region's pixels as hard squares, as the
@@ -3610,6 +4525,7 @@ mod tests {
                         badge_hot: false,
                         faces: None,
                         fitted: None,
+                        off_photo: false,
                     };
                     let lens = placed
                         .lens(photo, size, 8., ui.ctx().pixels_per_point())
@@ -3900,6 +4816,7 @@ mod tests {
             badge_hot: false,
             faces: None,
             fitted: None,
+            off_photo: false,
         };
         let region = placed.lens(photo, size, 1., 1.).unwrap().region(size);
         let kept = placed.kept_in(window);
@@ -4169,24 +5086,86 @@ mod tests {
         assert_eq!(tab.map(|t| t.1).as_deref(), Some("No faces found"));
     }
 
+    /// While the photo loads, the parked loupe over its stand-in with Track
+    /// Eyes shows the eye placed on the stand-in, as on the photo once it is
+    /// in, rather than another part of it; while the eyes are still being
+    /// placed, it waits with an empty glass.
+    #[test]
+    fn a_stand_in_shows_the_eye_with_track_eyes() {
+        let ctx = egui::Context::default();
+        let mut m = Magnifier {
+            on: true,
+            modes: [Mode::Eyes; Screen::COUNT],
+            ..Default::default()
+        };
+        let photo = Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 400.));
+        let eyes = Eyes::Found {
+            photo: 1,
+            at: found(&[[0.8, 0.25]]),
+            main: 0,
+        };
+        let texture = egui::TextureId::Managed(1);
+        // Where the glass aims, and whether it painted the stand-in.
+        let mut draw = |eyes: &Eyes| {
+            let mut aim = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(photo),
+                    ..Default::default()
+                },
+                |ui| {
+                    aim = m
+                        .stand_in(
+                            ui,
+                            texture,
+                            photo,
+                            [3000, 2000],
+                            photo,
+                            Corner::default(),
+                            eyes,
+                        )
+                        .map(|p| p.aim);
+                },
+            );
+            output.textures_delta.clear();
+            let painted = output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == texture));
+            (aim.expect("parked"), painted)
+        };
+        let (aim, painted) = draw(&eyes);
+        assert!((aim - Pos2::new(480., 100.)).length() < 0.01, "{aim:?}");
+        assert!(painted, "the stand-in, enlarged");
+        let (_, painted) = draw(&Eyes::Placing);
+        assert!(!painted, "an empty glass while the eyes are placed");
+    }
+
     /// Track Eyes fits the level to the face: the highest at which the glass
-    /// shows the whole face, from 0.5× for a large face up to 8× for a
+    /// shows half the face, from 0.125× for a large face up to 8× for a
     /// small one, whatever the view's zoom.
     #[test]
     fn track_eyes_fits_the_level_to_the_face() {
         let level = |face, diameter, view| LEVELS[fit_face(face, diameter, view)].0;
         // At Fit (0.2), a face 80 points across is 400 image pixels: a glass
-        // 200 points across shows it all at 0.5×, and 1× would cut it.
-        assert_eq!(level(80., 200., 0.2), 0.5);
-        assert_eq!(level(40., 200., 0.2), 1.);
-        assert_eq!(level(20., 200., 0.2), 2.);
+        // 200 points across shows half of it at 1×, and 2× would show less.
+        assert_eq!(level(80., 200., 0.2), 1.);
+        assert_eq!(level(81., 200., 0.2), 0.5);
+        assert_eq!(level(40., 200., 0.2), 2.);
+        assert_eq!(level(20., 200., 0.2), 4.);
         assert_eq!(level(4., 200., 0.2), 8.);
-        // Larger than 0.5× can show, it shows as much of it as it can.
-        assert_eq!(level(400., 200., 0.2), 0.5);
+        // A face 160 points across, 800 image pixels, shows at 0.5×, one
+        // twice that at 0.25×, and one twice that again, as from a
+        // medium-format camera, at 0.125×.
+        assert_eq!(level(160., 200., 0.2), 0.5);
+        assert_eq!(level(320., 200., 0.2), 0.25);
+        assert_eq!(level(640., 200., 0.2), 0.125);
+        // Larger than 0.125× can show, it shows as much of it as it can.
+        assert_eq!(level(1600., 200., 0.2), 0.125);
         // A larger glass shows more of it.
-        assert_eq!(level(40., 400., 0.2), 2.);
+        assert_eq!(level(40., 400., 0.2), 4.);
         // Zoomed in to 100%, a face 200 points across is 200 image pixels.
-        assert_eq!(level(200., 200., 1.), 1.);
+        assert_eq!(level(200., 200., 1.), 2.);
         assert_eq!(level(0., 200., 1.), 8.);
     }
 
@@ -4231,18 +5210,21 @@ mod tests {
             .clear();
             level
         };
-        // A face a fifth of the photo, 120 of its 600 points, at Fit (0.2):
-        // 600 image pixels, which the 200 point glass shows at 0.5×.
+        // A face two fifths of the photo, 240 of its 600 points, at Fit
+        // (0.2): 1200 image pixels, half of which the 200 point glass shows
+        // at 0.25×.
+        assert_eq!(place(&mut m, 0.4, 0.2), 0.25);
+        // Half that, 600 image pixels, shows at 0.5×.
         assert_eq!(place(&mut m, 0.2, 0.2), 0.5);
         assert_eq!(m.level(0.2), 0.5, "as the toolbar names it");
         assert_eq!(m.level, FIRST_LEVEL, "1× is still the level chosen");
         // A small face is shown larger than 1×.
-        assert_eq!(place(&mut m, 0.01, 0.2), 4.);
+        assert_eq!(place(&mut m, 0.02, 0.2), 4.);
         // The wheel steps from the level shown, and the level chosen shows
         // at this zoom.
         m.scroll(-1., 0.2);
-        assert_eq!(place(&mut m, 0.01, 0.2), 2.);
-        assert_eq!(place(&mut m, 0.2, 0.2), 2.);
+        assert_eq!(place(&mut m, 0.02, 0.2), 2.);
+        assert_eq!(place(&mut m, 0.4, 0.2), 2.);
         // At another zoom it fits the face again.
         assert_eq!(place(&mut m, 0.2, 0.25), 0.5);
         m.raise = false;
@@ -4449,12 +5431,175 @@ mod tests {
         }
     }
 
+    /// A stand-in preview's shape, at the long edge the photo is taken to
+    /// have: upright or turned, as the preview already is.
+    #[test]
+    fn a_stand_in_takes_its_preview_s_shape_at_the_long_edge() {
+        assert_eq!(
+            stand_in_size(6000, Vec2::new(300., 200.)),
+            Some([6000, 4000])
+        );
+        assert_eq!(
+            stand_in_size(6000, Vec2::new(200., 300.)),
+            Some([4000, 6000])
+        );
+        assert_eq!(stand_in_size(0, Vec2::new(300., 200.)), None);
+        assert_eq!(stand_in_size(6000, Vec2::ZERO), None);
+    }
+
+    /// At the view's own zoom, a badge the view drew on the photo under the
+    /// glass, as a stack's count, shows over that photo in the glass, as it
+    /// does on the photos beside it, rather than under the photo's pixels.
+    /// So it does for a camera preview of a cropped edit, whose uncropped
+    /// frame reaches over a photo drawn after it.
+    #[test]
+    fn a_badge_on_the_photo_shows_over_it_in_the_glass() {
+        let photo = Rect::from_min_size(Pos2::new(100., 100.), Vec2::new(200., 200.));
+        let uncropped = photo.expand(150.);
+        let texture = egui::TextureId::User(1);
+        let neighbour = egui::TextureId::User(2);
+        let badge = Color32::from_rgb(200, 10, 20);
+        for frame in [photo, uncropped] {
+            let ctx = egui::Context::default();
+            let mut m = Magnifier {
+                on: true,
+                ..Default::default()
+            };
+            let size = [frame.width() as u32, frame.height() as u32];
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 600.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
+                    ui.painter().image(texture, photo, uv, Color32::WHITE);
+                    ui.painter().rect_filled(
+                        Rect::from_center_size(photo.center(), Vec2::splat(20.)),
+                        0.,
+                        badge,
+                    );
+                    // The next cell's photo, inside the uncropped frame.
+                    let next = Rect::from_min_size(Pos2::new(310., 100.), Vec2::splat(80.));
+                    ui.painter().image(neighbour, next, uv, Color32::WHITE);
+                    let table = [Table::drawn(ui, ui.max_rect())];
+                    let placed = m
+                        .place_on_canvas(
+                            ui,
+                            Some(photo.center()),
+                            frame,
+                            ui.max_rect(),
+                            1.,
+                            Corner::default(),
+                            &Eyes::Off,
+                        )
+                        .expect("placed");
+                    // At 1×, the glass shows the photo at the view's own zoom.
+                    let lens = placed.lens_on_table(frame, size, 1., 1.).expect("fits");
+                    let part = [
+                        photo.min.x - frame.min.x,
+                        photo.min.y - frame.min.y,
+                        photo.width(),
+                        photo.height(),
+                    ];
+                    paint_lens_on_table(
+                        ui,
+                        &lens,
+                        None,
+                        Some((texture, part)),
+                        size,
+                        None,
+                        frame,
+                        photo,
+                        photo,
+                        &table,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            let meshes: Vec<&egui::Mesh> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Mesh(m) => Some(&**m),
+                    _ => None,
+                })
+                .collect();
+            let photo_in_glass = meshes
+                .iter()
+                .rposition(|m| m.texture_id == texture)
+                .expect("the photo in the glass");
+            assert!(
+                meshes[photo_in_glass + 1..]
+                    .iter()
+                    .any(|m| m.vertices.iter().any(|v| v.color == badge)),
+                "the badge, over the photo in the glass, in a frame of {frame:?}"
+            );
+        }
+    }
+
+    /// The table keeps the photos' own pixels while magnified, and fades
+    /// icons with the other details, though they are images too.
+    #[test]
+    fn the_table_tells_a_photo_from_an_icon() {
+        let image = |side: f32, texture| {
+            egui::Shape::image(
+                texture,
+                Rect::from_min_size(Pos2::ZERO, Vec2::splat(side)),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+                Color32::WHITE,
+            )
+        };
+        let texture = egui::TextureId::User(7);
+        assert!(is_photo(&image(120., texture)));
+        assert!(!is_photo(&image(16., texture)));
+        // A panorama's thumbnail at the grid's least size.
+        let panorama = egui::Shape::image(
+            texture,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(90., 22.5)),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+            Color32::WHITE,
+        );
+        assert!(is_photo(&panorama));
+        assert!(!is_photo(&image(120., egui::TextureId::default())));
+    }
+
+    /// The long edge a loading photo is taken to have is the catalog's,
+    /// looked up once per photo, else the last photo's.
+    #[test]
+    fn a_loading_photo_s_size_is_the_catalog_s_else_the_last_photo_s() {
+        let (a, b) = (crate::catalog::PhotoId(1), crate::catalog::PhotoId(2));
+        let mut m = Magnifier::default();
+        let looked = std::cell::Cell::new(0);
+        let looked = &looked;
+        let lookup = |long| {
+            move || {
+                looked.set(looked.get() + 1);
+                long
+            }
+        };
+        let (here, there) = (
+            std::path::Path::new("/a.dng"),
+            std::path::Path::new("/b.dng"),
+        );
+        assert_eq!(m.guess_long(a, here, lookup(None)), None);
+        m.note_size([5000, 3000]);
+        assert_eq!(m.guess_long(a, here, lookup(None)), Some(5000));
+        assert_eq!(looked.get(), 1, "looked up once for the photo");
+        assert_eq!(m.guess_long(b, there, lookup(Some(8000))), Some(8000));
+        assert_eq!(m.guess_long(b, there, lookup(None)), Some(8000));
+        assert_eq!(looked.get(), 2);
+        // The same id in another catalog, of another file, is looked up again.
+        assert_eq!(m.guess_long(b, here, lookup(Some(12000))), Some(12000));
+        assert_eq!(looked.get(), 3);
+    }
+
     /// The parked loupe while the next photo loads under it, the photo's
-    /// preview shown: its glass empty but for a spinner, the rest of it as
+    /// preview shown: its glass shows the preview enlarged, the rest of it as
     /// ever; and empty, over a photo in the filmstrip it can't show.
     #[test]
     fn shots_magnifier_waiting() {
-        for (name, spinner) in [("magnifier_waiting", true), ("magnifier_empty", false)] {
+        for (name, stand_in) in [("magnifier_waiting", true), ("magnifier_empty", false)] {
             crate::app::ui::shots::shot(
                 name,
                 Vec2::new(560., 380.),
@@ -4471,8 +5616,17 @@ mod tests {
                         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
                         ui.painter().image(texture, photo, uv, Color32::WHITE);
                         let view = ui.max_rect();
-                        if spinner {
-                            e.view.magnifier.wait(ui, view, Corner::default(), false);
+                        if stand_in {
+                            let size = stand_in_size(3000, photo.size()).expect("a size");
+                            e.view.magnifier.stand_in(
+                                ui,
+                                texture,
+                                photo,
+                                size,
+                                view,
+                                Corner::default(),
+                                &Eyes::Off,
+                            );
                         } else {
                             e.view.magnifier.empty(ui, view, Corner::default(), false);
                         }
@@ -4518,6 +5672,12 @@ mod tests {
                 super::Mode::Follow,
                 Pos2::new(470., 250.),
             ),
+            // On the canvas beside the photo, where its edge comes into the glass.
+            (
+                "magnifier_follow_beside",
+                super::Mode::Follow,
+                Pos2::new(26., 230.),
+            ),
             ("magnifier_track", super::Mode::Track, Pos2::new(420., 140.)),
         ] {
             crate::app::ui::shots::shot(
@@ -4540,7 +5700,7 @@ mod tests {
                         let view = ui.max_rect();
                         let magnifier = &mut e.view.magnifier;
                         let placed = magnifier
-                            .place(
+                            .place_on_canvas(
                                 ui,
                                 Some(pointer),
                                 photo,
@@ -4551,7 +5711,7 @@ mod tests {
                             )
                             .expect("placed");
                         let level = magnifier.level_of(&placed, scale);
-                        let lens = placed.lens(photo, size, level, ppp).expect("fits");
+                        let lens = placed.lens_on_table(photo, size, level, ppp).expect("fits");
                         paint_lens(ui, &lens, None, Some(texture), size);
                         paint_crosshair(ui, pointer);
                     });
@@ -4786,7 +5946,7 @@ mod tests {
         // Past what the top level can double, the top level.
         assert_eq!(magnifier.level(16.), 8.);
         let magnifier = Magnifier {
-            level: 3,
+            level: index(4.),
             ..Default::default()
         };
         assert_eq!(magnifier.level(1.), 4.);
@@ -4802,18 +5962,26 @@ mod tests {
         assert_eq!(magnifier.level(0.12), 0.5);
         assert_eq!(magnifier.level(0.16), 0.5);
         assert_eq!(magnifier.level(0.17), 1.);
-        // The lowest level, where even it magnifies more.
+        // No lower than 0.5×, where even it magnifies more: the levels below
+        // it show only when chosen.
         assert_eq!(magnifier.level(0.05), 0.5);
+        assert_eq!(magnifier.level(0.01), 0.5);
+        let mut magnifier = Magnifier::default();
+        magnifier.choose(index(0.125), 0.05);
+        assert_eq!(magnifier.level(0.05), 0.125);
+        // Kept, as any level chosen is, where it still magnifies the view twice.
+        assert_eq!(magnifier.level(0.04), 0.125);
+        assert_eq!(magnifier.level(1.), 2.);
         // 4× chosen shows 1× at 20%, and 4× again at 100%.
         let magnifier = Magnifier {
-            level: 3,
+            level: index(4.),
             ..Default::default()
         };
         assert_eq!(magnifier.level(0.2), 1.);
         assert_eq!(magnifier.level(1.), 4.);
         // 8× chosen at Fit is kept there, and shows 4× at 100%.
         let mut magnifier = Magnifier::default();
-        magnifier.choose(4, 0.12);
+        magnifier.choose(index(8.), 0.12);
         assert_eq!(magnifier.level(0.12), 8.);
         assert_eq!(magnifier.level(1.), 4.);
         assert_eq!(magnifier.level(2.), 8.);
@@ -4860,14 +6028,14 @@ mod tests {
         assert_eq!(magnifier.level(1.5), 4.);
         assert_eq!(magnifier.level(0.2), 1.);
         // Chosen from the menu, at 150%.
-        magnifier.choose(2, 1.5);
+        magnifier.choose(index(2.), 1.5);
         assert_eq!(magnifier.level(1.5), 2.);
         assert_eq!(magnifier.level(0.95), 2.);
         assert_eq!(magnifier.level(2.5), 8.);
     }
 
     /// With Adapt to Zoom Changes off, the lens shows the level chosen at any zoom, smaller
-    /// than the view or not, and the wheel steps down to 0.5×.
+    /// than the view or not, and the wheel steps down to 0.125×.
     #[test]
     fn without_adapting_to_zoom_changes_the_lens_shows_the_level_chosen() {
         let mut magnifier = Magnifier {
@@ -4881,7 +6049,12 @@ mod tests {
         magnifier.scroll(-1., 1.5);
         assert_eq!(magnifier.level(1.5), 0.5);
         magnifier.scroll(-1., 1.5);
-        assert_eq!(magnifier.level(1.5), 0.5);
+        magnifier.scroll(-1., 1.5);
+        assert_eq!(magnifier.level(1.5), 0.125);
+        magnifier.scroll(-1., 1.5);
+        assert_eq!(magnifier.level(1.5), 0.125);
+        magnifier.scroll(1., 1.5);
+        magnifier.scroll(1., 1.5);
         magnifier.scroll(1., 1.5);
         assert_eq!(magnifier.level(1.5), 1.);
         // Turned back on, the 1× chosen at this zoom stays; another zoom
@@ -4892,7 +6065,7 @@ mod tests {
     }
 
     /// Zoomed in, the wheel over the lens steps its level, from the least that
-    /// magnifies the view twice down to 0.5× if asked, and doesn't pan the photo
+    /// magnifies the view twice down to 0.125× if asked, and doesn't pan the photo
     /// under it.
     #[test]
     fn zoomed_in_the_wheel_over_the_lens_sets_its_level() {
@@ -4935,7 +6108,9 @@ mod tests {
             (-1., 2.),
             (-1., 1.),
             (-1., 0.5),
-            (-1., 0.5),
+            (-1., 0.25),
+            (-1., 0.125),
+            (-1., 0.125),
         ];
         for (delta, level) in steps {
             frame(&mut editor, delta);
@@ -5966,6 +7141,89 @@ mod tests {
             editor.preview.magnifier.submitted.is_none(),
             "Track Pointer on refining Active must wait instead of magnifying Reference"
         );
+    }
+
+    /// Beside a loaded Reference, the parked loupe over Active, which shows
+    /// the camera's JPEG while its RAW decodes, shows that JPEG enlarged as
+    /// it does without Reference, whether it stays in place over Active or
+    /// tracks the pointer onto it.
+    #[test]
+    fn parked_loupe_over_active_enlarges_its_camera_jpeg_beside_reference() -> anyhow::Result<()> {
+        let (_directory, mut editor, ids) = crate::app::testing::editor_with_catalog(&["a.ARW"])?;
+        let ctx = editor.context.clone();
+        editor.core.module = crate::app::Module::Develop;
+        editor.core.document.catalog_photo = Some(ids[0]);
+        let (load, _) = editor.core.document.start_load();
+        editor.core.document.metadata = Some(Metadata {
+            width: 6000,
+            height: 4000,
+            wb: [1.; 3],
+            ..Default::default()
+        });
+        editor
+            .core
+            .tx
+            .send(crate::app::worker::Event::Embedded {
+                id: load,
+                image: image::RgbImage::new(150, 100),
+            })
+            .unwrap();
+        editor.events(&ctx);
+        assert!(editor.core.document.largest().is_none(), "still decoding");
+        editor.show_reference(
+            crate::catalog::PhotoId(7),
+            Arc::new(CameraImage {
+                recovered: Default::default(),
+                width: 800,
+                height: 600,
+                pixels: vec![[0.7; 3]; 480_000].into(),
+                metadata: Metadata {
+                    width: 800,
+                    height: 600,
+                    wb: [1.; 3],
+                    ..Default::default()
+                },
+                fast: false,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+                infrared: Default::default(),
+            }),
+            Recipe::default(),
+        );
+        editor.view.magnifier.note_size([6000, 4000]);
+        editor.view.magnifier.set_mode(Mode::Parked);
+        editor.view.magnifier.park_at([0.75, 0.5]);
+        editor.toggle_magnifier();
+        let jpeg = editor.preview.texture.as_ref().expect("the JPEG").id();
+        // Whether the JPEG shows cut to the round glass: more than a
+        // rectangle's four corners. Over two frames, as the loupe reads its
+        // place from the frame before.
+        let in_glass = |e: &mut Editor, pos: Pos2| {
+            let mut shown = false;
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 440.))),
+                        events: vec![egui::Event::PointerMoved(pos)],
+                        ..Default::default()
+                    },
+                    |ui| e.reference_and_viewport_ui(ui),
+                );
+                output.textures_delta.clear();
+                shown = output.shapes.iter().any(|s| {
+                    matches!(&s.shape, egui::Shape::Mesh(mesh)
+                        if mesh.texture_id == jpeg && mesh.vertices.len() > 4)
+                });
+            }
+            shown
+        };
+        let away = Pos2::new(790., 10.);
+        assert!(in_glass(&mut editor, away), "Stay in Place over Active");
+        editor.view.magnifier.set_mode(Mode::Track);
+        editor.view.develop_magnifier.parked = DevelopPane::After;
+        assert!(in_glass(&mut editor, away), "Track Pointer on Active");
+        Ok(())
     }
 
     #[test]

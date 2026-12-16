@@ -292,6 +292,7 @@ impl<
                 );
                 self.commit_preview_slot(super::PreviewSlot::Grid, 0);
                 self.ui.grid_kinetic.end(ui, glide);
+                self.note_lens_area(ui, output.inner_rect, super::hover_lens::Under::Grid);
                 if parks {
                     self.note_parked_room(ui, output.inner_rect);
                 }
