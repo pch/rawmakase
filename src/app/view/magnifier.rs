@@ -54,7 +54,10 @@
 //!
 //! Over Survey, the grid and the filmstrip (in the Library and in Develop),
 //! the lens shows a stored 1:1 preview, or a RAW's camera preview, without
-//! building one (see `library::hover_lens`). Following the pointer, it rides
+//! building one (see `library::hover_lens`). Over the filmstrip's thumbnail
+//! of the photo open in Develop, the lens that follows the pointer renders
+//! its edit as it stands, as over the photo itself
+//! ([`Editor::filmstrip_magnifier_ui`]). Following the pointer, it rides
 //! beside it over the photo under it, kept inside the window
 //! ([`Placed::kept_in`]): the glass moves off the pointer near the window's
 //! edge, and still shows what is under it. Parked, it parks in the grid or
@@ -3158,6 +3161,118 @@ impl Editor {
             *scale = info.scale;
         }
     }
+    /// The magnifier over the photos of Develop's filmstrip, as in the
+    /// Library ([`crate::app::library::LibraryHost::hover_lens_ui`]), but
+    /// over the photo open here, the lens that follows the pointer renders
+    /// its edit as it stands, as over the photo itself: no preview of an
+    /// edit under way is stored, and the camera's would show the photo
+    /// unedited.
+    pub(in crate::app) fn filmstrip_magnifier_ui(&mut self, ui: &egui::Ui) {
+        let magnify = self.view.magnifier.on && self.magnifier_blocked().is_none();
+        let open = self.core.document.catalog_photo;
+        let follows = magnify && self.view.magnifier.follows();
+        let live = follows
+            .then(|| self.strip_live_pane(ui.ctx().pixels_per_point()))
+            .flatten();
+        self.sync_library_ui();
+        let mut shown = None;
+        if let (Some(core), Some(lib_ui)) = (
+            self.core.library.as_deref_mut(),
+            self.library_ui.as_deref_mut(),
+        ) {
+            let mut library = crate::app::library::LibraryHost { core, ui: lib_ui };
+            library.hover_lens_ui(
+                ui,
+                magnify.then_some(&mut self.view.magnifier),
+                true,
+                self.view.minimap.corner,
+                open.zip(live.as_ref())
+                    .map(|(id, info)| (id, info.size[0] as f32 / info.size[1].max(1) as f32)),
+            );
+            if follows {
+                shown = open.and_then(|id| library.hover_lens_live(ui, id));
+            }
+        }
+        self.take_library_messages();
+        let (Some((at, view, table)), Some(mut info)) = (shown, live) else {
+            return;
+        };
+        let ppp = ui.ctx().pixels_per_point();
+        info.rect = at;
+        info.clip = view;
+        info.area = view;
+        info.scale = view_scale(at, info.size, ppp);
+        let hover = ui.ctx().pointer_hover_pos();
+        // Kept in the window: at its bottom edge, the glass would otherwise be
+        // cut in half.
+        let Some(placed) = self
+            .view
+            .magnifier
+            .under_pointer(ui, hover, at, view, info.scale, false)
+            .map(|p| p.kept_in(ui.ctx().content_rect()))
+        else {
+            return;
+        };
+        if let Some(zoom) = self.render_and_paint_lens_with(ui, &placed, &info, ppp, Some(&table))
+            && let (Some(core), Some(lib_ui)) = (
+                self.core.library.as_deref_mut(),
+                self.library_ui.as_deref_mut(),
+            )
+        {
+            crate::app::library::LibraryHost { core, ui: lib_ui }
+                .note_hover_lens_live_zoom(info.scale, zoom);
+        }
+    }
+    /// The edit of the photo open, as it stands, for the lens over its
+    /// thumbnail in the filmstrip: what the thumbnail shows, whatever the
+    /// view shows of it (Before, or the whole photo around the crop being
+    /// drawn). Its place is the thumbnail's, set once that is known. None
+    /// while its image loads.
+    fn strip_live_pane(&self, ppp: f32) -> Option<DevelopPaneInfo> {
+        if self.core.document.loading() {
+            return None;
+        }
+        let image = self.core.document.largest().cloned()?;
+        // Switched-off panels left out, as the thumbnail renders them: with
+        // Transform off, a stored Constrain Crop would otherwise frame the
+        // lens smaller than the photo rendered.
+        let recipe = self.settings_on_screen().as_rendered().into_owned();
+        let g = Geometry::new(&image, &recipe, 0);
+        let size = [g.width, g.height];
+        let max_edge = self.render_edges(&g).fit;
+        let rect = Rect::NOTHING;
+        // The view's render stands in until the lens's lands only while it
+        // shows this edit: not the camera's JPEG before the first render,
+        // Before alone, the whole photo around the crop being drawn, or a
+        // slider's Alt view.
+        let fitted = self
+            .preview
+            .texture
+            .as_ref()
+            .filter(|_| {
+                !self.preview.embedded
+                    && !self.view.compare.renders_before_alone()
+                    && !self.view.is(crate::app::develop::state::Tool::Crop)
+                    && !self.preview.texture_alt_view
+            })
+            .map(|t| t.id());
+        Some(DevelopPaneInfo {
+            pane: DevelopPane::After,
+            render_pane: crate::app::worker::Pane::Magnifier,
+            image,
+            recipe,
+            photo_id: self.core.document.catalog_photo,
+            rect,
+            clip: rect,
+            area: rect,
+            fitted,
+            max_edge,
+            size,
+            scale: view_scale(rect, size, ppp),
+            hovered: false,
+            dragged: false,
+        })
+    }
     /// Draws the magnifier over Develop's photos (the edit, Before in
     /// Before/After views, and Reference in Reference View) when it is on and
     /// either parked or the pointer is over a photo, and asks for its regions.
@@ -3841,10 +3956,21 @@ impl Editor {
         info: &DevelopPaneInfo,
         ppp: f32,
     ) {
+        self.render_and_paint_lens_with(ui, placed, info, ppp, None);
+    }
+    /// Schedules the magnifier render for `placed` over `info` and paints the
+    /// lens, over `table` when given (returning the table zoom for the gap
+    /// between thumbnails).
+    fn render_and_paint_lens_with(
+        &mut self,
+        ui: &egui::Ui,
+        placed: &Placed,
+        info: &DevelopPaneInfo,
+        ppp: f32,
+        table: Option<&[Table]>,
+    ) -> Option<f32> {
         let level = self.view.magnifier.level_of(placed, info.scale);
-        let Some(lens) = placed.lens_on_table(info.rect, info.size, level, ppp) else {
-            return;
-        };
+        let lens = placed.lens_on_table(info.rect, info.size, level, ppp)?;
         // The lens that follows the pointer shows only what its pane shows:
         // in the gap between Side by Side's sides, the backdrop rather than
         // pixels both panes cut off. The parked loupe shows the photo around
@@ -3868,7 +3994,20 @@ impl Editor {
             .as_ref()
             .zip(magnifier.shown)
             .map(|(t, r)| (t.id(), r.map(|v| v as f32)));
-        paint_lens(ui, &lens, sharp, info.fitted, info.size);
+        match table {
+            Some(table) => {
+                let [w, h] = info.size.map(|v| v as f32);
+                let fitted = info.fitted.map(|t| (t, [0., 0., w, h]));
+                Some(paint_lens_on_table(
+                    ui, &lens, sharp, fitted, info.size, None, info.rect, info.rect, info.clip,
+                    table,
+                ))
+            }
+            None => {
+                paint_lens(ui, &lens, sharp, info.fitted, info.size);
+                None
+            }
+        }
     }
     /// Drops any pending or cached magnifier render that belonged to the
     /// Reference panel so a closed, replaced, or removed reference photo is
@@ -8270,6 +8409,233 @@ mod tests {
             large_before_scale > small_before_scale * 1.8,
             "Before Fit scale must update on resize while pointer is on toolbar: before={small_before_scale}, after={large_before_scale}"
         );
+    }
+
+    /// An editor in Develop with a 400 × 300 photo of a catalog open, the
+    /// magnifier following the pointer, and the filmstrip's thumbnail of it
+    /// the edit's, `thumb` pixels in size.
+    fn developing_from_the_strip(
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+        thumb: [u32; 2],
+    ) -> (Editor, crate::catalog::PhotoId) {
+        let folder = dir.join("photos");
+        std::fs::create_dir(&folder).expect("mkdir");
+        image::RgbImage::from_fn(200, 150, |_, _| image::Rgb([120, 120, 120]))
+            .save(folder.join("open.jpg"))
+            .expect("save open");
+        let cat_path = dir.join("library.rawmakase");
+        crate::catalog::Catalog::create(&cat_path)
+            .expect("create catalog")
+            .add_folder(&folder)
+            .expect("add folder");
+        let mut library =
+            crate::app::library::Library::load(&cat_path, ctx.clone()).expect("load library");
+        library.wait_for_availability();
+        let id = library.session.photos()[0].id;
+        library
+            .cache
+            .insert_edited(id, &image::RgbImage::new(thumb[0], thumb[1]));
+        library.sync_textures(ctx);
+        let mut editor = developing(ctx);
+        editor.set_library(library);
+        editor.core.document.catalog_photo = Some(id);
+        editor.core.document.set_image(Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: 400,
+            height: 300,
+            pixels: vec![[0.3; 3]; 120_000].into(),
+            metadata: Metadata {
+                width: 400,
+                height: 300,
+                wb: [1.; 3],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        }));
+        editor.view.magnifier.set_mode(Mode::Follow);
+        editor.toggle_magnifier();
+        (editor, id)
+    }
+
+    /// Draws Develop's filmstrip and its magnifier, then the photo, with the
+    /// pointer at `pos`, twice: the strip notes the photo under the pointer
+    /// as it draws it.
+    fn hover_the_strip(
+        ctx: &egui::Context,
+        editor: &mut Editor,
+        pos: Pos2,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 600.))),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ui| {
+                    let open = editor.core.document.catalog_photo;
+                    if let Some(mut lib) = editor.library_host() {
+                        lib.filmstrip_panel(ui, open, crate::app::library::Module::Develop, None);
+                    }
+                    editor.filmstrip_magnifier_ui(ui);
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        editor.reference_and_viewport_ui(ui);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        shapes
+    }
+
+    #[test]
+    fn the_strip_magnifies_the_open_photo_as_develop_renders_it() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut editor, id) = developing_from_the_strip(&ctx, dir.path(), [400, 300]);
+        editor.preview.magnifier.clear();
+        let shapes = hover_the_strip(&ctx, &mut editor, Pos2::new(70., 545.));
+
+        let (hovered, reads) = {
+            let lib = editor.library_host().expect("library");
+            (lib.hover_lens_hovered(), lib.hover_lens_reads_any())
+        };
+        assert_eq!(
+            hovered,
+            Some(id),
+            "test setup: the pointer must be on the open photo in the strip"
+        );
+        // Its edit as it stands, rendered from the photo Develop holds, not a
+        // stored preview or the camera's.
+        let job = editor
+            .preview
+            .magnifier
+            .submitted
+            .as_ref()
+            .expect("the lens renders the open photo live");
+        assert!(Arc::ptr_eq(
+            &job.image,
+            editor.core.document.largest().expect("image")
+        ));
+        assert_eq!(editor.preview.magnifier.source, Some(DevelopPane::After));
+        assert!(!reads, "the Library's reader is left alone");
+        // The live filmstrip lens paints over the filmstrip table and records
+        // its view scale, so moving onto the gap beside the thumbnail keeps
+        // the table at that zoom instead of showing a blank sheen glass.
+        let scale = editor
+            .library_host()
+            .expect("library")
+            .hover_magnifier_view()
+            .expect("live filmstrip lens records its scale for the table");
+        assert!(scale > 0., "scale must be positive: {scale}");
+        let (thumb_tex, thumb_rect) = shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(m)
+                    if m.texture_id != egui::TextureId::default() && m.vertices.len() == 4 =>
+                {
+                    let r = s.shape.visual_bounding_rect();
+                    r.contains(Pos2::new(70., 545.))
+                        .then_some((m.texture_id, r))
+                }
+                _ => None,
+            })
+            .next()
+            .expect("test setup: filmstrip thumbnail mesh");
+        assert_ne!(
+            Some(thumb_tex),
+            editor.preview.texture.as_ref().map(|t| t.id()),
+            "test setup: filmstrip thumbnail must use a distinct texture from Develop's preview"
+        );
+        let glass_has_table_photo = |shapes: &[egui::epaint::ClippedShape]| {
+            shapes.iter().any(|s| match &s.shape {
+                egui::Shape::Mesh(m) => m.texture_id == thumb_tex && m.vertices.len() > 4,
+                _ => false,
+            })
+        };
+        assert!(
+            glass_has_table_photo(&shapes),
+            "the live filmstrip lens must paint the filmstrip table beneath it"
+        );
+        // Moving just off the thumbnail into the strip's gap keeps showing the
+        // filmstrip table at the zoom recorded from the live lens.
+        let gap_shapes = hover_the_strip(
+            &ctx,
+            &mut editor,
+            Pos2::new(thumb_rect.right() + 2., thumb_rect.center().y),
+        );
+        assert_eq!(
+            editor.library_host().expect("library").hover_lens_hovered(),
+            None,
+            "test setup: the pointer must be in the filmstrip gap"
+        );
+        assert!(
+            glass_has_table_photo(&gap_shapes),
+            "moving into the filmstrip gap after the live lens must keep showing the table"
+        );
+    }
+
+    /// The lens over the strip's thumbnail of the photo open frames the
+    /// photo as the thumbnail renders it, with switched-off panels left out,
+    /// and lets the view's render stand in only while that shows the edit.
+    #[test]
+    fn the_strip_s_live_lens_frames_and_stands_in_as_the_thumbnail_renders() {
+        use crate::model::panels::{Panel, PanelState};
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut editor, _) = developing_from_the_strip(&ctx, dir.path(), [400, 300]);
+        // With Transform off, its Constrain Crop doesn't frame the photo.
+        let recipe = editor.core.document.edit.setup_mut();
+        recipe.constrain_crop = true;
+        recipe.lens_manual_distortion = 0.5;
+        recipe.panels.set(Panel::Transform, PanelState::Off);
+        assert_eq!(editor.strip_live_pane(1.).expect("a pane").size, [400, 300]);
+        // The view's render of the edit stands in; the camera's JPEG,
+        // Before alone, or a slider's Alt view, doesn't.
+        editor.preview.texture = Some(
+            ctx.load_texture(
+                "photo",
+                egui::ColorImage::filled([200, 150], Color32::GRAY),
+                egui::TextureOptions::LINEAR,
+            )
+            .into(),
+        );
+        let fitted = |editor: &Editor| editor.strip_live_pane(1.).expect("a pane").fitted;
+        assert!(fitted(&editor).is_some());
+        editor.preview.embedded = true;
+        assert!(fitted(&editor).is_none());
+        editor.preview.embedded = false;
+        editor.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
+        assert!(fitted(&editor).is_none());
+        editor.view.compare = crate::app::develop::before_after::Compare::Off;
+        editor.preview.texture_alt_view = true;
+        assert!(fitted(&editor).is_none());
+    }
+
+    #[test]
+    fn a_strip_thumbnail_of_another_shape_is_not_magnified_live() {
+        // A thumbnail not yet redrawn after a crop: where the pointer is on
+        // it is not where it is on the photo Develop holds.
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut editor, id) = developing_from_the_strip(&ctx, dir.path(), [300, 300]);
+        editor.preview.magnifier.clear();
+        hover_the_strip(&ctx, &mut editor, Pos2::new(70., 545.));
+
+        let hovered = editor.library_host().expect("library").hover_lens_hovered();
+        assert_eq!(
+            hovered,
+            Some(id),
+            "test setup: the pointer must be on the open photo in the strip"
+        );
+        assert!(editor.preview.magnifier.submitted.is_none());
     }
 
     #[test]

@@ -421,6 +421,14 @@ impl Editor {
         {
             self.handoff_deferred_library_thumbnail();
         }
+        // The photo stays open, but the other modules show it as the Library
+        // does: once saved, it is left as when another photo opens.
+        if !self.core.document.edit.save_state().needs_save()
+            && self.core.stand_ins.check_away()
+            && let Some(photo) = self.core.document.catalog_photo
+        {
+            self.left_photo(photo, true);
+        }
         if !self.reference.open {
             return;
         }

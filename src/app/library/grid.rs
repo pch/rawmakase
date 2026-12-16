@@ -93,7 +93,7 @@ impl<
         // Beside the Loupe and Compare, a parked loupe takes the filmstrip's
         // photo, or in Compare, which has two, leaves it be.
         let parked_beside = self.loupe_open() || self.compare_open();
-        self.hover_lens_ui(ui, magnifier, parked_beside, minimap);
+        self.hover_lens_ui(ui, magnifier, parked_beside, minimap, None);
         action
     }
     /// The view [`Self::grid`] shows.

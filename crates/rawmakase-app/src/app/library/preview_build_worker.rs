@@ -12,6 +12,12 @@
 //! GPU device and one budget of its memory. The backend renders one photo at a
 //! time: a build waits for an export's render and an export for a build's.
 //!
+//! A Standard preview is also built, unasked, for a photo with an edit that
+//! Develop leaves, when none is stored at that edit ([`Op::Refresh`]'s
+//! `left`), for the magnifier and Develop's stand-in: it is queued as any
+//! build is, but shows no progress, lists no failure and records no request
+//! ([`Item::asked`]).
+//!
 //! The build never makes the editor busy, so navigation is never blocked. It stops
 //! between photos and inside the decode and the render when cancelled, and is
 //! joined at exit within the shutdown deadline (docs/shutdown.md).
@@ -169,6 +175,11 @@ pub struct Item {
     /// photo the grid shows with its edit; the grid takes the result only while it
     /// is unchanged.
     pub ticket: Option<u64>,
+    /// Asked for, by a command or by a refresh of a preview that was. A build
+    /// nobody asked for (a Standard preview of an edited photo Develop left,
+    /// for the magnifier and Develop's stand-in) shows no progress, lists no
+    /// failure and records no request, so later edits don't rebuild it.
+    pub asked: bool,
     /// Captured resolved extension filters for the photo's edit, when present.
     pub filters: Option<Arc<crate::develop::filters::ResolvedFilters>>,
 }
@@ -241,7 +252,9 @@ pub fn build_one(
     }
     // Recorded again with the row: an automatic discard that ran while this
     // waited may have forgotten the request.
-    let _ = cache.record_intent(&item.catalog, item.photo, &item.path, item.kind);
+    if item.asked {
+        let _ = cache.record_intent(&item.catalog, item.photo, &item.path, item.kind);
+    }
     Outcome::Built(item.ticket.map(|_| thumbnail(&image)))
 }
 
@@ -408,8 +421,13 @@ pub enum Op {
     /// Automatically Discard 1:1 Previews: those unused for this long.
     Expire(PreviewKind, std::time::Duration),
     /// Edits saved: each photo with previews asked for (built, waiting or being
-    /// built) is built again, unless its preview is still fresh.
-    Refresh(Vec<Item>),
+    /// built) is built again, unless its preview is still fresh. With `left`,
+    /// they are edited photos Develop left: a stale Standard preview nobody
+    /// asked for is built too, unasked.
+    Refresh {
+        items: Vec<Item>,
+        left: bool,
+    },
 }
 impl Op {
     /// Whether it removes stored previews of `kind`.
@@ -426,7 +444,8 @@ impl Op {
 struct State {
     /// One entry per photo and kind, holding the latest request.
     waiting: VecDeque<Item>,
-    running: Option<(PhotoId, PreviewKind)>,
+    /// The photo and kind being built, and whether it was asked for.
+    running: Option<(PhotoId, PreviewKind, bool)>,
     /// The flag the running build stops on; replaced when it is set.
     cancel: Arc<AtomicBool>,
     ops: VecDeque<Op>,
@@ -436,6 +455,10 @@ struct State {
     generation: u64,
     /// A Discard, Clear or expiry of 1:1 previews has run since last taken.
     one_to_one_dropped: bool,
+    /// The same, of Standard previews.
+    standard_dropped: bool,
+    /// The worker took an op or a build and hasn't asked for the next yet.
+    working: bool,
 }
 
 struct Shared {
@@ -474,9 +497,9 @@ impl Builder {
             let mut release = false;
             while let Some(next) = worker.next(release) {
                 let (item, cancel) = match next {
-                    Next::Op(Op::Refresh(items), generation) => {
+                    Next::Op(Op::Refresh { items, left }, generation) => {
                         if let Some(cache) = &cache
-                            && worker.refresh(cache, items, generation)
+                            && worker.refresh(cache, items, left, generation)
                         {
                             changed();
                         }
@@ -485,18 +508,18 @@ impl Builder {
                     Next::Op(op, _) => {
                         release |= matches!(op, Op::Discard(..) | Op::Clear(_) | Op::Expire(..));
                         let drops_one_to_one = op.drops(PreviewKind::OneToOne);
+                        let drops_standard = op.drops(PreviewKind::Standard);
                         if let Some(cache) = &mut cache {
                             // Best effort, and never worth ending the worker for.
                             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 maintain(cache, op)
                             }));
                         }
-                        if drops_one_to_one {
-                            worker
-                                .state
-                                .lock()
-                                .expect("preview builds")
-                                .one_to_one_dropped = true;
+                        if drops_one_to_one || drops_standard {
+                            let mut state = worker.state.lock().expect("preview builds");
+                            state.one_to_one_dropped |= drops_one_to_one;
+                            state.standard_dropped |= drops_standard;
+                            drop(state);
                             changed();
                         }
                         continue;
@@ -575,7 +598,7 @@ impl Builder {
     /// when given); the others carry on.
     pub fn cancel_running(&self, photos: Option<&[PhotoId]>, kind: PreviewKind) {
         let mut state = self.shared.state.lock().expect("preview builds");
-        if state.running.is_some_and(|(photo, running)| {
+        if state.running.is_some_and(|(photo, running, _)| {
             running == kind && photos.is_none_or(|p| p.contains(&photo))
         }) {
             state.cancel.store(true, Ordering::Relaxed);
@@ -607,10 +630,10 @@ impl Builder {
     /// storing anything.
     pub fn cancel(&self) {
         let mut state = self.shared.state.lock().expect("preview builds");
-        let dropped = state.waiting.len();
+        let dropped = state.waiting.iter().filter(|item| item.asked).count();
         state.waiting.clear();
         // A refresh not yet looked at, or being looked at, would queue builds again.
-        state.ops.retain(|op| !matches!(op, Op::Refresh(_)));
+        state.ops.retain(|op| !matches!(op, Op::Refresh { .. }));
         state.generation += 1;
         state.progress.total -= dropped;
         state.cancel.store(true, Ordering::Relaxed);
@@ -621,15 +644,16 @@ impl Builder {
     /// `kinds`.
     pub fn drop_waiting(&self, photos: Option<&[PhotoId]>, kinds: &[PreviewKind]) {
         let mut state = self.shared.state.lock().expect("preview builds");
-        let before = state.waiting.len();
+        let asked = |state: &State| state.waiting.iter().filter(|item| item.asked).count();
+        let before = asked(&state);
         state.waiting.retain(|item| {
             !(kinds.contains(&item.kind) && photos.is_none_or(|p| p.contains(&item.photo)))
         });
-        let dropped = before - state.waiting.len();
+        let dropped = before - asked(&state);
         state.progress.total -= dropped;
         state.generation += 1;
         for op in &mut state.ops {
-            if let Op::Refresh(items) = op {
+            if let Op::Refresh { items, .. } = op {
                 items.retain(|item| {
                     !(kinds.contains(&item.kind) && photos.is_none_or(|p| p.contains(&item.photo)))
                 });
@@ -654,6 +678,32 @@ impl Builder {
     #[cfg(any(test, feature = "test-support"))]
     pub fn one_to_one_dropped(&self) -> bool {
         self.shared.state.lock().unwrap().one_to_one_dropped
+    }
+    /// Whether Standard previews were discarded, cleared or expired since
+    /// last asked: those the magnifier found stored may be gone.
+    pub fn take_standard_dropped(&self) -> bool {
+        std::mem::take(
+            &mut self
+                .shared
+                .state
+                .lock()
+                .expect("preview builds")
+                .standard_dropped,
+        )
+    }
+    /// Whether the worker has nothing left to do: no upkeep, refresh or
+    /// build waiting or under way, asked for or not. Builds nobody asked for
+    /// show no progress, so tests wait on this to see that none were queued.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn idle(&self) -> bool {
+        let state = self.shared.state.lock().unwrap();
+        !state.working && state.ops.is_empty() && state.waiting.is_empty()
+    }
+    /// Whether Standard previews were dropped and not taken yet, leaving it
+    /// to `take_standard_dropped`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn standard_dropped(&self) -> bool {
+        self.shared.state.lock().unwrap().standard_dropped
     }
     pub fn progress(&self) -> Progress {
         self.shared
@@ -722,48 +772,67 @@ enum Next {
 
 impl State {
     /// Queues `items`, each in the place of a waiting request for its photo and
-    /// kind; returns how many were added. Nothing to queue starts no build, so
-    /// the last one's failures stay listed until they are dismissed.
+    /// kind; returns how many asked for were added to the progress. An
+    /// unasked build leaves a waiting one that was asked for as it is, with
+    /// its ticket, edit and size: a quiet refresh that looked before the
+    /// request came in must not take its place. Nothing asked for starts no
+    /// progress, so the last one's failures stay listed until they are
+    /// dismissed.
     fn enqueue(&mut self, items: Vec<Item>) -> usize {
         if items.is_empty() {
             return 0;
         }
-        if !self.progress.running() {
+        if items.iter().any(|item| item.asked) && !self.progress.running() {
             self.progress = Progress::default();
         }
         let mut added = 0;
         for item in items {
+            // A quiet build under way of a photo now asked for stops: it
+            // gives the grid no thumbnail, and once it stored the preview the
+            // request would find it fresh and give none either.
+            if item.asked && self.running == Some((item.photo, item.kind, false)) {
+                self.cancel.store(true, Ordering::Relaxed);
+                self.cancel = Arc::default();
+            }
             let waiting = self
                 .waiting
                 .iter_mut()
                 .find(|w| w.photo == item.photo && w.kind == item.kind);
-            match waiting {
-                Some(waiting) => *waiting = item,
-                None => {
-                    self.waiting.push_back(item);
-                    added += 1;
+            let counted = match waiting {
+                Some(waiting) if waiting.asked && !item.asked => false,
+                Some(waiting) => {
+                    let counted = !waiting.asked && item.asked;
+                    *waiting = item;
+                    counted
                 }
-            }
+                None => {
+                    let asked = item.asked;
+                    self.waiting.push_back(item);
+                    asked
+                }
+            };
+            added += usize::from(counted);
         }
         self.progress.total += added;
         added
     }
-    /// Whether a build of the photo is waiting or running.
+    /// Whether a build of the photo asked for is waiting or running.
     fn pending(&self, photo: PhotoId, kind: PreviewKind) -> bool {
-        self.running == Some((photo, kind))
+        self.running == Some((photo, kind, true))
             || self
                 .waiting
                 .iter()
-                .any(|item| item.photo == photo && item.kind == kind)
+                .any(|item| item.photo == photo && item.kind == kind && item.asked)
     }
 }
 
 impl Shared {
     /// Queues the items of a refresh that are to be built again; returns
-    /// whether it queued any. The cache and file checks run without the lock
-    /// the interface queues through, as a file on a stalled share can hold
-    /// them up.
-    fn refresh(&self, cache: &PreviewCache, items: Vec<Item>, generation: u64) -> bool {
+    /// whether it queued any asked for. With `left`, a stale Standard preview
+    /// nobody asked for is queued too, unasked. The cache and file checks run
+    /// without the lock the interface queues through, as a file on a stalled
+    /// share can hold them up.
+    fn refresh(&self, cache: &PreviewCache, items: Vec<Item>, left: bool, generation: u64) -> bool {
         let pending: Vec<bool> = match self.state.lock() {
             Ok(state) => items
                 .iter()
@@ -774,17 +843,25 @@ impl Shared {
         let stale: Vec<Item> = items
             .into_iter()
             .zip(pending)
-            .filter(|(item, pending)| {
-                let asked = *pending
+            .filter_map(|(mut item, pending)| {
+                item.asked = pending
                     || cache
                         .has_intent(&item.catalog, item.photo, &item.path, item.kind)
                         .unwrap_or(false);
-                asked
-                    && !cache
+                let wanted = item.asked || (left && item.kind == PreviewKind::Standard);
+                if !wanted
+                    || cache
                         .sized_fresh(&item.path, &item.identity, item.kind, item.edge)
                         .unwrap_or(false)
+                {
+                    return None;
+                }
+                // Develop already showed its own render of the edit in the grid.
+                if !item.asked {
+                    item.ticket = None;
+                }
+                Some(item)
             })
-            .map(|(item, _)| item)
             .collect();
         match self.state.lock() {
             Ok(mut state) if state.generation == generation => state.enqueue(stale) > 0,
@@ -795,17 +872,20 @@ impl Shared {
     /// giving space back; `None` once closed.
     fn next(&self, release: bool) -> Option<Next> {
         let mut state = self.state.lock().ok()?;
+        state.working = false;
         loop {
             // Upkeep asked for goes through even at exit: a Discard already
             // reported must not come back on the next launch.
             if let Some(op) = state.ops.pop_front() {
+                state.working = true;
                 return Some(Next::Op(op, state.generation));
             }
             if state.closed {
                 return None;
             }
             if let Some(item) = state.waiting.pop_front() {
-                state.running = Some((item.photo, item.kind));
+                state.working = true;
+                state.running = Some((item.photo, item.kind, item.asked));
                 let cancel = state.cancel.clone();
                 return Some(Next::Build(Box::new(item), cancel));
             }
@@ -821,6 +901,11 @@ impl Shared {
             return false;
         };
         state.running = None;
+        // A build nobody asked for isn't counted, and its failure only leaves
+        // the camera's preview to stand in.
+        if !finished.item.asked {
+            return !state.closed && state.waiting.is_empty();
+        }
         state.progress.done += 1;
         if let Outcome::Failed(why) = &finished.outcome {
             state
@@ -857,7 +942,7 @@ fn maintain(cache: &mut PreviewCache, op: Op) {
         }),
         Op::Clear(kind) => cache.clear(kind),
         Op::Expire(kind, unused) => cache.expire(kind, unused).map(|_| ()),
-        Op::Refresh(_) => Ok(()),
+        Op::Refresh { .. } => Ok(()),
     };
 }
 
@@ -982,5 +1067,75 @@ mod tests {
         assert_eq!(state.enqueue(Vec::new()), 0);
         assert_eq!(state.progress.failed.len(), 1, "{:?}", state.progress);
         assert_eq!((state.progress.done, state.progress.total), (2, 2));
+    }
+
+    fn item(asked: bool, ticket: Option<u64>, identity: &str) -> Item {
+        Item {
+            catalog: CatalogLocation::File("c.rawmakase".into()),
+            photo: PhotoId(1),
+            name: "photo.ARW".into(),
+            path: "photo.ARW".into(),
+            record: EditRecord::default(),
+            defaults: Default::default(),
+            libraries: crate::libraries::Libraries {
+                profiles: crate::camera_profiles::ProfileLibrary::none(),
+                ..Default::default()
+            },
+            demosaic: Demosaic::default(),
+            decode_cache: crate::decode_cache::DecodeCache::none(),
+            identity: identity.into(),
+            kind: PreviewKind::Standard,
+            edge: 2048,
+            ticket,
+            asked,
+            filters: None,
+        }
+    }
+
+    /// A quiet refresh that looked at a photo before it was asked for, and
+    /// queues after, leaves the request waiting as it was: its ticket gives
+    /// the grid the thumbnail, and it is counted once.
+    #[test]
+    fn an_unasked_build_leaves_a_waiting_request_as_it_is() {
+        let mut state = State::default();
+        assert_eq!(state.enqueue(vec![item(true, Some(7), "asked")]), 1);
+        assert_eq!(state.enqueue(vec![item(false, None, "quiet")]), 0);
+        let [waiting] = Vec::from(state.waiting.clone()).try_into().unwrap();
+        assert!(waiting.asked);
+        assert_eq!(waiting.ticket, Some(7));
+        assert_eq!(waiting.identity, "asked");
+        assert_eq!(state.progress.total, 1);
+        // Asked for after it waited unasked, it takes its place and counts.
+        let mut state = State::default();
+        assert_eq!(state.enqueue(vec![item(false, None, "quiet")]), 0);
+        assert_eq!(state.enqueue(vec![item(true, Some(7), "asked")]), 1);
+        assert_eq!(state.waiting[0].ticket, Some(7));
+        assert_eq!(state.progress.total, 1);
+    }
+
+    /// A quiet build under way of a photo then asked for is cancelled, so the
+    /// request builds it with its ticket rather than finding it fresh; one
+    /// asked for already, or of another kind, carries on.
+    #[test]
+    fn asking_for_a_photo_being_built_quietly_cancels_that_build() {
+        let mut state = State {
+            running: Some((PhotoId(1), PreviewKind::OneToOne, false)),
+            ..Default::default()
+        };
+        let cancel = state.cancel.clone();
+        state.enqueue(vec![item(true, Some(7), "asked")]);
+        assert!(!cancel.load(Ordering::Relaxed));
+        state.running = Some((PhotoId(1), PreviewKind::Standard, true));
+        state.enqueue(vec![item(true, Some(7), "asked")]);
+        assert!(!cancel.load(Ordering::Relaxed));
+        state.running = Some((PhotoId(1), PreviewKind::Standard, false));
+        state.enqueue(vec![item(false, None, "quiet")]);
+        assert!(!cancel.load(Ordering::Relaxed));
+        state.enqueue(vec![item(true, Some(7), "asked")]);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(
+            !state.cancel.load(Ordering::Relaxed),
+            "the next build carries on"
+        );
     }
 }

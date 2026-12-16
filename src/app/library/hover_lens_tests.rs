@@ -156,6 +156,7 @@ fn found(library: &mut Library, framing: Framing, stored: bool) {
             path,
             identity: "edit".into(),
             stored,
+            standard: false,
             framing: Some(framing),
             dimensions: None,
         },
@@ -182,8 +183,9 @@ fn into(at: egui::Rect, [x, y]: [f32; 2]) -> egui::Pos2 {
 /// With the magnifier on, the lens over a RAW in the grid, drawn with its
 /// edit, reads the camera's embedded preview while no 1:1 preview of its
 /// edit is stored, at the preview's own size and through the edit's crop,
-/// and marks it as the camera's; once one is stored, it reads that instead, unmarked. Nothing
-/// is ever built for it. What was read for an edit that has since turned
+/// and marks it as the camera's. Once a Standard preview of the edit is
+/// stored, it reads that instead, unmarked, at its size; once a 1:1 preview
+/// is, that, unmarked. Nothing is ever built for it. What was read for an edit that has since turned
 /// the photo, for an older edit, or for the photo the pointer has left, is
 /// never shown.
 #[test]
@@ -254,8 +256,36 @@ fn the_grid_magnifies_a_raw_s_camera_preview_through_its_crop() -> Result<()> {
     frames.settle(&mut library, over);
     assert_eq!(library.ui.hover_lens.regions.full, Some([480, 720]));
 
-    // Its 1:1 preview is stored: the lens reads it, unmarked.
+    // A Standard preview of its edit is stored, as Develop leaving it
+    // stores one: the lens reads the edit, smaller, not the camera's.
     let path = library.photo(ids[0]).unwrap().path.clone();
+    PreviewCache::open(&cache)?.store_sized(
+        &path,
+        "edit",
+        PreviewKind::Standard,
+        &Stamp::read(&path)?,
+        640,
+        &image::RgbImage::new(640, 427),
+    )?;
+    let mut standard = library.ui.hover_lens.found_for_tests(ids[0]).unwrap();
+    standard.standard = true;
+    library.set_hover_one_to_one(ids[0], standard);
+    frames.settle(&mut library, over);
+    let regions = &library.ui.hover_lens.regions;
+    assert!(
+        regions.reads(
+            ids[0],
+            &library.photo(ids[0]).unwrap().path,
+            &Source::Standard("edit".into())
+        ),
+        "{:?}",
+        regions.source()
+    );
+    assert_eq!(regions.full, Some([640, 427]));
+    assert!(regions.lens.is_some());
+    assert!(!library.ui.hover_lens.shown.as_ref().unwrap().camera);
+
+    // Its 1:1 preview is stored too: the lens reads it, unmarked.
     PreviewCache::open(&cache)?.store_sized(
         &path,
         "edit",
@@ -295,6 +325,7 @@ fn the_grid_magnifies_a_raw_s_camera_preview_through_its_crop() -> Result<()> {
         stamp: stamp.wrapping_add(1),
         path,
         identity: "edit".into(),
+        standard: false,
         stored: false,
         framing: Some(Framing::default()),
         dimensions: None,
@@ -323,6 +354,41 @@ fn the_grid_magnifies_a_raw_s_camera_preview_through_its_crop() -> Result<()> {
     frames.frame(&mut library, over_b);
     assert!(!library.ui.hover_lens.regions.holds());
     assert!(library.ui.hover_lens.shown.is_none());
+    Ok(())
+}
+
+/// A Standard preview found stored but gone when read, evicted for the
+/// cache's budget without the lens being told, gives way to the RAW's camera
+/// preview rather than leaving the photo with no lens.
+#[test]
+fn a_standard_preview_gone_when_read_falls_back_to_the_camera_s() -> Result<()> {
+    let mut frames = Frames::new();
+    let (_directory, mut library, _cache) = catalog(&["a.dng"], &frames.ctx)?;
+    let ids = ids(&library);
+    frames.previews(&mut library);
+    library
+        .cache
+        .insert_edited(ids[0], &image::RgbImage::new(300, 200));
+    library.sync_textures(&frames.ctx);
+    let over = frames.cell(ids[0]).center();
+    frames.frame(&mut library, over);
+    found(&mut library, Framing::default(), false);
+    let mut standard = library.ui.hover_lens.found_for_tests(ids[0]).unwrap();
+    standard.standard = true;
+    library.set_hover_one_to_one(ids[0], standard);
+    frames.settle(&mut library, over);
+    let regions = &library.ui.hover_lens.regions;
+    assert!(
+        regions.reads(
+            ids[0],
+            &library.photo(ids[0]).unwrap().path,
+            &Source::Embedded(Turn::default())
+        ),
+        "{:?}",
+        regions.source()
+    );
+    assert!(regions.lens.is_some());
+    assert!(library.ui.hover_lens.shown.as_ref().expect("a lens").camera);
     Ok(())
 }
 

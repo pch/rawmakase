@@ -9020,6 +9020,7 @@ fn compare_magnifies_a_raw_s_camera_preview_while_its_one_to_one_preview_builds(
                 path,
                 identity: "edit".into(),
                 stored,
+                standard: false,
                 framing: Some(framing(id)),
                 dimensions: None,
             };
@@ -9264,6 +9265,7 @@ fn compare_s_lens_follows_the_camera_s_thumbnail_until_the_edit_is_drawn() -> Re
             stamp,
             path,
             identity: "edit".into(),
+            standard: false,
             stored: false,
             framing: Some(if id == ids[0] {
                 framing

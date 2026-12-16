@@ -52,6 +52,11 @@ pub enum Source {
     /// The photo's 1:1 preview stored under this identity
     /// (`preview_build::identity`), for a RAW or an edited photo.
     Stored(String),
+    /// The photo's Standard preview stored under this identity: its edit,
+    /// rendered smaller than the photo. The magnifier over the Library's
+    /// small photos reads it when no 1:1 preview is stored, so a photo
+    /// edited far from the camera's picture still shows its edit.
+    Standard(String),
     /// A RAW's largest embedded preview ([`crate::thumbnail::whole`]),
     /// turned as its edit turns the photo: the camera's picture, standing in
     /// while the 1:1 preview of the edit is built. It is upright, but has
@@ -458,6 +463,13 @@ fn region(
                     .ok_or_else(|| {
                         anyhow::anyhow!("no 1:1 preview; build one while the photo is online")
                     })?
+            }
+            Source::Standard(identity) => {
+                use crate::catalog::preview_cache::PreviewKind;
+                cache
+                    .open()?
+                    .load_sized(&job.path, identity, PreviewKind::Standard)?
+                    .ok_or_else(|| anyhow::anyhow!("no Standard preview"))?
             }
             Source::File => crate::raster::decode(&job.path)?,
             Source::Embedded(turn) => turn.apply(crate::thumbnail::whole(&job.path)?),

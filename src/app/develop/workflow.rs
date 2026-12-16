@@ -51,6 +51,9 @@ impl Editor {
     pub(in crate::app) fn open_raw(&mut self, path: PathBuf, photo: Option<PhotoId>) {
         if self.load_raw(path, photo) {
             self.core.module = Module::Develop;
+            // The photo opened is Develop's now, not from its first frame
+            // only: another opened before then leaves it as Develop does.
+            self.core.stand_ins.in_develop();
         }
     }
     /// Starts loading a RAW as the document, staying in the module shown:
@@ -89,11 +92,17 @@ impl Editor {
             }
             _ => crate::app::worker::OpenedFrom::Original,
         };
-        // The photo left, saved with another edit: its built previews follow it.
-        if let Some(left) = self.core.document.catalog_photo
-            && self.left_edited(left)
-        {
-            self.refresh_previews(&[left]);
+        // Develop moving on to another photo builds the one left's Standard
+        // preview quietly; the Loupe moving on, or a photo opened again, only
+        // has the previews asked for follow its edit. Neither the module
+        // (`add_to_library` shows the Library before opening the photo
+        // dropped) nor `open_raw` (which shows Develop after this) tells
+        // which: the photo is Develop's until a check away from Develop
+        // takes it, as this one does, so the next photo, opened outside
+        // Develop, isn't taken for one Develop left too.
+        if let Some(left) = self.core.document.catalog_photo {
+            let develop = photo != Some(left) && self.core.stand_ins.check_away();
+            self.left_photo(left, develop);
         }
         let neighbour = photo.and_then(|id| self.neighbour_of(id));
         // Moving on cancels the previous photo's prefetch; this photo's waits

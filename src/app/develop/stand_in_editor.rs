@@ -8,9 +8,7 @@ use eframe::egui;
 impl Editor {
     /// What a catalog photo's stored preview would be named by now.
     fn stand_in_for(&self, photo: PhotoId) -> Option<Wanted> {
-        let library = self.core.library.as_ref()?;
-        let path = library.photo(photo)?.path.clone();
-        let record = library.session.catalog().edit_record(photo).ok()?;
+        let (path, record, identity) = self.edit_identity(photo)?;
         // A JPEG, TIFF or PNG without an edit is shown as its file is, and never
         // stored (see `build_items`).
         if !crate::storage::is_raw(&path) && !crate::app::library::preview_build::has_edit(&record)
@@ -20,15 +18,28 @@ impl Editor {
         Some(Wanted {
             photo,
             path,
-            identity: crate::app::library::preview_build::preview_identity(
-                &record,
-                self.core.raw_defaults(),
-                self.core.profile_library(),
-                self.core.session.demosaic,
-                &self.core.extensions.filters,
-            ),
+            identity,
             monitor: self.view.display_profile(),
         })
+    }
+    /// A catalog photo's file, its edit record and the preview identity of
+    /// that edit, whether or not a preview of it can be stored: a JPEG opened
+    /// without an edit has none, but leaving it with one builds its preview.
+    fn edit_identity(
+        &self,
+        photo: PhotoId,
+    ) -> Option<(std::path::PathBuf, crate::edits::EditRecord, String)> {
+        let library = self.core.library.as_ref()?;
+        let path = library.photo(photo)?.path.clone();
+        let record = library.session.catalog().edit_record(photo).ok()?;
+        let identity = crate::app::library::preview_build::preview_identity(
+            &record,
+            self.core.raw_defaults(),
+            self.core.profile_library(),
+            self.core.session.demosaic,
+            &self.core.extensions.filters,
+        );
+        Some((path, record, identity))
     }
     /// Asks for the stored preview of the photo load `load` opens, showing a
     /// prepared one at once, and prepares the neighbour's.
@@ -41,10 +52,11 @@ impl Editor {
         // A preview asked for and left stale (its edit saved as the app quit or
         // the catalog closed) is built again once the photo is opened.
         self.refresh_previews(&[photo]);
+        let opened = self
+            .edit_identity(photo)
+            .map(|(.., identity)| (photo, identity));
+        self.core.stand_ins.set_opened(opened);
         let wanted = self.stand_in_for(photo);
-        self.core
-            .stand_ins
-            .set_opened(wanted.as_ref().map(|w| (photo, w.identity.clone())));
         if let Some(wanted) = wanted
             && let Some(ready) = self.core.stand_ins.take_or_request(load, wanted)
         {
@@ -55,13 +67,43 @@ impl Editor {
         }
     }
     /// Whether the photo open, `photo`, is left with an edit other than the one
-    /// it opened with.
-    pub(in crate::app) fn left_edited(&self, photo: PhotoId) -> bool {
-        match self.core.stand_ins.opened() {
-            Some((opened, identity)) if *opened == photo => self
-                .stand_in_for(photo)
-                .is_some_and(|now| now.identity != *identity),
-            _ => false,
+    /// it opened with, or was last left with; that edit is the one it is left
+    /// with from now on.
+    fn take_left_edited(&mut self, photo: PhotoId) -> bool {
+        let Some((opened, identity)) = self.core.stand_ins.opened() else {
+            return false;
+        };
+        if *opened != photo {
+            return false;
+        }
+        let Some((.., now)) = self
+            .edit_identity(photo)
+            .filter(|(.., now)| now != identity)
+        else {
+            return false;
+        };
+        self.core.stand_ins.set_opened(Some((photo, now)));
+        true
+    }
+    /// The photo open, `photo`, is left. One that `develop` leaves with an
+    /// edit has its previews follow it and a Standard preview built when none
+    /// is stored at that edit ([`Self::refresh_left_previews`]): edited
+    /// before previews were built on leaving, or with its preview evicted, it
+    /// would otherwise show the camera's preview under the magnifier, or for
+    /// a JPEG, TIFF or PNG nothing. The worker skips a fresh one at the cost
+    /// of a lookup. Any other photo left with another edit, by the Loupe or
+    /// with its edit reset, has only its previews asked for follow it: the
+    /// Loupe browsing edited photos builds nothing nobody asked for.
+    pub(in crate::app) fn left_photo(&mut self, photo: PhotoId, develop: bool) {
+        let changed = self.take_left_edited(photo);
+        let quietly = develop
+            && self.edit_identity(photo).is_some_and(|(_, record, _)| {
+                crate::app::library::preview_build::has_edit(&record)
+            });
+        if quietly {
+            self.refresh_left_previews(&[photo]);
+        } else if changed {
+            self.refresh_previews(&[photo]);
         }
     }
     /// A stored preview read: shown when it is for the load under way and no live

@@ -198,6 +198,7 @@ impl Editor {
                 libraries: libraries.clone(),
                 kind,
                 edge,
+                asked: true,
                 filters,
             });
         }
@@ -207,6 +208,19 @@ impl Editor {
     /// Edits of `ids` were saved: the photos whose previews were asked for, and
     /// are no longer fresh, are built again with their new edits.
     pub(in crate::app) fn refresh_previews(&mut self, ids: &[PhotoId]) {
+        self.refresh(ids, false);
+    }
+
+    /// Develop left `ids`, each with an edit: the stale previews asked for
+    /// are built again, as [`Self::refresh_previews`] does, and a Standard
+    /// preview of each is built unasked when none is stored at its edit. The magnifier
+    /// and Develop's stand-in then show the edit, not the camera's preview,
+    /// of a photo that was just open.
+    pub(in crate::app) fn refresh_left_previews(&mut self, ids: &[PhotoId]) {
+        self.refresh(ids, true);
+    }
+
+    fn refresh(&mut self, ids: &[PhotoId], left: bool) {
         let Some(library) = &self.core.library else {
             return;
         };
@@ -219,7 +233,8 @@ impl Editor {
             }
         }
         if !items.is_empty() {
-            self.catalog_builder(&catalog).maintain(Op::Refresh(items));
+            self.catalog_builder(&catalog)
+                .maintain(Op::Refresh { items, left });
         }
     }
 
@@ -296,7 +311,8 @@ impl Editor {
         builder.maintain(Op::MoveIntent(catalog.clone(), moved.to_vec()));
     }
     /// A photo leaving the catalog takes its requests along, so a later photo
-    /// given its id starts without any.
+    /// given its id starts without any, and its builds: one under way, asked
+    /// for or not, stores nothing for a photo that is gone.
     pub(in crate::app) fn forget_preview_intent(&mut self, id: PhotoId) {
         let Some(library) = &self.core.library else {
             return;
@@ -305,6 +321,9 @@ impl Editor {
         let wake = self.core.wake.clone();
         let builder = self.core.preview_builds.builder(&wake);
         builder.drop_waiting(Some(&[id]), &PreviewKind::ALL);
+        for kind in PreviewKind::ALL {
+            builder.cancel_running(Some(&[id]), kind);
+        }
         builder.maintain(Op::ForgetIntent(catalog, vec![id]));
     }
 
@@ -377,6 +396,12 @@ impl Editor {
             {
                 host.compare_one_to_one_built(done.item.photo);
             }
+            if done.item.kind == PreviewKind::Standard
+                && matches!(done.outcome, Outcome::Built(_))
+                && let Some(mut host) = self.library_host()
+            {
+                host.hover_lens_standard_built(done.item.photo);
+            }
             if let Outcome::Built(Some(thumbnail)) = done.outcome {
                 self.show_built(&done.item, &thumbnail);
             }
@@ -428,15 +453,26 @@ impl Editor {
     /// with Compare closed, Compare lets go of its 1:1 pixels.
     pub(in crate::app) fn compare_one_to_one(&mut self) {
         // Once the worker has discarded, cleared or expired 1:1 previews,
-        // those Compare found stored are looked up again.
-        let dropped = self
-            .core
-            .preview_builds
-            .builder
-            .as_ref()
-            .is_some_and(|builder| builder.take_one_to_one_dropped());
-        if dropped && let Some(host) = self.library_host() {
-            host.ui.forget_compare_one_to_one();
+        // those Compare and the magnifier found stored are looked up again.
+        // Compare reads no Standard preview, so only the magnifier looks up
+        // again after Standard previews are dropped.
+        let [one_to_one, standard] =
+            self.core
+                .preview_builds
+                .builder
+                .as_ref()
+                .map_or([false; 2], |builder| {
+                    [
+                        builder.take_one_to_one_dropped(),
+                        builder.take_standard_dropped(),
+                    ]
+                });
+        if (one_to_one || standard)
+            && let Some(host) = self.library_host()
+        {
+            if one_to_one {
+                host.ui.forget_compare_one_to_one();
+            }
             host.ui.hover_lens.forget_one_to_one();
         }
         let in_compare = self.core.module == crate::app::Module::Library
@@ -568,8 +604,8 @@ impl Editor {
         }
     }
 
-    /// What the preview cache holds of photo `id`'s 1:1 preview, at its edit
-    /// as it stands (edit stamp `stamp`). It also says how that edit frames
+    /// What the preview cache holds of photo `id`'s 1:1 and Standard
+    /// previews, at its edit as it stands (edit stamp `stamp`). It also says how that edit frames
     /// the photo and the photo's size, which a RAW's camera preview needs to
     /// stand in for the 1:1 preview. None when the photo isn't in the
     /// Library. `Err` when the photo's edit can't be read: its 1:1 preview
@@ -602,25 +638,27 @@ impl Editor {
             .as_ref()
             .and_then(|info| info.dimensions)
             .map(|(w, h)| [w, h]);
-        let found = |identity: String, stored| OneToOne {
+        let found = |identity: String, [stored, standard]: [bool; 2]| OneToOne {
             stamp,
             path: path.clone(),
             identity,
             stored,
+            standard,
             framing,
             dimensions,
         };
         let Ok(identity) = identity else {
-            return Some(Err(found(String::new(), false)));
+            return Some(Err(found(String::new(), [false; 2])));
         };
-        let stored = self
-            .core
-            .preview_builds
-            .previews
-            .open()
-            .and_then(|cache| cache.sized_fresh(&path, &identity, PreviewKind::OneToOne, 0))
-            .unwrap_or(false);
-        Some(Ok(found(identity, stored)))
+        let cache = self.core.preview_builds.previews.open().ok();
+        let kept = |kind| {
+            cache
+                .as_ref()
+                .and_then(|cache| cache.sized_fresh(&path, &identity, kind, 0).ok())
+                .unwrap_or(false)
+        };
+        let kept = [kept(PreviewKind::OneToOne), kept(PreviewKind::Standard)];
+        Some(Ok(found(identity, kept)))
     }
 
     /// "Building previews 12 / 150" over a bar, with a button that cancels; after

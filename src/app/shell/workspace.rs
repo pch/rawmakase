@@ -673,6 +673,7 @@ impl Editor {
             self.left_develop();
             self.library_workspace(ui, sidebar);
         } else {
+            self.core.stand_ins.in_develop();
             // An uncropped photo taking the chosen aspect is an edit of its own
             // before any interaction or shortcut in this frame.
             self.ensure_aspect_read();
@@ -2770,21 +2771,7 @@ impl Editor {
             );
             strip_outcome = Some((strip, selected));
         }
-        // The magnifier over the strip's photos, as in the Library.
-        let magnify = self.view.magnifier.on && self.magnifier_blocked().is_none();
-        self.sync_library_ui();
-        if let (Some(core), Some(lib_ui)) = (
-            self.core.library.as_deref_mut(),
-            self.library_ui.as_deref_mut(),
-        ) {
-            crate::app::library::LibraryHost { core, ui: lib_ui }.hover_lens_ui(
-                ui,
-                magnify.then_some(&mut self.view.magnifier),
-                true,
-                self.view.minimap.corner,
-            );
-        }
-        self.take_library_messages();
+        self.filmstrip_magnifier_ui(ui);
 
         if let Some((strip, selected)) = strip_outcome {
             if let Some(click) = strip.transfer {
