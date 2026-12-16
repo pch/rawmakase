@@ -143,9 +143,9 @@ pub(super) fn encode(history: &SavedHistory, storer: &mut Storer) -> Result<Vec<
 }
 
 pub(super) fn compress(stored: &impl Serialize) -> Result<Vec<u8>> {
-    let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
-    serde_json::to_writer(&mut z, stored)?;
-    Ok(z.finish()?)
+    // Written whole: the many small writes of serializing into the encoder
+    // cost several times the compression itself.
+    compress_text(&serde_json::to_string(stored)?)
 }
 
 /// `text`, a History's JSON, zlib-compressed as it is stored.
@@ -261,6 +261,20 @@ pub(super) fn decode(data: &[u8], source: &dyn AssetSource) -> Result<Option<Sav
     recipe_assets::reading(source, utf8, || parse(&text))
 }
 
+/// A History as [`Catalog::edit_start`] gives it, read on any thread with its
+/// references resolved through `source` ([`Catalog::asset_source`]).
+pub fn decode_history(data: &[u8], source: &dyn AssetSource) -> StoredHistory {
+    stored(decode(data, source))
+}
+
+fn stored(decoded: Result<Option<SavedHistory>>) -> StoredHistory {
+    match decoded {
+        Ok(Some(history)) => StoredHistory::Saved(Box::new(history)),
+        Ok(None) => StoredHistory::Newer,
+        Err(e) => StoredHistory::Unreadable(format!("{e:#}")),
+    }
+}
+
 impl Catalog {
     /// What is stored of the photo's Develop History, in one read: none, the
     /// History, one from a newer release, or one that can't be read and why.
@@ -279,10 +293,6 @@ impl Catalog {
             return StoredHistory::None;
         };
         let source = super::recipe_assets::ReadsSource(&self.db);
-        match decode(&data, &source) {
-            Ok(Some(history)) => StoredHistory::Saved(Box::new(history)),
-            Ok(None) => StoredHistory::Newer,
-            Err(e) => StoredHistory::Unreadable(format!("{e:#}")),
-        }
+        stored(decode(&data, &source))
     }
 }

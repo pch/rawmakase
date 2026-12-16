@@ -23,7 +23,7 @@ use panels::transform::GuidedAction;
 
 mod ai_denoise;
 mod lens_profile;
-mod lensfun;
+pub(in crate::app) mod lensfun;
 mod panels;
 pub(in crate::app) use panels::filters::{
     FilterUiAction, MASK_FILTERS_SECTION_KEY, show_mask_filters,

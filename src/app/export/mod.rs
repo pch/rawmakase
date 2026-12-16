@@ -87,6 +87,9 @@ struct Queued {
     editing: Option<crate::app::edit_in::Sending>,
     /// Its delivery to Send To's destination, by id.
     delivery: Option<String>,
+    /// Output paths this batch plans to write, so later batches planned while
+    /// it is still queued treat them as existing.
+    targets: Vec<PathBuf>,
 }
 
 /// What finished exports could not do, kept until it is dismissed.
@@ -180,6 +183,14 @@ pub(in crate::app) struct Exports {
 }
 
 impl Exports {
+    pub(in crate::app) fn with_batch_subfolders(batch_subfolders: bool) -> Self {
+        let mut exports = Self::default();
+        exports.presets.batch_subfolders = batch_subfolders;
+        exports
+    }
+    pub(in crate::app) fn batch_subfolders(&self) -> bool {
+        self.presets.batch_subfolders
+    }
     /// The editor's exports in flight, for an export it starts outside its
     /// queue (a control interface's output) to be known to them.
     pub(in crate::app) fn in_flight(&self) -> crate::export::InFlight {
@@ -922,11 +933,18 @@ impl Editor {
     /// Plans where each file goes and queues the batch, or asks about the files
     /// that exist first.
     fn plan_export(&mut self, mut pending: Pending, answer: Option<Existing>) {
-        match batch::plan(
+        let queued: Vec<PathBuf> = self
+            .exports
+            .queued
+            .values()
+            .flat_map(|q| q.targets.iter().cloned())
+            .collect();
+        match batch::plan_with_queued(
             &pending.batch,
             &pending.settings,
             &Self::user_folders(pending.settings.destination),
             answer,
+            &queued,
         ) {
             Ok(plan) => {
                 // Files a delivery still sends keep their bytes: an export
@@ -935,10 +953,12 @@ impl Editor {
                 // do, so they keep their choice.
                 let held = (plan.late == Existing::Overwrite)
                     .then(|| {
-                        plan.entries
-                            .iter()
-                            .filter(|e| e.write != batch::Write::Skip)
-                            .find_map(|e| self.delivery_holds(&e.target))
+                        self.delivery_holds(
+                            plan.entries
+                                .iter()
+                                .filter(|e| e.write != batch::Write::Skip)
+                                .map(|e| e.target.as_path()),
+                        )
                     })
                     .flatten()
                     .map(str::to_string);
@@ -983,6 +1003,12 @@ impl Editor {
             Some(_) => None,
         };
         let filter_host = self.core.extensions.filters.snapshot();
+        let planned_targets: Vec<PathBuf> = plan
+            .entries
+            .iter()
+            .filter(|e| e.write != batch::Write::Skip)
+            .map(|e| e.target.clone())
+            .collect();
         let batch = batch::Batch {
             photos: pending.batch,
             plan,
@@ -1010,6 +1036,7 @@ impl Editor {
                 after,
                 editing,
                 delivery,
+                targets: planned_targets,
             },
         );
     }

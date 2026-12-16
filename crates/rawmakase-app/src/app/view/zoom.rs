@@ -365,6 +365,15 @@ impl Zoom {
             self.level = level;
         }
     }
+    /// Returns to Fit with `level` as the click-to-zoom level. A double-click
+    /// on the zoom slider fits, but its first click has already moved the zoom
+    /// and made that spot the click-to-zoom level; this puts back the level
+    /// from before it, as Fit from the level menu would have kept it.
+    pub fn fit_keeping(&mut self, level: f32) {
+        self.on = false;
+        self.level = level;
+        self.return_level = None;
+    }
     /// Sets an explicit level (menu pick, `Cmd+0`, `Cmd+1`); 0 fits.
     pub fn set(&mut self, level: f32) {
         if level <= 0. {
@@ -447,12 +456,16 @@ pub enum ZoomChoice {
     Moved(f32),
     /// Picked from the level's menu: eased, as the zoom keys are.
     Picked(f32),
+    /// Double-clicked: Fit, eased, with this click-to-zoom level put back from
+    /// before the double-click's first click moved it (see [`Zoom::fit_keeping`]).
+    Refit(f32),
 }
 
 impl ZoomChoice {
     pub fn level(self) -> f32 {
         match self {
             Self::Moved(l) | Self::Picked(l) => l,
+            Self::Refit(_) => 0.,
         }
     }
 }

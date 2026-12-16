@@ -225,10 +225,18 @@ fn masks_changed(generator: &Offer) -> String {
 pub(in crate::app) fn content(recipe: &Recipe) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let dust = &recipe.infrared_dust;
+    let ai_dust = &recipe.film_dust;
     serde_json::to_string(&(
         &recipe.retouch,
         &recipe.red_eye,
         dust.enabled.then(|| dust.threshold().to_bits()),
+        ai_dust.enabled.then(|| {
+            (
+                ai_dust.asset_id(),
+                ai_dust.sensitivity.to_bits(),
+                &ai_dust.excluded,
+            )
+        }),
         recipe.camera_exposure.to_bits(),
         [
             crate::model::panels::Panel::SpotRemoval,
@@ -978,6 +986,43 @@ impl Editor {
             return Some("This edit is protected and cannot be changed here");
         }
         None
+    }
+    /// Starts a new AI selection mask for `feature` from a keyboard shortcut,
+    /// opening Masking first and warning if the generator is unavailable or busy.
+    pub(in crate::app) fn request_feature_selection(&mut self, feature: Feature) {
+        self.view.set_tool(crate::app::develop::state::Tool::Mask);
+        self.view.masking.end_pending_drag();
+        if self.selection.running().is_some() {
+            self.core.messages.warn("Another selection is running");
+            return;
+        }
+        if self.selection.prompt.is_some() {
+            self.core
+                .messages
+                .warn("Set up or dismiss the selection above first");
+            return;
+        }
+        if let Some(why) = self.selection_unavailable() {
+            self.core.messages.warn(why);
+            return;
+        }
+        let tile = self
+            .core
+            .extensions
+            .mask_tiles()
+            .into_iter()
+            .find(|(offer, _)| offer.feature() == Some(feature));
+        match tile {
+            Some((_, Some(why))) => self.core.messages.warn(why),
+            Some((generator, None)) => self.request_selection(Request {
+                generator,
+                target: Target::NewMask,
+            }),
+            None => self
+                .core
+                .messages
+                .warn("Enable AI Masks in Preferences > Extensions to use this mask"),
+        }
     }
     /// Starts a selection, or asks what it needs first: an extension that can
     /// run. What its generator needs set up it says when asked.

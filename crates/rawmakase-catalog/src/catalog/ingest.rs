@@ -1133,7 +1133,7 @@ impl ImportFacts {
 /// the commit.
 pub(in crate::catalog) struct PhotoWriter {
     edited_at: String,
-    edits: Vec<super::edit_rows::CheckedChange<'static>>,
+    edits: Vec<super::edit_rows::CheckedChange>,
 }
 impl PhotoWriter {
     /// Inserts `photo` into catalog folder `folder` as one of import batch

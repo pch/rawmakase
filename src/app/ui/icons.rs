@@ -17,6 +17,7 @@ fastframe_icons::icons! {
         Reset => "rotate-ccw",
         Eyedropper => "pipette",
         Crop => "crop",
+        Camera => "camera",
         Flag => "flag",
         Rejected => "flag-off",
         Folder => "folder",

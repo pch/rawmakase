@@ -168,6 +168,8 @@ pub struct AppCore {
     pub neighbour_prefetch: NeighbourPrefetch,
     /// AI Denoise's model pack installer.
     pub ai_denoise_model: ModelInstaller,
+    /// AI Film Dust Removal's model pack installer.
+    pub film_dust_model: ModelInstaller,
     /// The face models finding people runs: installed, or being installed.
     pub faces_model: ModelInstaller,
     /// The ONNX Runtime libraries the face models are run on, tried in order, as
@@ -324,6 +326,7 @@ impl AppCore {
             reference_loader: init.reference_loader,
             neighbour_prefetch: NeighbourPrefetch::default(),
             ai_denoise_model: init.ai_denoise_model,
+            film_dust_model: ModelInstaller::film_dust(crate::app::develop::film_dust::model_dir()),
             faces_model: init.faces_model,
             onnx_runtime: init.onnx_runtime,
             ai_loupe: init.ai_loupe,

@@ -144,6 +144,11 @@ fn everything_changed() -> Recipe {
         seed: 7,
         params: BTreeMap::from([("amount".into(), Value::from(25.0))]),
     });
+    r.film_dust = crate::model::film_dust::FilmDust {
+        enabled: true,
+        sensitivity: 60.,
+        ..Default::default()
+    };
     r.unknown
         .insert("from_a_newer_release".into(), Value::Bool(true));
     let e = &mut r.effects;

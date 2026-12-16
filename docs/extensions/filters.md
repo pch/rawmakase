@@ -1,6 +1,6 @@
 # Extension filters
 
-Status: Current (`api = 5`, recipe schema `18`, catalog format `8`).
+Status: Current (`api = 5`, recipe schema `19`, catalog format `8`).
 
 An extension can declare one or more **`[[filter]]`** contributions in
 `rawmakase-extension.toml` ([manifest reference](manifest.md#filter)). Filters

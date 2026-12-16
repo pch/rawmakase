@@ -171,13 +171,14 @@ impl Editor {
                     else {
                         continue;
                     };
+                    let amount = if up { 1. } else { -1. };
                     let outcome = {
                         let mut preview = self.core.document.edit.recipe().clone();
                         crate::app::develop::ops::apply_key_steps(
                             &mut preview,
                             selected,
                             None,
-                            &[(size, up)],
+                            &[(size, amount)],
                             photo.as_ref(),
                         )
                     };
@@ -190,7 +191,7 @@ impl Editor {
                             r,
                             selected,
                             None,
-                            &[(size, up)],
+                            &[(size, amount)],
                             photo.as_ref(),
                         );
                     });

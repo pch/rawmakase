@@ -137,6 +137,13 @@ impl SettingForm {
             .filter_map(|key| self.drafts.remove(&key).map(|text| (key.1, text)))
             .collect()
     }
+    /// Text typed into `owner`'s field `id`, not yet committed, as a test
+    /// types it.
+    #[cfg(test)]
+    pub(in crate::app) fn type_draft(&mut self, owner: &str, id: &str, text: &str) {
+        self.drafts
+            .insert((owner.to_string(), id.to_string()), text.to_string());
+    }
     /// Forgets the text typed into `owner`'s field `id`, once its value is
     /// kept.
     pub(in crate::app) fn forget_draft(&mut self, owner: &str, id: &str) {

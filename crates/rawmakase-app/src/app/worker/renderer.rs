@@ -46,6 +46,8 @@ pub enum Pane {
     /// The reference photo, in its panel beside the edit.
     Reference,
     Magnifier,
+    /// Before's magnifier region beside After's in Before/After views.
+    BeforeMagnifier,
 }
 
 /// What is drawn over (or instead of) the rendered photo.
@@ -517,22 +519,32 @@ fn gpu_label(has_hdr: bool) -> &'static str {
 /// and the edit's goes first.
 pub struct Renderer(Latest<RenderJob>);
 /// The renderer's lanes: one per [`Pane`].
-const LANES: usize = 4;
+const LANES: usize = 5;
 impl Renderer {
     /// Stops rendering once the current job is done.
     pub fn stop(&mut self) -> Stopping {
         self.0.stop()
     }
-    /// Queues `job` as its pane's latest. Returns the id of the pane's job it replaced,
-    /// which never runs and so never reports.
-    pub fn submit(&self, job: RenderJob) -> Option<u64> {
-        let lane = match job.pane {
+    fn lane(pane: Pane) -> usize {
+        match pane {
             Pane::After => 0,
             Pane::Before => 1,
             Pane::Reference => 2,
             Pane::Magnifier => 3,
-        };
-        self.0.submit_to(lane, job).map(|replaced| replaced.id)
+            Pane::BeforeMagnifier => 4,
+        }
+    }
+    /// Queues `job` as its pane's latest. Returns the id of the pane's job it replaced,
+    /// which never runs and so never reports.
+    pub fn submit(&self, job: RenderJob) -> Option<u64> {
+        self.0
+            .submit_to(Self::lane(job.pane), job)
+            .map(|replaced| replaced.id)
+    }
+    /// Discards any pending job queued for `pane`, releasing its image `Arc`
+    /// without waiting for another submission to replace it.
+    pub fn clear_pane(&self, pane: Pane) {
+        let _ = self.0.clear_lane(Self::lane(pane));
     }
 }
 
@@ -549,7 +561,7 @@ pub fn holding(
     }))
 }
 
-/// Starts the 4-lane render worker emitting UI-agnostic [`RenderEvent`]s.
+/// Starts the 5-lane render worker emitting UI-agnostic [`RenderEvent`]s.
 pub fn start(emit: impl Fn(RenderEvent) + Send + 'static, backend: RenderBackend) -> Renderer {
     let mut state = RendererState::default();
     Renderer(Latest::with_lanes_and_pending(
@@ -581,12 +593,13 @@ struct RendererState {
     processor: Option<develop::PreviewRenderer>,
     /// The monitor profile as the GPU applies it, per profile path.
     lut: Option<(PathBuf, Result<Arc<gpu::MonitorLut>, String>)>,
-    /// What each pane last showed: the edit's, Before's, the reference's and
-    /// the magnifier's.
+    /// What each pane last showed: the edit's, Before's, the reference's, the
+    /// magnifier's and Before's magnifier's.
     after: PaneState,
     before: PaneState,
     reference: PaneState,
     magnifier: PaneState,
+    before_magnifier: PaneState,
 }
 /// What the renderer keeps between one pane's jobs.
 #[derive(Default)]
@@ -683,6 +696,7 @@ fn render(
         before,
         reference,
         magnifier,
+        before_magnifier,
     } = state;
     let PaneState {
         fit,
@@ -696,12 +710,14 @@ fn render(
         Pane::Before => before,
         Pane::Reference => reference,
         Pane::Magnifier => magnifier,
+        Pane::BeforeMagnifier => before_magnifier,
     };
     let (whole_slot, region_slot) = match job.pane {
         Pane::After => (gpu::Slot::Whole, gpu::Slot::Region),
         Pane::Before => (gpu::Slot::BeforeWhole, gpu::Slot::BeforeRegion),
         Pane::Reference => (gpu::Slot::ReferenceWhole, gpu::Slot::ReferenceRegion),
         Pane::Magnifier => (gpu::Slot::Magnifier, gpu::Slot::Magnifier),
+        Pane::BeforeMagnifier => (gpu::Slot::BeforeMagnifier, gpu::Slot::BeforeMagnifier),
     };
     let presents_leases = backend.presents_leases();
     {

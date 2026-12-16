@@ -182,6 +182,26 @@ impl Editor {
                     self.core.document.infrared_heal_for = None;
                     self.context.request_repaint();
                 }
+                Event::FilmDustDetected {
+                    id,
+                    generation,
+                    result,
+                } => self.film_dust_detected(id, generation, result),
+                Event::FilmDustHealed {
+                    id,
+                    generation,
+                    error,
+                } if id == self.core.document.load_id()
+                    && self.core.document.film_dust_heal.id() == generation =>
+                {
+                    self.core.document.film_dust_heal.finish(generation);
+                    let key = self.core.document.film_dust_heal_for.take();
+                    self.core.document.film_dust_heal_failed = match (key, error) {
+                        (Some(k), Some(why)) => Some((k, why)),
+                        _ => None,
+                    };
+                    self.context.request_repaint();
+                }
                 Event::Upright {
                     id,
                     generation,
@@ -266,6 +286,39 @@ impl Editor {
                     match result {
                         Ok(()) => self.core.messages.done("AI Denoise model removed"),
                         Err(e) => self.core.messages.fail(format!("Model not removed: {e}")),
+                    }
+                }
+                Event::FilmDustModelInstalled(result) => {
+                    self.core.film_dust_model.finished(&result);
+                    match result {
+                        Ok(()) => {
+                            self.core.messages.done("AI Film Dust model installed");
+                            // Only for the photo that asked for the model, once its
+                            // full-resolution image is ready.
+                            self.maybe_start_pending_film_dust_detection();
+                        }
+                        Err(crate::model_install::InstallError::Cancelled) => {
+                            self.core.document.film_dust_detect_after_install = None;
+                            self.core
+                                .messages
+                                .note("AI Film Dust model download cancelled");
+                        }
+                        Err(e) => {
+                            self.core.document.film_dust_detect_after_install = None;
+                            self.core
+                                .messages
+                                .fail(format!("AI Film Dust model download failed: {e}"));
+                        }
+                    }
+                }
+                Event::FilmDustModelRemoved(result) => {
+                    self.core.film_dust_model.removed();
+                    match result {
+                        Ok(()) => self.core.messages.done("AI Film Dust model removed"),
+                        Err(e) => self
+                            .core
+                            .messages
+                            .fail(format!("AI Film Dust model not removed: {e}")),
                     }
                 }
                 Event::XmpLibrary { scan, library } => self.presets_scanned(scan, library),
@@ -370,11 +423,16 @@ impl Editor {
                     file,
                     status,
                 } if id == self.core.document.load_id() => {
+                    self.preview.refining_full =
+                        full.fast && !self.core.document.opened_from_copy();
                     self.core.document.set_image(full);
                     self.core.document.image_file = file;
                     self.core.document.finish_load(id);
                     // An Upright mode chosen before the photo decoded still needs analysing.
                     self.ensure_analysis();
+                    // A dust detection requested alongside model download may
+                    // have waited for this full-resolution decode.
+                    self.maybe_start_pending_film_dust_detection();
                     if !self.core.document.edit.save_state().is_protected() {
                         // A raw default that could not be used stays explained.
                         let text: String = match self.defaults_note() {
@@ -411,7 +469,16 @@ impl Editor {
                     stage,
                     ..
                 } if id == self.preview.magnifier.task.id() => {
-                    self.magnifier_rendered(ctx, preview, stage, id);
+                    self.magnifier_rendered(Pane::Magnifier, ctx, preview, stage, id);
+                }
+                Event::Rendered {
+                    id,
+                    pane: Pane::BeforeMagnifier,
+                    preview,
+                    stage,
+                    ..
+                } if id == self.preview.before_magnifier.task.id() => {
+                    self.magnifier_rendered(Pane::BeforeMagnifier, ctx, preview, stage, id);
                 }
                 Event::Rendered {
                     id,
@@ -579,6 +646,8 @@ impl Editor {
                 } if id == self.core.document.load_id() => {
                     self.core.document.failed = Some(error.clone());
                     self.core.messages.fail_on(Topic::Load, error);
+                    self.preview.refining_full = false;
+                    self.core.document.film_dust_detect_after_install = None;
                     self.core.document.finish_load(id);
                     // No render is coming to take over from the stored preview,
                     // or from the camera's: the photo shows it couldn't be opened.
@@ -635,6 +704,14 @@ impl Editor {
                 } if id == self.preview.magnifier.task.id() => {
                     self.core.messages.warn(format!("Magnifier: {error}"));
                     self.preview.magnifier.task.finish(id);
+                }
+                Event::Failed {
+                    id,
+                    task: TaskKind::Render(Pane::BeforeMagnifier),
+                    error,
+                } if id == self.preview.before_magnifier.task.id() => {
+                    self.core.messages.warn(format!("Magnifier: {error}"));
+                    self.preview.before_magnifier.task.finish(id);
                 }
                 Event::Extensions(done) => self.extension_done(*done),
                 Event::MergeHdr(done) => self.merge_hdr_done(*done),

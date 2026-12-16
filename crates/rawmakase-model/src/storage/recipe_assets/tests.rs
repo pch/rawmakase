@@ -223,3 +223,107 @@ fn concurrent_cold_reads_share_one_value() {
     });
     assert!(Arc::ptr_eq(&a, &b));
 }
+
+#[test]
+fn a_profile_in_memory_is_named_as_its_value() {
+    let p = unique_profile(0.0137);
+    let first = Asset::profile(&p);
+    let again = Asset::profile(&p);
+    let copy = Asset::profile(&Arc::new(p.as_ref().clone()));
+    assert_eq!(again.id, first.id);
+    assert_eq!(copy.id, first.id);
+    // Named again from memory, not serialized again.
+    assert!(again.canonical.get().is_none());
+    assert!(copy.canonical.get().is_some());
+}
+
+#[test]
+fn a_name_kept_for_another_profile_at_the_same_address_is_not_used() {
+    let p = unique_profile(0.0141);
+    let other = unique_profile(0.0143);
+    // As if `other` had been named at `p`'s address before `p` took it.
+    cache().named.insert(
+        Arc::as_ptr(&p) as usize,
+        Named {
+            profile: Arc::downgrade(&other),
+            id: "stale".into(),
+            value: Arc::downgrade(&other),
+        },
+    );
+    let asset = Asset::profile(&p);
+    assert_ne!(asset.id, "stale");
+    assert_eq!(asset.id, Asset::profile(&Arc::new(p.as_ref().clone())).id);
+}
+
+#[test]
+fn a_profile_named_from_memory_is_stored_as_the_same_bytes() {
+    let p = unique_profile(0.0151);
+    let first = Asset::profile(&p);
+    let again = Asset::profile(&p);
+    assert_eq!(again.compressed(), first.compressed());
+}
+
+#[test]
+fn a_name_in_memory_holds_no_bytes_once_its_assets_are_dropped() {
+    let p = unique_profile(0.0153);
+    let asset = Asset::profile(&p);
+    let bytes = Arc::downgrade(asset.canonical.get().unwrap());
+    drop(asset);
+    assert!(bytes.upgrade().is_none());
+    // Still named from memory while the profile lives.
+    assert!(cache_named(&p).is_some());
+}
+
+#[test]
+fn naming_many_live_profiles_sweeps_the_names_rarely() {
+    let held: Vec<_> = (0..300)
+        .map(|i| unique_profile(0.2 + i as f32 * 1e-4))
+        .collect();
+    let before = cache().named_sweeps;
+    for p in &held {
+        Asset::profile(p);
+    }
+    // Each sweep visits every name; a sweep per name would make many saves quadratic.
+    assert!(
+        cache().named_sweeps - before <= 8,
+        "{} sweeps",
+        cache().named_sweeps - before
+    );
+}
+
+#[test]
+fn a_profile_named_from_memory_keeps_the_bytes_its_id_names() {
+    let p = unique_profile(0.0157);
+    let first = Asset::profile(&p);
+    let mut again = Asset::profile(&p);
+    // A caller that swaps the value in doesn't change what the id names.
+    again.value = AssetValue::Profile(unique_profile(0.0159));
+    assert_eq!(asset_id(AssetKind::Profile, again.canonical()), first.id);
+}
+
+#[test]
+fn names_of_dropped_profiles_are_swept() {
+    let dropped: Vec<_> = (0..100)
+        .map(|i| unique_profile(0.6 + i as f32 * 1e-4))
+        .collect();
+    for p in &dropped {
+        Asset::profile(p);
+    }
+    // A weak reference keeps each address from being taken by another profile.
+    let dead: Vec<Weak<CameraProfile>> = dropped.iter().map(Arc::downgrade).collect();
+    drop(dropped);
+    let before = cache().named_sweeps;
+    let mut live = Vec::new();
+    while cache().named_sweeps == before {
+        assert!(live.len() < 5000, "no sweep");
+        let p = unique_profile(0.7 + live.len() as f32 * 1e-4);
+        Asset::profile(&p);
+        live.push(p);
+    }
+    let cache = cache();
+    let kept = dead
+        .iter()
+        .filter(|d| cache.named.contains_key(&(d.as_ptr() as usize)))
+        .count();
+    assert_eq!(kept, 0);
+}

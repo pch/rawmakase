@@ -17,6 +17,7 @@ pub(in crate::app) use rawmakase_app::app::develop::curve_histogram;
 pub(in crate::app) use rawmakase_app::app::develop::document;
 pub(in crate::app) mod editing;
 pub(in crate::app) use rawmakase_app::app::develop::editing_core;
+pub(in crate::app) use rawmakase_app::app::develop::film_dust;
 pub(in crate::app) use rawmakase_app::app::develop::gestures;
 pub(in crate::app) use rawmakase_app::app::develop::hdr_histogram;
 mod hdr_histogram_editor;

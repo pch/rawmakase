@@ -109,6 +109,50 @@ Measured on an M4 Pro (release build, ONNX Runtime 1.23.2): detecting takes 13 t
 ms per photo on four CPU threads (both passes), and aligning and embedding 5.5 ms per
 face.
 
+## The magnifier's Track Eyes
+
+The magnifier's menu offers **Stay in Place, Track Eyes** while the catalog finds
+people (greyed out, "Needs People", otherwise). The parked loupe then shows an eye of a
+face found in the photo, so that flipping through photos shows at once whether the
+subject's eyes are sharp. Of each face it shows the eye nearer the camera: the one
+further from the nose tip, as a face turned away foreshortens its far eye towards it.
+It shows the main subject's first, the largest face, a face in a corner counting for
+half its area (`rawmakase_faces::eyes`); with more than one face, the arrows of the tab
+on its rim step through them left to right, and the face chosen is kept for its photo.
+Faces are placed through the edit wherever the photo is shown edited, as the face
+boxes are in Develop and the Loupe: an eye is where the edit's crop, straightening,
+turn, Upright, Transform and lens corrections put it. Develop places them through the
+photo it has open. The grid, Survey, the filmstrip and Compare show a stored render of
+the edit instead (`app/library/people/placing.rs`): the photo's metadata is read from
+its file's header, and its edit resolved as that render's was (its saved edit, else
+its Lightroom edit, else the raw defaults), on a thread of its own, once per render,
+which its preview identity names; the loupe waits meanwhile, as while a photo loads.
+A render of an edit since changed is never worked out from the new one. Nothing is
+stored: the catalog, the photo's file and its sidecar are as they were. A RAW's camera
+preview standing in for a render is turned and cropped as the edit is, and so are its
+faces. Where it has no eye to show, the tab says why and the loupe tracks the pointer:
+an edit whose Upright or Straighten Auto is still to be measured on the photo's pixels
+(copied from another photo, or synced) shows its eyes in Develop, which measures it,
+and an offline photo with an edit, which the Loupe shows from its stored preview, once
+its file is back.
+
+With the pointer on another photo in the filmstrip beside Develop or the Loupe, the
+parked loupe shows that photo's eye instead, so sweeping the strip checks each photo's
+eyes without opening it. It shows what the strip's photo holds (a stored 1:1 preview,
+the camera's preview of a RAW, or the file), and faces are placed on it through the
+edit, as above. In the grid and
+Survey the loupe parks over the photos, and shows the eye of the photo the pointer is
+on, or of the active one, so sweeping or arrowing through a page of photos checks each
+one's eyes the same way.
+
+While Adapt to Zoom Changes is on, the loupe on a face shows the level fitted to it
+rather than to the view's zoom: the highest of the magnifier's levels (0.5× to 8×) at
+which its glass shows the face's whole width, measured across the face's box as the
+view shows it. Centred on one eye, it then shows the other too, and doesn't miss the
+eye when the landmarks are a little off; a portrait's face shows at 0.5×, a face in a
+group photo larger. A level chosen with the wheel or the menu shows instead, until the
+view's zoom changes.
+
 ## Grouping
 
 `rawmakase_faces::grouping` is pure and deterministic; its thresholds are the

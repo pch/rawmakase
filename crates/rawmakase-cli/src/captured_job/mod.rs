@@ -483,11 +483,12 @@ pub enum CaptureError {
     InvalidRequest(String),
     /// Local path violated allow-root, traversal, or symlink policy.
     UnsafePath(String),
-    /// Recipe references raster mask bitmaps or generated retouch patches not
-    /// carried by the job.
+    /// Recipe references raster mask bitmaps, generated retouch patches, or
+    /// sparse film dust maps not carried by the job.
     UncarriedMaskAssets {
         bitmap_count: usize,
         patch_count: usize,
+        dust_map_count: usize,
     },
     /// Recipe contains active extension filters not carried by headless server/worker jobs.
     UncarriedExtensionFilters { filter_count: usize },
@@ -551,9 +552,10 @@ impl fmt::Display for CaptureError {
             Self::UncarriedMaskAssets {
                 bitmap_count,
                 patch_count,
+                dust_map_count,
             } => write!(
                 f,
-                "recipe requires uncarried raster assets ({bitmap_count} raster mask(s), {patch_count} generated retouch patch(es)), which headless jobs do not carry"
+                "recipe requires uncarried raster assets ({bitmap_count} raster mask(s), {patch_count} generated retouch patch(es), {dust_map_count} film dust map(s)), which headless jobs do not carry"
             ),
             Self::UncarriedExtensionFilters { filter_count } => write!(
                 f,
@@ -623,14 +625,16 @@ fn heals_infrared_dust(base_recipe: Option<&Recipe>) -> bool {
 }
 
 /// Checks that `recipe` references no raster mask bitmaps, generated retouch
-/// patches, or active extension filters (none of which a headless job carries).
+/// patches, sparse film dust maps, or active extension filters (none of which a headless job carries).
 pub fn validate_no_uncarried_mask_assets(recipe: &Recipe) -> Result<(), CaptureError> {
     let bitmap_count = bitmap_refs(&recipe.masks).count();
     let patch_count = patch_ids(&recipe.retouch).count();
-    if bitmap_count > 0 || patch_count > 0 {
+    let dust_map_count = usize::from(recipe.film_dust.asset.is_some());
+    if bitmap_count > 0 || patch_count > 0 || dust_map_count > 0 {
         return Err(CaptureError::UncarriedMaskAssets {
             bitmap_count,
             patch_count,
+            dust_map_count,
         });
     }
     if recipe.has_active_filters() {

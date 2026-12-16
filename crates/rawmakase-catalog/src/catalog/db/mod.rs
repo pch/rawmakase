@@ -116,6 +116,9 @@ enum Backend {
     Sqlite(Connection),
 }
 
+/// Statements a connection keeps prepared.
+const STATEMENT_CACHE: usize = 128;
+
 impl Db {
     /// Makes the empty file at `path` a catalog with every table; the caller
     /// publishes it under its final name.
@@ -161,6 +164,9 @@ impl Db {
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=OFF;")?;
         #[cfg(not(any(test, feature = "unsynced-commits")))]
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+        // A write over many photos runs more distinct statements than the
+        // default cache keeps, which then prepares them again for each photo.
+        db.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         Ok(Self {
             backend: Backend::Sqlite(db),
         })
@@ -176,6 +182,9 @@ impl Db {
             "Not a RAWmakase catalog"
         );
         db.busy_timeout(Duration::from_secs(5))?;
+        // A write over many photos runs more distinct statements than the
+        // default cache keeps, which then prepares them again for each photo.
+        db.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         Ok(Self {
             backend: Backend::Sqlite(db),
         })
@@ -730,6 +739,13 @@ impl Write<'_> {
         let mut rows = statement.query(params_of(params))?;
         let row = rows.next()?.context("The insert returned no id")?;
         Row { row }.get(0)
+    }
+
+    /// Whether this transaction has ended under it: SQLite rolls the whole
+    /// transaction back on some errors (a full disk), and what is written
+    /// after that is no longer part of it.
+    pub(in crate::catalog) fn is_lost(&self) -> bool {
+        self.db.is_autocommit()
     }
 
     /// Runs `f` so that its writes are kept only if it succeeds; the rest

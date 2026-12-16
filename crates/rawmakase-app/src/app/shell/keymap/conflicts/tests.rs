@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::shell::commands::registry::bindings as b;
+use crate::app::shell::keymap::Context;
 use std::collections::BTreeMap;
 
 fn user(entries: &[(&'static str, &[&str])]) -> Effective {
@@ -128,4 +129,32 @@ fn a_clash_names_both_bindings_and_the_chord() {
     let clash = found.first().expect("a clash");
     assert!(std::ptr::eq(clash.a, &b::CLIPPING) && std::ptr::eq(clash.b, &b::BASIC_NEXT));
     assert_eq!(clash.chord.to_string(), "F9");
+}
+
+#[test]
+fn the_magnifiers_keys_meet_the_grid_compare_and_surveys() {
+    // The magnifier works over every view of photos, so a view's command on
+    // its key shadows it there; the People view shows no photos to magnify.
+    let map = user(&[
+        ("magnifier", &["J"]),
+        ("people:confirm", &["J"]),
+        ("compare_view:swap", &["J"]),
+        ("close_view", &["J"]),
+    ]);
+    let mut met: Vec<Context> = Vec::new();
+    for other in ["grid:cell_style", "compare_view:swap", "close_view"] {
+        for clash in between(&map, false, "magnifier", other) {
+            assert!(!clash.conflict, "{}", describe(&clash));
+            let other = if clash.a.command == "magnifier" {
+                clash.b
+            } else {
+                clash.a
+            };
+            met.push(other.context);
+        }
+    }
+    for view in [Context::Grid, Context::Compare, Context::Survey] {
+        assert!(met.contains(&view), "{view:?} in {met:?}");
+    }
+    assert!(between(&map, false, "magnifier", "people:confirm").is_empty());
 }

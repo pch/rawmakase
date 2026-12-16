@@ -282,6 +282,9 @@ struct Kept {
     /// The Infrared Dust Removal `reduced` was healed by
     /// ([`crate::develop::retouch::infrared::applies`]).
     dust: Option<u32>,
+    /// The AI Film Dust Removal `reduced` was healed by
+    /// ([`crate::develop::retouch::film_dust::applies`]).
+    film_dust: Option<crate::develop::retouch::film_dust::ApplyKey>,
     reduced: CameraImage,
     renderer: crate::develop::PreviewRenderer,
 }
@@ -541,10 +544,12 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, Sc
         Some(frame) => frame,
         None => {
             let kept = keep(job, kept, cancel)?;
+            let mut reduced_recipe = recipe.clone();
+            reduced_recipe.film_dust.enabled = false;
             kept.renderer.set_filters(job.key.filters.clone());
             let out = kept
                 .renderer
-                .render(&kept.reduced, recipe, EDGE, None, cancel)?;
+                .render(&kept.reduced, &reduced_recipe, EDGE, None, cancel)?;
             let _ = kept.renderer.take_filter_notices();
             Arc::new(out)
         }
@@ -561,6 +566,7 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, Sc
             for m in &mut plain.masks {
                 m.filters.clear();
             }
+            plain.film_dust.enabled = false;
             let kept = keep(job, kept, cancel)?;
             kept.renderer
                 .set_filters(Arc::new(crate::develop::filters::ResolvedFilters::none()));
@@ -599,21 +605,30 @@ fn keep<'k>(
     let ai = job.key.ai.as_ref().filter(|a| a.fits(&job.image));
     let dust =
         crate::develop::retouch::infrared::applies(&job.image, &job.key.recipe.infrared_dust);
+    let film_dust =
+        crate::develop::retouch::film_dust::applies(&job.image, &job.key.recipe.film_dust);
     let current = kept.as_ref().is_some_and(|k| {
         std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(&job.image))
             && k.ai.as_ref() == ai
             && k.dust == dust
+            && k.film_dust == film_dust
     });
     if !current {
         // The old photo goes before the next is reduced.
         *kept = None;
         let reduce = EDGE * 2;
         let mut renderer = crate::develop::PreviewRenderer::default();
-        renderer.set_ai(ai.map(|a| a.reduced(reduce)));
+        // Healed of film dust at full size, as the photo is, before it is reduced.
+        let healed_ai = match ai {
+            Some(a) => Some(a.healed(&job.image, &job.key.recipe, cancel)?),
+            None => None,
+        };
+        renderer.set_ai(healed_ai.map(|a| a.reduced(reduce)));
         *kept = Some(Kept {
             photo: Arc::downgrade(&job.image),
             ai: ai.cloned(),
             dust,
+            film_dust,
             reduced: crate::develop::quality::healed_preview(
                 &job.image,
                 &job.key.recipe,

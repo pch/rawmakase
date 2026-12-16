@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 const WIDTH: f32 = 880.;
 /// The presets' column, on the dialog's left.
-const PRESETS: f32 = 190.;
+const PRESETS: f32 = 220.;
 const HEIGHT: f32 = 600.;
 /// The name the built-in watermark is listed under.
 const SIMPLE_COPYRIGHT_LABEL: &str = "Simple Copyright Watermark";
@@ -83,6 +83,7 @@ impl Editor {
             && self.exports.watermark_editor.is_none()
             && self.exports.name_editor.is_none()
             && self.exports.presets.naming.is_none()
+            && self.exports.presets.renaming.is_none()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)))
         .then_some(true);
         let response = egui::Modal::new(egui::Id::new("export-dialog"))
@@ -142,33 +143,117 @@ impl Editor {
                             .join("\n"),
                     );
                 }
-                // Two framed panes, their tops and bottoms in line: the
-                // presets, and the settings.
+                // One split card: the vertical tab rail on the left and the
+                // active tab's settings on the right.
                 let (top, bottom) = (rect.top() + 52., rect.bottom() - 76.);
-                let column = egui::Rect::from_min_max(
+                let card = egui::Rect::from_min_max(
                     egui::pos2(rect.left() + 24., top),
-                    egui::pos2(rect.left() + 24. + PRESETS, bottom),
-                );
-                let settings = egui::Rect::from_min_max(
-                    egui::pos2(column.right() + 12., top),
                     egui::pos2(rect.right() - 24., bottom),
                 );
-                for pane in [column, settings] {
-                    ui.painter().rect_stroke(
-                        pane,
-                        radius::CARD,
-                        Stroke::new(1., palette.tone(Tone::RAISED)),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-                // Inset as the settings' sections are, so the headers line up.
+                let column = egui::Rect::from_min_max(
+                    card.min,
+                    egui::pos2(card.left() + PRESETS, card.bottom()),
+                );
+                let settings =
+                    egui::Rect::from_min_max(egui::pos2(column.right(), card.top()), card.max);
+                // Slightly recessed surface behind the tab rail so the right
+                // pane reads as the active tab's content.
+                ui.painter().rect_filled(
+                    column,
+                    egui::CornerRadius {
+                        nw: radius::CARD as u8,
+                        sw: radius::CARD as u8,
+                        ne: 0,
+                        se: 0,
+                    },
+                    Color32::from_black_alpha(38),
+                );
+                ui.painter().rect_stroke(
+                    card,
+                    radius::CARD,
+                    Stroke::new(1., palette.tone(Tone::RAISED)),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().vline(
+                    column.right(),
+                    card.y_range(),
+                    Stroke::new(1., palette.tone(Tone::RAISED)),
+                );
+                // Extend 1px across the divider so the active tab merges
+                // seamlessly into the right-hand settings pane.
                 let inside = egui::Rect::from_min_max(
                     column.min + Vec2::new(8., 2.),
-                    column.max - Vec2::new(8., 8.),
+                    egui::pos2(column.right() + 1., column.max.y - 8.),
                 );
                 self.presets_column(&mut ui.new_child(egui::UiBuilder::new().max_rect(inside)));
                 let body = settings.shrink2(Vec2::new(8., 2.));
                 let mut content = ui.new_child(egui::UiBuilder::new().max_rect(body));
+                let ticked = self.exports.presets.ticked.len();
+                let active_ticked = self
+                    .exports
+                    .presets
+                    .ticked
+                    .contains(&self.exports.presets.active);
+                if ticked > 0 && !active_ticked {
+                    content.add_space(space::S);
+                    let active_label = self.exports.presets.tab_label(&self.exports.presets.active);
+                    let notice = if ticked == 1
+                        && let Some(only) = self.exports.presets.ticked.iter().next()
+                    {
+                        format!(
+                            "“{active_label}” is not checked — only “{}” will be exported",
+                            self.exports.presets.tab_label(only)
+                        )
+                    } else {
+                        format!(
+                            "“{active_label}” is not checked — {} will be exported",
+                            crate::app::ui::widgets::plural(
+                                ticked,
+                                "checked export",
+                                "checked exports"
+                            )
+                        )
+                    };
+                    let (banner, _) = content.allocate_exact_size(
+                        Vec2::new(content.available_width(), size::FIELD + 10.),
+                        Sense::hover(),
+                    );
+                    content.painter().rect(
+                        banner,
+                        radius::CONTROL,
+                        Color32::from_rgba_unmultiplied(230, 170, 100, 24),
+                        Stroke::new(1., Color32::from_rgba_unmultiplied(230, 170, 100, 90)),
+                        egui::StrokeKind::Inside,
+                    );
+                    let inner = banner.shrink2(Vec2::new(space::M, 5.));
+                    let mut row = content.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(inner)
+                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                    );
+                    if row
+                        .add(egui::Button::new("Include").min_size(Vec2::new(64., size::FIELD)))
+                        .clicked()
+                    {
+                        self.exports
+                            .presets
+                            .ticked
+                            .insert(self.exports.presets.active.clone());
+                    }
+                    row.add_space(space::M);
+                    row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&notice)
+                                    .size(text::LABEL)
+                                    .color(Color32::from_rgb(230, 170, 100)),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&notice);
+                    });
+                    content.add_space(space::XS);
+                }
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(&mut content, |ui| {
@@ -189,22 +274,33 @@ impl Editor {
                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
                 );
                 bar.spacing_mut().button_padding = button::DIALOG;
-                // Ticked presets export with their own settings, so the names
-                // shown here, and their files, aren't waited for.
+                // Re-read after the banner's Include button may have changed it.
                 let ticked = self.exports.presets.ticked.len();
+                let single_active_ticked = ticked == 1
+                    && self
+                        .exports
+                        .presets
+                        .ticked
+                        .contains(&self.exports.presets.active);
+                let batch_export = ticked > 0 && !single_active_ticked;
+                // Checked tabs other than the single active one export with
+                // their own settings, so the names shown here aren't waited for.
                 let export = match &read {
-                    _ if ticked > 0 => format!(
-                        "Export with {}",
-                        crate::app::ui::widgets::plural(ticked, "Preset", "Presets")
+                    _ if ticked == 0 => "Export".into(),
+                    _ if ticked > 1 => format!(
+                        "Export {}",
+                        crate::app::ui::widgets::plural(ticked, "Output", "Outputs")
                     ),
+                    _ if batch_export => "Export 1 Checked".into(),
                     Some(Status::Reading { done, total }) => {
                         format!("Reading photo info… {done} of {total}")
                     }
                     Some(Status::Failed(_)) => "Export without them".into(),
                     _ => "Export".into(),
                 };
+                let can_export = ticked > 0 && (!reading || batch_export);
                 if bar
-                    .add_enabled_ui(!reading || ticked > 0, |ui| primary_button(ui, &export))
+                    .add_enabled_ui(can_export, |ui| primary_button(ui, &export))
                     .inner
                     .clicked()
                 {
@@ -216,19 +312,83 @@ impl Editor {
                 {
                     confirmed = Some(false);
                 }
-                if ticked > 0 {
+                if ticked == 0 {
                     bar.add_space(space::L);
                     bar.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(
-                                    "Each ticked preset saves to its own folder, in a folder named after it",
-                                )
-                                .size(text::LABEL)
-                                .color(palette.tone(Tone::MUTED)),
+                                egui::RichText::new("Check at least one export")
+                                    .size(text::LABEL)
+                                    .color(palette.tone(Tone::MUTED)),
                             )
                             .truncate(),
                         );
+                    });
+                } else if ticked > 1 {
+                    let shares = self
+                        .exports
+                        .presets
+                        .shares_folder_cached(&self.exports.scope.photos, &self.exports.draft);
+                    let mut subfolder_changed = false;
+                    bar.add_space(space::L);
+                    bar.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if shares {
+                            subfolder_changed = ui
+                                .checkbox(
+                                    &mut self.exports.presets.batch_subfolders,
+                                    "Put each export in its own subfolder",
+                                )
+                                .on_hover_text(
+                                    "Two or more checked exports save to the same folder",
+                                )
+                                .changed();
+                        } else {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(
+                                        "Each checked export saves to its configured folder",
+                                    )
+                                    .size(text::LABEL)
+                                    .color(palette.tone(Tone::MUTED)),
+                                )
+                                .truncate(),
+                            );
+                        }
+                    });
+                    if subfolder_changed {
+                        let _ = self.save_session();
+                    }
+                } else if batch_export
+                    && let Some(only) = self.exports.presets.ticked.iter().next().cloned()
+                {
+                    let only_label = self.exports.presets.tab_label(&only);
+                    let target = self
+                        .exports
+                        .presets
+                        .live_settings_cached(&only, &self.exports.draft)
+                        .and_then(|s| {
+                            s.target_for(&source, &at, &Self::user_folders(s.destination))
+                        });
+                    let (text, tip) = match target {
+                        Some((path, _)) => (
+                            format!("Exports “{only_label}” to {}", pretty_path(&path)),
+                            Some(path.display().to_string()),
+                        ),
+                        None => (format!("Exports “{only_label}”"), None),
+                    };
+                    bar.add_space(space::L);
+                    bar.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let label = ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(text)
+                                    .size(text::LABEL)
+                                    .color(palette.tone(Tone::MUTED)),
+                            )
+                            .truncate(),
+                        );
+                        if let Some(tip) = tip {
+                            label.on_hover_text(tip);
+                        }
                     });
                 } else if let Some((target, _)) = self.exports.draft.target_for(
                     &source,
@@ -255,9 +415,17 @@ impl Editor {
         let close = self.exports.watermark_editor.is_none()
             && self.exports.name_editor.is_none()
             && self.exports.presets.naming.is_none()
+            && self.exports.presets.renaming.is_none()
             && response.should_close();
+        let single_active_ticked = self.exports.presets.ticked.len() == 1
+            && self
+                .exports
+                .presets
+                .ticked
+                .contains(&self.exports.presets.active);
         match confirmed.or(close.then_some(false)) {
-            Some(true) if !self.exports.presets.ticked.is_empty() => {
+            Some(true) if self.exports.presets.ticked.is_empty() => {}
+            Some(true) if !self.exports.presets.ticked.is_empty() && !single_active_ticked => {
                 // Closed first: the presets' exports wait while it is open.
                 self.exports.dialog = false;
                 match self.export_ticked() {

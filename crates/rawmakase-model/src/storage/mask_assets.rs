@@ -41,6 +41,10 @@ pub enum AssetError {
     PatchMissing(String),
     /// An AI Remove patch's pixels are damaged or not what the spot describes.
     PatchCorrupt(String, String),
+    /// A film dust detection map is missing.
+    DustMissing(String),
+    /// A film dust detection map is damaged or does not match its photo.
+    DustCorrupt(String, String),
 }
 impl AssetError {
     /// The same failure, said of a patch.
@@ -48,6 +52,14 @@ impl AssetError {
         match self {
             Self::Missing(id) => Self::PatchMissing(id),
             Self::Corrupt(id, why) => Self::PatchCorrupt(id, why),
+            other => other,
+        }
+    }
+    /// The same failure, said of a film dust map.
+    fn of_dust(self) -> Self {
+        match self {
+            Self::Missing(id) => Self::DustMissing(id),
+            Self::Corrupt(id, why) => Self::DustCorrupt(id, why),
             other => other,
         }
     }
@@ -65,6 +77,12 @@ impl std::fmt::Display for AssetError {
                 "A generated spot's pixels ({}) are damaged: {why}",
                 short(id)
             ),
+            Self::DustMissing(id) => {
+                write!(f, "A film dust map ({}) is missing", short(id))
+            }
+            Self::DustCorrupt(id, why) => {
+                write!(f, "A film dust map ({}) is damaged: {why}", short(id))
+            }
         }
     }
 }
@@ -119,6 +137,9 @@ pub enum Kind {
     /// An AI Remove patch: three channels of little-endian f16, every sample
     /// finite, at most [`MAX_PATCH_SIDE`] along either side.
     Patch,
+    /// A sparse AI film dust map: four channels of u16 (8 bytes per cell, two cells
+    /// per 16-byte record), validated by [`super::dust_maps::decode`].
+    DustMap,
 }
 impl Kind {
     /// What `bitmap`'s samples say it is, whether or not it is valid.
@@ -126,6 +147,7 @@ impl Kind {
         match (bitmap.channels, bitmap.depth) {
             (1, 1) => Some(Self::Coverage),
             (3, 2) => Some(Self::Patch),
+            (4, 2) => Some(Self::DustMap),
             _ => None,
         }
     }
@@ -136,12 +158,14 @@ pub fn validate_kind(bitmap: &Bitmap, kind: Kind) -> Result<()> {
     let (channels, depth, side, name) = match kind {
         Kind::Coverage => (1, 1, MAX_SIDE, "A mask raster"),
         Kind::Patch => (3, 2, MAX_PATCH_SIDE, "A generated patch"),
+        Kind::DustMap => (4, 2, MAX_SIDE, "A film dust map"),
     };
     ensure!(
         bitmap.channels == channels && bitmap.depth == depth,
         match kind {
             Kind::Coverage => "A mask raster is 8-bit coverage",
             Kind::Patch => "A generated patch is three channels of half-precision camera RGB",
+            Kind::DustMap => "A film dust map is packed 16-byte sparse records",
         }
     );
     ensure!(
@@ -176,14 +200,45 @@ pub fn validate_raster(bitmap: &Bitmap) -> Result<()> {
 /// Registers a new raster as unsaved and returns its content ID. Registering the
 /// same coverage again returns the same ID.
 pub fn register(bitmap: Bitmap) -> Result<String> {
+    Ok(publish(prepare(bitmap)?))
+}
+
+/// A raster checked, named and compressed, but not in the store yet: what a
+/// background job hands over with its result, for [`publish`] once the result is
+/// accepted. A result that is dropped instead leaves nothing in the store to
+/// clean up, so it can't take away the entry of another job that made the same
+/// raster.
+#[derive(Clone, Debug)]
+pub struct Prepared {
+    id: String,
+    raster: Arc<Bitmap>,
+    blob: Arc<Vec<u8>>,
+}
+impl Prepared {
+    /// The content ID [`publish`] will keep the raster under.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// The slow part of [`register`]: validating and compressing `bitmap`.
+pub fn prepare(bitmap: Bitmap) -> Result<Prepared> {
     validate_raster(&bitmap)?;
-    let id = bitmap.content_id();
-    let blob = Arc::new(bitmap.compress()?);
+    Ok(Prepared {
+        id: bitmap.content_id(),
+        blob: Arc::new(bitmap.compress()?),
+        raster: Arc::new(bitmap),
+    })
+}
+
+/// Puts a [`prepare`]d raster in the store as unsaved and returns its content ID.
+pub fn publish(prepared: Prepared) -> String {
+    let Prepared { id, raster, blob } = prepared;
     let mut store = lock();
     store.clock += 1;
     let used = store.clock;
     let entry = store.entries.entry(id.clone()).or_insert_with(|| Entry {
-        raster: Arc::new(bitmap),
+        raster,
         blob: Some(blob.clone()),
         saved: false,
         used,
@@ -195,7 +250,7 @@ pub fn register(bitmap: Bitmap) -> Result<String> {
         entry.saved = false;
         entry.blob = Some(blob);
     }
-    Ok(id)
+    id
 }
 
 /// Installs the reader for the catalog just opened; readers of catalogs opened
@@ -282,6 +337,29 @@ pub fn resolve_coverage(id: &str) -> Result<Arc<Bitmap>, AssetError> {
 /// [`MAX_PATCH_SIDE`] along either side.
 pub fn resolve_patch(id: &str) -> Result<Arc<Bitmap>, AssetError> {
     resolve_kind(id, Kind::Patch).map_err(AssetError::of_patch)
+}
+
+/// A sparse AI film dust map stored under `id`, decoded and validated.
+pub fn resolve_dust_map(id: &str) -> Result<super::dust_maps::DustMap, AssetError> {
+    let bitmap = resolve_kind(id, Kind::DustMap).map_err(AssetError::of_dust)?;
+    super::dust_maps::decode(&bitmap)
+        .map_err(|e| AssetError::DustCorrupt(id.to_string(), e.to_string()))
+}
+
+/// Makes sure a film dust map stored under `id` can be provided, decodes cleanly,
+/// and matches `width` × `height`.
+pub fn ensure_dust_map(id: &str, width: u32, height: u32) -> Result<(), AssetError> {
+    let map = resolve_dust_map(id)?;
+    if (map.width, map.height) != (width, height) {
+        return Err(AssetError::DustCorrupt(
+            id.to_string(),
+            format!(
+                "it is {}x{} but the edit describes {width}x{height}",
+                map.width, map.height
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Makes sure every raster of `refs` (`(id, width, height)` as a mask describes it)
@@ -468,6 +546,13 @@ mod tests {
         assert!(a.starts_with("sha256:") && Bitmap::is_valid_id(&a));
         assert_eq!(register(raster(4, 3, 200)).unwrap(), a);
         assert_ne!(register(raster(3, 4, 200)).unwrap(), a);
+        // A prepared raster is in the store only once it is published.
+        let waiting = prepare(raster(6, 2, 7)).unwrap();
+        assert!(!is_held(waiting.id()));
+        let published = publish(waiting.clone());
+        assert_eq!(published, waiting.id());
+        assert_eq!(resolve(&published).unwrap().data, vec![7; 12]);
+        assert_eq!(unsaved([published.as_str()]).len(), 1);
         assert_eq!(resolve(&a).unwrap().data, vec![200; 12]);
         // Unsaved rasters are what a catalog write must store; saved ones are not.
         assert_eq!(unsaved([a.as_str()]).len(), 1);

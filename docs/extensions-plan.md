@@ -665,11 +665,11 @@ pre-filter `plain` render so feedback loops are structurally impossible.
   for another reason. Without `migrate_params`, unknown parameters are kept and
   missing ones take their defaults.
 - **Saved format.** A recipe with any global filter, mask-attached filter, or
-  `Panel::ExtensionFilters == Off` is written as `EXTENSION_FILTERS_SCHEMA = 18`
-  (`model::saved_format`, leaving filterless recipes on schemas `11..=17`), and
+  `Panel::ExtensionFilters == Off` is written as `EXTENSION_FILTERS_SCHEMA = 19`
+  (`model::saved_format`, leaving filterless recipes on schemas `11..=18`), and
   a catalog upgrades to format version `8` (`db::EXTENSION_FILTERS = 8`,
   metadata-only upgrade with verified backup; [catalogs](catalogs.md)). Older
-  releases refuse schema 18 recipes and catalog format 8 instead of rendering
+  releases refuse schema 19 recipes and catalog format 8 instead of rendering
   without filters or dropping them on save.
 - **Copy Settings, Sync and presets** gain an Extension Filters group. Native
   presets carry filters; an XMP or Lightroom preset export says filters were left

@@ -187,6 +187,10 @@ pub enum Slot {
     ReferenceRegion,
     /// The magnifier's 100% region over a fitted photo.
     Magnifier,
+    /// Before's magnifier region when Before and After show a pair of lenses
+    /// side by side: kept apart from [`Self::Magnifier`] so neither overwrites
+    /// the texture the other lens draws.
+    BeforeMagnifier,
 }
 /// How a preview is shown.
 pub struct Display {

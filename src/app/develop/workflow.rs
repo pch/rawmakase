@@ -121,6 +121,12 @@ impl Editor {
         // The reference photo stays on screen from photo to photo, as
         // `clear_document` keeps its render; Before goes.
         self.preview.clear_document();
+        self.core
+            .renderer
+            .clear_pane(crate::app::worker::Pane::Magnifier);
+        self.core
+            .renderer
+            .clear_pane(crate::app::worker::Pane::BeforeMagnifier);
         self.core.presets.clear_document();
         self.core.looks.clear_document();
         self.view.next_document();

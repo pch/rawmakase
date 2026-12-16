@@ -226,12 +226,14 @@ impl AppCore {
                 })
             }
             Command::Descriptive(change) => {
-                let (values, other, ratings, edits, place) = if redo {
+                let (values, other, ratings, ratings_other, edits, expected, place) = if redo {
                     (
                         &change.after,
                         &change.before,
                         &change.ratings_after,
+                        &change.ratings_before,
                         &change.edits_after,
+                        &change.edits_before,
                         &change.place_after,
                     )
                 } else {
@@ -239,15 +241,63 @@ impl AppCore {
                         &change.before,
                         &change.after,
                         &change.ratings_before,
+                        &change.ratings_after,
                         &change.edits_before,
+                        &change.edits_after,
                         &change.place_before,
                     )
                 };
                 let edited_ids: Vec<PhotoId> = edits.iter().map(|e| e.photo).collect();
+                let mut left = Vec::new();
+                let mut listed = Ok(());
                 let outcome =
                     self.apply_library_core(verb, &change.summary, place, None, |library| {
-                        library.restore_descriptive_with_edits(values, other, ratings, edits)
+                        let restored = library.restore_descriptive_with_edits(
+                            values,
+                            other,
+                            ratings,
+                            ratings_other,
+                            edits,
+                            expected,
+                        )?;
+                        left = restored.value;
+                        listed = restored.listed;
+                        Ok(())
                     });
+                // A photo whose edit was left is no part of the command from
+                // then on: Redo, or Undo again, leaves it too.
+                change.edits_before.retain(|e| !left.contains(&e.photo));
+                change.edits_after.retain(|e| !left.contains(&e.photo));
+                // Undo applied only in part, or not shown, says so until
+                // dismissed, with the photos it left.
+                let mut problems = Vec::new();
+                if !left.is_empty() {
+                    problems.push(format!(
+                        "Develop edits of {} left as they are",
+                        crate::app::formatting::plural(left.len(), "photo", "photos")
+                    ));
+                }
+                if let Err(e) = &listed {
+                    problems.push(format!("the catalog could not be read again: {e:#}"));
+                }
+                if !problems.is_empty()
+                    && let Some(library) = &self.library
+                {
+                    let paths: Vec<String> = left
+                        .iter()
+                        .filter_map(|id| library.photo(*id))
+                        .map(|p| format!("{}: edited since; its edit is kept", p.path.display()))
+                        .collect();
+                    self.messages.fail_with_detail(
+                        format!("{verb} {} · {}", change.summary, problems.join(" · ")),
+                        paths.join("\n"),
+                    );
+                }
+                // Only the photos whose edits went back are shown again.
+                let edited_ids: Vec<PhotoId> = edited_ids
+                    .into_iter()
+                    .filter(|id| !left.contains(id))
+                    .collect();
                 if outcome == CoreUndoOutcome::Applied && !edited_ids.is_empty() {
                     CoreUndoOutcome::AppliedRefreshEdits(edited_ids)
                 } else {

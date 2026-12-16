@@ -154,6 +154,8 @@ fn overlapping_contexts_go_both_ways() {
         Compare,
         Survey,
         LoupeZoom,
+        PhotoViews,
+        People,
         Develop,
         Context::Tool(super::super::Tool::Crop),
         Context::Tool(super::super::Tool::Mask),
@@ -170,6 +172,8 @@ fn overlapping_contexts_go_both_ways() {
     assert!(!Grid.overlaps(Loupe));
     assert!(LoupeZoom.overlaps(Loupe));
     assert!(!LoupeZoom.overlaps(Grid));
+    assert!(PhotoViews.overlaps(Grid) && PhotoViews.overlaps(Develop));
+    assert!(!PhotoViews.overlaps(People));
     assert!(
         !Context::Tool(super::super::Tool::Crop).overlaps(Context::Tool(super::super::Tool::Mask))
     );

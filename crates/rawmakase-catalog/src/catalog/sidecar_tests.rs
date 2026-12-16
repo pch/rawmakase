@@ -742,7 +742,7 @@ fn add_folder_and_read_metadata_from_files_import_sidecar_develop_settings() -> 
 
     // Undo via restore_metadata_with_edits restores the saved RAWmakase edit.
     let meta_after = cat.metadata_snapshot(&[photo.id])?;
-    cat.restore_metadata_with_edits(&meta_before, &meta_after, &edits_before)?;
+    cat.restore_metadata_with_edits(&meta_before, &meta_after, &[], &[], &edits_before, &[])?;
     assert_eq!(
         cat.load_edit(photo.id, &nef)?.unwrap().recipe.exposure,
         -0.5
@@ -821,11 +821,11 @@ fn read_metadata_from_files_replaces_and_restores_every_edit_row() -> Result<()>
     assert_eq!(resolved.recipe.masks.len(), 1);
 
     // Undo, then Redo.
-    cat.restore_metadata_with_edits(&meta, &meta, &before)?;
+    cat.restore_metadata_with_edits(&meta, &meta, &[], &[], &before, &[])?;
     assert_eq!(cat.edit_row_snapshots(&[id])?, before);
     assert_eq!(cat.load_edit(id, &nef)?.unwrap().recipe.exposure, -0.5);
     assert_eq!(cat.load_history(id).readable().unwrap(), Some(history));
-    cat.restore_metadata_with_edits(&meta, &meta, &after)?;
+    cat.restore_metadata_with_edits(&meta, &meta, &[], &[], &after, &[])?;
     assert_eq!(cat.edit_row_snapshots(&[id])?, read);
 
     // The sidecar changes: another packet is read, and Undo and Redo put
@@ -838,9 +838,9 @@ fn read_metadata_from_files_replaces_and_restores_every_edit_row() -> Result<()>
     let changed = cat.edit_row_snapshots(&[id])?;
     assert!(changed[0].lightroom_develop.is_some());
     assert_ne!(changed[0].lightroom_develop, read[0].lightroom_develop);
-    cat.restore_metadata_with_edits(&meta, &meta, &read)?;
+    cat.restore_metadata_with_edits(&meta, &meta, &[], &[], &read, &[])?;
     assert_eq!(cat.edit_row_snapshots(&[id])?, read);
-    cat.restore_metadata_with_edits(&meta, &meta, &changed)?;
+    cat.restore_metadata_with_edits(&meta, &meta, &[], &[], &changed, &[])?;
     assert_eq!(cat.edit_row_snapshots(&[id])?, changed);
     Ok(())
 }
@@ -1091,5 +1091,130 @@ fn fill_empty_does_not_write_sidecar_develop_underneath_existing_recipe() -> Res
     let record = cat.edit_record(id)?;
     assert!(record.lightroom().is_none());
     assert_eq!(record.saved(&nef)?.unwrap().recipe.exposure, 0.4);
+    Ok(())
+}
+
+/// Read Metadata from Files can write each photo's settings as converted, with
+/// its History, in the read's own transaction: the file's settings, the edit
+/// and the History all land. An edit that can't be saved is refused as it is
+/// prepared, before the write.
+#[test]
+fn read_metadata_writes_converted_edits_with_the_read() -> Result<()> {
+    use crate::catalog::{EditToSave, HistoryUpdate, SavedHistory, SavedStep};
+    use crate::model::recipe::Recipe;
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("sequence");
+    std::fs::create_dir(&folder)?;
+    let mut nefs = Vec::new();
+    for n in 1..=2 {
+        let nef = folder.join(format!("DSC_000{n}.NEF"));
+        std::fs::write(&nef, format!("synthetic nef {n}"))?;
+        std::fs::write(
+            folder.join(format!("DSC_000{n}.xmp")),
+            lrt_sidecar(1, "+0.25", "4034", "+20"),
+        )?;
+        nefs.push(nef);
+    }
+    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
+    cat.add_folder(&folder)?;
+    let ids = [id_of(&cat, "DSC_0001.NEF")?, id_of(&cat, "DSC_0002.NEF")?];
+    let own = Recipe {
+        exposure: -0.5,
+        ..Recipe::default()
+    };
+    let history = SavedHistory {
+        origin: Recipe::default(),
+        steps: vec![SavedStep {
+            name: "Exposure".into(),
+            value: "-0.50".into(),
+            recipe: own.clone(),
+        }],
+        applied: 1,
+    };
+    for (id, nef) in ids.iter().zip(&nefs) {
+        cat.save_edit(
+            *id,
+            nef,
+            &crate::storage::Identity::read(nef)?,
+            &own,
+            &Default::default(),
+            HistoryUpdate::Replace(&history),
+        )?;
+    }
+    let before = cat.edit_row_snapshots(&ids)?;
+    for nef in &nefs {
+        std::fs::write(
+            nef.with_extension("xmp"),
+            lrt_sidecar(5, "+0.75", "4034", "+20"),
+        )?;
+    }
+    let reads: Vec<_> = ids
+        .iter()
+        .zip(&nefs)
+        .map(|(id, nef)| (*id, nef.clone(), reread_file(nef, |_| None).0.unwrap()))
+        .collect();
+    let read = Recipe {
+        exposure: 0.75,
+        ..Recipe::default()
+    };
+    let mut with_step = history.clone();
+    with_step.steps.push(SavedStep {
+        name: "From Metadata".into(),
+        value: String::new(),
+        recipe: read.clone(),
+    });
+    with_step.applied = 2;
+    let export = Default::default();
+    let first = crate::storage::Identity::read(&nefs[0])?;
+    // The second photo's edit names the first photo's file: it can't be saved.
+    let edits = [
+        EditToSave {
+            id: ids[0],
+            original: (&nefs[0]).into(),
+            source: &first,
+            recipe: &read,
+            export: &export,
+            history: HistoryUpdate::Replace(&with_step),
+        },
+        EditToSave {
+            id: ids[1],
+            original: (&nefs[1]).into(),
+            source: &first,
+            recipe: &read,
+            export: &export,
+            history: HistoryUpdate::Replace(&with_step),
+        },
+    ];
+    // It is refused as it is prepared, before the write: the read leaves
+    // that photo out.
+    assert!(crate::catalog::PreparedEdit::new(&edits[1]).is_err());
+    let report = cat
+        .apply_file_metadata_with_edits(
+            &reads[..1],
+            &[],
+            Merge::Overwrite,
+            None,
+            vec![crate::catalog::PreparedEdit::new(&edits[0])?],
+            &Default::default(),
+        )?
+        .report;
+
+    assert_eq!(cat.load_edit(ids[0], &nefs[0])?.unwrap().recipe, read);
+    assert_eq!(cat.load_history(ids[0]).readable()?, Some(with_step));
+    let after = cat.edit_row_snapshots(&ids)?;
+    assert_ne!(after[0].lightroom_develop, before[0].lightroom_develop);
+    let rating = |id: PhotoId| -> Result<i32> {
+        Ok(cat
+            .photos()?
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .rating)
+    };
+    assert_eq!(rating(ids[0])?, 5);
+    // The second photo is as it was, its rating too.
+    assert_eq!(after[1], before[1]);
+    assert_eq!(rating(ids[1])?, 1);
+    assert!(report.unreadable.is_empty());
     Ok(())
 }

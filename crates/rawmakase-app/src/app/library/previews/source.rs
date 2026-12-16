@@ -153,6 +153,9 @@ impl EditSource {
                 if saved.recipe.infrared_dust.enabled {
                     crate::develop::retouch::infrared::rendered().hash(&mut h);
                 }
+                if saved.recipe.film_dust.enabled && saved.recipe.film_dust.asset.is_some() {
+                    crate::develop::retouch::film_dust::rendered().hash(&mut h);
+                }
                 if let Some(filters) = &saved.filters {
                     ("extension filters", filters.cache_key()).hash(&mut h);
                 }

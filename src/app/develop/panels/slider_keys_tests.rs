@@ -1574,3 +1574,206 @@ fn a_quick_step_opens_the_masks_folded_subsection() {
     ));
     assert!(drawn(&texts, "Exposure"), "Tone opened for the step");
 }
+
+#[test]
+fn a_held_letter_drags_vertically_on_the_photo_as_one_history_step() {
+    let mut e = develop();
+    e.view.slider_keys.on = true;
+    frame(&mut e, vec![]);
+    let start = e.view.viewport_rect.expect("viewport drawn").center();
+    frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
+    frame(&mut e, vec![pointer(start, true)]);
+    assert!(e.view.slider_keys.dragging());
+    // Up 4 pt moves smoothly by a quarter step (+0.025 EV), not jumping by 0.1.
+    let subtle = start - Vec2::new(0., 4.);
+    frame(&mut e, vec![egui::Event::PointerMoved(subtle)]);
+    assert!(close(e.core.document.edit.recipe().exposure, 0.025));
+    // Up another 28 pt = 2.0 normal steps total (+0.20 EV).
+    let up = subtle - Vec2::new(0., 28.);
+    frame(&mut e, vec![egui::Event::PointerMoved(up)]);
+    // Down 16 pt with Alt = 1 fine step (-0.02 EV).
+    let down = up + Vec2::new(0., 16.);
+    frame(
+        &mut e,
+        vec![
+            egui::Event::ModifiersChanged(Modifiers::ALT),
+            egui::Event::PointerMoved(down),
+        ],
+    );
+    // Up 16 pt with Shift = 1 large step (+0.33 EV).
+    let high = down - Vec2::new(0., 16.);
+    frame(
+        &mut e,
+        vec![
+            egui::Event::ModifiersChanged(Modifiers::SHIFT),
+            egui::Event::PointerMoved(high),
+        ],
+    );
+    assert!(close(e.core.document.edit.recipe().exposure, 0.51));
+    assert!(steps(&e).is_empty(), "still held");
+    frame(
+        &mut e,
+        vec![
+            egui::Event::ModifiersChanged(Modifiers::NONE),
+            pointer(high, false),
+        ],
+    );
+    assert!(!e.view.slider_keys.dragging());
+    frame(&mut e, vec![release(Key::E)]);
+    assert_eq!(steps(&e), [("Exposure".to_string(), "+0.51".to_string())]);
+    e.undo();
+    assert!(close(e.core.document.edit.recipe().exposure, 0.));
+}
+
+#[test]
+fn releasing_the_letter_mid_drag_stops_stepping_and_consumes_the_release() {
+    let mut e = develop();
+    e.view.slider_keys.on = true;
+    frame(&mut e, vec![]);
+    let start = e.view.viewport_rect.expect("viewport drawn").center();
+    frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
+    frame(&mut e, vec![pointer(start, true)]);
+    let p1 = start - Vec2::new(0., 16.);
+    frame(&mut e, vec![egui::Event::PointerMoved(p1)]);
+    assert!(close(e.core.document.edit.recipe().exposure, 0.1));
+    // Releasing the letter commits the step and stops further drag steps.
+    frame(&mut e, vec![release(Key::E)]);
+    assert!(!e.view.slider_keys.dragging());
+    assert_eq!(steps(&e), [("Exposure".to_string(), "+0.10".to_string())]);
+    let p2 = p1 - Vec2::new(0., 32.);
+    frame(&mut e, vec![egui::Event::PointerMoved(p2)]);
+    assert!(close(e.core.document.edit.recipe().exposure, 0.1));
+    // Matching primary release clears the drag cleanly.
+    frame(&mut e, vec![pointer(p2, false)]);
+    assert!(e.view.slider_keys.drag.is_none());
+}
+
+#[test]
+fn a_held_letter_drags_a_selected_masks_exposure_without_moving_the_mask() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let mut e = develop();
+    e.view.slider_keys.on = true;
+    let initial_shape = MaskShape::Radial {
+        center: [0.5, 0.5],
+        radii: [0.25, 0.25],
+        feather: 0.5,
+        angle: 0.,
+    };
+    e.core.document.edit.setup_mut().masks = vec![MaskGroup {
+        name: "Radial".into(),
+        components: vec![MaskComponent::new(initial_shape.clone())],
+        ..Default::default()
+    }];
+    e.view.set_tool(Tool::Mask);
+    e.select_mask(Some(0), Some(0));
+    frame(&mut e, vec![]);
+    let start = e.view.viewport_rect.expect("viewport drawn").center();
+    frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
+    frame(&mut e, vec![pointer(start, true)]);
+    let down = start + Vec2::new(0., 32.);
+    frame(&mut e, vec![egui::Event::PointerMoved(down)]);
+    frame(&mut e, vec![pointer(down, false), release(Key::E)]);
+    let mask = &e.core.document.edit.recipe().masks[0];
+    assert!(close(mask.adjust.exposure, -0.2));
+    assert_eq!(mask.components[0].shape, initial_shape);
+}
+
+#[test]
+fn unbound_mask_shortcuts_work_when_bound() {
+    use crate::app::shell::keymap::{Chord, KeyCode, Mods};
+    use crate::model::masks::MaskShape;
+    let dir = tempfile::tempdir().expect("a folder");
+    let mut e = develop();
+    with_keymap(&mut e, &dir);
+    e.core
+        .keymap
+        .set(
+            "mask:new_luminance_range",
+            &[Chord::new(KeyCode::F6, Mods::NONE)],
+        )
+        .expect("set luminance");
+    e.core
+        .keymap
+        .set("mask:invert", &[Chord::new(KeyCode::F7, Mods::NONE)])
+        .expect("set invert");
+    e.core
+        .keymap
+        .set("mask:new_object", &[Chord::new(KeyCode::F8, Mods::NONE)])
+        .expect("set object");
+
+    // Luminance range opens Masking and creates a LuminanceRange mask.
+    frame(
+        &mut e,
+        vec![press(Key::F6, Modifiers::NONE), release(Key::F6)],
+    );
+    assert!(e.view.is(Tool::Mask));
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
+    assert!(matches!(
+        e.core.document.edit.recipe().masks[0].components[0].shape,
+        MaskShape::LuminanceRange { .. }
+    ));
+    assert!(!e.core.document.edit.recipe().masks[0].invert);
+
+    // Invert toggles the selected mask's invert flag and records an undoable edit.
+    frame(
+        &mut e,
+        vec![press(Key::F7, Modifiers::NONE), release(Key::F7)],
+    );
+    assert!(e.core.document.edit.recipe().masks[0].invert);
+    e.undo();
+    assert!(!e.core.document.edit.recipe().masks[0].invert);
+
+    // Object mask opens Masking and warns when unavailable (no catalog photo here).
+    e.view.set_tool(Tool::None);
+    frame(
+        &mut e,
+        vec![press(Key::F8, Modifiers::NONE), release(Key::F8)],
+    );
+    assert!(e.view.is(Tool::Mask));
+    assert!(
+        !e.core.messages.entries().is_empty(),
+        "unavailable AI mask reports a message"
+    );
+}
+
+#[test]
+fn tablet_pen_cancel_ends_drag_without_moving_the_slider() {
+    let mut e = develop();
+    e.view.slider_keys.on = true;
+    frame(&mut e, vec![]);
+    let start = e.view.viewport_rect.expect("viewport drawn").center();
+    frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
+    frame(&mut e, vec![pointer(start, true)]);
+    assert!(e.view.slider_keys.dragging());
+    // Wayland stylus cancel injects PointerMoved(TABLET_CANCEL_POS) + release.
+    frame(
+        &mut e,
+        vec![
+            egui::Event::PointerMoved(TABLET_CANCEL_POS),
+            pointer(start, false),
+        ],
+    );
+    assert!(!e.view.slider_keys.dragging());
+    assert!(e.view.slider_keys.drag.is_none());
+    assert!(close(e.core.document.edit.recipe().exposure, 0.));
+    frame(&mut e, vec![release(Key::E)]);
+    assert!(steps(&e).is_empty());
+}
+
+#[test]
+fn camera_thumbnail_updates_viewport_rect_from_side_by_side() {
+    use crate::app::develop::before_after::{Axis, Compare};
+    let mut e = develop();
+    e.view.compare = Compare::SideBySide(Axis::LeftRight);
+    frame(&mut e, vec![]);
+    let half = e.view.viewport_rect.expect("side-by-side viewport drawn");
+    e.view.compare = Compare::CameraThumbnail;
+    frame(&mut e, vec![]);
+    let full = e.view.viewport_rect.expect("thumbnail viewport drawn");
+    assert!(
+        full.width() > half.width() * 1.5,
+        "CameraThumbnail should update viewport_rect from half ({}) to full ({})",
+        half.width(),
+        full.width()
+    );
+}

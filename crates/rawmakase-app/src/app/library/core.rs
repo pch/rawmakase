@@ -189,6 +189,9 @@ pub struct LibraryCore {
     /// photos whose stored develop edits changed (for preview refresh and
     /// reopening Develop).
     pub(crate) reread_finished: Option<Vec<PhotoId>>,
+    /// The photos the last Read Metadata from Files left as they were, and
+    /// those it read in part, "path: why", until the editor shows them.
+    pub(crate) reread_left_out: (Vec<String>, Vec<String>),
     /// Background XMP sidecar writer for automatic sync and manual Save Metadata to Files.
     pub sidecar_writer: sidecar_writer::SidecarWriter,
     /// What photos without an edit are previewed with (see `set_defaults`).
@@ -282,6 +285,7 @@ impl LibraryCore {
             editable_previews: HashMap::new(),
             reread: None,
             reread_finished: None,
+            reread_left_out: Default::default(),
             sidecar_writer,
             ui_signals: Default::default(),
             people: Default::default(),
@@ -923,6 +927,11 @@ impl LibraryCore {
     /// refresh, and reopening Develop.
     pub fn take_reread_finished(&mut self) -> Option<Vec<PhotoId>> {
         self.reread_finished.take()
+    }
+    /// The photos the last Read Metadata from Files left as they were, and
+    /// those it read in part, "path: why", once: none when all were read.
+    pub fn take_reread_left_out(&mut self) -> (Vec<String>, Vec<String>) {
+        std::mem::take(&mut self.reread_left_out)
     }
     /// Asks the editor for `request`, as of the catalog shown now.
     pub fn ask(&mut self, request: outbox::Request) {

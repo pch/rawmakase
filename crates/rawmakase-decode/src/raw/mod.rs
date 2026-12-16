@@ -58,8 +58,9 @@ pub fn version() -> String {
 /// 3: A DNG's transparency mask renders white (a panorama's empty corners).
 /// 4: Full-size Bayer pixels below black keep their own color (#802).
 /// 5: Full-size Bayer and X-Trans demosaics keep samples below black signed into the camera matrix (#1133).
+/// 6: Sony YCbCr small RAWs read AnalogBalance from SubIFD tag 0x7039 and apply residual white balance (#1615).
 pub fn developed() -> String {
-    "rawmakase-raw 5".into()
+    "rawmakase-raw 6".into()
 }
 /// Runs `work` on a thread of its own at background priority: a lower
 /// scheduling priority, and parallel work (RAWmakase's decoders) on two

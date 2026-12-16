@@ -341,6 +341,9 @@ impl Editor {
         let models = tempfile::tempdir().expect("a temporary models folder");
         editor.core.ai_denoise_model =
             crate::app::develop::model_installer::Installer::new(models.path().to_path_buf());
+        editor.core.film_dust_model = crate::app::develop::model_installer::Installer::film_dust(
+            models.path().join("film-dust"),
+        );
         editor.core.faces_model =
             crate::app::develop::model_installer::Installer::faces(models.path().join("faces"));
         editor.test_models = Some(models);
@@ -567,6 +570,9 @@ impl Editor {
                 // The level the view last drew at, so the first frame doesn't
                 // take the restored level for a change and render again.
                 zoom_key: (zoom.on, zoom.level),
+                magnifier: crate::app::view::magnifier::Magnifier::from_session(
+                    &session.magnifier_modes,
+                ),
                 minimap: crate::app::view::minimap::Minimap::in_corner(
                     crate::app::view::minimap::Corner::from_key(session.minimap_corner.as_deref()),
                 ),
@@ -574,6 +580,9 @@ impl Editor {
                     &session.crop_guides,
                 ),
                 histogram_shown: !session.histogram_hidden,
+                slider_keys: crate::app::develop::panels::slider_keys::SliderKeys::new(
+                    session.slider_keys,
+                ),
                 vectorscope: crate::app::develop::vectorscope_editor::view_from_session(
                     &session.vectorscope,
                 ),
@@ -620,7 +629,9 @@ impl Editor {
                 (session.theme_chosen || session.theme.is_some()).then(|| session.theme.clone()),
                 fastframe_text::TextRendering::platform_default(),
             ),
-            exports: Default::default(),
+            exports: crate::app::export::Exports::with_batch_subfolders(
+                !session.no_export_batch_subfolders,
+            ),
             waiting: if recovered {
                 crate::app::catalog::Waiting::restoring_after_crash(place)
             } else {
@@ -715,10 +726,12 @@ impl Editor {
                 look_list: self.core.looks.view == crate::app::presets::PresetView::List,
                 backdrop: self.view.backdrop.key().map(str::to_owned),
                 minimap_corner: Some(self.view.minimap.corner.key().into()),
+                magnifier_modes: self.view.magnifier.to_session(),
                 crop_guides: crate::app::develop::tools::crop_tool::guides_to_session(
                     self.view.crop_guides,
                 ),
                 histogram_hidden: !self.view.histogram_shown,
+                slider_keys: self.view.slider_keys.on,
                 vectorscope: crate::app::develop::vectorscope_editor::view_to_session(
                     self.view.vectorscope,
                 ),
@@ -743,6 +756,7 @@ impl Editor {
                 external_editors: self.edit_in.editors().to_vec(),
                 edit_in_color_space: Some(self.edit_in.space_name()),
                 ai_denoise_neural_engine: self.core.ai_denoise().neural_engine(),
+                no_export_batch_subfolders: !self.exports.batch_subfolders(),
                 ..Default::default()
             },
             self.session_path(),
@@ -800,6 +814,9 @@ enum Modal {
     CatalogExported(Box<crate::app::catalog::export_catalog::Exported>),
     /// Photos waiting for the user to confirm Read Metadata from Files.
     ReadMetadata(Vec<PhotoId>),
+    /// The photos Read Metadata from Files left as they were, and those it
+    /// read in part, "path: why".
+    ReadMetadataLeftOut(Vec<String>, Vec<String>),
     /// A folder change waiting for the user's answer.
     FolderQuestion(crate::app::catalog::folder_locations::FolderQuestion),
     /// Find on Disk's review, held while the user decides whether to discard

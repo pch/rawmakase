@@ -1513,13 +1513,13 @@ fn as_shot_stage(metadata: &Metadata, r: &Recipe) -> (Recipe, Camera, CurveSet) 
         ..r.clone()
     };
     let lut = CurveSet::scene_only(&base);
-    let [temperature, tint] = r
+    let as_shot_values = r
         .profile
         .as_ref()
-        .and_then(|p| p.as_shot_white_balance(metadata))
-        .unwrap_or([r.temperature, r.tint]);
+        .and_then(|p| p.as_shot_white_balance(metadata));
+    let [temperature, tint] = as_shot_values.unwrap_or([r.temperature, r.tint]);
     let as_shot = Recipe {
-        wb: [1.; 3],
+        wb: Recipe::as_shot_wb(metadata, as_shot_values.is_some()),
         incremental_temperature: 0.,
         incremental_tint: 0.,
         temperature,
@@ -2787,6 +2787,72 @@ mod tests {
         assert!(
             Arc::ptr_eq(&base_as_shot.camera, &warm_as_shot.camera),
             "Temp/Tint edit must reuse the cached as-shot camera buffer"
+        );
+    }
+
+    /// When a photo's as-shot `Metadata::wb` has a channel below 1 (such as a
+    /// Sony YCbCr small RAW or linear raw DNG), `as_shot_stage` applies the
+    /// same DNG SDK scale as `Recipe::reset_white_balance` so `PhotoMeasures`
+    /// (`max`, `sensor_white`, and `whites_p99`) stay in one exposure frame.
+    #[test]
+    fn as_shot_measures_share_the_dng_sdk_scale_when_wb_has_channel_below_one() {
+        let mut metadata = Metadata {
+            width: 32,
+            height: 32,
+            source: rawmakase_model::camera_data::Source::Raw,
+            wb: [1.5, 1.0, 0.5],
+            dng_analog_balance: Some([1.8, 1.0, 2.2]),
+            matrix: [[0.7, -0.1, -0.05], [-0.2, 1.1, 0.05], [0.02, -0.1, 0.85]],
+            cam_xyz: [[0.7, -0.1, -0.05], [-0.2, 1.1, 0.05], [0.02, -0.1, 0.85]],
+            ..Default::default()
+        };
+        let profile = Arc::new(
+            crate::camera_profiles::CameraProfile::camera_matrix_default(&metadata)
+                .expect("default camera profile"),
+        );
+        metadata.daylight_wb = [1.5, 1.0, 0.5];
+        let image = Arc::new(CameraImage {
+            width: 32,
+            height: 32,
+            pixels: vec![[0.4, 0.4, 0.4]; 32 * 32].into(),
+            metadata,
+            recovered: Default::default(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        });
+        let mut r = Recipe {
+            profile: Some(profile),
+            ..Recipe::default()
+        };
+        r.reset_white_balance(&image.metadata);
+        assert!(
+            (r.wb[0] - 2.).abs() < 1e-5,
+            "expected 1/0.5 = 2.0 scale, got {:?}",
+            r.wb
+        );
+
+        let cam = camera_stage(&image.metadata, &r);
+        let (pm, _) = photo_measures_with(Source::new(&image), &r, cam, None);
+        // `PhotoMeasures` stores luminances in log2 stops: on a flat field at
+        // As Shot, `max` (from `as_shot_stage`) and `whites_p99` (from `base`
+        // with `r.wb`) must agree instead of differing by `log2(1 / min(m.wb)) = 1.0 EV`.
+        assert!(
+            (pm.max - pm.whites_p99).abs() < 1e-2,
+            "max {} vs whites_p99 {} (sensor_white {})",
+            pm.max,
+            pm.whites_p99,
+            pm.sensor_white,
+        );
+        // `sensor_white` is luminance of `[max(m.wb); 3]` scaled by `r.wb`:
+        // on a flat field `[0.4; 3]`, `sensor_white - max == log2(1.5 / 0.4)`.
+        let expected_stops = (1.5f32 / 0.4).log2();
+        let stops = pm.sensor_white - pm.max;
+        assert!(
+            (stops - expected_stops).abs() < 1e-2,
+            "sensor_white - max = {stops} EV vs expected {expected_stops} EV"
         );
     }
 }

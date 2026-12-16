@@ -897,6 +897,321 @@ fn saves_store_each_profile_once_and_repair_a_damaged_one() -> Result<()> {
     Ok(())
 }
 
+/// Photos saved together that name one profile store and check it once; a
+/// damaged stored copy is still repaired, and every photo reads back with it.
+#[test]
+fn photos_saved_together_share_one_repaired_profile() -> Result<()> {
+    let _cache = own_cache();
+    let mut f = Earlier::new(6, 4)?;
+    let mut cat = f.open()?;
+    let profile = large_profile(0.21);
+    let id = Asset::profile(&profile).id;
+    let first = edit(&profile, 0.1);
+    let (photo, file) = &f.photos[0];
+    cat.save_edit(
+        *photo,
+        file,
+        &crate::storage::Identity::read(file)?,
+        &first,
+        &ExportOptions::default(),
+        HistoryUpdate::Keep,
+    )?;
+    cat.db_for_tests().execute(
+        "UPDATE recipe_assets SET data=?1 WHERE id=?2",
+        rusqlite::params![recipe_assets::compress(b"{}"), id],
+    )?;
+    recipe_assets::clear_cache();
+    let rest = &f.photos[1..];
+    let identities = rest
+        .iter()
+        .map(|(_, file)| crate::storage::Identity::read(file))
+        .collect::<Result<Vec<_>, _>>()?;
+    let recipes: Vec<Recipe> = (1..=rest.len())
+        .map(|n| edit(&profile, 0.1 * n as f32))
+        .collect();
+    let histories: Vec<_> = recipes
+        .iter()
+        .map(|r| history(&[Recipe::default(), r.clone()]))
+        .collect();
+    let export = ExportOptions::default();
+    let edits: Vec<EditToSave> = rest
+        .iter()
+        .zip(&identities)
+        .zip(recipes.iter().zip(&histories))
+        .map(|(((id, file), identity), (recipe, history))| EditToSave {
+            id: *id,
+            original: file.into(),
+            source: identity,
+            recipe,
+            export: &export,
+            history: HistoryUpdate::Replace(history),
+        })
+        .collect();
+    // Each attempt to store an asset is counted.
+    cat.db_for_tests().execute_batch(
+        "CREATE TEMP TABLE attempts(id TEXT);
+         CREATE TEMP TRIGGER count_attempts BEFORE INSERT ON recipe_assets
+         BEGIN INSERT INTO attempts VALUES (NEW.id); END;",
+    )?;
+    cat.save_edits(&edits)?;
+    let attempts: i64 =
+        cat.db_for_tests()
+            .query_row("SELECT COUNT(*) FROM attempts WHERE id=?", [&id], |r| {
+                r.get(0)
+            })?;
+    assert_eq!(attempts, 1);
+    assert_eq!(asset_ids(&f.path)?.len(), 1);
+    recipe_assets::clear_cache();
+    for (id, file) in &f.photos {
+        assert_eq!(
+            cat.load_edit(*id, file)?.unwrap().recipe.profile.as_deref(),
+            Some(profile.as_ref())
+        );
+    }
+    for ((id, _), recipe) in rest.iter().zip(&recipes) {
+        let steps = cat.load_history(*id).readable()?.unwrap().steps;
+        assert_eq!(steps.last().unwrap().recipe, read_inline(recipe));
+    }
+    Ok(())
+}
+
+/// A read whose edit for one photo is rolled back after storing a profile still
+/// stores it for the next photo that names it.
+#[test]
+fn a_read_rolled_back_for_one_photo_stores_its_profile_for_the_next() -> Result<()> {
+    let _cache = own_cache();
+    let mut f = Earlier::new(6, 2)?;
+    let mut cat = f.open()?;
+    let profile = large_profile(0.33);
+    let recipe = edit(&profile, 0.2);
+    let export = ExportOptions::default();
+    let identities = f
+        .photos
+        .iter()
+        .map(|(_, file)| crate::storage::Identity::read(file))
+        .collect::<Result<Vec<_>, _>>()?;
+    let edits: Vec<EditToSave> = f
+        .photos
+        .iter()
+        .zip(&identities)
+        .map(|((id, file), identity)| EditToSave {
+            id: *id,
+            original: file.into(),
+            source: identity,
+            recipe: &recipe,
+            export: &export,
+            history: HistoryUpdate::Keep,
+        })
+        .collect();
+    let reads: Vec<_> = f
+        .photos
+        .iter()
+        .map(|(id, file)| (*id, file.clone(), FileMetadata::default()))
+        .collect();
+    cat.db_for_tests().execute_batch(&format!(
+        "CREATE TEMP TRIGGER refuse BEFORE UPDATE OF recipe ON photos WHEN NEW.id = {}
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        f.photos[0].0.0
+    ))?;
+    let report = cat
+        .apply_file_metadata_with_edits(
+            &reads,
+            &[],
+            Merge::Overwrite,
+            None,
+            edits
+                .iter()
+                .map(crate::catalog::PreparedEdit::new)
+                .collect::<Result<_>>()?,
+            &Default::default(),
+        )?
+        .report;
+    assert_eq!(report.unreadable.len(), 1);
+    recipe_assets::clear_cache();
+    let (second, file) = &f.photos[1];
+    assert_eq!(
+        cat.load_edit(*second, file)?
+            .unwrap()
+            .recipe
+            .profile
+            .as_deref(),
+        Some(profile.as_ref())
+    );
+    Ok(())
+}
+
+/// A read that finds a photo's edit no longer in the state its edit was
+/// prepared from, or the state a read replacing its develop settings without
+/// an edit started from, leaves that photo as it is, and says so. What it
+/// lists for Undo is what it changed.
+#[test]
+fn a_read_leaves_a_photo_edited_since_its_edit_was_prepared() -> Result<()> {
+    let _cache = own_cache();
+    let mut f = Earlier::new(6, 3)?;
+    let mut cat = f.open()?;
+    let profile = large_profile(0.44);
+    let recipe = edit(&profile, 0.3);
+    let export = ExportOptions::default();
+    let identities = f
+        .photos
+        .iter()
+        .map(|(_, file)| crate::storage::Identity::read(file))
+        .collect::<Result<Vec<_>, _>>()?;
+    // The third photo's settings are replaced without an edit, as when they
+    // can't be worked out.
+    let edits: Vec<EditToSave> = f.photos[..2]
+        .iter()
+        .zip(&identities)
+        .map(|((id, file), identity)| EditToSave {
+            id: *id,
+            original: file.into(),
+            source: identity,
+            recipe: &recipe,
+            export: &export,
+            history: HistoryUpdate::Keep,
+        })
+        .collect();
+    let develop = FileMetadata {
+        develop: Some(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.50"/></rdf:RDF></x:xmpmeta>"#
+                .into(),
+        ),
+        ..FileMetadata::default()
+    };
+    let reads: Vec<_> = f
+        .photos
+        .iter()
+        .map(|(id, file)| (*id, file.clone(), develop.clone()))
+        .collect();
+    let [first, second, third] = [f.photos[0].0, f.photos[1].0, f.photos[2].0];
+    let states: std::collections::HashMap<_, _> = [
+        (first, cat.edit_state(first)?.wrapping_add(1)),
+        (second, cat.edit_state(second)?),
+        (third, cat.edit_state(third)?.wrapping_add(1)),
+    ]
+    .into();
+    let before = cat.edit_row_snapshots(&[first, second, third])?;
+    let FilesWritten {
+        report, changes, ..
+    } = cat.apply_file_metadata_with_edits(
+        &reads,
+        &[],
+        Merge::Overwrite,
+        None,
+        edits
+            .iter()
+            .map(crate::catalog::PreparedEdit::new)
+            .collect::<Result<_>>()?,
+        &states,
+    )?;
+    assert_eq!(
+        report.changed,
+        [f.photos[0].1.clone(), f.photos[2].1.clone()]
+    );
+    let after = cat.edit_row_snapshots(&[first, second, third])?;
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[2], before[2]);
+    assert_eq!(
+        cat.load_edit(second, &f.photos[1].1)?
+            .unwrap()
+            .recipe
+            .exposure,
+        0.3
+    );
+    assert_eq!(changes, [(before[1].clone(), after[1].clone())]);
+    Ok(())
+}
+
+/// Undoing a read puts back the edit of a photo only while the photo still has
+/// the settings the read left: one saved elsewhere since keeps that edit, and
+/// is returned. When they were saved, and History, don't count.
+#[test]
+fn undoing_a_read_keeps_an_edit_saved_since() -> Result<()> {
+    let _cache = own_cache();
+    let mut f = Earlier::new(6, 2)?;
+    let mut cat = f.open()?;
+    let profile = large_profile(0.55);
+    let recipe = edit(&profile, 0.3);
+    let export = ExportOptions::default();
+    let identities = f
+        .photos
+        .iter()
+        .map(|(_, file)| crate::storage::Identity::read(file))
+        .collect::<Result<Vec<_>, _>>()?;
+    let edits: Vec<EditToSave> = f
+        .photos
+        .iter()
+        .zip(&identities)
+        .map(|((id, file), identity)| EditToSave {
+            id: *id,
+            original: file.into(),
+            source: identity,
+            recipe: &recipe,
+            export: &export,
+            history: HistoryUpdate::Keep,
+        })
+        .collect();
+    let reads: Vec<_> = f
+        .photos
+        .iter()
+        .map(|(id, file)| (*id, file.clone(), FileMetadata::default()))
+        .collect();
+    let changes = cat
+        .apply_file_metadata_with_edits(
+            &reads,
+            &[],
+            Merge::Overwrite,
+            None,
+            edits
+                .iter()
+                .map(crate::catalog::PreparedEdit::new)
+                .collect::<Result<_>>()?,
+            &Default::default(),
+        )?
+        .changes;
+    assert_eq!(changes.len(), 2);
+    // Another window saves the first photo after the read.
+    let (first, file) = &f.photos[0];
+    cat.save_edit(
+        *first,
+        file,
+        &identities[0],
+        &edit(&profile, 2.5),
+        &export,
+        HistoryUpdate::Keep,
+    )?;
+    // The second is edited, the edit undone, and saved again: the read's
+    // settings, saved at another time, with a step to redo in its History.
+    let (second, second_file) = &f.photos[1];
+    let undone = crate::catalog::SavedHistory {
+        origin: recipe.clone(),
+        steps: vec![crate::catalog::SavedStep {
+            name: "Exposure".into(),
+            value: String::new(),
+            recipe: edit(&profile, 0.9),
+        }],
+        applied: 0,
+    };
+    cat.save_edit(
+        *second,
+        second_file,
+        &identities[1],
+        &recipe,
+        &export,
+        HistoryUpdate::Replace(&undone),
+    )?;
+    cat.db_for_tests().execute(
+        "UPDATE photos SET edited_at='2000-01-01T00:00:00Z' WHERE id=?",
+        [second.0],
+    )?;
+    let (before, after): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
+    let left = cat.restore_metadata_with_edits(&[], &[], &[], &[], &before, &after)?;
+    assert_eq!(left, [*first]);
+    assert_eq!(cat.load_edit(*first, file)?.unwrap().recipe.exposure, 2.5);
+    assert!(cat.load_edit(*second, second_file)?.is_none());
+    Ok(())
+}
+
 /// A profile removed from disk after its edit was saved: the edit reads back with
 /// it from the catalog, with nothing cached.
 #[test]

@@ -236,7 +236,7 @@ impl Editor {
                     }
                     // Not a change of its own for the log.
                     self.core.document.edit.take_recorded();
-                    self.clear_hover_preview();
+                    self.core.edited();
                     self.ensure_analysis();
                     self.schedule();
                     self.core.messages.note(match synced {
