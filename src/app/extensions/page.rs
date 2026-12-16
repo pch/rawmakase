@@ -715,6 +715,7 @@ impl Editor {
                     Offered::Github(offer) => format!("{} · {}", offer.repository, offer.release),
                     Offered::File { path, .. } => crate::app::ui::widgets::pretty_path(path),
                 };
+                let adds = m.display_contributions();
                 egui::Grid::new("extension-offer-facts")
                     .num_columns(2)
                     .spacing(Vec2::new(space::L, space::M))
@@ -722,6 +723,11 @@ impl Editor {
                         fact(ui, "From");
                         ui.add(egui::Label::new(from).truncate());
                         ui.end_row();
+                        if !adds.is_empty() {
+                            fact(ui, "Adds");
+                            hint(ui, &adds.join(", "));
+                            ui.end_row();
+                        }
                         fact(ui, "Access");
                         hint(ui, &access(m));
                         ui.end_row();
@@ -731,14 +737,7 @@ impl Editor {
                 // listed for its id: a file or a fork may claim the id.
                 let listed = matches!(&offer, Offered::Github(offer)
                     if github::official(&m.extension.id, &offer.repository));
-                let (trust, color) = if listed {
-                    (OFFICIAL.to_string(), palette.tone(Tone::MUTED))
-                } else {
-                    (
-                        format!("{NOT_REVIEWED} Install it only if you trust its author."),
-                        palette.warning(),
-                    )
-                };
+                let (trust, color) = trust_notice(listed, m.program.is_some(), true, palette);
                 ui.label(egui::RichText::new(trust).size(text::LABEL).color(color));
                 ui.add_space(space::XXL);
                 ui.horizontal(|ui| {
@@ -751,6 +750,14 @@ impl Editor {
             self.install_offered(offer);
         } else if !(cancel || response.should_close()) {
             self.extension_page.offer = Some(offer);
+        }
+    }
+
+    /// Draws the install confirmation sheet directly for UI layout shots.
+    #[cfg(test)]
+    pub(in crate::app) fn draw_extension_offer_for_test(&mut self, ctx: &egui::Context) {
+        if let Some(offer) = self.extension_page.offer.take() {
+            self.extension_offer(ctx, offer);
         }
     }
 
@@ -1105,10 +1112,13 @@ impl Editor {
             });
         }
         form_row(ui, "Access", |ui| hint(ui, &access(m)));
+        let has_program = m.program.is_some();
         if official(e) {
-            form_row(ui, "Official", |ui| hint(ui, OFFICIAL));
+            let (text, _) = trust_notice(true, has_program, false, theme::palette(ui.ctx()));
+            form_row(ui, "Official", |ui| hint(ui, &text));
         } else if *origin == Origin::Installed {
-            form_row(ui, "Not reviewed", |ui| hint(ui, NOT_REVIEWED));
+            let (text, _) = trust_notice(false, has_program, false, theme::palette(ui.ctx()));
+            form_row(ui, "Not reviewed", |ui| hint(ui, &text));
         }
         for a in &m.control_adapters {
             // An externally launched adapter's program is started by its
@@ -1122,6 +1132,54 @@ impl Editor {
             form_row(ui, a.name.as_deref().unwrap_or(&a.id), |ui| {
                 hint(ui, &format!("Control adapter {id}/{}{started}", a.id));
             });
+        }
+        for g in &m.mask_generators {
+            form_row(ui, &g.id, |ui| {
+                hint(ui, &format!("Mask generator {id}/{}", g.id));
+            });
+        }
+        for g in &m.retouch_generators {
+            form_row(ui, &g.name, |ui| {
+                hint(ui, &format!("Retouch generator {id}/{}", g.id));
+            });
+        }
+        for d in &m.export_destinations {
+            form_row(ui, &d.name, |ui| {
+                hint(ui, &format!("Export destination {id}/{}", d.id));
+            });
+        }
+        if !m.filters.is_empty() {
+            gap(ui);
+            group(ui, "Filters");
+            let descriptors = self.core.extensions.filters.filters_of_extension(id);
+            for f in &m.filters {
+                let stage = match f.stage {
+                    rawmakase_extensions::protocol::manifest::FilterStage::Display => "Display",
+                    rawmakase_extensions::protocol::manifest::FilterStage::Finish => "Finish",
+                };
+                let scope = match f.scope {
+                    rawmakase_extensions::protocol::manifest::FilterScope::Global => "Global",
+                    rawmakase_extensions::protocol::manifest::FilterScope::Mask => "Mask",
+                    rawmakase_extensions::protocol::manifest::FilterScope::Both => "Global & Mask",
+                };
+                let err = descriptors
+                    .iter()
+                    .find(|d| d.spec.id == f.id)
+                    .and_then(|d| d.compile_error.as_deref());
+                form_row(ui, &f.name, |ui| match err {
+                    Some(why) => hint(ui, &format!("{stage} · {scope} · failed: {why}")),
+                    None => hint(ui, &format!("{stage} · {scope} · {id}/{}", f.id)),
+                });
+            }
+            if let Some(library) = &self.core.library {
+                let used = library.extension_filter_photo_count(id);
+                let label = if used == 1 {
+                    "Used by 1 photo in this catalog".to_owned()
+                } else {
+                    format!("Used by {used} photos in this catalog")
+                };
+                form_row(ui, "Catalog usage", |ui| hint(ui, &label));
+            }
         }
         if let Some(log) = &log {
             form_row(ui, "Log", |ui| {
@@ -1479,8 +1537,49 @@ fn number_control(
     ((dragged && r.drag_stopped()) || r.changed()).then(|| Value::from(v))
 }
 
+/// Shared trust copy for both the install dialog and Preferences > Extensions > About.
+fn trust_notice(
+    listed: bool,
+    has_program: bool,
+    install_prompt: bool,
+    palette: theme::Palette,
+) -> (String, egui::Color32) {
+    match (listed, has_program) {
+        (true, true) => (OFFICIAL.to_string(), palette.tone(Tone::MUTED)),
+        (false, true) => (
+            if install_prompt {
+                format!("{NOT_REVIEWED} Install it only if you trust its author.")
+            } else {
+                NOT_REVIEWED.to_string()
+            },
+            palette.warning(),
+        ),
+        (true, false) => (
+            "Official: RAWmakase lists this extension. Its filters run in RAWmakase's \
+             sandbox with no external program."
+                .into(),
+            palette.tone(Tone::MUTED),
+        ),
+        (false, false) => (
+            if install_prompt {
+                "Not reviewed: its filters run in RAWmakase's sandbox with no external \
+                 program. Install it only if you trust its author."
+                    .into()
+            } else {
+                "Not reviewed: its filters run in RAWmakase's sandbox with no external \
+                 program."
+                    .into()
+            },
+            palette.warning(),
+        ),
+    }
+}
+
 /// What a manifest declares it reaches, in words.
 fn access(m: &rawmakase_extensions::Manifest) -> String {
+    if m.program.is_none() {
+        return "Sandboxed filters only (no external program)".into();
+    }
     let a = &m.access;
     let mut out = vec![match a.files {
         Files::Photos => "the photos RAWmakase hands it".to_string(),
@@ -1536,7 +1635,12 @@ impl Status {
     fn explain(self, e: &Extension, access: LocalAccess) -> String {
         match self {
             Self::Failed => "Its program stopped working. Retry it from its page.".to_string(),
-            Self::Disabled => "Off: its commands, panels and adapters aren't available.".into(),
+            Self::Disabled if e.manifest.program.is_none() => {
+                "Off: its filters aren't offered for new edits; existing edits still render.".into()
+            }
+            Self::Disabled => {
+                "Off: its commands, panels, masks, filters and adapters aren't available.".into()
+            }
             Self::CantRun => e.problem.clone().unwrap_or_else(|| match access {
                 LocalAccess::Failed => {
                     "Local access couldn't start, so MCP clients can't connect.".into()
@@ -1547,6 +1651,9 @@ impl Status {
                 }
             }),
             Self::Running => "On, and its program is running.".into(),
+            Self::Ready if e.manifest.program.is_none() => {
+                "On. Its filters run inside RAWmakase.".into()
+            }
             Self::Ready if !e.manifest.runs_in_app() => {
                 "On. Its clients start its program when they need it.".into()
             }

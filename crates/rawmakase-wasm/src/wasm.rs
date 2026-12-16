@@ -192,7 +192,9 @@ impl WasmEditor {
             {
                 Ok(Some(gpu_frame)) => {
                     let elapsed = (now_ms() - start).max(0.);
-                    return frame_to_js(webgpu_frame_to_rendered(gpu_frame, elapsed));
+                    let mut rendered = webgpu_frame_to_rendered(gpu_frame, elapsed);
+                    rendered.warnings = self.session.current_filter_warnings();
+                    return frame_to_js(rendered);
                 }
                 Ok(None) => {}
                 Err(_) => {
@@ -268,6 +270,7 @@ fn webgpu_frame_to_rendered(frame: WebGpuFrame, render_ms: f64) -> RenderedFrame
         },
         engine: "webgpu",
         render_ms,
+        warnings: Vec::new(),
     }
 }
 
@@ -282,6 +285,11 @@ fn frame_to_js(frame: RenderedFrame) -> Result<JsValue, JsValue> {
     )?;
     Reflect::set(&obj, &"engine".into(), &JsValue::from_str(frame.engine))?;
     Reflect::set(&obj, &"renderMs".into(), &JsValue::from(frame.render_ms))?;
+    let warnings = Array::new_with_length(frame.warnings.len() as u32);
+    for (i, w) in frame.warnings.iter().enumerate() {
+        warnings.set(i as u32, JsValue::from_str(w));
+    }
+    Reflect::set(&obj, &"warnings".into(), &warnings.into())?;
 
     let hist = Object::new();
     Reflect::set(&hist, &"r".into(), &u32_vec_to_js(&frame.histogram.r))?;

@@ -9,6 +9,8 @@ repository = "https://github.com/pch/rawmakase"
 
 [dependencies]
 rawmakase-extension-protocol = { path = "../../crates/rawmakase-extension-protocol", version = "0.1.0" }
+# Pure CPU WASM filter validation & contract runner (zero naga/wgpu/engine deps).
+rawmakase-filter-kernel = { path = "../../crates/rawmakase-filter-kernel", version = "0.1.0" }
 # Packages are written in the format the host reads, and `dev` registers a
 # folder in extensions.json through the host's one writer of it.
 rawmakase-extensions = { path = "../../crates/rawmakase-extensions", version = "0.1.0" }

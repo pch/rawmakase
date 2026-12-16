@@ -516,6 +516,18 @@ pub enum Outcome {
 }
 
 /// A batch ready to run: its photos, where each goes, and the settings it shares.
+/// Callback that resolves a photo's recipe into engine-ready extension filters.
+#[derive(Clone)]
+pub struct FilterResolver(
+    pub Arc<dyn Fn(&Recipe) -> crate::develop::filters::ResolvedFilters + Send + Sync>,
+);
+
+impl std::fmt::Debug for FilterResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FilterResolver(..)")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Batch {
     pub photos: Vec<BatchPhoto>,
@@ -543,6 +555,8 @@ pub struct Batch {
     /// Where the program records the temporary files the batch writes, to
     /// delete those left as it ends.
     pub in_flight: super::InFlight,
+    /// Optional resolver for extension filters attached to each photo's recipe.
+    pub filter_resolver: Option<FilterResolver>,
 }
 
 /// How far a batch is: `done` photos of `total`, and how far the current one is.
@@ -994,6 +1008,16 @@ fn render<'a>(
     {
         notes.push(issue.message().into());
     }
+    let filters = Arc::new(match &batch.filter_resolver {
+        Some(resolve) => (resolve.0)(&recipe),
+        None => {
+            anyhow::ensure!(
+                !recipe.has_active_filters(),
+                "Export requires a filter resolver for active extension filters"
+            );
+            crate::develop::filters::ResolvedFilters::none()
+        }
+    });
     let prepared = job::prepare_with_backend(
         &job::Photo {
             image,
@@ -1007,6 +1031,7 @@ fn render<'a>(
             lenses: batch.lenses.clone(),
             ai: batch.ai.clone(),
             file,
+            filters,
         },
         preset,
         &batch.settings,
@@ -1016,6 +1041,13 @@ fn render<'a>(
         &|p| progress(p * 0.9),
     )?;
     notes.extend(prepared.notice.clone());
+    notes.extend(
+        prepared
+            .filter_notices
+            .iter()
+            .filter(|n| n.kind != crate::develop::filters::FilterNoticeKind::DisabledExtension)
+            .map(|n| n.message.clone()),
+    );
     Ok((prepared, notes, admitted))
 }
 

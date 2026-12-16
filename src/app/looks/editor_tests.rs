@@ -563,6 +563,7 @@ fn rendered(e: &mut Editor, ctx: &egui::Context, width: f32, failed: &[&str], mi
         profiles: &e.core.document.profiles,
         lensfun: &none,
         monitor: None,
+        filter_host: None,
         edge,
     };
     let open = |s: &super::Section| {
@@ -590,7 +591,7 @@ fn rendered(e: &mut Editor, ctx: &egui::Context, width: f32, failed: &[&str], mi
             (t.key.clone(), result)
         })
         .collect();
-    let inputs = super::look_inputs(&e.core.document, &none, e.view.display_profile());
+    let inputs = super::look_inputs(&e.core.document, &none, e.view.display_profile(), None);
     e.core
         .look_thumbnails
         .show_for_test(&inputs.unwrap(), edge, tiles);

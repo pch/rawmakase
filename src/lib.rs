@@ -81,6 +81,7 @@ pub mod app;
 pub mod catalog_command;
 pub mod comparison;
 pub mod denoise_command;
+pub mod filter_test_command;
 pub mod merge_command;
 pub mod pano_command;
 #[cfg(feature = "egui")]

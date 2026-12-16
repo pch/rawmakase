@@ -52,12 +52,19 @@ pub const MASK_INVERT_AFTER_SCHEMA: u32 = 17;
 /// envelope; earlier 0.12.x builds preserve `film_dust` in `Recipe::unknown`
 /// and render the scan untreated.
 pub const FILM_DUST_SCHEMA: u32 = 18;
+/// The version a recipe holding global or masked extension filters, or the
+/// Filters panel switched off, is written as: releases before extension filters
+/// read up to [`FILM_DUST_SCHEMA`] and refuse it rather than render without the
+/// filters.
+pub const EXTENSION_FILTERS_SCHEMA: u32 = 19;
 /// The newest version this release reads.
-pub const NEWEST: u32 = FILM_DUST_SCHEMA;
+pub const NEWEST: u32 = EXTENSION_FILTERS_SCHEMA;
 
 /// The version to save `recipe` as: the newest any of its settings needs.
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
-    if recipe.uses_film_dust() {
+    if recipe.uses_extension_filters() {
+        EXTENSION_FILTERS_SCHEMA
+    } else if recipe.uses_film_dust() {
         FILM_DUST_SCHEMA
     } else if recipe.uses_mask_invert_after() {
         MASK_INVERT_AFTER_SCHEMA
@@ -245,11 +252,11 @@ mod tests {
             assert!(v["recipe"].get("engine").is_none(), "{version}");
             assert_eq!(v["recipe"]["exposure"], 0.5);
         }
-        for version in [12, 13, 14, 15, 16, 17, 18] {
+        for version in [12, 13, 14, 15, 16, 17, 18, 19] {
             let mut v = serde_json::json!({"schema": version, "pipeline": version, "recipe": {}});
             assert!(super::migrate_recipe(&mut v).is_ok());
         }
-        let mut v = serde_json::json!({"schema": 19, "pipeline": 19, "recipe": {}});
+        let mut v = serde_json::json!({"schema": 20, "pipeline": 20, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
         let mut v = serde_json::json!({"schema": 5, "pipeline": 6, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
@@ -720,5 +727,70 @@ mod tests {
         let read: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
         assert_eq!(read.film_dust, r.film_dust);
         const { assert!(super::FILM_DUST_SCHEMA > super::MASK_INVERT_AFTER_SCHEMA) };
+    }
+
+    #[test]
+    fn extension_filters_and_panel_off_are_saved_as_schema_19() {
+        use crate::model::filters::{FilterInstance, FilterStage};
+        use crate::model::masks::MaskGroup;
+        use crate::model::panels::{Panel, PanelState};
+        use crate::model::recipe::Recipe;
+
+        let sample = || FilterInstance {
+            instance_id: "f-1".into(),
+            extension_id: "dev.jane.optics".into(),
+            filter_id: "film-grain".into(),
+            enabled: true,
+            stage: FilterStage::Finish,
+            params_version: 1,
+            seed: 9,
+            params: Default::default(),
+        };
+
+        // Default recipe stays schema 11 and omits "filters".
+        let base = Recipe::default();
+        assert_eq!(super::schema_for(&base), super::SCHEMA);
+        assert!(
+            serde_json::to_value(&base)
+                .unwrap()
+                .get("filters")
+                .is_none()
+        );
+
+        // Global filter -> schema 19, refused by schema-18 readers.
+        let mut r = Recipe::default();
+        r.filters.push(sample());
+        assert_eq!(super::schema_for(&r), super::EXTENSION_FILTERS_SCHEMA);
+        let saved = serde_json::json!({
+            "schema": super::schema_for(&r),
+            "pipeline": super::schema_for(&r),
+            "recipe": r,
+        });
+        assert!(!super::reads(&saved, super::FILM_DUST_SCHEMA));
+        assert!(super::reads(&saved, super::NEWEST));
+        let back: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
+        assert_eq!(back.filters, r.filters);
+
+        // Masked filter -> schema 19.
+        let mut r_mask = Recipe::default();
+        r_mask.masks.push(MaskGroup {
+            filters: vec![sample()],
+            ..Default::default()
+        });
+        assert_eq!(super::schema_for(&r_mask), super::EXTENSION_FILTERS_SCHEMA);
+
+        // Panel::ExtensionFilters == Off -> schema 19, reset to On on removing last global filter.
+        let mut r_panel = Recipe::default();
+        r_panel.filters.push(sample());
+        r_panel.panels.set(Panel::ExtensionFilters, PanelState::Off);
+        assert_eq!(super::schema_for(&r_panel), super::EXTENSION_FILTERS_SCHEMA);
+        r_panel.remove_global_filter(0);
+        assert_eq!(
+            r_panel.panels.state(Panel::ExtensionFilters),
+            PanelState::On
+        );
+        assert_eq!(super::schema_for(&r_panel), super::SCHEMA);
+
+        const { assert!(super::EXTENSION_FILTERS_SCHEMA > super::FILM_DUST_SCHEMA) };
     }
 }

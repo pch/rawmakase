@@ -583,6 +583,9 @@ impl Processor {
             if let Some(ll) = &mut self.local_laplacian {
                 ll.clear_buffers();
             }
+            if let Some(f) = &mut self.filters {
+                f.release_buffers();
+            }
             self.poll_release();
         }
     }

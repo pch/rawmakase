@@ -411,6 +411,79 @@ pub(in crate::app) fn section_is_open(ui: &egui::Ui, key: &str) -> bool {
 pub(in crate::app) fn set_section_open(ui: &egui::Ui, key: &str, open: bool) {
     set_open(ui, key, open);
 }
+/// Whether a section whose default depends on content (`default_open`) is
+/// currently expanded. Explicit user toggles win over `default_open`.
+pub(in crate::app) fn section_is_open_or(ui: &egui::Ui, key: &str, default_open: bool) -> bool {
+    ui.ctx().data(|d| {
+        if d.get_temp::<std::collections::BTreeSet<String>>(expanded_sections_id())
+            .is_some_and(|set| set.contains(key))
+        {
+            return true;
+        }
+        if d.get_temp::<std::collections::BTreeSet<String>>(collapsed_sections_id())
+            .is_some_and(|set| set.contains(key))
+        {
+            return false;
+        }
+        default_open
+    })
+}
+/// Explicitly opens or closes a dynamic-default section (paired with
+/// [`section_is_open_or`]), updating the corresponding set and clearing the
+/// opposite one without creating empty sets.
+pub(in crate::app) fn set_section_open_explicit(ui: &egui::Ui, key: &str, open: bool) {
+    ui.ctx().data_mut(|d| {
+        if open {
+            d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(expanded_sections_id())
+                .insert(key.to_string());
+            if d.get_temp::<std::collections::BTreeSet<String>>(collapsed_sections_id())
+                .is_some_and(|set| set.contains(key))
+            {
+                d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
+                    collapsed_sections_id(),
+                )
+                .remove(key);
+            }
+        } else {
+            d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(collapsed_sections_id())
+                .insert(key.to_string());
+            if d.get_temp::<std::collections::BTreeSet<String>>(expanded_sections_id())
+                .is_some_and(|set| set.contains(key))
+            {
+                d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
+                    expanded_sections_id(),
+                )
+                .remove(key);
+            }
+        }
+    });
+}
+/// Removes `key` from [`collapsed_sections_id`] without inserting it into
+/// [`expanded_sections_id`], letting a dynamic-default section fall back to
+/// its content-driven default.
+pub(in crate::app) fn clear_section_collapsed(ui: &egui::Ui, key: &str) {
+    ui.ctx().data_mut(|d| {
+        if d.get_temp::<std::collections::BTreeSet<String>>(collapsed_sections_id())
+            .is_some_and(|set| set.contains(key))
+        {
+            d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(collapsed_sections_id())
+                .remove(key);
+        }
+    });
+}
+/// Removes `key` from [`expanded_sections_id`] without inserting it into
+/// [`collapsed_sections_id`], letting a dynamic-default section fall back to
+/// its content-driven default.
+pub(in crate::app) fn clear_section_expanded(ui: &egui::Ui, key: &str) {
+    ui.ctx().data_mut(|d| {
+        if d.get_temp::<std::collections::BTreeSet<String>>(expanded_sections_id())
+            .is_some_and(|set| set.contains(key))
+        {
+            d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(expanded_sections_id())
+                .remove(key);
+        }
+    });
+}
 /// Whether the UI is currently inside a [`SectionSide`].
 pub(in crate::app) fn in_section_side(ui: &egui::Ui) -> bool {
     current_group(ui).is_some()

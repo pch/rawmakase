@@ -435,6 +435,85 @@ fn shots_mask_panel() {
             h.run_steps(4);
         },
     );
+
+    // Mask drawer with a mask-scoped filter extension enabled: Filters sits
+    // directly above Tone, collapsed by default with a `+` button when empty,
+    // and open automatically when the mask has filters.
+    let skin_descriptor = || {
+        use crate::app::extensions::filters::{FilterDescriptor, FilterExtensionState};
+        use rawmakase_extensions::protocol::manifest::{
+            Filter, FilterParam, FilterParamControl, FilterPassKind, FilterScope,
+            FilterStage as ManifestStage, MaskBlend as ManifestMaskBlend,
+        };
+        FilterDescriptor {
+            extension_id: "dev.jane.portrait".into(),
+            extension_name: "Portrait Tools".into(),
+            state: FilterExtensionState::Enabled,
+            compile_error: None,
+            spec: Filter {
+                id: "even-skin".into(),
+                name: "Even Skin Tone".into(),
+                description: None,
+                stage: ManifestStage::Finish,
+                scope: FilterScope::Mask,
+                mask_blend: Some(ManifestMaskBlend::Auto),
+                hdr: false,
+                params_version: 1,
+                kind: Some(FilterPassKind::Point),
+                reach: None,
+                entry: None,
+                gpu: "filters/skin.wgsl".into(),
+                cpu: "filters/skin.wasm".into(),
+                buffers: Vec::new(),
+                passes: Vec::new(),
+                params: vec![
+                    FilterParam {
+                        id: "amount".into(),
+                        name: "Evenness".into(),
+                        control: FilterParamControl::Slider([0.0, 100.0]),
+                        default: serde_json::json!(45.0),
+                        step: Some(1.0),
+                        unit: Some("%".into()),
+                        centred: false,
+                        section: None,
+                        visible_when: None,
+                        help: None,
+                    },
+                    FilterParam {
+                        id: "preserve".into(),
+                        name: "Preserve Texture".into(),
+                        control: FilterParamControl::Toggle,
+                        default: serde_json::json!(true),
+                        step: None,
+                        unit: None,
+                        centred: false,
+                        section: None,
+                        visible_when: None,
+                        help: None,
+                    },
+                ],
+            },
+        }
+    };
+    drawer("mask-panel-filters-empty", 760., move |e| {
+        e.core
+            .extensions
+            .filters
+            .register_for_test(skin_descriptor(), None);
+        e.core.document.edit.setup_mut().masks = vec![group("Face", vec![radial()])];
+        e.select_mask(Some(0), Some(0));
+    });
+    drawer("mask-panel-filters-active", 900., move |e| {
+        let skin = skin_descriptor();
+        e.core
+            .extensions
+            .filters
+            .register_for_test(skin.clone(), None);
+        let mut face = group("Face", vec![radial()]);
+        crate::app::extensions::filters::add_mask_filter(&mut face, &skin).unwrap();
+        e.core.document.edit.setup_mut().masks = vec![face];
+        e.select_mask(Some(0), Some(0));
+    });
 }
 
 #[test]

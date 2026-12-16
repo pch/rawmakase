@@ -91,6 +91,7 @@ pub(in crate::app) mod command_input;
 pub(in crate::app) use rawmakase_app::app::extensions::destinations;
 use rawmakase_app::app::extensions::devices;
 mod editor;
+pub(in crate::app) use rawmakase_app::app::extensions::filters;
 pub(in crate::app) use rawmakase_app::app::extensions::host;
 pub(in crate::app) use rawmakase_app::app::extensions::mask_generator;
 #[cfg(test)]
@@ -111,9 +112,9 @@ pub(in crate::app) mod viewer_input;
 pub(in crate::app) use destinations::{Destination, option_values};
 pub(in crate::app) use devices::Devices;
 pub(in crate::app) use host::*;
-#[cfg(test)]
-pub(in crate::app) use page::AVAILABLE;
 pub(in crate::app) use page::Page;
 pub(in crate::app) use page::Section;
+#[cfg(test)]
+pub(in crate::app) use page::{AVAILABLE, Offered};
 pub(in crate::app) use page::{FormOf, SettingForm, same_value, setting_help, setting_shown};
 pub(crate) use types::{Done, PathTarget};

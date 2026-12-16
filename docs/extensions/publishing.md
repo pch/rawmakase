@@ -13,34 +13,40 @@ cargo install --locked --git https://github.com/pch/rawmakase cargo-rawmakase
 ```sh
 cargo rawmakase new my-looks --id dev.me.my-looks
 cargo rawmakase new my-dial --id dev.me.my-dial --template control-adapter
+cargo rawmakase new my-grain --id dev.me.my-grain --template filter
 ```
 
 `new` writes a crate with `Cargo.toml` (depending on the SDK,
 `rawmakase-extension`, from this repository), `rawmakase-extension.toml` and
-`src/main.rs`. The `command` template has one command, placed in the
-extension's menu, that reads the selection and says how many photos it holds,
-with a test against the SDK's mock host. The `control-adapter` template starts
-a device thread that reports a connection and turns Exposure. `--rawmakase`
-sets the supported range (the current minor version by default). There is no
-mask generator, source or export destination template yet: start from
-`command`, set `api = 2` (a mask generator), `api = 3` and
-`start = "with-app"` (a source) or `api = 4` (an export destination), and
-follow the examples in `extensions/example/src/masks.rs`,
+`src/main.rs` (or `src/lib.rs` and `filters/*.wgsl` for `--template filter`).
+The `command` template has one command, placed in the extension's menu, that
+reads the selection and says how many photos it holds, with a test against the
+SDK's mock host. The `control-adapter` template starts a device thread that
+reports a connection and turns Exposure. The `filter` template scaffolds an
+`api = 5` `[[filter]]` extension with matching Rust WASM and WGSL kernels
+([filter guide](filters.md)). `--rawmakase` sets the supported range (the
+current minor version by default). There is no mask generator, source or export
+destination template yet: start from `command`, set `api = 2` (a mask
+generator), `api = 3` and `start = "with-app"` (a source) or `api = 4` (an
+export destination), and follow the examples in `extensions/example/src/masks.rs`,
 `extensions/example/src/sources.rs` and
-`extensions/example/src/destinations.rs`. The other templates the design names
-(filter, importer) come with their contributions.
+`extensions/example/src/destinations.rs`.
 
 ## Build and try
 
-- `cargo rawmakase build` is `cargo build --release`, passing on any
-  arguments after it.
-- `cargo test` runs the extension's tests: `rawmakase_extension::mock::MockHost`
-  serves the extension on a thread, sends it requests and events, answers its
-  requests with a function of yours, and records what it sent.
-- `cargo rawmakase dev [--data-dir <dir>]` builds a debug program, lays it out
-  under `target/rawmakase-dev/` as the package would unpack, and registers
-  that folder in `extensions.json` as a developer extension. Run it again after
-  a change.
+- `cargo rawmakase build [--strict]` builds the release binary (`cargo build --release`)
+  and, for manifests declaring `[[filter]]`, compiles the `wasm32-unknown-unknown`
+  kernel (`+simd128`), validates the WASM ABI directly, and validates WGSL via
+  `rawmakase extensions test-filter --validate-only` when `rawmakase` is on `PATH`.
+- `cargo rawmakase test [--cpu-only]` runs unit tests (`rawmakase_extension::mock::MockHost`
+  for programs), runs CPU WASM determinism and finiteness checks for `[[filter]]`
+  entries, and delegates full WGSL AST validation and GPU-vs-CPU parity to
+  `rawmakase extensions test-filter <dir>`.
+- `cargo rawmakase dev [--data-dir <dir>]` builds a debug program (or filter
+  WASM), lays it out under `target/rawmakase-dev/` as the package would unpack
+  (including `filter.gpu` and `filter.cpu`), and registers that folder in
+  `extensions.json` as a developer extension. Run it again after a change;
+  RAWmakase reloads modified filter `.wgsl` and `.wasm` files live in developer mode.
 
 ## Package
 

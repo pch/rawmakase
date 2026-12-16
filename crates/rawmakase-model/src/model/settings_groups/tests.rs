@@ -134,6 +134,16 @@ fn everything_changed() -> Recipe {
         ..crate::model::negative::NegativeConversion::new(crate::model::negative::FilmType::Colour)
     });
     r.infrared_dust = crate::model::infrared_dust::InfraredDust::new(true, 70.);
+    r.filters.push(crate::model::filters::FilterInstance {
+        instance_id: "f-test".into(),
+        extension_id: "dev.jane.optics".into(),
+        filter_id: "film-grain".into(),
+        enabled: true,
+        stage: crate::model::filters::FilterStage::Finish,
+        params_version: 1,
+        seed: 7,
+        params: BTreeMap::from([("amount".into(), Value::from(25.0))]),
+    });
     r.film_dust = crate::model::film_dust::FilmDust {
         enabled: true,
         sensitivity: 60.,
@@ -405,6 +415,40 @@ fn profile_and_white_balance_are_resolved_for_the_target_camera() {
         "{:?}",
         out.notes
     );
+}
+
+#[test]
+fn rendered_target_keeps_embedded_profile_when_syncing_from_none_profile() {
+    let rendered = Metadata {
+        source: crate::camera_data::Source::Rendered,
+        ..Default::default()
+    };
+    let source = Recipe {
+        profile: None,
+        profile_amount: 0.5,
+        exposure: 0.5,
+        ..Default::default()
+    };
+    let mut to = Recipe::for_new_rendered(&rendered);
+    to.profile_amount = 1.2;
+    assert!(
+        to.profile.is_some(),
+        "for_new_rendered must seed an embedded profile"
+    );
+    let out = transfer(
+        from(&source, &rendered),
+        &to,
+        &GroupSelection::default(),
+        Target {
+            metadata: &rendered,
+            profiles: &[],
+        },
+        &crate::lens::lensfun::installed::Handle::none(),
+    );
+    assert_eq!(out.recipe.profile, to.profile);
+    assert_eq!(out.recipe.profile_amount, 1.2);
+    assert_eq!(out.recipe.exposure, 0.5);
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
 }
 
 #[test]
@@ -1786,4 +1830,45 @@ fn needs_target_metadata_and_profiles_match_transfer() {
             assert_eq!(with, without, "{group:?} depended on target profiles");
         }
     }
+}
+
+#[test]
+fn exposure_only_edit_with_masked_filter_does_not_mark_masking_changed() {
+    use crate::model::filters::{FilterInstance, FilterStage};
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskOp, MaskShape};
+
+    let mut before = Recipe::default();
+    before.masks.push(MaskGroup {
+        name: "Skin".into(),
+        components: vec![MaskComponent {
+            op: MaskOp::Add,
+            invert: false,
+            invert_after: false,
+            opacity: 1.0,
+            shape: MaskShape::Linear {
+                from: [0.0, 0.5],
+                to: [1.0, 0.5],
+            },
+        }],
+        filters: vec![FilterInstance {
+            instance_id: "mask-f-1".into(),
+            extension_id: "dev.test.skin".into(),
+            filter_id: "even-tone".into(),
+            enabled: true,
+            stage: FilterStage::Display,
+            params_version: 1,
+            seed: 42,
+            params: Default::default(),
+        }],
+        ..Default::default()
+    });
+    let mut after = before.clone();
+    after.exposure = 0.5;
+
+    let changed = GroupSelection::all().changed(&before, &after);
+    assert!(changed.contains(SettingGroup::Exposure));
+    assert!(
+        !changed.contains(SettingGroup::Masking),
+        "Exposure-only edit must not mark Masking changed when masked filters are unchanged"
+    );
 }

@@ -131,6 +131,7 @@ impl Photo {
             lensfun: &NO_LENSFUN,
             monitor: None,
             library: Some(&self.library),
+            filter_host: None,
             photo: (Some(self.path.clone()), None),
         }
     }

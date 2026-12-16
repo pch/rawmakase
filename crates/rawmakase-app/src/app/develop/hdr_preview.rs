@@ -99,6 +99,8 @@ pub struct Key {
     headroom: i32,
     /// What an overlay slot draws of the master; `None` for master slots.
     marks: Option<crate::develop::HdrMarks>,
+    /// Resolved extension filters captured for this HDR preview request.
+    filters: Arc<crate::develop::filters::ResolvedFilters>,
 }
 impl Key {
     pub fn new(
@@ -115,7 +117,13 @@ impl Key {
             part,
             headroom: (headroom.log2() * 10.).round() as i32,
             marks: None,
+            filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
         }
+    }
+    /// Attaches resolved extension filters to this key.
+    pub fn with_filters(mut self, filters: Arc<crate::develop::filters::ResolvedFilters>) -> Self {
+        self.filters = filters;
+        self
     }
     /// This key for an overlay slot drawing `marks`, with its headroom quantized to
     /// the key's tenth-of-a-stop headroom.
@@ -147,6 +155,7 @@ impl PartialEq for Key {
             && self.part == other.part
             && self.headroom == other.headroom
             && self.marks == other.marks
+            && self.filters.cache_key() == other.filters.cache_key()
     }
 }
 
@@ -444,7 +453,14 @@ fn render(job: &Job) -> anyhow::Result<Done> {
             Part::Whole(edge) => Err(edge),
             Part::Region(region) => Ok(region),
         };
-        let master = crate::develop::threshold_master(&job.image, &recipe, ai, part, cancel)?;
+        let (master, _notices) = crate::develop::threshold_master_with_filters(
+            &job.image,
+            &recipe,
+            ai,
+            part,
+            &key.filters,
+            cancel,
+        )?;
         let rgba = match key.marks {
             Some(m) => marks(&master.pixels, m, key.recipe.hdr.peak()),
             None => vec![0; master.pixels.len() * 4],
@@ -457,13 +473,23 @@ fn render(job: &Job) -> anyhow::Result<Done> {
             master: Master::default(),
         });
     }
-    let master = match key.part {
-        Part::Whole(edge) => {
-            crate::develop::render_hdr_preview(&job.image, &recipe, ai, edge, cancel)?
-        }
-        Part::Region(region) => {
-            crate::develop::render_hdr_region(&job.image, &recipe, ai, region, cancel)?
-        }
+    let (master, _notices) = match key.part {
+        Part::Whole(edge) => crate::develop::render_hdr_preview_with_filters(
+            &job.image,
+            &recipe,
+            ai,
+            edge,
+            &key.filters,
+            cancel,
+        )?,
+        Part::Region(region) => crate::develop::render_hdr_region_with_filters(
+            &job.image,
+            &recipe,
+            ai,
+            region,
+            &key.filters,
+            cancel,
+        )?,
     };
     Ok(Done {
         key: key.clone(),

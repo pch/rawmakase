@@ -381,10 +381,26 @@ pub fn check_updates(store: &Store, fetch: &dyn Fetch, app: &semver::Version) ->
             if offer.manifest.extension.version <= current.extension.version {
                 return Ok(None);
             }
+            let more_access = match (current.program.is_some(), offer.manifest.program.is_some()) {
+                (true, true) => offer.manifest.access.more_than(&current.access),
+                (false, true) => {
+                    // A filter-only extension had no executable `[program]`, so any
+                    // `[access]` flags declared in v1 were inert and never shown to the
+                    // user. Diff against `Access::default()` so every newly-active
+                    // program permission is flagged alongside the new program itself.
+                    let mut added = offer
+                        .manifest
+                        .access
+                        .more_than(&rawmakase_extension_protocol::manifest::Access::default());
+                    added.insert(0, "an external program (runs with your permissions)".into());
+                    added
+                }
+                (_, false) => Vec::new(),
+            };
             Ok(Some(Update {
                 id: id.clone(),
                 installed: current.extension.version.clone(),
-                more_access: offer.manifest.access.more_than(&current.access),
+                more_access,
                 offer,
             }))
         })();
@@ -600,6 +616,90 @@ mod tests {
         let asked = fetch.1.borrow().clone();
         assert_eq!(asked.len(), 2, "{asked:?}");
         assert!(asked[1].contains("/v2.0.0/"), "{asked:?}");
+    }
+
+    #[test]
+    fn updating_a_filter_only_extension_to_add_a_program_flags_more_access() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::new(data.path());
+        let app = semver::Version::new(0, 4, 0);
+        let target = crate::current_target();
+
+        // Install v1.0.0 as a filter-only extension (no `[program]`), even with
+        // pre-declared `[access]` flags that were inert while no program existed.
+        let filter_only_manifest = r#"[extension]
+id = "dev.test.tool"
+name = "Tool"
+version = "1.0.0"
+rawmakase = ">=0.1"
+api = 5
+
+[access]
+network = true
+
+[[filter]]
+id = "gain"
+name = "Gain"
+stage = "display"
+kind = "point"
+gpu = "filters/gain.wgsl"
+cpu = "filters/gain.wasm"
+"#;
+        let v1_path = data
+            .path()
+            .join(format!("dev.test.tool-1.0.0-{target}.rmext"));
+        package::write(
+            &v1_path,
+            &[
+                (
+                    "rawmakase-extension.toml".to_string(),
+                    filter_only_manifest.as_bytes().to_vec(),
+                ),
+                ("filters/gain.wgsl".to_string(), b"// wgsl\n".to_vec()),
+                ("filters/gain.wasm".to_string(), b"\0asm\x01\0\0\0".to_vec()),
+            ],
+            None,
+        )
+        .unwrap();
+        let source = Source::Github {
+            repository: "https://github.com/jane/tool".into(),
+        };
+        store.install(&v1_path, &source, &app).unwrap();
+
+        // v1.1.0 adds a `[program]` with `[access] network = true`: BOTH the new
+        // program and the newly-active network access must be flagged.
+        let base = "https://github.com/jane/tool/releases/download";
+        let listing = json!([
+            {
+                "tag_name": "v1.1.0",
+                "assets": [{
+                    "name": format!("dev.test.tool-1.1.0-{target}.rmext"),
+                    "browser_download_url": format!("{base}/v1.1.0/dev.test.tool-1.1.0-{target}.rmext"),
+                    "size": 100
+                }]
+            }
+        ]);
+        let mut table = HashMap::new();
+        table.insert(
+            "https://api.github.com/repos/jane/tool/releases?per_page=30".to_string(),
+            listing.to_string().into_bytes(),
+        );
+        table.insert(
+            format!("{base}/v1.1.0/dev.test.tool-1.1.0-{target}.rmext"),
+            package_bytes(data.path(), "1.1.0", ">=0.1", true),
+        );
+        let fetch = Table(table, Default::default());
+
+        let Checked { updates, failed } = check_updates(&store, &fetch, &app).unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(updates.len(), 1);
+        assert_eq!(
+            updates[0].more_access,
+            [
+                "an external program (runs with your permissions)",
+                "the network"
+            ]
+        );
     }
 
     #[test]

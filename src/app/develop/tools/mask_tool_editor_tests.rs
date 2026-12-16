@@ -5421,3 +5421,214 @@ fn turning_the_lights_down_or_clicking_done_hides_the_mask_palette() {
     );
     assert!(h.query_by_label("Dock Masks").is_none());
 }
+
+#[test]
+fn mask_filters_sit_above_tone_with_unified_header_quick_add_and_solo_mode() {
+    use crate::app::extensions::filters::{FilterDescriptor, FilterExtensionState};
+    use crate::app::ui::widgets::{SectionGroup, SectionSide};
+    use egui_kittest::kittest::Queryable;
+    use rawmakase_extensions::protocol::manifest::{
+        Filter, FilterParam, FilterParamControl, FilterPassKind, FilterScope,
+        FilterStage as ManifestStage, MaskBlend as ManifestMaskBlend,
+    };
+
+    let desc = FilterDescriptor {
+        extension_id: "dev.jane.portrait".into(),
+        extension_name: "Portrait Tools".into(),
+        state: FilterExtensionState::Enabled,
+        compile_error: None,
+        spec: Filter {
+            id: "even-skin".into(),
+            name: "Even Skin Tone".into(),
+            description: None,
+            stage: ManifestStage::Finish,
+            scope: FilterScope::Mask,
+            mask_blend: Some(ManifestMaskBlend::Auto),
+            hdr: false,
+            params_version: 1,
+            kind: Some(FilterPassKind::Point),
+            reach: None,
+            entry: None,
+            gpu: "filters/skin.wgsl".into(),
+            cpu: "filters/skin.wasm".into(),
+            buffers: Vec::new(),
+            passes: Vec::new(),
+            params: vec![FilterParam {
+                id: "amount".into(),
+                name: "Evenness".into(),
+                control: FilterParamControl::Slider([0.0, 100.0]),
+                default: serde_json::json!(45.0),
+                step: Some(1.0),
+                unit: Some("%".into()),
+                centred: false,
+                section: None,
+                visible_when: None,
+                help: None,
+            }],
+        },
+    };
+
+    let mut desc_opt = Some(desc);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::Vec2::new(320., 1100.))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            move |ui, editor: &mut Option<Editor>| {
+                let editor = editor.get_or_insert_with(|| {
+                    let mut e = Editor::with_context(ui.ctx(), None, Default::default(), None);
+                    e.core
+                        .extensions
+                        .filters
+                        .register_for_test(desc_opt.take().unwrap(), None);
+                    e.core.document.edit.setup_mut().masks =
+                        vec![brush_mask("Face"), brush_mask("Sky")];
+                    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+                    e.select_mask(Some(0), Some(0));
+                    e
+                });
+                let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                editor.mask_panel(ui);
+                editor.reconcile_view();
+            },
+            None,
+        );
+    h.run_steps(4);
+
+    // 1. Filters header sits directly above Tone and shares its left edge and height.
+    let filters_rect = h.get_by_label("Filters").rect();
+    let tone_rect = h.get_by_label("Tone").rect();
+    assert!(
+        filters_rect.bottom() < tone_rect.top(),
+        "Filters ({filters_rect:?}) must appear above Tone ({tone_rect:?})"
+    );
+    assert!(
+        (filters_rect.left() - tone_rect.left()).abs() < 0.5,
+        "Filters left edge ({}) must align with Tone ({})",
+        filters_rect.left(),
+        tone_rect.left()
+    );
+    assert!(
+        (filters_rect.height() - tone_rect.height()).abs() < 0.5,
+        "Filters height ({}) must match Tone ({})",
+        filters_rect.height(),
+        tone_rect.height()
+    );
+
+    // 2. When empty, Filters starts collapsed with the compact `+` Add Filter button
+    //    aligned to the right edge of the header row (no `+ Add Filter` body button yet).
+    assert!(h.query_by_label("+ Add Filter").is_none());
+    let add_rect = h.get_by_label("Add Filter").rect();
+    assert!(
+        (add_rect.center().y - filters_rect.center().y).abs() < 1.0,
+        "Header `+` button ({add_rect:?}) must be vertically centred in Filters header ({filters_rect:?})"
+    );
+    assert!(
+        (add_rect.right() - (tone_rect.right() - 2.0)).abs() < 1.0,
+        "Header `+` button right edge ({}) should align with the header's trailing slot ({})",
+        add_rect.right(),
+        tone_rect.right() - 2.0
+    );
+
+    // 3. Clicking the header `+` button and picking a filter adds it and auto-opens Filters
+    //    without pinning `"Mask: Filters"` into `expanded` for empty masks.
+    h.get_by_label("Add Filter").click();
+    h.run_steps(4);
+    h.get_by_label("Even Skin Tone  (Finish)").click();
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Evenness").is_some(),
+        "picking a filter from the collapsed header `+` menu must auto-open Filters"
+    );
+    assert!(
+        h.query_by_label("Reset Filters").is_some(),
+        "Reset Filters button must appear once a filter is added"
+    );
+
+    // 3b. Switching to a second empty mask keeps Filters collapsed with its `+` quick-add.
+    h.state_mut()
+        .as_mut()
+        .unwrap()
+        .select_mask(Some(1), Some(0));
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("+ Add Filter").is_none(),
+        "empty Mask 2 must still start with Filters collapsed after quick-add on Mask 1"
+    );
+    assert!(h.query_by_label("Add Filter").is_some());
+
+    // 3c. Enabling Solo Mode from Tone on empty Mask 2 must not pollute `collapsed` with
+    //     `"Mask: Filters"`, so switching back to filtered Mask 1 still shows Filters open
+    //     once Solo Mode is turned off.
+    let tone_pos = h.get_by_label("Tone").rect().center();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: tone_pos,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: tone_pos,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    h.get_by_label("Solo Mode").click();
+    h.run_steps(4);
+    // Turn Solo Mode back off before switching to Mask 1.
+    let tone_pos = h.get_by_label("Tone").rect().center();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: tone_pos,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: tone_pos,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    h.get_by_label("Solo Mode").click();
+    h.run_steps(4);
+
+    h.state_mut()
+        .as_mut()
+        .unwrap()
+        .select_mask(Some(0), Some(0));
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Evenness").is_some(),
+        "filtered Mask 1 must still open Filters after Solo Mode ran on empty Mask 2"
+    );
+
+    // 4. Solo Mode: right-clicking Filters -> Solo Mode collapses Tone, Color, Presence, Detail.
+    let filters_pos = h.get_by_label("Filters").rect().center();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: filters_pos,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: filters_pos,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    h.get_by_label("Solo Mode").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Evenness").is_some());
+    assert!(h.query_by_label("Exposure").is_none());
+
+    // 5. Opening Tone in Solo Mode collapses Filters.
+    h.get_by_label("Tone").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Exposure").is_some());
+    assert!(
+        h.query_by_label("Evenness").is_none(),
+        "opening Tone in Solo Mode must collapse Filters"
+    );
+}

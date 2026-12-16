@@ -663,6 +663,7 @@ fn panel_switch_step(before: &Recipe, after: &Recipe) -> Step {
         Panel::SpotRemoval => "Spot Removal",
         Panel::RedEye => "Red Eye",
         Panel::Masks => "Masks",
+        Panel::ExtensionFilters => "Filters",
     };
     let value = match after.panels.state(panel) {
         PanelState::On => "Yes",

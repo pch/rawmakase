@@ -310,6 +310,7 @@ pub enum Event {
         scope: Option<ScopeFrame>,
         stage: RenderStage,
         status: String,
+        filter_notices: Vec<crate::develop::filters::FilterNotice>,
     },
     /// The whole photo's histogram, for a render that showed a 100% region, and
     /// its frame for the vectorscope when the job asked.
@@ -467,6 +468,7 @@ pub fn renderer_with_backend(
                     scope,
                     stage,
                     status,
+                    filter_notices,
                 } => Event::Rendered {
                     id,
                     pane,
@@ -477,6 +479,7 @@ pub fn renderer_with_backend(
                     scope,
                     stage,
                     status,
+                    filter_notices,
                 },
                 renderer::RenderEvent::Histogram {
                     id,

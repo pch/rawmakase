@@ -1903,6 +1903,7 @@ fn shaders_are_valid_wgsl() {
         hdr: false,
         output_space: crate::color::OutputSpace::Srgb,
         judged: false,
+        linear_rec2020: false,
         kept_read: true,
         look: false,
         enh: false,
@@ -1918,7 +1919,13 @@ fn shaders_are_valid_wgsl() {
         judged: true,
         ..super::develop::Variant::FULL
     };
-    let modules: [(&str, String, &[&str]); 8] = [
+    let linear_rec2020 = super::develop::Variant {
+        linear_rec2020: true,
+        kept_read: true,
+        tex_lut: true,
+        ..super::develop::Variant::FULL
+    };
+    let modules: [(&str, String, &[&str]); 10] = [
         (
             "develop.wgsl",
             prelude.clone()
@@ -1929,6 +1936,11 @@ fn shaders_are_valid_wgsl() {
         (
             "develop.wgsl, dual judged variant",
             prelude.clone() + &dual.constants() + include_str!("develop.wgsl"),
+            &["develop"],
+        ),
+        (
+            "develop.wgsl, linear Rec.2020 display filter variant",
+            prelude.clone() + &linear_rec2020.constants() + include_str!("develop.wgsl"),
             &["develop"],
         ),
         (
@@ -1959,12 +1971,30 @@ fn shaders_are_valid_wgsl() {
         (
             "present.wgsl",
             crate::develop::effects::PostCropVignette::wgsl_tone() + include_str!("present.wgsl"),
-            &["blur_horizontal", "sharpen", "present", "judge_only"],
+            &[
+                "blur_horizontal",
+                "sharpen",
+                "present",
+                "judge_only",
+                "spatial_only",
+            ],
         ),
         (
             "reduce.wgsl",
             include_str!("reduce.wgsl").into(),
             &["reduce"],
+        ),
+        (
+            "filter_bridge.wgsl",
+            include_str!("filter_bridge.wgsl").into(),
+            &[
+                "rgb3_to_rgba4",
+                "rgba4_to_rgb3",
+                "downsample_rgba",
+                "upsample_rgba",
+                "extract_mask",
+                "mask_auto_blend",
+            ],
         ),
     ];
     for (name, source, entries) in modules {
@@ -3181,7 +3211,9 @@ fn gpu_develop_matches_cpu_hdr_master() -> Result<()> {
     let cancel = AtomicBool::new(false);
     let source = Source::new(&image);
     for (i, recipe) in hdr_recipes(&image).iter().enumerate() {
-        let params = pixel_params_hdr(source, recipe).expect("the GPU port covers this master");
+        let empty = crate::develop::filters::ResolvedFilters::none();
+        let params =
+            pixel_params_hdr(source, recipe, &empty).expect("the GPU port covers this master");
         let expected = develop_samples(source, recipe, &samples, Cancel::new(&cancel), None)?;
         let actual = gpu.develop(&samples, &params, Cancel::new(&cancel))?;
         let top = expected
@@ -3230,7 +3262,8 @@ fn gpu_develop_matches_cpu_hdr_master() -> Result<()> {
             ..base.clone()
         };
         let master = converted.resolved_hdr(&image.metadata).into_owned();
-        assert!(pixel_params_hdr(source, &master).is_none(), "{hdr}");
+        let empty = crate::develop::filters::ResolvedFilters::none();
+        assert!(pixel_params_hdr(source, &master, &empty).is_none(), "{hdr}");
         let sdr = converted.resolved(&image.metadata).into_owned();
         assert_eq!(
             crate::develop::pipeline::pixel_params::pixel_params(source, &sdr).is_some(),
@@ -7180,8 +7213,9 @@ fn mask_weights_packed_caches_and_shares_across_delta_updates() {
     let p1 = w1.packed();
     let p2 = w1.packed();
     assert!(Arc::ptr_eq(&p1, &p2), "second packed() call reuses Arc");
+    let empty = crate::develop::filters::ResolvedFilters::none();
     let updated = [group(1.25), group(-0.5)];
-    let w2 = w1.with_deltas(&updated);
+    let w2 = w1.with_deltas(&updated, &empty).unwrap();
     let p3 = w2.packed();
     assert!(
         Arc::ptr_eq(&p1, &p3),
@@ -7254,11 +7288,13 @@ fn non_wb_masks_keep_s1_color_cache_while_wb_masks_clear_it() {
     });
     let mut params = pixel_params(Source::new(&image), &exposure_mask).expect("supported");
     params.color = Some(color_recipe(&exposure_mask));
+    let empty = crate::develop::filters::ResolvedFilters::none();
     let weights = MaskWeights::new(
         vec![[0f32; 18]],
         Arc::new(vec![128u8; (image.width * image.height) as usize]),
     )
-    .with_deltas(&exposure_mask.masks);
+    .with_deltas(&exposure_mask.masks, &empty)
+    .unwrap();
     assert!(params.set_masks(Source::new(&image), &exposure_mask, Some(&weights)));
     assert!(
         params.color.is_some(),
@@ -7271,7 +7307,7 @@ fn non_wb_masks_keep_s1_color_cache_while_wb_masks_clear_it() {
     });
     let mut wb_params = pixel_params(Source::new(&image), &wb_mask).expect("supported");
     wb_params.color = Some(color_recipe(&wb_mask));
-    let wb_weights = weights.with_deltas(&wb_mask.masks);
+    let wb_weights = weights.with_deltas(&wb_mask.masks, &empty).unwrap();
     assert!(wb_params.set_masks(Source::new(&image), &wb_mask, Some(&wb_weights)));
     assert!(
         wb_params.color.is_none(),

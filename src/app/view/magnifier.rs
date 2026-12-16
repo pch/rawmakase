@@ -1774,6 +1774,7 @@ struct MagnifierJob {
     region: [u32; 4],
     monitor: Option<PathBuf>,
     clipping: ClipOverlay,
+    filters_gen: u64,
 }
 impl PartialEq for MagnifierJob {
     fn eq(&self, other: &Self) -> bool {
@@ -1784,6 +1785,7 @@ impl PartialEq for MagnifierJob {
             && self.region == other.region
             && self.monitor == other.monitor
             && self.clipping == other.clipping
+            && self.filters_gen == other.filters_gen
     }
 }
 
@@ -3960,6 +3962,7 @@ impl Editor {
         } else {
             self.measure_crop(&recipe)
         };
+        let filters_gen = self.core.extensions.filters.generation();
         let job = MagnifierJob {
             image,
             recipe,
@@ -3968,6 +3971,7 @@ impl Editor {
             region,
             monitor: self.view.display_profile(),
             clipping: self.view.clipping.overlay(),
+            filters_gen,
         };
         // A GPU render is presented with the sampler of its level's side of
         // 1×, so crossing it renders again, though the region is the same
@@ -3979,6 +3983,7 @@ impl Editor {
         {
             return;
         }
+        let filters = self.core.extensions.filters.resolve(&job.recipe);
         let magnifier = self.magnifier_preview_mut(pane);
         // Switching a lane to another pane or another photo drops the previous
         // sharp texture so the lens falls back to the new photo's fitted preview
@@ -4015,6 +4020,7 @@ impl Editor {
             ai: job.ai,
             hdr: None,
             measure_crop: job.measure_crop,
+            filters,
         });
     }
     /// A magnifier render arrived for `pane`. Its texels are image pixels, each

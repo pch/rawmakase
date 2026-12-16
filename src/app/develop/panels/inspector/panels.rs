@@ -8,6 +8,7 @@ pub(super) mod calibration;
 pub(super) mod color_grading;
 pub(super) mod detail;
 pub(super) mod effects;
+pub(super) mod filters;
 pub(super) mod lens_corrections;
 pub(super) mod mixer;
 pub(super) mod negative;
@@ -86,6 +87,7 @@ pub(super) struct Requests {
     pub manage_profiles: bool,
     pub browse_looks: bool,
     pub profile_hovered: Option<Option<Arc<CameraProfile>>>,
+    pub enable_filter_extension: Option<String>,
 }
 
 impl Requests {

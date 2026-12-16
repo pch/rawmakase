@@ -1,0 +1,18 @@
+[package]
+name = "rawmakase-filter-kernel"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+rawmakase-extension-protocol = { path = "../rawmakase-extension-protocol", version = "0.1.0" }
+rayon.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+wasmtime = { version = "51.0.1", default-features = false, features = ["runtime", "std", "cranelift", "parallel-compilation"] }
+
+[lints]
+workspace = true

@@ -2625,6 +2625,7 @@ impl Editor {
                     if let Some(mask) = r.masks.get_mut(i) {
                         mask.amount = 1.;
                         mask.adjust = LocalAdjust::default();
+                        mask.filters.clear();
                     }
                 });
             }
@@ -3813,7 +3814,70 @@ impl Editor {
         );
         ui.add_space(space::M);
 
-        let a = &mut mask.adjust;
+        let filter_host = self.core.extensions.filters.clone();
+        let filter_notices = self.core.filter_notices.clone();
+        let palette = theme::palette(ui.ctx());
+        let filters_shown = filter_host
+            .has_any_enabled_for(rawmakase_extensions::protocol::manifest::FilterScope::Mask)
+            || draft
+                .masks
+                .get(m)
+                .is_some_and(|mask| !mask.filters.is_empty());
+        let has_mask_filters_before = draft
+            .masks
+            .get(m)
+            .is_some_and(|mask| !mask.filters.is_empty());
+        if filters_shown
+            && has_mask_filters_before
+            && widgets::solo_mode_active(ui)
+            && LOCAL_GROUPS
+                .iter()
+                .any(|group| widgets::section_is_open(ui, group.key))
+        {
+            widgets::set_section_open_explicit(
+                ui,
+                crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY,
+                false,
+            );
+        }
+        let mut enable_ext = None;
+        let mut prev_open = false;
+        if filters_shown {
+            let outcome = crate::app::develop::panels::inspector::show_mask_filters(
+                ui,
+                &mut step,
+                m,
+                &mut draft,
+                &filter_host,
+                &filter_notices,
+                &palette,
+            );
+            prev_open = outcome.open;
+            if outcome.close_other_groups {
+                let has_mask_filters = draft
+                    .masks
+                    .get(m)
+                    .is_some_and(|mask| !mask.filters.is_empty());
+                close_other_local_groups(
+                    ui,
+                    crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY,
+                    true,
+                    has_mask_filters,
+                );
+            }
+            if let Some(crate::app::develop::panels::inspector::FilterUiAction::EnableExtension(
+                ext_id,
+            )) = outcome.action
+            {
+                enable_ext = Some(ext_id);
+            }
+        }
+
+        let has_mask_filters = draft
+            .masks
+            .get(m)
+            .is_some_and(|mask| !mask.filters.is_empty());
+        let a = &mut draft.masks[m].adjust;
         // If Slider Keys moved a slider in a folded subsection, open that
         // subsection so the active slider is visible (respecting Solo Mode).
         if let Some(id) = reveal
@@ -3822,12 +3886,11 @@ impl Editor {
         {
             widgets::set_section_open(ui, group.key, true);
             if widgets::solo_mode_active(ui) {
-                close_other_local_groups(ui, group.key);
+                close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
             }
         }
-        let mut prev_open = false;
         for (g, group) in LOCAL_GROUPS.iter().enumerate() {
-            if g > 0 {
+            if g > 0 || filters_shown {
                 ui.add_space(if prev_open { space::M } else { space::XS });
             }
             let mut open = widgets::section_is_open(ui, group.key);
@@ -3835,7 +3898,14 @@ impl Editor {
                 .sliders
                 .iter()
                 .any(|&id| id.value_mut(a).abs() > f32::EPSILON);
-            let reset_clicked = adjustment_group_header(ui, group, &mut open, edited);
+            let reset_clicked = adjustment_group_header(
+                ui,
+                group,
+                &mut open,
+                edited,
+                filters_shown,
+                has_mask_filters,
+            );
             if reset_clicked {
                 for &id in group.sliders {
                     *id.value_mut(a) = 0.;
@@ -3876,6 +3946,9 @@ impl Editor {
                 draft,
             );
         }
+        if let Some(ext_id) = enable_ext {
+            self.set_extension_enabled(&ext_id, true);
+        }
     }
 }
 /// What a click in the mask list asks for, done once the list is drawn.
@@ -3914,9 +3987,11 @@ fn mask_adjustment_rule(ui: &mut egui::Ui) -> Rect {
 fn part_has_settings(part: &MaskComponent) -> bool {
     !matches!(part.shape, MaskShape::Linear { .. })
 }
-/// Whether `mask` has any non-default adjustment sliders or amount to reset.
+/// Whether `mask` has any non-default adjustment sliders, amount, or extension filters to reset.
 fn mask_has_edits(mask: &MaskGroup) -> bool {
-    (mask.amount - 1.).abs() > f32::EPSILON || mask.adjust != LocalAdjust::default()
+    (mask.amount - 1.).abs() > f32::EPSILON
+        || mask.adjust != LocalAdjust::default()
+        || !mask.filters.is_empty()
 }
 /// Minimum height of the scrollable adjustments pane before the drawer unpins
 /// and scrolls as one column.
@@ -3955,7 +4030,7 @@ fn component_name(k: usize, c: &MaskComponent) -> String {
     row_name(&format!("{op}{kind}"), inverted)
 }
 /// The outline of a control the keyboard is on, as Library's filters draw it.
-pub(super) fn focus_ring(ui: &egui::Ui, rect: Rect, response: &egui::Response) {
+pub(in crate::app) fn focus_ring(ui: &egui::Ui, rect: Rect, response: &egui::Response) {
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect,
@@ -4174,10 +4249,26 @@ const LOCAL_GROUPS: [LocalGroup; 4] = {
     ]
 };
 /// Closes every mask adjustment subsection except `keep`, for Solo Mode.
-fn close_other_local_groups(ui: &egui::Ui, keep: &str) {
+/// Only touches `"Mask: Filters"` when that subsection is actually shown; on
+/// empty masks, only clears any explicit expansion so Solo Mode does not
+/// pollute `collapsed` and defeat the non-empty-open default on filtered masks.
+fn close_other_local_groups(
+    ui: &egui::Ui,
+    keep: &str,
+    filters_shown: bool,
+    has_mask_filters: bool,
+) {
     for group in LOCAL_GROUPS {
         if group.key != keep {
             widgets::set_section_open(ui, group.key, false);
+        }
+    }
+    let filters_key = crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY;
+    if filters_shown && keep != filters_key {
+        if has_mask_filters {
+            widgets::set_section_open_explicit(ui, filters_key, false);
+        } else {
+            widgets::clear_section_expanded(ui, filters_key);
         }
     }
 }
@@ -4190,6 +4281,8 @@ fn adjustment_group_header(
     group: &LocalGroup,
     open: &mut bool,
     edited: bool,
+    filters_shown: bool,
+    has_mask_filters: bool,
 ) -> bool {
     let title = group.title;
     let palette = theme::palette(ui.ctx());
@@ -4228,7 +4321,7 @@ fn adjustment_group_header(
                 let next = !solo_on;
                 widgets::set_solo_mode(ui, next);
                 if next {
-                    close_other_local_groups(ui, group.key);
+                    close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
                 }
                 ui.close();
             }
@@ -4238,7 +4331,7 @@ fn adjustment_group_header(
         *open = !*open;
         widgets::set_section_open(ui, group.key, *open);
         if *open && widgets::solo_mode_active(ui) {
-            close_other_local_groups(ui, group.key);
+            close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
         }
     }
     let hovered = toggle.hovered();

@@ -271,6 +271,19 @@ enum ExtensionsCommand {
     Disable { id: String },
     /// Look for newer versions of the extensions installed from GitHub.
     Check,
+    /// Validate and test every `[[filter]]` declared in an extension folder
+    /// (manifest, WASM sandbox ABI, WGSL AST/loop hardening, CPU contracts, and
+    /// GPU-vs-CPU parity).
+    TestFilter {
+        /// Folder containing `rawmakase-extension.toml`.
+        dir: PathBuf,
+        /// Only parse and validate manifest, WASM ABI, and WGSL AST/loop hardening.
+        #[arg(long)]
+        validate_only: bool,
+        /// Run CPU WASM contract tests only (skip GPU WGSL parity).
+        #[arg(long)]
+        cpu_only: bool,
+    },
 }
 
 /// A windows-subsystem program starts without a console, so commands run from
@@ -582,6 +595,11 @@ fn main() -> Result<()> {
         }
         Some(Command::RenderBatch(options)) => {
             let context = |gpu| command_line_context(libraries, gpu);
+            let filter_host = rawmakase_app::app::extensions::filters::load_host_from_data_dir(
+                &rawmakase_protocol::paths::data_dir(),
+            );
+            let filter_resolver =
+                |recipe: &rawmakase::model::recipe::Recipe| (*filter_host.resolve(recipe)).clone();
             rawmakase::render_command::render_batch(
                 &options,
                 &rawmakase::render_command::Desktop {
@@ -590,6 +608,7 @@ fn main() -> Result<()> {
                     raw_defaults: &command_line_raw_defaults,
                     catalog_edit: Some(&rawmakase::catalog_command::catalog_edit),
                     legacy_sidecar: Some(&rawmakase::catalog_command::legacy_sidecar),
+                    filter_resolver: Some(&filter_resolver),
                 },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
@@ -602,6 +621,11 @@ fn main() -> Result<()> {
         Some(Command::Render(mut options)) => {
             options.render.catalog = options.catalog;
             let context = |gpu| command_line_context(libraries, gpu);
+            let filter_host = rawmakase_app::app::extensions::filters::load_host_from_data_dir(
+                &rawmakase_protocol::paths::data_dir(),
+            );
+            let filter_resolver =
+                |recipe: &rawmakase::model::recipe::Recipe| (*filter_host.resolve(recipe)).clone();
             rawmakase::render_command::render(
                 &options.render,
                 &rawmakase::render_command::Desktop {
@@ -610,6 +634,7 @@ fn main() -> Result<()> {
                     raw_defaults: &command_line_raw_defaults,
                     catalog_edit: Some(&rawmakase::catalog_command::catalog_edit),
                     legacy_sidecar: Some(&rawmakase::catalog_command::legacy_sidecar),
+                    filter_resolver: Some(&filter_resolver),
                 },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
@@ -1133,6 +1158,20 @@ fn extensions(command: ExtensionsCommand) -> Result<()> {
                 println!("Every extension installed from GitHub is up to date");
             }
         }
+        ExtensionsCommand::TestFilter {
+            dir,
+            validate_only,
+            cpu_only,
+        } => {
+            rawmakase::filter_test_command::run(
+                &dir,
+                &rawmakase::filter_test_command::Options {
+                    validate_only,
+                    cpu_only,
+                },
+                &app,
+            )?;
+        }
     }
     Ok(())
 }
@@ -1150,34 +1189,48 @@ fn describe(manifest: &rawmakase_extensions::Manifest, official: bool) {
     if let Some(repository) = &e.repository {
         println!("  Source: {repository}");
     }
-    let a = &manifest.access;
-    let mut access = vec![match a.files {
-        rawmakase_extensions::protocol::manifest::Files::Photos => {
-            "the photos RAWmakase hands it".to_string()
+    if manifest.program.is_some() {
+        let a = &manifest.access;
+        let mut access = vec![match a.files {
+            rawmakase_extensions::protocol::manifest::Files::Photos => {
+                "the photos RAWmakase hands it".to_string()
+            }
+            rawmakase_extensions::protocol::manifest::Files::Any => "any file".to_string(),
+        }];
+        if a.network {
+            access.push("the network".into());
         }
-        rawmakase_extensions::protocol::manifest::Files::Any => "any file".to_string(),
-    }];
-    if a.network {
-        access.push("the network".into());
+        access.extend(a.devices.iter().map(|d| format!("{d} devices")));
+        println!("  Declares access to: {}", access.join(", "));
+    } else {
+        println!("  Declares access to: sandboxed filters only (no external program)");
     }
-    access.extend(a.devices.iter().map(|d| format!("{d} devices")));
-    println!("  Declares access to: {}", access.join(", "));
-    let contributions = manifest.contributions();
+    let contributions = manifest.display_contributions();
     if !contributions.is_empty() {
         println!("  Adds: {}", contributions.join(", "));
     }
-    println!("{}", trust(official));
+    println!("{}", trust(official, manifest.program.is_some()));
 }
 
 /// What `extensions install` says of the package's trust: an official one
 /// ([`rawmakase_extensions::github::official`]) comes from the repository
 /// RAWmakase lists for it; anything else is not reviewed.
-fn trust(official: bool) -> &'static str {
-    if official {
-        "Official: RAWmakase lists this extension, and this copy comes from the repository listed \
-         for it. It runs with your permissions."
-    } else {
-        "Not reviewed: an extension runs with your permissions and can do anything you can."
+fn trust(official: bool, has_program: bool) -> &'static str {
+    match (official, has_program) {
+        (true, true) => {
+            "Official: RAWmakase lists this extension, and this copy comes from the repository listed \
+             for it. It runs with your permissions."
+        }
+        (false, true) => {
+            "Not reviewed: an extension runs with your permissions and can do anything you can."
+        }
+        (true, false) => {
+            "Official: RAWmakase lists this extension, and this copy comes from the repository listed \
+             for it. Its filters run in RAWmakase's sandbox with no external program."
+        }
+        (false, false) => {
+            "Not reviewed: its filters run in RAWmakase's sandbox with no external program."
+        }
     }
 }
 

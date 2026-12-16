@@ -47,6 +47,9 @@ pub(crate) struct Variant {
     /// output alongside sRGB in the second half of `output` (`output[3*n..6*n]`) in a
     /// single pass.
     pub(crate) judged: bool,
+    /// When true (and `!hdr`), stops before output encoding and writes unclipped linear
+    /// Rec. 2020 D65 for `display`-stage extension filters.
+    pub(crate) linear_rec2020: bool,
     /// When true, the pass reads cached S1 camera color (`Keep::Read`) and compiles out
     /// `scene_color`, `negative` and camera-table lookups to cut register pressure.
     pub(crate) kept_read: bool,
@@ -82,6 +85,7 @@ impl Variant {
         hdr: false,
         output_space: OutputSpace::Srgb,
         judged: false,
+        linear_rec2020: false,
         kept_read: false,
         look: true,
         enh: true,
@@ -103,6 +107,7 @@ impl Variant {
         hdr: true,
         output_space: OutputSpace::Srgb,
         judged: false,
+        linear_rec2020: false,
         kept_read: false,
         look: true,
         enh: true,
@@ -176,7 +181,7 @@ impl Variant {
              }\n"
         };
         format!(
-            "const V_MASKS: bool = {};\nconst V_COLOR: bool = {};\nconst V_LOCAL: bool = {};\nconst V_DEHAZE: bool = {};\nconst V_HDR: bool = {};\nconst V_OUTPUT_SPACE: u32 = {}u;\nconst V_JUDGED: bool = {};\nconst V_KEPT_READ: bool = {};\nconst V_LOOK: bool = {};\nconst V_ENH: bool = {};\nconst V_ENH_CURVE: bool = {};\nconst V_RAW_VIBRANCE: bool = {};\nconst V_RENDERED_TONE: bool = {};\nconst V_TONE_UNIFORM: bool = {};\nconst V_CURVES: bool = {};\nconst V_CLARITY: bool = {};\n{lut_helpers}",
+            "const V_MASKS: bool = {};\nconst V_COLOR: bool = {};\nconst V_LOCAL: bool = {};\nconst V_DEHAZE: bool = {};\nconst V_HDR: bool = {};\nconst V_OUTPUT_SPACE: u32 = {}u;\nconst V_JUDGED: bool = {};\nconst V_LINEAR_REC2020: bool = {};\nconst V_KEPT_READ: bool = {};\nconst V_LOOK: bool = {};\nconst V_ENH: bool = {};\nconst V_ENH_CURVE: bool = {};\nconst V_RAW_VIBRANCE: bool = {};\nconst V_RENDERED_TONE: bool = {};\nconst V_TONE_UNIFORM: bool = {};\nconst V_CURVES: bool = {};\nconst V_CLARITY: bool = {};\n{lut_helpers}",
             self.masks,
             self.color,
             self.local,
@@ -184,6 +189,7 @@ impl Variant {
             self.hdr,
             Self::output_space_code(self.output_space),
             self.judged,
+            self.linear_rec2020,
             self.kept_read,
             self.look,
             self.enh,
@@ -237,6 +243,7 @@ impl Variant {
             hdr: at(slot::HDR),
             output_space,
             judged: false,
+            linear_rec2020: false,
             kept_read: false,
             look: at(slot::LOOK),
             enh: at(slot::ENH),
@@ -888,7 +895,35 @@ impl Processor {
         params: &PixelParams,
         encoder: &mut wgpu::CommandEncoder,
     ) -> (wgpu::Buffer, wgpu::Buffer) {
-        self.record_develop_with(input, params, params.space, None, false, false, encoder)
+        self.record_develop_with(
+            input,
+            params,
+            params.space,
+            None,
+            false,
+            false,
+            false,
+            encoder,
+        )
+    }
+    /// Records the develop pass writing unclipped linear Rec. 2020 D65 for
+    /// `display`-stage extension filters.
+    pub(super) fn record_develop_linear_rec2020(
+        &mut self,
+        input: Input,
+        params: &PixelParams,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> (wgpu::Buffer, wgpu::Buffer) {
+        self.record_develop_with(
+            input,
+            params,
+            crate::color::OutputSpace::Srgb,
+            None,
+            false,
+            false,
+            true,
+            encoder,
+        )
     }
     /// Single-pass dual-output develop: writes sRGB into `into[0..3*n]` and ProPhoto
     /// (for histogram / clipping judgment) into `into[3*n..6*n]` in one compute dispatch.
@@ -906,6 +941,7 @@ impl Processor {
             Some(into),
             false,
             true,
+            false,
             encoder,
         )
     }
@@ -920,7 +956,16 @@ impl Processor {
         into: Option<&wgpu::Buffer>,
         encoder: &mut wgpu::CommandEncoder,
     ) -> (wgpu::Buffer, wgpu::Buffer) {
-        self.record_develop_with(input, params, space, into, into.is_some(), false, encoder)
+        self.record_develop_with(
+            input,
+            params,
+            space,
+            into,
+            into.is_some(),
+            false,
+            false,
+            encoder,
+        )
     }
     #[allow(clippy::too_many_arguments)]
     fn record_develop_with(
@@ -931,6 +976,7 @@ impl Processor {
         into: Option<&wgpu::Buffer>,
         paired: bool,
         judged: bool,
+        linear_rec2020: bool,
         encoder: &mut wgpu::CommandEncoder,
     ) -> (wgpu::Buffer, wgpu::Buffer) {
         let device = &self.device;
@@ -1003,7 +1049,11 @@ impl Processor {
         let color = color.unwrap_or_else(|| developer.input_buffer(device, 4));
         let output = into.cloned().unwrap_or(output);
         let mut variant = Variant::of_in(params, space);
-        variant.judged = judged && space == crate::color::OutputSpace::Srgb && !variant.hdr;
+        variant.linear_rec2020 = linear_rec2020 && !variant.hdr;
+        variant.judged = judged
+            && !variant.linear_rec2020
+            && space == crate::color::OutputSpace::Srgb
+            && !variant.hdr;
         variant.kept_read = mode == Keep::Read as u32 && !variant.hdr;
         let queue = &self.queue;
         let tex_views = developer.lut_textures.as_mut().map(|lt| {
@@ -1208,6 +1258,11 @@ impl Processor {
             released = true;
         }
         if self.local_laplacian.take().is_some() {
+            released = true;
+        }
+        if let Some(mut f) = self.filters.take() {
+            self.disabled_filter_digests
+                .extend(f.take_disabled_digests());
             released = true;
         }
         if released {

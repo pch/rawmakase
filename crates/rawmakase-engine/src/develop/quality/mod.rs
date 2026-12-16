@@ -189,6 +189,94 @@ pub(crate) fn resize_unbounded(image: Rendered, max_edge: u32) -> Rendered {
     }
 }
 
+/// Single authoritative pipeline halo calculation for SDR regions, zoomed-out regions,
+/// HDR regions, and GPU export bands.
+///
+/// Sums:
+/// - active `display`-stage extension filters (`stage_halo(Display, scale)`)
+/// - HDR defringe radius (pass `0` for SDR, or `hdr_defringe::radius(im)` when active in HDR)
+/// - Sharpening + active mask Sharpness (`gaussian(sigma).0`)
+/// - active mask Noise (`+2` for the 5×5 window in `local_noise`)
+/// - active `finish`-stage extension filters (`stage_halo(Finish, scale)`)
+///
+/// Returns `(halo_x, halo_y, align)` where `align` is the power-of-two coarse grid
+/// divisor (`1, 2, 4, or 8`) required for phase-locked tile/region/band snapping.
+pub(crate) fn pipeline_halo(
+    r: &Recipe,
+    filters: &crate::develop::filters::ResolvedFilters,
+    sigma: f32,
+    scale: f32,
+    hdr_defringe_radius: u32,
+) -> (u32, u32, u32) {
+    let (dx, dy, da) = filters.stage_halo(crate::model::filters::FilterStage::Display, scale);
+    let (fx, fy, fa) = filters.stage_halo(crate::model::filters::FilterStage::Finish, scale);
+    let active_masks = || crate::develop::masks::active_masks(&r.masks, filters);
+    let sharpens = r.sharpening > 0. || active_masks().any(|(_, m)| m.adjust.sharpness != 0.);
+    let sharp_r = if sharpens {
+        gaussian(sigma).0.max(0) as u32
+    } else {
+        0
+    };
+    let noise_r = if active_masks().any(|(_, m)| m.adjust.noise > 0.) {
+        2
+    } else {
+        0
+    };
+    let builtin = hdr_defringe_radius
+        .saturating_add(sharp_r)
+        .saturating_add(noise_r);
+    (
+        dx.saturating_add(builtin).saturating_add(fx),
+        dy.saturating_add(builtin).saturating_add(fy),
+        da.max(fa).max(1),
+    )
+}
+
+/// Phase-locked region expansion: expands `region = [x, y, w, h]` inside `full = [fw, fh]`
+/// by `(halo_x, halo_y)` and snaps `left`/`top` down and `right`/`bottom` up to multiples
+/// of power-of-two `align` (clamped to `[0, fw] × [0, fh]`).
+pub(crate) fn expand_region(
+    region: [u32; 4],
+    full: [u32; 2],
+    halo_x: u32,
+    halo_y: u32,
+    align: u32,
+) -> [u32; 4] {
+    let [x, y, w, h] = region;
+    let [fw, fh] = full;
+    let a = align.max(1);
+    debug_assert!(a.is_power_of_two());
+    let mask = !(a - 1);
+    let ceil_align = |v: u32| (v.saturating_add(a - 1)) & mask;
+    let left = x.saturating_sub(halo_x) & mask;
+    let top = y.saturating_sub(halo_y) & mask;
+    let right = ceil_align(x.saturating_add(w).saturating_add(halo_x)).min(fw);
+    let bottom = ceil_align(y.saturating_add(h).saturating_add(halo_y)).min(fh);
+    [
+        left,
+        top,
+        right.saturating_sub(left),
+        bottom.saturating_sub(top),
+    ]
+}
+
+/// Phase-locked horizontal-band vertical expansion for GPU export banding.
+pub(crate) fn expand_band(
+    sy_min: u32,
+    sy_max: u32,
+    full_h: u32,
+    halo_y: u32,
+    align: u32,
+) -> (u32, u32) {
+    let a = align.max(1);
+    debug_assert!(a.is_power_of_two());
+    let mask = !(a - 1);
+    let ceil_align = |v: u32| (v.saturating_add(a - 1)) & mask;
+    let y0 = sy_min.saturating_sub(halo_y) & mask;
+    let y1 = ceil_align(sy_max.saturating_add(halo_y)).min(full_h);
+    (y0, y1)
+}
+
 mod detail;
 mod hdr;
 mod hdr_defringe;
@@ -199,7 +287,9 @@ mod render;
 mod samples;
 pub(crate) use detail::*;
 pub use hdr::{
-    check_hdr_master, render_hdr, render_hdr_preview, render_hdr_region, threshold_master,
+    check_hdr_master, render_hdr, render_hdr_preview, render_hdr_preview_with_filters,
+    render_hdr_region, render_hdr_region_with_filters, render_hdr_with_filters, threshold_master,
+    threshold_master_with_filters,
 };
 pub(crate) use hdr::{hdr_file_recipe, hdr_file_scene};
 pub use highlights::*;

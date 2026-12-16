@@ -134,6 +134,7 @@ use std::{
 use wgpu::util::DeviceExt;
 mod develop;
 pub mod export;
+pub(crate) mod filters;
 mod local_laplacian;
 mod present;
 mod pyramid;
@@ -147,8 +148,9 @@ pub(crate) use develop::Input;
 pub use export::{
     EXPORT_GPU_ENV, ExportBackend, ExportBackendPolicy, ExportBackendStatus, ExportFallbackKind,
 };
+pub(crate) use filters::GpuFilterFault;
 pub use present::{Display, Frame, HdrFrame, MonitorLut, Slot, TextureLease, WeakTextureId};
-pub(crate) use present::{Finish, READ_BACK};
+pub(crate) use present::{FilterInput, Finish, READ_BACK};
 pub(crate) use resident::ResidentPhoto;
 
 /// Held by shared-surface previews while they submit work, and exclusively while
@@ -327,6 +329,11 @@ pub struct Processor {
     denoised: Option<GpuDenoised>,
     /// Shared GPU Laplacian pyramid pipelines, created on first use.
     pyramid: Option<pyramid::GpuPyramid>,
+    /// Multi-pass GPU extension filter runner, created on first use.
+    filters: Option<filters::GpuFilterRunner>,
+    /// Session-disabled filter digests preserved if `self.filters` is torn down
+    /// by [`Self::clear_device_caches`].
+    disabled_filter_digests: std::collections::HashSet<[u8; 32]>,
     /// GPU batched local Laplacian filter for `MapBase`, created on first use.
     local_laplacian: Option<local_laplacian::LocalLaplacian>,
     /// The develop pass's camera color kept for its samples (see `develop::Kept`), most
@@ -606,6 +613,7 @@ impl Drop for Processor {
         self.denoised = None;
         self.resident = None;
         self.pyramid = None;
+        self.filters = None;
         self.local_laplacian = None;
         self.kept.clear();
         self.poll_release();
@@ -916,6 +924,8 @@ impl Processor {
             resident: None,
             denoised: None,
             pyramid: None,
+            filters: None,
+            disabled_filter_digests: std::collections::HashSet::new(),
             local_laplacian: None,
             kept: Vec::new(),
             name: adapter.name.clone(),
@@ -943,6 +953,43 @@ impl Processor {
             && bytes <= max_binding
             && image.width.div_ceil(16) <= max_wg
             && image.height.div_ceil(16) <= max_wg
+    }
+
+    /// Whether `filters` fit this preview device's storage-buffer limit, VRAM budget,
+    /// per-dispatch work ceiling, and session GPU-disable state.
+    pub(crate) fn fits_filters(
+        &self,
+        width: u32,
+        height: u32,
+        filters: &crate::develop::filters::ResolvedFilters,
+        render_scale: f32,
+        mask_groups: usize,
+    ) -> bool {
+        if filters.is_empty() {
+            return true;
+        }
+        if filters
+            .display
+            .iter()
+            .chain(&filters.finish)
+            .any(|f| self.disabled_filter_digests.contains(&f.content_digest))
+            || self
+                .filters
+                .as_ref()
+                .is_some_and(|runner| runner.has_disabled_digest(filters))
+        {
+            return false;
+        }
+        filters::fits_filters_for_limits(
+            &self.device.limits(),
+            width,
+            height,
+            filters,
+            render_scale,
+            filters::PREVIEW_FILTER_VRAM_CAP,
+            Some(filters::MAX_PREVIEW_FILTER_WORK),
+            mask_groups,
+        )
     }
 
     /// Runs [`crate::develop::local_tone`]'s local Laplacian filter on the GPU inside

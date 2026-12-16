@@ -241,6 +241,7 @@ impl<
                                         in_collections: self.photo_collections(p.id),
                                         remove_from,
                                         editors: self.external_editors.clone(),
+                                        filter_badge: self.core.filter_badge_for(p.id),
                                     };
                                     let texture =
                                         self.drawn_texture(&p).map(|(t, drawn)| (t.id(), drawn));

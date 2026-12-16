@@ -55,6 +55,9 @@ pub struct MaskGroup {
     pub adjust: LocalAdjust,
     /// Hidden masks are kept but not rendered (the eye icon in Lightroom's mask list).
     pub hidden: bool,
+    /// Ordered extension filter instances attached to this mask group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<crate::model::filters::FilterInstance>,
 }
 impl PartialEq for MaskGroup {
     /// Equal in everything saved, whatever their identities ([`MaskId`]).
@@ -67,6 +70,7 @@ impl PartialEq for MaskGroup {
             amount,
             adjust,
             hidden,
+            filters,
         } = self;
         *name == other.name
             && *components == other.components
@@ -74,6 +78,7 @@ impl PartialEq for MaskGroup {
             && *amount == other.amount
             && *adjust == other.adjust
             && *hidden == other.hidden
+            && *filters == other.filters
     }
 }
 impl Default for MaskGroup {
@@ -86,6 +91,7 @@ impl Default for MaskGroup {
             amount: 1.,
             adjust: LocalAdjust::default(),
             hidden: false,
+            filters: Vec::new(),
         }
     }
 }
@@ -466,11 +472,28 @@ impl MaskGroup {
             ensure!(unit(c.opacity), "Invalid mask opacity");
             c.shape.validate()?;
         }
+        crate::model::filters::validate_list(
+            &self.filters,
+            crate::model::filters::MAX_MASK_FILTERS,
+        )?;
         self.adjust.validate()
     }
-    /// Whether the mask renders at all: visible, with components and an adjustment.
+    /// Whether the mask renders built-in adjustments at all: visible, with
+    /// components and a non-neutral built-in adjustment.
+    ///
+    /// Extension filters attached to this mask are resolved separately by the
+    /// engine's single active-mask selector so missing or skipped filters never
+    /// allocate mask slots or shift built-in mask indices.
     pub fn is_active(&self) -> bool {
         !self.hidden && !self.components.is_empty() && self.amount > 0. && !self.adjust.is_neutral()
+    }
+    /// Whether this mask group stores any extension filter instances (enabled or disabled).
+    pub fn has_saved_filters(&self) -> bool {
+        !self.filters.is_empty()
+    }
+    /// Whether this mask group has at least one enabled extension filter instance.
+    pub fn has_enabled_filters(&self) -> bool {
+        self.filters.iter().any(|f| f.enabled)
     }
     /// The name the mask list and History show for the mask at `index`
     /// (counting from 0): the name the user gave it, or "Mask 2" for the
@@ -672,8 +695,10 @@ pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Result<usize, Mas
     );
     room_for_another(groups)?;
     let mut copy = groups[index].clone();
-    // Another mask: the edit session gives it an identity of its own.
+    // Another mask: the edit session gives it an identity of its own, and any
+    // attached extension filters receive fresh instance IDs while keeping seeds.
     copy.id = None;
+    copy.filters = crate::model::filters::clone_with_fresh_ids(&copy.filters);
     if !copy.name.is_empty() {
         const SUFFIX: &str = " copy";
         copy.name
