@@ -53,6 +53,8 @@ pub(in crate::app) struct EditIn {
     pub(in crate::app) space: OutputSpace,
     /// TIFFs written, waiting for the catalog, oldest first.
     waiting: VecDeque<Rendered>,
+    /// Said that they wait for an import.
+    told_waiting: bool,
     /// The TIFF its import worker is adding, by that import's generation.
     adding: Option<(u64, Rendered)>,
     generation: u64,
@@ -195,6 +197,7 @@ impl EditIn {
                 .and_then(OutputSpace::from_name)
                 .unwrap_or(OutputSpace::ProPhoto),
             waiting: VecDeque::new(),
+            told_waiting: false,
             adding: None,
             generation: 0,
             sent: Vec::new(),
@@ -479,8 +482,16 @@ impl Editor {
             // Excludes Add Folder, Synchronize, batch edits, file operations,
             // a merge and a catalog change until the worker reports back.
             if !self.core.activity.begin_folder_change() {
+                if self.core.activity.is_importing() && !self.edit_in.told_waiting {
+                    self.edit_in.told_waiting = true;
+                    self.core.messages.note(format!(
+                        "{} opens in the other program once the import has finished",
+                        file_name(&next.path)
+                    ));
+                }
                 return;
             }
+            self.edit_in.told_waiting = false;
             let next = self.edit_in.waiting.pop_front().expect("checked above");
             self.edit_in.generation += 1;
             let generation = self.edit_in.generation;

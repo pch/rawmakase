@@ -99,6 +99,29 @@ fn a_write_that_begins_by_reading_waits_for_another_connection() -> Result<()> {
     Ok(())
 }
 
+/// Opening the catalog waits for a commit under way on another connection.
+#[test]
+fn a_catalog_opens_while_another_connection_commits() -> Result<()> {
+    let (_dir, path, db) = catalog()?;
+    drop(db);
+    let mut other = Connection::open(&path)?;
+    // As a commit holds it: nobody reads meanwhile.
+    let held = other.transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)?;
+    let (started, wait) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        let open = s.spawn(move || {
+            started.send(()).unwrap();
+            let location = CatalogLocation::File(path);
+            Db::open_read_only(&location)?;
+            Db::open(&location).map(drop)
+        });
+        wait.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        held.commit().unwrap();
+        open.join().unwrap()
+    })
+}
+
 #[test]
 fn a_failed_write_leaves_nothing_and_a_failed_savepoint_only_its_own() -> Result<()> {
     let (_dir, _, mut db) = catalog()?;

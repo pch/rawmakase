@@ -182,7 +182,7 @@ impl AppCore {
             Kind::Loader => self.document.loading(),
             Kind::Batch => self.activity.batch().is_some(),
             Kind::FolderChange => self.activity.is_changing_folder(),
-            Kind::FileChange => self.activity.is_changing_files(),
+            Kind::FileChange => self.activity.is_changing_files() || self.activity.is_importing(),
             Kind::PreviewBuilds => self.preview_builds.running(),
             Kind::EditableBuilds => self.editable_builds.running(),
             Kind::AiDenoise => self.ai_denoise().busy(),

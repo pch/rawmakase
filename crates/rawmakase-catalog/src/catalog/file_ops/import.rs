@@ -466,19 +466,27 @@ pub fn plan_import(catalog: &Catalog, request: &ImportRequest) -> Result<ImportP
     Ok(plan_on(catalog, &Real, request, number)?.view)
 }
 
-/// How far a run is, told after each of its photo items is decided: each
-/// photo is in the catalog, whole, from then on, while the run goes on.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ImportStep {
-    /// The photos the item added.
-    pub added: Vec<PhotoId>,
-    /// The photos of the request it decided, those it didn't add included.
-    pub decided: usize,
+/// How far a run is, told as it goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportStep {
+    /// File operations a crash left were decided first: these, which may have
+    /// moved, renamed or removed photos.
+    Recovered(super::Recovery),
+    /// The plan is the one confirmed, and the run is journalled. From here on
+    /// it only adds photos, so others can be changed meanwhile.
+    Began,
+    /// One photo item was decided.
+    Decided {
+        /// The photos it added, each whole in the catalog from now on.
+        added: Vec<PhotoId>,
+        /// The photos of the request it decided, those it didn't add included.
+        photos: usize,
+    },
 }
 
 /// Runs `request` in `catalog`, as `confirmed` (from [`plan_import`])
 /// showed it, stopping after the file being copied once `cancel` is set and
-/// telling `step` of each item decided. `trash` is what recovery of other
+/// telling `step` how far it is. `trash` is what recovery of other
 /// operations it decides first needs.
 pub fn execute_import(
     catalog: &mut Catalog,
@@ -1235,7 +1243,10 @@ pub(super) fn execute_telling(
 ) -> Result<ImportOutcome, FileOpError> {
     let _lock = super::lock::acquire(catalog)?;
     super::recover::prune(catalog)?;
-    super::recover::run(catalog, disk, trash)?;
+    let recovery = super::recover::run(catalog, disk, trash)?;
+    if !recovery.finished.is_empty() {
+        step(ImportStep::Recovered(recovery));
+    }
     let number = next_number(&catalog.db)?;
     let planned = plan_on(catalog, disk, request, number)?;
     if planned.view.key() != confirmed.key() || !planned.view.can_run() {
@@ -1372,6 +1383,7 @@ pub(super) fn execute_telling(
         disk,
         trash,
     };
+    step(ImportStep::Began);
     let mut stopped = None;
     let mut items = ids.iter().zip(&planned.items);
     // From here every error stops the run, never the call: what is
@@ -1400,9 +1412,9 @@ pub(super) fn execute_telling(
             run_item(&cx, catalog, *id, false, cancel)
         })();
         match run {
-            Ok(added) => step(ImportStep {
+            Ok(added) => step(ImportStep::Decided {
                 added,
-                decided: item.photos.len(),
+                photos: item.photos.len(),
             }),
             Err(e) => {
                 stopped = Some(format!("{e:#}"));
@@ -1644,6 +1656,8 @@ fn made_by(db: &impl Reads, batch: &str, dir: &Path) -> Result<Option<FileId>> {
     let key = caseless(dir.as_os_str());
     Ok(journal::of_batch_kind(db, batch, Kind::CreateFolder)?
         .iter()
+        // The last it made there, should one have been removed meanwhile.
+        .rev()
         .flat_map(|i| i.members.first())
         .find(|m| {
             m.destination

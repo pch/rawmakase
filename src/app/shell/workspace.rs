@@ -445,6 +445,9 @@ impl Editor {
         self.control_commands_at(host.now, ctx);
         self.extensions_frame_at(host.now);
         self.events(ctx);
+        // Behind other windows too: it holds the foreground until it is told
+        // that the import copies.
+        self.poll_import();
         self.finish_pending_treatment();
         self.end_aiming_off_mask();
         self.end_command_input_when_stale();
@@ -3072,6 +3075,12 @@ impl Editor {
         self.core.close.keep_editing();
     }
 
+    /// Whether an import is what closing waits for, before anything else.
+    fn only_importing(&self) -> bool {
+        self.core.activity.is_importing()
+            && self.closing_waits_for().as_deref() == Some(FILE_CHANGE)
+    }
+
     /// Evaluates a host window-close event (`CloseRequested`) through the close
     /// guard, returning whether the host should allow closing or defer with a
     /// confirmation modal.
@@ -3088,7 +3097,9 @@ impl Editor {
                 // A file operation stops after the photo under way; closing
                 // waits for it, or goes anyway, saving nothing while it holds
                 // the catalog (the open edit was saved before it began, and the
-                // journal leaves what it cut short to recovery).
+                // journal leaves what it cut short to recovery). An import
+                // stops and is waited for the same way, but photos are edited
+                // while it runs: closing anyway saves the open edit.
                 self.file_ops.stop();
                 let outcome = if !anyway && self.closing_waits_for().is_some() {
                     CloseOutcome::WaitingForWork
@@ -3097,6 +3108,11 @@ impl Editor {
                 } else {
                     match self.flush_by(until) {
                         Flushed::Saved => CloseOutcome::Ready,
+                        // Asked again once the import ends, it would only wait for
+                        // that: the edit can be given up now instead.
+                        Flushed::Late if anyway && self.only_importing() => {
+                            CloseOutcome::SaveFailed
+                        }
                         Flushed::Late => CloseOutcome::SaveLate,
                         Flushed::Failed => CloseOutcome::SaveFailed,
                     }
@@ -3163,6 +3179,10 @@ impl Editor {
             library.discard_drafts();
         }
         self.core.close.close_without_saving();
+        if self.only_importing() {
+            // Asked for already, for the import.
+            self.core.close.request_close_anyway();
+        }
         crate::app::shell::close::QuitDecision::ExitNow
     }
 
@@ -3180,6 +3200,18 @@ impl Editor {
             && !self.core.autosave.busy()
         {
             self.core.close.finish_waiting_for_work();
+            return Some(crate::app::shell::close::QuitDecision::ExitNow);
+        }
+        // Close anyway during an import, whose save was late or failed and has
+        // gone through since: nothing but the import is left, gone without.
+        if self.core.close.is_confirming_work()
+            && !self.core.close.is_waiting_for_work()
+            && self.only_importing()
+            && !self.core.autosave.busy()
+            && !self.core.document.edit.save_state().needs_save()
+            && !self.library_host_ref().is_some_and(|l| l.has_drafts())
+        {
+            self.core.close.request_close_anyway();
             return Some(crate::app::shell::close::QuitDecision::ExitNow);
         }
         None
@@ -3218,7 +3250,11 @@ impl Editor {
         }
         self.apply_pending_quit_decision(ctx);
         if self.core.close.pending_modal() == Some(PendingModal::PendingWork) {
+            // Close anyway during an import saves the open edit, which can fail or
+            // take too long: then that is what is in the way, not the import.
             let waits_for = self.closing_waits_for();
+            let unsaved = self.only_importing() && !self.core.close.is_waiting_for_work();
+            let waits_for = waits_for.filter(|_| !unsaved);
             egui::Window::new("Work still pending").show(ctx, |ui| {
                 ui.label(if let Some(work) = &waits_for {
                     format!("Wait for {work} to finish before closing.")
@@ -3254,7 +3290,10 @@ impl Editor {
                 }
             });
         }
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !self.core.activity.is_busy() {
+        if ctx.input(|i| !i.raw.hovered_files.is_empty())
+            && !self.core.activity.is_busy()
+            && !self.core.activity.is_importing()
+        {
             let catalog = self
                 .core
                 .library

@@ -1730,26 +1730,91 @@ fn each_photo_can_be_used_as_soon_as_it_is_told_of() -> Result<()> {
         Cancel::NEVER,
         &disk,
         &mut |step| {
-            for photo in other.photos_of(&step.added).unwrap() {
-                assert!(photo.path.is_file());
-                other
-                    .set_metadata_of(&[(photo.id, 4, 1, String::new())])
-                    .unwrap();
+            if let ImportStep::Decided { added, .. } = &step {
+                for photo in other.photos_of(added).unwrap() {
+                    assert!(photo.path.is_file());
+                    other
+                        .set_metadata_of(&[(photo.id, 4, 1, String::new())])
+                        .unwrap();
+                }
             }
             steps.push(step);
         },
     )?;
     let (imported, skipped) = ran(outcome);
     assert_eq!((imported.len(), skipped.len()), (2, 1));
-    let told: Vec<PhotoId> = steps.iter().flat_map(|s| s.added.clone()).collect();
-    assert_eq!(told, imported);
-    assert_eq!(steps.iter().map(|s| s.decided).collect::<Vec<_>>(), [1; 3]);
-    assert!(steps[1].added.is_empty());
+    let decided = |added: &[PhotoId]| ImportStep::Decided {
+        added: added.to_vec(),
+        photos: 1,
+    };
+    assert_eq!(
+        steps,
+        [
+            ImportStep::Began,
+            decided(&imported[..1]),
+            decided(&[]),
+            decided(&imported[1..]),
+        ]
+    );
     for photo in fx.cat.photos_of(&imported)? {
         assert_eq!((photo.rating, photo.flag), (4, 1), "the import kept it");
     }
     let mut previous = fx.cat.previous_import()?;
     previous.sort();
     assert_eq!(previous, imported);
+    Ok(())
+}
+
+/// What a crash left is decided first, and told of before the run begins: it
+/// may have moved or removed photos the caller still lists.
+#[test]
+fn what_a_crash_left_is_told_of_before_the_run_begins() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    let dir = card(&fx, &["DSCF0001.RAF", "DSCF0002.RAF"]);
+    let library = fx.root.join("imports");
+    std::fs::create_dir(&library)?;
+    let one = |name: &str| request(&library, vec![source(&dir.join(name), None)], into_one());
+    let first = one("DSCF0001.RAF");
+    let plan = import::plan_with(&fx.cat, &Faulty::default(), &first)?;
+    let disk = Faulty::at(Op::Rename, 0, Fault::CrashAfter);
+    assert!(crashes(|| {
+        let _ = import::execute_on(&mut fx.cat, &first, &plan, &NoTrash, Cancel::NEVER, &disk);
+    }));
+    fx.reopen();
+    let second = one("DSCF0002.RAF");
+    for (nth, expected) in [(0, vec!["recovered", "began"]), (1, vec!["began"])] {
+        // Nothing is left for the second run, which imports the photo again.
+        let mut second = second.clone();
+        second.skip_duplicates = nth == 0;
+        let disk = Faulty::default();
+        let plan = import::plan_with(&fx.cat, &disk, &second)?;
+        let mut steps = Vec::new();
+        let outcome = import::execute_telling(
+            &mut fx.cat,
+            &second,
+            &plan,
+            &NoTrash,
+            Cancel::NEVER,
+            &disk,
+            &mut |step| steps.push(step),
+        )?;
+        // A plan can change with what was decided; it is told of all the same.
+        let begins: Vec<_> = (steps.into_iter())
+            .filter_map(|s| match s {
+                ImportStep::Recovered(recovery) => {
+                    assert_eq!(recovery.finished.len(), 2, "the photo and the run's end");
+                    Some("recovered")
+                }
+                ImportStep::Began => Some("began"),
+                ImportStep::Decided { .. } => None,
+            })
+            .collect();
+        match outcome {
+            ImportOutcome::Changed(_) => assert_eq!(begins, expected[..1]),
+            _ => assert_eq!(begins, expected),
+        }
+    }
+    let recovered = fx.photo("imports/DSCF0001.RAF");
+    assert!(fx.cat.photos()?.iter().any(|p| p.id == recovered));
     Ok(())
 }

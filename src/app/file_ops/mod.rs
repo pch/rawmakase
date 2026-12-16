@@ -23,7 +23,7 @@
 //! Inside…) and the one for what a crash left unfinished, recovered when a
 //! catalog opens, are in `dialogs.rs`.
 use crate::app::shell::messages::Level;
-use crate::app::ui::design::{Tone, text};
+use crate::app::ui::design::{Tone, space, text};
 use crate::app::{Editor, ui::widgets};
 #[cfg(test)]
 use crate::catalog::file_ops::Summary;
@@ -280,6 +280,10 @@ pub(in crate::app) struct FileOps {
     /// Tests: the import's worker panics.
     #[cfg(test)]
     import_panics: bool,
+    /// Called on an import's worker with how many photos it has decided, after
+    /// each: a test holds the run there.
+    #[cfg(test)]
+    import_hold: Option<Arc<dyn Fn(usize) + Send + Sync>>,
 }
 
 #[derive(Default)]
@@ -386,6 +390,8 @@ impl Default for FileOps {
             import_reader: None,
             #[cfg(test)]
             import_panics: false,
+            #[cfg(test)]
+            import_hold: None,
         }
     }
 }
@@ -2600,6 +2606,8 @@ impl Editor {
                     | ItemResult::Trashed
             )
         });
+        // An import a crash cut short, finished: its photos aren't listed yet.
+        let imported = (outcome.items.iter()).any(|i| i.result == ItemResult::Imported);
         // Each a photo whose file is at another path now.
         let moved = ids(|r| {
             matches!(
@@ -2618,7 +2626,7 @@ impl Editor {
         if created && let Some(library) = &mut self.core.library {
             library.unfold_new_folder();
         }
-        if !removed.is_empty() || !moved.is_empty() || created || folder_changed {
+        if !removed.is_empty() || !moved.is_empty() || created || folder_changed || imported {
             self.reread_after_files(&removed, &moved);
         }
     }
@@ -2701,6 +2709,7 @@ impl Editor {
                     .size(text::LABEL)
                     .color(palette.tone(Tone::SOFT)),
             );
+            ui.add_space(space::S);
             if stoppable
                 && ui
                     .small_button("Stop")
@@ -2774,6 +2783,7 @@ impl Editor {
             State::Planning { verb, .. } => verb.stop_tip(true),
             _ => "",
         };
+        ui.add_space(space::S);
         if stoppable && ui.small_button("Stop").on_hover_text(tip).clicked() {
             self.file_ops.stop();
         }
@@ -2793,9 +2803,16 @@ impl Editor {
     /// background reads go on.
     fn release_files(&mut self) {
         self.core.activity.finish_file_change();
+        self.core.activity.set_importing(false);
         if let Some(library) = &mut self.core.library {
             library.resume_background_reads();
         }
+        self.reopen_after_files();
+    }
+
+    /// Opens the open photo again where an operation put its file, once the
+    /// foreground is free.
+    fn reopen_after_files(&mut self) {
         if let Some((id, path)) = self.file_ops.reopen.take()
             && self.core.document.catalog_photo == Some(id)
         {

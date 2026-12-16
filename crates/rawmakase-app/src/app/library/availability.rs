@@ -125,6 +125,8 @@ pub struct Availability {
     /// Kind of the scan that most recently completed in [`Self::poll`], cleared
     /// by [`Self::take_finished_kind`].
     last_finished: Option<FinishedKind>,
+    /// Added while the check runs, which doesn't know of them.
+    arrived: Vec<PathBuf>,
     /// How many photos are online, kept from `count` until the answer or the
     /// photos change: the sidebar shows it every frame.
     counted: Cell<Option<usize>>,
@@ -337,6 +339,11 @@ impl Availability {
             done: 0,
             total,
         });
+        // A check of every folder looks for these too; one of a few folders
+        // may not.
+        if matches!(kind, ScanKind::Replace { .. }) {
+            self.arrived.clear();
+        }
         self.forget_count();
     }
 
@@ -430,6 +437,7 @@ impl Availability {
                 }
             }
         }
+        self.available.extend(self.arrived.drain(..));
         self.forget_count();
         true
     }
@@ -519,6 +527,16 @@ impl Availability {
         }
     }
 
+    /// `paths` were just added, and are online, whatever a check under way
+    /// answers.
+    pub(crate) fn added(&mut self, paths: Vec<PathBuf>) {
+        match self.checking {
+            Some(_) => self.arrived.extend(paths),
+            None => self.available.extend(paths),
+        }
+        self.forget_count();
+    }
+
     /// How many of `photos` are online. Kept until `forget_count`, which the
     /// Library calls whenever its photos change.
     pub fn count(&self, photos: &[Photo]) -> usize {
@@ -530,7 +548,7 @@ impl Availability {
         n
     }
 
-    pub fn forget_count(&self) {
+    pub(crate) fn forget_count(&self) {
         self.counted.set(None);
     }
 
@@ -683,6 +701,16 @@ mod tests {
         assert!(!availability.checking());
         assert!(availability.last_check_failed());
         assert!(availability.is_available(&photos[0].path));
+    }
+
+    #[test]
+    fn photos_added_during_a_check_stay_online_when_it_ends() {
+        let (before, during) = (PathBuf::from("/card/a.ARW"), PathBuf::from("/card/b.ARW"));
+        let mut availability = Availability::default();
+        availability.queue_result_for_tests(HashSet::from([before.clone()]));
+        availability.added(vec![during.clone()]);
+        assert!(availability.poll(true, &[]));
+        assert!(availability.is_available(&before) && availability.is_available(&during));
     }
 
     #[test]

@@ -711,6 +711,37 @@ impl LibraryCore {
         self.people_photos_changed();
         self.filter();
     }
+    /// Shows `added`, photos an import just added, beside those shown: what the
+    /// user is looking at, typing or has selected stays as it is, which
+    /// [`Self::reload`] doesn't see to.
+    pub fn photos_added(&mut self, added: &[PhotoId]) -> Result<()> {
+        let mut listed = Ok(());
+        self.resort_in_place(|library| listed = library.list_added(added));
+        listed
+    }
+    /// [`Self::photos_added`], before the view is filtered again.
+    fn list_added(&mut self, added: &[PhotoId]) -> Result<()> {
+        self.session.add_photos(added)?;
+        let paths = (added.iter())
+            .filter_map(|id| self.photo(*id).map(|p| p.path.clone()))
+            .collect();
+        self.availability.added(paths);
+        *self.filter_usage_counts_cache.borrow_mut() = None;
+        self.forget_facets();
+        self.sort_keys = None;
+        if self.filters.previous_import {
+            self.filters.members = self.session.previous_import().clone();
+        }
+        // A smart collection may take them in.
+        if let Some(id) = self.filters.collection {
+            self.filters.members = self.source_members(id);
+        }
+        if let Some(scope) = self.current_scope(&self.selected_folders) {
+            self.filters.folder_scope = Some(scope);
+        }
+        self.people_photos_changed();
+        Ok(())
+    }
     /// Waits for the online check, for callers that report on it.
     #[cfg(any(test, feature = "test-support"))]
     pub fn wait_for_availability(&mut self) {
@@ -1297,6 +1328,10 @@ impl LibraryCore {
         if let Some(scope) = self.current_scope(&place.folders) {
             self.filters.folder_scope = Some(scope);
         }
+        // An import may have added photos since.
+        if self.filters.previous_import {
+            self.filters.members = self.session.previous_import().clone();
+        }
         if let Some(id) = self.filters.collection {
             // Deleted since: All Photographs, as when it is deleted.
             if self.session.collections().iter().any(|c| c.id == id) {
@@ -1699,6 +1734,12 @@ impl LibraryCore {
     /// Manually writes all catalog-owned metadata of the masters among `ids` to
     /// their XMP sidecars (Cmd+S / Ctrl+S or thumbnail menu).
     pub fn save_metadata_to_files(&mut self, ids: &[PhotoId]) {
+        // The writer is paused for as long, and would show a save standing still.
+        if self.reads_suspended {
+            self.messages
+                .warn("Metadata can be saved to files once the import has finished");
+            return;
+        }
         let wanted: HashSet<PhotoId> = ids.iter().copied().collect();
         let masters: Vec<PhotoId> = self
             .session

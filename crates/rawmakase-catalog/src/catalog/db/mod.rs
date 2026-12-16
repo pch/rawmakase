@@ -167,6 +167,8 @@ impl Db {
     pub(in crate::catalog) fn open(location: &CatalogLocation) -> Result<Self> {
         let CatalogLocation::File(path) = location;
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        // Before the first read, which another connection's commit can hold up.
+        db.busy_timeout(Duration::from_secs(5))?;
         ensure!(
             db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == APPLICATION_ID,
             "Not a RAWmakase catalog"
@@ -178,7 +180,6 @@ impl Db {
             ),
             "Unsupported RAWmakase catalog version; file left unchanged"
         );
-        db.busy_timeout(Duration::from_secs(5))?;
         // See `create`: tests skip the durability flush. Split so a shipping
         // open cannot compile the OFF pragma.
         #[cfg(any(test, feature = "unsynced-commits"))]

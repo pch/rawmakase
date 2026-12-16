@@ -10,13 +10,19 @@
 //! planned on a worker as its choices change, one plan at a time, the
 //! latest input next, as Rename Photos plans. Import runs the plan shown
 //! for exactly what is chosen: the open edit is saved first (a failed save
-//! stops here, holding nothing), then `Activity::ChangingFiles` is taken for
-//! the whole run, which waits navigation and every other file operation.
+//! stops here, holding nothing), then `Activity::ChangingFiles` is taken until
+//! the run begins: it decides first what a crash left, which can move or
+//! remove photos, and plans again. From then on the photos are copied in the
+//! background (`Activity::set_importing`): each is shown as soon as the catalog has it,
+//! to be culled and edited while the rest is copied. Only what would change
+//! the folders and files the run counts on waits: other file operations,
+//! folder changes and opening another catalog.
 //! The run plans again under the operation lock: should that plan differ
 //! (another import took its Import #, a name was taken meanwhile), nothing
 //! is done and the dialog comes back with the new names to confirm. When
-//! the run ends, fails, panics or is stopped, the catalog is let go and read
-//! again, and Previous Import shows what it added.
+//! the run ends, fails, panics or is stopped, the catalog is let go. Previous
+//! Import is shown once, with the first photo; after that the Library stays
+//! wherever the user goes.
 //!
 //! The choices are kept for the next import (`import-copy.json`) once
 //! Import is asked for.
@@ -33,16 +39,16 @@ use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::widgets::{self, plural, pretty_path};
 use crate::catalog::file_ops::{
     self, DateFolders, Duplicate, ExtensionCase, ImportMetadata, ImportOutcome, ImportPlan,
-    ImportRequest, ImportSource, Organize,
+    ImportRequest, ImportSource, ImportStep, Organize, Outcome, Recovery,
 };
-use crate::catalog::{CatalogLocation, Choice, NewPhotoDefaults};
+use crate::catalog::{CatalogLocation, Choice, NewPhotoDefaults, PhotoId};
 use crate::export_settings::{Decimal, NameContext, NameTemplate};
 use eframe::egui::{self, Vec2};
 use rawmakase_cancel::Cancel;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rawmakase_app::app::file_ops::import::scan;
@@ -94,6 +100,12 @@ impl Pace {
         }
         Some(self.since.elapsed()).filter(|waited| *waited >= NO_ANSWER)
     }
+}
+
+/// What a run told of, also after a panic elsewhere held it: plain data.
+fn lock(told: &Mutex<Told>) -> std::sync::MutexGuard<'_, Told> {
+    told.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Where the source's scan is.
@@ -186,7 +198,43 @@ pub(super) struct RunningImport {
     run: u64,
     cancel: Arc<AtomicBool>,
     photos: usize,
+    /// What the run told of and [`Editor::poll_import`] hasn't taken yet.
+    told: Arc<Mutex<Told>>,
+    /// The photos decided, of `photos`.
+    decided: usize,
+    /// Previous Import was shown for this run.
+    shown: bool,
+    /// When photos may next be shown.
+    next: Instant,
 }
+
+/// What a run told of ([`ImportStep`]), summed up until it is taken.
+#[derive(Default)]
+struct Told {
+    recovered: Option<Recovery>,
+    began: bool,
+    added: Vec<PhotoId>,
+    decided: usize,
+}
+
+impl Told {
+    fn add(&mut self, step: ImportStep) {
+        match step {
+            ImportStep::Recovered(recovery) => self.recovered = Some(recovery),
+            ImportStep::Began => self.began = true,
+            ImportStep::Decided { added, photos } => {
+                self.added.extend(added);
+                self.decided += photos;
+            }
+        }
+    }
+}
+
+/// How often the photos an import adds are shown, at most. Each time takes
+/// longer in a larger catalog, so it also waits [`SHOW_SHARE`] times what the
+/// last one took.
+const SHOW_EVERY: Duration = Duration::from_millis(500);
+const SHOW_SHARE: u32 = 20;
 
 impl Row {
     /// Whether it can be imported: not a suspected duplicate while Don't
@@ -371,17 +419,19 @@ impl Importing {
         let source = (self.settings.source.as_deref()).map(|s| match drive_name(self, s) {
             Some(drive) => drive.to_string(),
             // Its name alone: the line is short, and From above has its path.
-            None => s
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+            None => s.file_name().map_or_else(
+                || pretty_path(s),
+                |name| name.to_string_lossy().into_owned(),
+            ),
         });
         let Scan::Reading { progress, pace, .. } = &mut self.scan else {
             return None;
         };
         let read = progress.read.load(Ordering::Relaxed);
-        if let Some(waited) = pace.stalled(read) {
+        // Once every photo is read, it is the catalog that is asked for
+        // duplicates.
+        let all_read = progress.listed.get().is_some_and(|l| read >= l.len());
+        if let Some(waited) = pace.stalled(read).filter(|_| !all_read) {
             let source = source.unwrap_or_else(|| "The source".to_string());
             let waited = waited.as_secs();
             return Some((format!("{source} hasn't answered for {waited} s…"), true));
@@ -787,16 +837,24 @@ impl Editor {
             .filter(|p| p.destination.is_some())
             .count();
         let location = d.catalog.clone();
+        let told = Arc::new(Mutex::new(Told::default()));
         self.file_ops.state = State::ImportRunning(Box::new(RunningImport {
             dialog: d,
             inputs,
             run,
             cancel: cancel.clone(),
             photos,
+            told: told.clone(),
+            decided: 0,
+            shown: false,
+            next: self.now(),
         }));
         let trash = self.file_ops.trash.clone();
         #[cfg(test)]
         let panics = self.file_ops.import_panics;
+        #[cfg(test)]
+        let (hold, mut held) = (self.file_ops.import_hold.clone(), 0);
+        let wake = self.core.wake.clone();
         crate::app::task::spawn(
             self.core.tx.clone(),
             self.core.wake.clone(),
@@ -816,6 +874,18 @@ impl Editor {
                             &plan,
                             &*trash,
                             Cancel::new(&cancel),
+                            &mut |step| {
+                                #[cfg(test)]
+                                if let ImportStep::Decided { photos, .. } = &step {
+                                    held += photos;
+                                }
+                                lock(&told).add(step);
+                                wake();
+                                #[cfg(test)]
+                                if let Some(hold) = &hold {
+                                    hold(held);
+                                }
+                            },
                         )
                         .map_err(|e| e.to_string())
                     });
@@ -830,9 +900,90 @@ impl Editor {
         );
     }
 
+    /// Takes what a running import told of since the last time: lets go of the
+    /// foreground once it copies, and shows the photos it added.
+    pub(in crate::app) fn poll_import(&mut self) {
+        let State::ImportRunning(running) = &mut self.file_ops.state else {
+            return;
+        };
+        let told = running.told.clone();
+        let (recovered, began) = {
+            let mut told = lock(&told);
+            (
+                std::mem::take(&mut told.recovered),
+                std::mem::take(&mut told.began),
+            )
+        };
+        if let Some(recovery) = recovered {
+            self.apply_recovery(recovery);
+        }
+        if began {
+            self.core.activity.finish_file_change();
+            self.core.activity.set_importing(true);
+            self.reopen_after_files();
+            self.core.schedule_frame();
+        }
+        let now = self.now();
+        let State::ImportRunning(running) = &mut self.file_ops.state else {
+            return;
+        };
+        if now < running.next {
+            let next = running.next;
+            self.schedule_at(next);
+            return;
+        }
+        let (added, decided) = {
+            let mut told = lock(&told);
+            (
+                std::mem::take(&mut told.added),
+                std::mem::take(&mut told.decided),
+            )
+        };
+        running.decided += decided;
+        if added.is_empty() {
+            return;
+        }
+        let first = !std::mem::replace(&mut running.shown, true);
+        let started = Instant::now();
+        self.show_imported(&added, first);
+        let pause = SHOW_EVERY.max(started.elapsed() * SHOW_SHARE);
+        if let State::ImportRunning(running) = &mut self.file_ops.state {
+            running.next = now + pause;
+        }
+    }
+
+    /// Shows `added` in the Library, and Previous Import when they are the
+    /// `first`. A catalog that can't be read for them is read again whole.
+    fn show_imported(&mut self, added: &[PhotoId], first: bool) {
+        let Some(library) = &mut self.core.library else {
+            return;
+        };
+        if library.photos_added(added).is_err() {
+            self.reread_all();
+        }
+        if first && let Some(library) = &mut self.core.library {
+            library.show_previous_import();
+        }
+    }
+
+    /// Brings the app in step with what was decided before an import began.
+    fn apply_recovery(&mut self, recovery: Recovery) {
+        self.apply_file_outcome(&Outcome {
+            items: recovery.finished,
+            stopped: None,
+        });
+    }
+
+    /// Reads the catalog again whole, with what is being typed in the Library
+    /// saved first, as that forgets it.
+    fn reread_all(&mut self) {
+        self.commit_library_drafts();
+        self.reread_after_files(&[], &[]);
+    }
+
     /// The run ended, failed or its thread stopped: the catalog is let go,
-    /// read again and Previous Import shown, with what was left and why; or
-    /// the plan made under the lock differed, and the dialog shows it.
+    /// what it added is shown, with what was left and why; or the plan made
+    /// under the lock differed, and the dialog shows it.
     pub(in crate::app) fn import_done(&mut self, run: u64, done: Result<ImportOutcome, String>) {
         let State::ImportRunning(running) = std::mem::take(&mut self.file_ops.state) else {
             return;
@@ -842,15 +993,39 @@ impl Editor {
             return;
         }
         let RunningImport {
-            mut dialog, inputs, ..
+            mut dialog,
+            inputs,
+            shown,
+            told,
+            cancel,
+            ..
         } = *running;
         if !self.showing_catalog(&dialog.catalog) {
             self.release_files();
             return;
         }
+        let recovered = lock(&told).recovered.take();
+        if let Some(recovery) = recovered {
+            self.apply_recovery(recovery);
+        }
+        let mut added = None;
         let (imported, skipped, stopped) = match done {
             Ok(ImportOutcome::Changed(plan)) => {
                 self.release_files();
+                // Not over a window opened meanwhile, nor after Stop.
+                if cancel.load(Ordering::Relaxed) {
+                    self.core
+                        .messages
+                        .warn("Import stopped; nothing was imported");
+                    return;
+                }
+                if self.workspace_modal() || self.core.activity.is_busy() {
+                    self.core.messages.warn(
+                        "Nothing was imported: the names changed since they were shown. Open \
+                         Import Photos again to check them",
+                    );
+                    return;
+                }
                 self.core.messages.warn(
                     "The names changed since they were shown (another import, or a file \
                      added there); check them and Import again",
@@ -870,17 +1045,22 @@ impl Editor {
                 skipped,
                 outcome,
                 ..
-            }) => (imported.len(), skipped, outcome.stopped),
+            }) => {
+                let count = imported.len();
+                added = Some(imported);
+                (count, skipped, outcome.stopped)
+            }
             // Begun, its result unknown: the catalog read again says what
             // it added.
             Ok(ImportOutcome::Unread { error, .. }) => {
                 drop(dialog);
+                // First, so that the message left says why it stopped.
+                self.reread_all();
                 self.core.messages.fail(format!(
                     "The import stopped, and what it added couldn't be read: {error}. \
                      Check Previous Import; the catalog finishes the rest when it next \
                      changes files."
                 ));
-                self.reread_after_files(&[], &[]);
                 if let Some(library) = &mut self.core.library {
                     library.show_previous_import();
                 }
@@ -890,6 +1070,12 @@ impl Editor {
             Err(e) => (0, Vec::new(), Some(e)),
         };
         drop(dialog);
+        // Before the message, which a catalog that can't be read would replace.
+        match added {
+            Some(added) => self.show_imported(&added, !shown && imported > 0),
+            // Whatever the run said, the catalog says what it added.
+            None => self.reread_all(),
+        }
         let destination = inputs.destination.file_name().map_or_else(
             || pretty_path(&inputs.destination),
             |n| n.to_string_lossy().into_owned(),
@@ -919,13 +1105,6 @@ impl Editor {
             self.core.messages.warn_with_detail(text, detail);
         } else {
             self.core.messages.done(text);
-        }
-        // Whatever the run said, the catalog says what it added.
-        self.reread_after_files(&[], &[]);
-        if imported > 0
-            && let Some(library) = &mut self.core.library
-        {
-            library.show_previous_import();
         }
         self.release_files();
     }
@@ -2083,8 +2262,7 @@ fn footer(
                 note(
                     ui,
                     "The photos are copied and checked; the originals stay where they are. \
-                     While they are imported, other file operations and moving between \
-                     photos wait.",
+                     You can cull and edit each one as soon as it is copied.",
                     palette.tone(Tone::FAINT),
                 );
             });
@@ -2137,7 +2315,12 @@ impl Editor {
         let text = if stopping {
             "Stopping after the photo under way…".to_string()
         } else {
-            format!("Importing {}…", plural(r.photos, "photo", "photos"))
+            // The photos shown and the count go together.
+            format!(
+                "Importing {} of {}…",
+                (r.decided + 1).min(r.photos),
+                plural(r.photos, "photo", "photos")
+            )
         };
         Some((text, !stopping))
     }

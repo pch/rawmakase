@@ -198,7 +198,14 @@ pub fn scan(
         return None;
     }
     give(vec![read(first)]);
-    let readers = readers(&source.folder);
+    if cancelled() {
+        return None;
+    }
+    // Asking the volume can wait on a stalled mount: not for nothing.
+    let readers = match rest.is_empty() {
+        true => 1,
+        false => readers(&source.folder),
+    };
     let all_read = in_order(rest, readers, &cancelled, read, give);
     if !all_read || cancelled() {
         return None;

@@ -257,10 +257,6 @@ impl Catalog {
                 keyword: i64,
             }
         }
-        let mappings = self.folders()?;
-        let stacks = self.stack_places()?;
-        let paths: std::collections::HashMap<_, _> =
-            mappings.into_iter().map(|f| (f.id, f.path)).collect();
         let rows: Vec<PhotoRow> = match ids {
             None => self.db.read(
                 sql!(
@@ -284,6 +280,13 @@ impl Catalog {
                 rows
             }
         };
+        // Read after the photos: an import adds photos, with their folders, on
+        // its own connection meanwhile, and one listed here has its folder
+        // there by now.
+        let mappings = self.folders()?;
+        let stacks = self.stack_places()?;
+        let paths: std::collections::HashMap<_, _> =
+            mappings.into_iter().map(|f| (f.id, f.path)).collect();
         let mut keywords: std::collections::HashMap<PhotoId, Vec<i64>> =
             std::collections::HashMap::new();
         let tags: Vec<KeywordRow> = match ids {

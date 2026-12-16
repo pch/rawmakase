@@ -635,6 +635,58 @@ impl CatalogSession {
         self.collection_photos.entry(id).or_default();
         Ok(id)
     }
+    /// Lists `added`, photos another connection just added, with the folders,
+    /// roots and keywords that came with them; those listed already stay as
+    /// they are. Nothing listed before is moved, renamed or removed, so the
+    /// structural generation stays, and reading every photo again, as
+    /// [`Self::reload`] does, isn't needed.
+    pub(crate) fn add_photos(&mut self, added: &[PhotoId]) -> Result<()> {
+        let listed: HashSet<PhotoId> = self.photos.iter().map(|p| p.id).collect();
+        let new: Vec<PhotoId> = (added.iter().copied())
+            .filter(|id| !listed.contains(id))
+            .collect();
+        let mut new = self.catalog.photos_of(&new)?;
+        new.retain(|p| !crate::storage::is_hidden(Path::new(&p.filename)));
+        let mut folders = self.catalog.folders()?;
+        let roots = self.catalog.roots()?;
+        let overrides = self.catalog.overrides()?;
+        let mut previous_import: HashSet<PhotoId> =
+            self.catalog.previous_import()?.into_iter().collect();
+        let keywords = match new.iter().all(|p| p.keyword_ids.is_empty()) {
+            true => None,
+            false => Some((
+                self.catalog.keyword_list()?,
+                self.catalog.recent_keywords()?,
+            )),
+        };
+        self.changed();
+        if let Some((keywords, recent)) = keywords {
+            self.set_keywords(keywords, recent);
+            // A keyword made for a new photo can change how one of the same
+            // name is told apart on the others.
+            for p in self.photos.iter_mut().chain(&mut new) {
+                p.keywords = crate::catalog::labels_of(&p.keyword_ids, &self.keyword_labels);
+            }
+        }
+        self.photos.extend(new);
+        self.sort_photos_by_capture_time();
+        let mut counts: HashMap<FolderId, usize> = HashMap::new();
+        for photo in &self.photos {
+            *counts.entry(photo.folder).or_default() += 1;
+        }
+        for folder in &mut folders {
+            folder.count = counts.get(&folder.id).copied().unwrap_or(0);
+        }
+        self.folders = folders;
+        self.roots = roots;
+        self.overrides = overrides;
+        // Those added since `added` was told of are listed with the next.
+        let listed: HashSet<PhotoId> = self.photos.iter().map(|p| p.id).collect();
+        previous_import.retain(|id| listed.contains(id));
+        self.previous_import = previous_import;
+        self.count_checksums();
+        Ok(())
+    }
     /// Reads the photos, folders, collections and roots again. All or nothing:
     /// when a read fails, the lists stay as they were, still matching each other.
     pub fn reload(&mut self) -> Result<()> {
@@ -663,7 +715,9 @@ impl CatalogSession {
         }
         let roots = self.catalog.roots()?;
         let overrides = self.catalog.overrides()?;
-        let previous_import = self.catalog.previous_import()?.into_iter().collect();
+        let previous_import = (self.catalog.previous_import()?.into_iter())
+            .filter(|id| ids.contains(id))
+            .collect();
         let keywords = self.catalog.keyword_list()?;
         let recent_keywords = self.catalog.recent_keywords()?;
         let smart_rules = self.catalog.smart_rules()?;
@@ -1621,6 +1675,33 @@ mod tests {
         // `forget_lists` clears the index too.
         session.forget_lists();
         assert!(session.photo(ids[0]).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn photos_an_import_adds_are_found_by_their_id() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let (first, second) = (directory.path().join("b"), directory.path().join("a"));
+        for (folder, name) in [(&first, "late.jpg"), (&second, "early.jpg")] {
+            std::fs::create_dir(folder)?;
+            image::RgbImage::new(8, 8).save(folder.join(name))?;
+        }
+        let path = directory.path().join("library.rawmakase");
+        Catalog::create(&path)?.add_folder(&first)?;
+        let Opened { mut session, .. } = CatalogSession::open(&CatalogLocation::from(&path))?;
+        let shown = session.photos()[0].id;
+        assert!(session.photo(shown).is_some());
+
+        let mut importing = Catalog::open(&path)?;
+        importing.add_folder(&second)?;
+        let added: Vec<PhotoId> = (importing.photos()?.iter().map(|p| p.id))
+            .filter(|id| *id != shown)
+            .collect();
+        assert_eq!(added.len(), 1);
+        session.add_photos(&added)?;
+        for id in [shown, added[0]] {
+            assert_eq!(session.photo(id).map(|p| p.id), Some(id));
+        }
         Ok(())
     }
 

@@ -27,6 +27,10 @@ enum Next {
 impl Editor {
     /// Saves the open edit, asks where to write the catalog and writes it.
     pub(in crate::app) fn export_as_catalog(&mut self, request: CatalogExportRequest) {
+        // An import under way is said to be what it waits for.
+        if self.core.activity.is_importing() && !self.ready_for_catalog() {
+            return;
+        }
         if !self.ready_for_catalog() || !self.core.activity.begin_dialog() {
             self.core
                 .messages
