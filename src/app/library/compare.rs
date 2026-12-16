@@ -221,6 +221,10 @@ pub(in crate::app) struct OneToOne {
     pub identity: String,
     /// Built, for that edit, and kept in the preview cache.
     pub stored: bool,
+    /// A Standard preview of that edit is kept in the preview cache, which
+    /// the magnifier over the Library's small photos reads when no 1:1
+    /// preview is.
+    pub standard: bool,
     /// How that edit frames the photo, which the camera's preview follows
     /// while the 1:1 preview is built. None where that isn't known (a
     /// Lightroom edit's): the camera's preview doesn't stand in then.

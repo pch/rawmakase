@@ -29,10 +29,18 @@
 //! edit, else the 1:1 preview of its edit when one is stored. Unlike
 //! Compare, it never builds one: as in Lightroom, these views never render
 //! a 1:1 preview, and a pointer passing over the grid would queue a build of
-//! every photo it crossed. Without a stored 1:1 preview, a RAW's lens shows
-//! the camera's largest embedded preview through the edit's crop and turn,
-//! marked as the camera's ([`CameraMark`]), and measured in its own pixels;
-//! a JPEG, TIFF or PNG with an edit gets no lens.
+//! every photo it crossed. Without a stored 1:1 preview, it reads the
+//! Standard preview of the edit when one is stored, as one is for a photo
+//! Develop leaves edited (`Editor::refresh_left_previews`): smaller than the
+//! photo, but the edit the thumbnail shows, where the camera's picture of a
+//! photo brightened by stops would be far darker. Without either, a RAW's
+//! lens shows the camera's largest embedded preview through the edit's crop
+//! and turn, marked as the camera's ([`CameraMark`]), and measured in its
+//! own pixels; a JPEG, TIFF or PNG with an edit gets no lens. Over the
+//! filmstrip's thumbnail of the photo open in Develop, though, the lens that
+//! follows the pointer is Develop's, which renders the edit as it stands
+//! (`Editor::filmstrip_magnifier_ui`): no preview is stored of an edit
+//! under way.
 //!
 //! All of that maps the pixels read onto the edit's thumbnail. Until that
 //! comes in, the views draw the photo as its file holds it ([`Drawn::File`]):
@@ -137,6 +145,18 @@ struct Target {
     under: Under,
 }
 
+impl Target {
+    /// Whether it is the filmstrip's thumbnail of `id`'s edit, of the shape
+    /// `aspect` (width over height), give or take its pixels' rounding.
+    fn shows_live(&self, (id, aspect): (PhotoId, f32)) -> bool {
+        let drawn = self.at.width() / self.at.height().max(f32::MIN_POSITIVE);
+        self.id == id
+            && self.under == Under::Filmstrip
+            && self.drawn == Drawn::Edit
+            && (drawn / aspect - 1.).abs() < 0.02
+    }
+}
+
 /// Which of the views showing photos small noted the photo under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Under {
@@ -172,7 +192,9 @@ impl Read {
     fn shows(&self) -> Shows<'_> {
         match (&self.source, &self.stand_in) {
             (_, Some((framing, _))) => Shows::Framed(*framing),
-            (Source::Stored(identity), None) => Shows::Rendered(identity),
+            (Source::Stored(identity) | Source::Standard(identity), None) => {
+                Shows::Rendered(identity)
+            }
             _ => Shows::AsFound,
         }
     }
@@ -355,12 +377,22 @@ impl<
     /// filmstrip feeds rather than opening another over it. In the grid or
     /// Survey, the parked loupe is drawn here, clear of the `minimap`'s
     /// corner until it is first moved ([`Self::hover_lens_parked_in`]).
+    ///
+    /// `live` is the photo Develop holds, with its width over its height as
+    /// its edit now frames it: over its thumbnail in the filmstrip, the lens
+    /// that follows the pointer is Develop's, which renders the edit as it
+    /// stands rather than reading a stored preview, which can't be stored of
+    /// an edit under way, or the camera's ([`Self::hover_lens_live`]). So it
+    /// is only over a thumbnail of the edit of that shape: one not yet
+    /// redrawn after a crop or a turn would put the lens elsewhere on the
+    /// photo than the pointer is on it.
     pub(in crate::app) fn hover_lens_ui(
         &mut self,
         ui: &egui::Ui,
         magnifier: Option<&mut Magnifier>,
         parked_beside: bool,
         minimap: Corner,
+        live: Option<(PhotoId, f32)>,
     ) {
         let pass = ui.ctx().cumulative_pass_nr();
         let lens = &mut self.ui.hover_lens;
@@ -398,6 +430,16 @@ impl<
         match target {
             // Kept for the parked loupe, which in Develop draws after this.
             Some(target) if parked && target.under == Under::Filmstrip => {
+                self.ui.hover_lens.target = Some(target);
+            }
+            // Kept for Develop's lens, which draws after this.
+            Some(target) if live.is_some_and(|live| target.shows_live(live)) => {
+                self.ui.hover_lens.shown = Some(Shown {
+                    id: target.id,
+                    at: target.at,
+                    scale: 0.,
+                    camera: false,
+                });
                 self.ui.hover_lens.target = Some(target);
             }
             Some(target) => self.hover_lens_over(ui, magnifier, target),
@@ -591,8 +633,31 @@ impl<
         self.parked_target(ui.ctx().cumulative_pass_nr())
             .is_some_and(|t| t.id != open)
     }
+    /// Where the filmstrip draws `open`, the photo Develop holds, and the
+    /// part of it in view, while the pointer is on it this pass and the lens
+    /// that follows the pointer is left to Develop to draw
+    /// ([`Self::hover_lens_ui`]'s `live`).
+    pub(in crate::app) fn hover_lens_live(
+        &self,
+        ui: &egui::Ui,
+        open: PhotoId,
+    ) -> Option<[Rect; 2]> {
+        self.parked_target(ui.ctx().cumulative_pass_nr())
+            .filter(|t| t.id == open && self.ui.hover_lens.over(open))
+            .map(|t| [t.at, t.view])
+    }
+    /// The photo the pointer was over when the lens was last drawn.
+    #[cfg(test)]
+    pub(in crate::app) fn hover_lens_hovered(&self) -> Option<PhotoId> {
+        self.ui.hover_lens.hovered()
+    }
+    /// Whether the Library's reader holds or has asked for any photo's pixels.
+    #[cfg(test)]
+    pub(in crate::app) fn hover_lens_reads_any(&self) -> bool {
+        self.ui.hover_lens.regions.holds()
+    }
     /// The filmstrip's photo under the pointer this pass, as noted for the
-    /// parked loupe.
+    /// parked loupe, or for Develop's lens over the photo it holds.
     fn parked_target(&self, pass: u64) -> Option<&Target> {
         self.ui
             .hover_lens
@@ -641,6 +706,9 @@ impl<
                     )
                 }),
                 Some(f) if f.stored => Some((Source::Stored(f.identity.clone()), None)),
+                // The edit, smaller, rather than the camera's picture, which
+                // an edit can leave far from what the thumbnail shows.
+                Some(f) if f.standard => Some((Source::Standard(f.identity.clone()), None)),
                 Some(f) if raw => f.framing.map(|framing| {
                     (
                         Source::Embedded(framing.turn),
@@ -763,6 +831,13 @@ impl<
             lens.regions.release();
         }
         lib_ui.gpu.prune_hover_lens(&lens.regions);
+    }
+    /// A Standard preview of `id` was built: the lens looks again, to read
+    /// it in place of the camera's preview.
+    pub(in crate::app) fn hover_lens_standard_built(&mut self, id: PhotoId) {
+        if self.ui.hover_lens.found_photo() == Some(id) {
+            self.ui.hover_lens.forget_one_to_one();
+        }
     }
     /// What the editor found of `id`'s 1:1 preview, in place of what was
     /// found of any other photo's.

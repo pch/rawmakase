@@ -53,6 +53,9 @@ pub struct StandIns {
     /// The photo opened last and its preview identity then, to tell on leaving
     /// it whether its edit changed.
     opened: Option<(PhotoId, String)>,
+    /// Whether the photo opened was checked for a new edit since Develop was
+    /// last shown, so another module checks it once, not every frame.
+    checked_away: bool,
 }
 
 /// A reader of stored previews, its cache opened on first use.
@@ -105,6 +108,7 @@ impl StandIns {
             prepared: VecDeque::new(),
             asked: None,
             opened: None,
+            checked_away: false,
         }
     }
     /// Stops both readers at exit; each ends after the read in hand.
@@ -117,6 +121,14 @@ impl StandIns {
     }
     pub fn opened(&self) -> Option<&(PhotoId, String)> {
         self.opened.as_ref()
+    }
+    /// Develop is shown: leaving it checks the photo opened again.
+    pub fn in_develop(&mut self) {
+        self.checked_away = false;
+    }
+    /// Out of Develop: true the first time since Develop was last shown.
+    pub fn check_away(&mut self) -> bool {
+        !std::mem::replace(&mut self.checked_away, true)
     }
     /// Takes a prepared preview for `wanted`, or submits an opening read for
     /// `load` when none is cached.

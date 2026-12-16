@@ -3712,6 +3712,7 @@ fn the_magnifier_places_eyes_only_through_the_edit_rendered() -> Result<()> {
             path,
             identity: before.clone(),
             stored: true,
+            standard: false,
             framing: None,
             dimensions: None,
         },

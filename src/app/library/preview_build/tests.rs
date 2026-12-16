@@ -301,6 +301,7 @@ fn a_cancel_seen_after_the_render_still_stores_nothing() {
         kind: PreviewKind::Standard,
         edge: 2048,
         ticket: None,
+        asked: true,
     };
     let outcome = build_one(
         &item,
@@ -964,6 +965,12 @@ fn another_copy_or_catalog_of_the_same_file_does_not_inherit_requests() {
     open(&mut e, copy);
     save_edit(&mut e, copy, 1.);
     open(&mut e, master);
+    // Left edited, the copy's Standard preview is built, but not asked for:
+    // its next edit isn't built for it.
+    wait_renders(&path, 2);
+    save_edit(&mut e, copy, 3.);
+    e.refresh_previews(&[copy]);
+    wait_renders(&path, 2);
     // The same file in a second catalog.
     let other = dir.path().join("other.rawmakase");
     crate::catalog::Catalog::create(&other)
@@ -978,7 +985,7 @@ fn another_copy_or_catalog_of_the_same_file_does_not_inherit_requests() {
     save_edit(&mut e, there, 2.);
     e.core.document.catalog_photo = Some(there);
     e.refresh_previews(&[there]);
-    wait_renders(&path, 1);
+    wait_renders(&path, 2);
 }
 
 #[test]
@@ -990,6 +997,185 @@ fn opening_a_photo_whose_preview_went_stale_builds_it_again() {
     // Saved as the app quit, say: no photo was left to notice.
     save_edit(&mut e, ids[0], 1.);
     open(&mut e, ids[0]);
+    wait_renders(&path, 2);
+}
+
+/// Waits until the photo's Standard preview at its edit as it stands is stored.
+fn wait_fresh(cache: &Path, e: &Editor, id: PhotoId) {
+    // The worker makes the cache's file before its first render; opened here
+    // first, the two would race to make it, and the worker would go without.
+    wait_starts_rendering(&path_of(e, id));
+    let until = Instant::now() + Duration::from_secs(10);
+    while !fresh(cache, e, id) {
+        assert!(Instant::now() < until, "no Standard preview was stored");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+fn wait_starts_rendering(path: &Path) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while renders_of(path) == 0 {
+        assert!(Instant::now() < until, "nothing was rendered");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn leaving_an_edited_photo_builds_its_standard_preview_quietly() {
+    let (_dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
+    let (a, b) = (ids[0], ids[1]);
+    let path = path_of(&e, a);
+    open(&mut e, a);
+    // Left unchanged: nothing to build.
+    open(&mut e, b);
+    open(&mut e, a);
+    save_edit(&mut e, a, 1.);
+    open(&mut e, b);
+    wait_fresh(&cache, &e, a);
+    assert_eq!(renders_of(&path), 1);
+    assert_eq!(renders_of(&path_of(&e, b)), 0);
+    // The magnifier finds it, with no 1:1 preview.
+    let found = e.look_up_one_to_one(a, 0).unwrap().unwrap();
+    assert!(found.standard && !found.stored);
+    // Not asked for: no progress bar, and its next edit made elsewhere
+    // isn't built for it.
+    e.poll_preview_builds();
+    assert!(e.core.preview_builds.progress().is_none());
+    save_edit(&mut e, a, 2.);
+    e.refresh_previews(&[a]);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(renders_of(&path), 1);
+}
+
+#[test]
+fn leaving_a_jpeg_given_its_first_edit_builds_its_standard_preview() {
+    let (_dir, mut e, ids, cache) = editor(&["a.JPG", "b.ARW"]);
+    let named = |e: &Editor, name: &str| {
+        ids.iter()
+            .copied()
+            .find(|id| path_of(e, *id).ends_with(name))
+            .unwrap()
+    };
+    let (jpeg, raw) = (named(&e, "a.JPG"), named(&e, "b.ARW"));
+    // Opened as its file, with no edit and so no stored preview to show.
+    open(&mut e, jpeg);
+    save_edit(&mut e, jpeg, 1.);
+    open(&mut e, raw);
+    wait_fresh(&cache, &e, jpeg);
+}
+
+#[test]
+fn leaving_a_photo_edited_before_without_a_standard_preview_builds_one_once() {
+    let (_dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
+    let (a, b) = (ids[0], ids[1]);
+    let path = path_of(&e, a);
+    // Edited in an earlier session, before previews were built on leaving.
+    save_edit(&mut e, a, 1.);
+    open(&mut e, a);
+    open(&mut e, b);
+    wait_fresh(&cache, &e, a);
+    // Left again unchanged, its preview is fresh: nothing more is built.
+    // b has no edit: its camera preview stands in, and nothing is built.
+    open(&mut e, a);
+    open(&mut e, b);
+    open(&mut e, a);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(renders_of(&path), 1);
+    assert_eq!(renders_of(&path_of(&e, b)), 0);
+}
+
+#[test]
+fn leaving_develop_for_the_library_builds_the_edited_photos_standard_preview_once() {
+    let (_dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
+    let a = ids[0];
+    let path = path_of(&e, a);
+    open(&mut e, a);
+    save_edit(&mut e, a, 1.);
+    e.core.module = crate::app::Module::Library;
+    // Every frame out of Develop.
+    e.left_develop();
+    e.left_develop();
+    wait_fresh(&cache, &e, a);
+    // Opening another photo from the Library leaves it as it was then.
+    open(&mut e, ids[1]);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(renders_of(&path), 1);
+}
+
+/// The magnifier found a photo's Standard preview stored; once Standard
+/// previews are cleared it looks the photo up again rather than read the
+/// one that is gone, which would leave it with no lens. Compare, which reads
+/// only 1:1 previews, keeps what it found.
+#[test]
+fn the_magnifier_looks_up_a_cleared_standard_preview_again() {
+    let (_dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
+    let (a, b) = (ids[0], ids[1]);
+    open(&mut e, a);
+    save_edit(&mut e, a, 1.);
+    open(&mut e, b);
+    wait_fresh(&cache, &e, a);
+    let stamp = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .edit_stamp(a)
+        .unwrap();
+    let found = e.look_up_one_to_one(a, stamp).unwrap().unwrap();
+    assert!(found.standard);
+    e.library_host().unwrap().set_hover_one_to_one(a, found);
+    e.clear_previews(PreviewKind::Standard);
+    let builder = e.core.preview_builds.builder.as_ref().unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !builder.standard_dropped() {
+        assert!(
+            Instant::now() < until,
+            "the Standard previews were never dropped"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!builder.one_to_one_dropped());
+    e.compare_one_to_one();
+    assert_eq!(e.library_host().unwrap().ui.hover_lens.found_photo(), None);
+}
+
+#[test]
+fn asking_for_a_preview_waiting_unasked_counts_it_and_keeps_the_request() {
+    let (_dir, mut e, ids, _cache) = editor(&["slow-hold.ARW", "c.ARW", "d.ARW"]);
+    let named = |e: &Editor, name: &str| {
+        ids.iter()
+            .copied()
+            .find(|id| path_of(e, *id).ends_with(name))
+            .unwrap()
+    };
+    let (slow, c, d) = (
+        named(&e, "slow-hold.ARW"),
+        named(&e, "c.ARW"),
+        named(&e, "d.ARW"),
+    );
+    let (held, path) = (path_of(&e, slow), path_of(&e, c));
+    e.build_previews(&[slow], PreviewKind::Standard).unwrap();
+    wait_started(&held);
+    // c is left edited while the worker is busy: its build waits, unasked.
+    open(&mut e, c);
+    save_edit(&mut e, c, 1.);
+    open(&mut e, d);
+    // Then it is asked for.
+    assert_eq!(
+        e.build_previews(&[c], PreviewKind::Standard)
+            .unwrap()
+            .queued,
+        1
+    );
+    release(&held);
+    settle(&mut e);
+    let progress = e.core.preview_builds.progress().unwrap();
+    assert_eq!((progress.done, progress.total), (2, 2));
+    assert_eq!(renders_of(&path), 1);
+    // Asked for, its next edit is built for it.
+    save_edit(&mut e, c, 2.);
+    e.refresh_previews(&[c]);
     wait_renders(&path, 2);
 }
 
@@ -1087,6 +1273,7 @@ fn a_photo_too_large_for_a_jpeg_fails_with_why() {
         kind: PreviewKind::OneToOne,
         edge: 0,
         ticket: None,
+        asked: true,
     };
     let outcome = build_one(
         &item,
@@ -1325,6 +1512,7 @@ fn a_jpeg_preview_renders_from_the_file() -> anyhow::Result<()> {
         kind: PreviewKind::Standard,
         edge: 2048,
         ticket: None,
+        asked: true,
     };
     let preview = render(&item, &ExportBackend::cpu_only(), Cancel::NEVER)?;
     assert_eq!(preview.dimensions(), (48, 32));

@@ -89,11 +89,8 @@ impl Editor {
             }
             _ => crate::app::worker::OpenedFrom::Original,
         };
-        // The photo left, saved with another edit: its built previews follow it.
-        if let Some(left) = self.core.document.catalog_photo
-            && self.left_edited(left)
-        {
-            self.refresh_previews(&[left]);
+        if let Some(left) = self.core.document.catalog_photo {
+            self.left_photo(left);
         }
         let neighbour = photo.and_then(|id| self.neighbour_of(id));
         // Moving on cancels the previous photo's prefetch; this photo's waits
