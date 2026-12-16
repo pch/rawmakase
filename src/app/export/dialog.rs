@@ -1073,15 +1073,7 @@ impl Editor {
             ) else {
                 return;
             };
-            let Some(mut pending) = self.exports.pending.take() else {
-                return;
-            };
-            if proceed {
-                pending.filter_preflight = None;
-                self.plan_export(pending, None);
-            } else {
-                self.core.messages.note("Export cancelled");
-            }
+            self.resolve_filter_preflight(proceed);
             return;
         }
         let shown = 12;

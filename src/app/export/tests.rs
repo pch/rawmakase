@@ -60,6 +60,7 @@ fn export(e: &mut Editor, scope: Scope, settings: ExportSettings) -> anyhow::Res
             left_out: scope.left_out,
             conflicts: Vec::new(),
             filter_preflight: None,
+            group: None,
         },
         None,
     );
@@ -3490,5 +3491,118 @@ fn people_named_in_a_photo_go_as_face_regions_unless_removed() -> anyhow::Result
         .db_for_tests()
         .execute_batch("ALTER TABLE face_scans RENAME TO face_scans_gone")?;
     assert!(e.batch_photos(&scope, false, false).is_err());
+    Ok(())
+}
+
+/// Multi-tab checked export with a missing extension filter prompts once for
+/// the whole batch: Cancel aborts every checked tab without re-opening the
+/// preflight modal, and Export Without Filters proceeds across all checked
+/// tabs without prompting a second time.
+#[test]
+fn multi_tab_export_with_missing_filter_prompts_once_and_cancels_all() -> anyhow::Result<()> {
+    let (dir, mut e, ids, ctx) = editor()?;
+    e.exports.unsaved_settings = true;
+    let photo = ids[0];
+    let photo_path = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(photo)
+        .unwrap()
+        .path
+        .clone();
+    let mut recipe = crate::model::recipe::Recipe::default();
+    recipe.filters.push(crate::model::filters::FilterInstance {
+        instance_id: "f-missing".into(),
+        extension_id: "dev.missing.ext".into(),
+        filter_id: "grain".into(),
+        enabled: true,
+        stage: crate::model::filters::FilterStage::Finish,
+        params_version: 1,
+        seed: 1,
+        params: Default::default(),
+    });
+    let identity = crate::storage::Identity::read(&photo_path)?;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .catalog_mut_for_tests()
+        .save_edit(
+            photo,
+            &photo_path,
+            &identity,
+            &recipe,
+            &crate::export_settings::ExportOptions::default(),
+            crate::catalog::HistoryUpdate::Keep,
+        )?;
+    e.core.library.as_mut().unwrap().select(Some(photo));
+
+    let out = dir.path().join("multi-filter-out");
+    e.exports.presets.open(dir.path().join("Export Presets"));
+    e.exports.presets.save("Full", &settings(&out))?;
+    e.exports.presets.save(
+        "Web",
+        &ExportSettings {
+            format: Format::Jpeg,
+            ..settings(&out)
+        },
+    )?;
+
+    let tick_both = |e: &mut Editor| {
+        e.exports.scope = e.export_scope().expect("the photo");
+        e.exports.presets.ticked = [
+            presets::TabId::Preset("Full".into()),
+            presets::TabId::Preset("Web".into()),
+        ]
+        .into();
+    };
+
+    // Cancel aborts both checked tabs; export_later must not re-open the modal.
+    tick_both(&mut e);
+    e.export_ticked().map_err(anyhow::Error::msg)?;
+    assert!(
+        e.exports
+            .pending
+            .as_ref()
+            .and_then(|p| p.filter_preflight.as_ref())
+            .is_some(),
+        "first checked tab pauses on filter preflight"
+    );
+    assert_eq!(e.exports.presets.later.len(), 1);
+    e.resolve_filter_preflight(false);
+    e.export_later();
+    assert!(
+        e.exports.pending.is_none(),
+        "Cancel must not re-open filter preflight for remaining checked tabs"
+    );
+    assert!(e.exports.presets.later.is_empty());
+    assert!(e.exports.queued.is_empty());
+    assert!(!out.exists());
+
+    // Export Without Filters confirms once and runs both tabs without a second modal.
+    tick_both(&mut e);
+    e.export_ticked().map_err(anyhow::Error::msg)?;
+    assert!(
+        e.exports
+            .pending
+            .as_ref()
+            .and_then(|p| p.filter_preflight.as_ref())
+            .is_some()
+    );
+    assert_eq!(e.exports.presets.later.len(), 1);
+    e.resolve_filter_preflight(true);
+    e.export_later();
+    assert!(
+        e.exports.pending.is_none(),
+        "second checked tab must not prompt for the same filter preflight again"
+    );
+    assert!(e.exports.presets.later.is_empty());
+    wait(&mut e, &ctx);
+    assert_eq!(listing(&out), ["Full", "Web"]);
+    assert_eq!(listing(&out.join("Full")), ["a.tif"]);
+    assert_eq!(listing(&out.join("Web")), ["a.jpg"]);
     Ok(())
 }

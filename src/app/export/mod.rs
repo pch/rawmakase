@@ -75,6 +75,17 @@ struct Pending {
     conflicts: Vec<PathBuf>,
     /// Preflight extension-filter issues waiting for user confirmation before queueing.
     filter_preflight: Option<crate::app::extensions::filters::ExportFilterPreflight>,
+    /// Multi-tab export group this batch belongs to, if started by `export_ticked`.
+    group: Option<u64>,
+}
+
+/// Settings waiting for background filename metadata reads before exporting.
+struct Waiting {
+    settings: ExportSettings,
+    /// Multi-tab export group this tab belongs to, if started by `export_ticked`.
+    group: Option<u64>,
+    /// Extension filter generation already confirmed for `group`.
+    confirmed_filter_gen: Option<u64>,
 }
 
 /// What a queued batch's outcomes are reported against.
@@ -163,8 +174,8 @@ pub(in crate::app) struct Exports {
     watermarks: Vec<crate::watermark::Watermark>,
     /// What the scope's names need from its files, read in the background.
     read: NameRead,
-    /// Export with Previous's settings, waiting for `read`.
-    waiting: Option<ExportSettings>,
+    /// Export with Previous's (or a checked tab's) settings, waiting for `read`.
+    waiting: Option<Waiting>,
     /// The Filename Template Editor, over the dialog.
     name_editor: Option<NameEditor>,
     /// The saved file-name templates, read when the dialog opens.
@@ -279,14 +290,29 @@ impl Editor {
     }
     /// Exports `scope` with `settings`, without the dialog.
     fn export_scope_with(&mut self, scope: Scope, settings: ExportSettings) {
+        self.export_scope_with_group(scope, settings, None, None);
+    }
+    /// Exports `scope` with `settings`, tagging multi-tab batches with `group`
+    /// and any already-confirmed extension filter generation.
+    fn export_scope_with_group(
+        &mut self,
+        scope: Scope,
+        settings: ExportSettings,
+        group: Option<u64>,
+        confirmed_filter_gen: Option<u64>,
+    ) {
         self.exports.read.cancel();
         self.exports.scope = scope;
         // Names that need the files wait for them, in a small window that can
         // cancel.
         if self.names_wait(&settings.name_template()) {
-            self.exports.waiting = Some(settings);
+            self.exports.waiting = Some(Waiting {
+                settings,
+                group,
+                confirmed_filter_gen,
+            });
         } else {
-            self.export(settings);
+            self.export_with_group(settings, group, confirmed_filter_gen);
         }
     }
     /// The photos the Export dialog is open for, if it is.
@@ -522,11 +548,15 @@ impl Editor {
                 name_read::fill(&mut chosen.fields, read, chosen.id.is_none());
             }
         }
-        let Some(settings) = self.exports.waiting.take() else {
+        let Some(waiting) = self.exports.waiting.take() else {
             return;
         };
         match failed {
-            None => self.export(settings),
+            None => self.export_with_group(
+                waiting.settings,
+                waiting.group,
+                waiting.confirmed_filter_gen,
+            ),
             Some(why) => {
                 self.core.messages.warn(format!(
                     "Photo info could not be read for the file names: {why}"
@@ -534,7 +564,7 @@ impl Editor {
                 // A ticked preset's own settings, not with the folder its
                 // batch named after it, so Update and Export with Previous
                 // keep the preset as it was.
-                self.exports.draft = self.exports.save_as.take().unwrap_or(settings);
+                self.exports.draft = self.exports.save_as.take().unwrap_or(waiting.settings);
                 self.exports.watermarks = self.watermarks().presets();
                 // Ticked presets still to come follow once it is closed.
                 // Opened this way, it lists the presets too.
@@ -735,6 +765,15 @@ impl Editor {
     /// Exports the scope chosen with `settings`: each photo as the catalog has it
     /// now, the open one as shown. Asks once about files that already exist.
     fn export(&mut self, settings: ExportSettings) {
+        self.export_with_group(settings, None, None);
+    }
+
+    fn export_with_group(
+        &mut self,
+        settings: ExportSettings,
+        group: Option<u64>,
+        confirmed_filter_gen: Option<u64>,
+    ) {
         let saved = self.exports.save_as.take();
         if !self.exports.unsaved_settings
             && let Err(e) = saved
@@ -776,7 +815,13 @@ impl Editor {
                 return;
             }
         };
-        let preflight = self.preflight_batch_filters(&batch);
+        let skip_preflight =
+            confirmed_filter_gen.is_some_and(|g| g == self.core.extensions.filters.generation());
+        let preflight = if skip_preflight {
+            Default::default()
+        } else {
+            self.preflight_batch_filters(&batch)
+        };
         let pending = Pending {
             batch,
             settings,
@@ -784,11 +829,39 @@ impl Editor {
             left_out: scope.left_out,
             conflicts: Vec::new(),
             filter_preflight: (!preflight.is_empty()).then_some(preflight),
+            group,
         };
         if pending.filter_preflight.is_some() {
             self.exports.pending = Some(pending);
         } else {
             self.plan_export(pending, None);
+        }
+    }
+
+    /// Applies the user's choice on the extension-filter preflight modal,
+    /// propagating confirmation or cancellation across all remaining checked
+    /// tabs of the same multi-tab export group.
+    pub(super) fn resolve_filter_preflight(&mut self, proceed: bool) {
+        let Some(mut pending) = self.exports.pending.take() else {
+            return;
+        };
+        let group = pending.group;
+        if proceed {
+            if let Some(group) = group {
+                let filter_gen = self.core.extensions.filters.generation();
+                for queued in &mut self.exports.presets.later {
+                    if queued.group == group {
+                        queued.confirmed_filter_gen = Some(filter_gen);
+                    }
+                }
+            }
+            pending.filter_preflight = None;
+            self.plan_export(pending, None);
+        } else {
+            if let Some(group) = group {
+                self.exports.presets.later.retain(|q| q.group != group);
+            }
+            self.core.messages.note("Export cancelled");
         }
     }
 
@@ -832,6 +905,7 @@ impl Editor {
             left_out: Vec::new(),
             conflicts: Vec::new(),
             filter_preflight: Some(preflight),
+            group: None,
         });
     }
 
@@ -1083,6 +1157,7 @@ impl Editor {
                     left_out: scope.left_out,
                     conflicts: Vec::new(),
                     filter_preflight: None,
+                    group: None,
                 };
                 self.queue_batch(pending, plan, Some(editing));
             }
