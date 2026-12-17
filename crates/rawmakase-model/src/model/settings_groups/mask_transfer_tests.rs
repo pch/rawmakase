@@ -933,7 +933,7 @@ fn a_targets_mask_picked_with_clicks_is_not_replaced_whole() {
         [("Face", MaskOutcome::LeftOff(LeftOff::PickedThere))]
     );
 
-    let mut face = gradient.clone();
+    let mut face = gradient;
     face.id = id(1);
     let before = Recipe {
         masks: vec![face],

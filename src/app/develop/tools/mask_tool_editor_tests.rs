@@ -2298,6 +2298,21 @@ fn undoing_a_rename_keeps_its_mask_selected() {
     assert_eq!(mask_names(&e), ["A", "B"]);
 }
 
+/// A rename to the name another mask of the photo goes by is refused, with a
+/// warning, so Sync can tell the masks apart; its own name, trimmed, or a
+/// free one goes.
+#[test]
+fn a_rename_to_another_masks_name_is_refused() {
+    let ctx = egui::Context::default();
+    let mut e = masking_on_photo(&ctx, vec![brush_mask("A"), brush_mask("B")]);
+    e.rename_mask(1, " A ");
+    assert_eq!(mask_names(&e), ["A", "B"]);
+    let line = e.core.messages.line();
+    assert!(line.contains("Another mask is already named “A”"), "{line}");
+    e.rename_mask(1, "Sky");
+    assert_eq!(mask_names(&e), ["A", "Sky"]);
+}
+
 #[test]
 fn redoing_an_added_component_keeps_its_mask_selected() {
     let ctx = egui::Context::default();

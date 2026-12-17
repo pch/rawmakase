@@ -665,6 +665,31 @@ impl Editor {
         }
         self.delete_mask(m);
     }
+    /// Renames mask `m` to `typed`, trimmed and cut to fit. Refused, with a
+    /// warning, when another mask of the photo goes by the name: two masks of
+    /// one name would leave Sync guessing which is which on the other photos.
+    pub(in crate::app) fn rename_mask(&mut self, m: usize, typed: &str) {
+        // Trimmed again after the cut, which may end on a space.
+        let name = crate::model::masks::fit_name(typed.trim())
+            .trim_end()
+            .to_owned();
+        let names = crate::model::masks::display_names(&self.core.document.edit.recipe().masks);
+        // Kept as shown, an unnamed mask stays unnamed: nothing changed.
+        if names.get(m) == Some(&name) {
+            return;
+        }
+        if !name.is_empty() && names.iter().enumerate().any(|(i, n)| i != m && *n == name) {
+            self.core
+                .messages
+                .warn(format!("Another mask is already named “{name}”"));
+            return;
+        }
+        self.change_edit(None, |r| {
+            if let Some(mask) = r.masks.get_mut(m) {
+                mask.name = name;
+            }
+        });
+    }
     /// Deletes mask `m`: selects none when it was selected, and otherwise
     /// leaves the selected mask selected.
     fn delete_mask(&mut self, m: usize) {
@@ -2924,22 +2949,8 @@ impl Editor {
                 if !ui.input(|i| i.key_pressed(egui::Key::Escape))
                     && let Some(m) = self.core.document.edit.mask_index(renaming.mask)
                 {
-                    // Trimmed again after the cut, which may end on a space.
-                    let name = crate::model::masks::fit_name(renaming.name.trim())
-                        .trim_end()
-                        .to_owned();
-                    // Kept as shown, an unnamed mask stays unnamed: nothing changed.
-                    let shown = crate::model::masks::display_name(
-                        &self.core.document.edit.recipe().masks,
-                        m,
-                    );
-                    if name != shown {
-                        self.change_edit(None, |r| {
-                            if let Some(mask) = r.masks.get_mut(m) {
-                                mask.name = name;
-                            }
-                        });
-                    }
+                    let typed = renaming.name.clone();
+                    self.rename_mask(m, &typed);
                 }
                 self.view.masking.renaming = None;
             }

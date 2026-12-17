@@ -733,8 +733,9 @@ impl MaskGroup {
 /// Puts a copy of mask `index` right after it and returns the copy's index,
 /// or refuses, changing nothing, when `groups` has no room for another mask
 /// ([`room_for_another`]). The copy is named as the mask shows
-/// ([`display_names`]), with " copy" appended, the name cut short first where
-/// the two would pass [`MAX_NAME_BYTES`].
+/// ([`display_names`]), with " copy" appended, numbered from 2 when a mask
+/// goes by that already ("A copy 2"), so Sync tells the copies apart. The
+/// name is cut short first where it would pass [`MAX_NAME_BYTES`].
 ///
 /// # Panics
 ///
@@ -752,10 +753,21 @@ pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Result<usize, Mas
     copy.id = None;
     copy.filters = crate::model::filters::clone_with_fresh_ids(&copy.filters);
     const SUFFIX: &str = " copy";
-    copy.name = display_name(groups, index);
-    copy.name
-        .truncate(cut(&copy.name, MAX_NAME_BYTES - SUFFIX.len()).len());
-    copy.name.push_str(SUFFIX);
+    let shown = display_names(groups);
+    let taken = |n: &str| shown.iter().any(|s| s == n);
+    // Cut short to leave room for " copy", and for its number where one is
+    // needed: fewer than 100 masks, so " 99" at most.
+    let copy_of = |room: usize| {
+        let name = &shown[index];
+        format!(
+            "{}{SUFFIX}",
+            cut(name, MAX_NAME_BYTES - SUFFIX.len() - room)
+        )
+    };
+    copy.name = match copy_of(0) {
+        free if !taken(&free) => free,
+        _ => numbered(&copy_of(" 99".len()), taken),
+    };
     groups.insert(index + 1, copy);
     Ok(index + 1)
 }
@@ -1032,6 +1044,24 @@ mod tests {
         duplicate(&mut groups, 0).unwrap();
         validate(&groups).unwrap();
         assert_eq!(groups[1].name, format!("{} copy", "😀".repeat(62)));
+    }
+
+    /// Copies of one mask are numbered, so no two share a name.
+    #[test]
+    fn copies_of_one_mask_are_numbered() {
+        let mut groups = vec![named("A")];
+        duplicate(&mut groups, 0).unwrap();
+        duplicate(&mut groups, 0).unwrap();
+        duplicate(&mut groups, 2).unwrap();
+        assert_eq!(
+            display_names(&groups),
+            ["A", "A copy 2", "A copy", "A copy copy"]
+        );
+        let mut full = vec![named(&"😀".repeat(64))];
+        duplicate(&mut full, 0).unwrap();
+        duplicate(&mut full, 0).unwrap();
+        validate(&full).unwrap();
+        assert_eq!(full[1].name, format!("{} copy 2", "😀".repeat(62)));
     }
 
     #[test]

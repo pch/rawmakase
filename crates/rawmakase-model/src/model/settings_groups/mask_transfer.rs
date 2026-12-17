@@ -17,6 +17,13 @@
 //!
 //! What goes of each mask is the whole mask for Sync Now and Paste, and for
 //! Auto Sync only what its step changed ([`MaskChange`]).
+//!
+//! Names are unique on a photo edited here: new masks and copies are
+//! numbered, and a rename to a name in use is refused. An edit from an
+//! earlier release or Lightroom can still repeat a name; of those, the n-th
+//! of the source's goes to the n-th of the target's where it has one, else to
+//! the first not yet replaced, which can guess wrong after a rename or a
+//! delete.
 use super::super::masks::{
     self, FEATURE_SKY, FEATURE_SUBJECT, MAX_GROUPS, MaskComponent, MaskGroup, MaskId, MaskShape,
 };
