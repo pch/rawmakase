@@ -316,6 +316,9 @@ pub enum LeftOff {
     /// It has a part a model made, of this kind ("Sky"), and the target has
     /// none of its own to reuse.
     NeedsModel(&'static str),
+    /// The target's mask of its name has a part picked with clicks there,
+    /// which a whole copy would take away.
+    PickedThere,
     /// The target holds [`MAX_GROUPS`] masks already.
     NoRoom,
 }
@@ -439,6 +442,22 @@ pub(super) fn merge(
         });
         if let Some(why) = stays {
             report(MaskOutcome::LeftOff(why));
+            continue;
+        }
+        // The target's own mask picked with clicks is never replaced whole:
+        // its picks can't be made again from here.
+        let picked = |j: usize| {
+            to[j]
+                .components
+                .iter()
+                .any(|c| matches!(part(c, frames), Part::Stays(LeftOff::StaysOnPhoto)))
+        };
+        if let Some(j) = matched
+            && goes_whole
+            && picked(j)
+        {
+            claimed[j] = true;
+            report(MaskOutcome::LeftOff(LeftOff::PickedThere));
             continue;
         }
         let built = match matched {
@@ -610,6 +629,9 @@ impl MaskTally {
                     }
                     LeftOff::NeedsModel(kind) => {
                         format!("{name} left off{} (needs Select {kind} there)", count(*n))
+                    }
+                    LeftOff::PickedThere => {
+                        format!("{name} left off{} (picked with clicks there)", count(*n))
                     }
                     LeftOff::NoRoom => {
                         format!("{name} left off{} ({MAX_GROUPS} masks already)", count(*n))

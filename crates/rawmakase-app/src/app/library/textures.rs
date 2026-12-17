@@ -398,9 +398,14 @@ impl PreviewTextures {
                     self.edited_requested.remove(&id);
                     self.kept.insert(id);
                 }
-                // Nothing new is coming: the old edit stays, unmarked.
+                // Nothing new is coming. An edit written over since it was
+                // rendered goes, so the file's own preview shows rather than
+                // an edit the photo no longer has.
                 EditResult::Failed(..) if latest => {
-                    self.renewing.remove(&id);
+                    if self.renewing.remove(&id) && self.edited.remove(&id).is_some() {
+                        self.edited_order.retain(|other| *other != id);
+                        self.revision += 1;
+                    }
                 }
                 EditResult::Skipped(..) if latest => {
                     self.edited_requested.remove(&id);
@@ -1639,6 +1644,26 @@ mod demand_slot_tests {
         cache.renew_edited(p.id);
         assert!(cache.has_edited(p.id) && cache.renewing(p.id));
         cache.request_edited_in(PreviewSlot::Grid, &p, || None);
+        assert!(!cache.has_edited(p.id));
+        assert!(!cache.renewing(p.id));
+    }
+
+    /// A renewed photo whose new render fails drops the edit written over,
+    /// so the file's own preview shows, not an edit it no longer has.
+    #[test]
+    fn a_renewed_photo_whose_render_fails_drops_its_old_edit() {
+        let (_dir, mut cache) = test_textures();
+        let p = photo(1, "a.RAF");
+        cache.insert_edited(p.id, &image::RgbImage::new(2, 2));
+        cache.renew_edited(p.id);
+        let ticket = cache.ticket();
+        cache.edited_requested.insert(p.id, ticket);
+        let (results, rendered) = std::sync::mpsc::channel();
+        cache.edit_rx = rendered;
+        results
+            .send(EditResult::Failed(p.id, ticket))
+            .expect("open channel");
+        cache.poll();
         assert!(!cache.has_edited(p.id));
         assert!(!cache.renewing(p.id));
     }

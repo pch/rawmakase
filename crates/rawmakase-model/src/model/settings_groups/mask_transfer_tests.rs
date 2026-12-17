@@ -918,3 +918,31 @@ fn renaming_a_mask_left_out_leaves_the_targets_one_alone() {
     assert_eq!(names(&out.recipe.masks), ["Sky", "Clouds"]);
     assert_eq!(outcomes(&out), [("Clouds", MaskOutcome::Added)]);
 }
+
+/// A target's mask picked with clicks (Object) isn't replaced whole by a
+/// source mask of its name: its picks can't be made again from here. Its
+/// settings still go, its own parts kept.
+#[test]
+fn a_targets_mask_picked_with_clicks_is_not_replaced_whole() {
+    let gradient = mask("Face", vec![radial(0.5)], 1.);
+    let target = [mask("Face", vec![raster('o', Some(FEATURE_OBJECT))], 0.)];
+    let out = sync(std::slice::from_ref(&gradient), &target, &masking());
+    assert_eq!(out.recipe.masks, target);
+    assert_eq!(
+        outcomes(&out),
+        [("Face", MaskOutcome::LeftOff(LeftOff::PickedThere))]
+    );
+
+    let mut face = gradient.clone();
+    face.id = id(1);
+    let before = Recipe {
+        masks: vec![face],
+        ..Default::default()
+    };
+    let mut lighter = before.clone();
+    lighter.masks[0].adjust.exposure = 2.;
+    let step = masking().changed(&before, &lighter);
+    let out = sync(&lighter.masks, &target, &step);
+    assert_eq!(out.recipe.masks[0].components, target[0].components);
+    assert_eq!(out.recipe.masks[0].adjust.exposure, 2.);
+}

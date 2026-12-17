@@ -416,12 +416,19 @@ impl SessionState {
             demosaic: session.demosaic,
             auto_advance: session.auto_advance,
             checksums_paused: session.pause_checksums,
+            // A session from before Sync had a scope of its own synced Copy's
+            // groups: with Auto Sync on, it keeps doing so until the user
+            // chooses, rather than writing what Copy left out.
+            sync_groups: match session.sync_groups.clone() {
+                Some(mut groups) => {
+                    *groups.masks_mut() =
+                        MaskChoice::with_left_out(session.sync_masks_left_out.iter().cloned());
+                    Some(groups)
+                }
+                None if session.auto_sync => Some(copy_groups.clone()),
+                None => None,
+            },
             copy_groups,
-            sync_groups: session.sync_groups.clone().map(|mut groups| {
-                *groups.masks_mut() =
-                    MaskChoice::with_left_out(session.sync_masks_left_out.iter().cloned());
-                groups
-            }),
             auto_sync: session.auto_sync,
             first_conversion: if session.no_auto_black_white_mix {
                 FirstConversion::KeepMix

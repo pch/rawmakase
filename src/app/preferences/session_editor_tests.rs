@@ -1019,6 +1019,34 @@ mod compatibility_tests {
         assert_eq!(e.core.session.sync_groups, Some(scope));
     }
 
+    /// A session from before Sync had a scope of its own, with Auto Sync on,
+    /// keeps syncing Copy's groups, as it did: nothing Copy left out starts
+    /// going to the other photos. With Auto Sync off, Sync Scope starts from
+    /// its own default.
+    #[test]
+    fn an_older_session_with_auto_sync_on_syncs_copys_groups() {
+        for auto_sync in [true, false] {
+            let mut copy = crate::model::settings_groups::GroupSelection::none();
+            copy.set(SettingGroup::Exposure, GroupInclusion::Included);
+            let session = Session {
+                copy_groups: Some(copy),
+                auto_sync,
+                sync_groups: None,
+                ..Default::default()
+            };
+            let e = Editor::with_context(&eframe::egui::Context::default(), None, session, None);
+            let scope = e.sync_groups();
+            assert_eq!(
+                scope.contains(SettingGroup::WhiteBalance),
+                !auto_sync,
+                "auto sync {auto_sync}"
+            );
+            if auto_sync {
+                assert_eq!(scope, e.core.session.copy_groups);
+            }
+        }
+    }
+
     /// Pinned panels, retired in v0.4.8, are still read strictly by v0.3.0 to v0.4.7:
     /// kept when they read as those releases expect, dropped when they do not.
     #[test]
