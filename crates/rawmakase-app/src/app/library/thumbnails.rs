@@ -236,7 +236,7 @@ where
 }
 
 fn scan_available_paths_with<F>(
-    grouped: GroupedDirectories,
+    mut grouped: GroupedDirectories,
     cancel: Cancel<'_>,
     mut is_local: impl FnMut(&Path) -> bool,
     mut on_dir: F,
@@ -247,57 +247,40 @@ fn scan_available_paths_with<F>(
     if total == 0 || cancel.is_cancelled() {
         return;
     }
-    let mut priority_local = Vec::new();
-    let mut priority_remote = Vec::new();
-    let mut rest_local = Vec::new();
-    let mut rest_remote = Vec::new();
-    for (index, entry) in grouped.entries.into_iter().enumerate() {
-        if cancel.is_cancelled() {
-            return;
-        }
-        let local = is_local(&entry.0);
-        match (index < grouped.priority_count, local) {
-            (true, true) => priority_local.push(entry),
-            (true, false) => priority_remote.push(entry),
-            (false, true) => rest_local.push(entry),
-            (false, false) => rest_remote.push(entry),
-        }
-    }
+    let split = grouped.priority_count.min(total);
+    let remainder = grouped.entries.split_off(split);
+    let priority = grouped.entries;
     let local_workers =
         std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, LOCAL_SCAN_WORKERS));
     let mut done = 0;
-    scan_partition(
-        &priority_local,
-        local_workers,
-        cancel,
-        &mut done,
-        total,
-        &mut on_dir,
-    );
-    scan_partition(
-        &priority_remote,
-        NETWORK_SCAN_WORKERS,
-        cancel,
-        &mut done,
-        total,
-        &mut on_dir,
-    );
-    scan_partition(
-        &rest_local,
-        local_workers,
-        cancel,
-        &mut done,
-        total,
-        &mut on_dir,
-    );
-    scan_partition(
-        &rest_remote,
-        NETWORK_SCAN_WORKERS,
-        cancel,
-        &mut done,
-        total,
-        &mut on_dir,
-    );
+    // Classify and scan the visible priority batch before probing the remainder
+    // so a stalled non-priority mount cannot delay priority results or progress.
+    for batch in [priority, remainder] {
+        if batch.is_empty() || cancel.is_cancelled() {
+            continue;
+        }
+        let mut local = Vec::new();
+        let mut remote = Vec::new();
+        for entry in batch {
+            if cancel.is_cancelled() {
+                return;
+            }
+            if is_local(&entry.0) {
+                local.push(entry);
+            } else {
+                remote.push(entry);
+            }
+        }
+        scan_partition(&local, local_workers, cancel, &mut done, total, &mut on_dir);
+        scan_partition(
+            &remote,
+            NETWORK_SCAN_WORKERS,
+            cancel,
+            &mut done,
+            total,
+            &mut on_dir,
+        );
+    }
 }
 
 pub fn available_paths(photos: &[Photo]) -> HashSet<PathBuf> {
@@ -479,20 +462,33 @@ mod tests {
 
         let grouped = super::group_directories(&photos, std::slice::from_ref(&remote_dir));
         let active = std::sync::atomic::AtomicBool::new(false);
-        let mut classified = Vec::new();
-        let mut seen_order = Vec::new();
+        let events = std::cell::RefCell::new(Vec::new());
         super::scan_available_paths_with(
             grouped,
             rawmakase_cancel::Cancel::new(&active),
             |path| {
                 let local = !path.starts_with(&remote_dir);
-                classified.push((path.to_path_buf(), local));
+                events
+                    .borrow_mut()
+                    .push(if local { "probe:local" } else { "probe:remote" });
                 local
             },
-            |batch, _, _| seen_order.extend(batch),
+            |batch, _, _| {
+                for path in batch {
+                    events.borrow_mut().push(if path == remote_file {
+                        "scan:remote"
+                    } else if path == local_file {
+                        "scan:local"
+                    } else {
+                        "scan:other"
+                    });
+                }
+            },
         );
-        assert_eq!(classified, vec![(remote_dir, false), (local_dir, true)]);
-        assert_eq!(seen_order, vec![remote_file, local_file]);
+        assert_eq!(
+            *events.borrow(),
+            vec!["probe:remote", "scan:remote", "probe:local", "scan:local"]
+        );
         Ok(())
     }
 
