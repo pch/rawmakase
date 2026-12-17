@@ -245,8 +245,15 @@ impl<
                                     };
                                     let texture =
                                         self.drawn_texture(&p).map(|(t, drawn)| (t.id(), drawn));
-                                    let (response, edit, image) =
-                                        photo_cell(ui, &p, self.texture(&p), shown, width);
+                                    let cell_texture = self.texture(&p).cloned();
+                                    let (response, edit, image) = photo_cell(
+                                        ui,
+                                        &p,
+                                        cell_texture.as_ref(),
+                                        shown,
+                                        width,
+                                        |refresh| self.menu_refusal(&p, exists, refresh),
+                                    );
                                     if let (Some(at), Some(texture)) = (image, texture) {
                                         let under = super::hover_lens::Under::Grid;
                                         if parks {

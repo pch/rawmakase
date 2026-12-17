@@ -26,11 +26,6 @@ struct FullJob {
     started: Instant,
     full: FullSize,
 }
-/// What a failed load says: why Develop refuses the file, or the error.
-fn load_error(path: &std::path::Path, e: &anyhow::Error) -> String {
-    crate::app::library::refusal::Refusal::opening(path, e)
-        .map_or_else(|| format!("{e:#}"), |r| r.detail())
-}
 /// Errs when the file at `path` is no longer `file`, the version read before it
 /// was opened: what was read or decoded since may be of another file. Without
 /// one there is nothing to check (and nothing is decode-cached).
@@ -215,15 +210,18 @@ fn full_loader(
         if let Err(e) = result
             && !job.cancel.load(Ordering::Relaxed)
         {
-            send(
-                &tx,
-                &wake,
-                Event::Failed {
+            let event = match crate::app::library::refusal::Refusal::opening(&job.path, &e) {
+                Some(refusal) => Event::LoadRefused {
+                    id: job.id,
+                    refusal,
+                },
+                None => Event::Failed {
                     id: job.id,
                     task: TaskKind::Load,
-                    error: load_error(&job.path, &e),
+                    error: format!("{e:#}"),
                 },
-            );
+            };
+            send(&tx, &wake, event);
         }
     })
 }
@@ -300,7 +298,40 @@ fn opener(
     full: Mailbox<FullJob>,
 ) -> Latest<LoadJob> {
     Latest::new(move |job: LoadJob| {
+        if job.cancel.load(Ordering::Relaxed) {
+            return;
+        }
         if let Some(source) = job.from.editable_preview().cloned() {
+            if !crate::edits::Original::is_absent(&job.path) {
+                if !job.cancel.load(Ordering::Relaxed) {
+                    send(
+                        &tx,
+                        &wake,
+                        Event::LoadRefused {
+                            id: job.id,
+                            refusal: crate::app::library::refusal::Refusal::Copy(
+                                crate::app::library::refusal::Unusable::NotAbsent,
+                            ),
+                        },
+                    );
+                }
+                return;
+            }
+            if !source.file.is_file() {
+                if !job.cancel.load(Ordering::Relaxed) {
+                    send(
+                        &tx,
+                        &wake,
+                        Event::LoadRefused {
+                            id: job.id,
+                            refusal: crate::app::library::refusal::Refusal::Copy(
+                                crate::app::library::refusal::Unusable::OutOfDate,
+                            ),
+                        },
+                    );
+                }
+                return;
+            }
             // Final as it is: no embedded preview or full-size stage follows it.
             let result =
                 caught(|| open_editable_preview(&job, &source, &libraries.profiles, &tx, &wake));
@@ -326,6 +357,80 @@ fn opener(
             // if it is replaced meanwhile, of one that no longer matches (AI Denoise then
             // refuses rather than mixing the two).
             let file = crate::storage::Identity::read(&path).ok();
+            if file.is_none() {
+                use crate::app::library::refusal::{Refusal, Unusable};
+                match &job.fallback {
+                    super::LoadFallback::EditablePreview(fallback) => {
+                        if !crate::edits::Original::is_absent(&path) {
+                            if !job.cancel.load(Ordering::Relaxed) {
+                                send(
+                                    &tx,
+                                    &wake,
+                                    Event::LoadRefused {
+                                        id: job.id,
+                                        refusal: Refusal::Copy(Unusable::NotAbsent),
+                                    },
+                                );
+                            }
+                            return Ok(());
+                        }
+                        match fallback {
+                            super::EditablePreviewFallback::Unusable(unusable) => {
+                                if !job.cancel.load(Ordering::Relaxed) {
+                                    send(
+                                        &tx,
+                                        &wake,
+                                        Event::LoadRefused {
+                                            id: job.id,
+                                            refusal: Refusal::Copy(unusable.clone()),
+                                        },
+                                    );
+                                }
+                                return Ok(());
+                            }
+                            super::EditablePreviewFallback::Candidate(source) => {
+                                if !source.file.is_file() {
+                                    if !job.cancel.load(Ordering::Relaxed) {
+                                        send(
+                                            &tx,
+                                            &wake,
+                                            Event::LoadRefused {
+                                                id: job.id,
+                                                refusal: Refusal::Copy(Unusable::OutOfDate),
+                                            },
+                                        );
+                                    }
+                                    return Ok(());
+                                }
+                                open_editable_preview(
+                                    &job,
+                                    source,
+                                    &libraries.profiles,
+                                    &tx,
+                                    &wake,
+                                )?;
+                                return Ok(());
+                            }
+                        }
+                    }
+                    super::LoadFallback::OfflineRefusal => {
+                        if crate::edits::Original::is_absent(&path) {
+                            if !job.cancel.load(Ordering::Relaxed) {
+                                send(
+                                    &tx,
+                                    &wake,
+                                    Event::LoadRefused {
+                                        id: job.id,
+                                        refusal: Refusal::Offline,
+                                    },
+                                );
+                            }
+                            return Ok(());
+                        }
+                    }
+                    super::LoadFallback::None => {}
+                }
+            }
             let prefetched = ahead.take(&path, file.as_ref());
             let was_ahead = prefetched.is_some();
             // On a network volume the camera's preview is read alone and shown
@@ -527,15 +632,18 @@ fn opener(
         if let Err(e) = result
             && !job.cancel.load(Ordering::Relaxed)
         {
-            send(
-                &tx,
-                &wake,
-                Event::Failed {
+            let event = match crate::app::library::refusal::Refusal::opening(&job.path, &e) {
+                Some(refusal) => Event::LoadRefused {
+                    id: job.id,
+                    refusal,
+                },
+                None => Event::Failed {
                     id: job.id,
                     task: TaskKind::Load,
-                    error: load_error(&job.path, &e),
+                    error: format!("{e:#}"),
                 },
-            );
+            };
+            send(&tx, &wake, event);
         }
     })
 }
@@ -587,7 +695,7 @@ fn open_editable_preview(
         Event::Header(Box::new(LoadedHeader {
             id: job.id,
             path: job.path.clone(),
-            from: job.from.clone(),
+            from: super::OpenedFrom::EditablePreview(source.clone()),
             file: Some(source.original.clone()),
             metadata,
             recipe,
@@ -683,6 +791,7 @@ mod tests {
             id: 7,
             path: path.into(),
             from: Default::default(),
+            fallback: Default::default(),
             copies: crate::app::worker::editable_preview::decoder(Default::default()),
             cancel: Default::default(),
             defaults: Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
@@ -694,7 +803,7 @@ mod tests {
         let mut events = Vec::new();
         while let Ok(event) = rx.recv_timeout(Duration::from_secs(30)) {
             let done = matches!(&event, Event::Ready { full, .. } if !full.fast)
-                || matches!(event, Event::Failed { .. });
+                || matches!(event, Event::Failed { .. } | Event::LoadRefused { .. });
             events.push(event);
             if done {
                 break;
@@ -713,6 +822,7 @@ mod tests {
             Event::Embedded { .. } => "Embedded",
             Event::Ready { .. } => "Ready",
             Event::Failed { .. } => "Failed",
+            Event::LoadRefused { .. } => "LoadRefused",
             _ => "other",
         }
     }
@@ -1208,17 +1318,116 @@ mod tests {
         let events = load(&path, &dir.path().join("decoded"));
 
         match &events[..] {
-            [
-                Event::Failed {
-                    id: 7,
-                    task: TaskKind::Load,
-                    error,
-                },
-            ] => {
-                assert_eq!(error, "RAWmakase can't edit CMYK images")
+            [Event::LoadRefused { id: 7, refusal }] => {
+                assert_eq!(refusal.detail(), "RAWmakase can't edit CMYK images")
             }
             other => panic!("{:?}", other.iter().map(name).collect::<Vec<_>>()),
         }
+        Ok(())
+    }
+
+    #[test]
+    fn load_fallback_resolves_offline_and_unusable_copies_off_thread() -> anyhow::Result<()> {
+        use crate::app::library::refusal::{Refusal, Unusable};
+        use crate::app::worker::{EditablePreviewFallback, EditablePreviewSource, LoadFallback};
+        let dir = tempfile::tempdir()?;
+        let cache = dir.path().join("decoded");
+        let run = |path: PathBuf, fallback: LoadFallback| -> Vec<Event> {
+            let (tx, rx) = mpsc::channel();
+            let mut loader = Loader::new(
+                tx,
+                crate::app::shell::host::noop_wake(),
+                DecodeCache::new(cache.clone(), u64::MAX, "test"),
+                crate::libraries::Libraries {
+                    profiles: crate::camera_profiles::ProfileLibrary::none(),
+                    ..Default::default()
+                },
+            );
+            loader.submit(LoadJob {
+                id: 9,
+                path,
+                from: Default::default(),
+                fallback,
+                copies: crate::app::worker::editable_preview::decoder(Default::default()),
+                cancel: Default::default(),
+                defaults: Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
+                    Default::default(),
+                    |_| None,
+                )),
+                demosaic: Default::default(),
+            });
+            let mut events = Vec::new();
+            while let Ok(event) = rx.recv_timeout(Duration::from_secs(10)) {
+                let done = matches!(event, Event::Failed { .. } | Event::LoadRefused { .. });
+                events.push(event);
+                if done {
+                    break;
+                }
+            }
+            let waited = crate::app::task::wait_for(loader.stop().into(), Duration::from_secs(10));
+            assert_eq!(waited.detached, 0);
+            events
+        };
+
+        // 1. Absent original with no copy -> Offline refusal.
+        let missing = dir.path().join("absent.ARW");
+        let events = run(missing.clone(), LoadFallback::OfflineRefusal);
+        assert!(matches!(
+            &events[..],
+            [Event::LoadRefused {
+                id: 9,
+                refusal: Refusal::Offline
+            }]
+        ));
+
+        // 2. Non-file directory at original path with a copy candidate -> NotAbsent.
+        let blocker = dir.path().join("dir.ARW");
+        std::fs::create_dir(&blocker)?;
+        let copy = EditablePreviewSource {
+            file: dir.path().join("missing_copy.dng"),
+            original: crate::storage::Identity {
+                size: 1,
+                modified_ns: 0,
+                prefix_hash: "0".into(),
+            },
+        };
+        let events = run(
+            blocker,
+            LoadFallback::EditablePreview(EditablePreviewFallback::Candidate(copy.clone())),
+        );
+        assert!(matches!(
+            &events[..],
+            [Event::LoadRefused {
+                id: 9,
+                refusal: Refusal::Copy(Unusable::NotAbsent)
+            }]
+        ));
+
+        // 3. Absent original with missing copy file -> OutOfDate.
+        let events = run(
+            missing.clone(),
+            LoadFallback::EditablePreview(EditablePreviewFallback::Candidate(copy)),
+        );
+        assert!(matches!(
+            &events[..],
+            [Event::LoadRefused {
+                id: 9,
+                refusal: Refusal::Copy(Unusable::OutOfDate)
+            }]
+        ));
+
+        // 4. Absent original with catalog-marked OutOfDate -> OutOfDate.
+        let events = run(
+            missing,
+            LoadFallback::EditablePreview(EditablePreviewFallback::Unusable(Unusable::OutOfDate)),
+        );
+        assert!(matches!(
+            &events[..],
+            [Event::LoadRefused {
+                id: 9,
+                refusal: Refusal::Copy(Unusable::OutOfDate)
+            }]
+        ));
         Ok(())
     }
 }

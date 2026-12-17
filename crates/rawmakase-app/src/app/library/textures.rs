@@ -891,6 +891,11 @@ impl PreviewTextures {
             self.ahead_scan.1 = 0;
         }
     }
+    /// Whether any visible embedded thumbnail requests are currently in flight
+    /// or waiting to be queued.
+    pub fn has_pending_thumbnails(&self) -> bool {
+        self.thumbs_pending || !self.pending.is_empty() || !self.deferred_thumbs.is_empty()
+    }
     /// At [`Pace::Full`], once the embedded previews asked for are in, asks
     /// for the edited previews of the `photos` at `order` not shown yet, a few
     /// at a time from position `start` on (and then from the first), up to

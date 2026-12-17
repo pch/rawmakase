@@ -101,11 +101,29 @@ pub(crate) struct Editor {
     /// before it passes its write gate, as `proposal_hook` does.
     #[cfg(test)]
     report_hook: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// Load id of a photo opened into Develop from the Library: if the loader
+    /// refuses it off the UI thread (offline, unusable copy, or unsupported
+    /// raster format), Develop closes it and returns to the Library with the
+    /// refusal warning.
+    open_return_to_library: Option<u64>,
+    /// Active arrow-key step in Develop waiting on an off-UI-thread load check;
+    /// if the candidate is refused, stepping advances to the next photo or
+    /// restores the origin photo when no editable photos follow.
+    pending_step: Option<PendingStep>,
     /// A test editor's own empty models folder, kept for the editor's life and
     /// handed to `core.ai_denoise_model`, so a test neither sees nor changes this
     /// computer's installed model.
     #[cfg(test)]
     test_models: Option<tempfile::TempDir>,
+}
+/// State of an interactive Develop arrow-key step (`Editor::navigate`) whose
+/// candidate photo is being verified asynchronously by the loader worker.
+pub(in crate::app) struct PendingStep {
+    pub(in crate::app) origin: crate::catalog::PhotoId,
+    pub(in crate::app) direction: i32,
+    pub(in crate::app) current: crate::catalog::PhotoId,
+    pub(in crate::app) load_id: u64,
+    pub(in crate::app) first_refusal: Option<(String, crate::app::library::Refusal)>,
 }
 /// Immediate-mode `egui` frame bookkeeping: records which Develop views and
 /// panels actually rendered during `Editor::draw` so hidden views trigger
@@ -596,6 +614,8 @@ impl Editor {
             pending_dialogs: Default::default(),
             library_ui: None,
             reference: Default::default(),
+            open_return_to_library: None,
+            pending_step: None,
             egui_views: Default::default(),
             preset_thumbnail_textures:
                 crate::app::presets::thumbnail_textures::ThumbnailTextures::new(

@@ -82,10 +82,12 @@ impl AppCore {
             && self.module == Module::Library
             && !self.activity.is_busy()
             && !self.close.is_confirming_work();
+        let loading = self.document.loading();
         let mut availability_waiting = false;
         if let Some(library) = self.library.as_mut() {
             library.session.pause_checksums(busy);
             library.set_preview_pace(pace);
+            library.set_availability_paused(loading || library.has_pending_thumbnails());
             library.poll_previews();
             availability_waiting = library.availability.checking()
                 && library.availability.checking_progress().is_none();

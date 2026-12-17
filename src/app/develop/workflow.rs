@@ -66,32 +66,33 @@ impl Editor {
         if !self.flush() {
             return false;
         }
-        // An offline catalog photo opens from its editable preview when the
-        // Library says it can; one without a copy opens from its file, whose
-        // load says it can't be read, and one whose copy can't stand in says why.
-        let from = match photo {
-            Some(id) if !path.is_file() => {
-                let chosen = self
-                    .core
-                    .library
-                    .as_ref()
-                    .and_then(|l| l.photo(id).map(|p| (l, p)))
-                    .filter(|(_, p)| p.path == path)
-                    .map(|(l, p)| l.develop_from(p, false));
-                match chosen {
-                    Some(Ok(from)) => from,
-                    Some(Err(refusal @ crate::app::library::Refusal::Copy(_))) => {
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        self.core
-                            .messages
-                            .warn(format!("{name} can't be opened: {}", refusal.detail()));
-                        return false;
-                    }
-                    _ => crate::app::worker::OpenedFrom::Original,
-                }
+        // Collect catalog editable-preview metadata from the local database
+        // without blocking the UI thread on a synchronous `stat` of the
+        // original file. The loader worker verifies original existence and
+        // falls back to the copy off the UI thread.
+        let (available, fallback) = match (photo, self.core.library.as_ref()) {
+            (Some(id), Some(l)) if l.photo(id).is_some_and(|p| p.path == path) => {
+                let avail = l.is_available(&path);
+                let fallback = match l.editable_preview_fallback(id) {
+                    Some(copy) => crate::app::worker::LoadFallback::EditablePreview(copy),
+                    None => crate::app::worker::LoadFallback::OfflineRefusal,
+                };
+                (avail, fallback)
             }
-            _ => crate::app::worker::OpenedFrom::Original,
+            _ => (true, crate::app::worker::LoadFallback::None),
         };
+        if !available
+            && let crate::app::worker::LoadFallback::EditablePreview(
+                crate::app::worker::EditablePreviewFallback::Unusable(ref unusable),
+            ) = fallback
+        {
+            let refusal = crate::app::library::Refusal::Copy(unusable.clone());
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.core
+                .messages
+                .warn(format!("{name} can't be opened: {}", refusal.detail()));
+            return false;
+        }
         // Develop moving on to another photo builds the one left's Standard
         // preview quietly; the Loupe moving on, or a photo opened again, only
         // has the previews asked for follow its edit. Neither the module
@@ -144,10 +145,19 @@ impl Editor {
         if let Some(photo) = photo {
             self.request_stand_ins(id, photo, neighbour);
         }
+        self.open_return_to_library = None;
+        self.pending_step = None;
         // What failed for the photo left says nothing of this one.
         self.core.messages.settle(Topic::Load);
         self.core.messages.settle(Topic::Render);
-        let text: String = if from.editable_preview().is_some() {
+        let reading_copy = !available
+            && matches!(
+                fallback,
+                crate::app::worker::LoadFallback::EditablePreview(
+                    crate::app::worker::EditablePreviewFallback::Candidate(_)
+                )
+            );
+        let text: String = if reading_copy {
             "Reading editable preview…"
         } else if crate::storage::is_raw(&path) {
             "Reading RAW…"
@@ -156,10 +166,14 @@ impl Editor {
         }
         .into();
         self.core.messages.note(text);
+        if let Some(library) = &mut self.core.library {
+            library.set_availability_paused(true);
+        }
         self.core.loader.submit(LoadJob {
             id,
             path,
-            from,
+            from: crate::app::worker::OpenedFrom::Original,
+            fallback,
             copies: self.core.copies().clone(),
             cancel,
             defaults: self.core.raw_defaults().clone(),
@@ -181,10 +195,15 @@ impl Editor {
         }
     }
     /// The photo to decode ahead of time while `id` is shown: the next one in
-    /// the filmstrip, or the previous one after stepping back.
+    /// the filmstrip, or the previous one after stepping back. Uses cached
+    /// availability rather than calling `stat` on the UI thread; the background
+    /// prefetcher skips missing files on its own.
     pub(in crate::app) fn prefetch_neighbour(&self, id: PhotoId) -> Option<PathBuf> {
-        let photo = self.core.library.as_ref()?.photo(self.neighbour_of(id)?)?;
-        photo.path.is_file().then(|| photo.path.clone())
+        let library = self.core.library.as_ref()?;
+        let photo = library.photo(self.neighbour_of(id)?)?;
+        library
+            .is_available(&photo.path)
+            .then(|| photo.path.clone())
     }
     /// The photo next to `id` in the direction of travel.
     fn neighbour_of(&self, id: PhotoId) -> Option<PhotoId> {
@@ -801,31 +820,36 @@ impl Editor {
         !self.view.zoom.on || self.preview.navigator.is_none()
     }
     pub(in crate::app) fn navigate(&mut self, delta: isize) {
+        let step = delta as i32;
         if let Some(id) = self.core.document.catalog_photo
-            && let Some(next) = self.develop_step(id, delta as i32)
+            && let Some(next) = self.develop_step(id, step)
         {
             self.develop_catalog_photo(next);
+            if self.core.document.catalog_photo == Some(next) && self.core.document.loading() {
+                self.pending_step = Some(crate::app::PendingStep {
+                    origin: id,
+                    direction: step,
+                    current: next,
+                    load_id: self.core.document.load_id(),
+                    first_refusal: None,
+                });
+            }
         }
     }
     /// The photo `step` photos from `id` in the filmstrip that Develop can
-    /// open, passing over the ones it can't (offline without a usable editable
-    /// preview, HDR, animated, CMYK):
-    /// stopping on them would leave every photo beyond out of reach of the
-    /// arrow keys. With none in that direction, the first one, so opening it
-    /// says why it can't be.
+    /// open, passing over the ones already known to be uneditable (offline
+    /// without a usable editable preview, or previously probed HDR/animated/CMYK)
+    /// without blocking the UI thread on filesystem I/O. If an unprobed
+    /// candidate is later refused by the loader worker, [`Self::navigate`]
+    /// advances past it asynchronously. With none in that direction, returns
+    /// the first one so opening it says why it can't be.
     pub(in crate::app) fn develop_step(&self, id: PhotoId, step: i32) -> Option<PhotoId> {
         let library = self.core.library.as_ref()?;
         let first = library.navigate(id, step)?;
         let mut at = first;
         loop {
             let photo = library.photo(at)?;
-            // An offline photo without a copy recorded is passed over by its file
-            // alone, as before; only the others ask the catalog.
-            let online = photo.path.is_file();
-            if at == id
-                || ((online || library.editable_preview(at).is_some())
-                    && library.develop_from(photo, online).is_ok())
-            {
+            if at == id || library.known_develop_refusal_ref(photo).is_none() {
                 return Some(at);
             }
             match library.navigate(at, step) {

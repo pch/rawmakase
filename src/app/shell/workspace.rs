@@ -550,6 +550,7 @@ impl Editor {
         let faces_dir = self.core.faces_model.path();
         let onnx_runtime = self.core.onnx_runtime.clone();
         let changing = self.core.activity.is_changing_folder();
+        let loading = self.core.document.loading();
         let mut people_due = None;
         if let Some(mut library) = self.library_host() {
             // Over whatever is shown, an empty Library or Develop included:
@@ -557,6 +558,8 @@ impl Editor {
             library.smart_editor_window(&ctx);
             library.session.pause_checksums(busy);
             library.set_preview_pace(pace);
+            let pause_scan = loading || library.has_pending_thumbnails();
+            library.set_availability_paused(pause_scan);
             library.set_display(display);
             library.set_map(map_source);
             library.begin_egui_demand_pass();

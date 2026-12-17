@@ -786,9 +786,30 @@ impl Editor {
             .core
             .document
             .catalog_photo
-            .and_then(|id| self.develop_step(id, step))
+            .and_then(|id| self.command_develop_step(id, step))
             .ok_or_else(|| Error::new("end_of_list", "No next photo in this direction"))?;
         self.command_open(PhotoTarget::Id(next))
+    }
+    /// Synchronous variant of [`Self::develop_step`] for the control-protocol
+    /// RPC, matching [`Self::command_open`]'s synchronous refusal check.
+    fn command_develop_step(&self, id: PhotoId, step: i32) -> Option<PhotoId> {
+        let library = self.core.library.as_ref()?;
+        let first = library.navigate(id, step)?;
+        let mut at = first;
+        loop {
+            let photo = library.photo(at)?;
+            let online = photo.path.is_file();
+            if at == id
+                || ((online || library.editable_preview(at).is_some())
+                    && library.develop_from(photo, online).is_ok())
+            {
+                return Some(at);
+            }
+            match library.navigate(at, step) {
+                Some(next) if next != at => at = next,
+                _ => return Some(first),
+            }
+        }
     }
     fn command_open(&mut self, target: PhotoTarget) -> Result<Outcome> {
         let id = self.core.resolve_photo_target(target)?;

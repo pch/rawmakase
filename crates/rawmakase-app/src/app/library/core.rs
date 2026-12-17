@@ -9,7 +9,7 @@ use super::place::{self, Place};
 use super::previews::edits;
 use super::previews::source::{EditSource, PreviewAi, PreviewDefaults};
 use super::refusal::{
-    DevelopSource, Refusal, RenderedFrom, Unusable, availability_refusal, develop_refusal,
+    self, DevelopSource, Refusal, RenderedFrom, Unusable, availability_refusal, develop_refusal,
 };
 use super::requests::{DeleteKey, FileRequest};
 use super::screen::{self, ScreenSlot};
@@ -183,8 +183,14 @@ pub struct LibraryCore {
     /// The offline RAW in the Loupe and its stored preview's identity, as the
     /// editor works it out.
     pub loupe_stored: Option<(PhotoId, String)>,
-    /// The photo whose refusal the right panel last showed, and that refusal.
-    pub refusal_shown: Option<((PhotoId, PathBuf, bool), Option<Refusal>)>,
+    /// Background prober and bounded cache for Develop refusals (`raster::probe`
+    /// and offline editable-preview checks), keeping filesystem I/O off the UI thread.
+    refusal_probe: refusal::RefusalProbe,
+    /// Monotonic revision bumped whenever editable-preview records or catalog
+    /// photo lists change, discarding stale in-flight refusal probe results.
+    editable_previews_revision: u64,
+    /// Error reading editable-preview records during the last catalog refresh, if any.
+    editable_previews_error: Option<String>,
     /// The editable previews the catalog records, by master photo, as read when
     /// the Library last filtered or was told of a build, discard or change.
     pub editable_previews: HashMap<PhotoId, crate::catalog::EditablePreview>,
@@ -279,7 +285,7 @@ impl LibraryCore {
             shown_version: 0,
             visible: Vec::new(),
             availability: Default::default(),
-            wake: waker,
+            wake: waker.clone(),
             cache,
             offer_previous_import: false,
             import_bursts: None,
@@ -297,7 +303,9 @@ impl LibraryCore {
             messages: Default::default(),
             reads_suspended: false,
             loupe_stored: None,
-            refusal_shown: None,
+            refusal_probe: refusal::RefusalProbe::new(waker.clone()),
+            editable_previews_revision: 0,
+            editable_previews_error: None,
             editable_previews: HashMap::new(),
             reread: None,
             reread_finished: None,
@@ -548,6 +556,8 @@ impl LibraryCore {
         // does anything else that reads the catalog again.
         self.ui_signals.copy_names_clear = true;
         self.ui_signals.fields_clear = true;
+        self.editable_previews_revision = self.editable_previews_revision.wrapping_add(1);
+        self.refusal_probe.clear(self.editable_previews_revision);
         self.people_photos_changed();
         self.filter();
     }
@@ -646,20 +656,148 @@ impl LibraryCore {
     pub fn known_developable(&self, id: PhotoId) -> bool {
         self.photo(id).is_some_and(|p| self.is_available(&p.path))
     }
-    /// Why Develop cannot open `photo`, for the Library to show: as
-    /// [`develop_refusal`] finds, with a file's header read once while it stays
-    /// selected and online.
+    /// Why Develop cannot open `photo`, for the Library to show: computed
+    /// without blocking the UI thread on filesystem I/O. Online RAWs and
+    /// offline photos without a usable editable preview answer immediately;
+    /// non-RAW header probes (`raster::probe`) and offline editable-preview
+    /// checks run on the background `refusal-probe` worker and wake the UI
+    /// once complete.
     pub fn shown_refusal(&mut self, photo: &Photo) -> Option<Refusal> {
         let available = self.is_available(&photo.path);
-        let key = (photo.id, photo.path.clone(), available);
-        match &self.refusal_shown {
-            Some((shown, refusal)) if *shown == key => refusal.clone(),
-            _ => {
-                let refusal = self.develop_from(photo, available).err();
-                self.refusal_shown = Some((key, refusal.clone()));
-                refusal
+        let key = (
+            photo.id,
+            photo.path.clone(),
+            available,
+            self.editable_previews_revision,
+        );
+        if available {
+            if crate::storage::is_raw(&photo.path) {
+                return None;
             }
+            return self
+                .refusal_probe
+                .probe(key, refusal::ProbeInput::Raster(photo.path.clone()));
         }
+        if let Some(why) = &self.editable_previews_error {
+            return Some(Refusal::Copy(Unusable::Unreadable(why.clone())));
+        }
+        let Some(copy) = self.editable_preview(photo.id).cloned() else {
+            return Some(Refusal::Offline);
+        };
+        if copy.out_of_date {
+            return Some(Refusal::Copy(Unusable::OutOfDate));
+        }
+        let folder = self.session.catalog().editable_previews_folder();
+        let Some(copy_file) = copy.path_in(&folder) else {
+            return Some(Refusal::Copy(Unusable::OutOfDate));
+        };
+        self.refusal_probe.probe(
+            key,
+            refusal::ProbeInput::OfflineCopy {
+                original: photo.path.clone(),
+                copy_file,
+            },
+        )
+    }
+    /// Why Develop cannot open `photo` for the photo right-click menu, without
+    /// blocking the UI thread on filesystem I/O. When `refresh` is true (as the
+    /// menu opens), any cached probe for `photo` is invalidated so a replaced
+    /// file is re-checked off the UI thread.
+    pub fn menu_refusal(
+        &mut self,
+        photo: &Photo,
+        available: bool,
+        refresh: bool,
+    ) -> Option<Refusal> {
+        if refresh {
+            self.refusal_probe.invalidate_photo(photo.id);
+        }
+        if let Some(refusal) = availability_refusal(available) {
+            return Some(refusal);
+        }
+        if crate::storage::is_raw(&photo.path) {
+            return None;
+        }
+        let key = (
+            photo.id,
+            photo.path.clone(),
+            true,
+            self.editable_previews_revision,
+        );
+        self.refusal_probe
+            .probe(key, refusal::ProbeInput::Raster(photo.path.clone()))
+    }
+    /// Records a Develop refusal (or lack of one) discovered off the UI thread
+    /// (for example by the Develop loader), populating the refusal cache.
+    pub fn record_refusal(&mut self, photo: &Photo, available: bool, refusal: Option<Refusal>) {
+        let key = (
+            photo.id,
+            photo.path.clone(),
+            available,
+            self.editable_previews_revision,
+        );
+        self.refusal_probe.record(key, refusal);
+    }
+    /// Catalog editable-preview fallback metadata for `id`, read from the local
+    /// catalog without touching the photo's original mount.
+    pub fn editable_preview_fallback(
+        &self,
+        id: PhotoId,
+    ) -> Option<crate::app::worker::EditablePreviewFallback> {
+        use crate::app::worker::{EditablePreviewFallback, EditablePreviewSource};
+        let catalog = self.session.catalog();
+        let copy = match catalog.editable_preview(id) {
+            Ok(Some(copy)) => copy,
+            Ok(None) => return None,
+            Err(e) => {
+                return Some(EditablePreviewFallback::Unusable(Unusable::Unreadable(
+                    format!("{e:#}"),
+                )));
+            }
+        };
+        if copy.out_of_date {
+            return Some(EditablePreviewFallback::Unusable(Unusable::OutOfDate));
+        }
+        let folder = catalog.editable_previews_folder();
+        match copy.path_in(&folder) {
+            Some(file) => Some(EditablePreviewFallback::Candidate(EditablePreviewSource {
+                file,
+                original: copy.original,
+            })),
+            None => Some(EditablePreviewFallback::Unusable(Unusable::OutOfDate)),
+        }
+    }
+    /// Known Develop refusal for `photo` from in-memory availability, local
+    /// catalog editable-preview state, and completed background probes, without
+    /// touching the photo's mount on the UI thread.
+    pub fn known_develop_refusal(&mut self, photo: &Photo) -> Option<Refusal> {
+        self.refusal_probe.drain();
+        self.known_develop_refusal_ref(photo)
+    }
+    /// Read-only view of [`Self::known_develop_refusal`] (does not drain newly
+    /// arrived probe messages).
+    pub fn known_develop_refusal_ref(&self, photo: &Photo) -> Option<Refusal> {
+        use crate::app::worker::EditablePreviewFallback;
+        let available = self.is_available(&photo.path);
+        let key = (
+            photo.id,
+            photo.path.clone(),
+            available,
+            self.editable_previews_revision,
+        );
+        if !available {
+            return match self.editable_preview_fallback(photo.id) {
+                None => Some(Refusal::Offline),
+                Some(EditablePreviewFallback::Unusable(unusable)) => Some(Refusal::Copy(unusable)),
+                Some(EditablePreviewFallback::Candidate(_)) => {
+                    self.refusal_probe.cached_ref(&key).and_then(Clone::clone)
+                }
+            };
+        }
+        if crate::storage::is_raw(&photo.path) {
+            return None;
+        }
+        self.refusal_probe.cached_ref(&key).and_then(Clone::clone)
     }
     /// What Develop opens `photo` from, given whether its file is `available`:
     /// its original, as [`develop_refusal`] allows; or, offline, its editable
@@ -713,16 +851,19 @@ impl LibraryCore {
     /// discard or anything else that changed them; what the right panel says of
     /// the selected photo is worked out again.
     pub fn editable_previews_changed(&mut self) {
-        self.refusal_shown = None;
+        self.editable_previews_revision = self.editable_previews_revision.wrapping_add(1);
+        self.refusal_probe.clear(self.editable_previews_revision);
         // Unreadable, as none: opening such a photo says why.
-        self.editable_previews = self
-            .session
-            .catalog()
-            .editable_previews()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|copy| (copy.master, copy))
-            .collect();
+        match self.session.catalog().editable_previews() {
+            Ok(list) => {
+                self.editable_previews_error = None;
+                self.editable_previews = list.into_iter().map(|copy| (copy.master, copy)).collect();
+            }
+            Err(e) => {
+                self.editable_previews_error = Some(format!("{e:#}"));
+                self.editable_previews.clear();
+            }
+        }
         // Offline photos with an up-to-date copy: Develop's renders of them from
         // it are looked up under the copy's file. Its file isn't looked at here,
         // as this runs with every filter: the preview cache checks the stamp of
@@ -1756,6 +1897,7 @@ impl LibraryCore {
         if self.availability.poll(false, self.session.photos()) {
             self.availability_known();
         }
+        self.refusal_probe.drain();
         self.poll_smart();
         self.poll_capture_times();
         self.poll_photo_info();
@@ -1813,6 +1955,15 @@ impl LibraryCore {
     /// the Library is in front and nothing else renders.
     pub fn set_preview_pace(&mut self, pace: edits::Pace) {
         self.cache.set_pace(pace);
+    }
+    /// Whether visible embedded thumbnail requests are still pending.
+    pub fn has_pending_thumbnails(&self) -> bool {
+        self.cache.has_pending_thumbnails()
+    }
+    /// Pauses or resumes non-priority remote directory availability scans so
+    /// foreground photo loads and visible thumbnails do not contend over SMB.
+    pub fn set_availability_paused(&mut self, paused: bool) {
+        self.availability.set_paused(paused);
     }
     /// Queues the previews a shown photo needs under consumer `slot`; its edit
     /// comes from the catalog, and without one, should its file have no

@@ -277,6 +277,16 @@ fn a_folder_added_with_something_skipped_is_a_warning() -> Result<()> {
     Ok(())
 }
 
+fn settle_develop_load(editor: &mut crate::app::Editor) {
+    let ctx = editor.context.clone();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.document.loading() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.events(&ctx);
+    }
+    assert!(!editor.core.document.loading(), "the photo never settled");
+}
+
 #[test]
 fn develop_says_why_it_cannot_open_a_photo() -> Result<()> {
     let directory = tempfile::tempdir()?;
@@ -299,10 +309,15 @@ fn develop_says_why_it_cannot_open_a_photo() -> Result<()> {
     assert!(editor.core.module == Module::Develop);
     assert!(!editor.core.messages.has_entry_with("can't be opened"));
     assert_eq!(editor.core.document.catalog_photo, Some(photo.id));
-    // Back in the Library, the file goes offline.
+    settle_develop_load(&mut editor);
+    // Back in the Library, the file goes offline (even before availability
+    // rescans, opening an un-opened photo verifies off the UI thread and
+    // returns to the Library with the refusal).
+    editor.close_document();
     editor.core.module = Module::Library;
     std::fs::remove_file(folder.join("a.jpg"))?;
     editor.develop_catalog_photo(photo.id);
+    settle_develop_load(&mut editor);
     assert!(editor.core.module == Module::Library);
     assert!(
         editor
@@ -339,11 +354,12 @@ fn an_unsupported_jpeg_says_why_in_develop() -> Result<()> {
             .err()
             .expect("a CMYK file can't be opened");
     assert_eq!(Refusal::opening(&file, &error), Some(refusal));
-    // Develop says so in its dialog, and stays in the Library.
+    // Develop checks off the UI thread, reports the refusal, and stays in the Library.
     let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
     editor.set_library(library);
     editor.core.module = Module::Library;
     editor.develop_catalog_photo(photo.id);
+    settle_develop_load(&mut editor);
     assert!(editor.core.module == Module::Library);
     assert!(!editor.core.document.loading());
     assert!(
@@ -351,6 +367,49 @@ fn an_unsupported_jpeg_says_why_in_develop() -> Result<()> {
             .core
             .messages
             .has_entry("print.jpg can't be opened: RAWmakase can't edit CMYK images")
+    );
+    Ok(())
+}
+
+/// Selecting a non-RAW photo in Quick Develop must not run `raster::probe`
+/// synchronously on the UI thread: the first call returns `None` immediately
+/// and the background probe delivers the refusal and wakes the UI.
+#[test]
+fn shown_refusal_probes_non_raw_off_ui_thread() -> Result<()> {
+    use image::ImageEncoder;
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    let file = folder.join("print.jpg");
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(&file)?);
+    encoder.set_icc_profile(crate::app::worker::cmyk_profile())?;
+    encoder.write_image(&[10; 8 * 8 * 3], 8, 8, image::ExtendedColorType::Rgb8)?;
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx)?;
+    library.wait_for_availability();
+    let photo = library.session.photos()[0].clone();
+    assert_eq!(
+        library.shown_refusal(&photo),
+        None,
+        "shown_refusal must not synchronously probe a non-RAW on the UI thread"
+    );
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut refusal = None;
+    while std::time::Instant::now() < until {
+        if let Some(found) = library.shown_refusal(&photo) {
+            refusal = Some(found);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(
+        refusal,
+        Some(Refusal::Unsupported {
+            format: "JPG".into(),
+            reason: "CMYK".into(),
+        })
     );
     Ok(())
 }
@@ -468,11 +527,14 @@ fn develop_steps_past_a_photo_it_cannot_edit() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let (mut editor, [a, _, c]) = editor_with_a_cmyk_jpeg_between(directory.path())?;
     editor.develop_catalog_photo(a);
+    settle_develop_load(&mut editor);
     assert_eq!(editor.core.document.catalog_photo, Some(a));
     editor.navigate(1);
+    settle_develop_load(&mut editor);
     assert!(editor.core.module == Module::Develop);
     assert_eq!(editor.core.document.catalog_photo, Some(c));
     assert!(!editor.core.messages.has_entry_with("can't be opened"));
+    // Now that the CMYK photo's refusal is cached, stepping back skips it immediately.
     editor.navigate(-1);
     assert_eq!(editor.core.document.catalog_photo, Some(a));
     assert!(!editor.core.messages.has_entry_with("can't be opened"));
@@ -487,7 +549,9 @@ fn develop_says_why_when_only_photos_it_cannot_edit_follow() -> Result<()> {
     let (mut editor, [a, b, c]) = editor_with_a_cmyk_jpeg_between(directory.path())?;
     std::fs::remove_file(directory.path().join("photos/c.jpg"))?;
     editor.develop_catalog_photo(a);
+    settle_develop_load(&mut editor);
     editor.navigate(1);
+    settle_develop_load(&mut editor);
     assert_eq!(editor.core.document.catalog_photo, Some(a));
     assert!(
         editor
@@ -605,7 +669,7 @@ fn photo_cells_preserve_texture_proportions_at_different_grid_widths() {
                     editors: std::sync::Arc::from(Vec::new()),
                     filter_badge: None,
                 };
-                let _ = photo_cell(ui, &photo, Some(&texture), shown, width);
+                let _ = photo_cell(ui, &photo, Some(&texture), shown, width, |_| None);
             });
             let mesh = output
                 .shapes

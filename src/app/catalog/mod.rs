@@ -922,16 +922,12 @@ impl Editor {
         else {
             return;
         };
-        let exists = p.path.is_file();
-        if exists && let Some(l) = &mut self.core.library {
-            l.found(&p.path);
-        }
-        let from = self
+        if let Some(refusal) = self
             .core
             .library
-            .as_ref()
-            .map(|l| l.develop_from(&p, exists));
-        if let Some(Err(refusal)) = from {
+            .as_mut()
+            .and_then(|l| l.known_develop_refusal(&p))
+        {
             // In the top bar, so the click is seen to have been answered, and the
             // right-click it may ask for can be made at once.
             self.core.messages.warn(format!(
@@ -965,10 +961,17 @@ impl Editor {
         if !self.ready_for_catalog() {
             return;
         }
+        let from_library = self.core.module == Module::Library;
         if let Some(l) = &mut self.core.library {
             l.make_active(id)
         }
         self.open_raw(p.path, Some(id));
+        if from_library
+            && self.core.document.catalog_photo == Some(id)
+            && self.core.document.loading()
+        {
+            self.open_return_to_library = Some(self.core.document.load_id());
+        }
     }
     /// Starts the open photo from its Lightroom settings `text`, converted as every
     /// photo's Lightroom edit is (`crate::edits`): the starting point, not an

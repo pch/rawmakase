@@ -255,3 +255,100 @@ fn a_refused_open_leaves_the_photo_and_its_load_as_they_were() -> anyhow::Result
     assert!(e.core.document.loading());
     Ok(())
 }
+
+/// `prefetch_neighbour` must rely on cached availability instead of calling
+/// `stat` (`path.is_file()`) synchronously on the UI thread.
+#[test]
+fn prefetch_neighbour_uses_availability_without_stat_on_ui_thread() -> anyhow::Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
+    let next_path = photo_path(&e, ids[1]);
+    // Wait for initial availability so both files are cached as online.
+    e.core.library.as_mut().unwrap().wait_for_availability();
+    // Remove the neighbour on disk without re-running availability: a UI-thread
+    // `is_file()` would notice immediately, whereas using cached availability
+    // performs zero filesystem syscalls on the UI thread.
+    std::fs::remove_file(&next_path)?;
+    assert_eq!(
+        e.prefetch_neighbour(ids[0]),
+        Some(next_path),
+        "prefetch_neighbour must not call synchronous path.is_file() on the UI thread"
+    );
+    // Once background availability notices it is offline, prefetch skips it.
+    let library = e.core.library.as_mut().unwrap();
+    library.check_files();
+    library.wait_for_availability();
+    assert_eq!(e.prefetch_neighbour(ids[0]), None);
+    Ok(())
+}
+
+/// `header_ready` reuses the `Identity` already read on the loader thread via
+/// `Start::capture_for` instead of re-reading 64 KB from the photo on the UI thread.
+#[test]
+fn header_ready_reuses_loaded_identity_without_reading_file_on_ui_thread() -> anyhow::Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
+    let path = photo_path(&e, ids[0]);
+    let identity = crate::storage::Identity::read(&path)?;
+    let recipe = crate::model::recipe::Recipe {
+        exposure: 1.5,
+        ..Default::default()
+    };
+    e.core.library.as_mut().unwrap().session.save_edit(
+        ids[0],
+        &path,
+        &identity,
+        &recipe,
+        &Default::default(),
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+    // Remove the file on disk before delivering `Event::Header`: if
+    // `header_ready` tried to call `Identity::read(&path)` on the UI thread,
+    // loading the saved edit would fail and mark it protected/unreadable.
+    std::fs::remove_file(&path)?;
+    let (load_id, _cancel) = e.core.document.open(Some(ids[0]));
+    let ctx = e.context.clone();
+    e.core
+        .tx
+        .send(crate::app::worker::Event::Header(Box::new(
+            crate::app::worker::LoadedHeader {
+                id: load_id,
+                path,
+                from: crate::app::worker::OpenedFrom::Original,
+                file: Some(identity),
+                metadata: Default::default(),
+                recipe: Default::default(),
+                export: Default::default(),
+                status: "Original".into(),
+            },
+        )))
+        .unwrap();
+    e.events(&ctx);
+    assert_eq!(e.core.document.edit.recipe().exposure, 1.5);
+    assert!(!e.core.document.edit.save_state().is_protected());
+    Ok(())
+}
+
+/// A stale `Event::LoadRefused` from an earlier superseded load must not
+/// bounce Develop back to the Library or clobber the active photo.
+#[test]
+fn stale_load_refused_event_is_ignored() -> anyhow::Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
+    e.core.module = Module::Library;
+    e.develop_catalog_photo(ids[0]);
+    let stale_id = e.core.document.load_id();
+    e.develop_catalog_photo(ids[1]);
+    assert_eq!(e.core.module, Module::Develop);
+    assert_eq!(e.core.document.catalog_photo, Some(ids[1]));
+
+    let ctx = e.context.clone();
+    e.core
+        .tx
+        .send(crate::app::worker::Event::LoadRefused {
+            id: stale_id,
+            refusal: crate::app::library::Refusal::Offline,
+        })
+        .unwrap();
+    e.events(&ctx);
+    assert_eq!(e.core.module, Module::Develop);
+    assert_eq!(e.core.document.catalog_photo, Some(ids[1]));
+    Ok(())
+}

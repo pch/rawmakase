@@ -639,11 +639,20 @@ impl Editor {
                         }
                     }
                 }
+                Event::LoadRefused { id, refusal } if id == self.core.document.load_id() => {
+                    self.load_refused(id, refusal);
+                }
                 Event::Failed {
                     id,
                     task: TaskKind::Load,
                     error,
                 } if id == self.core.document.load_id() => {
+                    if self.open_return_to_library == Some(id) {
+                        self.open_return_to_library = None;
+                    }
+                    if self.pending_step.as_ref().is_some_and(|s| s.load_id == id) {
+                        self.pending_step = None;
+                    }
                     self.core.document.failed = Some(error.clone());
                     self.core.messages.fail_on(Topic::Load, error);
                     self.preview.refining_full = false;
@@ -903,7 +912,106 @@ impl Editor {
         }
     }
 
+    fn load_refused(&mut self, id: u64, refusal: crate::app::library::Refusal) {
+        let photo_id = self.core.document.catalog_photo;
+        let filename = photo_id
+            .and_then(|pid| self.core.library.as_ref()?.photo(pid))
+            .map(|p| p.filename.clone());
+        if let (Some(pid), Some(library)) = (photo_id, &mut self.core.library)
+            && let Some(photo) = library.photo(pid).cloned()
+        {
+            match &refusal {
+                crate::app::library::Refusal::Unsupported { .. } => {
+                    library.record_refusal(&photo, true, Some(refusal.clone()));
+                }
+                crate::app::library::Refusal::Copy(_) if !library.is_available(&photo.path) => {
+                    library.record_refusal(&photo, false, Some(refusal.clone()));
+                }
+                _ => {}
+            }
+        }
+        if self.pending_step.as_ref().is_some_and(|s| s.load_id == id) {
+            let mut step = self.pending_step.take().unwrap();
+            if step.first_refusal.is_none() {
+                step.first_refusal = Some((filename.unwrap_or_default(), refusal));
+            }
+            let next_candidate = self.core.library.as_ref().and_then(|library| {
+                let mut at = library.navigate(step.current, step.direction)?;
+                loop {
+                    if at == step.current || at == step.origin {
+                        return None;
+                    }
+                    let photo = library.photo(at)?;
+                    if library.known_develop_refusal_ref(photo).is_none() {
+                        return Some(at);
+                    }
+                    match library.navigate(at, step.direction) {
+                        Some(next) if next != at => at = next,
+                        _ => return None,
+                    }
+                }
+            });
+            if let Some(next) = next_candidate {
+                self.develop_catalog_photo(next);
+                if self.core.document.catalog_photo == Some(next) && self.core.document.loading() {
+                    self.pending_step = Some(crate::app::PendingStep {
+                        origin: step.origin,
+                        direction: step.direction,
+                        current: next,
+                        load_id: self.core.document.load_id(),
+                        first_refusal: step.first_refusal,
+                    });
+                    return;
+                }
+            }
+            // No editable photos follow in this direction: keep the origin
+            // photo open and report the first refused photo's reason.
+            self.develop_catalog_photo(step.origin);
+            if let Some((first_name, first_refusal)) = step.first_refusal {
+                let message = if first_name.is_empty() {
+                    first_refusal.detail()
+                } else {
+                    format!("{first_name} can't be opened: {}", first_refusal.detail())
+                };
+                self.core.messages.warn(message);
+            }
+            return;
+        }
+        if self.open_return_to_library == Some(id) {
+            self.open_return_to_library = None;
+            self.close_document();
+            self.core.module = Module::Library;
+            let message = match filename {
+                Some(name) => format!("{name} can't be opened: {}", refusal.detail()),
+                None => refusal.detail(),
+            };
+            self.core.messages.warn(message);
+            return;
+        }
+        let detail = refusal.detail();
+        self.core.document.failed = Some(detail.clone());
+        match filename {
+            Some(name) => self
+                .core
+                .messages
+                .warn(format!("{name} can't be opened: {detail}")),
+            None => self.core.messages.fail_on(Topic::Load, detail),
+        }
+        self.preview.refining_full = false;
+        self.core.document.film_dust_detect_after_install = None;
+        self.core.document.finish_load(id);
+        self.preview.stand_in = None;
+        if self.preview.embedded {
+            self.preview.texture = None;
+            self.preview.navigator = None;
+            self.preview.embedded = false;
+            self.preview.status.clear();
+        }
+    }
+
     fn header_ready(&mut self, header: LoadedHeader) {
+        self.open_return_to_library = None;
+        self.pending_step = None;
         let LoadedHeader {
             path: p,
             from,
@@ -915,15 +1023,21 @@ impl Editor {
             ..
         } = header;
         // Opened from its original, the Library learns which file it is now: a
-        // copy built from another file goes out of date.
+        // copy built from another file goes out of date, a file counted offline
+        // is re-checked back online, and the refusal cache learns it is editable.
         if from.editable_preview().is_none()
-            && let (Some(l), Some(photo), Some(now)) = (
-                &mut self.core.library,
-                self.core.document.catalog_photo,
-                &file,
-            )
+            && let (Some(l), Some(photo)) =
+                (&mut self.core.library, self.core.document.catalog_photo)
         {
-            l.note_original(photo, now);
+            if let Some(now) = &file {
+                l.note_original(photo, now);
+            }
+            if !l.is_available(&p) {
+                l.found(&p);
+            }
+            if let Some(entry) = l.photo(photo).cloned() {
+                l.record_refusal(&entry, true, None);
+            }
         }
         self.core.document.file = file;
         self.core.document.from = from;
@@ -943,18 +1057,25 @@ impl Editor {
             self.core.document.snapshots.list =
                 l.session.catalog().snapshots(photo).unwrap_or_default();
             // The edit as the catalog stores it, read once: the Lightroom settings
-            // applied below are the ones read with it.
+            // applied below are the ones read with it. Reuse `document.file`
+            // already read off the UI thread by the loader rather than reading
+            // the original file again on the UI thread.
             let start = l
                 .session
                 .catalog()
                 .edit_record(photo)
                 .map_err(|e| anyhow::anyhow!("{e:#}"))
-                .and_then(|r| {
-                    crate::edits::Start::capture(
+                .and_then(|r| match self.core.document.file.as_ref() {
+                    Some(identity) => crate::edits::Start::capture_for(
+                        &r,
+                        identity,
+                        self.core.raw_defaults().clone(),
+                    ),
+                    None => crate::edits::Start::capture(
                         &r,
                         self.core.document.original(&p),
                         self.core.raw_defaults().clone(),
-                    )
+                    ),
                 });
             match start {
                 Ok(crate::edits::Start::Saved(saved)) => {
