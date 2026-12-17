@@ -291,8 +291,13 @@ impl Editor {
                 && w.targets.iter().zip(&targets).all(|(a, b)| a.id == b.id)
         };
         // Joined with the step before when it goes the same way to the same photos;
-        // an Auto measures each photo and is never joined.
+        // an Auto measures each photo and is never joined. Nor is a rename or a
+        // delete of a mask, with a step either side: what it does on a target
+        // turns on the masks the target has, and joined it could act on another.
+        let alone = change.groups.contains(SettingGroup::Masking)
+            && change.groups.masks().renames_or_deletes();
         if let Some(last) = self.auto_sync.waiting.back_mut()
+            && !alone
             && joins(last)
             && last.change.measure.is_none()
             && change.measure.is_none()
@@ -310,7 +315,7 @@ impl Editor {
             change,
             source,
             steps: vec![step.sequence],
-            closed: false,
+            closed: alone,
         });
         true
     }

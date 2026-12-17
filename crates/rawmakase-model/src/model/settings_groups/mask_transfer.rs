@@ -133,6 +133,17 @@ impl MaskChoice {
     pub fn deletes(&self) -> bool {
         !self.deleted.is_empty()
     }
+    /// Whether it renames or deletes a mask on the other photos: where a
+    /// target has a mask of the new name already, what it does turns on that
+    /// target, so Auto Sync sends it on its own rather than joined to others.
+    pub fn renames_or_deletes(&self) -> bool {
+        self.deletes()
+            || self
+                .changed
+                .iter()
+                .flatten()
+                .any(|c| c.change.renamed_from.is_some())
+    }
     /// Auto Sync's choice: of the masks not left out, only those `after`
     /// changed from `before`, each with what changed. A mask is followed from
     /// one to the other by its identity in the edit session, so a rename is

@@ -690,6 +690,29 @@ fn quick_steps_are_joined_into_the_next_batch() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A mask's rename made while a batch runs goes in a batch of its own, not
+/// joined to the steps either side: what it does on a target turns on the
+/// masks that target has.
+#[test]
+fn a_rename_while_a_batch_runs_goes_on_its_own() -> anyhow::Result<()> {
+    let (_d, mut e, photos) = syncing_two_masks()?;
+    let release = hold_batches(&mut e);
+    edit(&mut e, |r| r.exposure = 0.1);
+    edit(&mut e, |r| r.exposure = 0.2);
+    e.rename_mask(0, "Halo");
+    edit(&mut e, |r| r.exposure = 0.3);
+    assert_eq!(e.auto_sync.waiting.len(), 3, "0.2, the rename, 0.3");
+    for _ in 0..4 {
+        release.send(())?;
+    }
+    settle(&mut e);
+    for target in &photos[1..] {
+        assert_eq!(mask_names(&saved(&e, target)), ["Halo", "Glow"]);
+        assert_eq!(saved(&e, target).exposure, 0.3);
+    }
+    Ok(())
+}
+
 /// A step goes to the photos selected when it was made, even when the selection
 /// changes while it waits.
 #[test]
