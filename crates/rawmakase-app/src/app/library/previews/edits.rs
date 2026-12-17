@@ -209,7 +209,7 @@ impl EditQueue {
     /// photos. While `pending`, new Library edited-preview renders wait (cache
     /// hits and Develop's own edits still run), and any in-flight off-screen
     /// `ahead` renders are cancelled so they stop competing for CPU and I/O.
-    pub fn set_thumbnails_pending(&self, pending: bool) {
+    pub(crate) fn set_thumbnails_pending(&self, pending: bool) {
         let mut state = self.0.lock();
         if state.thumbs_pending == pending {
             return;
@@ -327,6 +327,10 @@ const FULL_RENDERS: usize = 4;
 /// pool avoids saturating CPU and SMB connections while visible thumbnails and
 /// directory scans run alongside.
 const REMOTE_RENDERS: usize = 1;
+/// How often the long-lived edited-preview worker refreshes its mount-locality
+/// cache so shares mounted or unmounted mid-session are picked up without
+/// probing on every photo.
+const LOCALITY_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 /// Memory per render side by side at full pace. With 46-102 MP RAWs, four at
 /// once peaked at 4.7-5.25 GB, against 2.9 GB for the largest alone and 3.2-3.7
 /// GB for one at a time: an 8 GB computer renders two at once, 16 GB or more
@@ -439,6 +443,7 @@ pub fn spawn_edited_with_profiles(
         };
         let mut locality = crate::platform::volume::LocalityCache::load();
         loop {
+            locality.refresh_if_stale(LOCALITY_REFRESH_INTERVAL);
             match next_step(
                 &renders.results.shared,
                 &renders.wanted,

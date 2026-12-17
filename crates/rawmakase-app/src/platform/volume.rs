@@ -389,7 +389,16 @@ impl MountHints {
 
     /// Best-effort mount point holding `dir` using local mount tables and path
     /// conventions (never touches the target filesystem).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn mount_of(&self, dir: &Path) -> Option<PathBuf> {
+        self.resolve(dir).map(|(mount, _)| mount)
+    }
+
+    /// Resolves `(mount_point, verified_from_table)` for `dir` without
+    /// touching the target filesystem. `verified_from_table` is `true` only
+    /// when the mount point came from a live OS mount table rather than a path
+    /// convention like `/mnt/NAME` or `/Volumes/NAME`.
+    fn resolve(&self, dir: &Path) -> Option<(PathBuf, bool)> {
         #[cfg(target_os = "linux")]
         {
             if let Some((point, fs)) = self
@@ -411,12 +420,12 @@ impl MountHints {
                 if fs == "fuse.gvfsd-fuse"
                     && let Some((share, _)) = gvfs_share(point, dir)
                 {
-                    return Some(share);
+                    return Some((share, true));
                 }
-                return Some(point.clone());
+                return Some((point.clone(), true));
             }
         }
-        volume_of(dir).mount
+        volume_of(dir).mount.map(|mount| (mount, false))
     }
 }
 
@@ -426,6 +435,7 @@ impl MountHints {
 pub(crate) struct LocalityCache {
     mounts: MountHints,
     known: std::collections::HashMap<PathBuf, bool>,
+    loaded_at: std::time::Instant,
 }
 
 impl LocalityCache {
@@ -433,14 +443,25 @@ impl LocalityCache {
         Self {
             mounts: MountHints::load(),
             known: std::collections::HashMap::new(),
+            loaded_at: std::time::Instant::now(),
+        }
+    }
+
+    /// Reloads mount hints and drops cached locality entries once `max_age`
+    /// has elapsed so long-lived workers notice shares mounted or unmounted
+    /// mid-session without polling on every photo.
+    pub(crate) fn refresh_if_stale(&mut self, max_age: std::time::Duration) {
+        if self.loaded_at.elapsed() >= max_age {
+            *self = Self::load();
         }
     }
 
     /// Cache key for probing volume locality at most once per mount or root
-    /// prefix, plus the known mount point when one was resolved.
-    fn key(&self, dir: &Path) -> (PathBuf, Option<PathBuf>) {
-        if let Some(mount) = self.mounts.mount_of(dir) {
-            return (mount.clone(), Some(mount));
+    /// prefix, plus `(mount_point, verified_from_table)` when a mount point
+    /// was resolved.
+    fn key(&self, dir: &Path) -> (PathBuf, Option<(PathBuf, bool)>) {
+        if let Some((mount, verified)) = self.mounts.resolve(dir) {
+            return (mount.clone(), Some((mount, verified)));
         }
         // Separate top-level folders under `/Users/<user>/...` or
         // `/home/<user>/...` (4 components) so a share mounted inside a home
@@ -468,22 +489,41 @@ impl LocalityCache {
     /// Classifies `dir` as local (`true`) or network/FUSE (`false`), probing
     /// the filesystem at most once per mount or prefix.
     pub(crate) fn is_local(&mut self, dir: &Path) -> bool {
-        self.is_local_with(dir, is_local)
+        self.is_local_with_mount_check(dir, is_local, is_mounted)
     }
 
     /// Classifies `dir` using `probe`, probing at most once per mount or
     /// prefix. Failed probes (e.g. a missing subfolder) are never cached under
-    /// a shared prefix key.
+    /// a shared prefix key, and path-guessed mount points are only probed as a
+    /// fallback when verified mounted.
+    #[cfg(test)]
     pub(crate) fn is_local_with(
         &mut self,
         dir: &Path,
         probe: impl Fn(&Path) -> Option<bool>,
     ) -> bool {
+        self.is_local_with_mount_check(dir, probe, is_mounted)
+    }
+
+    fn is_local_with_mount_check(
+        &mut self,
+        dir: &Path,
+        probe: impl Fn(&Path) -> Option<bool>,
+        mount_attached: impl Fn(&Path) -> bool,
+    ) -> bool {
         let (key, mount) = self.key(dir);
         if let Some(&local) = self.known.get(&key) {
             return local;
         }
-        let probed = probe(dir).or_else(|| mount.as_deref().and_then(&probe));
+        let probed = probe(dir).or_else(|| {
+            let (mount, verified) = mount.as_ref()?;
+            // Never probe an unmounted mountpoint directory (such as an empty
+            // `/mnt/nas` folder on `/`): it would succeed as `local: true` and
+            // poison the cache for the mount once it connects later.
+            (*verified || mount_attached(mount))
+                .then(|| probe(mount))
+                .flatten()
+        });
         match probed {
             Some(local) => {
                 self.known.insert(key, local);
@@ -949,5 +989,45 @@ broken line
                 "/run/user/1000/gvfs/smb-share:server=nas,share=photos"
             ))
         );
+    }
+
+    #[test]
+    fn unmounted_mountpoint_does_not_poison_locality_cache() {
+        let mut cache = LocalityCache {
+            mounts: MountHints {
+                #[cfg(target_os = "linux")]
+                entries: Vec::new(),
+            },
+            known: std::collections::HashMap::new(),
+            loaded_at: std::time::Instant::now(),
+        };
+        let mount = if cfg!(target_os = "macos") {
+            Path::new("/Volumes/NAS")
+        } else if cfg!(windows) {
+            Path::new(r"\\nas\photos\")
+        } else {
+            Path::new("/mnt/nas")
+        };
+        let sub = mount.join("2026");
+
+        // While unmounted, probing the missing subfolder returns None; the
+        // empty mountpoint directory itself must NOT be probed as local.
+        assert!(
+            cache.is_local_with_mount_check(&sub, |p| (p == mount).then_some(true), |_| false,)
+        );
+        assert_eq!(
+            cache.cached(&sub),
+            None,
+            "unmounted mountpoint must not poison the locality cache"
+        );
+
+        // Once mounted later in the same session, probing the mountpoint
+        // (or an existing subfolder) caches `false`.
+        assert!(!cache.is_local_with_mount_check(
+            &sub,
+            |p| (p == mount).then_some(false),
+            |_| true,
+        ));
+        assert_eq!(cache.cached(&sub), Some(false));
     }
 }

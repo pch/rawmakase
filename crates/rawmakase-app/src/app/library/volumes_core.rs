@@ -217,7 +217,7 @@ impl Volumes {
     /// Mount points currently known to be non-local (e.g. SMB, NFS, FUSE),
     /// from cached background probe results alone (never touches the
     /// filesystem).
-    pub fn remote_mounts(&self) -> Vec<PathBuf> {
+    pub(crate) fn remote_mounts(&self) -> Vec<PathBuf> {
         let probes = self.probes.lock().unwrap();
         probes
             .volumes

@@ -94,6 +94,10 @@ pub struct PreviewTextures {
     thumbs: HashMap<PathBuf, RgbBuffer>,
     pub thumb_order: VecDeque<PathBuf>,
     pub pending: HashSet<PathBuf>,
+    /// Visible thumbnail paths whose `try_send` hit a full `thumb_tx` channel
+    /// and will be retried on the next frame; keeps edited previews yielding
+    /// even if `pending` drains before the next draw pass queues them.
+    deferred_thumbs: HashSet<PathBuf>,
     pub failed: HashSet<PathBuf>,
     /// Files saved again since their thumbnail was made: it stays shown and
     /// is made again the next time it is shown.
@@ -191,6 +195,7 @@ impl PreviewTextures {
             thumbs: HashMap::new(),
             thumb_order: VecDeque::new(),
             pending: HashSet::new(),
+            deferred_thumbs: HashSet::new(),
             failed: HashSet::new(),
             renew: HashMap::new(),
             thumb_tx,
@@ -230,6 +235,8 @@ impl PreviewTextures {
     /// and drops the thumbnail workers' channels, so neither waits for the grid;
     /// the workers are then waited for at exit.
     pub fn close(&mut self) -> [crate::app::task::lifecycle::Stopping; 2] {
+        self.deferred_thumbs.clear();
+        self.sync_thumbnails_pending();
         self.edit_tx.close();
         self.thumb_tx = mpsc::sync_channel(0).0;
         self.thumb_rx = mpsc::sync_channel(0).1;
@@ -322,6 +329,7 @@ impl PreviewTextures {
                 // Asked for again once it is shown again.
                 None if skipped || stale => {}
                 None => {
+                    self.deferred_thumbs.remove(&path);
                     self.failed.insert(path);
                 }
             }
@@ -427,6 +435,9 @@ impl PreviewTextures {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(self.shown_files.clone());
         *self.edit_wanted.lock().unwrap() = self.shown_photos.clone();
+        self.deferred_thumbs
+            .retain(|path| self.shown_files.contains(path));
+        self.sync_thumbnails_pending();
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn slot_contains_photo(&self, id: PhotoId) -> bool {
@@ -444,6 +455,7 @@ impl PreviewTextures {
         KEPT.max(self.shown_at_once).max(self.shown_photos.len())
     }
     pub fn insert_thumb(&mut self, path: PathBuf, im: &image::RgbImage) {
+        self.deferred_thumbs.remove(&path);
         if !self.thumbs.contains_key(&path) {
             while self.thumbs.len() >= self.kept() {
                 match oldest_not_shown(&mut self.thumb_order, &self.shown_files) {
@@ -683,24 +695,39 @@ impl PreviewTextures {
         if (self.thumbs.contains_key(path) && !self.renew.contains_key(path))
             || self.failed.contains(path)
         {
+            self.deferred_thumbs.remove(path);
+            self.sync_thumbnails_pending();
             return;
         }
         let job = ThumbJob {
             path: path.to_path_buf(),
             display: self.display.clone(),
         };
-        if !self.pending.contains(path) && self.thumb_tx.try_send(job).is_ok() {
-            self.pending.insert(path.to_path_buf());
-            self.progress.queued();
-            self.sync_thumbnails_pending();
-            (self.wake)();
+        if !self.pending.contains(path) {
+            match self.thumb_tx.try_send(job) {
+                Ok(()) => {
+                    self.deferred_thumbs.remove(path);
+                    self.pending.insert(path.to_path_buf());
+                    self.progress.queued();
+                    self.sync_thumbnails_pending();
+                    (self.wake)();
+                }
+                Err(mpsc::TrySendError::Full(_)) => {
+                    self.deferred_thumbs.insert(path.to_path_buf());
+                    self.sync_thumbnails_pending();
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    self.deferred_thumbs.remove(path);
+                    self.sync_thumbnails_pending();
+                }
+            }
         }
     }
     /// Keeps the edited-preview worker informed about whether visible embedded
-    /// thumbnails are pending, so full edited renders yield until the grid's
-    /// embedded thumbnails drain.
+    /// thumbnails are pending (in flight or deferred by a full channel), so
+    /// full edited renders yield until the grid's embedded thumbnails drain.
     fn sync_thumbnails_pending(&mut self) {
-        let pending = !self.pending.is_empty();
+        let pending = !self.pending.is_empty() || !self.deferred_thumbs.is_empty();
         if self.thumbs_pending != pending {
             self.thumbs_pending = pending;
             self.edit_tx.set_thumbnails_pending(pending);
@@ -845,7 +872,11 @@ impl PreviewTextures {
             }
             self.ahead_scan = ((version, start), 0);
         }
-        if self.pace != Pace::Full || order.is_empty() || !self.pending.is_empty() {
+        if self.pace != Pace::Full
+            || order.is_empty()
+            || !self.pending.is_empty()
+            || !self.deferred_thumbs.is_empty()
+        {
             return;
         }
         // A view not drawn yet, or past the end of a list grown shorter,
@@ -1210,5 +1241,53 @@ mod demand_slot_tests {
             })
             .collect();
         assert_eq!(queued, vec![(local.id, true), (remote.id, false)]);
+    }
+
+    #[test]
+    fn deferred_visible_thumbnails_keep_edited_previews_waiting_until_queued_or_hidden() {
+        let (_dir, mut cache) = test_textures();
+        // Capacity 1 so a second visible thumbnail overflows into `deferred_thumbs`.
+        let (thumb_tx, thumb_rx) = mpsc::sync_channel(1);
+        let (thumb_res_tx, thumb_res_rx) = mpsc::sync_channel(4);
+        cache.thumb_tx = thumb_tx;
+        cache.thumb_rx = thumb_res_rx;
+        let (edit_tx, _sent) = super::super::previews::edits::EditQueue::detached();
+        cache.edit_tx = edit_tx;
+        cache.set_pace(Pace::Full);
+
+        let p1 = photo(1, "1.ARW");
+        let p2 = photo(2, "2.ARW");
+        cache.begin_slot(PreviewSlot::Grid);
+        cache.request_thumbnail_in(PreviewSlot::Grid, &p1.path);
+        cache.request_thumbnail_in(PreviewSlot::Grid, &p2.path);
+        cache.commit_slot(PreviewSlot::Grid, 0);
+        assert!(cache.pending.contains(&p1.path));
+        assert!(cache.deferred_thumbs.contains(&p2.path));
+        assert!(cache.thumbs_pending);
+
+        // Draining p1's thumbnail before the next draw pass must NOT flip
+        // `thumbs_pending` to false while p2 is still visible and deferred.
+        let _ = thumb_rx.try_recv().unwrap();
+        thumb_res_tx
+            .send(PreviewResult {
+                path: p1.path.clone(),
+                image: Some(image::RgbImage::new(4, 4)),
+                display: DisplayProfile::default(),
+                cache_error: None,
+                skipped: false,
+            })
+            .unwrap();
+        cache.poll();
+        assert!(cache.pending.is_empty());
+        assert!(
+            cache.thumbs_pending,
+            "deferred visible thumbnail must keep edited previews yielding"
+        );
+
+        // If the grid leaves p2 (scroll/hide), `recompute_demand` drops it from
+        // `deferred_thumbs` and clears `thumbs_pending`.
+        cache.clear_slot(PreviewSlot::Grid);
+        assert!(cache.deferred_thumbs.is_empty());
+        assert!(!cache.thumbs_pending);
     }
 }
