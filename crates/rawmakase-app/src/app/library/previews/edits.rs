@@ -10,13 +10,14 @@ use crate::catalog::preview_cache::{PreviewCache, Previews, Stamp, StoreOutcome}
 use rawmakase_cancel::Cancel;
 use rawmakase_decode::ai::cache::AiCache;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
+    time::Duration,
 };
 
 pub enum EditJob {
@@ -117,10 +118,13 @@ type Fingerprint = fn(&crate::camera_profiles::ProfileLibrary) -> String;
 /// closes the worker, as [`EditQueue::close`] does.
 pub struct EditQueue(Arc<Shared>);
 /// The queue's state, which the UI, the worker and its renders share.
+///
+/// Lock order: always acquire `state` before `wanted`.
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
+    wanted: Wanted,
 }
 #[derive(Default)]
 struct State {
@@ -135,6 +139,15 @@ struct State {
     /// Renders under way.
     running: Vec<Running>,
     next_slot: u64,
+    /// Epoch incremented whenever mount hints are refreshed so stale per-job
+    /// locality and in-flight probes from an earlier epoch are ignored.
+    locality_gen: u64,
+    /// Mount/prefix locality results cached for `locality_gen`, populated by
+    /// detached `edit-locality` probe threads.
+    locality_known: HashMap<PathBuf, bool>,
+    /// Mount/prefix keys currently being probed on detached `edit-locality`
+    /// threads (at most one thread per key at a time).
+    probing_locality: HashSet<PathBuf>,
     /// Where AI Denoise's results are, which an edit with it renders from once
     /// finished; none until the app sets it.
     ai: Option<AiCache>,
@@ -149,16 +162,17 @@ struct Queued {
     /// Asked ahead for a list no longer shown: answered without a render
     /// unless its photo is shown.
     dropped: bool,
-    /// Cached mount locality once probed by the worker thread (`None` until
-    /// checked outside `Shared::state`).
-    local: Option<bool>,
+    /// Per-job mount locality tagged with the `locality_gen` it was recorded
+    /// under (`None` until classified or once `locality_gen` advances).
+    local: Option<(u64, bool)>,
 }
 struct Running {
     slot: u64,
+    id: PhotoId,
     /// On the full pace's threads, so given up when the pace drops.
     full: bool,
-    /// Started while off-screen (`ahead`), so given up when new visible
-    /// embedded thumbnails need the CPU and disk/network.
+    /// Requested as an `ahead` job; cancelled when visible embedded thumbnails
+    /// are pending and `id` is currently off-screen.
     ahead: bool,
     /// Rendering from a non-local (network/FUSE) volume, counted against
     /// [`REMOTE_RENDERS`].
@@ -216,7 +230,16 @@ impl EditQueue {
         }
         state.thumbs_pending = pending;
         if pending {
-            for running in state.running.iter().filter(|r| r.ahead) {
+            let wanted = self
+                .0
+                .wanted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for running in state
+                .running
+                .iter()
+                .filter(|r| r.ahead && !wanted.contains(&r.id))
+            {
                 running.cancel.store(true, Ordering::Relaxed);
             }
         }
@@ -364,9 +387,18 @@ enum Step {
     /// Off-screen ahead job on a non-local mount: skipped without touching the
     /// network, to be rendered once shown.
     Kept(PhotoId, u64),
-    /// Probe the mount locality of `jobs[index]`'s directory outside the state
-    /// lock and store the answer on the queued job.
-    CheckLocality(usize),
+    /// Reload mount hints outside the queue lock once
+    /// [`LOCALITY_REFRESH_INTERVAL`] has elapsed, bumping `locality_gen` so
+    /// cached mount and per-job locality expire.
+    RefreshLocality,
+    /// Probe the mount locality of `dir` off the edit scheduler thread on a
+    /// detached `edit-locality` thread, so a stalled share never blocks cache
+    /// lookups, conversions, stores, or local renders.
+    ProbeLocality {
+        dir: PathBuf,
+        target: crate::platform::volume::LocalityTarget,
+        generation: u64,
+    },
     /// Ask the cache, then render on a miss when `render` (a free slot).
     Look(usize, bool),
     Render(usize),
@@ -420,7 +452,48 @@ pub fn spawn_edited_with_profiles(
     render_ai: RenderWithAi,
     profiles: Fingerprint,
 ) -> Worker<EditQueue, EditResult> {
-    let shared = Arc::<Shared>::default();
+    spawn_edited_with_locality(
+        previews,
+        wanted,
+        wake,
+        render,
+        render_ai,
+        profiles,
+        |locality, dir| locality.target(dir),
+        |target, dir| target.probe(dir),
+        LOCALITY_REFRESH_INTERVAL,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn spawn_edited_with_locality<T, P>(
+    previews: Previews,
+    wanted: Wanted,
+    wake: Wake,
+    render: RenderEdited,
+    render_ai: RenderWithAi,
+    profiles: Fingerprint,
+    target_of: T,
+    probe: P,
+    refresh_interval: Duration,
+) -> Worker<EditQueue, EditResult>
+where
+    T: Fn(
+            &crate::platform::volume::LocalityCache,
+            &Path,
+        ) -> crate::platform::volume::LocalityTarget
+        + Send
+        + 'static,
+    P: Fn(&crate::platform::volume::LocalityTarget, &Path) -> (bool, bool)
+        + Send
+        + Sync
+        + Clone
+        + 'static,
+{
+    let shared = Arc::new(Shared {
+        state: Mutex::default(),
+        changed: Condvar::new(),
+        wanted: wanted.clone(),
+    });
     let (tx, result_rx) = mpsc::channel();
     let results = Results {
         tx,
@@ -443,17 +516,23 @@ pub fn spawn_edited_with_profiles(
         };
         let mut locality = crate::platform::volume::LocalityCache::load();
         loop {
-            locality.refresh_if_stale(LOCALITY_REFRESH_INTERVAL);
             match next_step(
                 &renders.results.shared,
                 &renders.wanted,
                 full_renders,
-                |path| locality.cached(path.parent().unwrap_or(path)),
+                || locality.is_stale(refresh_interval),
+                |dir| target_of(&locality, dir),
+                |state, key| state.locality_known.get(key).copied(),
             ) {
                 Step::Exit => break,
                 Step::Skip(id, ticket) => renders.results.send(EditResult::Skipped(id, ticket)),
                 Step::Kept(id, ticket) => renders.results.send(EditResult::Kept(id, ticket)),
-                Step::CheckLocality(index) => renders.check_locality(index, &mut locality),
+                Step::RefreshLocality => renders.refresh_locality(&mut locality),
+                Step::ProbeLocality {
+                    dir,
+                    target,
+                    generation,
+                } => renders.probe_locality(dir, target, generation, probe.clone()),
                 Step::Store(path, family, tag, stamp, image) => {
                     renders.store(&path, &family, &tag, &stamp, &image)
                 }
@@ -526,22 +605,84 @@ impl Renders {
             Err(_) => reopen(&self.cache, &self.previews),
         }
     }
-    /// Probes mount locality for `jobs[index]` outside the queue lock (so a
-    /// slow network `statfs` never stalls UI queue operations) and records the
-    /// result on the queued job.
-    fn check_locality(&self, index: usize, locality: &mut crate::platform::volume::LocalityCache) {
-        let dir = {
-            let state = self.results.shared.lock();
-            match &state.jobs[index].job {
-                EditJob::Render { path, .. } => path.parent().unwrap_or(path).to_path_buf(),
-                EditJob::Store { .. } | EditJob::Convert { .. } => {
-                    unreachable!("stores and conversions are not locality-checked")
+    /// Reloads mount hints outside `Shared::state` and advances `locality_gen`,
+    /// expiring cached mount locality and per-job locality without discarding
+    /// completed preview-cache misses.
+    fn refresh_locality(&self, locality: &mut crate::platform::volume::LocalityCache) {
+        *locality = crate::platform::volume::LocalityCache::load();
+        let mut state = self.results.shared.lock();
+        state.locality_gen = state.locality_gen.wrapping_add(1);
+        state.locality_known.clear();
+    }
+    /// Probes mount locality for `dir` on a detached `edit-locality` thread so
+    /// a stalled network `statfs` never stalls the edit scheduler or exit
+    /// shutdown. At most one probe runs per mount key at a time.
+    fn probe_locality<P>(
+        &self,
+        dir: PathBuf,
+        target: crate::platform::volume::LocalityTarget,
+        generation: u64,
+        probe: P,
+    ) where
+        P: Fn(&crate::platform::volume::LocalityTarget, &Path) -> (bool, bool) + Send + 'static,
+    {
+        let shared = self.results.shared.clone();
+        let key_on_err = target.key.clone();
+        let dir_on_err = dir.clone();
+        // Detached: a stalled network mount can hang `statfs` indefinitely, so
+        // shutdown never joins this thread; it checks `state.closed` before
+        // recording any result.
+        let spawned = std::thread::Builder::new()
+            .name("edit-locality".into())
+            .spawn(move || {
+                struct ProbeFinished {
+                    shared: Arc<Shared>,
+                    key: PathBuf,
+                }
+                impl Drop for ProbeFinished {
+                    fn drop(&mut self) {
+                        let mut state = self.shared.lock();
+                        state.probing_locality.remove(&self.key);
+                        self.shared.changed.notify_all();
+                    }
+                }
+                let _done = ProbeFinished {
+                    shared: shared.clone(),
+                    key: target.key.clone(),
+                };
+                let (local, cacheable) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| probe(&target, &dir)))
+                        .unwrap_or((true, false));
+                let mut state = shared.lock();
+                if state.closed || state.locality_gen != generation {
+                    return;
+                }
+                if cacheable {
+                    state.locality_known.insert(target.key, local);
+                } else {
+                    for q in &mut state.jobs {
+                        if let EditJob::Render { path, .. } = &q.job
+                            && path.parent().unwrap_or(path) == dir
+                        {
+                            q.local = Some((generation, local));
+                        }
+                    }
+                }
+            });
+        if spawned.is_err() {
+            let mut state = self.results.shared.lock();
+            state.probing_locality.remove(&key_on_err);
+            if state.locality_gen == generation {
+                for q in &mut state.jobs {
+                    if let EditJob::Render { path, .. } = &q.job
+                        && path.parent().unwrap_or(path) == dir_on_err
+                    {
+                        q.local = Some((generation, true));
+                    }
                 }
             }
-        };
-        let local = locality.is_local(&dir);
-        let mut state = self.results.shared.lock();
-        state.jobs[index].local = Some(local);
+            self.results.shared.changed.notify_all();
+        }
     }
     /// Answers the job at `index` from the cache, else renders it when
     /// `render`, else marks it to wait for a render.
@@ -629,7 +770,10 @@ impl Renders {
             state.jobs[index].missed = true;
             return;
         }
-        let local = state.jobs[index].local.unwrap_or(true);
+        let local = state.jobs[index]
+            .local
+            .filter(|(job_gen, _)| *job_gen == state.locality_gen)
+            .is_none_or(|(_, local)| local);
         let queued = state.jobs.remove(index);
         let EditJob::Render {
             id,
@@ -667,8 +811,9 @@ impl Renders {
         let cancel = Arc::<AtomicBool>::default();
         state.running.push(Running {
             slot,
+            id,
             full,
-            ahead: ahead_only,
+            ahead,
             remote,
             cancel: cancel.clone(),
             path: path.clone(),
@@ -816,7 +961,9 @@ fn next_step(
     shared: &Shared,
     wanted: &Wanted,
     full_renders: usize,
-    cached_local: impl Fn(&Path) -> Option<bool>,
+    locality_stale: impl Fn() -> bool,
+    target_of: impl Fn(&Path) -> crate::platform::volume::LocalityTarget,
+    cached_local: impl Fn(&State, &Path) -> Option<bool>,
 ) -> Step {
     let mut state = shared.lock();
     loop {
@@ -890,14 +1037,38 @@ fn next_step(
             };
             return Step::Skip(id, ticket);
         }
+        if state.jobs.is_empty() {
+            state = shared
+                .changed
+                .wait(state)
+                .unwrap_or_else(|e| e.into_inner());
+            continue;
+        }
+        // Refresh expired mount hints after waking from idle and before any
+        // locality-dependent admission decision (runs outside `Shared::state`).
+        if locality_stale() {
+            return Step::RefreshLocality;
+        }
         // Every job left is a render: of a photo shown, a Develop edit, or
         // asked ahead.
+        let generation = state.locality_gen;
         let is_develop = |q: &Queued| matches!(&q.job, EditJob::Render { develop: true, .. });
         let urgent = |q: &Queued| matches!(&q.job, EditJob::Render { id, develop, .. } if *develop || shown.contains(id));
-        let locality_of = |q: &Queued| match (q.local, &q.job) {
-            (Some(local), _) => Some(local),
-            (None, EditJob::Render { path, .. }) => cached_local(path),
-            (None, EditJob::Store { .. } | EditJob::Convert { .. }) => Some(true),
+        fn dir_of(q: &Queued) -> Option<&Path> {
+            match &q.job {
+                EditJob::Render { path, .. } => Some(path.parent().unwrap_or(path)),
+                EditJob::Store { .. } | EditJob::Convert { .. } => None,
+            }
+        }
+        let locality_of = |state: &State, q: &Queued| -> Option<bool> {
+            if let Some((job_gen, local)) = q.local
+                && job_gen == generation
+            {
+                return Some(local);
+            }
+            let dir = dir_of(q)?;
+            let target = target_of(dir);
+            cached_local(state, &target.key)
         };
         let free = state.running.len() < renders_at(state.pace, full_renders);
         let remote_free = state.running.iter().filter(|r| r.remote).count() < REMOTE_RENDERS;
@@ -905,62 +1076,107 @@ fn next_step(
         // Look fit (`camera_look::default_profile`): renders on the pool don't
         // wait for each other's fits, as that could deadlock, but fit a file
         // themselves. A second waits here instead, outside the pool.
-        let rendering = |q: &Queued| match &q.job {
+        let rendering = |state: &State, q: &Queued| match &q.job {
             EditJob::Render { path, .. } => state.running.iter().any(|r| &r.path == path),
             EditJob::Store { .. } | EditJob::Convert { .. } => false,
         };
-        let pace_allows = |q: &Queued| is_develop(q) || !state.thumbs_pending;
-        // Photos shown (and Develop's own edits), the latest first: from the
-        // cache whether or not a render could start, rendered when one can.
+        let pace_allows = |state: &State, q: &Queued| is_develop(q) || !state.thumbs_pending;
+        // Photos shown (and Develop's own edits), the latest first: always
+        // check the local preview cache before waiting on any mount-locality
+        // probe. On a miss, render immediately only when locality is already
+        // known and allows starting a render now.
         if let Some(index) = state.jobs.iter().rposition(|q| urgent(q) && !q.missed) {
-            let q = &state.jobs[index];
-            let could_render = free && pace_allows(q) && !rendering(q);
-            if !could_render {
-                return Step::Look(index, false);
-            }
-            let Some(local) = locality_of(q) else {
-                return Step::CheckLocality(index);
+            let can_render_now = {
+                let q = &state.jobs[index];
+                if free && pace_allows(&state, q) && !rendering(&state, q) {
+                    locality_of(&state, q)
+                } else {
+                    None
+                }
             };
-            state.jobs[index].local = Some(local);
-            return Step::Look(index, local || remote_free);
+            if let Some(local) = can_render_now {
+                state.jobs[index].local = Some((generation, local));
+                return Step::Look(index, local || remote_free);
+            }
+            return Step::Look(index, false);
         }
         if free {
-            if let Some(index) = state.jobs.iter().rposition(|q| {
-                urgent(q) && pace_allows(q) && !rendering(q) && locality_of(q).is_none()
-            }) {
-                return Step::CheckLocality(index);
-            }
-            if let Some(index) = state.jobs.iter().rposition(|q| {
-                urgent(q)
-                    && pace_allows(q)
-                    && !rendering(q)
-                    && locality_of(q).is_some_and(|local| local || remote_free)
-            }) {
-                let local = locality_of(&state.jobs[index]).unwrap_or(true);
-                state.jobs[index].local = Some(local);
+            // Start any urgent miss whose locality is already known and
+            // permitted so a pending probe on another mount never blocks it.
+            if let Some((index, local)) =
+                state.jobs.iter().enumerate().rev().find_map(|(index, q)| {
+                    if !(urgent(q) && pace_allows(&state, q) && !rendering(&state, q)) {
+                        return None;
+                    }
+                    let local = locality_of(&state, q)?;
+                    (local || remote_free).then_some((index, local))
+                })
+            {
+                state.jobs[index].local = Some((generation, local));
                 return Step::Render(index);
+            }
+            // Start an off-thread locality probe for an urgent miss on an
+            // unclassified mount (at most one in-flight probe per mount key).
+            if let Some((dir, target)) = state.jobs.iter().rev().find_map(|q| {
+                if !(urgent(q) && pace_allows(&state, q) && !rendering(&state, q)) {
+                    return None;
+                }
+                if locality_of(&state, q).is_some() {
+                    return None;
+                }
+                let dir = dir_of(q)?;
+                let target = target_of(dir);
+                (!state.probing_locality.contains(&target.key)).then(|| (dir.to_path_buf(), target))
+            }) {
+                state.probing_locality.insert(target.key.clone());
+                return Step::ProbeLocality {
+                    dir,
+                    target,
+                    generation,
+                };
             }
             // Then the ones asked ahead, in the order asked, once embedded
             // thumbnails have drained. Off-screen ahead jobs on non-local
             // mounts answer `Kept` without touching the network.
-            if !state.thumbs_pending
-                && let Some(index) = state.jobs.iter().position(|q| !urgent(q) && !rendering(q))
-            {
-                let Some(local) = locality_of(&state.jobs[index]) else {
-                    return Step::CheckLocality(index);
-                };
-                state.jobs[index].local = Some(local);
-                if !local {
-                    let EditJob::Render { id, ticket, .. } = state.jobs.remove(index).job else {
-                        unreachable!()
+            if !state.thumbs_pending {
+                if let Some((index, local)) =
+                    state.jobs.iter().enumerate().find_map(|(index, q)| {
+                        if urgent(q) || rendering(&state, q) {
+                            return None;
+                        }
+                        locality_of(&state, q).map(|local| (index, local))
+                    })
+                {
+                    state.jobs[index].local = Some((generation, local));
+                    if !local {
+                        let EditJob::Render { id, ticket, .. } = state.jobs.remove(index).job
+                        else {
+                            unreachable!()
+                        };
+                        return Step::Kept(id, ticket);
+                    }
+                    return if state.jobs[index].missed {
+                        Step::Render(index)
+                    } else {
+                        Step::Look(index, true)
                     };
-                    return Step::Kept(id, ticket);
                 }
-                return if state.jobs[index].missed {
-                    Step::Render(index)
-                } else {
-                    Step::Look(index, true)
-                };
+                if let Some((dir, target)) = state.jobs.iter().find_map(|q| {
+                    if urgent(q) || rendering(&state, q) || locality_of(&state, q).is_some() {
+                        return None;
+                    }
+                    let dir = dir_of(q)?;
+                    let target = target_of(dir);
+                    (!state.probing_locality.contains(&target.key))
+                        .then(|| (dir.to_path_buf(), target))
+                }) {
+                    state.probing_locality.insert(target.key.clone());
+                    return Step::ProbeLocality {
+                        dir,
+                        target,
+                        generation,
+                    };
+                }
             }
         }
         state = shared

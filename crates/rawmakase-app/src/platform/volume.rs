@@ -429,6 +429,54 @@ impl MountHints {
     }
 }
 
+/// Target for probing a directory's volume locality without holding
+/// `&mut LocalityCache` across potentially slow filesystem calls.
+#[derive(Clone, Debug)]
+pub(crate) struct LocalityTarget {
+    pub(crate) key: PathBuf,
+    mount: Option<(PathBuf, bool)>,
+}
+
+impl LocalityTarget {
+    #[cfg(test)]
+    pub(crate) fn for_test_key(key: PathBuf) -> Self {
+        Self { key, mount: None }
+    }
+
+    /// Probes `dir`'s locality, returning `(local, cacheable)`.
+    ///
+    /// `cacheable` is `false` when the probe failed or `mount` was an
+    /// unverified path guess that is not currently mounted, so callers can use
+    /// `local` for this call without sharing it under `self.key`.
+    pub(crate) fn probe(&self, dir: &Path) -> (bool, bool) {
+        self.probe_with(dir, is_local, is_mounted)
+    }
+
+    fn probe_with(
+        &self,
+        dir: &Path,
+        probe: impl Fn(&Path) -> Option<bool>,
+        mount_attached: impl Fn(&Path) -> bool,
+    ) -> (bool, bool) {
+        // Never cache under an unverified path-guessed mount key (such as an
+        // ordinary `/mnt/nas` directory on `/`) unless that mount is actually
+        // attached; otherwise a direct probe while detached would succeed as
+        // `local: true` and poison the cache once a share attaches there later.
+        let cacheable = match &self.mount {
+            Some((mount, false)) => mount_attached(mount),
+            _ => true,
+        };
+        let probed = probe(dir).or_else(|| {
+            let (mount, _) = self.mount.as_ref()?;
+            cacheable.then(|| probe(mount)).flatten()
+        });
+        match probed {
+            Some(local) => (local, cacheable),
+            None => (true, false),
+        }
+    }
+}
+
 /// Mount-grouped locality cache for background workers, probing the filesystem
 /// at most once per mount or top-level folder prefix to avoid a per-subfolder
 /// `statfs` storm over SMB.
@@ -447,21 +495,19 @@ impl LocalityCache {
         }
     }
 
-    /// Reloads mount hints and drops cached locality entries once `max_age`
-    /// has elapsed so long-lived workers notice shares mounted or unmounted
-    /// mid-session without polling on every photo.
-    pub(crate) fn refresh_if_stale(&mut self, max_age: std::time::Duration) {
-        if self.loaded_at.elapsed() >= max_age {
-            *self = Self::load();
-        }
+    /// Whether this cache's mount hints and entries are older than `max_age`.
+    pub(crate) fn is_stale(&self, max_age: std::time::Duration) -> bool {
+        self.loaded_at.elapsed() >= max_age
     }
 
-    /// Cache key for probing volume locality at most once per mount or root
-    /// prefix, plus `(mount_point, verified_from_table)` when a mount point
-    /// was resolved.
-    fn key(&self, dir: &Path) -> (PathBuf, Option<(PathBuf, bool)>) {
+    /// Resolves `dir`'s cache key and optional mount hint without touching the
+    /// target filesystem.
+    pub(crate) fn target(&self, dir: &Path) -> LocalityTarget {
         if let Some((mount, verified)) = self.mounts.resolve(dir) {
-            return (mount.clone(), Some((mount, verified)));
+            return LocalityTarget {
+                key: mount.clone(),
+                mount: Some((mount, verified)),
+            };
         }
         // Separate top-level folders under `/Users/<user>/...` or
         // `/home/<user>/...` (4 components) so a share mounted inside a home
@@ -477,13 +523,17 @@ impl LocalityCache {
             _ => 3,
         };
         let prefix: PathBuf = dir.components().take(depth).collect();
-        (prefix, None)
+        LocalityTarget {
+            key: prefix,
+            mount: None,
+        }
     }
 
     /// Cached locality for `dir` without touching the filesystem.
+    #[cfg(test)]
     pub(crate) fn cached(&self, dir: &Path) -> Option<bool> {
-        let (key, _) = self.key(dir);
-        self.known.get(&key).copied()
+        let target = self.target(dir);
+        self.known.get(&target.key).copied()
     }
 
     /// Classifies `dir` as local (`true`) or network/FUSE (`false`), probing
@@ -494,8 +544,8 @@ impl LocalityCache {
 
     /// Classifies `dir` using `probe`, probing at most once per mount or
     /// prefix. Failed probes (e.g. a missing subfolder) are never cached under
-    /// a shared prefix key, and path-guessed mount points are only probed as a
-    /// fallback when verified mounted.
+    /// a shared prefix key, and path-guessed mount points are only cached when
+    /// verified mounted.
     #[cfg(test)]
     pub(crate) fn is_local_with(
         &mut self,
@@ -511,26 +561,15 @@ impl LocalityCache {
         probe: impl Fn(&Path) -> Option<bool>,
         mount_attached: impl Fn(&Path) -> bool,
     ) -> bool {
-        let (key, mount) = self.key(dir);
-        if let Some(&local) = self.known.get(&key) {
+        let target = self.target(dir);
+        if let Some(&local) = self.known.get(&target.key) {
             return local;
         }
-        let probed = probe(dir).or_else(|| {
-            let (mount, verified) = mount.as_ref()?;
-            // Never probe an unmounted mountpoint directory (such as an empty
-            // `/mnt/nas` folder on `/`): it would succeed as `local: true` and
-            // poison the cache for the mount once it connects later.
-            (*verified || mount_attached(mount))
-                .then(|| probe(mount))
-                .flatten()
-        });
-        match probed {
-            Some(local) => {
-                self.known.insert(key, local);
-                local
-            }
-            None => true,
+        let (local, cacheable) = target.probe_with(dir, probe, mount_attached);
+        if cacheable {
+            self.known.insert(target.key, local);
         }
+        local
     }
 }
 
@@ -1019,6 +1058,16 @@ broken line
             cache.cached(&sub),
             None,
             "unmounted mountpoint must not poison the locality cache"
+        );
+
+        // Even if the detached mountpoint exists as an ordinary directory and
+        // probes directly as local, the current call returns `true` without
+        // caching `true` under the unverified mount key.
+        assert!(cache.is_local_with_mount_check(mount, |_| Some(true), |_| false));
+        assert_eq!(
+            cache.cached(&sub),
+            None,
+            "direct probe of detached ordinary directory must not cache under the mount key"
         );
 
         // Once mounted later in the same session, probing the mountpoint

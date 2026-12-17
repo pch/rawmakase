@@ -151,9 +151,10 @@ pub struct PreviewTextures {
     /// Photos asked for ahead and answered (kept in the cache, or failed),
     /// asked again only when shown, until forgotten.
     pub kept: HashSet<PhotoId>,
-    /// Where asking ahead got to: the list (by its version) and position it
-    /// starts from, and how far past it the photos have been asked about.
-    ahead_scan: ((u64, usize), usize),
+    /// Where asking ahead got to: the list (by its version), start position,
+    /// and mount-filter version, plus how far past `start` photos have been
+    /// asked about.
+    ahead_scan: ((u64, usize, u64), usize),
     /// Previews showing each photo's edit, by photo.
     edited: HashMap<PhotoId, RgbBuffer>,
     pub edited_order: VecDeque<PhotoId>,
@@ -218,7 +219,7 @@ impl PreviewTextures {
             pace: Pace::Background,
             ahead: HashSet::new(),
             kept: HashSet::new(),
-            ahead_scan: ((0, 0), 0),
+            ahead_scan: ((0, 0, 0), 0),
             edited: HashMap::new(),
             edited_order: VecDeque::new(),
             revision: 0,
@@ -235,7 +236,9 @@ impl PreviewTextures {
     /// and drops the thumbnail workers' channels, so neither waits for the grid;
     /// the workers are then waited for at exit.
     pub fn close(&mut self) -> [crate::app::task::lifecycle::Stopping; 2] {
+        self.pending.clear();
         self.deferred_thumbs.clear();
+        self.progress.clear_pending();
         self.sync_thumbnails_pending();
         self.edit_tx.close();
         self.thumb_tx = mpsc::sync_channel(0).0;
@@ -302,7 +305,20 @@ impl PreviewTextures {
     /// Takes every finished preview. Drain in every workspace so the bounded
     /// worker never waits for the grid.
     pub fn poll(&mut self) {
-        while let Ok(result) = self.thumb_rx.try_recv() {
+        loop {
+            let result = match self.thumb_rx.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // Thumbnail workers have exited: clear pending/deferred
+                    // tracking and in-flight progress counts so busy state and
+                    // edited-preview gating never stay stuck on a dead worker.
+                    self.pending.clear();
+                    self.deferred_thumbs.clear();
+                    self.progress.clear_pending();
+                    break;
+                }
+            };
             self.progress.finish(&result);
             let PreviewResult {
                 path,
@@ -721,13 +737,28 @@ impl PreviewTextures {
                     self.sync_thumbnails_pending();
                 }
             }
+        } else {
+            // An off-screen pending read scrolled back into view: re-evaluate
+            // render pressure right away.
+            self.sync_thumbnails_pending();
         }
+    }
+    /// Whether any embedded thumbnail for currently demanded photos is in
+    /// flight or deferred by a full channel. Off-screen pending reads (such as
+    /// a stalled network read after switching to a local folder) do not block
+    /// visible edited renders or ahead pre-rendering.
+    fn has_pending_shown_thumbs(&self) -> bool {
+        !self.deferred_thumbs.is_empty()
+            || self
+                .pending
+                .iter()
+                .any(|path| !self.published || self.shown_files.contains(path))
     }
     /// Keeps the edited-preview worker informed about whether visible embedded
     /// thumbnails are pending (in flight or deferred by a full channel), so
     /// full edited renders yield until the grid's embedded thumbnails drain.
     fn sync_thumbnails_pending(&mut self) {
-        let pending = !self.pending.is_empty() || !self.deferred_thumbs.is_empty();
+        let pending = self.has_pending_shown_thumbs();
         if self.thumbs_pending != pending {
             self.thumbs_pending = pending;
             self.edit_tx.set_thumbnails_pending(pending);
@@ -850,16 +881,19 @@ impl PreviewTextures {
         start: usize,
         edit: impl FnMut(PhotoId) -> Option<EditSource>,
     ) {
-        self.request_ahead_with_filter(photos, order, start, |_| true, edit);
+        self.request_ahead_with_filter(photos, order, start, 0, |_| true, edit);
     }
     /// Like [`Self::request_ahead`], skipping photos for which `allow` returns
     /// `false` (e.g. photos on a network share) without querying their catalog
-    /// edit or marking them unedited.
+    /// edit or marking them unedited. Changing `filter_version` restarts the
+    /// scan cursor so previously filtered photos are revisited once mount
+    /// locality changes.
     pub(crate) fn request_ahead_with_filter(
         &mut self,
         photos: &[Photo],
         (version, order): (u64, &[usize]),
         start: usize,
+        filter_version: u64,
         mut allow: impl FnMut(&Path) -> bool,
         mut edit: impl FnMut(PhotoId) -> Option<EditSource>,
     ) {
@@ -870,20 +904,16 @@ impl PreviewTextures {
             if !self.ahead.is_empty() {
                 self.edit_tx.drop_ahead();
             }
-            self.ahead_scan = ((version, start), 0);
+            self.ahead_scan = ((version, start, filter_version), 0);
         }
-        if self.pace != Pace::Full
-            || order.is_empty()
-            || !self.pending.is_empty()
-            || !self.deferred_thumbs.is_empty()
-        {
+        if self.pace != Pace::Full || order.is_empty() || self.has_pending_shown_thumbs() {
             return;
         }
         // A view not drawn yet, or past the end of a list grown shorter,
         // starts from the first.
         let start = if start < order.len() { start } else { 0 };
-        if self.ahead_scan.0 != (version, start) {
-            self.ahead_scan = ((version, start), 0);
+        if self.ahead_scan.0 != (version, start, filter_version) {
+            self.ahead_scan = ((version, start, filter_version), 0);
         }
         let (mut scanned, mut looked_up) = (0, 0);
         while self.ahead.len() < AHEAD
@@ -1123,23 +1153,26 @@ mod demand_slot_tests {
 
     #[test]
     fn edited_previews_wait_for_pending_embedded_thumbnails() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Mutex;
         use std::time::{Duration, Instant};
 
-        static RENDERS: AtomicUsize = AtomicUsize::new(0);
-        fn count_render(
-            _: &Path,
+        static RENDERED: std::sync::LazyLock<Mutex<Vec<PathBuf>>> =
+            std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
+        fn record_render(
+            path: &Path,
             _: &crate::libraries::Libraries,
             _: &EditSource,
             _: rawmakase_cancel::Cancel<'_>,
         ) -> anyhow::Result<image::RgbImage> {
-            RENDERS.fetch_add(1, Ordering::SeqCst);
+            RENDERED.lock().unwrap().push(path.to_path_buf());
             Ok(image::RgbImage::new(4, 4))
         }
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("edited.png");
+        let develop_file = dir.path().join("develop.png");
         image::RgbImage::new(8, 8).save(&file).unwrap();
+        image::RgbImage::new(8, 8).save(&develop_file).unwrap();
         let previews =
             crate::catalog::preview_cache::Previews::new(dir.path().join("previews.sqlite3"));
         let mut cache = PreviewTextures::with_cache(noop_wake(), previews.clone());
@@ -1151,7 +1184,7 @@ mod demand_slot_tests {
             previews,
             cache.edit_wanted.clone(),
             noop_wake(),
-            count_render,
+            record_render,
         );
         cache.edit_tx = edit_tx;
         cache.edit_rx = edit_rx;
@@ -1164,6 +1197,12 @@ mod demand_slot_tests {
             path: file.clone(),
             ..Default::default()
         };
+        let dev = Photo {
+            id: PhotoId(2),
+            filename: "develop.png".into(),
+            path: develop_file,
+            ..Default::default()
+        };
         cache.begin_slot(PreviewSlot::Grid);
         cache.request_in(
             PreviewSlot::Grid,
@@ -1172,21 +1211,28 @@ mod demand_slot_tests {
             || EditSource::Defaults(Default::default()),
         );
         cache.commit_slot(PreviewSlot::Grid, 0);
+        assert!(cache.thumbs_pending);
 
-        // Give the edited-preview worker a window to run if it does not yield
-        // while embedded thumbnails are pending.
-        std::thread::sleep(Duration::from_millis(80));
-        cache.poll();
-        assert_eq!(
-            RENDERS.load(Ordering::SeqCst),
-            0,
+        // Queue a Develop render as a deterministic barrier on the edit worker:
+        // once `dev` finishes, the scheduler has observed `thumbs_pending` and
+        // processed the queue without rendering `p`.
+        cache.render_edited(&dev, EditSource::saved(Default::default()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !cache.has_edited(dev.id) {
+            assert!(Instant::now() < deadline, "develop render did not finish");
+            cache.poll();
+            std::thread::yield_now();
+        }
+        assert!(
+            !RENDERED.lock().unwrap().contains(&file),
             "edited preview must wait while embedded thumbnails are pending"
         );
+        assert!(!cache.has_edited(p.id));
 
         // Once the pending embedded thumbnail arrives, the edited preview starts.
         thumb_res_tx
             .send(PreviewResult {
-                path: file,
+                path: file.clone(),
                 image: Some(image::RgbImage::new(4, 4)),
                 display: DisplayProfile::default(),
                 cache_error: None,
@@ -1197,10 +1243,77 @@ mod demand_slot_tests {
         while !cache.has_edited(p.id) {
             assert!(Instant::now() < deadline, "edited preview did not render");
             cache.poll();
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::yield_now();
         }
-        assert_eq!(RENDERS.load(Ordering::SeqCst), 1);
+        assert!(RENDERED.lock().unwrap().contains(&file));
         let _ = cache.close();
+    }
+
+    #[test]
+    fn offscreen_stalled_thumbnail_does_not_block_visible_edited_previews() {
+        let (_dir, mut cache) = test_textures();
+        let (thumb_tx, _thumb_rx) = mpsc::sync_channel(16);
+        let (thumb_res_tx, thumb_res_rx) = mpsc::sync_channel(16);
+        cache.thumb_tx = thumb_tx;
+        cache.thumb_rx = thumb_res_rx;
+        let (edit_tx, sent) = super::super::previews::edits::EditQueue::detached();
+        cache.edit_tx = edit_tx;
+        cache.set_pace(Pace::Full);
+
+        let stalled_smb = photo(1, "/Volumes/NAS/stalled.ARW");
+        let local = photo(2, "/local/visible.ARW");
+        let local_ahead = photo(3, "/local/ahead.ARW");
+
+        // User views SMB folder; its thumbnail read stalls and stays in `pending`.
+        cache.begin_slot(PreviewSlot::Grid);
+        cache.request_thumbnail_in(PreviewSlot::Grid, &stalled_smb.path);
+        cache.commit_slot(PreviewSlot::Grid, 0);
+        assert!(cache.pending.contains(&stalled_smb.path));
+        assert!(cache.thumbs_pending);
+
+        // User switches to a local folder while the SMB read is still stalled.
+        cache.begin_slot(PreviewSlot::Grid);
+        cache.request_thumbnail_in(PreviewSlot::Grid, &local.path);
+        cache.commit_slot(PreviewSlot::Grid, 0);
+        assert!(cache.thumbs_pending);
+
+        // Local thumbnail finishes; the off-screen stalled SMB path stays in
+        // `pending` for deduplication, but render pressure must drop to false.
+        thumb_res_tx
+            .send(PreviewResult {
+                path: local.path.clone(),
+                image: Some(image::RgbImage::new(4, 4)),
+                display: DisplayProfile::default(),
+                cache_error: None,
+                skipped: false,
+            })
+            .unwrap();
+        cache.poll();
+        assert!(cache.pending.contains(&stalled_smb.path));
+        assert!(
+            !cache.thumbs_pending,
+            "off-screen stalled thumbnail must not block visible edited renders"
+        );
+
+        // Ahead pre-rendering for the local folder is also unblocked.
+        let photos = vec![local.clone(), local_ahead.clone()];
+        let order = [0, 1];
+        cache.request_ahead_with_filter(
+            &photos,
+            (1, &order),
+            1,
+            1,
+            |_| true,
+            |_| Some(EditSource::saved(Default::default())),
+        );
+        assert!(cache.edited_requested.contains_key(&local_ahead.id));
+        assert!(sent.try_recv().is_some());
+
+        // Returning to the stalled SMB photo while it is still pending raises
+        // render pressure immediately again.
+        cache.begin_slot(PreviewSlot::Grid);
+        cache.request_thumbnail_in(PreviewSlot::Grid, &stalled_smb.path);
+        assert!(cache.thumbs_pending);
     }
 
     #[test]
@@ -1219,6 +1332,7 @@ mod demand_slot_tests {
             &photos,
             (1, &order),
             0,
+            1,
             |path| !path.starts_with("/Volumes/NAS"),
             |id| {
                 lookups.push(id);
@@ -1241,6 +1355,51 @@ mod demand_slot_tests {
             })
             .collect();
         assert_eq!(queued, vec![(local.id, true), (remote.id, false)]);
+    }
+
+    #[test]
+    fn request_ahead_revisits_filtered_photos_when_filter_version_changes() {
+        let (_dir, mut cache) = test_textures();
+        let (queue, _sent) = super::super::previews::edits::EditQueue::detached();
+        cache.edit_tx = queue;
+        cache.set_pace(Pace::Full);
+
+        let local = photo(1, "/local/a.ARW");
+        let reclassified = photo(2, "/mnt/mount/b.ARW");
+        let photos = vec![local.clone(), reclassified.clone()];
+        let order = [0, 1];
+
+        let mut lookups = Vec::new();
+        cache.request_ahead_with_filter(
+            &photos,
+            (1, &order),
+            0,
+            1,
+            |path| !path.starts_with("/mnt/mount"),
+            |id| {
+                lookups.push(id);
+                Some(EditSource::saved(Default::default()))
+            },
+        );
+        assert_eq!(lookups, vec![local.id]);
+        assert!(!cache.edited_requested.contains_key(&reclassified.id));
+
+        // Mount locality changes without changing the list or viewport: the
+        // bumped filter version revisits the skipped photo without re-querying
+        // the already-requested local photo.
+        cache.request_ahead_with_filter(
+            &photos,
+            (1, &order),
+            0,
+            2,
+            |_| true,
+            |id| {
+                lookups.push(id);
+                Some(EditSource::saved(Default::default()))
+            },
+        );
+        assert_eq!(lookups, vec![local.id, reclassified.id]);
+        assert!(cache.edited_requested.contains_key(&reclassified.id));
     }
 
     #[test]
@@ -1289,5 +1448,41 @@ mod demand_slot_tests {
         cache.clear_slot(PreviewSlot::Grid);
         assert!(cache.deferred_thumbs.is_empty());
         assert!(!cache.thumbs_pending);
+    }
+
+    #[test]
+    fn disconnected_thumbnail_worker_clears_pending_and_releases_edit_gate() {
+        let (_dir, mut cache) = test_textures();
+        let (thumb_tx, _thumb_rx) = mpsc::sync_channel(1);
+        let (thumb_res_tx, thumb_res_rx) = mpsc::sync_channel(4);
+        cache.thumb_tx = thumb_tx;
+        cache.thumb_rx = thumb_res_rx;
+        let (edit_tx, _sent) = super::super::previews::edits::EditQueue::detached();
+        cache.edit_tx = edit_tx;
+        cache.set_pace(Pace::Full);
+
+        let p1 = photo(1, "1.ARW");
+        let p2 = photo(2, "2.ARW");
+        cache.begin_slot(PreviewSlot::Grid);
+        cache.request_thumbnail_in(PreviewSlot::Grid, &p1.path);
+        cache.request_thumbnail_in(PreviewSlot::Grid, &p2.path);
+        cache.commit_slot(PreviewSlot::Grid, 0);
+        assert!(cache.pending.contains(&p1.path));
+        assert!(cache.deferred_thumbs.contains(&p2.path));
+        assert!(cache.thumbs_pending);
+
+        // Simulate all thumbnail workers exiting and disconnecting `thumb_rx`.
+        drop(thumb_res_tx);
+        cache.poll();
+        assert!(cache.pending.is_empty());
+        assert!(cache.deferred_thumbs.is_empty());
+        assert!(
+            !cache.thumbs_pending,
+            "disconnected thumbnail worker must clear render pressure"
+        );
+        assert!(
+            !cache.progress_active(),
+            "disconnected thumbnail worker must clear in-flight progress busy state"
+        );
     }
 }

@@ -102,6 +102,11 @@ pub struct LibraryCore {
     /// catalog opened.
     pub missing_noted: bool,
     pub volumes: volumes::Volumes,
+    /// Last mount/root locality snapshot passed to `request_ahead` and its
+    /// monotonic version, so `ahead_scan` revisits previously filtered photos
+    /// whenever mount locality changes.
+    ahead_locality: volumes::AheadLocality,
+    ahead_locality_version: u64,
     /// The source and filter bar; `visible` is their result.
     pub filters: filter::Filters,
     /// The folders shown, as tree keys (none is All Photographs).
@@ -256,6 +261,8 @@ impl LibraryCore {
             scroll_to_active: false,
             missing_noted: false,
             volumes: Default::default(),
+            ahead_locality: Default::default(),
+            ahead_locality_version: 0,
             filters: Default::default(),
             selected_folders: Default::default(),
             subfolders_shown: true,
@@ -1785,20 +1792,20 @@ impl LibraryCore {
     /// At full pace, asks for the edited previews of photos just ahead of the
     /// grid's visible range, skipping photos on known remote/network mounts.
     pub fn request_ahead(&mut self) {
+        let locality = self.volumes.ahead_locality();
+        if locality != self.ahead_locality {
+            self.ahead_locality = locality;
+            self.ahead_locality_version += 1;
+        }
         let catalog = self.session.catalog();
         let filters = &self.extension_filters;
-        let remote_mounts = self.volumes.remote_mounts();
+        let ahead_locality = &self.ahead_locality;
         self.cache.request_ahead_with_filter(
             self.session.photos(),
             (self.shown_version, &self.visible),
             self.grid_shown.end,
-            |path| {
-                if remote_mounts.is_empty() {
-                    return true;
-                }
-                let plain = crate::platform::volume::plain(path);
-                !remote_mounts.iter().any(|mount| plain.starts_with(mount))
-            },
+            self.ahead_locality_version,
+            |path| ahead_locality.allows_ahead(path),
             |id| edit_source_with_filters(catalog, id, Some(filters)),
         );
     }

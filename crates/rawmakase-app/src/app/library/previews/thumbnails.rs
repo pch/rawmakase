@@ -93,6 +93,28 @@ pub fn spawn_with(
             struct Queue {
                 jobs: VecDeque<ThumbJob>,
                 closed: bool,
+                live_workers: usize,
+                spawning: bool,
+            }
+            struct WorkerExit<'a> {
+                queue: &'a Mutex<Queue>,
+                not_empty: &'a Condvar,
+                not_full: &'a Condvar,
+            }
+            impl Drop for WorkerExit<'_> {
+                fn drop(&mut self) {
+                    let mut q = self
+                        .queue
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    q.live_workers = q.live_workers.saturating_sub(1);
+                    if !q.spawning && q.live_workers == 0 {
+                        q.closed = true;
+                        q.jobs.clear();
+                        self.not_empty.notify_all();
+                        self.not_full.notify_all();
+                    }
+                }
             }
 
             let threads = thumbnail_threads();
@@ -107,11 +129,14 @@ pub fn spawn_with(
             let queue = Mutex::new(Queue {
                 jobs: VecDeque::with_capacity(threads),
                 closed: false,
+                live_workers: 0,
+                spawning: true,
             });
             let not_empty = Condvar::new();
             let not_full = Condvar::new();
             let process = |ThumbJob { path, display }: ThumbJob,
-                           opened: &mut Option<(Option<PreviewCache>, Option<String>)>|
+                           opened: &mut Option<(Option<PreviewCache>, Option<String>)>,
+                           result_tx: &mpsc::SyncSender<PreviewResult>|
              -> bool {
                 // Asked for in a folder the grid has left: not made, so the
                 // one shown now isn't kept waiting behind it.
@@ -188,9 +213,20 @@ pub fn spawn_with(
             std::thread::scope(|scope| {
                 let mut spawned = 0usize;
                 for _ in 0..threads {
+                    queue
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .live_workers += 1;
+                    let worker_guard = WorkerExit {
+                        queue,
+                        not_empty,
+                        not_full,
+                    };
+                    let worker_tx = result_tx.clone();
                     if std::thread::Builder::new()
                         .name("thumbnail".into())
                         .spawn_scoped(scope, move || {
+                            let _guard = worker_guard;
                             let mut opened = first
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -213,7 +249,7 @@ pub fn spawn_with(
                                         None => break,
                                     }
                                 };
-                                if !process(job, &mut opened) {
+                                if !process(job, &mut opened, &worker_tx) {
                                     let mut q = queue
                                         .lock()
                                         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -238,12 +274,33 @@ pub fn spawn_with(
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .take();
                     while let Ok(job) = rx.recv() {
-                        if !process(job, &mut opened) {
+                        if !process(job, &mut opened, &result_tx) {
                             break;
                         }
                     }
                 } else {
+                    // Drop the dispatcher's own result sender so if every
+                    // worker exits or unwinds, the consumer sees a disconnect
+                    // immediately.
+                    drop(result_tx);
+                    {
+                        let mut q = queue
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        q.spawning = false;
+                        if q.live_workers == 0 {
+                            q.closed = true;
+                            q.jobs.clear();
+                        }
+                    }
                     loop {
+                        if queue
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .closed
+                        {
+                            break;
+                        }
                         let Ok(job) = rx.recv() else {
                             let mut q = queue
                                 .lock()
@@ -271,4 +328,55 @@ pub fn spawn_with(
         })
         .expect("spawn thumbnail dispatcher");
     (tx, result_rx, thread)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn dispatcher_exits_and_disconnects_when_all_workers_unwind_with_full_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let previews = Previews::new(dir.path().join("previews.sqlite3"));
+        let wake: Wake = Arc::new(|| panic!("simulated worker panic in wake"));
+        let (tx, result_rx, thread) = spawn_with(
+            previews,
+            wake,
+            |_| Ok(image::RgbImage::new(2, 2)),
+            ShownFiles::default(),
+        );
+        // Send enough jobs to keep all workers busy and overflow the internal
+        // dispatcher queue so the dispatcher enters `not_full.wait`.
+        for i in 0..20 {
+            let _ = tx.try_send(ThumbJob {
+                path: dir.path().join(format!("{i}.png")),
+                display: DisplayProfile::default(),
+            });
+        }
+        // Drain delivered results until every worker has unwound and the
+        // result channel disconnects.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match result_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("result channel did not disconnect after all workers exited");
+                }
+            }
+        }
+        drop(tx);
+        // Dropping `tx` after total worker exit must let the dispatcher thread
+        // finish immediately rather than hanging in `not_full.wait`.
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = thread.join();
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("thumbnail dispatcher hung after all workers unwound");
+    }
 }

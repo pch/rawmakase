@@ -214,17 +214,41 @@ impl Volumes {
         let checked = self.checked.lock().unwrap();
         roots.map(|root| drive_of(&checked.seen, root)).collect()
     }
-    /// Mount points currently known to be non-local (e.g. SMB, NFS, FUSE),
+    /// Cached mount and root locality snapshot for ahead pre-rendering, built
     /// from cached background probe results alone (never touches the
     /// filesystem).
-    pub(crate) fn remote_mounts(&self) -> Vec<PathBuf> {
+    pub(crate) fn ahead_locality(&self) -> AheadLocality {
+        let checked = self.checked.lock().unwrap();
         let probes = self.probes.lock().unwrap();
-        probes
+        let mut roots: Vec<(PathBuf, bool)> = checked
+            .seen
+            .iter()
+            .filter_map(|(root, volume)| {
+                checked.online.contains_key(volume).then(|| {
+                    probes
+                        .volumes
+                        .get(volume)
+                        .map(|probe| (crate::platform::volume::plain(root), probe.local))
+                })?
+            })
+            .collect();
+        roots.sort();
+        roots.dedup();
+        let mut attached_mounts: Vec<(PathBuf, bool)> = probes
             .volumes
             .iter()
-            .filter(|(_, probe)| !probe.local)
-            .filter_map(|(volume, _)| volume.mount.clone())
-            .collect()
+            .filter_map(|(volume, probe)| {
+                let on = checked.online.get(volume).is_some_and(|(on, _)| *on);
+                let mount = volume.mount.as_ref()?;
+                on.then(|| (crate::platform::volume::plain(mount), probe.local))
+            })
+            .collect();
+        attached_mounts.sort();
+        attached_mounts.dedup();
+        AheadLocality {
+            roots,
+            attached_mounts,
+        }
     }
     /// Waits for a running check to finish.
     #[cfg(any(test, feature = "test-support"))]
@@ -240,6 +264,63 @@ impl Volumes {
         self.checked.lock().unwrap().seen = seen;
     }
 }
+/// Cached root and attached-mount locality snapshot used by `request_ahead` to
+/// skip off-screen pre-rendering on known non-local mounts without touching
+/// the filesystem.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AheadLocality {
+    /// Active catalog roots with cached volume locality (`(plain_root, local)`),
+    /// kept sorted and deduplicated for deterministic equality.
+    roots: Vec<(PathBuf, bool)>,
+    /// Currently attached mounts with cached locality (`(plain_mount, local)`),
+    /// kept sorted and deduplicated. Detached mounts are omitted so a stale
+    /// remote prefix cannot suppress a new local folder created at the same
+    /// path, while photos on a detached non-local root remain excluded via
+    /// `roots`.
+    attached_mounts: Vec<(PathBuf, bool)>,
+}
+
+impl AheadLocality {
+    /// Whether `path` may be pre-rendered ahead of scrolling.
+    ///
+    /// Uses the longest matching path across active roots and currently
+    /// attached mounts (breaking equal-depth ties in favor of a known root), so
+    /// a nested local mount under an SMB share stays eligible for ahead
+    /// rendering while photos on a detached non-local root stay excluded. Paths
+    /// whose locality is unknown return `true` so the edit worker classifies
+    /// them on demand.
+    pub(crate) fn allows_ahead(&self, path: &Path) -> bool {
+        if self.roots.is_empty() && self.attached_mounts.is_empty() {
+            return true;
+        }
+        let plain = crate::platform::volume::plain(path);
+        let best_root = self
+            .roots
+            .iter()
+            .filter(|(root, _)| plain.starts_with(root))
+            .max_by_key(|(root, _)| root.components().count())
+            .map(|(root, local)| (root.components().count(), true, *local));
+        let best_mount = self
+            .attached_mounts
+            .iter()
+            .filter(|(mount, _)| plain.starts_with(mount))
+            .max_by_key(|(mount, _)| mount.components().count())
+            .map(|(mount, local)| (mount.components().count(), false, *local));
+        match (best_root, best_mount) {
+            (Some(r), Some(m)) => {
+                if (r.0, r.1) >= (m.0, m.1) {
+                    r.2
+                } else {
+                    m.2
+                }
+            }
+            (Some(r), None) => r.2,
+            (None, Some(m)) => m.2,
+            (None, None) => true,
+        }
+    }
+}
+
 /// Decision returned by [`plan_check`] for [`Volumes::check`].
 #[derive(Debug, PartialEq, Eq)]
 enum CheckPlan {
@@ -1563,13 +1644,35 @@ mod tests {
     }
 
     #[test]
-    fn remote_mounts_reports_only_cached_non_local_mounts() {
+    fn ahead_locality_uses_most_specific_mount_and_handles_offline_remote_shares() {
         let volumes = Volumes::default();
         let now = Instant::now();
+        let nas = drive("NAS", "/mnt/nas");
+        let nested_local = drive("LocalNested", "/mnt/nas/local");
+        let detached_smb = drive("OldNAS", "/mnt/old_nas");
+        let ssd = drive("SSD", "/Volumes/SSD");
         {
+            let mut checked = volumes.checked.lock().unwrap();
+            checked
+                .seen
+                .insert(PathBuf::from("/mnt/nas/shoot"), nas.clone());
+            checked
+                .seen
+                .insert(PathBuf::from("/mnt/nas/local/edits"), nested_local.clone());
+            checked
+                .seen
+                .insert(PathBuf::from("/mnt/old_nas/archive"), detached_smb.clone());
+            checked
+                .seen
+                .insert(PathBuf::from("/Volumes/SSD/photos"), ssd.clone());
+            checked.online.insert(nas.clone(), (true, None));
+            checked.online.insert(nested_local.clone(), (true, None));
+            checked.online.insert(detached_smb.clone(), (false, None));
+            checked.online.insert(ssd.clone(), (true, None));
+
             let mut probes = volumes.probes.lock().unwrap();
             probes.volumes.insert(
-                drive("NAS", "/Volumes/NAS"),
+                nas,
                 VolumeProbe {
                     local: false,
                     last_checked: now,
@@ -1577,7 +1680,7 @@ mod tests {
                 },
             );
             probes.volumes.insert(
-                drive("SSD", "/Volumes/SSD"),
+                nested_local,
                 VolumeProbe {
                     local: true,
                     last_checked: now,
@@ -1585,7 +1688,15 @@ mod tests {
                 },
             );
             probes.volumes.insert(
-                startup(),
+                detached_smb,
+                VolumeProbe {
+                    local: false,
+                    last_checked: now,
+                    last_space: None,
+                },
+            );
+            probes.volumes.insert(
+                ssd,
                 VolumeProbe {
                     local: true,
                     last_checked: now,
@@ -1593,6 +1704,20 @@ mod tests {
                 },
             );
         }
-        assert_eq!(volumes.remote_mounts(), vec![PathBuf::from("/Volumes/NAS")]);
+
+        let locality = volumes.ahead_locality();
+        // Attached SMB mount is skipped; local mount nested beneath it wins by
+        // longest matching path.
+        assert!(!locality.allows_ahead(Path::new("/mnt/nas/shoot/a.ARW")));
+        assert!(!locality.allows_ahead(Path::new("/mnt/nas/other/b.ARW")));
+        assert!(locality.allows_ahead(Path::new("/mnt/nas/local/edits/c.ARW")));
+        assert!(locality.allows_ahead(Path::new("/mnt/nas/local/other/d.ARW")));
+        // Detached non-local share still skips photos on its known root, while
+        // a new local folder under the stale mount prefix is not suppressed.
+        assert!(!locality.allows_ahead(Path::new("/mnt/old_nas/archive/e.ARW")));
+        assert!(locality.allows_ahead(Path::new("/mnt/old_nas/new_local/f.ARW")));
+        // Known local mount and unknown mounts stay allowed for the worker.
+        assert!(locality.allows_ahead(Path::new("/Volumes/SSD/photos/g.ARW")));
+        assert!(locality.allows_ahead(Path::new("/tmp/unknown/h.ARW")));
     }
 }
