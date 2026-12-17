@@ -713,14 +713,13 @@ fn pending_thumbnails_yield_library_renders_and_cancel_ahead_renders() {
         "in-flight visible render must not be cancelled"
     );
 
-    // If the now-visible ahead render later scrolls off-screen and thumbnail
-    // pressure rises again, it IS cancelled.
-    queue.set_thumbnails_pending(false);
+    // If the now-visible ahead render later scrolls off-screen while thumbnail
+    // pressure stays continuously `true`, `cancel_offscreen_ahead()` cancels it.
     wanted.lock().unwrap().remove(&PhotoId(11));
-    queue.set_thumbnails_pending(true);
+    queue.cancel_offscreen_ahead();
     assert!(
         now_visible_ahead_cancel.load(Ordering::Relaxed),
-        "ahead render that scrolled off-screen must cancel on thumbnail pressure"
+        "ahead render that scrolled off-screen must cancel under existing thumbnail pressure"
     );
 
     // Visible Library photo: cache lookup only (`render = false`), no render on miss.
@@ -1076,6 +1075,165 @@ fn locality_refresh_runs_after_idle_and_expires_queued_job_locality() {
             4,
             || false,
             |dir| locality.target(dir),
+            |state, key| state.locality_known.get(key).copied(),
+        ),
+        Step::Render(0)
+    ));
+}
+
+/// Off-screen `ahead` work must not steal the final render slot while an
+/// eligible visible miss is being classified, and advancing `locality_gen`
+/// retires an old in-flight probe reservation so a replacement mount at the
+/// same path can be probed immediately.
+#[test]
+fn last_slot_reserved_for_probing_visible_miss_and_new_epoch_retires_stalled_probe() {
+    let locality = crate::platform::volume::LocalityCache::load();
+    let shared = Arc::<Shared>::default();
+    let wanted = Wanted::default();
+    wanted.lock().unwrap().insert(PhotoId(1));
+
+    let smb_key = PathBuf::from("/mnt/nas");
+    let local_key = PathBuf::from("/local");
+    {
+        let mut state = shared.lock();
+        state.pace = Pace::Full;
+        state.locality_known.insert(local_key, true);
+        state.probing_locality.insert(
+            smb_key,
+            ProbeSlot {
+                generation: 0,
+                active: 1,
+            },
+        );
+        state.active_probes = 1;
+        state.jobs.push(Queued {
+            job: render_job(2, Path::new("/local/ahead.ARW"), true),
+            missed: true,
+            dropped: false,
+            local: Some((0, true)),
+        });
+        state.jobs.push(Queued {
+            job: render_job(1, Path::new("/mnt/nas/visible.ARW"), false),
+            missed: true,
+            dropped: false,
+            local: None,
+        });
+    }
+
+    // With 2 slots (`full_renders = 2`), the local ahead job MAY use the spare
+    // slot while the visible miss awaits its probe (leaving 1 slot reserved).
+    assert!(matches!(
+        next_step(
+            &shared,
+            &wanted,
+            2,
+            || false,
+            |dir| crate::platform::volume::LocalityTarget::for_test_key(dir.to_path_buf()),
+            |state, key| state.locality_known.get(key).copied(),
+        ),
+        Step::Render(0)
+    ));
+
+    // With 1 slot (`full_renders = 1`), the ahead job cannot take the only
+    // slot; a remote ahead job still resolves to `Step::Kept` without taking a
+    // slot.
+    {
+        let mut state = shared.lock();
+        state.jobs.push(Queued {
+            job: render_job(3, Path::new("/mnt/other_smb/ahead.ARW"), true),
+            missed: false,
+            dropped: false,
+            local: Some((0, false)),
+        });
+    }
+    assert!(matches!(
+        next_step(
+            &shared,
+            &wanted,
+            1,
+            || false,
+            |dir| crate::platform::volume::LocalityTarget::for_test_key(dir.to_path_buf()),
+            |state, key| state.locality_known.get(key).copied(),
+        ),
+        Step::Kept(PhotoId(3), 3)
+    ));
+
+    // After `refresh_locality` bumps `locality_gen` to 1, the stalled probe
+    // reservation from generation 0 at `/mnt/nas` no longer blocks a fresh
+    // probe for `/mnt/nas` in generation 1.
+    let mut loc = locality;
+    let (renders, _rx) = counting(&shared, None, wanted.clone());
+    renders.refresh_locality(&mut loc);
+    assert_eq!(shared.lock().locality_gen, 1);
+    assert!(matches!(
+        next_step(
+            &shared,
+            &wanted,
+            1,
+            || false,
+            |dir| crate::platform::volume::LocalityTarget::for_test_key(dir.to_path_buf()),
+            |state, key| state.locality_known.get(key).copied(),
+        ),
+        Step::ProbeLocality { generation: 1, .. }
+    ));
+    assert_eq!(shared.lock().active_probes, 2);
+
+    // A third refresh on the same persistently stalled mount hits
+    // `MAX_PROBES_PER_KEY` (2) and does not spawn a third hung thread for
+    // `/mnt/nas`: inserting `/healthy` at index 0 ensures the reverse scan
+    // visits `/mnt/nas` first, skips it, and probes `/healthy` instead.
+    renders.refresh_locality(&mut loc);
+    assert_eq!(shared.lock().locality_gen, 2);
+    {
+        let mut state = shared.lock();
+        state.jobs.insert(
+            0,
+            Queued {
+                job: render_job(4, Path::new("/healthy/local.ARW"), false),
+                missed: true,
+                dropped: false,
+                local: None,
+            },
+        );
+    }
+    wanted.lock().unwrap().insert(PhotoId(4));
+    assert!(matches!(
+        next_step(
+            &shared,
+            &wanted,
+            1,
+            || false,
+            |dir| crate::platform::volume::LocalityTarget::for_test_key(dir.to_path_buf()),
+            |state, key| state.locality_known.get(key).copied(),
+        ),
+        Step::ProbeLocality { ref dir, generation: 2, .. } if dir == Path::new("/healthy")
+    ));
+    assert_eq!(shared.lock().active_probes, 3);
+
+    // Even if `MAX_LOCALITY_PROBES` is saturated by hung mounts elsewhere, an
+    // unprobed healthy mount inserted before the hung jobs falls back to local
+    // instead of starving, while the hung keys stay excluded from rendering.
+    {
+        let mut state = shared.lock();
+        state.active_probes = MAX_LOCALITY_PROBES;
+        state.jobs.insert(
+            0,
+            Queued {
+                job: render_job(5, Path::new("/other_healthy/local.ARW"), false),
+                missed: true,
+                dropped: false,
+                local: None,
+            },
+        );
+    }
+    wanted.lock().unwrap().insert(PhotoId(5));
+    assert!(matches!(
+        next_step(
+            &shared,
+            &wanted,
+            1,
+            || false,
+            |dir| crate::platform::volume::LocalityTarget::for_test_key(dir.to_path_buf()),
             |state, key| state.locality_known.get(key).copied(),
         ),
         Step::Render(0)

@@ -454,6 +454,9 @@ impl PreviewTextures {
         self.deferred_thumbs
             .retain(|path| self.shown_files.contains(path));
         self.sync_thumbnails_pending();
+        if self.thumbs_pending {
+            self.edit_tx.cancel_offscreen_ahead();
+        }
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn slot_contains_photo(&self, id: PhotoId) -> bool {
@@ -621,6 +624,10 @@ impl PreviewTextures {
         edit: impl FnOnce() -> Option<EditSource>,
         defaults: impl FnOnce() -> EditSource,
     ) {
+        // Publish photo visibility before `request_thumbnail_in` can raise
+        // thumbnail pressure, so an in-flight `ahead` render for this now-shown
+        // photo is not cancelled by its own thumbnail request.
+        self.mark_photo_shown(slot, photo.id);
         if self.edited.contains_key(&photo.id) {
             // Shown, if not from its embedded thumbnail: not unavailable.
             self.progress.shown(&photo.path);
@@ -764,6 +771,19 @@ impl PreviewTextures {
             self.edit_tx.set_thumbnails_pending(pending);
         }
     }
+    fn mark_photo_shown(&mut self, slot: PreviewSlot, id: PhotoId) {
+        let idx = slot.index();
+        if let Some(staging) = &mut self.staging[idx] {
+            staging.photos.insert(id);
+        } else {
+            self.slots[idx].photos.insert(id);
+        }
+        self.shown_photos.insert(id);
+        // Preserve one-frame-lag compensation: a worker taking a newly queued
+        // edited preview before `commit_slot` never skips it, and a thumbnail
+        // request for this photo does not cancel its in-flight ahead render.
+        self.edit_wanted.lock().unwrap().insert(id);
+    }
     /// Queues an edited preview for a photo with a saved or Lightroom edit.
     /// A photo without one is asked about once, until it is forgotten or (see
     /// [`Self::request_in`]) its file's embedded preview fails.
@@ -773,16 +793,7 @@ impl PreviewTextures {
         photo: &Photo,
         edit: impl FnOnce() -> Option<EditSource>,
     ) {
-        let idx = slot.index();
-        if let Some(staging) = &mut self.staging[idx] {
-            staging.photos.insert(photo.id);
-        } else {
-            self.slots[idx].photos.insert(photo.id);
-        }
-        self.shown_photos.insert(photo.id);
-        // Preserve one-frame-lag compensation: a worker taking a newly queued
-        // edited preview before `commit_slot` never skips it.
-        self.edit_wanted.lock().unwrap().insert(photo.id);
+        self.mark_photo_shown(slot, photo.id);
         if self.edited_requested.contains_key(&photo.id) {
             return;
         }
@@ -1484,5 +1495,42 @@ mod demand_slot_tests {
             !cache.progress_active(),
             "disconnected thumbnail worker must clear in-flight progress busy state"
         );
+    }
+
+    #[test]
+    fn request_in_publishes_visibility_before_thumbnail_request() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (_dir, mut cache) = test_textures();
+        let (thumb_tx, _thumb_rx) = mpsc::sync_channel(16);
+        cache.thumb_tx = thumb_tx;
+        let p = photo(42, "ahead_now_visible.ARW");
+        let wanted = cache.edit_wanted.clone();
+        let seen_during_thumb_wake = Arc::new(AtomicBool::new(false));
+        let seen_flag = seen_during_thumb_wake.clone();
+        let id = p.id;
+        // `request_thumbnail_in` invokes `self.wake` right after queuing the
+        // thumbnail and calling `sync_thumbnails_pending`: verify `p.id` is
+        // already published in `edit_wanted` at that point.
+        cache.wake = Arc::new(move || {
+            if wanted.lock().unwrap().contains(&id) {
+                seen_flag.store(true, Ordering::SeqCst);
+            }
+        });
+
+        cache.begin_slot(PreviewSlot::Grid);
+        cache.request_in(
+            PreviewSlot::Grid,
+            &p,
+            || None,
+            || EditSource::Defaults(Default::default()),
+        );
+        assert!(
+            seen_during_thumb_wake.load(Ordering::SeqCst),
+            "photo visibility must be published before thumbnail request can raise pressure"
+        );
+        assert!(cache.shown_photos.contains(&p.id));
+        assert!(cache.thumbs_pending);
     }
 }

@@ -165,6 +165,7 @@ impl Volumes {
             CheckPlan::Run { next_interval } => {
                 self.last = Some(now);
                 let wake = wake.clone();
+                let wake_on_locality = wake.clone();
                 let checked_shared = self.checked.clone();
                 let probes_shared = self.probes.clone();
                 let file = self.file.clone();
@@ -178,6 +179,7 @@ impl Volumes {
                         // cannot be overwritten by a stale pre-swap snapshot.
                         let prev = checked_shared.lock().unwrap().clone();
                         let mut probes = probes_shared.lock().unwrap().clone();
+                        let prev_ahead = ahead_locality_of(&prev, &probes);
                         let checked = survey_with_cache(
                             &roots,
                             &prev,
@@ -197,7 +199,14 @@ impl Volumes {
                                 file.display()
                             );
                         }
+                        let next_ahead = ahead_locality_of(&checked, &probes);
                         *probes_shared.lock().unwrap() = probes;
+                        // When only locality changed (`checked == prev`),
+                        // `spawn_volume_check` will not invoke `changed`, so
+                        // wake here after both `checked` and `probes` match.
+                        if checked == prev && next_ahead != prev_ahead {
+                            wake_on_locality();
+                        }
                         checked
                     },
                 );
@@ -220,35 +229,7 @@ impl Volumes {
     pub(crate) fn ahead_locality(&self) -> AheadLocality {
         let checked = self.checked.lock().unwrap();
         let probes = self.probes.lock().unwrap();
-        let mut roots: Vec<(PathBuf, bool)> = checked
-            .seen
-            .iter()
-            .filter_map(|(root, volume)| {
-                checked.online.contains_key(volume).then(|| {
-                    probes
-                        .volumes
-                        .get(volume)
-                        .map(|probe| (crate::platform::volume::plain(root), probe.local))
-                })?
-            })
-            .collect();
-        roots.sort();
-        roots.dedup();
-        let mut attached_mounts: Vec<(PathBuf, bool)> = probes
-            .volumes
-            .iter()
-            .filter_map(|(volume, probe)| {
-                let on = checked.online.get(volume).is_some_and(|(on, _)| *on);
-                let mount = volume.mount.as_ref()?;
-                on.then(|| (crate::platform::volume::plain(mount), probe.local))
-            })
-            .collect();
-        attached_mounts.sort();
-        attached_mounts.dedup();
-        AheadLocality {
-            roots,
-            attached_mounts,
-        }
+        ahead_locality_of(&checked, &probes)
     }
     /// Waits for a running check to finish.
     #[cfg(any(test, feature = "test-support"))]
@@ -264,6 +245,40 @@ impl Volumes {
         self.checked.lock().unwrap().seen = seen;
     }
 }
+/// Builds an [`AheadLocality`] snapshot from already-locked `checked` and
+/// `probes` without touching the filesystem.
+fn ahead_locality_of(checked: &Checked, probes: &ProbeCache) -> AheadLocality {
+    let mut roots: Vec<(PathBuf, bool)> = checked
+        .seen
+        .iter()
+        .filter_map(|(root, volume)| {
+            checked.online.contains_key(volume).then(|| {
+                probes
+                    .volumes
+                    .get(volume)
+                    .map(|probe| (crate::platform::volume::plain(root), probe.local))
+            })?
+        })
+        .collect();
+    roots.sort();
+    roots.dedup();
+    let mut attached_mounts: Vec<(PathBuf, bool)> = probes
+        .volumes
+        .iter()
+        .filter_map(|(volume, probe)| {
+            let on = checked.online.get(volume).is_some_and(|(on, _)| *on);
+            let mount = volume.mount.as_ref()?;
+            on.then(|| (crate::platform::volume::plain(mount), probe.local))
+        })
+        .collect();
+    attached_mounts.sort();
+    attached_mounts.dedup();
+    AheadLocality {
+        roots,
+        attached_mounts,
+    }
+}
+
 /// Cached root and attached-mount locality snapshot used by `request_ahead` to
 /// skip off-screen pre-rendering on known non-local mounts without touching
 /// the filesystem.

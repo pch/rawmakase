@@ -166,7 +166,7 @@ pub fn spawn_with(
                             None
                         }
                     });
-                    let image = cached.or_else(|| {
+                    let mut image = cached.or_else(|| {
                         let stamp = Stamp::read(&path).ok()?;
                         let image = thumbnail(&path).ok()?;
                         if let Some(cache) = cache.as_mut()
@@ -176,17 +176,17 @@ pub fn spawn_with(
                         }
                         Some(image)
                     });
+                    if let Some(image) = &mut image {
+                        display.convert(image);
+                    }
                     (image, cache_error)
                 }));
                 // After a panic the preview is unavailable, and the cache, which it may
                 // have left mid-write, is opened again for the next one.
-                let (mut image, cache_error) = prepared.unwrap_or_else(|_| {
+                let (image, cache_error) = prepared.unwrap_or_else(|_| {
                     *opened = Some(open());
                     (None, None)
                 });
-                if let Some(image) = &mut image {
-                    display.convert(image);
-                }
                 if result_tx
                     .send(PreviewResult {
                         path,
