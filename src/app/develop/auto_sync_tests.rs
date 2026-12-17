@@ -432,6 +432,27 @@ fn deleting_a_synced_mask_asks_whether_the_other_photos_delete_it_too() -> anyho
     Ok(())
 }
 
+/// A mask picked with clicks never goes to the other photos, so deleting it
+/// asks nothing and deletes it here alone.
+#[test]
+fn deleting_a_mask_that_stays_on_its_photo_asks_nothing() -> anyhow::Result<()> {
+    let (_d, mut e, photos) = syncing_two_masks()?;
+    let dog = shot_masks()[3].clone();
+    edit(&mut e, |r| r.masks.push(dog));
+    settle(&mut e);
+    e.ask_to_delete_mask(2);
+    assert!(e.modal.is_none(), "no prompt");
+    assert_eq!(
+        mask_names(e.core.document.edit.recipe()),
+        ["Vignette", "Glow"]
+    );
+    settle(&mut e);
+    for target in &photos[1..] {
+        assert_eq!(mask_names(&saved(&e, target)), ["Vignette", "Glow"]);
+    }
+    Ok(())
+}
+
 /// Removing a mask's last part deletes the mask: that asks first too, and
 /// nothing goes until the user answers.
 #[test]

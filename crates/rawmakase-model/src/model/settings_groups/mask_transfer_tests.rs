@@ -467,9 +467,8 @@ fn a_mask_deleted_from_every_photo_goes_from_the_targets() {
 }
 
 /// Deleted and then made again under its name, joined into one batch, the
-/// old mask goes and the new one is added at the end; made and then deleted,
-/// it is only deleted. A rename then a delete deletes by the old name the
-/// targets still have.
+/// old mask goes and the new one is added at the end. A rename then a delete
+/// deletes by the old name the targets still have.
 #[test]
 fn joined_steps_delete_before_they_add() {
     let mut old = mask("Radial Gradient", vec![radial(0.5)], -1.);
@@ -614,95 +613,6 @@ fn joined_steps_send_a_mask_the_later_scope_takes_in() {
     let out = sync(&r2.masks, &target, &step);
     assert_eq!(out.recipe.masks[0].adjust.exposure, 1.);
     assert_eq!(out.recipe.masks[1].adjust.exposure, 2.);
-}
-
-/// Two masks that come to share a name across joined steps each go to their
-/// own match: a slider on B, then A renamed to B, leaves the target's B with
-/// the slider and renames its A, as the two steps would apart.
-#[test]
-fn joined_steps_keep_masks_apart_that_come_to_share_a_name() {
-    let mut a = mask("A", vec![radial(0.5)], 0.);
-    a.id = id(1);
-    let mut b = mask("B", vec![radial(0.2)], 0.);
-    b.id = id(2);
-    let r0 = Recipe {
-        masks: vec![a, b],
-        ..Default::default()
-    };
-    let mut r1 = r0.clone();
-    r1.masks[1].adjust.exposure = 1.;
-    let mut r2 = r1.clone();
-    r2.masks[0].name = "B".into();
-    let target = [
-        mask("A", vec![radial(0.4)], 0.),
-        mask("B", vec![radial(0.1)], 0.),
-    ];
-    let apart = sync(&r1.masks, &target, &masking().changed(&r0, &r1));
-    let apart = sync(&r2.masks, &apart.recipe.masks, &masking().changed(&r1, &r2));
-    let mut step = masking().changed(&r0, &r1);
-    step.add(&masking().changed(&r1, &r2));
-    let joined = sync(&r2.masks, &target, &step);
-    let exposures = |t: &Transferred| -> Vec<(String, f32)> {
-        t.recipe
-            .masks
-            .iter()
-            .map(|m| (m.name.clone(), m.adjust.exposure))
-            .collect()
-    };
-    assert_eq!(
-        exposures(&apart),
-        [("B".to_string(), 0.), ("B".to_string(), 1.)]
-    );
-    assert_eq!(exposures(&joined), exposures(&apart));
-    assert_eq!(joined.recipe.masks[0].components, target[0].components);
-    assert_eq!(joined.recipe.masks[1].components, target[1].components);
-}
-
-/// A slider on B, then A renamed to B, then that mask deleted from every
-/// photo, joined into one batch, leaves the targets as the steps would apart:
-/// the delete takes the renamed mask, not B's slider.
-#[test]
-fn a_joined_delete_takes_the_mask_deleted_not_another_of_its_name() {
-    let mut a = mask("A", vec![radial(0.5)], 0.);
-    a.id = id(1);
-    let mut b = mask("B", vec![radial(0.2)], 0.);
-    b.id = id(2);
-    let r0 = Recipe {
-        masks: vec![a, b],
-        ..Default::default()
-    };
-    let mut r1 = r0.clone();
-    r1.masks[1].adjust.exposure = 1.;
-    let mut r2 = r1.clone();
-    r2.masks[0].name = "B".into();
-    let mut r3 = r2.clone();
-    r3.masks.remove(0);
-    let delete = |before: &Recipe, after: &Recipe| {
-        let mut step = masking();
-        *step.masks_mut() = MaskChoice::default().deleting(&before.masks, &after.masks, "B");
-        step
-    };
-    let target = [
-        mask("A", vec![radial(0.4)], 0.),
-        mask("B", vec![radial(0.1)], 0.),
-    ];
-    let mut apart = target.to_vec();
-    for (from, step) in [
-        (&r1, masking().changed(&r0, &r1)),
-        (&r2, masking().changed(&r1, &r2)),
-        (&r3, delete(&r2, &r3)),
-    ] {
-        apart = sync(&from.masks, &apart, &step).recipe.masks;
-    }
-    let mut step = masking().changed(&r0, &r1);
-    step.add(&masking().changed(&r1, &r2));
-    step.add(&delete(&r2, &r3));
-    let joined = sync(&r3.masks, &target, &step).recipe.masks;
-    assert_eq!(names(&apart), ["B"]);
-    assert_eq!(apart[0].adjust.exposure, 1.);
-    assert_eq!(names(&joined), names(&apart));
-    assert_eq!(joined[0].adjust.exposure, 1.);
-    assert_eq!(joined[0].components, target[1].components);
 }
 
 /// Two masks of one name deleted from every photo in joined steps take two
@@ -945,4 +855,77 @@ fn a_targets_mask_picked_with_clicks_is_not_replaced_whole() {
     let out = sync(&lighter.masks, &target, &step);
     assert_eq!(out.recipe.masks[0].components, target[0].components);
     assert_eq!(out.recipe.masks[0].adjust.exposure, 2.);
+}
+
+/// Made and then deleted from all, in one batch, a mask the targets never had
+/// deletes nothing: the target's own mask of its name stays.
+#[test]
+fn a_mask_made_and_deleted_in_one_batch_deletes_nothing() {
+    let r0 = Recipe::default();
+    let mut r1 = r0.clone();
+    let mut new = mask("Radial Gradient", vec![radial(0.2)], 0.5);
+    new.id = id(1);
+    r1.masks.push(new);
+    let mut step = masking().changed(&r0, &r1);
+    let mut gone = masking();
+    *gone.masks_mut() = MaskChoice::default().deleting(&r1.masks, &r0.masks, "Radial Gradient");
+    step.add(&gone);
+    let target = [mask("Radial Gradient", vec![radial(0.5)], -1.)];
+    let out = sync(&r0.masks, &target, &step);
+    assert_eq!(out.recipe.masks, target);
+}
+
+/// Made and then renamed, in one batch, a mask has no old name on the
+/// targets: their mask of the name it was made under stays.
+#[test]
+fn a_mask_made_and_renamed_in_one_batch_renames_nothing() {
+    let r0 = Recipe::default();
+    let mut r1 = r0.clone();
+    let mut new = mask("Radial Gradient", vec![radial(0.2)], 0.5);
+    new.id = id(1);
+    r1.masks.push(new);
+    let mut r2 = r1.clone();
+    r2.masks[0].name = "Glow".into();
+    let mut step = masking().changed(&r0, &r1);
+    step.add(&masking().changed(&r1, &r2));
+    let target = [mask("Radial Gradient", vec![radial(0.5)], -1.)];
+    let out = sync(&r2.masks, &target, &step);
+    assert_eq!(names(&out.recipe.masks), ["Radial Gradient", "Glow"]);
+    assert_eq!(out.recipe.masks[0], target[0]);
+}
+
+/// A rename to a name the target already has goes to that mask, whole: the
+/// target's mask of the old name keeps its name, so no two share one.
+#[test]
+fn a_rename_to_a_name_the_target_has_goes_to_that_mask() {
+    let mut a = mask("A", vec![radial(0.5)], 1.);
+    a.id = id(1);
+    let before = Recipe {
+        masks: vec![a],
+        ..Default::default()
+    };
+    let mut renamed = before.clone();
+    renamed.masks[0].name = "B".into();
+    let step = masking().changed(&before, &renamed);
+    let target = [
+        mask("A", vec![radial(0.4)], 0.),
+        mask("B", vec![brush()], 0.),
+    ];
+    let out = sync(&renamed.masks, &target, &step);
+    assert_eq!(names(&out.recipe.masks), ["A", "B"]);
+    assert_eq!(out.recipe.masks[0], target[0]);
+    assert_eq!(out.recipe.masks[1].components, renamed.masks[0].components);
+}
+
+/// Delete from All leaves a target's mask picked with clicks there: it was
+/// never a copy of the source's.
+#[test]
+fn delete_from_all_leaves_a_targets_mask_picked_with_clicks() {
+    let target = [mask("B", vec![raster('o', Some(FEATURE_OBJECT))], 0.)];
+    let out = sync(&[], &target, &deleting("B"));
+    assert_eq!(out.recipe.masks, target);
+    assert_eq!(
+        outcomes(&out),
+        [("B", MaskOutcome::LeftOff(LeftOff::PickedThere))]
+    );
 }

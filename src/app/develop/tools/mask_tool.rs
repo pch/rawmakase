@@ -609,11 +609,18 @@ impl Editor {
     /// otherwise stay on them, and the user, expecting every change to go,
     /// wouldn't see that it had.
     pub(in crate::app) fn ask_to_delete_mask(&mut self, m: usize) {
-        let names = crate::model::masks::display_names(&self.core.document.edit.recipe().masks);
-        let Some(name) = names.get(m).cloned() else {
+        let masks = &self.core.document.edit.recipe().masks;
+        let names = crate::model::masks::display_names(masks);
+        let (Some(name), Some(mask)) = (names.get(m).cloned(), masks.get(m)) else {
             return;
         };
-        match self.auto_sync_carries_mask(&name) {
+        // One picked with clicks never goes, so there's nothing to delete
+        // on the other photos.
+        let travels = crate::model::settings_groups::travels(mask);
+        match travels
+            .then(|| self.auto_sync_carries_mask(&name))
+            .flatten()
+        {
             Some(photos) => {
                 if let Some(mask) = self.core.document.edit.mask_id(m) {
                     self.modal = Some(crate::app::Modal::DeleteSyncedMask(SyncedMaskDeletion {

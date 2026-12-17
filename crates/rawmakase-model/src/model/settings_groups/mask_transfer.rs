@@ -224,7 +224,12 @@ impl MaskChoice {
                 Some(id) => mine.iter().position(|c| c.id == Some(id)),
                 None => mine.iter().position(|c| c.name == deleted.name),
             };
-            let old = at.and_then(|at| mine.remove(at).change.renamed_from);
+            let earlier = at.map(|at| mine.remove(at).change);
+            // Made since the targets were last written: they never had it.
+            if earlier.as_ref().is_some_and(|c| c.added) {
+                continue;
+            }
+            let old = earlier.and_then(|c| c.renamed_from);
             self.deleted.push(Deleted {
                 name: old.unwrap_or_else(|| deleted.name.clone()),
                 id: deleted.id,
@@ -243,8 +248,11 @@ impl MaskChoice {
                 let earlier = mine.remove(at);
                 joined.change.whole |= earlier.change.whole;
                 joined.change.added |= earlier.change.added;
-                joined.change.renamed_from =
-                    earlier.change.renamed_from.or(joined.change.renamed_from);
+                // A mask made since has no name on the targets to rename.
+                joined.change.renamed_from = match earlier.change.added {
+                    true => None,
+                    false => earlier.change.renamed_from.or(joined.change.renamed_from),
+                };
             }
             mine.push(joined);
         }
@@ -391,12 +399,19 @@ pub(super) fn merge(
     // its name; a mask made again under the name is then added.
     let mut kept: Vec<(MaskGroup, String)> =
         to.iter().cloned().zip(masks::display_names(to)).collect();
+    // A target's mask picked with clicks there is its own: never the copy
+    // of a source mask, so neither deleted nor replaced whole by one.
     for Deleted { name, .. } in &choice.deleted {
         if let Some(at) = kept.iter().position(|(_, n)| n == name) {
-            kept.remove(at);
+            let outcome = if picked_there(&kept[at].0, frames) {
+                MaskOutcome::LeftOff(LeftOff::PickedThere)
+            } else {
+                kept.remove(at);
+                MaskOutcome::Deleted
+            };
             reports.push(MaskReport {
                 name: name.clone(),
-                outcome: MaskOutcome::Deleted,
+                outcome,
             });
         }
     }
@@ -427,7 +442,13 @@ pub(super) fn merge(
             .filter(|&j| to_names[j] == *name)
             .nth(nth)
             .filter(|&j| !claimed[j]);
-        let by_old = change.renamed_from.as_deref().and_then(free);
+        // A rename to a name the target has already goes to that mask, as
+        // one it can't follow: renaming the old one would leave two of a name.
+        let by_old = change
+            .renamed_from
+            .as_deref()
+            .filter(|_| !to_names.iter().any(|n| n == name))
+            .and_then(free);
         let count = |names: &[String]| names.iter().filter(|n| *n == name).count();
         let matched = if change.added && count(&from_names) > count(&to_names) {
             None
@@ -453,15 +474,9 @@ pub(super) fn merge(
         }
         // The target's own mask picked with clicks is never replaced whole:
         // its picks can't be made again from here.
-        let picked = |j: usize| {
-            to[j]
-                .components
-                .iter()
-                .any(|c| matches!(part(c, frames), Part::Stays(LeftOff::StaysOnPhoto)))
-        };
         if let Some(j) = matched
             && goes_whole
-            && picked(j)
+            && picked_there(&to[j], frames)
         {
             claimed[j] = true;
             report(MaskOutcome::LeftOff(LeftOff::PickedThere));
@@ -496,6 +511,13 @@ pub(super) fn merge(
         }
     }
     (out, reports)
+}
+
+/// Whether `mask` has a part picked with clicks on its photo.
+fn picked_there(mask: &MaskGroup, frames: Frames) -> bool {
+    mask.components
+        .iter()
+        .any(|c| matches!(part(c, frames), Part::Stays(LeftOff::StaysOnPhoto)))
 }
 
 /// `target`'s mask with `source`'s settings and the name it matched by, its
