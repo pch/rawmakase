@@ -55,7 +55,7 @@ done
 # The extension protocol, the SDK, the host and cargo-rawmakase build without the
 # app, a GPU, a GUI, native imaging libraries or inference: extension programs
 # and their authors' tools stay as light as the control clients.
-for crate in rawmakase-extension-protocol rawmakase-extension rawmakase-extensions rawmakase-example rawmakase-midi cargo-rawmakase; do
+for crate in rawmakase-extension-protocol rawmakase-extension rawmakase-extensions rawmakase-example rawmakase-midi rawmakase-s3-upload cargo-rawmakase; do
     check "$crate" "$leaf"
 done
 for crate in rawmakase-extension-protocol rawmakase-extension rawmakase-extensions; do
@@ -116,7 +116,7 @@ check rawmakase-cli "rawmakase|rawmakase-app|rawmakase-catalog|rawmakase-editing
 # `ecolor`, GUI `fastframe-*` crates — `fastframe-update` stays allowed),
 # Wayland client crates, AppKit (`objc2-app-kit`), bundled extension programs,
 # selection models, remote worker, or C imaging libraries.
-check rawmakase-app "rawmakase|rfd|emath|ecolor|wayland-.*|objc2-app-kit|$gui|rawmakase-mcp|rmcp.*|rawmakase-midi|midir|coremidi|alsa.*|rawmakase-ai-masks|rawmakase-selection|rawmakase-remote|$c_imaging"
+check rawmakase-app "rawmakase|rfd|emath|ecolor|wayland-.*|objc2-app-kit|$gui|rawmakase-mcp|rmcp.*|rawmakase-midi|midir|coremidi|alsa.*|rawmakase-s3-upload|rawmakase-ai-masks|rawmakase-selection|rawmakase-remote|$c_imaging"
 # The root desktop crate with `--no-default-features` builds the desktop CLI
 # without linking egui, eframe, winit, rfd, GUI fastframe-* crates, Wayland
 # client bindings, or AppKit (`fastframe-update` stays allowed).
@@ -177,6 +177,9 @@ check rawmakase "rawmakase-mcp|rmcp.*"
 # Nor does it link the bundled MIDI program, or a MIDI library: MIDI input is
 # that program's (extensions/midi), which the app starts beside it.
 check rawmakase "rawmakase-midi|midir|coremidi|alsa.*"
+# Nor the bundled S3 program: exports reach a bucket only through it
+# (extensions/s3). The S3 client itself comes with the headless CLI.
+check rawmakase "rawmakase-s3-upload"
 # Nor the bundled AI masks program, the selection models it runs or the
 # remote worker's client (extensions/ai-masks): the app runs AI Denoise on
 # rawmakase-inference alone.
