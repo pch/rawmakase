@@ -944,6 +944,7 @@ impl Editor {
                 && self.core.document.loading()
                 && self.core.document.full().is_none()
             {
+                self.pending_step = None;
                 self.open_rollback = Some(crate::app::OpenRollback {
                     load_id: self.core.document.load_id(),
                     target: crate::app::RollbackTarget::Library,
