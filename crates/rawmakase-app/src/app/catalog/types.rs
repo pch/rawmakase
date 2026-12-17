@@ -7,7 +7,7 @@ use crate::catalog::{
     Ambiguity, CatalogExport, CatalogLocation, Choice, Override, PhotoId, RootId,
 };
 use crate::catalog_session::Opened;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 /// A catalog opened on a worker thread, together with any worker-produced
@@ -17,10 +17,10 @@ pub struct ReadyCatalog {
     pub messages: Messages,
     pub note_unsupported_smart: bool,
     pub offer_previous_import: bool,
-    /// Online photo paths already checked on the worker thread (e.g. after a
-    /// folder relink), so installing the catalog doesn't re-check on the UI
-    /// thread.
-    pub prechecked_availability: Option<HashSet<PathBuf>>,
+    /// A folder location was just relinked or cleared: report how many photos
+    /// are available once the asynchronous availability check finishes instead
+    /// of blocking catalog open on a synchronous directory scan.
+    pub relinked: bool,
 }
 
 impl ReadyCatalog {
@@ -30,7 +30,7 @@ impl ReadyCatalog {
             messages: Messages::default(),
             note_unsupported_smart: false,
             offer_previous_import: false,
-            prechecked_availability: None,
+            relinked: false,
         }
     }
 }

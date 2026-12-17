@@ -10,7 +10,28 @@ impl LibraryCore {
     /// Once it is known which photos are online, filters again and reads the
     /// capture times still missing, including ones that were offline before.
     pub fn availability_known(&mut self) {
+        // The first volume survey answered while the initial scan was running:
+        // if any photo ended up offline, recheck once before reporting or
+        // starting reads (catches a volume mounted mid-scan without duplicating
+        // scans when everything is already online).
+        if std::mem::take(&mut self.recheck_on_availability)
+            && self
+                .session
+                .photos()
+                .iter()
+                .any(|p| !self.is_available(&p.path))
+        {
+            let waker = self.wake();
+            self.availability.start(self.session.photos(), &waker);
+            if self.session.sidecar_settings().auto_write {
+                self.sidecar_writer.retry_offline();
+            }
+            return;
+        }
         self.filter();
+        if std::mem::take(&mut self.report_relink_availability) {
+            self.report_relink_result();
+        }
         self.note_missing_folders();
         // An original back online renders where it failed before.
         self.screen.retry_failed();
@@ -20,6 +41,21 @@ impl LibraryCore {
         self.start_photo_info();
         self.start_import_stacks();
         self.start_checksums();
+    }
+    /// Reports how many photos became available after relinking or clearing a
+    /// folder location, once the asynchronous availability check finishes.
+    fn report_relink_result(&mut self) {
+        let total = self.session.photos().len();
+        let available = self.availability.count(self.session.photos());
+        let said = format!("Folder location changed. {available} of {total} photos are available.");
+        if available == 0 {
+            self.messages.warn(format!(
+                "{said} No files matched this location; check that the selected \
+                 folder contains the expected subfolders."
+            ));
+        } else {
+            self.messages.done(said);
+        }
     }
     /// Says once, after the catalog opens, how many folders with photos have
     /// none of them on this computer, unless something else is being said.

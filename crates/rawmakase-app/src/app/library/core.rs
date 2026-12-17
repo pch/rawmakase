@@ -213,6 +213,13 @@ pub struct LibraryCore {
     filter_usage_counts_cache: std::cell::RefCell<Option<HashMap<String, usize>>>,
     /// Cached built-in + custom color labels, keyed by `session.query_revision()`.
     labels_cache: std::cell::RefCell<Option<(u64, Vec<String>)>>,
+    /// The first volume survey answered while the initial availability scan was
+    /// still running: if any photo still lands offline when that scan ends,
+    /// recheck once rather than restarting the in-flight scan immediately.
+    pub(super) recheck_on_availability: bool,
+    /// A folder location was just relinked or cleared: report how many photos
+    /// are available once the asynchronous availability scan finishes.
+    pub(super) report_relink_availability: bool,
 }
 
 impl LibraryCore {
@@ -296,6 +303,8 @@ impl LibraryCore {
             filter_badges_cache: std::cell::RefCell::new((0, HashMap::new())),
             filter_usage_counts_cache: std::cell::RefCell::new(None),
             labels_cache: std::cell::RefCell::new(None),
+            recheck_on_availability: false,
+            report_relink_availability: false,
         };
         s.reloaded();
         if let Some(available) = prechecked_availability {
@@ -325,14 +334,14 @@ impl LibraryCore {
     }
 
     /// Builds a headless `LibraryCore` from a catalog opened on a worker thread,
-    /// preserving any worker-produced status messages, flags and prechecked availability.
+    /// preserving any worker-produced status messages and flags.
     pub fn from_ready(
         mut ready: crate::app::catalog::types::ReadyCatalog,
         wake: crate::app::shell::host::Wake,
         libraries: &crate::libraries::Libraries,
     ) -> Self {
-        let prechecked = ready.prechecked_availability.take();
-        let mut s = Self::new_inner(ready.opened, wake, libraries, prechecked);
+        let mut s = Self::new_inner(ready.opened, wake, libraries, None);
+        s.report_relink_availability = ready.relinked;
         s.messages.absorb(&mut ready.messages);
         s.offer_previous_import = ready.offer_previous_import;
         if ready.note_unsupported_smart {
@@ -421,10 +430,29 @@ impl LibraryCore {
         self.check_files();
         Ok(())
     }
+    /// Unique parent directories of photos currently in view (capped to avoid
+    /// scanning the whole list), scanned first by [`availability::Availability`].
+    fn priority_directories(&self) -> Vec<PathBuf> {
+        let start = self.grid_shown.start.min(self.visible.len());
+        let end = self.grid_shown.end.min(self.visible.len()).min(start + 200);
+        let photos = self.session.photos();
+        let mut seen = HashSet::new();
+        let mut dirs = Vec::new();
+        for &idx in &self.visible[start..end] {
+            if let Some(parent) = photos[idx].path.parent()
+                && seen.insert(parent)
+            {
+                dirs.push(parent.to_path_buf());
+            }
+        }
+        dirs
+    }
     /// Checks which files are online again, after the catalog was read.
     pub fn check_files(&mut self) {
         let waker = self.wake();
-        self.availability.start(self.session.photos(), &waker);
+        let priority = self.priority_directories();
+        self.availability
+            .start_prioritized(self.session.photos(), &priority, &waker);
         self.cache.retry_failed();
         self.screen.retry_failed();
         self.filter();
@@ -538,23 +566,30 @@ impl LibraryCore {
             .map(|(volume, _)| volume.clone())
             .collect();
         // The first answer may come during or after the online check (the
-        // sidebar starts the volume check), so that check is made again
-        // unless it finished with every photo online.
+        // sidebar starts the volume check). Avoid discarding and restarting an
+        // in-flight scan (expensive over SMB); if any photo still lands offline
+        // when it finishes, `availability_known` runs one follow-up check.
         let returned = match &self.attached {
             Some(before) => attached.iter().any(|volume| !before.contains(volume)),
             None => {
-                self.availability.checking()
-                    || self
-                        .session
+                if self.availability.checking() {
+                    self.recheck_on_availability = true;
+                    false
+                } else {
+                    self.session
                         .photos()
                         .iter()
                         .any(|p| !self.is_available(&p.path))
+                }
             }
         };
         self.attached = Some(attached);
         if returned {
+            self.recheck_on_availability = false;
             let waker = self.wake();
-            self.availability.start(self.session.photos(), &waker);
+            let priority = self.priority_directories();
+            self.availability
+                .start_prioritized(self.session.photos(), &priority, &waker);
             if self.session.sidecar_settings().auto_write {
                 self.sidecar_writer.retry_offline();
             }
@@ -566,7 +601,12 @@ impl LibraryCore {
     pub fn found(&mut self, path: &std::path::Path) {
         if !self.is_available(path) {
             let waker = self.wake();
-            self.availability.start(self.session.photos(), &waker);
+            let mut priority = self.priority_directories();
+            if let Some(parent) = path.parent() {
+                priority.insert(0, parent.to_path_buf());
+            }
+            self.availability
+                .start_prioritized(self.session.photos(), &priority, &waker);
         }
     }
     /// Asks for a repaint, for a background read with something to show.
@@ -2011,7 +2051,7 @@ impl LibraryCore {
         self.cache.has_edited(id)
     }
     pub fn preview_progress_active(&self) -> bool {
-        self.cache.progress_active()
+        self.cache.progress_active() || self.availability.checking_progress().is_some()
     }
 }
 

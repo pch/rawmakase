@@ -559,30 +559,7 @@ pub(in crate::app) fn reopened(
         }
         .map(|opened| {
             let mut ready = ReadyCatalog::new(opened);
-            if relinked {
-                let available_paths =
-                    crate::app::library::thumbnails::available_paths(ready.opened.session.photos());
-                let available = ready
-                    .opened
-                    .session
-                    .photos()
-                    .iter()
-                    .filter(|p| available_paths.contains(&p.path))
-                    .count();
-                let said = format!(
-                    "Folder location changed. {available} of {} photos are available.",
-                    ready.opened.session.photos().len()
-                );
-                if available == 0 {
-                    ready.messages.warn(format!(
-                        "{said} No files matched this location; check that the selected \
-                             folder contains the expected subfolders."
-                    ));
-                } else {
-                    ready.messages.done(said);
-                }
-                ready.prechecked_availability = Some(available_paths);
-            }
+            ready.relinked = relinked;
             folder_added(&mut ready.messages, &report, &conflicts);
             Box::new(ready)
         })

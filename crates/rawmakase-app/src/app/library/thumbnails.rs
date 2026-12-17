@@ -1,11 +1,28 @@
 use crate::catalog::Photo;
 use anyhow::Result;
+use rawmakase_cancel::Cancel;
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
 };
-pub fn available_paths(photos: &[Photo]) -> HashSet<PathBuf> {
-    use rayon::prelude::*;
+
+/// Upper bound on concurrent directory listings for local volumes.
+const LOCAL_SCAN_WORKERS: usize = 4;
+/// Upper bound on concurrent directory listings for network/non-local volumes,
+/// keeping SMB `readdir` contention low while preview workers run alongside.
+const NETWORK_SCAN_WORKERS: usize = 2;
+
+/// Groups `photos` by parent directory, placing any directories in `priority`
+/// first and sorting the remainder lexicographically for deterministic server
+/// cache locality.
+pub(crate) fn group_directories(
+    photos: &[Photo],
+    priority: &[PathBuf],
+) -> Vec<(PathBuf, HashSet<PathBuf>)> {
     let mut directories: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
     for photo in photos {
         if let Some(parent) = photo.path.parent() {
@@ -15,28 +32,190 @@ pub fn available_paths(photos: &[Photo]) -> HashSet<PathBuf> {
                 .insert(photo.path.clone());
         }
     }
-    directories
-        .into_par_iter()
-        .flat_map_iter(|(directory, wanted)| {
-            // GVFS directory listings carry file types; avoid one remote stat per photo.
-            std::fs::read_dir(directory)
-                .into_iter()
-                .flatten()
-                .filter_map(Result::ok)
-                .filter_map(move |entry| {
-                    let path = entry.path();
-                    if wanted.contains(&path)
-                        && entry
-                            .file_type()
-                            .is_ok_and(|t| t.is_file() || (t.is_symlink() && path.is_file()))
-                    {
-                        Some(path)
-                    } else {
-                        None
-                    }
-                })
+    let mut ordered = Vec::with_capacity(directories.len());
+    for dir in priority {
+        if let Some((key, wanted)) = directories.remove_entry(dir) {
+            ordered.push((key, wanted));
+        }
+    }
+    let mut rest: Vec<_> = directories.into_iter().collect();
+    rest.sort_by(|(a, _), (b, _)| a.cmp(b));
+    ordered.extend(rest);
+    ordered
+}
+
+/// Cache key for probing volume locality at most once per mount or root prefix,
+/// avoiding a per-subfolder `statfs` storm over SMB.
+fn locality_key(dir: &Path) -> (PathBuf, Option<PathBuf>) {
+    if let Some(mount) = crate::platform::volume::volume_of(dir).mount {
+        return (mount.clone(), Some(mount));
+    }
+    let prefix: PathBuf = dir.components().take(3).collect();
+    (prefix, None)
+}
+
+/// Classifies `dir` as local (`true`) or network/FUSE (`false`), probing
+/// `rawmakase_fs::volume_facts` at most once per mount or top-level prefix.
+fn is_local_dir(dir: &Path, cache: &mut HashMap<PathBuf, bool>) -> bool {
+    let (key, mount) = locality_key(dir);
+    if let Some(&local) = cache.get(&key) {
+        return local;
+    }
+    let probed = rawmakase_fs::volume_facts(dir)
+        .or_else(|_| match mount.as_deref() {
+            Some(m) => rawmakase_fs::volume_facts(m),
+            None => Err(rawmakase_fs::FsError::Io(std::io::Error::from(
+                std::io::ErrorKind::NotFound,
+            ))),
         })
-        .collect()
+        .map_or(true, |facts| facts.local);
+    cache.insert(key, probed);
+    probed
+}
+
+fn scan_dir(directory: &Path, wanted: &HashSet<PathBuf>, cancel: Cancel<'_>) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    // GVFS directory listings carry file types; avoid one remote stat per photo.
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return found;
+    };
+    for entry in entries {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let path = entry.path();
+        if wanted.contains(&path)
+            && entry
+                .file_type()
+                .is_ok_and(|t| t.is_file() || (t.is_symlink() && path.is_file()))
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+fn scan_partition<F>(
+    dirs: &[(PathBuf, HashSet<PathBuf>)],
+    max_workers: usize,
+    cancel: Cancel<'_>,
+    done: &mut usize,
+    total: usize,
+    on_dir: &mut F,
+) where
+    F: FnMut(Vec<PathBuf>, usize, usize),
+{
+    if dirs.is_empty() || cancel.is_cancelled() {
+        return;
+    }
+    let workers = max_workers.min(dirs.len()).max(1);
+    if workers == 1 {
+        for (directory, wanted) in dirs {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let found = scan_dir(directory, wanted, cancel);
+            if cancel.is_cancelled() {
+                break;
+            }
+            *done += 1;
+            on_dir(found, *done, total);
+        }
+        return;
+    }
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let tx = tx.clone();
+            let next = &next;
+            let _ = std::thread::Builder::new()
+                .name("availability-scan".into())
+                .spawn_scoped(scope, move || {
+                    loop {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((directory, wanted)) = dirs.get(index) else {
+                            break;
+                        };
+                        let found = scan_dir(directory, wanted, cancel);
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        if tx.send(found).is_err() {
+                            break;
+                        }
+                    }
+                });
+        }
+        drop(tx);
+        for found in rx {
+            if cancel.is_cancelled() {
+                break;
+            }
+            *done += 1;
+            on_dir(found, *done, total);
+        }
+    });
+}
+
+/// Scans `directories` on dedicated bounded threads (never the global Rayon
+/// pool), capping network/non-local mounts to [`NETWORK_SCAN_WORKERS`] and
+/// local mounts to [`LOCAL_SCAN_WORKERS`], checking `cancel` between and within
+/// directories, and reporting each directory's matches and `(done, total)` via
+/// `on_dir`.
+pub(crate) fn scan_available_paths<F>(
+    directories: Vec<(PathBuf, HashSet<PathBuf>)>,
+    cancel: Cancel<'_>,
+    mut on_dir: F,
+) where
+    F: FnMut(Vec<PathBuf>, usize, usize),
+{
+    let total = directories.len();
+    if total == 0 || cancel.is_cancelled() {
+        return;
+    }
+    let mut locality = HashMap::new();
+    let mut local = Vec::new();
+    let mut remote = Vec::new();
+    for entry in directories {
+        if cancel.is_cancelled() {
+            return;
+        }
+        if is_local_dir(&entry.0, &mut locality) {
+            local.push(entry);
+        } else {
+            remote.push(entry);
+        }
+    }
+    let local_workers =
+        std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, LOCAL_SCAN_WORKERS));
+    let mut done = 0;
+    scan_partition(&local, local_workers, cancel, &mut done, total, &mut on_dir);
+    scan_partition(
+        &remote,
+        NETWORK_SCAN_WORKERS,
+        cancel,
+        &mut done,
+        total,
+        &mut on_dir,
+    );
+}
+
+pub fn available_paths(photos: &[Photo]) -> HashSet<PathBuf> {
+    let cancel_flag = AtomicBool::new(false);
+    let cancel = Cancel::new(&cancel_flag);
+    let directories = group_directories(photos, &[]);
+    let mut found = HashSet::new();
+    scan_available_paths(directories, cancel, |batch, _, _| {
+        found.extend(batch);
+    });
+    found
 }
 
 /// The Library's thumbnail of `path`, within 640 pixels, from the file's
@@ -143,6 +322,88 @@ mod tests {
         std::fs::write(&garbage, b"not a photo at all, only some text")?;
         let error = super::thumbnail(&garbage).expect_err("no thumbnail");
         assert!(format!("{error:#}").contains("not RAW"), "{error:#}");
+        Ok(())
+    }
+
+    fn stub_photo(id: i64, path: std::path::PathBuf) -> crate::catalog::Photo {
+        crate::catalog::Photo {
+            id: crate::catalog::PhotoId(id),
+            folder: crate::catalog::FolderId(1),
+            filename: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path,
+            format: "ARW".into(),
+            rating: 0,
+            flag: 0,
+            label: String::new(),
+            captured: String::new(),
+            keywords: Vec::new(),
+            keyword_ids: Vec::new(),
+            master: None,
+            copy_name: String::new(),
+            stack: None,
+            has_lightroom_edits: false,
+        }
+    }
+
+    #[test]
+    fn group_directories_places_priority_folders_first_then_sorts_remaining() {
+        let photos = vec![
+            stub_photo(1, std::path::PathBuf::from("/nas/2026/c/1.ARW")),
+            stub_photo(2, std::path::PathBuf::from("/nas/2026/a/2.ARW")),
+            stub_photo(3, std::path::PathBuf::from("/nas/2026/b/3.ARW")),
+        ];
+        let ordered = super::group_directories(&photos, &[std::path::PathBuf::from("/nas/2026/b")]);
+        let dirs: Vec<_> = ordered.into_iter().map(|(d, _)| d).collect();
+        assert_eq!(
+            dirs,
+            vec![
+                std::path::PathBuf::from("/nas/2026/b"),
+                std::path::PathBuf::from("/nas/2026/a"),
+                std::path::PathBuf::from("/nas/2026/c"),
+            ]
+        );
+    }
+
+    #[test]
+    fn scan_available_paths_respects_cancel_and_streams_counts() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut photos = Vec::new();
+        for i in 0..8 {
+            let sub = dir.path().join(format!("d{i}"));
+            std::fs::create_dir(&sub)?;
+            let file = sub.join("a.ARW");
+            std::fs::write(&file, b"raw")?;
+            photos.push(stub_photo(i, file));
+        }
+
+        // Pre-cancelled scan reports nothing.
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let mut reported = 0usize;
+        super::scan_available_paths(
+            super::group_directories(&photos, &[]),
+            rawmakase_cancel::Cancel::new(&cancelled),
+            |_, _, _| reported += 1,
+        );
+        assert_eq!(reported, 0);
+
+        // Uncancelled scan reports every directory and monotonic (done, total).
+        let active = std::sync::atomic::AtomicBool::new(false);
+        let mut counts = Vec::new();
+        let mut found = std::collections::HashSet::new();
+        super::scan_available_paths(
+            super::group_directories(&photos, &[]),
+            rawmakase_cancel::Cancel::new(&active),
+            |batch, done, total| {
+                counts.push((done, total));
+                found.extend(batch);
+            },
+        );
+        assert_eq!(counts.len(), 8);
+        assert_eq!(counts.last(), Some(&(8, 8)));
+        assert_eq!(found.len(), 8);
         Ok(())
     }
 }

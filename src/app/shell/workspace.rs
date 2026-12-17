@@ -2268,10 +2268,14 @@ impl Editor {
                     if toggle.changed() {
                         let _ = self.save_session();
                     }
-                    if let Some(library) = self.library_host_ref()
-                        && library.preview_progress_active()
-                    {
-                        library.preview_progress(ui);
+                    if let Some(library) = self.library_host_ref() {
+                        if library.preview_progress_active() {
+                            library.preview_progress(ui);
+                        } else if library.availability.checking() {
+                            // Reveal folder-check progress once the scan passes the slow threshold.
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(250));
+                        }
                     }
                 });
             });
@@ -2731,12 +2735,15 @@ impl Editor {
     /// Library preview progress, right-aligned inside an existing status row
     /// so its appearance never changes the layout.
     fn preview_progress(&self, ui: &mut egui::Ui) {
-        if let Some(library) = self.library_host_ref()
-            && library.preview_progress_active()
-        {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                library.preview_progress(ui);
-            });
+        if let Some(library) = self.library_host_ref() {
+            if library.preview_progress_active() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    library.preview_progress(ui);
+                });
+            } else if library.availability.checking() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
+            }
         }
     }
     /// The Library's filmstrip, the same panel as in the Library, with the

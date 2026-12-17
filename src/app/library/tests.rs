@@ -1023,6 +1023,59 @@ fn batched_availability_distinguishes_files_directories_and_missing_paths() -> R
     Ok(())
 }
 #[test]
+fn volumes_checked_mid_initial_scan_defers_recheck_unless_photos_land_offline() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let present = photos.join("a.ARW");
+    std::fs::write(&present, b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    let mut catalog = Catalog::create(&path)?;
+    catalog.add_folder(&photos)?;
+    drop(catalog);
+
+    let mut library = Library::load(&path, egui::Context::default())?;
+    let photo_path = library.session.photos()[0].path.clone();
+
+    // Case 1: initial scan is still running when the first volume survey answers,
+    // and all photos finish online -> no redundant second scan starts.
+    library
+        .availability
+        .queue_result_for_tests(HashSet::from([photo_path.clone()]));
+    let mut online = HashMap::new();
+    online.insert(
+        crate::platform::volume::Volume {
+            name: "NAS".into(),
+            mount: Some(PathBuf::from("/Volumes/NAS")),
+            id: None,
+        },
+        (true, None),
+    );
+    library.volumes_checked(&online);
+    assert!(library.availability.checking());
+    library.wait_for_availability();
+    assert!(
+        !library.availability.checking(),
+        "when all photos finished online, volumes_checked must not start a duplicate scan"
+    );
+    assert!(library.is_available(&photo_path));
+
+    // Case 2: initial scan misses a photo (as when a drive mounted mid-scan) ->
+    // `availability_known` triggers one follow-up scan that finds it online.
+    library.attached = None;
+    library.availability.queue_result_for_tests(HashSet::new());
+    library.volumes_checked(&online);
+    library.wait_for_availability();
+    assert!(
+        library.availability.checking(),
+        "an offline photo after a mid-scan volume answer must trigger one recheck"
+    );
+    library.wait_for_availability();
+    assert!(!library.availability.checking());
+    assert!(library.is_available(&photo_path));
+    Ok(())
+}
+#[test]
 fn hierarchy_includes_unregistered_parents_and_descendant_counts() {
     let mut root = FolderNode::root(RootId(1), "Photos".into(), "/old".into());
     for (id, relative, count) in [(10, "2026/09/Trip/", 2), (11, "2026/10/", 3)] {
