@@ -50,6 +50,7 @@ pub const BUNDLED: &[&str] = &[
     include_str!("../../../../../extensions/mcp/rawmakase-extension.toml"),
     include_str!("../../../../../extensions/midi/rawmakase-extension.toml"),
     include_str!("../../../../../extensions/ai-masks/rawmakase-extension.toml"),
+    include_str!("../../../../../extensions/s3/rawmakase-extension.toml"),
 ];
 
 /// Tells a bundled program the folders the app searches for ONNX Runtime

@@ -27,7 +27,7 @@ test "$(sha256sum < "$root/rawmakase.desktop")" = "$(sha256sum < "$root/usr/shar
 test -x "$root/usr/lib/rawmakase/rawmakase"
 # The bundled extensions' programs, from the first release that ships them.
 programs=()
-for ships in rawmakase-mcp:0.4.13 rawmakase-midi:0.4.13 rawmakase-ai-masks:0.4.13; do
+for ships in rawmakase-mcp:0.4.13 rawmakase-midi:0.4.13 rawmakase-ai-masks:0.4.13 rawmakase-s3-upload:0.13.2; do
   program=${ships%%:*} since=${ships#*:}
   if [ "$(printf '%s\n' "$since" "$version" | sort -V | head -n1)" = "$since" ]; then
     test -x "$root/usr/lib/rawmakase/$program" || { echo "AppImage lacks an executable $program" >&2; exit 1; }

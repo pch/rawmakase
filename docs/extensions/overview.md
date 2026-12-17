@@ -8,8 +8,9 @@ panels, reads and proposals with target tokens, control adapters, the app's
 own and externally launched ones, mask generators (`api = 2`), photo
 sources, retouch generators and secret settings (`api = 3`), export
 destinations (`api = 4`), and GPU WGSL + CPU WASM pixel filters including
-masked filters (`api = 5`, [filter guide](filters.md)); experimental AI Remove
-uses retouch generators and secret settings. MCP, MIDI and AI Masks are bundled
+masked filters (`api = 5`, [filter guide](filters.md)); export destinations
+the user names (`api = 6`); experimental AI Remove
+uses retouch generators and secret settings. MCP, MIDI, AI Masks and S3 Upload are bundled
 extensions; AI Remove is listed for installing but not bundled.
 
 An **extension** adds to RAWmakase without changing it: commands, settings,
@@ -47,10 +48,11 @@ installed beside it (their programs): in the executable's folder, which is
 `Contents/MacOS` in the macOS app and the folder holding `rawmakase.exe` on
 Windows, or on Linux in `../lib/rawmakase` beside the executable's folder, where
 the packages and `make install` put it. A bundled extension is enabled unless
-`extensions.json` says it is disabled, except MIDI, which is off until it is
-enabled (or was set up before it became an extension); it updates with the
+`extensions.json` says it is disabled, except MIDI and S3 Upload, which are off
+until they are enabled (MIDI also when it was set up before it became an
+extension); it updates with the
 app and can't be uninstalled. When its program is missing (an incomplete install), its page says
-so. This release bundles three:
+so. This release bundles four:
 
 - **MCP** (`rawmakase.mcp`, program `rawmakase-mcp`): the MCP server
   ([MCP setup](../mcp.md)), an externally launched control adapter, `mcp`.
@@ -65,6 +67,9 @@ so. This release bundles three:
   ([Subject and Background masks](../subject-and-background-masks.md)). It
   keeps the models in the local data folder's `models`, where the app always
   installed them.
+- **S3 Upload** (`rawmakase.s3`, program `rawmakase-s3-upload`): sends exports
+  to S3-compatible storage ([S3 Upload](../s3-upload.md)): four export
+  destinations, `bucket` to `bucket-4`, each listed once the user names it.
 
 ## Control adapters
 
@@ -146,9 +151,10 @@ is in place, between a beginning and an end
 works on them while the app goes on: an uploader starts on the first file, a
 gallery waits for the end.
 
-- **Send To.** The Export dialog's Post-Processing has a **Send To** menu
+- **Send To.** The Export dialog's Export Location has a **Send To** menu
   once an enabled extension offers a destination: **Nowhere**, the default,
-  or a destination by its name. One whose extension can't run now is listed
+  or a destination by its name, the user's own where the extension has a
+  setting for it. One whose extension can't run now is listed
   disabled with why. The choice is saved with the export settings as
   `"send_to": "<extension>/<destination>"`, so Export with Previous sends
   there too; a destination whose extension is gone or disabled is shown with
@@ -173,7 +179,9 @@ gallery waits for the end.
   sent: "Exported 12 of 12 · Sent 11 of 12 files to Web Gallery", with its
   message, where to see the result, why each file wasn't sent and each
   file's URL when opened. A destination that refuses the delivery is said at
-  once ("Not sent to Web Gallery: …"). The files exported stay either way.
+  once ("Not sent to Web Gallery: …"). The files exported stay either way,
+  unless the destination has an option to delete what it sent and the user
+  turned it on.
 - **Progress and stopping.** While the export is over and the sending isn't,
   the top bar shows "Sending to Web Gallery" with what the program last said
   of how far it is, and a button that stops it. There is no limit on the

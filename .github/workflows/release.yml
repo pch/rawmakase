@@ -141,6 +141,12 @@ jobs:
             programs+=(--program target/release/rawmakase-ai-masks)
             ai_masks=true
           fi
+          s3=false
+          if [ -f release-source/extensions/s3/rawmakase-extension.toml ]; then
+            packages+=(-p rawmakase-s3-upload -p cargo-rawmakase)
+            programs+=(--program target/release/rawmakase-s3-upload)
+            s3=true
+          fi
           cargo build --release --locked --manifest-path release-source/Cargo.toml --target-dir "$GITHUB_WORKSPACE/target" "${packages[@]}"
           python3 packaging/linux/bundle.py target/release/rawmakase dist/linux-root "${programs[@]}"
           mkdir -p dist/upload
@@ -156,6 +162,10 @@ jobs:
           if [ "$ai_masks" = true ]; then
             (cd release-source/extensions/ai-masks && "$GITHUB_WORKSPACE/target/release/cargo-rawmakase" rawmakase package --program "$GITHUB_WORKSPACE/target/release/rawmakase-ai-masks")
             cp release-source/extensions/ai-masks/target/rmext/*.rmext dist/upload/
+          fi
+          if [ "$s3" = true ]; then
+            (cd release-source/extensions/s3 && "$GITHUB_WORKSPACE/target/release/cargo-rawmakase" rawmakase package --program "$GITHUB_WORKSPACE/target/release/rawmakase-s3-upload")
+            cp release-source/extensions/s3/target/rmext/*.rmext dist/upload/
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -257,7 +267,7 @@ jobs:
           python -c "import ctypes; ctypes.CDLL('/usr/lib/rawmakase/libonnxruntime.so')"
           # The bundled extensions' programs, in recipes that build them.
           programs=()
-          for program in rawmakase-mcp rawmakase-midi rawmakase-ai-masks; do
+          for program in rawmakase-mcp rawmakase-midi rawmakase-ai-masks rawmakase-s3-upload; do
             if grep -q "$program" dist/arch/PKGBUILD; then
               programs+=("/usr/lib/rawmakase/$program")
             fi
@@ -368,6 +378,12 @@ jobs:
             programs+=(--program target/release/rawmakase-ai-masks)
             ai_masks=true
           fi
+          s3=false
+          if [ -f release-source/extensions/s3/rawmakase-extension.toml ]; then
+            packages+=(-p rawmakase-s3-upload -p cargo-rawmakase)
+            programs+=(--program target/release/rawmakase-s3-upload)
+            s3=true
+          fi
           cargo build --release --locked --manifest-path release-source/Cargo.toml --target-dir "$GITHUB_WORKSPACE/target" "${packages[@]}"
           python3 packaging/macos/bundle.py target/release/rawmakase dist/RAWmakase.app "$VERSION" --minimum-macos "$MACOSX_DEPLOYMENT_TARGET" --icon-assets compiled-icon/Assets.car --icon-icns compiled-icon/rawmakase.icns "${programs[@]}"
           # A tar keeps the bundle's symlinks and permissions through the artifact.
@@ -384,6 +400,10 @@ jobs:
           if [ "$ai_masks" = true ]; then
             (cd release-source/extensions/ai-masks && "$GITHUB_WORKSPACE/target/release/cargo-rawmakase" rawmakase package --program "$GITHUB_WORKSPACE/target/release/rawmakase-ai-masks")
             cp release-source/extensions/ai-masks/target/rmext/*.rmext dist/rmext/
+          fi
+          if [ "$s3" = true ]; then
+            (cd release-source/extensions/s3 && "$GITHUB_WORKSPACE/target/release/cargo-rawmakase" rawmakase package --program "$GITHUB_WORKSPACE/target/release/rawmakase-s3-upload")
+            cp release-source/extensions/s3/target/rmext/*.rmext dist/rmext/
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -509,14 +529,17 @@ jobs:
           $mcp = Test-Path release-source\extensions\mcp\rawmakase-extension.toml
           $midi = Test-Path release-source\extensions\midi\rawmakase-extension.toml
           $aiMasks = Test-Path release-source\extensions\ai-masks\rawmakase-extension.toml
+          $s3 = Test-Path release-source\extensions\s3\rawmakase-extension.toml
           "MCP=$mcp" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "MIDI=$midi" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "AI_MASKS=$aiMasks" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "S3=$s3" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           $packages = @('-p', 'rawmakase')
           $programs = @()
           if ($mcp) { $packages += '-p', 'rawmakase-mcp', '-p', 'cargo-rawmakase'; $programs += 'target\release\rawmakase-mcp.exe' }
           if ($midi) { $packages += '-p', 'rawmakase-midi', '-p', 'cargo-rawmakase'; $programs += 'target\release\rawmakase-midi.exe' }
           if ($aiMasks) { $packages += '-p', 'rawmakase-ai-masks', '-p', 'cargo-rawmakase'; $programs += 'target\release\rawmakase-ai-masks.exe' }
+          if ($s3) { $packages += '-p', 'rawmakase-s3-upload', '-p', 'cargo-rawmakase'; $programs += 'target\release\rawmakase-s3-upload.exe' }
           cargo build --release --locked --manifest-path release-source/Cargo.toml --target-dir "$env:GITHUB_WORKSPACE\target" @packages
           packaging/windows/stage.ps1 target\release\rawmakase.exe dist\windows -Programs $programs
       - if: steps.source.outputs.windows == 'true'
@@ -558,9 +581,15 @@ jobs:
             Pop-Location
             Copy-Item release-source\extensions\ai-masks\target\rmext\*.rmext dist\upload\
           }
+          if ($env:S3 -eq 'True') {
+            Push-Location release-source\extensions\s3
+            & "$env:GITHUB_WORKSPACE\target\release\cargo-rawmakase.exe" rawmakase package --program "$env:GITHUB_WORKSPACE\target\release\rawmakase-s3-upload.exe"
+            Pop-Location
+            Copy-Item release-source\extensions\s3\target\rmext\*.rmext dist\upload\
+          }
       - if: steps.source.outputs.windows == 'true'
         name: Verify the finished download
-        run: packaging/windows/verify.ps1 "dist\upload\rawmakase-v$env:VERSION-${{ matrix.arch }}-pc-windows-msvc-setup.exe" $env:VERSION -Mcp:($env:MCP -eq 'True') -Midi:($env:MIDI -eq 'True') -AiMasks:($env:AI_MASKS -eq 'True')
+        run: packaging/windows/verify.ps1 "dist\upload\rawmakase-v$env:VERSION-${{ matrix.arch }}-pc-windows-msvc-setup.exe" $env:VERSION -Mcp:($env:MCP -eq 'True') -Midi:($env:MIDI -eq 'True') -AiMasks:($env:AI_MASKS -eq 'True') -S3:($env:S3 -eq 'True')
       - if: steps.source.outputs.windows == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
