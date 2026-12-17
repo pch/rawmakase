@@ -104,13 +104,19 @@ pub use rawmakase_raw::FileNames;
 /// The make and model the RAW file at `path` writes, before RAWmakase names
 /// its camera (Lightroom's Make and Model file-name tokens): read from its
 /// header, nothing decoded. For files whose EXIF `rawmakase_interop::exif` can't read,
-/// such as a CR3.
+/// such as a CR3. Read in pieces, as [`crate::photo::header_metadata`] reads a
+/// header; a file that can't be read that way is read whole.
 pub fn file_camera_names(path: &Path) -> Result<FileNames> {
     if let Some(undecoded) = undecoded(path) {
         return Ok(undecoded.names);
     }
-    let bytes = std::fs::read(path)?;
-    Ok(rawmakase_raw::file_camera_names(&bytes)?)
+    if let Some(header) = rawmakase_raw::header_from_file(&mut std::fs::File::open(path)?) {
+        return Ok(FileNames {
+            make: header.info.file_make,
+            model: header.info.file_model,
+        });
+    }
+    Ok(rawmakase_raw::file_camera_names(&own::read_whole(path)?)?)
 }
 /// The maker a file's make names, as RAWmakase spells it everywhere
 /// ("SONY" is "Sony").
@@ -1151,6 +1157,24 @@ pub fn shrink(image: &image::RgbImage, width: u32, height: u32) -> image::RgbIma
 #[cfg(test)]
 mod tests {
     use rawmakase_cancel::Cancel;
+
+    /// A camera's names are read from its file's header: Import Photos asks
+    /// for them of every photo on a card, and read whole, 800 CR3s took over
+    /// two minutes to list.
+    #[test]
+    fn the_camera_s_names_are_read_without_the_whole_file() -> anyhow::Result<()> {
+        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let before = super::whole_file_reads();
+        let names = super::file_camera_names(&chart)?;
+        assert_eq!(super::whole_file_reads(), before, "read whole");
+        assert_eq!(
+            names,
+            rawmakase_raw::file_camera_names(&std::fs::read(&chart)?)?
+        );
+        assert!(!names.model.is_empty());
+        Ok(())
+    }
 
     /// `shrink` gives `imageops::thumbnail`'s pixels, sample for sample, for
     /// every shape of image and shrink.

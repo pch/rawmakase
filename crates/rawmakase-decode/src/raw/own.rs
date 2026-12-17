@@ -37,7 +37,7 @@ pub fn whole_file_reads() -> u64 {
 /// too: a file too large for memory is an error, not an abort), and kept in
 /// the buffer it was read into. Copied into an `Arc<[u8]>` instead, a 130 MB
 /// RAW took 260 MB while it opened.
-fn read_whole(path: &Path) -> std::io::Result<Arc<Vec<u8>>> {
+pub(super) fn read_whole(path: &Path) -> std::io::Result<Arc<Vec<u8>>> {
     let bytes = std::fs::read(path)?;
     WHOLE_FILE_READS.set(WHOLE_FILE_READS.get() + 1);
     Ok(Arc::new(bytes))

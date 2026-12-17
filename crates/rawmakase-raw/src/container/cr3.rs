@@ -861,6 +861,10 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(crate::open(&file).unwrap().model, "EOS R6 Mark II");
+        // Read in pieces, without the sensor data, they are the same.
+        let header = crate::header_from_file(&mut std::io::Cursor::new(&file)).unwrap();
+        assert_eq!(header.info.file_make, "Canon");
+        assert_eq!(header.info.file_model, "Canon EOS R6m2");
         assert_eq!(crate::maker_name("SONY"), "Sony");
         assert_eq!(crate::maker_name(" NIKON CORPORATION "), "Nikon");
         assert_eq!(crate::maker_name("Acme Optics"), "Acme Optics");
