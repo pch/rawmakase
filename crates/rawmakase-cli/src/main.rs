@@ -20,11 +20,12 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Develop one photo file with an edit (`--recipe`, `--xmp`, or raw
-    /// defaults) and write the rendered output. Files only; no catalogs.
+    /// Develop one photo file with an edit (`--recipe`, `--sidecar`, `--xmp`,
+    /// or raw defaults) and write the rendered output. Files only; no catalogs.
     Render(Box<Render>),
-    /// Render one RAW with several XMP sidecars, developing it once. `jobs` is
-    /// a JSON list of {"xmp", "output", "max_edge", "color_space"}; existing
+    /// Render one RAW with several XMP sidecars or presets, developing it once.
+    /// `jobs` is a JSON list of {"xmp", "sidecar", "output", "max_edge",
+    /// "color_space"} (each job sets `xmp`, `sidecar`, or both); existing
     /// outputs are skipped. A job's `color_space` (srgb, adobe-rgb or prophoto)
     /// replaces --color-space.
     RenderBatch(RenderBatch),
@@ -332,6 +333,43 @@ mod tests {
         assert!(render.overwrite);
         assert!(render.gpu);
         assert_eq!(render.catalog, None);
+        assert_eq!(render.sidecar, None);
+
+        let with_sidecar = Args::try_parse_from([
+            "rawmakase-cli",
+            "render",
+            "in.dng",
+            "out.tif",
+            "--sidecar",
+            "other/in.xmp",
+            "--xmp",
+            "look.xmp",
+        ])
+        .unwrap();
+        let Command::Render(with_sidecar) = with_sidecar.command else {
+            panic!("expected Render command");
+        };
+        assert_eq!(
+            with_sidecar.sidecar.as_deref(),
+            Some(std::path::Path::new("other/in.xmp"))
+        );
+        assert_eq!(
+            with_sidecar.xmp.as_deref(),
+            Some(std::path::Path::new("look.xmp"))
+        );
+        assert!(
+            Args::try_parse_from([
+                "rawmakase-cli",
+                "render",
+                "in.dng",
+                "out.tif",
+                "--sidecar",
+                "other/in.xmp",
+                "--recipe",
+                "base.json",
+            ])
+            .is_err()
+        );
     }
 
     #[test]

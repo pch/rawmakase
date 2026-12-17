@@ -317,9 +317,15 @@ pub struct RenderRequest {
     pub source: SourceSpec,
     /// Output destination (local under allow-output-root, or S3 profile + key).
     pub destination: DestinationSpec,
-    /// Optional native JSON recipe or preset (inline or local path).
+    /// Optional native JSON recipe or preset (inline or local path). Cannot be
+    /// combined with `sidecar`.
     #[serde(default)]
     pub recipe: Option<TextInput>,
+    /// Optional XMP photo sidecar (inline or local path), read under
+    /// photo-settings rules over Adobe Default regardless of path or
+    /// `photoshop:SidecarForExtension`. Cannot be combined with `recipe`.
+    #[serde(default)]
+    pub sidecar: Option<TextInput>,
     /// Optional XMP develop preset applied over the base edit.
     #[serde(default)]
     pub xmp: Option<TextInput>,
@@ -415,6 +421,9 @@ pub struct CapturedEdit {
     pub base_recipe: Option<Box<Recipe>>,
     /// Canonical JSON digest of `base_recipe`, when present.
     pub base_recipe_sha256: Option<String>,
+    /// Optional XMP photo sidecar captured by content (always parsed with
+    /// `photo_settings = true`, applied over Adobe Default).
+    pub sidecar: Option<CapturedXmp>,
     /// Optional XMP preset captured by content.
     pub xmp: Option<CapturedXmp>,
     /// Optional explicit camera profile captured by content.
@@ -593,29 +602,38 @@ pub struct CaptureContext<'a> {
     pub staging_dir: &'a Path,
 }
 
-/// Predicts whether `base_recipe` layered with `xmp` will render AI Denoise.
+/// Predicts whether `base_recipe` layered with `sidecar` and `xmp` will render
+/// AI Denoise.
 ///
 /// Mirrors [`XmpPreset::apply`]: AI Denoise renders if and only if the final
 /// `ai_denoise` setting is enabled with Amount > 0 and the Detail panel ends
-/// up on (from the XMP's `EnableDetail` switch when set, otherwise from
-/// `base_recipe`). An unreadable `EnableDetail` value is treated
+/// up on (from `xmp`'s `EnableDetail` switch when set, else `sidecar`'s, else
+/// `base_recipe`'s). An unreadable `EnableDetail` value is treated
 /// conservatively as on (and `apply` will reject it).
-fn predicts_ai_denoise(base_recipe: Option<&Recipe>, xmp: Option<&CapturedXmp>) -> bool {
+fn predicts_ai_denoise(
+    base_recipe: Option<&Recipe>,
+    sidecar: Option<&CapturedXmp>,
+    xmp: Option<&CapturedXmp>,
+) -> bool {
     use rawmakase_model::model::panels::{Panel, PanelState};
-    let ai_on = match xmp.and_then(|x| x.preset.ai_denoise_amount()) {
+    let ai_on = match xmp
+        .and_then(|x| x.preset.ai_denoise_amount())
+        .or_else(|| sidecar.and_then(|s| s.preset.ai_denoise_amount()))
+    {
         Some(amount) => amount > 0.0,
         None => base_recipe.is_some_and(|r| r.ai_denoise.renders()),
     };
     if !ai_on {
         return false;
     }
-    match xmp.map(|x| x.preset.panel_state(Panel::Detail)) {
-        Some(Ok(Some(state))) => state == PanelState::On,
-        Some(Err(_)) => true,
-        Some(Ok(None)) | None => {
-            base_recipe.is_none_or(|r| r.panels.state(Panel::Detail) == PanelState::On)
+    for layer in [xmp, sidecar].into_iter().flatten() {
+        match layer.preset.panel_state(Panel::Detail) {
+            Ok(Some(state)) => return state == PanelState::On,
+            Err(_) => return true,
+            Ok(None) => {}
         }
     }
+    base_recipe.is_none_or(|r| r.panels.state(Panel::Detail) == PanelState::On)
 }
 
 /// Whether `base_recipe` heals a film scan's dust from its infrared plane. An XMP
@@ -681,6 +699,11 @@ pub fn capture_job(
             "quality and jxl_quality cannot both be set".into(),
         ));
     }
+    if request.sidecar.is_some() && request.recipe.is_some() {
+        return Err(CaptureError::InvalidRequest(
+            "sidecar and recipe cannot both be set".into(),
+        ));
+    }
     if request.max_edge == Some(0) {
         return Err(CaptureError::InvalidRequest(
             "max_edge must be greater than 0 when set".into(),
@@ -712,7 +735,11 @@ pub fn capture_job(
         ));
     }
 
-    let recipe_uses_ai = predicts_ai_denoise(edit.base_recipe.as_deref(), edit.xmp.as_ref());
+    let recipe_uses_ai = predicts_ai_denoise(
+        edit.base_recipe.as_deref(),
+        edit.sidecar.as_ref(),
+        edit.xmp.as_ref(),
+    );
     let ai_denoise = if recipe_uses_ai {
         let model_dir = ctx.ai_denoise_model_dir.ok_or_else(|| {
             CaptureError::MissingModel(
@@ -1030,14 +1057,26 @@ fn capture_edit(
         None => (None, None),
     };
 
+    let sidecar = match &request.sidecar {
+        Some(input) => {
+            let (text, path) = read_text_input(input, ctx.input_roots, cancel)?;
+            let preset = xmp::parse_photo_settings(&path, &text)
+                .map_err(|e| CaptureError::InvalidRequest(format!("invalid XMP sidecar: {e:#}")))?;
+            let sha256 = hex_digest(Sha256::digest(text.as_bytes()));
+            Some(CapturedXmp { preset, sha256 })
+        }
+        None => None,
+    };
+
     let xmp = match &request.xmp {
         Some(input) => {
             let (text, path) = read_text_input(input, ctx.input_roots, cancel)?;
-            let is_sidecar = matches!(
-                (local_source, input),
-                (Some(photo), TextInput::Path { .. })
-                    if xmp::is_sidecar_for_photo(&path, photo)
-            );
+            let is_sidecar = sidecar.is_none()
+                && matches!(
+                    (local_source, input),
+                    (Some(photo), TextInput::Path { .. })
+                        if xmp::is_sidecar_for_photo(&path, photo)
+                );
             let preset = if is_sidecar {
                 xmp::parse_photo_settings(&path, &text)
             } else {
@@ -1104,6 +1143,7 @@ fn capture_edit(
     Ok(CapturedEdit {
         base_recipe,
         base_recipe_sha256,
+        sidecar,
         xmp,
         explicit_profile,
         exposure: request.exposure,
@@ -1251,6 +1291,7 @@ fn compute_digests(
         }
     }
     hash_opt_str(&mut h, edit.base_recipe_sha256.as_deref());
+    hash_opt_str(&mut h, edit.sidecar.as_ref().map(|s| s.sha256.as_str()));
     hash_opt_str(&mut h, edit.xmp.as_ref().map(|x| x.sha256.as_str()));
     h.update([u8::from(
         edit.xmp.as_ref().is_some_and(|x| x.preset.photo_settings),
@@ -1923,9 +1964,13 @@ fn render_to_staged_file(
 
     // Resolve base recipe using ONLY captured edit & snapshotted raw defaults.
     let mut notices = Vec::new();
-    let mut recipe = match &job.edit.base_recipe {
-        Some(r) => (**r).clone(),
-        None => {
+    let mut recipe = match (&job.edit.base_recipe, job.edit.sidecar.is_some()) {
+        (Some(r), _) => (**r).clone(),
+        // A photo's own Lightroom/Camera Raw sidecar starts from Adobe Default
+        // (`Recipe::for_rendered` with HDR off for rendered files), ignoring
+        // the server's configured raw defaults.
+        (None, true) => Recipe::with_profiles(&metadata, &profiles),
+        (None, false) => {
             let started = job.assets.raw_defaults.resolve(&metadata, &profiles);
             if let Some(note) = started.note {
                 notices.push(note);
@@ -1934,28 +1979,29 @@ fn render_to_staged_file(
         }
     };
 
-    if let Some(e) = job.edit.exposure {
-        recipe.exposure = e;
-    }
-    if let Some(prof_bytes) = &job.edit.explicit_profile {
-        let loaded = job
-            .assets
-            .camera_profiles
-            .load_from_bytes(&prof_bytes.ext, &prof_bytes.bytes, &metadata)
-            .map_err(map_err)?;
-        if recipe.profile.as_ref() != Some(&loaded) {
-            let before = recipe.clone();
-            let old = recipe.choose_profile(Some(loaded), Some(&metadata));
-            recipe.follow_profile_treatment(old.as_deref(), None);
-            rawmakase_model::model::edit::turn_on_edited_panel(&before, &mut recipe);
-        }
-    }
+    let loaded_profile = job
+        .edit
+        .explicit_profile
+        .as_ref()
+        .map(|prof_bytes| {
+            job.assets.camera_profiles.load_from_bytes(
+                &prof_bytes.ext,
+                &prof_bytes.bytes,
+                &metadata,
+            )
+        })
+        .transpose()
+        .map_err(map_err)?;
 
     // Decide AI Denoise and grow the memory reservation BEFORE decoding full
     // pixels (`Opened::Raw` has not demosaiced yet), so we never drop a
     // reservation while holding a decoded `CameraImage`.
     let mut ai_reserved = job.ai_denoise.is_some();
-    let planned_ai = predicts_ai_denoise(Some(&recipe), job.edit.xmp.as_ref());
+    let planned_ai = predicts_ai_denoise(
+        Some(&recipe),
+        job.edit.sidecar.as_ref(),
+        job.edit.xmp.as_ref(),
+    );
     if planned_ai && !ai_reserved {
         if !matches!(&opened, Opened::Raw(_)) {
             return Err(RenderPhaseError::Failed(
@@ -2010,7 +2056,36 @@ fn render_to_staged_file(
         return Err(RenderPhaseError::Cancelled);
     }
 
-    // Apply XMP preset using ONLY the job's snapshotted Lensfun handle.
+    // Apply photo sidecar, overrides, and XMP preset using ONLY the job's
+    // snapshotted Lensfun handle.
+    if let Some(captured_sidecar) = &job.edit.sidecar {
+        let measures = Measures(&image);
+        let photo_measures = captured_sidecar
+            .preset
+            .measures_photo()
+            .then_some(&measures as &dyn rawmakase_model::model::measures::PhotoMeasures);
+        recipe = captured_sidecar
+            .preset
+            .apply(
+                &recipe,
+                &metadata,
+                &profiles,
+                photo_measures,
+                &job.assets.lensfun,
+            )
+            .map_err(map_err)?;
+    }
+    if let Some(e) = job.edit.exposure {
+        recipe.exposure = e;
+    }
+    if let Some(loaded) = loaded_profile
+        && recipe.profile.as_ref() != Some(&loaded)
+    {
+        let before = recipe.clone();
+        let old = recipe.choose_profile(Some(loaded), Some(&metadata));
+        recipe.follow_profile_treatment(old.as_deref(), None);
+        rawmakase_model::model::edit::turn_on_edited_panel(&before, &mut recipe);
+    }
     if let Some(captured_xmp) = &job.edit.xmp {
         let measures = Measures(&image);
         let photo_measures = captured_xmp
