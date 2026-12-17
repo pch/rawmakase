@@ -600,10 +600,18 @@ pub fn space(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// Whether the volume holding `path` is local to this computer (`false` for
-/// SMB, NFS, GVFS and other network or virtual FUSE mounts). Falls back to
-/// `true` if the path cannot be queried.
+/// SMB, NFS, GVFS and other network or virtual FUSE mounts). If `volume_facts`
+/// cannot query the path, Windows UNC shares still classify as non-local and
+/// other paths fall back to `true`.
 pub(crate) fn is_local(path: &Path) -> bool {
-    rawmakase_fs::volume_facts(path).map_or(true, |facts| facts.local)
+    match rawmakase_fs::volume_facts(path) {
+        Ok(facts) => facts.local,
+        Err(_) => !matches!(
+            path.components().next(),
+            Some(Component::Prefix(p))
+                if matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+        ),
+    }
 }
 
 #[cfg(test)]
