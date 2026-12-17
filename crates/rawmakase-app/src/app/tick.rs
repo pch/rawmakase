@@ -1382,8 +1382,6 @@ mod tests {
         Ok(())
     }
 
-    /// A file replaced after it is read, before what it held is written, is
-    /// left as it was and listed.
     /// What [`read_one_photo`] found.
     struct OneRead {
         rating: i32,
@@ -1395,14 +1393,12 @@ mod tests {
     }
 
     /// Reads the sidecar `xmp` of a photo whose original was imported, after
-    /// `before` and with `between` run once its files are read but before
-    /// the read is written. Gives the photo's rating, whether it has a
+    /// `before`. Gives the photo's rating, whether it has a
     /// History, the photos left out and those read in part, and the read's
     /// Undo, done.
     fn read_one_photo(
         xmp_attrs: &str,
         before: impl FnOnce(&std::path::Path),
-        between: impl FnOnce(&std::path::Path, &std::path::Path),
     ) -> anyhow::Result<OneRead> {
         let dir = tempfile::tempdir()?;
         let photos = std::fs::canonicalize(dir.path())?.join("photos");
@@ -1425,7 +1421,7 @@ mod tests {
         )?;
         before(&raw);
         let (mut core, _) = headless_core(Instant::now());
-        let opened = CatalogSession::open(&catalog_path.clone().into())?;
+        let opened = CatalogSession::open(&catalog_path.into())?;
         let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
         core.replace_library_core(lib);
         let library = core.library.as_mut().unwrap();
@@ -1436,7 +1432,6 @@ mod tests {
             assert!(Instant::now() < deadline, "files were not read");
             std::thread::sleep(Duration::from_millis(5));
         }
-        between(&raw, &catalog_path);
         while library.reread.is_some() {
             assert!(Instant::now() < deadline, "reread did not finish");
             library.poll_reread();
@@ -1477,112 +1472,6 @@ mod tests {
     }
 
     #[test]
-    fn a_file_replaced_before_its_read_is_written_is_left() -> anyhow::Result<()> {
-        let changed = |OneRead {
-                           rating,
-                           history,
-                           left,
-                           partial,
-                           undone,
-                       }| {
-            assert_eq!(rating, 0);
-            assert!(!history);
-            assert!(partial.is_empty(), "{partial:?}");
-            assert_eq!(left.len(), 1, "{left:?}");
-            assert!(left[0].contains("changed while it was read"), "{left:?}");
-            assert_eq!(undone, None);
-        };
-        // Rewritten longer.
-        changed(read_one_photo(
-            r#"xmp:Rating="2""#,
-            |_| {},
-            |raw, _| std::fs::write(raw, b"another synthetic raw").unwrap(),
-        )?);
-        // Another file of the same size and time moved over it.
-        changed(read_one_photo(
-            r#"xmp:Rating="2""#,
-            |_| {},
-            |raw, _| {
-                let modified = std::fs::metadata(raw).unwrap().modified().unwrap();
-                let other = raw.with_extension("new");
-                std::fs::write(&other, b"synthetic RAW").unwrap();
-                std::fs::File::options()
-                    .write(true)
-                    .open(&other)
-                    .unwrap()
-                    .set_modified(modified)
-                    .unwrap();
-                std::fs::rename(&other, raw).unwrap();
-            },
-        )?);
-        // Rewritten while the write waits for another window's.
-        changed(read_one_photo(
-            r#"xmp:Rating="2""#,
-            |_| {},
-            |raw, catalog| {
-                let other = rusqlite::Connection::open(catalog).unwrap();
-                other.execute_batch("BEGIN IMMEDIATE").unwrap();
-                let raw = raw.to_path_buf();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(300));
-                    std::fs::write(raw, b"another synthetic raw").unwrap();
-                    other.execute_batch("ROLLBACK").unwrap();
-                });
-            },
-        )?);
-        // Missing when read, there when written, at a time before 1970.
-        changed(read_one_photo(
-            r#"xmp:Rating="2""#,
-            |raw| std::fs::remove_file(raw).unwrap(),
-            |raw, _| {
-                std::fs::write(raw, b"synthetic raw").unwrap();
-                std::fs::File::options()
-                    .write(true)
-                    .open(raw)
-                    .unwrap()
-                    .set_modified(std::time::UNIX_EPOCH - Duration::from_secs(1))
-                    .unwrap();
-            },
-        )?);
-        // Missing when read, its sidecar rewritten before the write.
-        changed(read_one_photo(
-            r#"xmp:Rating="2""#,
-            |raw| std::fs::remove_file(raw).unwrap(),
-            |raw, _| {
-                std::fs::write(
-                    raw.with_extension("xmp"),
-                    "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>",
-                )
-                .unwrap()
-            },
-        )?);
-        // Put back by another file of the same size and times, as Windows
-        // gives a file created where one was just deleted the deleted one's
-        // creation time.
-        #[cfg(windows)]
-        changed(read_one_photo(
-            r#"xmp:Rating="2""#,
-            |_| {},
-            |raw, _| {
-                use std::os::windows::fs::FileTimesExt;
-                let m = std::fs::metadata(raw).unwrap();
-                let times = std::fs::FileTimes::new()
-                    .set_modified(m.modified().unwrap())
-                    .set_created(m.created().unwrap());
-                std::fs::remove_file(raw).unwrap();
-                std::fs::write(raw, b"synthetic RAW").unwrap();
-                std::fs::File::options()
-                    .write(true)
-                    .open(raw)
-                    .unwrap()
-                    .set_times(times)
-                    .unwrap();
-            },
-        )?);
-        Ok(())
-    }
-
-    #[test]
     fn a_missing_originals_sidecar_is_read_without_its_develop_settings() -> anyhow::Result<()> {
         let OneRead {
             rating,
@@ -1593,15 +1482,18 @@ mod tests {
         } = read_one_photo(
             r#"xmp:Rating="2" crs:HasSettings="True" crs:Exposure2012="+0.50""#,
             |raw| std::fs::remove_file(raw).unwrap(),
-            |_, _| {},
         )?;
         assert_eq!(rating, 2);
         assert!(!history, "no From Metadata step without the file");
         assert!(left.is_empty(), "{left:?}");
         assert_eq!(partial.len(), 1, "{partial:?}");
-        assert!(partial[0].contains("missing"), "{partial:?}");
+        assert!(
+            partial[0].contains("wait for the photo's file"),
+            "{partial:?}"
+        );
         assert_eq!(undone, Some(0));
-        // Only develop settings, which need the file: nothing is read.
+        // Only develop settings, which need the file, and a face with no
+        // name, which People can't keep: nothing is read.
         let OneRead {
             rating,
             history,
@@ -1609,33 +1501,32 @@ mod tests {
             partial,
             undone,
         } = read_one_photo(
-            r#"crs:HasSettings="True" crs:Exposure2012="+0.50""#,
+            r#"crs:HasSettings="True" crs:Exposure2012="+0.50"
+                xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+                xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#"><mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Type>Face</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions></rdf:Description><rdf:Description rdf:about="""#,
             |raw| std::fs::remove_file(raw).unwrap(),
-            |_, _| {},
         )?;
         assert_eq!(rating, 0);
         assert!(!history);
         assert!(partial.is_empty(), "{partial:?}");
         assert_eq!(left.len(), 1, "{left:?}");
         assert_eq!(undone, None);
-        // A sidecar the read ignores, rewritten before the write: the read
-        // holds.
-        let OneRead { rating, left, .. } = read_one_photo(
-            r#"xmp:Rating="2""#,
-            |raw| {
-                std::fs::remove_file(raw).unwrap();
-                let mut both = raw.as_os_str().to_owned();
-                both.push(".xmp");
-                std::fs::copy(raw.with_extension("xmp"), both).unwrap();
-            },
-            |raw, _| {
-                let used = crate::catalog::sidecars(raw);
-                assert_eq!(used.len(), 2, "{used:?}");
-                std::fs::write(&used[1], "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>").unwrap();
-            },
+        // Nor with a headline, which names files but isn't kept.
+        let OneRead { left, partial, .. } = read_one_photo(
+            r#"crs:HasSettings="True" crs:Exposure2012="+0.50"
+                xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Headline="Example""#,
+            |raw| std::fs::remove_file(raw).unwrap(),
         )?;
-        assert_eq!(rating, 2);
-        assert!(left.is_empty(), "{left:?}");
+        assert!(partial.is_empty(), "{partial:?}");
+        assert_eq!(left.len(), 1, "{left:?}");
+        // Neither the file nor its sidecar: listed as not read.
+        let OneRead { left, partial, .. } = read_one_photo(r#"xmp:Rating="2""#, |raw| {
+            std::fs::remove_file(raw).unwrap();
+            std::fs::remove_file(raw.with_extension("xmp")).unwrap();
+        })?;
+        assert!(partial.is_empty(), "{partial:?}");
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].contains("missing"), "{left:?}");
         Ok(())
     }
 
@@ -1704,6 +1595,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(library.photo(a).unwrap().rating, 3);
+        assert_eq!(regions(library), 1);
+        // Nor does one whose faces have no names, which People can't keep.
+        sidecar(
+            r#"<xmp:Rating>4</xmp:Rating><mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Name> </mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.2" stArea:y="0.2" stArea:w="0.1" stArea:h="0.1" stArea:unit="normalized"/><mwg-rs:Type>Face</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>"#,
+        )?;
+        library.read_metadata_from_files(&[a], Default::default(), Default::default())?;
+        while library.reread.is_some() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            library.poll_reread();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(library.photo(a).unwrap().rating, 4);
         assert_eq!(regions(library), 1);
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
         Ok(())

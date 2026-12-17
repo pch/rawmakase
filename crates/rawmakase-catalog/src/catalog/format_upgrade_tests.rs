@@ -1022,7 +1022,6 @@ fn a_read_rolled_back_for_one_photo_stores_its_profile_for_the_next() -> Result<
                 .map(crate::catalog::PreparedEdit::new)
                 .collect::<Result<_>>()?,
             &Default::default(),
-            &|_| None,
         )?
         .report;
     assert_eq!(report.unreadable.len(), 1);
@@ -1102,7 +1101,6 @@ fn a_read_leaves_a_photo_edited_since_its_edit_was_prepared() -> Result<()> {
             .map(crate::catalog::PreparedEdit::new)
             .collect::<Result<_>>()?,
         &states,
-        &|_| None,
     )?;
     assert_eq!(
         report.changed,
@@ -1167,7 +1165,6 @@ fn undoing_a_read_keeps_an_edit_saved_since() -> Result<()> {
                 .map(crate::catalog::PreparedEdit::new)
                 .collect::<Result<_>>()?,
             &Default::default(),
-            &|_| None,
         )?
         .changes;
     assert_eq!(changes.len(), 2);

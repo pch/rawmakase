@@ -1197,7 +1197,6 @@ fn read_metadata_writes_converted_edits_with_the_read() -> Result<()> {
             None,
             vec![crate::catalog::PreparedEdit::new(&edits[0])?],
             &Default::default(),
-            &|_| None,
         )?
         .report;
 

@@ -110,7 +110,7 @@ pub use people::{
 };
 pub use rule_inputs::{KeywordNode, RuleTexts};
 pub use sequences::SavedSequence;
-pub use sidecar::{FileMetadata, FilesWritten};
+pub use sidecar::{FileMetadata, FilesWritten, names_a_face};
 pub use sidecar::{
     RawXmpReader, SidecarAcquire, SidecarGuard, SidecarNaming, SidecarReport, SidecarSettings,
     SidecarSnapshot, WriteOutcome as SidecarWriteOutcome, WriteTarget as SidecarWriteTarget,
