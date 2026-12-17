@@ -7,8 +7,18 @@
 //! moves as it is used. Unchecked rows are dimmed, so it reads as what's
 //! carried and what isn't before a checkbox is read. What holds the list (a
 //! popover, a dialog), its title and its actions stay with the caller.
-use crate::app::ui::design::{Tone, size, space};
+//!
+//! Masking is a section of its own ([`SettingGroup::MASKING`]), set apart at
+//! the foot of the left column as the Tools are at the right's: its list is
+//! the masks of the photo the settings come from ([`MaskRow`]), so one can be
+//! left out by name ([`MaskChoice`]). A mask that can't go to another photo
+//! shows why, and can't be checked.
+//!
+//! [`MaskChoice`]: crate::model::settings_groups::MaskChoice
+use crate::app::develop::tools::mask_tool::{Kind, kind_icon_colored, kind_of};
+use crate::app::ui::design::{Tone, size, space, text};
 use crate::app::ui::theme;
+use crate::model::masks::MaskGroup;
 use crate::model::settings_groups::{
     GroupInclusion, GroupSelection, InspectorSection, SettingGroup,
 };
@@ -18,12 +28,45 @@ use eframe::egui::{self, Vec2};
 const COLUMN: f32 = 230.;
 const GAP: f32 = 28.;
 /// How many of [`SettingGroup::PANELS`] the left column holds: Basic to
-/// Detail, about as many rows as the rest and the Tools take on the right.
-const LEFT_PANELS: usize = 5;
+/// Color Grading, which with Masking under them take about as many rows as
+/// Detail to Negative and the Tools on the right.
+const LEFT_PANELS: usize = 4;
 
 /// The width the list takes.
 pub(in crate::app) const WIDTH: f32 = COLUMN * 2. + GAP;
+/// The room a mask's kind icon takes before its name.
+const ICON: f32 = 18.;
+/// What a mask that can't go to another photo says beside its name.
+const STAYS: &str = "Stays on its photo";
+/// What Masking says when the photo has no masks.
+const NO_MASKS: &str = "No masks on this photo";
 
+/// A mask of the photo the settings come from, as Masking's rows show it.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::app) struct MaskRow {
+    /// The name it shows, by which Sync matches it.
+    pub(in crate::app) name: String,
+    /// Its first part's kind, for the Masking panel's icon.
+    pub(in crate::app) kind: Option<Kind>,
+    /// Whether it can go to another photo at all.
+    pub(in crate::app) travels: bool,
+}
+
+impl MaskRow {
+    /// A row for each of `masks`, in order.
+    pub(in crate::app) fn of(masks: &[MaskGroup]) -> Vec<Self> {
+        let names = crate::model::masks::display_names(masks);
+        masks
+            .iter()
+            .zip(names)
+            .map(|(m, name)| Self {
+                name,
+                kind: m.components.first().map(kind_of),
+                travels: crate::model::settings_groups::travels(m),
+            })
+            .collect()
+    }
+}
 /// Which groups the list offers: every one for photos (Sync, Copy), or those
 /// a preset can hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,13 +155,17 @@ pub(in crate::app) fn any_checked(groups: &GroupSelection, offered: GroupsFor) -
         .any(|g| offered.offers(*g) && groups.contains(*g))
 }
 
-/// The list, at most `height` tall: Basic to Detail on the left, the rest and
-/// then the Tools, set apart, on the right. It scrolls when there isn't room,
+/// The list, at most `height` tall: Basic to Color Grading and then Masking,
+/// set apart, on the left; the rest and then the Tools, set apart, on the
+/// right.
+/// Masking lists `masks`, the source photo's, or none when they aren't known
+/// (`None`: a stored photo's, which aren't read). It scrolls when there isn't room,
 /// and fades at the bottom into `fill`, the background of what holds it,
 /// while there's more below.
 pub(in crate::app) fn show(
     ui: &mut egui::Ui,
     groups: &mut GroupSelection,
+    masks: Option<&[MaskRow]>,
     height: f32,
     offered: GroupsFor,
     fill: egui::Color32,
@@ -138,11 +185,13 @@ pub(in crate::app) fn show(
                             for section in column {
                                 section_rows(ui, section, groups, offered);
                             }
+                            ui.add_space(space::S);
+                            ui.separator();
+                            ui.add_space(space::S);
                             if tools {
-                                ui.add_space(space::S);
-                                ui.separator();
-                                ui.add_space(space::S);
                                 section_rows(ui, &SettingGroup::TOOLS, groups, offered);
+                            } else if offered.offers(SettingGroup::Masking) {
+                                masking_rows(ui, groups, masks);
                             }
                         });
                     });
@@ -168,7 +217,7 @@ fn section_rows(
     if all.is_empty() {
         return;
     }
-    let name_inset = check_row(ui, 0., section.title, &all, Tone::STRONG, groups);
+    let name_inset = group_row(ui, 0., (section.title, &all), Tone::STRONG, &[], groups);
     if all.len() > 1 {
         let mut first = true;
         for run in section.runs {
@@ -182,86 +231,276 @@ fn section_rows(
             }
             first = false;
             for group in run {
-                check_row(ui, name_inset, group.label(), &[group], Tone::TEXT, groups);
+                group_row(
+                    ui,
+                    name_inset,
+                    (group.label(), &[group]),
+                    Tone::TEXT,
+                    &[],
+                    groups,
+                );
             }
         }
     }
     ui.add_space(space::S);
 }
 
-/// One row: a checkbox `inset` from the left, which checks or clears all of
-/// `of`, and its name, which does the same when clicked. The name is in `tone`
-/// while any of `of` is checked and dimmed while none is. Returns how far the
-/// name is from the row's left edge, less the space a checkbox leaves before
-/// its box, for the rows under it to put their boxes under the name.
+/// Masking's section: its own row, which takes every mask in or none, and
+/// under it the photo's masks, each its own row; or, with none on the photo,
+/// a quiet line saying so. Masks that aren't known show no list.
+fn masking_rows(ui: &mut egui::Ui, groups: &mut GroupSelection, masks: Option<&[MaskRow]>) {
+    let section = &SettingGroup::MASKING;
+    let all: Vec<SettingGroup> = section.groups().collect();
+    let shown = masks.unwrap_or(&[]);
+    let inset = group_row(ui, 0., (section.title, &all), Tone::STRONG, shown, groups);
+    match masks {
+        Some([]) => {
+            let palette = theme::palette(ui.ctx());
+            ui.horizontal(|ui| {
+                ui.set_min_height(size::ROW);
+                ui.add_space(inset + ui.spacing().icon_width + ui.spacing().icon_spacing);
+                ui.label(
+                    egui::RichText::new(NO_MASKS)
+                        .size(text::SMALL)
+                        .color(palette.tone(Tone::SECONDARY)),
+                );
+            });
+        }
+        Some(masks) => {
+            for mask in masks {
+                mask_row(ui, inset, mask, masks, groups);
+            }
+        }
+        None => {}
+    }
+}
+
+/// The masks of `masks` that can go to another photo.
+fn travelling(masks: &[MaskRow]) -> impl Iterator<Item = &MaskRow> {
+    masks.iter().filter(|m| m.travels)
+}
+
+/// A row named `name` checking or clearing all of `of`, as [`check_row`]
+/// draws it. Masking, or a section holding it, is partly checked while some
+/// of `masks` are left out; checking it takes them all in again.
+fn group_row(
+    ui: &mut egui::Ui,
+    inset: f32,
+    (name, of): (&str, &[SettingGroup]),
+    tone: Tone,
+    masks: &[MaskRow],
+    groups: &mut GroupSelection,
+) -> f32 {
+    let chosen = of.iter().filter(|g| groups.contains(**g)).count();
+    // Names left out of other photos' masks stay in the choice, for when
+    // the source has such a mask again: only the masks shown count.
+    let masks_partly = of.contains(&SettingGroup::Masking)
+        && groups.contains(SettingGroup::Masking)
+        && travelling(masks).any(|m| !groups.masks().includes(&m.name));
+    let state = if chosen == of.len() && !masks_partly {
+        Check::On
+    } else if chosen > 0 {
+        Check::Partly
+    } else {
+        Check::Off
+    };
+    let row = Row {
+        name,
+        kind: None,
+        note: None,
+        tone,
+        state,
+        enabled: true,
+    };
+    let (set, name_inset) = check_row(ui, inset, row);
+    if let Some(on) = set {
+        let inclusion = if on {
+            GroupInclusion::Included
+        } else {
+            GroupInclusion::Excluded
+        };
+        for group in of {
+            groups.set(*group, inclusion);
+        }
+        if of.contains(&SettingGroup::Masking) {
+            // Checked or cleared whole, Masking takes every mask in again.
+            *groups.masks_mut() = Default::default();
+        }
+    }
+    name_inset
+}
+
+/// A mask's row under Masking: its checkbox leaves it out of Masking or takes
+/// it in. Checking one while Masking is off turns Masking on for that mask
+/// alone; clearing the last turns Masking off. A mask that can't go to
+/// another photo is dimmed, can't be checked, and says why.
+fn mask_row(
+    ui: &mut egui::Ui,
+    inset: f32,
+    mask: &MaskRow,
+    masks: &[MaskRow],
+    groups: &mut GroupSelection,
+) {
+    let masking = groups.contains(SettingGroup::Masking);
+    let on = mask.travels && masking && groups.masks().includes(&mask.name);
+    let row = Row {
+        name: &mask.name,
+        kind: Some(mask.kind),
+        note: (!mask.travels).then_some(STAYS),
+        tone: Tone::TEXT,
+        state: if on { Check::On } else { Check::Off },
+        enabled: mask.travels,
+    };
+    let (set, _) = check_row(ui, inset, row);
+    let Some(on) = set else {
+        return;
+    };
+    let choice = groups.masks_mut();
+    if !masking {
+        // This mask alone.
+        for other in travelling(masks) {
+            choice.set(&other.name, other.name == mask.name);
+        }
+        groups.set(SettingGroup::Masking, GroupInclusion::Included);
+        return;
+    }
+    choice.set(&mask.name, on);
+    if travelling(masks).all(|m| !groups.masks().includes(&m.name)) {
+        groups.set(SettingGroup::Masking, GroupInclusion::Excluded);
+        *groups.masks_mut() = Default::default();
+    }
+}
+
+/// Whether a row's checkbox is checked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    On,
+    Partly,
+    Off,
+}
+
+/// What a row shows.
+struct Row<'a> {
+    name: &'a str,
+    /// A mask's row: its kind's icon, before the name; `Some(None)` keeps the
+    /// icon's room for a mask with no parts.
+    kind: Option<Option<Kind>>,
+    /// Said after the name, quieter.
+    note: Option<&'a str>,
+    /// The name's tone while the row is checked.
+    tone: Tone,
+    state: Check,
+    enabled: bool,
+}
+
+/// One row: a checkbox `inset` from the left and its name, which checks or
+/// clears it too when clicked. The name is in the row's tone while it is
+/// checked, wholly or partly, and dimmed while it isn't. Returns what a click
+/// asked for (checked or not), and how far the name is from the row's left
+/// edge, less the space a checkbox leaves before its box, for the rows under
+/// it to put their boxes under the name.
 ///
 /// The checkbox has no label of its own: egui's labelled checkbox insets its
 /// box, which would put the settings' boxes a few points off their panel's
 /// name.
-fn check_row(
-    ui: &mut egui::Ui,
-    inset: f32,
-    name: &str,
-    of: &[SettingGroup],
-    tone: Tone,
-    groups: &mut GroupSelection,
-) -> f32 {
+fn check_row(ui: &mut egui::Ui, inset: f32, row: Row<'_>) -> (Option<bool>, f32) {
     let palette = theme::palette(ui.ctx());
-    let chosen = of.iter().filter(|g| groups.contains(**g)).count();
-    let mut checked = chosen == of.len();
-    let partly = chosen > 0 && !checked;
+    let mut checked = row.state == Check::On;
+    let partly = row.state == Check::Partly;
     let left = ui.cursor().left();
     let mut name_inset = 0.;
+    let mut set = None;
     ui.horizontal(|ui| {
         ui.set_min_height(size::ROW);
         // Gaps are spelt out, so the rows under this one can put their boxes
         // exactly under its name.
         ui.spacing_mut().item_spacing.x = 0.;
         ui.add_space(inset);
-        let enabled = ui.is_enabled();
-        let checkbox = ui.add(egui::Checkbox::without_text(&mut checked).indeterminate(partly));
+        let enabled = ui.is_enabled() && row.enabled;
+        let checkbox = ui.add_enabled(
+            enabled,
+            egui::Checkbox::without_text(&mut checked).indeterminate(partly),
+        );
+        let name = row.name;
         checkbox.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, checked, name)
+            let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Checkbox, enabled, name);
+            // No state is egui's mixed one, as the box draws it.
+            info.selected = (!partly).then_some(checked);
+            info
         });
         ui.add_space(ui.spacing().icon_spacing);
-        let (rect, label) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), size::ROW),
-            egui::Sense::click(),
-        );
+        let sense = if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        };
+        let (rect, label) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), size::ROW), sense);
         // A checkbox without a label draws its box in the middle of its rect.
         let drawn = checkbox.rect.center().x - ui.spacing().icon_width / 2.;
         name_inset = rect.left() - left - (drawn - checkbox.rect.left());
-        let label = label.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let set = if label.clicked() {
-            Some(chosen != of.len())
+        let label = if enabled {
+            label.on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else {
+            label
+        };
+        set = if label.clicked() {
+            Some(row.state != Check::On)
         } else {
             checkbox.changed().then_some(checked)
         };
-        if let Some(on) = set {
-            let inclusion = if on {
-                GroupInclusion::Included
-            } else {
-                GroupInclusion::Excluded
-            };
-            for group in of {
-                groups.set(*group, inclusion);
-            }
-        }
-        let any = of.iter().any(|g| groups.contains(*g));
-        let tone = if label.hovered() {
+        let shown = set.unwrap_or(row.state != Check::Off);
+        let tone = if !enabled {
+            Tone::FAINT
+        } else if label.hovered() {
             Tone::STRONG
-        } else if any {
-            tone
+        } else if shown {
+            row.tone
         } else {
             Tone::MUTED
         };
         let painter = ui.painter_at(rect);
-        let body = egui::TextStyle::Body.resolve(ui.style());
-        let galley = painter.layout_no_wrap(name.to_string(), body, palette.tone(tone));
-        let at = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.);
-        painter.galley(at, galley, palette.tone(tone));
+        let ink = palette.tone(tone);
+        let mut x = rect.left();
+        if let Some(kind) = row.kind {
+            if let Some(kind) = kind {
+                kind_icon_colored(
+                    &painter,
+                    egui::pos2(x + ICON / 2. - 2., rect.center().y),
+                    kind,
+                    ink,
+                );
+            }
+            x += ICON;
+        }
+        let note = row.note.map(|note| {
+            painter.layout_no_wrap(
+                note.to_string(),
+                egui::FontId::proportional(text::SMALL),
+                palette.tone(Tone::SECONDARY),
+            )
+        });
+        let room = rect.right() - x - note.as_ref().map_or(0., |n| n.size().x + space::S);
+        // One line, cut with an ellipsis: a long mask name mustn't push the
+        // rows apart. Cut, it shows whole on hover.
+        let mut job = egui::text::LayoutJob::single_section(
+            name.to_string(),
+            egui::TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), ink),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(0.));
+        let galley = painter.layout_job(job);
+        if galley.elided {
+            label.on_hover_text(name);
+        }
+        let at = egui::pos2(x, rect.center().y - galley.size().y / 2.);
+        let width = galley.size().x;
+        painter.galley(at, galley, ink);
+        if let Some(note) = note {
+            let at = egui::pos2(x + width + space::S, rect.center().y - note.size().y / 2.);
+            painter.galley(at, note, palette.tone(Tone::SECONDARY));
+        }
     });
-    name_inset
+    (set, name_inset)
 }
 
 /// Shades the bottom of the list into `fill`, to show it scrolls on.

@@ -245,15 +245,6 @@ pub struct LibraryCore {
     /// Photos Auto Sync would write the open photo's next edit to, as
     /// [`Self::set_edits_linked`] last gave them.
     edits_linked: HashSet<PhotoId>,
-    /// Counts the changes to stored edits this Library has heard of, so the
-    /// editor can tell whether photos changed since a moment it remembers
-    /// ([`Self::edits_unchanged_since`]).
-    edits_revision: u64,
-    /// Each photo's last change, by [`Self::edits_revision`].
-    edit_revisions: HashMap<PhotoId, u64>,
-    /// When the whole catalog was last read again, which any edit may have
-    /// changed in.
-    edits_reread_at: u64,
 }
 
 /// Maximum visible photos scanned for startup priority directories before the
@@ -364,9 +355,6 @@ impl LibraryCore {
             initial_check_started: false,
             edits_coming: HashSet::new(),
             edits_linked: HashSet::new(),
-            edits_revision: 0,
-            edit_revisions: HashMap::new(),
-            edits_reread_at: 0,
         };
         s.reloaded();
         // Start with a selection, as Lightroom does, so the side panels are
@@ -697,8 +685,6 @@ impl LibraryCore {
     }
     /// Brings what the Library shows in step with a catalog just read.
     pub fn reloaded(&mut self) {
-        self.edits_revision += 1;
-        self.edits_reread_at = self.edits_revision;
         self.cell_info.clear();
         self.filter_badges_cache.borrow_mut().1.clear();
         *self.filter_usage_counts_cache.borrow_mut() = None;
@@ -1263,10 +1249,6 @@ impl LibraryCore {
     /// them, so smart collections see them. Autosave calls this alone; the
     /// others through [`Self::edits_changed`].
     pub fn edits_written(&mut self, ids: &[PhotoId]) {
-        self.edits_revision += 1;
-        for id in ids {
-            self.edit_revisions.insert(*id, self.edits_revision);
-        }
         self.session.note_external_change(ids.iter().copied());
         let mut badges = self.filter_badges_cache.borrow_mut();
         for id in ids {
@@ -1284,22 +1266,6 @@ impl LibraryCore {
         }
         // Edit Time order reads when each photo was last edited.
         self.resort_in_place(|l| l.sort_keys = None);
-    }
-    /// The latest change to stored edits, to compare later with
-    /// [`Self::edits_unchanged_since`].
-    pub fn edits_revision(&self) -> u64 {
-        self.edits_revision
-    }
-    /// Whether no stored edit of `ids` has changed since `revision`, as far as
-    /// this Library has heard; after the catalog is read again, none is taken
-    /// to be unchanged.
-    pub fn edits_unchanged_since(
-        &self,
-        mut ids: impl Iterator<Item = PhotoId>,
-        revision: u64,
-    ) -> bool {
-        self.edits_reread_at <= revision
-            && ids.all(|id| self.edit_revisions.get(&id).is_none_or(|r| *r <= revision))
     }
     /// The photos the editor is about to write an edit to, replacing the last.
     pub fn set_edits_coming(&mut self, ids: HashSet<PhotoId>) {

@@ -611,6 +611,9 @@ impl Editor {
         // Slider Keys took its keys in `raw_input_hook`; a step ends first.
         self.slider_keys();
         if !modal {
+            // Sync Scope is a popover of its own, not an egui popup: like a
+            // menu, it takes Escape before the lights, the chrome and a tool.
+            self.sync_scope_escape(&ctx);
             // Escape turns the lights back on, then leaves the whole-window
             // mode, as it does in Lightroom. It is taken here, before the
             // Library's views and Develop's tools, so they keep it while the
@@ -824,6 +827,7 @@ impl Editor {
             }
         }
         self.remove_copy_window(&ctx);
+        self.delete_synced_mask_window(&ctx);
         self.remove_folder_window(&ctx);
         self.catalog_exported_window(&ctx);
         self.folder_sync_window(&ctx);
@@ -2241,7 +2245,6 @@ impl Editor {
                 let mut anchor = None;
                 if self.core.library.is_some() {
                     let pasted = self.paste_target_count();
-                    let applied = self.sync_applied();
                     let can_paste = self.core.clipboard.is_some() && pasted > 0;
                     egui::Panel::bottom("library-sync")
                         .frame(egui::Frame::new().inner_margin(design::margin(0., space::M)))
@@ -2249,30 +2252,19 @@ impl Editor {
                         .show(ui, |ui| {
                             let layout = egui::Layout::right_to_left(egui::Align::Center);
                             ui.with_layout(layout, |ui| {
-                                // Quiet once applied, as Sync Now in it is.
-                                let button = if applied {
-                                    crate::app::ui::widgets::secondary_action_button(
-                                        ui,
-                                        "Sync Settings…",
-                                        true,
-                                    )
-                                } else {
-                                    crate::app::ui::widgets::action_button(
-                                        ui,
-                                        "Sync Settings…",
-                                        None,
-                                        true,
-                                    )
-                                }
+                                let button = crate::app::ui::widgets::action_button(
+                                    ui,
+                                    "Sync Settings…",
+                                    None,
+                                    true,
+                                )
                                 .on_hover_text(sync_hover());
                                 sync = button.clicked();
                                 anchor = Some(button.rect);
-                                let label = match pasted {
-                                    0 | 1 => "Paste".to_string(),
-                                    n => format!("Paste to {n}"),
-                                };
+                                // How many photos it writes is in its hover
+                                // tip, beside the selection's own count.
                                 paste = crate::app::ui::widgets::secondary_action_button(
-                                    ui, &label, can_paste,
+                                    ui, "Paste", can_paste,
                                 )
                                 .on_hover_text(paste_hover(self.core.clipboard.is_some(), pasted))
                                 .clicked();
@@ -2826,12 +2818,15 @@ impl Editor {
     /// The Library's filmstrip, the same panel as in the Library, with the
     /// photo open here highlighted.
     fn filmstrip(&mut self, ui: &mut egui::Ui) {
+        let sync_targets = self.sync_target_count();
+        let sync_blocked = self.sync_now_blocked(sync_targets, &self.sync_groups());
         let buttons = crate::app::develop::settings_transfer::TransferButtons {
             can_copy: !self.core.activity.is_busy(),
             can_paste: self.core.clipboard.is_some(),
             paste_targets: self.paste_target_count(),
             auto_sync: self.core.session.auto_sync,
-            targets: self.auto_sync_target_count(),
+            sync_targets,
+            sync_blocked,
             scope_open: self.sync_scope.open,
             syncing: self.auto_sync_slow(),
         };
@@ -3768,7 +3763,8 @@ fn paste_hover(copied: bool, targets: usize) -> String {
     match (copied, targets) {
         (false, _) => "Copy settings in Develop first".into(),
         (true, 0) => "Select the photos to paste to".into(),
-        (true, _) => format!("Paste settings · {keys}"),
+        (true, 1) => format!("Paste settings · {keys}"),
+        (true, n) => format!("Paste settings to {n} photos · {keys}"),
     }
 }
 /// The Library's Sync Settings… button's hover text: its keys.

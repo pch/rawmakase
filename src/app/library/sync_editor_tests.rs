@@ -135,6 +135,7 @@ fn a_synced_photo_open_in_develop_opens_again() -> anyhow::Result<()> {
         synced: vec![synced(id)],
         failed: Vec::new(),
         notes: Vec::new(),
+        masks: Default::default(),
         cancelled: false,
     };
     let settled = || {
@@ -248,6 +249,7 @@ fn syncs_their_undo_and_batches_tell_the_session() -> anyhow::Result<()> {
         }],
         failed: Vec::new(),
         notes: Vec::new(),
+        masks: Default::default(),
         cancelled,
     };
     let revision = |e: &Editor| e.core.library.as_ref().unwrap().session.query_revision();

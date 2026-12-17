@@ -6,7 +6,9 @@ will write and where.
 **Status:** Stage 1 is implemented on `claude/sync-thumbnail-refresh`. Where
 trying it changed a decision, the section says what changed and why
 (**Changed in implementation**). Stage 2 is implemented too, with Copy Settings
-and New Develop Preset moved to the same list (§3F); Later is not started.
+and New Develop Preset moved to the same list (§3F). Stage 3, syncing masks
+by name (§4), is implemented but for running a model for other photos (§4E)
+and the summary before the click (§4F); Later is not started.
 
 ---
 
@@ -67,6 +69,40 @@ Use the split button pattern already used for Before/After.
 - **Arrow: opens the Sync Scope popover,** whether Auto Sync is on or off.
 - **⌘⇧S opens the popover,** matching Lightroom's Sync… habit.
 
+**Changed after review:** syncing took two clicks, the arrow and then Sync Now
+in the popover, and the button's main part only switched a mode. The bar is now
+`Copy… | Paste | Sync ^` and an **Auto Sync** switch beside it:
+
+- **Sync, the main part, syncs at once:** the whole scope to the other
+  selected photos, with no dialog, one Undo step and a note, as Sync Now did.
+  It is off with no other photo selected, saying why in its hover tip, beside
+  the bar's "1 of 58 photos selected".
+- **Labels don't change with the selection.** `Sync to 5`, `Paste to 5` and
+  `Synced to 5` were tried. A label that changed with the selection moved
+  everything after it, and `Synced to 5` read as a state on a button whose
+  click still syncs. Lightroom's Sync… and Paste keep their labels too. How
+  many photos each writes is in its hover tip, and the bar already counts the
+  selection beside them. "In sync" went with it, from the Library's Sync
+  Settings… and the popover too.
+- **Sync stays useful with Auto Sync on.** Auto Sync sends only what each edit
+  changes, from when it is turned on, and nothing when the selection changes.
+  Sync brings photos selected later, or edits made before Auto Sync was on, in
+  line with the open photo.
+- **The arrow opens Sync Scope,** which then only sets the scope: joined to
+  the split button, it has no Sync Now, as Sync sits beside the arrow.
+- **With nothing to open above** (Develop's filmstrip hidden, or its bar too
+  short for the buttons), ⌘⇧S opens the popover in the middle of the window,
+  with Sync Now. It used to take the window's middle as its left edge.
+- **The Auto Sync switch** is the shared panel switch with its label; a click on
+  either turns it. The status light and the `· 5` on the button are gone: the
+  switch shows the mode, and the underlined thumbnails (§2C) show where it
+  writes.
+- **The popover is joined to the split button,** which reads as its tab while
+  it is open: the button takes the popover's fill and outline, square at the
+  top, with no line or shadow between them and a square corner over the
+  button. Before, a shadow fell between the two and the button's rounded top
+  corners showed under the popover's edge, so it looked detached.
+
 ### B. Sync Scope popover (replaces the Synchronize Settings dialog)
 
 - Anchored above the bar, with no dimmed backdrop, so the photo stays in view.
@@ -84,20 +120,14 @@ Use the split button pattern already used for Before/After.
   as Crop, Spot Removal and Masks.
 - **Changes are saved as you make them; there's no Cancel.** Clicking outside
   or Escape closes the popover and keeps the changes.
-- **Footer:** a plain **`Sync Now · 5`** button, on the side nearest the
-  control that opened it (bottom left in Develop, under the arrow; bottom right
-  from the Library's Sync Settings…). It applies the whole scope once, closes
-  the popover and shows a note (Undo is one step). It's disabled with a short
-  reason beside it: "Select other photos to sync to", "Check a setting to sync"
-  or "Wait for the current batch to finish".
-- **Quiet once synced:** after Sync Now has written every photo, "In sync"
-  shows beside it, and the Library's Sync Settings… loses its accent. The note
-  goes and the accent comes back once the open photo's edit, the scope, the
-  selection, or a saved edit of the source or a target changes (an edit, Undo, the catalog read again). Only
-  what Sync Now wrote is remembered: comparing every photo's settings would
-  mean decoding the unedited ones, so photos that already match without having
-  been synced still show it as active. It stays enabled, as photos can change
-  where the app can't tell.
+- **Footer (only where Sync isn't beside it, see §2A):** a plain
+  **`Sync Now`** button, on the side nearest the control that opened it
+  (bottom right from the Library's Sync Settings…, and in the middle of the
+  window). It applies the whole scope once, closes the popover and shows a
+  note (Undo is one step). It's disabled with a short reason beside it:
+  "Select other photos to sync to", "Check a setting to sync" or "Wait for the
+  current batch to finish".
+- ~~**Quiet once synced**~~: built, then dropped after review (§2A).
 - **Empty scope:** Auto Sync can't be turned on, and says why.
 - **The default scope** is Paste's default without Crop. It has not been checked
   against Lightroom's Synchronize Settings default yet.
@@ -137,7 +167,8 @@ partly-checked parents). Redesigning the contents is Stage 2.
   photos a batch is writing, so there are two states: linked (will be written)
   and writing.
 - **Status:** the button's count (`Auto Sync · 5`) replaces the note that
-  disappeared.
+  disappeared. (Since §2A's change after review, Sync's count says how many
+  photos it writes, and the switch shows whether Auto Sync is on.)
 
 **Changed in implementation:**
 
@@ -188,7 +219,8 @@ Classic.
 - **Paste carries everything Copy chose.** The sync scope doesn't filter it a
   second time. That also removes today's partial Paste with Auto Sync on.
 - **The label shows how many photos it writes** (`Paste to 5`), so selecting
-  photos only to compare them doesn't paste to them by surprise.
+  photos only to compare them doesn't paste to them by surprise. (Dropped
+  after review: the count is in its hover tip, see §2A.)
 - **One Undo step** takes back the whole Paste.
 - **The Library gains Paste,** applied to the selection, with ⌘⇧V. It sits
   beside Sync Settings… at the foot of the right panel, as a secondary button so
@@ -343,8 +375,8 @@ the footer with Sync Now stays in view, as in Stage 1.
   `GroupSelection::sync_default` and is disabled while the scope already is
   the default. Check All is dropped: it would check the Tools too, and the
   Tools heading's own checkbox does that when it's meant.
-- **Footer:** unchanged from Stage 1 (`Sync Now · 5` nearest the control that
-  opened it, the reason beside it when it can't run, "In sync" once applied).
+- **Footer:** unchanged from Stage 1 (`Sync Now` nearest the control that
+  opened it, the reason beside it when it can't run).
 
 ### F. Copy Settings and New Develop Preset
 
@@ -420,8 +452,8 @@ this stage, once the panel layout had settled for Sync.
   show what's left out.
 - **Rows are 20 pt,** the design system's list row, not 22 pt: at 22 pt the
   left column ran a row past the list at 1100×820.
-- **The Tools keep Lightroom's label Masking,** not Masks, as every setting's
-  label does.
+- **The masks' section is headed Masks,** not Lightroom's Masking, as it
+  is a list of masks rather than one setting.
 - **Default is off while the scope is the default,** and Check None while it
   is empty, so neither looks like it would change something.
 - **Every row is drawn the same way,** a checkbox without a label and the name
@@ -436,7 +468,258 @@ this stage, once the panel layout had settled for Sync.
 - **Search or a filter box.** With folded panels the list is short enough to
   scan.
 
-## 4. Later
+## 4. Stage 3: masks by name
+
+**Status:** implemented on `sync-plan-masks`, but for §E (running a model for
+other photos) and the part of §F that says what will happen before the click.
+See **Changed in implementation** at the end of this section.
+
+The common case is one mask shared by a set of photos: a Radial Gradient that
+darkens the edges, copied to every photo of a shoot. Later it's made less dark
+and synced again, and every photo's copy should change with it, not gain a
+second one. That should take no more than checking the mask and clicking Sync
+Now, with no prompt and no extra controls.
+
+### What happens today
+
+- **Masking is all or nothing.** `SettingGroup::copy` replaces the target's
+  whole mask list with the source's.
+- **Masks made by a model never travel.** `transfer` drops the source's
+  Subject, Sky, Background and Object masks, keeps the target's, and notes
+  "Masks made from a selection stay on their photo". Presets refuse them.
+- **Regenerate works on the open photo only.** Running a model for photos that
+  aren't open is the "adaptive cross-photo regeneration" that
+  [subject-and-background-masks.md](subject-and-background-masks.md) left for
+  later.
+- **A mask has no identity outside its edit session.** `MaskId` is never
+  saved, so masks on two photos can only be matched by what's saved.
+- **Brushes and gradients are saved without a name.** "Mask 2" is only how
+  the list shows an unnamed mask, from its place in the list
+  (`MaskGroup::display_name`), so it changes when an earlier mask is deleted.
+  Masks made by a model are saved with a name (Subject, Sky).
+- **Brushes and gradients aren't pixels.** They're stored as strokes and
+  positions in image space: the camera's uncropped frame, before crop,
+  straighten and Transform. A copy lands in the same place relative to that
+  frame, not to the crop.
+
+### A. Match by name
+
+A source mask matches the target mask with the same name, whatever it's made
+of. Keeping names apart is the user's to do; the footer shows every mask a
+sync will replace before it runs (§F), and Undo takes the whole sync back.
+
+- **A match is replaced in place,** keeping its place in the target's list.
+- **No match: the mask is added** at the end of the target's list.
+- **Repeated names:** the first mask of that name on the target is the match.
+  It's an edge case and gets no note. A target mask one source mask replaced
+  isn't matched again: a source's second mask of the name goes to the
+  target's second, or is added, and a new mask made under a renamed mask's
+  old name is added rather than taking its place.
+- **The target's other masks are never deleted** by Sync Now or Paste.
+- **The 16-mask limit:** masks that don't fit are left off, with a note.
+- **No "override existing" switch.** Updating what's already there is the
+  common case (make the vignette lighter and sync it again), so a switch would
+  have to start on and would only matter for a clash, which the footer already
+  shows.
+
+**Changed while planning:** matching by name *and* kind (the kinds of all a
+mask's components) was dropped. A "Background" on one photo that later gained
+a subtracted brush would no longer match the others, so it couldn't be
+updated. Matching only the first component's kind was considered too; it's a
+rule people would have to learn to understand why a mask didn't update.
+
+### B. New masks are named by their kind
+
+A new Brush, Linear or Radial Gradient, Color Range or Luminance Range mask is
+saved with a name from its kind (`MaskShape::kind`), numbered when the photo
+already has one of that name: "Radial Gradient", "Radial Gradient 2",
+"Brush". Masks made by a model are named already. The name is saved like one
+the user typed, so it never changes by itself: deleting an earlier mask or
+adding components doesn't rename it. Rename changes it as before.
+
+- **The common case needs no naming:** a new vignette is "Radial Gradient" on
+  every photo, so syncing it again updates it. A clash needs two unrelated
+  masks of one kind that both kept their default name, and syncing a Radial
+  Gradient over the target's Radial Gradient is most likely what was meant.
+- **Lightroom reads the name** from XMP (`CorrectionName`) as it reads a name
+  the user typed, so the mask shows as "Radial Gradient" there, not "Mask 1".
+- **Masks saved unnamed by earlier releases** aren't renamed when they're read,
+  which would change edits nobody touched. They show, and match, by the same
+  kind-based name worked out when needed, numbered among the photo's unnamed
+  masks of that kind, in place of today's "Mask 2". Only for these can the
+  name still shift, when an earlier unnamed mask of the same kind is deleted.
+  A copy that Sync writes to another photo saves the name it matched by.
+
+**Changed while planning:** showing every unnamed mask by a worked-out name,
+with nothing saved, was considered first. Its names could change under the
+user, so a sync after deleting a mask could replace a different mask than
+the one meant. Saving the name when the mask is made keeps it fixed.
+
+### C. What travels, by kind
+
+| Kind | On another photo |
+|---|---|
+| Brush | Copied as it is, when the two photos' frames have the same shape (aspect ratio and orientation). Otherwise left off, with a note: a stroke drawn around one photo's subject means nothing on a frame of another shape. |
+| Linear and Radial Gradient | Copied as they are, whatever the frame's shape. A centred vignette works on any photo. |
+| Color Range, Luminance Range | Copied as they are. They already select from the target's own pixels. |
+| Subject, Sky, Background | Made again on the target with the same generator, keeping the component's operation and inversion (§E). |
+| Object, and generators that need clicks | Stay on their photo, with a note. The clicks and boxes aren't saved, and wouldn't point at the same thing on another photo. A mask with any such component stays whole, and its match on the target is left as it is. |
+
+### D. Update, don't duplicate
+
+There is no separate "adjustment only" or "replace or update" choice. What
+goes is worked out from what was done:
+
+- **Sync Now and Paste send the whole mask:** its components and its
+  adjustment, name, Amount, inversion, visibility and filters. They're the
+  explicit "make these match".
+- **Auto Sync sends what changed in each mask,** as it already sends only the
+  groups an edit changed. Dragging the vignette's Exposure sends its sliders;
+  the targets keep their own gradient positions, including any moved by hand.
+  Moving the gradient sends its shape too. As only settings go, a brushed
+  mask's slider reaches a frame of another shape, keeping the target's own
+  strokes; a mask with an Object part still stays. Of two source masks of
+  one name, only the one changed goes.
+- **A model's components reuse the target's selection.** When the match on
+  the target has a component made by the same generator, the copy keeps that
+  component's selection, so re-syncing a Sky's adjustment never runs Sky again.
+  A source "Background" with a brush subtracted, synced over a target's
+  "Background", keeps the target's own Background selection and gains the
+  brush. A model runs only for a component the target's match has nothing to
+  reuse for.
+
+### E. Masks made by a model run again on the target
+
+- **In the background, per photo,** through the AI masks extension, with the
+  target's own input rendered as for Select Subject on the open photo. The
+  filmstrip marks the photos while they run, with Stage 1's updating line.
+- **Inputs are captured once** when the sync starts; a result for an edit that
+  has changed since (an Undo, a later sync, the photo deleted) is dropped.
+- **A failure** ("No sky found") leaves that photo without the mask, never
+  with a half-written edit, and marks it in the filmstrip until it's opened.
+- **Auto Sync never runs a model.** Adding a Sky on the open photo with Auto
+  Sync on reaches the other photos at the next Sync Now.
+
+### F. Say what won't apply, before the click
+
+The Sync Scope footer says what Sync Now will do, under the button, before
+it's clicked, in place of a confirmation prompt:
+
+`Replaces Radial Gradient on 3 photos, adds it to 2. Brush left off 1 photo (different shape).`
+
+The notes `transfer` already returns (AI Denoise on rendered files, white
+balance between RAW and rendered) appear today only after the write. The same
+line can show them beforehand, for every setting, not only masks. Paste shows
+the same summary in its note once applied.
+
+### G. The list
+
+- **Masking opens to one row per mask** of the open photo, indented under it
+  in the Tools section of the shared list (`group_checklist`), each with its
+  name and the kind icon the Masking panel uses. Each has its own checkbox;
+  Masking is partly checked when only some are.
+- **Masks that can't travel** (Object) show dimmed, unchecked and disabled,
+  with "Stays on its photo" beside them.
+- **Sync Scope remembers the masks left out by name,** so a new mask on the
+  open photo is included as soon as Masking is checked. Copy Settings chooses
+  from the source photo's masks for that one copy.
+- **With no masks on the open photo,** Masking is one row, as now.
+
+### H. How it's built
+
+- **The matching and the per-kind rules are model facts,** in
+  `rawmakase-model` beside `transfer`, tested without drawing: matching by
+  name, names by kind for unnamed masks and their numbering, repeated names,
+  reusing a model's selection, the limit, frame shape for brushes, and the
+  notes each gives. The kind-based name for unnamed masks replaces "Mask n"
+  in `MaskGroup::display_name`, so the mask list, History and Sync show one
+  name. New masks take theirs where the Masking tool creates them, as a
+  generator's mask already does.
+- **The per-mask difference for Auto Sync** extends `GroupSelection::changed`:
+  for Masking, which masks changed, and whether their components did.
+- **Running models for other photos** is a new job on the existing task
+  infrastructure, per photo, with cancellation, stale results, worker loss and
+  shutdown covered by tests. It's the largest part and can land last: until
+  then, Subject, Sky and Background are copied only to targets that already
+  have a match, and are otherwise left off with a note.
+- **The saved scope** gains the masks left out, as a field older releases
+  ignore, so a scope saved by them still reads.
+- **Shots:** the list with several masks, one dimmed Object, a long name;
+  the footer's summary with each kind of note.
+
+### Changed in implementation
+
+- **The summary comes after the write, not before the click (§F).** Saying
+  "Replaces Radial Gradient on 3 photos" before Sync Now needs every target's
+  saved edit and its frame (from the file's header), which isn't in memory:
+  it would be a background job of its own, with stale results and
+  cancellation, run while the popover is open. For now each batch's status
+  line sums up what became of the masks over its photos
+  (`MaskTally::sentences`: "Radial Gradient replaced on 3 photos and added to
+  2 · Brush left off 1 photo (different frame shape)"), and warns when one
+  was left off. Paste onto the open photo says the same without counts; Auto
+  Sync says only what it left off, quietly, in the status line.
+- **Models don't run for other photos yet (§E).** As §H allowed, Subject,
+  Sky and Background go only where the target's match has a raster of the
+  same generator to reuse, and are otherwise left off with "(needs Select
+  Sky there)".
+- **Renaming with Auto Sync on renames the matches.** The step's masks are
+  followed by their edit-session identity (`MaskId`), so a rename is seen as
+  one and the targets' mask of the old name takes the new one; joined steps
+  follow a chain of renames back to the name the targets have. This settles
+  that open question.
+- **Deleting a mask Auto Sync carries asks first:** "Delete “Vignette” from
+  the other 2 photos too?", with Cancel, Only This Photo and Delete from All.
+  Silently leaving it on the other photos broke the expectation that every
+  change goes; silently deleting it there would take away what can't be seen
+  from here. Deletes are rare enough to ask. Delete from All marks the step
+  (`MaskChoice::deleting`), and the targets delete their mask of that name
+  first, before any other mask of the batch is added. A mask outside the
+  scope, or deleted with Auto Sync off, goes at once. Sync Now still never
+  deletes.
+- **Creating a mask doesn't ask.** It happens far more often than deleting,
+  and it can be undone without losing anything. The other photos get it, as
+  any change goes, and the status line says so ("Brush 2 added to 2
+  photos"), as it says a mask deleted or left off, but not one replaced.
+- **A brush's frame is compared as displayed:** the camera-oriented frame's
+  width over height, inverted for the user's quarter turns, within 1%. A
+  photo whose size isn't known takes brushes, as before.
+- **Duplicate names the copy from the shown name** ("Radial Gradient copy"),
+  for unnamed masks too, since every new mask now has a saved name.
+- **Renaming a mask to the name it already shows saves nothing,** so
+  double-clicking an old unnamed mask and pressing Return doesn't add a
+  History step.
+- **The scope's choice of masks lives in `GroupSelection`** (`MaskChoice`),
+  skipped when the groups are saved, so `BatchChange` and Auto Sync's joined
+  steps carry it unchanged. Sync Scope saves the left-out names beside the
+  groups (`sync_masks_left_out`); Copy's choice is for one copy and isn't
+  saved. With no masks shown (the Library syncing from a photo not open),
+  Masking is one row and the saved left-out names still apply.
+
+- **Masks is a section of its own, not a row of the Tools (§G).** Its list
+  is the photo's masks, not settings, and under the Tools it pushed them
+  down. It sits apart at the foot of the left column, as the Tools do at the
+  right's, with Detail moved to head the right column to keep the two even.
+  With no masks on the photo it says so.
+
+### Open questions
+
+- **Gradients and crop.** Positions are in the uncropped frame, so a
+  vignette centred on a tight crop lands off-centre on a photo cropped
+  differently. Is copying them as they are good enough, or should a gradient
+  follow the crop? Check what Lightroom does first.
+- **Rotated photos.** An ellipse is stored in the camera's frame, so on a
+  photo turned 90° it turns with it. Fine for a near-circular vignette, wrong
+  for a wide one.
+- **A sync's Undo while models run.** Should the masks they make join the
+  sync's one Undo step as they arrive, or be a step of their own?
+- **Presets.** Subject, Sky and Background could travel in presets the same
+  way, made again on apply, as Lightroom's adaptive presets do.
+- **Lightroom.** Check what Lightroom Classic does with a mask whose name
+  already exists on the target, and whether it asks; and how it names new
+  masks, before settling the kind-based labels.
+
+## 5. Later
 
 - **Mark synced sliders in the inspector, very quietly.** For example, the slider
   handle looks slightly different when Auto Sync will carry its change

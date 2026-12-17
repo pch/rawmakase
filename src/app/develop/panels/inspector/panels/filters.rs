@@ -142,10 +142,9 @@ pub(in crate::app) fn show_mask_filters(
             close_other_groups = true;
         }
     }
-    if header.reset
-        && let Some(m) = r.masks.get_mut(mask_index)
-    {
-        let mask_name = m.display_name(mask_index);
+    if header.reset && mask_index < r.masks.len() {
+        let mask_name = crate::model::masks::display_name(&r.masks, mask_index);
+        let m = &mut r.masks[mask_index];
         m.filters.clear();
         step.name(format!("{mask_name}: Reset Filters"), String::new());
     }

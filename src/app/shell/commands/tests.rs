@@ -324,7 +324,7 @@ fn a_mask_commands_step_names_the_mask_as_the_list_does() {
     }
     let (steps, applied) = e.core.document.edit.history().steps();
     let names: Vec<&str> = steps[..applied].iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["Sky Exposure", "Mask 2 Exposure"]);
+    assert_eq!(names, ["Sky Exposure", "Mask Exposure"]);
 }
 #[test]
 fn black_white_action_matches_existing_treatment_workflow() {

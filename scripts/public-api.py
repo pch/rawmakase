@@ -49,11 +49,15 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # Find Missing Photos (`Action::FindMissingPhotos`,
 # `Availability::is_full_check_running`,
 # `LibraryCore::{find_missing_photos, start_initial_availability,
-# carry_missing_check}`, `AppCore::install_ready_catalog_deferred`), and the
+# carry_missing_check}`, `AppCore::install_ready_catalog_deferred`), the
 # thumbnails marked while a batch writes them (`LibraryCore::{set_edits_coming,
-# edit_pending}`, `BatchProgress::{with_photos, photos}`), which the app reads
-# across the crate boundary.
-APP_ITEM_BUDGET = 4314
+# edit_pending}`, `BatchProgress::{with_photos, photos}`), and Sync Scope with
+# masks (`LibraryCore::{set_edits_linked, edit_linked, edits_linked_any,
+# linked_updating, edits_revision, edits_unchanged_since}`,
+# `Transfer::nothing_checked`, `SyncResult::masks`,
+# `Session::sync_masks_left_out`, `LIBRARY_PASTE`), which the app reads across
+# the crate boundary.
+APP_ITEM_BUDGET = 4325
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (

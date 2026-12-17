@@ -321,6 +321,149 @@ fn one_undo_takes_back_the_step_on_every_photo() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// [`auto_syncing`] with Masking in the scope too, and the open photo's
+/// masks "Vignette" and "Glow" written to the other photos.
+fn syncing_two_masks() -> anyhow::Result<(tempfile::TempDir, Editor, Vec<Photo>)> {
+    let (d, mut e, photos) = auto_syncing()?;
+    let mut chosen = e.sync_groups();
+    chosen.set(SettingGroup::Masking, GroupInclusion::Included);
+    e.set_sync_groups(chosen);
+    let named = |name: &str| crate::model::masks::MaskGroup {
+        name: name.into(),
+        ..shot_masks()[0].clone()
+    };
+    edit(&mut e, |r| r.masks = vec![named("Vignette"), named("Glow")]);
+    settle(&mut e);
+    for target in &photos[1..] {
+        assert_eq!(mask_names(&saved(&e, target)), ["Vignette", "Glow"]);
+    }
+    Ok((d, e, photos))
+}
+
+fn mask_names(recipe: &Recipe) -> Vec<String> {
+    crate::model::masks::display_names(&recipe.masks)
+}
+
+/// A frame of the delete prompt alone, as the window draws it, its controls
+/// for the test to find.
+fn delete_prompt_frame(e: &mut Editor, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
+    let ctx = e.context.clone();
+    ctx.enable_accesskit();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200., 800.),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| e.delete_synced_mask_window(ui.ctx()),
+    );
+    output.textures_delta.clear();
+    output.platform_output.accesskit_update.expect("accesskit")
+}
+
+/// Answers the delete prompt with the button labelled `answer`.
+fn answer_delete_prompt(e: &mut Editor, answer: &str) {
+    // The modal is placed in its first frame; its buttons are where the
+    // second finds them.
+    delete_prompt_frame(e, Vec::new());
+    let tree = delete_prompt_frame(e, Vec::new());
+    let button = labelled(&tree, answer).unwrap_or_else(|| panic!("no {answer} button"));
+    let [down, up] = press_and_release(crate::app::testing::centre(button));
+    delete_prompt_frame(e, down);
+    delete_prompt_frame(e, up);
+    // The step the answer made: recorded, and taken by Auto Sync.
+    panel_frame(e, Vec::new(), FocusedButton::No);
+    settle(e);
+}
+
+/// Deleting a mask Auto Sync carries asks first. Delete from All takes it off
+/// every photo; Only This Photo leaves theirs; Cancel deletes nothing.
+#[test]
+fn deleting_a_synced_mask_asks_whether_the_other_photos_delete_it_too() -> anyhow::Result<()> {
+    let (_d, mut e, photos) = syncing_two_masks()?;
+    e.ask_to_delete_mask(0);
+    let Some(Modal::DeleteSyncedMask(_)) = &e.modal else {
+        panic!("no prompt");
+    };
+    delete_prompt_frame(&mut e, Vec::new());
+    let tree = delete_prompt_frame(&mut e, Vec::new());
+    let labels: Vec<&str> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+    assert!(
+        labels.contains(&"Delete “Vignette” from the other 2 photos too?"),
+        "the prompt names the mask and the photos: {labels:?}"
+    );
+    // Nothing goes until the user answers.
+    assert_eq!(
+        mask_names(e.core.document.edit.recipe()),
+        ["Vignette", "Glow"]
+    );
+
+    answer_delete_prompt(&mut e, "Cancel");
+    assert!(e.modal.is_none());
+    assert_eq!(
+        mask_names(e.core.document.edit.recipe()),
+        ["Vignette", "Glow"]
+    );
+
+    e.ask_to_delete_mask(0);
+    answer_delete_prompt(&mut e, "Delete from All");
+    assert_eq!(mask_names(e.core.document.edit.recipe()), ["Glow"]);
+    for target in &photos[1..] {
+        assert_eq!(mask_names(&saved(&e, target)), ["Glow"]);
+    }
+    assert!(
+        e.core
+            .messages
+            .line()
+            .contains("Vignette deleted from 2 photos"),
+        "{}",
+        e.core.messages.line()
+    );
+
+    e.ask_to_delete_mask(0);
+    answer_delete_prompt(&mut e, "Only This Photo");
+    assert!(e.core.document.edit.recipe().masks.is_empty());
+    for target in &photos[1..] {
+        assert_eq!(mask_names(&saved(&e, target)), ["Glow"]);
+    }
+    Ok(())
+}
+
+/// A mask outside the sync scope, or deleted with Auto Sync off, is deleted
+/// at once: the other photos have nothing to lose.
+#[test]
+fn deleting_a_mask_auto_sync_leaves_alone_asks_nothing() -> anyhow::Result<()> {
+    let (_d, mut e, photos) = syncing_two_masks()?;
+    let mut chosen = e.sync_groups();
+    chosen.masks_mut().set("Vignette", false);
+    e.set_sync_groups(chosen);
+    e.ask_to_delete_mask(0);
+    assert!(e.modal.is_none());
+    assert_eq!(mask_names(e.core.document.edit.recipe()), ["Glow"]);
+    panel_frame(&mut e, Vec::new(), FocusedButton::No);
+    settle(&mut e);
+    assert_eq!(mask_names(&saved(&e, &photos[1])), ["Vignette", "Glow"]);
+
+    e.core.session.auto_sync = false;
+    e.ask_to_delete_mask(0);
+    assert!(e.modal.is_none());
+    assert!(e.core.document.edit.recipe().masks.is_empty());
+    Ok(())
+}
+
+/// A mask Auto Sync adds to the other photos is said in the status line: it
+/// changes them in a way their sliders don't show.
+#[test]
+fn a_mask_auto_sync_adds_is_said() -> anyhow::Result<()> {
+    let (_d, e, _photos) = syncing_two_masks()?;
+    let line = e.core.messages.line();
+    assert!(line.contains("Vignette added to 2 photos"), "{line}");
+    Ok(())
+}
+
 /// Copies `exposure` and `contrast` from the open photo, with Copy choosing
 /// both, and sets the open photo back to none of them.
 fn copy_exposure_and_contrast(e: &mut Editor, exposure: f32, contrast: f32) {
@@ -1295,12 +1438,12 @@ fn click(e: &mut Editor, label: &str) {
     window(e, up);
 }
 
-/// Copy… and Paste; Auto Sync's button only turns Auto Sync on and off, and
-/// writes nothing by itself; its arrow opens Sync Scope, whose Sync Now writes
-/// the other selected photos.
+/// Copy… and Paste; Sync writes the scope to the other selected photos at
+/// once, with nothing to open first; the switch beside it turns Auto Sync
+/// on and off and writes nothing by itself; the arrow opens Sync Scope,
+/// which only sets the scope.
 #[test]
-fn the_filmstrip_bar_copies_pastes_and_turns_auto_sync_and_its_arrow_opens_the_scope()
--> anyhow::Result<()> {
+fn the_filmstrip_bar_copies_pastes_syncs_and_turns_auto_sync() -> anyhow::Result<()> {
     let (_d, mut e, photos) = editor()?;
     e.context.enable_accesskit();
     e.context.all_styles_mut(|s| s.animation_time = 0.);
@@ -1315,8 +1458,9 @@ fn the_filmstrip_bar_copies_pastes_and_turns_auto_sync_and_its_arrow_opens_the_s
     // Nothing copied, and no other photo selected.
     assert!(!disabled(&tree, "Copy…"));
     assert!(disabled(&tree, "Paste"));
-    let button = labelled(&tree, "Auto Sync").expect("Auto Sync's button");
-    assert_eq!(button.role(), egui::accesskit::Role::CheckBox);
+    assert!(disabled(&tree, "Sync"));
+    let switch = labelled(&tree, "Auto Sync").expect("Auto Sync's switch");
+    assert_eq!(switch.role(), egui::accesskit::Role::CheckBox);
     assert!(!disabled(&tree, "Sync Scope"));
 
     click(&mut e, "Copy…");
@@ -1327,33 +1471,101 @@ fn the_filmstrip_bar_copies_pastes_and_turns_auto_sync_and_its_arrow_opens_the_s
 
     let library = e.core.library.as_mut().unwrap();
     library.select_range_to(photos[1].0);
-    // Paste names the photos it writes.
+    // Their labels stay as they are whatever is selected.
     let tree = window(&mut e, Vec::new());
-    assert!(!disabled(&tree, "Paste to 2"));
+    assert!(!disabled(&tree, "Paste"));
+    assert!(!disabled(&tree, "Sync"));
     // On, it writes nothing until an edit is made.
     click(&mut e, "Auto Sync");
     assert!(e.core.session.auto_sync);
     assert!(!e.core.activity.is_syncing() && !e.auto_sync_busy() && e.modal.is_none());
     let tree = window(&mut e, Vec::new());
-    let button = labelled(&tree, "Auto Sync").expect("Auto Sync's button");
-    assert_eq!(button.toggled(), Some(egui::accesskit::Toggled::True));
+    let switch = labelled(&tree, "Auto Sync").expect("Auto Sync's switch");
+    assert_eq!(switch.toggled(), Some(egui::accesskit::Toggled::True));
 
-    // The arrow opens the popover, without a backdrop's modal.
+    // Sync writes at once, with Auto Sync on too, and stays as it is once
+    // written: syncing again is still a click.
+    click(&mut e, "Sync");
+    assert!(e.core.activity.is_syncing() && e.modal.is_none() && !e.sync_scope.open);
+    finish_batch(&mut e);
+    let tree = window(&mut e, Vec::new());
+    assert!(!disabled(&tree, "Sync"));
+
+    // The arrow opens the popover, without a backdrop's modal, and with no
+    // Sync Now of its own: Sync is beside the arrow.
     click(&mut e, "Sync Scope");
     assert!(e.sync_scope.open && e.modal.is_none());
     let tree = window(&mut e, Vec::new());
-    assert!(!disabled(&tree, "Sync Now · 1"));
-    click(&mut e, "Sync Now · 1");
-    assert!(e.core.activity.is_syncing() && !e.sync_scope.open);
-    finish_batch(&mut e);
+    assert!(labelled(&tree, "Sync Now").is_none());
+    assert!(labelled(&tree, "White Clipping").is_some());
     click(&mut e, "Auto Sync");
     assert!(!e.core.session.auto_sync);
     Ok(())
 }
 
+/// Auto Sync sends only the edits made while it is on; Sync, with it on,
+/// still brings a photo selected afterwards in line with the open one.
+#[test]
+fn with_auto_sync_on_sync_catches_up_a_photo_selected_later() -> anyhow::Result<()> {
+    let (_d, mut e, photos) = three_selected()?;
+    e.context.enable_accesskit();
+    e.context.all_styles_mut(|s| s.animation_time = 0.);
+    e.core.session.auto_sync = true;
+    window(&mut e, Vec::new());
+    assert!(!e.auto_sync_busy() && !e.core.activity.is_syncing());
+    assert_eq!(saved(&e, &photos[1]).contrast, 0.3);
+    click(&mut e, "Sync");
+    finish_batch(&mut e);
+    assert_eq!(saved(&e, &photos[1]).contrast, 0.);
+    Ok(())
+}
+
+/// The Auto Sync switch's label turns it too, and sits on the switch's
+/// middle; the popover is joined to Sync's split button: its left edge on
+/// the button's, its bottom on the button's top.
+#[test]
+fn the_switch_label_turns_auto_sync_and_the_popover_joins_its_button() -> anyhow::Result<()> {
+    let (_d, mut e, _photos) = three_selected()?;
+    e.context.enable_accesskit();
+    e.context.all_styles_mut(|s| s.animation_time = 0.);
+    let tree = window(&mut e, Vec::new());
+    let switch = labelled(&tree, "Auto Sync")
+        .and_then(|n| n.bounds())
+        .expect("Auto Sync's switch");
+    let label = egui::pos2(
+        switch.x1 as f32 + 20.,
+        ((switch.y0 + switch.y1) / 2.) as f32,
+    );
+    let [down, up] = press_and_release(label);
+    window(&mut e, down);
+    window(&mut e, up);
+    assert!(e.core.session.auto_sync);
+
+    click(&mut e, "Sync Scope");
+    window(&mut e, Vec::new());
+    let tree = window(&mut e, Vec::new());
+    let sync = labelled(&tree, "Sync")
+        .and_then(|n| n.bounds())
+        .expect("Sync");
+    let popover = e
+        .context
+        .memory(|m| m.area_rect(crate::app::develop::sync_scope::popover_id()))
+        .expect("shown");
+    let stroke = e.context.global_style().visuals.window_stroke().width;
+    assert!(
+        (popover.left() - sync.x0 as f32).abs() < 0.5,
+        "{popover:?} {sync:?}"
+    );
+    assert!(
+        (popover.bottom() - (sync.y0 as f32 + stroke)).abs() < 0.5,
+        "{popover:?} {sync:?}"
+    );
+    Ok(())
+}
+
 /// The popover keeps a change to the scope as it is made, with nothing
-/// written; a click outside closes it and keeps the change; with nothing
-/// else selected, Sync Now is off and says why.
+/// written; a click outside closes it and keeps the change. With nothing
+/// else selected, Sync is off.
 #[test]
 fn the_scope_popover_keeps_changes_and_closes_outside() -> anyhow::Result<()> {
     let (_d, mut e, photos) = editor()?;
@@ -1364,9 +1576,7 @@ fn the_scope_popover_keeps_changes_and_closes_outside() -> anyhow::Result<()> {
     click(&mut e, "Sync Scope");
     assert!(e.sync_scope.open);
     let tree = window(&mut e, Vec::new());
-    let now = labelled(&tree, "Sync Now").expect("Sync Now");
-    assert!(now.is_disabled());
-    assert!(labelled(&tree, "Select other photos to sync to").is_some());
+    assert!(labelled(&tree, "Sync").expect("Sync").is_disabled());
 
     // Named apart from the inspector's Whites slider.
     assert!(e.sync_groups().contains(SettingGroup::Whites));
@@ -1432,11 +1642,13 @@ fn the_scope_checks_whole_panels_and_goes_back_to_the_default() -> anyhow::Resul
     Ok(())
 }
 
-/// In a window too short for the list it scrolls, and Sync Now stays in the
-/// window, below it; a setting's checkbox sits under its panel's, indented.
+/// In a window too short for the list it scrolls, and stays in the window,
+/// with the Library's Sync Now below it; a setting's checkbox sits under its
+/// panel's, indented.
 #[test]
 fn the_scope_scrolls_and_keeps_sync_now_in_view() -> anyhow::Result<()> {
     let (_d, mut e, _photos) = three_selected()?;
+    e.core.module = Module::Library;
     e.context.enable_accesskit();
     e.context.all_styles_mut(|s| s.animation_time = 0.);
     e.open_sync_scope();
@@ -1464,7 +1676,7 @@ fn the_scope_scrolls_and_keeps_sync_now_in_view() -> anyhow::Result<()> {
         let node = labelled(&tree, label).unwrap_or_else(|| panic!("no {label}"));
         node.bounds().expect("drawn")
     };
-    let now = bounds("Sync Now · 2");
+    let now = bounds("Sync Now");
     assert!(now.y1 <= 520., "Sync Now ends at {}", now.y1);
     let popover = e
         .context
@@ -1482,57 +1694,34 @@ fn the_scope_scrolls_and_keeps_sync_now_in_view() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Once Sync Now has written every photo, it goes quiet and says so, until
-/// applying again could change something: the open photo edited, the scope or
-/// the selection changed, or a photo it wrote changed (here, by Undo).
+/// With Develop's filmstrip hidden, Sync Scope opens in the middle of the
+/// window, with Sync Now of its own, which writes the other selected photos.
 #[test]
-fn sync_now_goes_quiet_until_syncing_again_could_change_something() -> anyhow::Result<()> {
+fn with_the_filmstrip_hidden_the_scope_opens_in_the_middle_with_sync_now() -> anyhow::Result<()> {
     let (_d, mut e, photos) = three_selected()?;
     e.context.enable_accesskit();
     e.context.all_styles_mut(|s| s.animation_time = 0.);
-    assert!(!e.sync_applied());
-    e.sync_now();
-    finish_batch(&mut e);
-    window(&mut e, Vec::new());
-    assert!(e.sync_applied(), "{}", e.core.messages.line());
+    e.change_panels(crate::app::shell::panels::PanelChange::Toggle(
+        crate::app::shell::panels::WorkspacePanel::Filmstrip,
+    ));
+    assert!(!e.panel_shown(crate::app::shell::panels::WorkspacePanel::Filmstrip));
     e.open_sync_scope();
-    // A new popover's first frame only measures it.
     window(&mut e, Vec::new());
     let tree = window(&mut e, Vec::new());
+    assert!(labelled(&tree, "Sync").is_none(), "the bar is hidden");
+    let popover = e
+        .context
+        .memory(|m| m.area_rect(crate::app::develop::sync_scope::popover_id()))
+        .expect("shown");
+    let middle = egui::pos2(700., 450.);
     assert!(
-        !labelled(&tree, "Sync Now · 2")
-            .expect("Sync Now")
-            .is_disabled()
+        (popover.center() - middle).length() < 1.,
+        "{popover:?} is not in the middle"
     );
-    assert!(labelled(&tree, "In sync").is_some());
-
-    let scope = e.sync_groups();
-    let mut less = scope.clone();
-    less.set(SettingGroup::Grain, GroupInclusion::Excluded);
-    e.set_sync_groups(less);
-    assert!(!e.sync_applied());
-    e.set_sync_groups(scope);
-    assert!(e.sync_applied());
-
-    select(&mut e, &photos[0], &photos[1]);
-    assert!(!e.sync_applied());
-    select(&mut e, &photos[0], &photos[2]);
-    assert!(e.sync_applied());
-
-    edit(&mut e, |r| r.exposure = 0.7);
-    assert!(!e.sync_applied());
-    edit(&mut e, |r| r.exposure = 0.);
-    assert!(e.sync_applied());
-
-    // Undoing the two edits leaves it applied; undoing the batch changes the
-    // photos it wrote.
-    e.undo();
-    e.undo();
-    assert!(e.sync_applied());
-    e.undo();
-    finish_batch(&mut e);
-    assert!(!e.sync_applied());
     assert_eq!(saved(&e, &photos[1]).contrast, 0.3);
+    click(&mut e, "Sync Now");
+    finish_batch(&mut e);
+    assert_eq!(saved(&e, &photos[1]).contrast, 0.);
     Ok(())
 }
 
@@ -1549,7 +1738,8 @@ fn bar_at(
         can_paste: true,
         paste_targets: 1,
         auto_sync: false,
-        targets: 0,
+        sync_targets: 0,
+        sync_blocked: Some("Select other photos to sync to"),
         scope_open: false,
         syncing: false,
     };
@@ -1613,17 +1803,18 @@ fn a_narrow_bar_drops_the_captions_then_the_labels() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The filmstrip's bar in Develop with the Copy, Paste and Sync buttons: Auto Sync
-/// off and on, wide, and narrow with icons, for `RAWMAKASE_UI_SHOTS`
-/// ([`crate::app::ui::shots`]).
+/// The filmstrip's bar in Develop with Copy, Paste, Sync and the Auto Sync
+/// switch: Auto Sync off; on and writing; with nothing else selected, Sync
+/// off; narrow without captions; and narrow with icons, for
+/// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
 #[test]
 fn shots_of_the_filmstrip_bar_buttons() {
-    for (name, width, auto_sync, syncing) in [
-        ("filmstrip-bar-sync", 1200., false, false),
-        ("filmstrip-bar-auto-sync", 1200., true, true),
-        ("filmstrip-bar-auto-sync-idle", 1200., true, false),
-        ("filmstrip-bar-no-captions", 620., true, false),
-        ("filmstrip-bar-icons", 500., false, false),
+    for (name, width, auto_sync, syncing, targets) in [
+        ("filmstrip-bar-sync", 1200., false, false, 2),
+        ("filmstrip-bar-auto-sync", 1200., true, true, 2),
+        ("filmstrip-bar-alone", 1200., false, false, 0),
+        ("filmstrip-bar-no-captions", 660., true, false, 2),
+        ("filmstrip-bar-icons", 520., false, false, 2),
     ] {
         crate::app::ui::shots::shot(
             name,
@@ -1649,17 +1840,14 @@ fn shots_of_the_filmstrip_bar_buttons() {
                     can_paste: false,
                     paste_targets: 3,
                     auto_sync,
-                    targets: if auto_sync && !name.ends_with("idle") {
-                        2
-                    } else {
-                        0
-                    },
+                    sync_targets: targets,
+                    sync_blocked: (targets == 0).then_some("Select other photos to sync to"),
                     scope_open: false,
                     syncing,
                 };
                 let current = e.core.document.catalog_photo;
                 let mut library = e.library_host().unwrap();
-                if buttons.auto_sync && buttons.targets > 0 {
+                if buttons.auto_sync && buttons.sync_targets > 0 {
                     let others = library.selected_photos().into_iter().skip(1).collect();
                     library.set_edits_linked(others);
                 }
@@ -1679,20 +1867,26 @@ fn shots_of_the_filmstrip_bar_buttons() {
 
 /// The Sync Scope popover above the filmstrip bar, for `RAWMAKASE_UI_SHOTS`
 /// ([`crate::app::ui::shots`]): with photos to sync to and Auto Sync on; with
-/// none, Sync Now off and why; with an empty scope; in a short window, its list
+/// none; with an empty scope; with nothing to open above, in the middle of
+/// the window with Sync Now, and with Sync Now off and why; in a short window, its list
 /// scrolling; with a shared look that keeps White Balance and Exposure per
-/// photo, in a tall window and a short one; everything checked; and from the
-/// Library's Sync Settings…, with no Auto Sync.
+/// photo, in a tall window and a short one; everything checked; from the
+/// Library's Sync Settings…, with no Auto Sync; and with the open photo's
+/// masks under Masking, one left out, one picked with clicks that stays on
+/// its photo and a long name, and with Masking off.
 #[test]
 fn shots_of_the_sync_scope_popover() {
     #[derive(Clone, Copy, PartialEq)]
     enum State {
+        Masks,
+        MasksOff,
         Armed,
         Alone,
         Empty,
         Short,
         Library,
-        Applied,
+        Centred,
+        CentredAlone,
         Look,
         ShortLook,
         All,
@@ -1703,9 +1897,14 @@ fn shots_of_the_sync_scope_popover() {
         ("sync-scope-empty", egui::vec2(1100., 820.), State::Empty),
         ("sync-scope-short", egui::vec2(1100., 480.), State::Short),
         (
-            "sync-scope-applied",
+            "sync-scope-centred",
             egui::vec2(1100., 820.),
-            State::Applied,
+            State::Centred,
+        ),
+        (
+            "sync-scope-centred-alone",
+            egui::vec2(1100., 820.),
+            State::CentredAlone,
         ),
         (
             "sync-scope-library",
@@ -1719,6 +1918,12 @@ fn shots_of_the_sync_scope_popover() {
             State::ShortLook,
         ),
         ("sync-scope-all", egui::vec2(1100., 820.), State::All),
+        ("sync-scope-masks", egui::vec2(1100., 900.), State::Masks),
+        (
+            "sync-scope-masks-off",
+            egui::vec2(1100., 900.),
+            State::MasksOff,
+        ),
     ] {
         crate::app::ui::shots::shot(
             name,
@@ -1728,7 +1933,7 @@ fn shots_of_the_sync_scope_popover() {
                 // The catalog outlives the shot's editor.
                 std::mem::forget(d);
                 library.select(Some(photos[0].0));
-                if state != State::Alone {
+                if !matches!(state, State::Alone | State::CentredAlone) {
                     library.select_range_to(photos[2].0);
                 }
                 e.set_library(library);
@@ -1749,13 +1954,21 @@ fn shots_of_the_sync_scope_popover() {
                     State::All => e.core.session.sync_groups = Some(GroupSelection::all()),
                     _ => {}
                 }
-                if state == State::Applied {
-                    e.assume_applied();
+                if matches!(state, State::Masks | State::MasksOff) {
+                    e.core.document.edit.setup_mut().masks = shot_masks();
+                    let mut scope = GroupSelection::sync_default();
+                    if state == State::Masks {
+                        scope.set(SettingGroup::Masking, GroupInclusion::Included);
+                        scope.masks_mut().set("Sky", false);
+                    }
+                    e.core.session.sync_groups = Some(scope);
                 }
                 e.open_sync_scope();
             },
             move |e, ctx| {
-                if state == State::Library {
+                if matches!(state, State::Centred | State::CentredAlone) {
+                    // The filmstrip hidden: nothing to open above.
+                } else if state == State::Library {
                     // The Library's Sync Settings… at the foot of its right panel.
                     let right = ctx.content_rect().right();
                     let bottom = ctx.content_rect().bottom();
@@ -1769,7 +1982,8 @@ fn shots_of_the_sync_scope_popover() {
                         can_paste: true,
                         paste_targets: e.paste_target_count(),
                         auto_sync: e.core.session.auto_sync,
-                        targets: e.auto_sync_target_count(),
+                        sync_targets: e.sync_target_count(),
+                        sync_blocked: e.sync_now_blocked(e.sync_target_count(), &e.sync_groups()),
                         scope_open: true,
                         syncing: false,
                     };
@@ -1802,15 +2016,96 @@ fn shots_of_the_sync_scope_popover() {
     }
 }
 
-/// The Library with settings copied and two photos selected: Paste to 2 and
+/// The prompt for deleting a mask Auto Sync carries, for `RAWMAKASE_UI_SHOTS`
+/// ([`crate::app::ui::shots`]): to several photos, to one, and of a long name.
+#[test]
+fn shots_of_the_synced_mask_delete_prompt() {
+    for (shot, name, photos) in [
+        ("delete-synced-mask", "Vignette", 4),
+        ("delete-synced-mask-one", "Radial Gradient 2", 1),
+        (
+            "delete-synced-mask-long",
+            "Face and hands of the woman on the left, warmer",
+            12,
+        ),
+    ] {
+        crate::app::ui::shots::shot(
+            shot,
+            egui::Vec2::new(720., 360.),
+            |e, _| {
+                e.onboarding.visible = false;
+                e.modal = Some(Modal::DeleteSyncedMask(
+                    crate::app::develop::tools::mask_tool::SyncedMaskDeletion::for_shot(
+                        name, photos,
+                    ),
+                ));
+            },
+            |e, ctx| e.delete_synced_mask_window(ctx),
+        );
+    }
+}
+
+/// Masks of every kind the Sync Scope's rows show: two named by their kind,
+/// a long name, a Sky, an Object (which stays on its photo) and one saved
+/// unnamed by an earlier release.
+pub(in crate::app) fn shot_masks() -> Vec<crate::model::masks::MaskGroup> {
+    use crate::model::masks::{
+        BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_OBJECT, FEATURE_SKY, MaskComponent,
+        MaskGroup, MaskShape,
+    };
+    let radial = MaskShape::Radial {
+        center: [0.5; 2],
+        radii: [0.4, 0.3],
+        angle: 0.,
+        feather: 0.6,
+    };
+    let raster = |feature: &str| {
+        MaskShape::Bitmap(BitmapMask {
+            id: format!("sha256:{}", "ab".repeat(32)),
+            width: 8,
+            height: 8,
+            sampling: BITMAP_SAMPLING,
+            source: Some(BitmapSource {
+                feature: feature.into(),
+                model: String::new(),
+                input: String::new(),
+            }),
+        })
+    };
+    let mask = |name: &str, shape: MaskShape| MaskGroup {
+        name: name.into(),
+        components: vec![MaskComponent::new(shape)],
+        ..Default::default()
+    };
+    vec![
+        mask("Radial Gradient", radial.clone()),
+        mask(
+            "Face and hands of the woman on the left, warmer",
+            MaskShape::Brush {
+                strokes: Vec::new(),
+            },
+        ),
+        mask("Sky", raster(FEATURE_SKY)),
+        mask("Dog", raster(FEATURE_OBJECT)),
+        mask(
+            "",
+            MaskShape::Linear {
+                from: [0.5, 0.],
+                to: [0.5, 0.4],
+            },
+        ),
+        mask("Radial Gradient 2", radial),
+    ]
+}
+
+/// The Library with settings copied and two photos selected: Paste and
 /// Sync Settings… at the foot of its right panel, for `RAWMAKASE_UI_SHOTS`
 /// ([`crate::app::ui::shots`]); and nothing copied, Paste off.
 #[test]
 fn shots_of_the_library_paste_and_sync_buttons() {
-    for (name, copied, applied) in [
-        ("library-paste-to-selection", true, false),
-        ("library-paste-nothing-copied", false, false),
-        ("library-sync-applied", true, true),
+    for (name, copied) in [
+        ("library-paste-to-selection", true),
+        ("library-paste-nothing-copied", false),
     ] {
         crate::app::ui::shots::shot(
             name,
@@ -1832,9 +2127,6 @@ fn shots_of_the_library_paste_and_sync_buttons() {
                         },
                         groups: GroupSelection::default(),
                     });
-                }
-                if applied {
-                    e.assume_applied();
                 }
             },
             |e, ctx| {
@@ -2217,5 +2509,81 @@ fn a_running_batch_marks_its_photos_until_it_ends() -> anyhow::Result<()> {
     e.core.activity.finish_sync();
     e.mark_edits_coming();
     assert!(!pending(&e, &photos[1]) && !pending(&e, &photos[2]));
+    Ok(())
+}
+
+fn escape() -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: Some(egui::Key::Escape),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// Escape closes Sync Scope first, as it would a menu: the tool open under
+/// it and Lights Out keep it for the next Escape.
+#[test]
+fn escape_closes_the_scope_before_a_tool_or_the_lights() -> anyhow::Result<()> {
+    use crate::app::develop::state::Tool;
+    use crate::app::shell::lights::Lights;
+    let (_d, mut e, _photos) = three_selected()?;
+    e.context.enable_accesskit();
+    e.context.all_styles_mut(|s| s.animation_time = 0.);
+    e.view.set_tool(Tool::Crop);
+    e.open_sync_scope();
+    window(&mut e, Vec::new());
+    window(&mut e, vec![escape()]);
+    assert!(!e.sync_scope.open);
+    assert!(e.view.is(Tool::Crop), "Crop stays open");
+    window(&mut e, vec![escape()]);
+    assert!(!e.view.is(Tool::Crop));
+
+    e.core.lights = Lights::Off;
+    e.open_sync_scope();
+    window(&mut e, Vec::new());
+    window(&mut e, vec![escape()]);
+    assert!(!e.sync_scope.open);
+    assert_eq!(e.core.lights, Lights::Off, "the lights stay out");
+    Ok(())
+}
+
+/// A panel with some of its settings checked says so to a screen reader: its
+/// checkbox is mixed, not unchecked.
+#[test]
+fn a_partly_checked_panel_reads_as_mixed() -> anyhow::Result<()> {
+    use egui::accesskit::Toggled;
+    let (_d, mut e, _photos) = three_selected()?;
+    e.context.enable_accesskit();
+    e.context.all_styles_mut(|s| s.animation_time = 0.);
+    e.open_sync_scope();
+    window(&mut e, Vec::new());
+    let tree = window(&mut e, Vec::new());
+    let basic = scope_checkbox(&tree, "Basic").expect("Basic's checkbox");
+    assert_eq!(basic.toggled(), Some(Toggled::True));
+    click(&mut e, "White Clipping");
+    let tree = window(&mut e, Vec::new());
+    let basic = scope_checkbox(&tree, "Basic").expect("Basic's checkbox");
+    assert_eq!(basic.toggled(), Some(Toggled::Mixed));
+    Ok(())
+}
+
+/// A window opened over Sync Scope closes it, as it would a menu, so
+/// Escape goes to the window and nothing is left open behind it.
+#[test]
+fn a_window_opened_over_the_scope_closes_it() -> anyhow::Result<()> {
+    let (_d, mut e, _photos) = three_selected()?;
+    e.context.enable_accesskit();
+    e.context.all_styles_mut(|s| s.animation_time = 0.);
+    e.open_sync_scope();
+    window(&mut e, Vec::new());
+    assert!(e.sync_scope.open);
+    e.preferences.open = true;
+    window(&mut e, Vec::new());
+    assert!(!e.sync_scope.open);
+    window(&mut e, vec![escape()]);
+    assert!(!e.preferences.open);
+    assert!(!e.sync_scope.open);
     Ok(())
 }

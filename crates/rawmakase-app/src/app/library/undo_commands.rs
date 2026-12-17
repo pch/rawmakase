@@ -350,6 +350,9 @@ pub struct SyncResult {
     pub synced: Vec<Synced>,
     pub failed: Vec<SyncFailure>,
     pub notes: Vec<SyncNote>,
+    /// What became of the masks it sent, over the photos it wrote and those
+    /// it left as they were.
+    pub masks: crate::model::settings_groups::MaskTally,
     /// Cancelled before it saved anything: nothing changed.
     pub cancelled: bool,
 }

@@ -2,6 +2,7 @@
 //! and [`LaunchGuard`]. The persisted schema and read-only session helpers
 //! live in [`crate::session`] so command-line subcommands read Preferences
 //! without depending on `app`.
+use crate::model::settings_groups::MaskChoice;
 pub use crate::session::{
     CropGuideLayout, DECODED_CACHE_SIZE_RANGE, LibraryLayout, Session, THUMBNAIL_CACHE_SIZES,
     Unknown, VectorscopeLayout, load_session,
@@ -365,8 +366,8 @@ pub struct SessionState {
     pub checksums_paused: bool,
     /// The groups Copy Settings and Synchronize start from.
     pub copy_groups: crate::model::settings_groups::GroupSelection,
-    /// The groups Synchronize applied last time, for Auto Sync and the next
-    /// Synchronize; None until it has been used.
+    /// The sync scope, its masks left out with it; None until it has been
+    /// changed.
     pub sync_groups: Option<crate::model::settings_groups::GroupSelection>,
     pub auto_sync: bool,
     pub first_conversion: FirstConversion,
@@ -416,7 +417,11 @@ impl SessionState {
             auto_advance: session.auto_advance,
             checksums_paused: session.pause_checksums,
             copy_groups,
-            sync_groups: session.sync_groups.clone(),
+            sync_groups: session.sync_groups.clone().map(|mut groups| {
+                *groups.masks_mut() =
+                    MaskChoice::with_left_out(session.sync_masks_left_out.iter().cloned());
+                groups
+            }),
             auto_sync: session.auto_sync,
             first_conversion: if session.no_auto_black_white_mix {
                 FirstConversion::KeepMix
@@ -479,6 +484,11 @@ impl SessionState {
             library_layout: self.layout.clone(),
             copy_groups: Some(self.copy_groups.clone()),
             sync_groups: self.sync_groups.clone(),
+            sync_masks_left_out: self
+                .sync_groups
+                .iter()
+                .flat_map(|g| g.masks().left_out().map(str::to_string))
+                .collect(),
             auto_sync: self.auto_sync,
             copy_ai_denoise: Some(
                 self.copy_groups

@@ -864,6 +864,9 @@ enum Modal {
     ManagePresets(crate::app::presets::manager::PresetManager),
     /// The virtual copy waiting for the user to confirm its removal.
     RemoveCopy(PhotoId),
+    /// A mask Auto Sync carries, waiting for the user to say whether the
+    /// other photos delete it too.
+    DeleteSyncedMask(crate::app::develop::tools::mask_tool::SyncedMaskDeletion),
     /// The folder waiting for the user to confirm its removal from the catalog.
     RemoveFolder(library::FolderRemoval),
     /// What Export as Catalog wrote, and what it could not carry.

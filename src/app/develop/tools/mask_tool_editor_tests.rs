@@ -1011,8 +1011,9 @@ fn clicking_the_selected_mask_again_selects_none() {
             |ui, editor: &mut Option<Editor>| {
                 let editor = editor.get_or_insert_with(|| {
                     let mut e = Editor::with_context(ui.ctx(), None, Default::default(), None);
-                    for _ in 0..2 {
+                    for n in 1..=2 {
                         e.core.document.edit.setup_mut().masks.push(MaskGroup {
+                            name: format!("Mask {n}"),
                             components: vec![MaskComponent::new(MaskShape::Brush {
                                 strokes: Vec::new(),
                             })],
@@ -3570,7 +3571,19 @@ fn the_inspector_follows_the_selected_part() {
         Some((1, 0))
     );
     assert!(shows(&h, "Size"), "a new mask's part");
-    assert!(shows(&h, "Mask 2"));
+    assert_eq!(
+        h.state()
+            .as_ref()
+            .unwrap()
+            .core
+            .document
+            .edit
+            .recipe()
+            .masks[1]
+            .name,
+        "Brush",
+        "a new mask is named by its kind"
+    );
     assert!(shows(&h, "Amount"));
 }
 

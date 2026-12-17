@@ -375,14 +375,16 @@ fn shots_of_new_develop_preset() {
 }
 
 /// Copy Settings, listed as Sync Scope lists the groups: as it opens, with
-/// nothing checked, and in a window too short for the list, for
-/// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
+/// nothing checked, in a window too short for the list, and with the open
+/// photo's masks under Masking, for `RAWMAKASE_UI_SHOTS`
+/// ([`crate::app::ui::shots`]).
 #[test]
 fn shots_of_copy_settings() {
-    for (name, size, empty) in [
-        ("copy-settings", egui::vec2(900., 900.), false),
-        ("copy-settings-none", egui::vec2(900., 900.), true),
-        ("copy-settings-short", egui::vec2(900., 560.), false),
+    for (name, size, empty, masks) in [
+        ("copy-settings", egui::vec2(900., 900.), false, false),
+        ("copy-settings-none", egui::vec2(900., 900.), true, false),
+        ("copy-settings-short", egui::vec2(900., 560.), false, false),
+        ("copy-settings-masks", egui::vec2(900., 1000.), false, true),
     ] {
         crate::app::ui::shots::shot(
             name,
@@ -392,6 +394,14 @@ fn shots_of_copy_settings() {
                     e.core.session.copy_groups =
                         crate::model::settings_groups::GroupSelection::none();
                 }
+                if masks {
+                    e.core.document.edit.setup_mut().masks =
+                        crate::app::develop::auto_sync::tests::shot_masks();
+                    e.core.session.copy_groups.set(
+                        crate::model::settings_groups::SettingGroup::Masking,
+                        crate::model::settings_groups::GroupInclusion::Included,
+                    );
+                }
                 e.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Copy);
             },
             |e, ctx| e.copy_dialog_window(ctx),
@@ -399,13 +409,12 @@ fn shots_of_copy_settings() {
     }
 }
 
-/// Masks pasted with Masking are the copied photo's, not masks of the open
-/// photo's own, even pasted onto the photo they were copied from: once a
-/// selection was added to the mask copied, Paste keeps that mask (it holds
-/// a raster) and adds the copied brush beside it. The mask selected stays
-/// selected, and the copied brush is a mask of its own.
+/// A mask pasted with Masking replaces the open photo's mask of its name, in
+/// its place, even pasted onto the photo it was copied from: once a
+/// selection was added to the mask copied, Paste puts the mask back as it was
+/// copied. It stays the same mask, selected.
 #[test]
-fn pasted_masks_are_masks_of_their_own() {
+fn a_pasted_mask_replaces_the_one_of_its_name() {
     use crate::model::masks::{
         BITMAP_SAMPLING, BitmapMask, MaskComponent, MaskGroup, MaskOp, MaskShape,
     };
@@ -452,9 +461,8 @@ fn pasted_masks_are_masks_of_their_own() {
     let a = editor.core.document.edit.recipe().masks[0].id;
     editor.paste_settings();
     let masks = &editor.core.document.edit.recipe().masks;
-    assert_eq!(masks.len(), 2, "the copied brush and A, kept");
-    assert_eq!(masks[1].components.len(), 2, "A keeps its selection");
-    assert_eq!(masks[1].id, a, "A is the same mask");
-    assert_ne!(masks[0].id, a, "the copied brush is a mask of its own");
-    assert_eq!(editor.selected_mask(), Some(1), "A stays selected");
+    assert_eq!(masks.len(), 1, "A replaced, not a second A beside it");
+    assert_eq!(masks[0].components.len(), 1, "A as it was copied");
+    assert_eq!(masks[0].id, a, "A is the same mask");
+    assert_eq!(editor.selected_mask(), Some(0), "A stays selected");
 }

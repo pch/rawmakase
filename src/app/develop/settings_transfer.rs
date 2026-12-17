@@ -38,7 +38,10 @@ impl Editor {
     /// Opens Copy Settings, or New Develop Preset, with the groups Copy chose
     /// last time.
     pub(in crate::app) fn open_copy_dialog(&mut self, purpose: Transfer) {
-        let groups = self.core.session.copy_groups.clone();
+        // Every mask of this photo, whatever an earlier Copy left out: the
+        // masks are chosen for one copy.
+        let mut groups = self.core.session.copy_groups.clone();
+        *groups.masks_mut() = Default::default();
         self.modal = Some(crate::app::Modal::CopySettings(CopyDialog {
             purpose,
             groups,
@@ -94,7 +97,21 @@ impl Editor {
                 // The list scrolls in a short window, so the buttons stay in view.
                 let height = (ctx.content_rect().height() * 0.85 - 130.).max(160.);
                 let fill = palette.tone(Tone::CARD);
-                group_checklist::show(ui, &mut dialog.groups, height, offered, fill);
+                // A preset holds Masking whole: it lists no masks.
+                let masks = match offered {
+                    GroupsFor::Photos => Some(group_checklist::MaskRow::of(
+                        &self.core.document.edit.recipe().masks,
+                    )),
+                    GroupsFor::Preset => None,
+                };
+                group_checklist::show(
+                    ui,
+                    &mut dialog.groups,
+                    masks.as_deref(),
+                    height,
+                    offered,
+                    fill,
+                );
                 ui.add_space(space::XL);
                 // As Sync Now, the action is off while nothing is checked, and
                 // says why.
@@ -148,7 +165,9 @@ impl Editor {
         }
         match dialog.purpose {
             Transfer::Copy => {
-                self.core.session.copy_groups = dialog.groups.clone();
+                let mut kept = dialog.groups.clone();
+                *kept.masks_mut() = Default::default();
+                self.core.session.copy_groups = kept;
                 let _ = self.save_session();
                 self.copy_settings(dialog.groups);
             }
@@ -160,8 +179,9 @@ impl Editor {
         match click {
             TransferClick::Copy => self.open_copy_dialog(Transfer::Copy),
             TransferClick::Paste => self.paste_settings(),
-            TransferClick::AutoSync => self.toggle_auto_sync(),
+            TransferClick::Sync => self.sync_now(),
             TransferClick::Scope => self.toggle_sync_scope(),
+            TransferClick::AutoSync => self.toggle_auto_sync(),
         }
     }
     /// Pastes the copied settings, in the groups Copy chose, to every selected
@@ -216,18 +236,25 @@ impl Editor {
             &self.core.libraries.lensfun,
         );
         self.replace_edit(out.recipe, Some(crate::app::history::Step::new(step, "")));
-        if out.notes.is_empty() {
-            self.core.messages.note("Settings pasted");
+        let mut masks = settings_groups::MaskTally::default();
+        masks.add(&out.masks);
+        // What could not go as asked warns; what became of the masks is said.
+        let warn = masks.any_left_off() || !out.notes.is_empty();
+        let said = std::iter::once("Settings pasted".to_string())
+            .chain(masks.sentences(false))
+            .chain(out.notes)
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if warn {
+            self.core.messages.warn(said);
         } else {
-            self.core
-                .messages
-                .warn(format!("Settings pasted · {}", out.notes.join(" · ")));
+            self.core.messages.note(said);
         }
     }
 }
 
-/// Develop's Copy, Paste and Auto Sync buttons at the left of the filmstrip's
-/// bar, as they can be used now.
+/// Develop's Copy, Paste and Sync buttons and the Auto Sync switch at the
+/// left of the filmstrip's bar, as they can be used now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TransferButtons {
     pub(crate) can_copy: bool,
@@ -235,8 +262,10 @@ pub(crate) struct TransferButtons {
     /// How many photos Paste writes: the open photo and the others selected.
     pub(crate) paste_targets: usize,
     pub(crate) auto_sync: bool,
-    /// The other photos Auto Sync would write an edit to now.
-    pub(crate) targets: usize,
+    /// The other selected photos Sync writes the scope to.
+    pub(crate) sync_targets: usize,
+    /// Why Sync can't run now; `None` when it can.
+    pub(crate) sync_blocked: Option<&'static str>,
     /// The Sync Scope popover is open.
     pub(crate) scope_open: bool,
     /// Auto Sync has been writing the other photos for a while.
@@ -247,10 +276,14 @@ pub(crate) struct TransferButtons {
 pub(crate) enum TransferClick {
     Copy,
     Paste,
-    /// Auto Sync's button turning it on or off. It never writes by itself.
-    AutoSync,
-    /// The arrow beside Auto Sync, opening or closing the Sync Scope popover.
+    /// Sync, the split button's main part: the whole scope to the other
+    /// selected photos, now.
+    Sync,
+    /// The arrow joined to Sync, opening or closing the Sync Scope popover.
     Scope,
+    /// The switch beside Sync turning Auto Sync on or off. It never writes by
+    /// itself.
+    AutoSync,
 }
 /// How the buttons are drawn: with their labels, or as icons when the bar is short
 /// of room.
@@ -261,12 +294,18 @@ pub(crate) enum ButtonSize {
 }
 /// An icon button's width.
 const ICON_BUTTON: f32 = 28.;
-/// The width of the arrow joined to Auto Sync's button.
+/// The width of the arrow joined to Sync.
 const ARROW: f32 = 18.;
-/// The line between Auto Sync's button and its arrow.
+/// The line between Sync and its arrow.
 const JOIN: f32 = 1.;
-/// Room for the dot or icon before Auto Sync's label.
-const LEAD: f32 = 16.;
+/// The Auto Sync switch's width, as [`widgets::switch`] draws it.
+///
+/// [`widgets::switch`]: crate::app::ui::widgets::switch
+const SWITCH: f32 = 26.;
+/// What the switch's label reads.
+const AUTO: &str = "Auto Sync";
+/// What Sync reads.
+const SYNC: &str = "Sync";
 const INDICATOR: f32 = 16.;
 const SPINNER: f32 = 12.;
 impl TransferButtons {
@@ -275,17 +314,19 @@ impl TransferButtons {
         let buttons = match size {
             ButtonSize::Labelled => {
                 label_width(ui, "Copy…")
-                    + label_width(ui, &self.paste_label())
-                    + self.auto_sync_width(ui)
+                    + label_width(ui, "Paste")
+                    + label_width(ui, SYNC)
+                    + text_width(ui, AUTO)
+                    + space::XS
             }
             ButtonSize::Icons => 3. * ICON_BUTTON,
         };
-        buttons + ARROW + JOIN + INDICATOR + 3. * space::XS + space::S
+        buttons + ARROW + JOIN + SWITCH + INDICATOR + 2. * space::XS + 2. * space::S
     }
-    /// Copy…, Paste, and Auto Sync as a split button: the button turns Auto Sync
-    /// on and off, and its arrow opens the Sync Scope popover. With their labels
-    /// or as icons, each named for screen readers. Returns a click, and where the
-    /// split button is.
+    /// Copy…, Paste, Sync as a split button, and the Auto Sync switch. Sync
+    /// writes the scope to the other selected photos at once; its arrow opens
+    /// the Sync Scope popover. With their labels or as icons, each named for
+    /// screen readers. Returns a click, and where the split button is.
     pub(crate) fn show(
         self,
         ui: &mut egui::Ui,
@@ -301,13 +342,18 @@ impl TransferButtons {
         {
             click = Some(TransferClick::Copy);
         }
-        let paste = if self.can_paste {
-            format!("Paste settings · {}", keys_text("Cmd+Shift+V"))
-        } else {
-            "Copy settings first".into()
+        // The labels stay as they are whatever is selected; how many photos
+        // Paste and Sync write is in their hover tips, beside the bar's own
+        // count of the selection.
+        let paste = match (self.can_paste, self.paste_targets) {
+            (false, _) => "Copy settings first".into(),
+            (true, 0 | 1) => format!("Paste settings · {}", keys_text("Cmd+Shift+V")),
+            (true, n) => format!(
+                "Paste settings to {n} photos · {}",
+                keys_text("Cmd+Shift+V")
+            ),
         };
-        let label = self.paste_label();
-        if bar_button(ui, &label, &label, size, 6, self.can_paste)
+        if bar_button(ui, "Paste", "Paste", size, 6, self.can_paste)
             .on_hover_text(paste)
             .clicked()
         {
@@ -317,21 +363,42 @@ impl TransferButtons {
         let (button, arrow) = ui
             .scope(|ui| {
                 ui.spacing_mut().item_spacing.x = JOIN;
-                (self.auto_sync_button(ui, size), self.scope_arrow(ui))
+                (self.sync_button(ui, size), self.scope_arrow(ui))
             })
             .inner;
-        let toggle = "Cmd+Option+Shift+A";
-        // The button reads its state and count; its hover names its keys.
-        let hover = format!("Auto Sync · {}", keys_text(toggle));
         let anchor = button.rect.union(arrow.rect);
+        if self.scope_open {
+            open_tab(ui, anchor, arrow.rect.left());
+        }
+        self.paint_sync(ui, &button, size);
+        self.paint_arrow(ui, &arrow);
+        let hover = match self.sync_blocked {
+            Some(reason) => reason.to_string(),
+            None => format!(
+                "Sync the checked settings to {}",
+                crate::app::formatting::plural(self.sync_targets, "photo", "photos")
+            ),
+        };
         if button.on_hover_text(hover).clicked() {
-            click = Some(TransferClick::AutoSync);
+            click = Some(TransferClick::Sync);
         }
         if arrow
             .on_hover_text(format!("Sync Scope · {}", keys_text("Cmd+Shift+S")))
             .clicked()
         {
             click = Some(TransferClick::Scope);
+        }
+        ui.add_space(space::S - space::XS);
+        let hover = format!(
+            "Auto Sync: edits go to the selected photos too · {}",
+            keys_text("Cmd+Option+Shift+A")
+        );
+        if self
+            .auto_sync_switch(ui, size)
+            .on_hover_text(hover)
+            .clicked()
+        {
+            click = Some(TransferClick::AutoSync);
         }
         // Held at its width, so nothing after it moves when it shows.
         let (rect, response) = ui.allocate_exact_size(
@@ -348,93 +415,89 @@ impl TransferButtons {
         }
         (click, Some(anchor))
     }
-    /// Auto Sync's button: a status light and `Auto Sync`, the light a ring
-    /// while off; lit while on, with the number of photos it writes, or grey
-    /// and no number while it has none to write.
-    fn auto_sync_button(self, ui: &mut egui::Ui, size: ButtonSize) -> egui::Response {
+    /// Sync, the split button's main part. Its label is painted by
+    /// [`Self::paint_sync`], over the popover's tab when that is open.
+    fn sync_button(self, ui: &mut egui::Ui, size: ButtonSize) -> egui::Response {
         use crate::app::ui::widgets::{Joined, toolbar_segment};
-        let palette = theme::palette(ui.ctx());
+        let enabled = self.sync_blocked.is_none();
         let width = match size {
-            ButtonSize::Labelled => self.auto_sync_width(ui),
+            ButtonSize::Labelled => label_width(ui, SYNC),
             ButtonSize::Icons => ICON_BUTTON,
         };
         let size_vec = Vec2::new(width, design::size::CONTROL);
-        let response = toolbar_segment(ui, "", size_vec, self.auto_sync, true, 0, Joined::Left);
-        let rect = response.rect;
-        let color = palette.tone(if self.auto_sync || response.hovered() {
+        let response = toolbar_segment(ui, "", size_vec, false, enabled, 0, Joined::Left);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, SYNC));
+        response
+    }
+    /// Sync's label, or its icon when the bar is short of room.
+    fn paint_sync(self, ui: &egui::Ui, button: &egui::Response, size: ButtonSize) {
+        let palette = theme::palette(ui.ctx());
+        let color = palette.tone(if self.sync_blocked.is_some() {
+            Tone::OUTLINE_STRONG
+        } else if button.hovered() {
             Tone::STRONG
         } else {
             Tone::LABEL
         });
-        let lead = match size {
+        match size {
             ButtonSize::Labelled => {
-                egui::pos2(rect.left() + space::M + LEAD / 2. - 2., rect.center().y)
+                ui.painter().text(
+                    button.rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    SYNC,
+                    egui::FontId::proportional(text::LABEL),
+                    color,
+                );
             }
-            ButtonSize::Icons => rect.center(),
-        };
-        // One status light in both states: a ring while off, lit while on,
-        // in the accent while it has photos to write.
-        if !self.auto_sync {
-            ui.painter()
-                .circle_stroke(lead, 3.5, egui::Stroke::new(1.25, color));
-        } else if self.targets > 0 {
-            ui.painter().circle_filled(lead, 4., palette.accent_hover());
-        } else {
-            ui.painter()
-                .circle_filled(lead, 4., palette.tone(Tone::FAINT));
-        }
-        if size == ButtonSize::Labelled {
-            ui.painter().text(
-                egui::pos2(rect.left() + space::M + LEAD, rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                self.auto_sync_label(),
-                egui::FontId::proportional(text::LABEL),
+            ButtonSize::Icons => crate::app::ui::icons::paint_at(
+                ui.painter(),
+                crate::app::ui::icons::Icon::Sync,
+                button.rect.center(),
+                15.,
                 color,
-            );
+            ),
         }
-        let (auto_sync, targets) = (self.auto_sync, self.targets);
-        response.widget_info(|| {
-            let mut info = egui::WidgetInfo::selected(
-                egui::WidgetType::Checkbox,
-                true,
-                auto_sync,
-                "Auto Sync",
-            );
-            if auto_sync && targets > 0 {
-                info.value = Some(targets as f64);
-            }
-            info
+    }
+    /// The Auto Sync switch, with its label when the bar has room for it.
+    /// A click on either turns it.
+    fn auto_sync_switch(self, ui: &mut egui::Ui, size: ButtonSize) -> egui::Response {
+        let switch = crate::app::ui::widgets::switch(ui, self.auto_sync, AUTO);
+        if size == ButtonSize::Icons {
+            return switch;
+        }
+        let palette = theme::palette(ui.ctx());
+        let (rect, label) = ui.allocate_exact_size(
+            Vec2::new(text_width(ui, AUTO), design::size::CONTROL),
+            egui::Sense::click(),
+        );
+        let color = palette.tone(if switch.hovered() || label.hovered() {
+            Tone::STRONG
+        } else {
+            Tone::LABEL
         });
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+        ui.painter().text(
+            rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            AUTO,
+            egui::FontId::proportional(text::LABEL),
+            color,
+        );
+        switch | label.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
-    /// What Paste reads: how many photos it writes, when it writes more than the
-    /// open one, so a selection made only to compare photos isn't pasted to
-    /// by surprise.
-    pub(crate) fn paste_label(self) -> String {
-        if self.paste_targets > 1 {
-            format!("Paste to {}", self.paste_targets)
-        } else {
-            "Paste".into()
-        }
-    }
-    /// Auto Sync's button's width with its label: as wide as what it reads.
-    fn auto_sync_width(self, ui: &egui::Ui) -> f32 {
-        label_width(ui, &self.auto_sync_label()) + LEAD
-    }
-    /// What Auto Sync's button reads.
-    fn auto_sync_label(self) -> String {
-        if self.auto_sync && self.targets > 0 {
-            format!("Auto Sync · {}", self.targets)
-        } else {
-            "Auto Sync".into()
-        }
-    }
-    /// The arrow joined to Auto Sync's button, lit while the popover is open.
+    /// The arrow joined to Sync. Its chevron is painted by
+    /// [`Self::paint_arrow`].
     fn scope_arrow(self, ui: &mut egui::Ui) -> egui::Response {
         use crate::app::ui::widgets::{Joined, toolbar_segment};
-        let palette = theme::palette(ui.ctx());
         let size = Vec2::new(ARROW, design::size::CONTROL);
-        let arrow = toolbar_segment(ui, "", size, self.scope_open, true, 0, Joined::Right);
+        let arrow = toolbar_segment(ui, "", size, false, true, 0, Joined::Right);
+        arrow.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Sync Scope")
+        });
+        arrow
+    }
+    /// The arrow's chevron, lit while the popover is open.
+    fn paint_arrow(self, ui: &egui::Ui, arrow: &egui::Response) {
+        let palette = theme::palette(ui.ctx());
         let color = palette.tone(if arrow.hovered() || self.scope_open {
             Tone::STRONG
         } else {
@@ -447,20 +510,49 @@ impl TransferButtons {
             10.,
             color,
         );
-        arrow.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Sync Scope")
-        });
-        arrow
     }
+}
+/// The split button at `rect` while the Sync Scope popover is open over it:
+/// in the popover's fill and outline, square at the top, so the two read as
+/// one shape, with a line at `join` still parting Sync from its arrow. The
+/// popover clears the line between them ([`crate::app::develop::sync_scope`]).
+fn open_tab(ui: &egui::Ui, rect: egui::Rect, join: f32) {
+    let visuals = ui.visuals();
+    let r = design::radius::CONTROL as u8;
+    let corners = egui::CornerRadius {
+        nw: 0,
+        ne: 0,
+        sw: r,
+        se: r,
+    };
+    ui.painter().rect(
+        rect,
+        corners,
+        visuals.window_fill(),
+        visuals.window_stroke(),
+        egui::StrokeKind::Inside,
+    );
+    let inset = space::XS;
+    ui.painter().vline(
+        join - JOIN / 2.,
+        (rect.top() + inset)..=(rect.bottom() - inset),
+        visuals.window_stroke(),
+    );
 }
 /// The width of a bar button labelled `label`.
 fn label_width(ui: &egui::Ui, label: &str) -> f32 {
-    let text = ui.painter().layout_no_wrap(
-        label.to_string(),
-        egui::FontId::proportional(text::LABEL),
-        Color32::WHITE,
-    );
-    text.size().x + 2. * space::M
+    text_width(ui, label) + 2. * space::M
+}
+/// The width of `label` in the bar's type.
+fn text_width(ui: &egui::Ui, label: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            label.to_string(),
+            egui::FontId::proportional(text::LABEL),
+            Color32::WHITE,
+        )
+        .size()
+        .x
 }
 /// A button of the filmstrip's bar, as the Library's bars draw theirs: as wide as
 /// its label, or as its `icon` alone.

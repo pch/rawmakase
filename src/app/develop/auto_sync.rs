@@ -34,7 +34,7 @@ use crate::app::library::sync::{
 use crate::app::worker::AutoKind;
 use crate::app::{Editor, Module};
 use crate::catalog::{CatalogLocation, PhotoId};
-use crate::model::settings_groups::GroupSelection;
+use crate::model::settings_groups::{GroupInclusion, GroupSelection, SettingGroup};
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -54,6 +54,9 @@ pub(in crate::app) struct AutoSync {
     /// An Auto estimate landing on the open photo: its step is measured on each
     /// other photo rather than copied.
     measured: Option<AutoKind>,
+    /// The name of the mask the next step deletes, which the user asked to
+    /// delete from the other photos too.
+    deleting: Option<String>,
     /// The photos batches wrote since the open photo was last left, in the
     /// catalog they were written in: their Standard previews are built when
     /// it is.
@@ -181,6 +184,23 @@ impl Editor {
     pub(in crate::app) fn auto_sync_measure(&mut self, kind: AutoKind) {
         self.auto_sync.measured = Some(kind);
     }
+    /// Whether Auto Sync would carry the open photo's mask shown as `name`
+    /// to other photos, and to how many: it is on, in Develop, with the mask
+    /// in the sync scope and other photos selected.
+    pub(in crate::app) fn auto_sync_carries_mask(&self, name: &str) -> Option<usize> {
+        let groups = self.sync_groups();
+        let carried = self.core.session.auto_sync
+            && self.core.module == Module::Develop
+            && groups.contains(SettingGroup::Masking)
+            && groups.masks().includes(name);
+        let photos = self.auto_sync_target_count();
+        (carried && photos > 0).then_some(photos)
+    }
+    /// The next step recorded deletes the mask shown as `name`, which the
+    /// other photos delete too.
+    pub(in crate::app) fn auto_sync_delete_mask(&mut self, name: String) {
+        self.auto_sync.deleting = Some(name);
+    }
     /// Auto's step has been taken, or there was none.
     pub(in crate::app) fn auto_sync_measure_done(&mut self) {
         self.auto_sync.measured = None;
@@ -192,7 +212,8 @@ impl Editor {
     /// waiting, so their one undo command never takes it in.
     pub(in crate::app) fn note_for_auto_sync(&mut self, step: &Recorded) {
         let measure = self.auto_sync.measured.take();
-        if !self.queue_auto_sync(step, measure)
+        let deleting = self.auto_sync.deleting.take();
+        if !self.queue_auto_sync(step, measure, deleting)
             && let Some(last) = self.auto_sync.waiting.back_mut()
         {
             last.closed = true;
@@ -213,7 +234,12 @@ impl Editor {
         recorded.iter().map(|r| r.sequence).collect()
     }
     /// [`Self::note_for_auto_sync`]'s step queued, or false when it goes nowhere.
-    fn queue_auto_sync(&mut self, step: &Recorded, measure: Option<AutoKind>) -> bool {
+    fn queue_auto_sync(
+        &mut self,
+        step: &Recorded,
+        measure: Option<AutoKind>,
+        deleting: Option<String>,
+    ) -> bool {
         let Some(photo) = self.core.document.catalog_photo else {
             return false;
         };
@@ -221,8 +247,17 @@ impl Editor {
             return false;
         }
         let chosen = self.sync_groups();
+        let mut groups = chosen.changed(&step.before, &step.after);
+        // A deleted mask goes from the other photos only when the user said so.
+        if let Some(name) = deleting {
+            groups.set(SettingGroup::Masking, GroupInclusion::Included);
+            *groups.masks_mut() =
+                chosen
+                    .masks()
+                    .deleting(&step.before.masks, &step.after.masks, &name);
+        }
         let change = AutoSyncChange {
-            groups: chosen.changed(&step.before, &step.after),
+            groups,
             // An Auto's step sets sliders: a panel it turned on is turned on by each
             // photo's own Auto.
             switches: match measure {
@@ -502,15 +537,15 @@ impl Editor {
         self.reopen_synced(&ids);
         self.load_reference();
         if !result.synced.is_empty() {
-            let command = crate::app::library::sync::SyncCommand {
+            let command = Box::new(crate::app::library::sync::SyncCommand {
                 sequence: crate::app::shell::undo::sequence(),
                 change: result.change.clone(),
                 edits: result.synced,
-            };
+            });
             if let Err(command) = self.core.undo_log.attach_synced(&running.steps, command) {
                 self.core
                     .undo_log
-                    .push(crate::app::shell::undo::Command::Sync(Box::new(command)));
+                    .push(crate::app::shell::undo::Command::Sync(command));
             }
         }
         for failure in &result.failed {
@@ -519,9 +554,18 @@ impl Editor {
                 failure.name, failure.reason
             ));
         }
+        // A mask that arrived on other photos, left them or couldn't go is
+        // said quietly, in the status line: the photos changed in a way their
+        // sliders don't show.
+        let masks = result.masks.noteworthy().sentences(true);
+        if !masks.is_empty() {
+            self.core
+                .messages
+                .note(format!("Auto Sync: {}", masks.join(" · ")));
+        }
     }
 }
 
 #[cfg(test)]
 #[path = "auto_sync_tests.rs"]
-mod tests;
+pub(in crate::app) mod tests;

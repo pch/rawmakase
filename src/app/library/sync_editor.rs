@@ -382,11 +382,9 @@ impl Editor {
             .map(|l| l.session.catalog().location())
             != Some(&result.catalog)
         {
-            self.sync_now_finished(&result.change, false);
             return;
         }
         if result.cancelled {
-            self.sync_now_finished(&result.change, false);
             // A Paste's own step on the open photo stays, as an Undo of its own.
             let changed = if joins.is_empty() {
                 "no photo changed"
@@ -402,7 +400,6 @@ impl Editor {
         if let Some(library) = &mut self.core.library {
             library.edits_changed(result.synced.iter().map(|e| e.id));
         }
-        self.sync_now_finished(&result.change, result.failed.is_empty());
         let synced: Vec<_> = result.synced.iter().map(|e| e.id).collect();
         self.refresh_previews(&synced);
         // From the Library, the photo open in Develop can be among them.
@@ -410,11 +407,11 @@ impl Editor {
         // The reference photo may be among them.
         self.load_reference();
         if done > 0 {
-            let command = SyncCommand {
+            let command = Box::new(SyncCommand {
                 sequence: crate::app::shell::undo::sequence(),
                 change: result.change.clone(),
                 edits: result.synced,
-            };
+            });
             // A Paste's step on the open photo and what the batch wrote are
             // one Undo.
             let command = match joins.is_empty() {
@@ -424,7 +421,7 @@ impl Editor {
             if let Err(command) = command {
                 self.core
                     .undo_log
-                    .push(crate::app::shell::undo::Command::Sync(Box::new(command)));
+                    .push(crate::app::shell::undo::Command::Sync(command));
             }
         }
         let mut status = format!(
@@ -438,12 +435,18 @@ impl Editor {
                 failure.name, failure.reason
             ));
         }
+        for sentence in result.masks.sentences(true) {
+            status.push_str(&format!(" · {sentence}"));
+        }
         for note in &result.notes {
             status.push_str(&format!(" · {}: {}", note.name, note.note));
         }
         if !result.failed.is_empty() && done == 0 {
             self.core.messages.fail(status);
-        } else if !result.failed.is_empty() || !result.notes.is_empty() {
+        } else if !result.failed.is_empty()
+            || !result.notes.is_empty()
+            || result.masks.any_left_off()
+        {
             self.core.messages.warn(status);
         } else {
             self.core.messages.done(status);

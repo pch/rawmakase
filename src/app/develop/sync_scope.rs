@@ -1,21 +1,25 @@
-//! The Sync Scope popover: the settings Auto Sync and Sync Now carry to the
-//! other selected photos, with Sync Now below them.
+//! The Sync Scope popover: the settings Auto Sync and Sync carry to the
+//! other selected photos.
 //!
-//! It opens from the arrow of Auto Sync's split button in Develop's filmstrip
+//! It opens from the arrow of Sync's split button in Develop's filmstrip
 //! bar, from the Library's Sync Settings… button, and from Cmd+Shift+S in
-//! either module. It sits on top of what opened it, as Before's drop-down
-//! does, with no backdrop and no fade, so the photo stays in view. A change is kept as it is made ([`Editor::set_sync_groups`]);
+//! either module. It sits on top of what opened it, with no backdrop and no
+//! fade, so the photo stays in view. Over Develop's split button it is joined
+//! to it: their edges meet, with no shadow between them and a square corner
+//! where they join. With nothing to open above (Develop's filmstrip hidden,
+//! or its bar too short for the buttons), it opens in the middle of the
+//! window. A change is kept as it is made ([`Editor::set_sync_groups`]);
 //! there is no Cancel, and clicking outside or Escape closes it. Nothing is
-//! written to a photo until Sync Now, or an edit with Auto Sync on.
-//! Once Sync Now has written every photo, "In sync" shows beside it until
-//! applying again could change something ([`Editor::sync_applied`]).
-use crate::app::Editor;
+//! written to a photo until Sync, or an edit with Auto Sync on.
+//!
+//! Joined to Develop's split button, the popover only sets the scope: Sync is
+//! the button's main part, beside the arrow. Opened anywhere else, it ends
+//! with Sync Now.
 use crate::app::develop::group_checklist::{self, GroupsFor};
 use crate::app::library::sync::BatchChange;
 use crate::app::ui::design::{self, Tone, space, text};
 use crate::app::ui::theme;
-use crate::catalog::PhotoId;
-use crate::model::recipe::Recipe;
+use crate::app::{Editor, Module};
 use crate::model::settings_groups::GroupSelection;
 use eframe::egui::{self, Vec2};
 
@@ -31,34 +35,10 @@ const CHROME: f32 = 120.;
 pub(in crate::app) struct SyncScope {
     pub(in crate::app) open: bool,
     /// Where the control that opened it is, as last drawn; without one it opens
-    /// at the bottom of the window.
+    /// in the middle of the window.
     anchor: Option<egui::Rect>,
     /// It was shown last frame, so a click outside it now closes it.
     shown: bool,
-    /// What Sync Now is writing, until its batch finishes.
-    asked: Option<Applied>,
-    /// What the last Sync Now wrote, in full.
-    applied: Option<Applied>,
-}
-
-/// What an Sync Now wrote: from which photo, with which of its settings, to
-/// which photos. While all of it still holds, applying again would change
-/// nothing, so Sync Now goes quiet. Only what was written is remembered:
-/// reading every target's edit to compare would mean decoding the unedited
-/// ones, so photos that match without having been applied to aren't noticed.
-struct Applied {
-    catalog: crate::catalog::CatalogLocation,
-    source: PhotoId,
-    /// The open photo's edit, when it was the source; a stored source is
-    /// followed by [`LibraryCore::edits_unchanged_since`] instead.
-    ///
-    /// [`LibraryCore::edits_unchanged_since`]: crate::app::library::core::LibraryCore::edits_unchanged_since
-    open: Option<Recipe>,
-    groups: GroupSelection,
-    /// Sorted.
-    targets: Vec<PhotoId>,
-    /// The Library's edit revision once the batch was written.
-    revision: u64,
 }
 
 impl Editor {
@@ -79,103 +59,27 @@ impl Editor {
     pub(in crate::app) fn sync_now(&mut self) {
         self.sync_scope.open = false;
         let groups = self.sync_groups();
-        if groups.is_empty() {
-            return;
-        }
-        let was_busy = self.core.activity.is_busy();
-        self.start_sync(BatchChange::Settings(groups.clone()));
-        if was_busy || !self.core.activity.is_busy() {
-            return;
-        }
-        // Started: remembered once it is written in full (`sync_now_finished`).
-        let (Some(library), Some(source)) = (&self.core.library, self.sync_source_id()) else {
-            return;
-        };
-        self.sync_scope.asked = Some(Applied {
-            catalog: library.session.catalog().location().clone(),
-            source,
-            open: (self.core.document.catalog_photo == Some(source))
-                .then(|| self.core.document.edit.recipe().clone()),
-            groups,
-            targets: self.sync_target_ids(source),
-            revision: 0,
-        });
-    }
-    /// A batch finished: an Sync Now that wrote every photo it was to is
-    /// remembered as applied. Called once the batch's edits are known to the
-    /// Library.
-    pub(in crate::app) fn sync_now_finished(&mut self, change: &BatchChange, complete: bool) {
-        let Some(mut asked) = self.sync_scope.asked.take() else {
-            return;
-        };
-        let Some(library) = &self.core.library else {
-            return;
-        };
-        if complete
-            && *change == BatchChange::Settings(asked.groups.clone())
-            && library.session.catalog().location() == &asked.catalog
-        {
-            asked.revision = library.edits_revision();
-            self.sync_scope.applied = Some(asked);
+        if !groups.is_empty() {
+            self.start_sync(BatchChange::Settings(groups));
         }
     }
-    /// Takes the sync scope as just applied from the current source to the
-    /// other selected photos, for a shot.
-    #[cfg(test)]
-    pub(in crate::app) fn assume_applied(&mut self) {
-        let (Some(library), Some(source)) = (&self.core.library, self.sync_source_id()) else {
-            return;
-        };
-        self.sync_scope.applied = Some(Applied {
-            catalog: library.session.catalog().location().clone(),
-            source,
-            open: (self.core.document.catalog_photo == Some(source))
-                .then(|| self.core.document.edit.recipe().clone()),
-            groups: self.sync_groups(),
-            targets: self.sync_target_ids(source),
-            revision: library.edits_revision(),
-        });
+    /// The masks of the photo the scope takes settings from, for Masking's
+    /// rows: the open photo's. A stored photo's (the Library's source, when
+    /// another photo is open) aren't read: `None`, and Masking is one row.
+    fn sync_source_masks(&self) -> Option<Vec<group_checklist::MaskRow>> {
+        match self.sync_source_id() {
+            Some(source) if self.core.document.catalog_photo == Some(source) => Some(
+                group_checklist::MaskRow::of(&self.core.document.edit.recipe().masks),
+            ),
+            _ => None,
+        }
     }
-    /// The other selected photos, sorted.
-    fn sync_target_ids(&self, source: PhotoId) -> Vec<PhotoId> {
-        let Some(library) = &self.core.library else {
-            return Vec::new();
-        };
-        let mut ids: Vec<PhotoId> = library
-            .selected_photos()
-            .into_iter()
-            .filter(|id| *id != source)
-            .collect();
-        ids.sort_unstable();
-        ids
-    }
-    /// Whether the last Sync Now still holds: the same source, unchanged, the
-    /// same scope and the same photos, none of them edited since, so applying
-    /// again would change nothing.
-    pub(in crate::app) fn sync_applied(&self) -> bool {
-        let (Some(applied), Some(library), Some(source)) = (
-            &self.sync_scope.applied,
-            &self.core.library,
-            self.sync_source_id(),
-        ) else {
-            return false;
-        };
-        let open = self.core.document.catalog_photo == Some(source);
-        let source_unchanged = match &applied.open {
-            Some(recipe) => open && self.core.document.edit.recipe() == recipe,
-            None => {
-                !open && library.edits_unchanged_since(std::iter::once(source), applied.revision)
-            }
-        };
-        library.session.catalog().location() == &applied.catalog
-            && applied.source == source
-            && source_unchanged
-            && applied.groups == self.sync_groups()
-            && applied.targets == self.sync_target_ids(source)
-            && library.edits_unchanged_since(applied.targets.iter().copied(), applied.revision)
-    }
-    /// Why Sync Now can't run now, written in the popover; None when it can.
-    fn sync_now_blocked(&self, targets: usize, groups: &GroupSelection) -> Option<&'static str> {
+    /// Why Sync can't run now, said beside it; None when it can.
+    pub(in crate::app) fn sync_now_blocked(
+        &self,
+        targets: usize,
+        groups: &GroupSelection,
+    ) -> Option<&'static str> {
         if self.core.activity.is_busy() {
             Some("Wait for the current batch to finish")
         } else if targets == 0 {
@@ -186,37 +90,60 @@ impl Editor {
             None
         }
     }
+    /// Closes Sync Scope on Escape, taking the key from the handlers read
+    /// after it. Run before them.
+    pub(in crate::app) fn sync_scope_escape(&mut self, ctx: &egui::Context) {
+        if self.sync_scope.open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.sync_scope.open = false;
+        }
+    }
     /// The popover, while open. Drawn once a frame, after what opens it.
     pub(in crate::app) fn sync_scope_window(&mut self, ctx: &egui::Context) {
+        // A window opened over it closes it, as it would a menu: Escape
+        // then goes to the window, and nothing is left open behind it.
+        if self.workspace_modal() {
+            self.sync_scope.open = false;
+        }
         if !self.sync_scope.open {
             self.sync_scope.shown = false;
             return;
         }
         let palette = theme::palette(ctx);
-        let anchor = self.sync_scope.anchor.unwrap_or_else(|| {
-            let window = ctx.content_rect();
-            egui::Rect::from_center_size(
-                egui::pos2(window.center().x, window.bottom() - space::XL),
-                Vec2::ZERO,
-            )
-        });
-        let room = anchor.top() - ctx.content_rect().top() - CHROME;
+        let window = ctx.content_rect();
+        let anchor = self.sync_scope.anchor;
+        let room = match anchor {
+            Some(anchor) => anchor.top() - window.top(),
+            None => window.height() - 2. * space::XL,
+        } - CHROME;
         let list_height = room.max(LEAST_LIST);
         let mut groups = self.sync_groups();
         let before = groups.clone();
+        let masks = self.sync_source_masks();
         let targets = self.sync_target_count();
         let blocked = self.sync_now_blocked(targets, &groups);
-        let applied = blocked.is_none() && self.sync_applied();
         let mut sync_now = false;
         let id = popover_id();
         // Above what opened it and touching it, as Before's drop-down is, from
         // its left edge or, for a control past the window's middle (the
-        // Library's), its right. Shown at once, with no fade.
-        let near_left = anchor.center().x <= ctx.content_rect().center().x;
-        let (pivot, at) = if !near_left {
-            (egui::Align2::RIGHT_BOTTOM, anchor.right_top())
+        // Library's), its right; with nothing to open above, in the middle.
+        // Shown at once, with no fade.
+        let near_left = anchor.is_some_and(|a| a.center().x <= window.center().x);
+        let (pivot, at) = match anchor {
+            None => (egui::Align2::CENTER_CENTER, window.center()),
+            Some(anchor) if near_left => (egui::Align2::LEFT_BOTTOM, anchor.left_top()),
+            Some(anchor) => (egui::Align2::RIGHT_BOTTOM, anchor.right_top()),
+        };
+        // Over Develop's split button, joined to it: its bottom edge on the
+        // button's top, square at the corner over the button, and no shadow
+        // to fall between them. Only there is Sync beside it, so anywhere else
+        // it has Sync Now of its own.
+        let joined = self.core.module == Module::Develop && anchor.is_some();
+        let at = if joined {
+            at + Vec2::new(0., ctx.global_style().visuals.window_stroke().width)
         } else {
-            (egui::Align2::LEFT_BOTTOM, anchor.left_top())
+            at
         };
         let shown = egui::Area::new(id)
             .order(egui::Order::Foreground)
@@ -225,7 +152,20 @@ impl Editor {
             .fixed_pos(at)
             .constrain(true)
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style())
+                // An area lays out in the size it had last frame, its first
+                // frame in egui's default; the list is held to `list_height`
+                // instead.
+                ui.set_max_height(ctx.content_rect().height());
+                let mut frame = egui::Frame::popup(ui.style());
+                if joined {
+                    frame.shadow = egui::Shadow::NONE;
+                    if near_left {
+                        frame.corner_radius.sw = 0;
+                    } else {
+                        frame.corner_radius.se = 0;
+                    }
+                }
+                frame
                     .inner_margin(design::margin_same(space::L))
                     .show(ui, |ui| {
                         crate::app::ui::widgets::name_dialog(ui, "Sync Scope");
@@ -247,19 +187,32 @@ impl Editor {
                         group_checklist::show(
                             ui,
                             &mut groups,
+                            masks.as_deref(),
                             list_height,
                             GroupsFor::Photos,
                             fill,
                         );
-                        ui.add_space(space::M);
-                        sync_now = scope_footer(ui, near_left, targets, blocked, applied);
+                        if !joined {
+                            ui.add_space(space::M);
+                            sync_now = scope_footer(ui, near_left, targets, blocked);
+                        }
                     });
             })
             .response;
-        // The click that opened it is not one outside it; Escape closes it too.
-        let outside = self.sync_scope.shown && shown.clicked_elsewhere();
-        let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        let open = !(outside || escape);
+        if let (true, Some(anchor)) = (joined, anchor) {
+            // The line between it and the split button, cleared, so the
+            // button reads as its tab (see `settings_transfer::open_tab`).
+            let stroke = ctx.global_style().visuals.window_stroke().width;
+            let seam = egui::Rect::from_min_max(
+                egui::pos2(anchor.left() + stroke, anchor.top() - stroke),
+                egui::pos2(anchor.right() - stroke, anchor.top() + stroke),
+            );
+            ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, id))
+                .rect_filled(seam, 0., ctx.global_style().visuals.window_fill());
+        }
+        // The click that opened it is not one outside it. Escape has closed it
+        // already, before the keys under it are read ([`Self::sync_scope_escape`]).
+        let open = !(self.sync_scope.shown && shown.clicked_elsewhere());
         if groups != before {
             self.set_sync_groups(groups);
         }
@@ -276,17 +229,10 @@ impl Editor {
     }
 }
 
-/// The footer: Sync Now at the side of the control that opened the
-/// popover (`near_left`), nearest the pointer, with why it can't run
-/// beside it. Auto Sync's own button sits just below the popover, so the
-/// footer has no switch of its own.
-fn scope_footer(
-    ui: &mut egui::Ui,
-    near_left: bool,
-    targets: usize,
-    blocked: Option<&str>,
-    applied: bool,
-) -> bool {
+/// The footer, where Sync isn't beside the popover: Sync Now at the side of
+/// the control that opened it (`near_left`), nearest the pointer, or at the
+/// right when nothing did, with why it can't run beside it.
+fn scope_footer(ui: &mut egui::Ui, near_left: bool, targets: usize, blocked: Option<&str>) -> bool {
     let palette = theme::palette(ui.ctx());
     let mut clicked = false;
     let layout = if near_left {
@@ -298,25 +244,18 @@ fn scope_footer(
     let row = Vec2::new(ui.available_width(), height);
     ui.allocate_ui_with_layout(row, layout, |ui| {
         ui.spacing_mut().item_spacing.x = space::M;
-        // The count, as on Auto Sync's button below, says how many photos it
-        // writes. A plain button, the size of Check All's: Sync Now is a
-        // one-off beside Auto Sync, not the popover's purpose, and once
-        // applied it stays, as applying again may change what the Library
-        // can't tell was changed.
-        let label = if targets == 0 {
-            "Sync Now".to_string()
-        } else {
-            format!("Sync Now · {targets}")
-        };
+        // A plain button, the size of Check All's: Sync Now is a one-off, not
+        // the popover's purpose. How many photos it writes is in its hover
+        // tip, beside the selection's own count.
         let hover = format!(
             "Write the checked settings to {}",
             crate::app::formatting::plural(targets, "photo", "photos")
         );
         clicked = ui
-            .add_enabled(blocked.is_none(), egui::Button::new(&label))
+            .add_enabled(blocked.is_none(), egui::Button::new("Sync Now"))
             .on_hover_text(hover)
             .clicked();
-        if let Some(reason) = blocked.or(applied.then_some("In sync")) {
+        if let Some(reason) = blocked {
             ui.label(
                 egui::RichText::new(reason)
                     .size(text::SMALL)

@@ -238,6 +238,27 @@ const BOX_SOURCE_EDGE: u32 = 2 * BOX_SAMPLE_EDGE;
 /// The long edge a sampled box is rendered at: enough to tell an object's
 /// colors apart; on a 6 MP decode, about 0.15 s once the renderer is warm.
 const BOX_SAMPLE_EDGE: u32 = 768;
+/// A mask Auto Sync carries, waiting in [`crate::app::Modal::DeleteSyncedMask`]
+/// for the user to say whether the other photos delete it too.
+#[derive(Clone)]
+pub(in crate::app) struct SyncedMaskDeletion {
+    mask: MaskId,
+    /// Its shown name, by which the other photos find theirs.
+    name: String,
+    /// How many other photos Auto Sync would delete it from.
+    photos: usize,
+}
+#[cfg(test)]
+impl SyncedMaskDeletion {
+    /// A prompt to draw for a shot, of a mask no photo holds.
+    pub(in crate::app) fn for_shot(name: &str, photos: usize) -> Self {
+        Self {
+            mask: MaskId::new(0, std::num::NonZeroU64::MIN),
+            name: name.into(),
+            photos,
+        }
+    }
+}
 /// The mask the vectorscope is pinned to, by its identity: the pin stays on
 /// it wherever deletes, duplicates or History move it, and holds nothing
 /// while the mask is gone.
@@ -583,6 +604,67 @@ impl Editor {
         let id = mask.and_then(|m| self.core.document.edit.mask_id(m));
         self.view.masking.scope_pin = id.map(|mask| ScopePin { mask });
     }
+    /// Deletes mask `m`, but first asks whether the other photos delete it
+    /// too when Auto Sync carries it to them: a mask deleted here would
+    /// otherwise stay on them, and the user, expecting every change to go,
+    /// wouldn't see that it had.
+    pub(in crate::app) fn ask_to_delete_mask(&mut self, m: usize) {
+        let names = crate::model::masks::display_names(&self.core.document.edit.recipe().masks);
+        let Some(name) = names.get(m).cloned() else {
+            return;
+        };
+        match self.auto_sync_carries_mask(&name) {
+            Some(photos) => {
+                if let Some(mask) = self.core.document.edit.mask_id(m) {
+                    self.modal = Some(crate::app::Modal::DeleteSyncedMask(SyncedMaskDeletion {
+                        mask,
+                        name,
+                        photos,
+                    }));
+                }
+            }
+            None => self.delete_mask(m),
+        }
+    }
+    /// Asks whether a mask Auto Sync carries is deleted from the other photos
+    /// too ([`Self::ask_to_delete_mask`]).
+    pub(in crate::app) fn delete_synced_mask_window(&mut self, ctx: &egui::Context) {
+        let Some(crate::app::Modal::DeleteSyncedMask(deletion)) = &self.modal else {
+            return;
+        };
+        let deletion = deletion.clone();
+        let (photos, them, theirs) = match deletion.photos {
+            1 => ("the other photo".to_string(), "it", "the other photo’s"),
+            n => (format!("the other {n} photos"), "them", "theirs"),
+        };
+        let Some(choice) = widgets::confirm_modal(
+            ctx,
+            "delete-synced-mask",
+            &format!("Delete “{}” from {photos} too?", deletion.name),
+            &format!(
+                "Auto Sync carries this mask to {them}. Only This Photo deletes \
+                 it here and keeps {theirs}."
+            ),
+            false,
+            &[
+                ("Cancel", None),
+                ("Only This Photo", Some(false)),
+                ("Delete from All", Some(true)),
+            ],
+            None,
+        ) else {
+            return;
+        };
+        self.modal = None;
+        let (Some(all), Some(m)) = (choice, self.core.document.edit.mask_index(deletion.mask))
+        else {
+            return;
+        };
+        if all {
+            self.auto_sync_delete_mask(deletion.name);
+        }
+        self.delete_mask(m);
+    }
     /// Deletes mask `m`: selects none when it was selected, and otherwise
     /// leaves the selected mask selected.
     fn delete_mask(&mut self, m: usize) {
@@ -718,7 +800,9 @@ impl Editor {
                     .map_err(|full| full.message())
             }
             (None, _) => {
+                // Named by its kind, so a later Sync finds it by that name.
                 let group = MaskGroup {
+                    name: crate::model::masks::new_name(&draft.masks, component.shape.kind()),
                     components: vec![component],
                     ..Default::default()
                 };
@@ -801,7 +885,7 @@ impl Editor {
             && keys.take(&b::MASK_DELETE).is_some()
             && let Some(m) = self.selected_mask()
         {
-            self.delete_mask(m);
+            self.ask_to_delete_mask(m);
         }
     }
     /// Pointer handling and drawing on the photo; returns whether the tool owns the
@@ -2553,12 +2637,21 @@ impl Editor {
         };
         let suppress_clicks = act.is_some();
         let room = crate::model::masks::room_for_another(&masks);
+        let names = crate::model::masks::display_names(&masks);
         let palette = theme::palette(ui.ctx());
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = space::XXS;
             for (i, mask) in masks.iter().enumerate() {
                 let active = selected == Some(i);
-                act = act.or(self.mask_row(ui, drawer_id, i, mask, active, room, suppress_clicks));
+                act = act.or(self.mask_row(
+                    ui,
+                    drawer_id,
+                    i,
+                    (mask, &names[i]),
+                    active,
+                    room,
+                    suppress_clicks,
+                ));
                 if active {
                     let rail_x = ui.cursor().left() + CHEVRON_X;
                     let rail_top = ui.cursor().top();
@@ -2594,7 +2687,8 @@ impl Editor {
                     self.select_mask(Some(i), (!masks[i].components.is_empty()).then_some(0));
                 }
                 // Its name as it is now: this frame may have ended an earlier rename.
-                let name = self.core.document.edit.recipe().masks[i].name.clone();
+                let name =
+                    crate::model::masks::display_name(&self.core.document.edit.recipe().masks, i);
                 self.view.masking.renaming =
                     self.core.document.edit.mask_id(i).map(|id| Renaming {
                         mask: id,
@@ -2635,7 +2729,7 @@ impl Editor {
             }
             Some(RowAct::Delete(i)) => {
                 self.view.masking.last_row_click = None;
-                self.delete_mask(i);
+                self.ask_to_delete_mask(i);
             }
             Some(RowAct::Component(k)) => {
                 self.view.masking.last_row_click = None;
@@ -2676,7 +2770,7 @@ impl Editor {
         ui: &mut egui::Ui,
         drawer_id: egui::Id,
         i: usize,
-        mask: &MaskGroup,
+        (mask, name): (&MaskGroup, &str),
         active: bool,
         room: Result<(), crate::model::masks::MasksFull>,
         suppress_clicks: bool,
@@ -2702,7 +2796,7 @@ impl Editor {
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Button,
                 true,
-                format!("{} mask options", mask.display_name(i)),
+                format!("{name} mask options"),
             )
         });
         let menu_open =
@@ -2721,7 +2815,7 @@ impl Editor {
                 egui::WidgetType::SelectableLabel,
                 true,
                 active,
-                row_name(&mask.display_name(i), mask.invert),
+                row_name(name, mask.invert),
             )
         });
         if active {
@@ -2830,11 +2924,18 @@ impl Editor {
                     let name = crate::model::masks::fit_name(renaming.name.trim())
                         .trim_end()
                         .to_owned();
-                    self.change_edit(None, |r| {
-                        if let Some(mask) = r.masks.get_mut(m) {
-                            mask.name = name;
-                        }
-                    });
+                    // Kept as shown, an unnamed mask stays unnamed: nothing changed.
+                    let shown = crate::model::masks::display_name(
+                        &self.core.document.edit.recipe().masks,
+                        m,
+                    );
+                    if name != shown {
+                        self.change_edit(None, |r| {
+                            if let Some(mask) = r.masks.get_mut(m) {
+                                mask.name = name;
+                            }
+                        });
+                    }
                 }
                 self.view.masking.renaming = None;
             }
@@ -2854,7 +2955,7 @@ impl Editor {
                 } else {
                     name_rect.right()
                 },
-                &mask.display_name(i),
+                name,
                 font,
                 ink,
             );
@@ -2873,7 +2974,7 @@ impl Editor {
                         egui::WidgetType::Checkbox,
                         true,
                         mask.invert,
-                        format!("Invert {}", mask.display_name(i)),
+                        format!("Invert {name}"),
                     )
                 });
                 if resp.hovered() {
@@ -2919,7 +3020,7 @@ impl Editor {
                 egui::WidgetType::Checkbox,
                 true,
                 !mask.hidden,
-                format!("Show {}", mask.display_name(i)),
+                format!("Show {name}"),
             )
         });
         focus_ring(ui, eye, &eye_response);
@@ -3526,7 +3627,7 @@ impl Editor {
         };
         let context = format!(
             "{}:",
-            self.core.document.edit.recipe().masks[m].display_name(m)
+            crate::model::masks::display_name(&self.core.document.edit.recipe().masks, m)
         );
         set_edit_context(ui, &context);
         let is_brush = matches!(
@@ -3799,8 +3900,8 @@ impl Editor {
         let mut step = crate::app::develop::step_name::StepName::default();
         crate::app::ui::widgets::take_peeked(ui);
         let drag_before = crate::app::ui::widgets::slider_drag_active(ui.ctx());
+        let mask_name = crate::model::masks::display_name(&draft.masks, m);
         let mask = &mut draft.masks[m];
-        let mask_name = mask.display_name(m);
         set_edit_context(ui, &format!("{mask_name}:"));
         slider_with(
             ui,
@@ -4421,7 +4522,7 @@ fn drawn_live(recipe: &crate::model::recipe::Recipe, (m, ..): StrokeAt, s: &Brus
             .iter()
             .all(|c| c.op == MaskOp::Add && !c.invert && !c.invert_after)
 }
-fn kind_of(component: &MaskComponent) -> Kind {
+pub(in crate::app) fn kind_of(component: &MaskComponent) -> Kind {
     match &component.shape {
         MaskShape::Brush { .. } => Kind::Brush,
         MaskShape::Linear { .. } => Kind::Linear,
@@ -4463,7 +4564,12 @@ fn kind_icon_tone(painter: &egui::Painter, c: Pos2, kind: Kind, tone: Tone) {
 }
 /// [`kind_icon`] painted in an explicit `color` (such as a menu row's enabled,
 /// disabled, or on-accent ink).
-pub(super) fn kind_icon_colored(painter: &egui::Painter, c: Pos2, kind: Kind, color: Color32) {
+pub(in crate::app) fn kind_icon_colored(
+    painter: &egui::Painter,
+    c: Pos2,
+    kind: Kind,
+    color: Color32,
+) {
     match kind {
         Kind::Brush => {
             icons::paint_at(painter, Icon::Brush, c, 14., color);

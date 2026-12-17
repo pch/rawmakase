@@ -495,16 +495,69 @@ impl MaskGroup {
     pub fn has_enabled_filters(&self) -> bool {
         self.filters.iter().any(|f| f.enabled)
     }
-    /// The name the mask list and History show for the mask at `index`
-    /// (counting from 0): the name the user gave it, or "Mask 2" for the
-    /// second mask when it has none.
-    pub fn display_name(&self, index: usize) -> String {
-        if self.name.is_empty() {
-            format!("Mask {}", index + 1)
-        } else {
-            self.name.clone()
-        }
+    /// What the mask is made of, as the Masking panel names its first part:
+    /// "Radial Gradient", "Subject". An unnamed mask goes by it
+    /// ([`display_names`]), and a new one is named by it ([`new_name`]).
+    pub fn kind(&self) -> &'static str {
+        self.components.first().map_or("Mask", |c| c.shape.kind())
     }
+}
+/// The names the mask list, History and Sync show for `groups`, in order:
+/// each mask's own name, or for a mask saved without one (by a release before
+/// masks were named when made), its kind, numbered after the masks before it
+/// that go by the same name: "Radial Gradient", "Radial Gradient 2". A worked
+/// out name never takes a name a mask holds, so two masks never show alike
+/// unless the user named them so.
+///
+/// Only an unnamed mask's name can change by itself, when an earlier unnamed
+/// mask of its kind is deleted; Sync saves the name a copy matched by
+/// ([`crate::model::settings_groups::transfer`]).
+pub fn display_names(groups: &[MaskGroup]) -> Vec<String> {
+    let taken: Vec<&str> = groups
+        .iter()
+        .filter(|g| !g.name.is_empty())
+        .map(|g| g.name.as_str())
+        .collect();
+    let mut worked_out: Vec<String> = Vec::new();
+    groups
+        .iter()
+        .map(|g| {
+            if !g.name.is_empty() {
+                return g.name.clone();
+            }
+            let name = numbered(g.kind(), |n| {
+                taken.contains(&n) || worked_out.iter().any(|w| w == n)
+            });
+            worked_out.push(name.clone());
+            name
+        })
+        .collect()
+}
+/// The name of the mask at `index` of `groups`, as [`display_names`] gives it.
+///
+/// # Panics
+///
+/// When `index` is not a mask of `groups`.
+pub fn display_name(groups: &[MaskGroup], index: usize) -> String {
+    display_names(groups).swap_remove(index)
+}
+/// The name a new mask made of `kind` ([`MaskShape::kind`]) is saved with
+/// among `groups`: the kind, numbered when a mask of `groups` goes by it
+/// already ("Brush", "Brush 2"). Saved as a name the user typed, it never
+/// changes by itself, so a later Sync finds the mask by it.
+pub fn new_name(groups: &[MaskGroup], kind: &str) -> String {
+    let shown = display_names(groups);
+    numbered(kind, |n| shown.iter().any(|s| s == n))
+}
+/// `base`, or `base` numbered from 2, whichever comes first that is not `taken`.
+fn numbered(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|n| format!("{base} {n}"))
+        .find(|name| !taken(name))
+        .expect("an unused number")
 }
 /// Why a photo takes no more masks: it holds [`MAX_GROUPS`] already.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -679,10 +732,9 @@ impl MaskGroup {
 }
 /// Puts a copy of mask `index` right after it and returns the copy's index,
 /// or refuses, changing nothing, when `groups` has no room for another mask
-/// ([`room_for_another`]). A named mask's copy is named with " copy"
-/// appended, the name cut short first where the two would pass
-/// [`MAX_NAME_BYTES`]; an unnamed mask's copy stays unnamed, so it shows by
-/// its place ([`MaskGroup::display_name`]).
+/// ([`room_for_another`]). The copy is named as the mask shows
+/// ([`display_names`]), with " copy" appended, the name cut short first where
+/// the two would pass [`MAX_NAME_BYTES`].
 ///
 /// # Panics
 ///
@@ -699,12 +751,11 @@ pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Result<usize, Mas
     // attached extension filters receive fresh instance IDs while keeping seeds.
     copy.id = None;
     copy.filters = crate::model::filters::clone_with_fresh_ids(&copy.filters);
-    if !copy.name.is_empty() {
-        const SUFFIX: &str = " copy";
-        copy.name
-            .truncate(cut(&copy.name, MAX_NAME_BYTES - SUFFIX.len()).len());
-        copy.name.push_str(SUFFIX);
-    }
+    const SUFFIX: &str = " copy";
+    copy.name = display_name(groups, index);
+    copy.name
+        .truncate(cut(&copy.name, MAX_NAME_BYTES - SUFFIX.len()).len());
+    copy.name.push_str(SUFFIX);
     groups.insert(index + 1, copy);
     Ok(index + 1)
 }
@@ -796,17 +847,63 @@ mod tests {
         }
     }
     fn names(groups: &[MaskGroup]) -> Vec<String> {
-        groups
-            .iter()
-            .enumerate()
-            .map(|(i, g)| g.display_name(i))
-            .collect()
+        display_names(groups)
+    }
+    fn of(name: &str, shape: MaskShape) -> MaskGroup {
+        MaskGroup {
+            name: name.into(),
+            components: vec![MaskComponent::new(shape)],
+            ..Default::default()
+        }
+    }
+    fn radial() -> MaskShape {
+        MaskShape::Radial {
+            center: [0.5; 2],
+            radii: [0.3; 2],
+            angle: 0.,
+            feather: 0.5,
+        }
+    }
+    fn brush() -> MaskShape {
+        MaskShape::Brush { strokes: vec![] }
     }
 
+    /// A mask saved without a name, by a release before masks were named
+    /// when made, goes by its kind, numbered among those before it, and
+    /// never by a name another mask holds.
     #[test]
-    fn an_unnamed_mask_shows_by_its_place() {
-        assert_eq!(named("").display_name(1), "Mask 2");
-        assert_eq!(named("Sky").display_name(1), "Sky");
+    fn an_unnamed_mask_shows_by_its_kind() {
+        let groups = [
+            of("", radial()),
+            of("Sky", brush()),
+            of("", brush()),
+            of("", radial()),
+            of("Brush 2", brush()),
+            of("", brush()),
+            named(""),
+        ];
+        assert_eq!(
+            names(&groups),
+            [
+                "Radial Gradient",
+                "Sky",
+                "Brush",
+                "Radial Gradient 2",
+                "Brush 2",
+                "Brush 3",
+                "Mask"
+            ]
+        );
+        assert_eq!(display_name(&groups, 3), "Radial Gradient 2");
+    }
+    /// A new mask is named by its kind, numbered past every name the photo's
+    /// masks show, whether saved or worked out.
+    #[test]
+    fn a_new_mask_is_named_by_its_kind() {
+        assert_eq!(new_name(&[], "Radial Gradient"), "Radial Gradient");
+        let groups = [of("Radial Gradient", radial()), of("", radial())];
+        assert_eq!(new_name(&groups, "Radial Gradient"), "Radial Gradient 3");
+        assert_eq!(new_name(&groups, "Brush"), "Brush");
     }
     /// A name is cut only past [`MAX_NAME_BYTES`], at a character's start.
     /// The longest name an earlier release saved, 64 characters of four
@@ -837,11 +934,11 @@ mod tests {
         groups[0].adjust.exposure = 0.5;
         assert_eq!(duplicate(&mut groups, 0), Ok(1));
         assert_eq!(groups[1].adjust.exposure, 0.5);
-        assert_eq!(names(&groups), ["A", "A copy", "Mask 3", "C"]);
-        // An unnamed copy keeps no name, and shows by its own place.
+        assert_eq!(names(&groups), ["A", "A copy", "Mask", "C"]);
+        // An unnamed mask's copy is named as the mask shows.
         assert_eq!(duplicate(&mut groups, 2), Ok(3));
-        assert_eq!(names(&groups), ["A", "A copy", "Mask 3", "Mask 4", "C"]);
-        assert_eq!(groups[3].name, "");
+        assert_eq!(names(&groups), ["A", "A copy", "Mask", "Mask copy", "C"]);
+        assert_eq!(groups[3].name, "Mask copy");
     }
     #[test]
     fn a_duplicate_never_passes_the_mask_limit() {
