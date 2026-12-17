@@ -847,6 +847,7 @@ impl Editor {
         // file vanishes before decode finishes, keep the refusal on `document.failed`
         // rather than rolling back away from `id`.
         self.open_rollback = None;
+        self.pending_step = None;
         if let Some(library) = &mut self.core.library {
             library.reveal(id);
         }

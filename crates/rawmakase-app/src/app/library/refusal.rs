@@ -159,8 +159,8 @@ struct ProbeSlot {
 /// because a stalled network mount cannot be interrupted.
 pub(crate) struct RefusalProbe {
     cache: HashMap<RefusalKey, Option<Refusal>>,
-    /// Latest probe key submitted and not yet received back.
-    pending: Option<RefusalKey>,
+    /// Latest probe ticket and key submitted and not yet received back.
+    pending: Option<(u64, RefusalKey)>,
     /// Current editable-preview revision; results from older revisions are dropped.
     revision: u64,
     /// Monotonic ticket assigned to each submitted probe and advanced on
@@ -209,7 +209,11 @@ impl RefusalProbe {
     /// per-photo tickets.
     pub(crate) fn drain(&mut self) {
         while let Ok((ticket, key, refusal)) = self.result_rx.try_recv() {
-            if self.pending.as_ref() == Some(&key) {
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|(t, k)| *t == ticket && k == &key)
+            {
                 self.pending = None;
             }
             let fresh_ticket = ticket > self.global_min_ticket
@@ -241,7 +245,7 @@ impl RefusalProbe {
     pub(crate) fn record(&mut self, key: RefusalKey, refusal: Option<Refusal>) {
         self.drain();
         self.bump_photo_floor(key.0);
-        if self.pending.as_ref() == Some(&key) {
+        if self.pending.as_ref().is_some_and(|(_, k)| k.0 == key.0) {
             self.pending = None;
         }
         if key.3 == self.revision {
@@ -256,7 +260,7 @@ impl RefusalProbe {
         if let Some(cached) = self.cache.get(&key) {
             return cached.clone();
         }
-        if self.pending.as_ref() != Some(&key) {
+        if self.pending.as_ref().is_none_or(|(_, k)| k != &key) {
             self.submit(key, input);
         }
         None
@@ -268,7 +272,7 @@ impl RefusalProbe {
         self.drain();
         self.bump_photo_floor(id);
         self.cache.retain(|k, _| k.0 != id);
-        if self.pending.as_ref().is_some_and(|k| k.0 == id) {
+        if self.pending.as_ref().is_some_and(|(_, k)| k.0 == id) {
             self.pending = None;
         }
     }
@@ -290,6 +294,7 @@ impl RefusalProbe {
         if self.min_ticket.len() >= REFUSAL_CACHE_CAP && !self.min_ticket.contains_key(&id) {
             self.global_min_ticket = self.next_ticket;
             self.min_ticket.clear();
+            self.pending = None;
             return;
         }
         self.min_ticket.insert(id, self.next_ticket);
@@ -308,7 +313,7 @@ impl RefusalProbe {
         };
         self.next_ticket += 1;
         let ticket = self.next_ticket;
-        self.pending = Some(key.clone());
+        self.pending = Some((ticket, key.clone()));
         let mut next = slot.next.lock().unwrap_or_else(|e| e.into_inner());
         *next = Some((ticket, key, input));
         drop(next);
@@ -473,8 +478,13 @@ mod tests {
             "unrelated photo's current-generation probe must still be accepted"
         );
 
-        // Now invalidate photo B and deliver an older ticket for B: must be dropped.
+        // Now invalidate photo B, arm a fresher pending ticket for B, and
+        // deliver the older ticket: the older result must be dropped without
+        // clearing the fresher pending ticket.
         probe.invalidate_photo(PhotoId(2));
+        probe.next_ticket += 1;
+        let fresher_b_ticket = probe.next_ticket;
+        probe.pending = Some((fresher_b_ticket, key_b.clone()));
         probe
             .result_tx
             .send((current_b_ticket, key_b.clone(), stale_refusal))
@@ -483,6 +493,11 @@ mod tests {
             probe.cached(&key_b),
             None,
             "stale probe arriving after invalidate_photo must be dropped"
+        );
+        assert_eq!(
+            probe.pending,
+            Some((fresher_b_ticket, key_b)),
+            "stale completion must not clear a fresher pending ticket for the same key"
         );
     }
 
