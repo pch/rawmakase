@@ -589,3 +589,61 @@ fn paused_manual_save_cancels_immediately_on_stop() -> Result<()> {
     assert!(!xmp.exists());
     Ok(())
 }
+
+#[test]
+fn mid_scan_volume_survey_retries_deferred_offline_sidecar_even_when_all_online() -> Result<()> {
+    let (d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
+    let a = ids[0];
+    let photos_dir = d.path().join("photos");
+    let hidden_dir = d.path().join("photos-unplugged");
+    let xmp = photos_dir.join("a.ARW.xmp");
+
+    enable_auto(&mut e)?;
+    std::fs::rename(&photos_dir, &hidden_dir)?;
+    let lib = e.core.library.as_mut().unwrap();
+    lib.set_metadata(&[(a, 4, 0, String::new())])?;
+    wait_until(
+        || {
+            let lib = e.core.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            !lib.sidecar_writer_busy() && lib.sidecar_deferred_count() == 1
+        },
+        "offline edit was not deferred",
+    );
+
+    // Reconnect the folder while an availability scan is in flight and the
+    // first volume survey answers; even if the scan finds every photo online
+    // (skipping a duplicate scan), the deferred sidecar write must flush.
+    std::fs::rename(&hidden_dir, &photos_dir)?;
+    let path = photo_path(&e, a);
+    let mut online = std::collections::HashMap::new();
+    online.insert(
+        crate::platform::volume::Volume {
+            name: "NAS".into(),
+            mount: Some(PathBuf::from("/Volumes/NAS")),
+            id: None,
+        },
+        (true, None),
+    );
+    let lib = e.core.library.as_mut().unwrap();
+    lib.attached = None;
+    lib.availability
+        .queue_result_for_tests(std::collections::HashSet::from([path]));
+    lib.volumes_checked(&online);
+    lib.wait_for_availability();
+    assert!(!lib.availability.checking());
+    wait_until(
+        || {
+            let lib = e.core.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "reconnected offline write did not flush after mid-scan volume survey",
+    );
+    assert!(xmp.is_file());
+    assert_eq!(
+        descriptive::read(&std::fs::read_to_string(&xmp)?)?.rating,
+        Some(4)
+    );
+    Ok(())
+}

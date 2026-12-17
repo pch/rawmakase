@@ -370,6 +370,56 @@ fn mount_of(path: &Path) -> Option<Mount> {
 fn mount_of(_path: &Path) -> Option<Mount> {
     None
 }
+/// Cached mount-point hints loaded once per scan so callers can group
+/// directories by mount without probing every subfolder over the network.
+pub(crate) struct MountHints {
+    #[cfg(target_os = "linux")]
+    entries: Vec<(PathBuf, String)>,
+}
+
+impl MountHints {
+    pub(crate) fn load() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            entries: std::fs::read_to_string("/proc/self/mountinfo")
+                .map(|text| parse_mountinfo(&text))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Best-effort mount point holding `dir` using local mount tables and path
+    /// conventions (never touches the target filesystem).
+    pub(crate) fn mount_of(&self, dir: &Path) -> Option<PathBuf> {
+        #[cfg(target_os = "linux")]
+        {
+            if let Some((point, fs)) = self
+                .entries
+                .iter()
+                .filter(|(p, _)| {
+                    // Ignore generic system roots (`/` and `/home`) so paths
+                    // containing symlinks to external mounts (e.g.
+                    // `/home/<user>/NAS -> /mnt/nas`) fall through to
+                    // per-top-level-folder locality keys instead of sharing a
+                    // cached local result with unrelated folders.
+                    p.is_absolute()
+                        && p.components().count() > 1
+                        && *p != Path::new("/home")
+                        && dir.starts_with(p)
+                })
+                .max_by_key(|(p, _)| p.components().count())
+            {
+                if fs == "fuse.gvfsd-fuse"
+                    && let Some((share, _)) = gvfs_share(point, dir)
+                {
+                    return Some(share);
+                }
+                return Some(point.clone());
+            }
+        }
+        volume_of(dir).mount
+    }
+}
+
 /// The longest of `points` holding `path`, by whole names.
 #[cfg_attr(not(any(target_os = "linux", all(test, unix))), allow(dead_code))]
 fn longest_mount<'a>(path: &Path, points: &'a [PathBuf]) -> Option<&'a PathBuf> {
@@ -778,5 +828,35 @@ broken line
         }
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(locate(&dir.path().join("no such folder (590)")), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mount_hints_skips_root_and_home_so_symlinks_do_not_share_locality() {
+        let hints = MountHints {
+            entries: vec![
+                (PathBuf::from("/"), "ext4".to_string()),
+                (PathBuf::from("/home"), "ext4".to_string()),
+                (PathBuf::from("/mnt/nas"), "cifs".to_string()),
+                (
+                    PathBuf::from("/run/user/1000/gvfs"),
+                    "fuse.gvfsd-fuse".to_string(),
+                ),
+            ],
+        };
+        assert_eq!(hints.mount_of(Path::new("/home/alice/Pictures/2025")), None);
+        assert_eq!(hints.mount_of(Path::new("/home/alice/NAS/2025")), None);
+        assert_eq!(
+            hints.mount_of(Path::new("/mnt/nas/2025")),
+            Some(PathBuf::from("/mnt/nas"))
+        );
+        assert_eq!(
+            hints.mount_of(Path::new(
+                "/run/user/1000/gvfs/smb-share:server=nas,share=photos/2025"
+            )),
+            Some(PathBuf::from(
+                "/run/user/1000/gvfs/smb-share:server=nas,share=photos"
+            ))
+        );
     }
 }

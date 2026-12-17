@@ -870,9 +870,10 @@ fn opening_a_catalog_again_keeps_only_the_newest_backup() -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Reopening a catalog after relinking a folder prechecks availability on the
-/// worker, and building the Library from that result must still start its
-/// background reads (capture times and photo info) for the newly online photos.
+/// Reopening a catalog after relinking a folder does not block catalog open on
+/// a synchronous directory scan; once the asynchronous availability check
+/// settles, building the Library from that result reports how many photos are
+/// available and starts background reads (capture times and photo info).
 #[test]
 fn relinked_ready_catalog_starts_background_reads() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -901,12 +902,13 @@ fn relinked_ready_catalog_starts_background_reads() -> anyhow::Result<()> {
         panic!("the relinked catalog opens");
     };
     assert!(
-        ready.prechecked_availability.is_some(),
-        "relink prechecks file availability on the worker"
+        ready.relinked,
+        "relink delegates availability checking to the asynchronous Library scan"
     );
     let ctx = egui::Context::default();
     let wake: crate::app::shell::host::Wake = std::sync::Arc::new(move || ctx.request_repaint());
-    let library = library::LibraryCore::from_ready(*ready, wake, &Default::default());
+    let mut library = library::LibraryCore::from_ready(*ready, wake, &Default::default());
+    library.wait_for_availability();
     assert!(
         library.session.reading_capture_times(),
         "relinked online photos must start capture-time reads"

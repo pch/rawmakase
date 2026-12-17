@@ -82,14 +82,20 @@ impl AppCore {
             && self.module == Module::Library
             && !self.activity.is_busy()
             && !self.close.is_confirming_work();
+        let mut availability_waiting = false;
         if let Some(library) = self.library.as_mut() {
             library.session.pause_checksums(busy);
             library.set_preview_pace(pace);
             library.poll_previews();
+            availability_waiting = library.availability.checking()
+                && library.availability.checking_progress().is_none();
             if stack_bursts {
                 library.make_import_stacks();
             }
             self.messages.absorb(&mut library.messages);
+        }
+        if availability_waiting {
+            self.schedule_after(Duration::from_millis(250));
         }
         if !self.activity.is_busy() && self.library.as_mut().is_some_and(|l| l.reread_is_due()) {
             // Flush any dirty Develop edit or wait for any in-flight autosave
