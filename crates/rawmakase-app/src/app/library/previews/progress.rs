@@ -52,6 +52,11 @@ impl Progress {
         self.cache_error = Some(error);
     }
 
+    /// Clears in-flight work counts after workers stop, keeping recorded failures.
+    pub(crate) fn clear_pending(&mut self) {
+        self.total = self.completed;
+    }
+
     /// Worth a status line: still working, or something could not be prepared.
     pub fn active(&self) -> bool {
         self.completed < self.total || !self.failed.is_empty() || self.cache_error.is_some()
