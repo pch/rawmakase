@@ -348,7 +348,7 @@ pub fn survey(
         locate,
         mounted,
         space,
-        |_| true,
+        |_| Some(true),
     )
 }
 
@@ -364,7 +364,7 @@ fn survey_with_cache(
     locate: impl Fn(&Path) -> Option<Volume>,
     mounted: impl Fn(&Path) -> bool,
     space: impl Fn(&Path) -> Option<(u64, u64)>,
-    is_local: impl Fn(&Path) -> bool,
+    is_local: impl Fn(&Path) -> Option<bool>,
 ) -> Checked {
     let started = now();
     let is_fresh_remote = |probes: &ProbeCache, volume: &Volume| -> bool {
@@ -456,7 +456,9 @@ fn survey_with_cache(
         let prev_probe = probes.volumes.get(&volume).copied();
         let local = match &volume.mount {
             None => true,
-            Some(mount) if on => is_local(mount),
+            Some(mount) if on => {
+                is_local(mount).unwrap_or_else(|| prev_probe.is_none_or(|p| p.local))
+            }
             Some(_) => prev_probe.is_none_or(|p| p.local),
         };
         let mount = volume.mount.as_deref().unwrap_or(Path::new("/"));
@@ -1033,7 +1035,7 @@ mod tests {
                 space_calls.set(space_calls.get() + 1);
                 Some((50, 100))
             },
-            |_| true,
+            |_| Some(true),
         );
         assert_eq!(locate_calls.get(), 1);
         assert_eq!(space_calls.get(), 1);
@@ -1053,7 +1055,7 @@ mod tests {
                 space_calls.set(space_calls.get() + 1);
                 Some((45, 100))
             },
-            |_| true,
+            |_| Some(true),
         );
         assert_eq!(locate_calls.get(), 2);
         assert_eq!(space_calls.get(), 2);
@@ -1113,9 +1115,9 @@ mod tests {
                 |m| {
                     if m == Path::new("/Volumes/Synology") {
                         nas_locality.set(nas_locality.get() + 1);
-                        false
+                        Some(false)
                     } else {
-                        true
+                        Some(true)
                     }
                 },
             )
@@ -1166,7 +1168,7 @@ mod tests {
         let vol = drive("Photos", "/Volumes/Photos");
         let t0 = Instant::now();
         let mut probes = ProbeCache::default();
-        let local_now = Cell::new(false);
+        let local_now = Cell::new(Some(false));
         let free_now = Cell::new((500u64, 1000u64));
         let space_calls = Cell::new(0usize);
 
@@ -1190,19 +1192,27 @@ mod tests {
         assert_eq!(s0.online[&vol], (true, Some((500, 1000))));
         assert_eq!(space_calls.get(), 1);
 
-        // Replaced by a local removable drive at the same mount path by t = 30 s.
-        local_now.set(true);
+        // Transient locality probe error at t = 30 s preserves remote status
+        // and does not bypass the 5-minute space throttle.
+        local_now.set(None);
+        let s_err = run(t0 + REMOTE_POLL_INTERVAL, &s0, &mut probes);
+        assert_eq!(s_err.online[&vol], (true, Some((500, 1000))));
+        assert_eq!(space_calls.get(), 1);
+        assert!(!probes.volumes[&vol].local);
+
+        // Replaced by a local removable drive at the same mount path by t = 60 s.
+        local_now.set(Some(true));
         free_now.set((120, 256));
-        let s1 = run(t0 + REMOTE_POLL_INTERVAL, &s0, &mut probes);
+        let s1 = run(t0 + REMOTE_POLL_INTERVAL * 2, &s_err, &mut probes);
         assert_eq!(s1.online[&vol], (true, Some((120, 256))));
         assert_eq!(space_calls.get(), 2);
         assert!(probes.volumes[&vol].local);
 
-        // Replaced back by a remote share by t = 33 s: invalidates local space cache too.
-        local_now.set(false);
+        // Replaced back by a remote share by t = 63 s: invalidates local space cache too.
+        local_now.set(Some(false));
         free_now.set((480, 1000));
         let s2 = run(
-            t0 + REMOTE_POLL_INTERVAL + LOCAL_POLL_INTERVAL,
+            t0 + REMOTE_POLL_INTERVAL * 2 + LOCAL_POLL_INTERVAL,
             &s1,
             &mut probes,
         );
@@ -1245,7 +1255,7 @@ mod tests {
                 },
                 |_| {
                     locality_calls.set(locality_calls.get() + 1);
-                    false
+                    Some(false)
                 },
             )
         };
@@ -1427,7 +1437,7 @@ mod tests {
                 space_calls.set(space_calls.get() + 1);
                 Some((500, 1000))
             },
-            |_| false,
+            |_| Some(false),
         );
         assert_eq!(s0.online[&nas], (true, Some((500, 1000))));
 
@@ -1441,7 +1451,7 @@ mod tests {
             |_| None,
             |_| false,
             |_| unreachable!("offline mount must not query space"),
-            |_| false,
+            |_| Some(false),
         );
         assert_eq!(s1.online[&nas], (false, None));
 
@@ -1459,7 +1469,7 @@ mod tests {
                 space_calls.set(space_calls.get() + 1);
                 Some((470, 1000))
             },
-            |_| false,
+            |_| Some(false),
         );
         assert_eq!(s2.seen[&added], nas);
         assert_eq!(s2.online[&nas], (true, Some((470, 1000))));
@@ -1491,7 +1501,7 @@ mod tests {
             },
             |_| true,
             |_| Some((500, 1000)),
-            |_| false,
+            |_| Some(false),
         );
         assert!(!s0.seen.contains_key(&missing));
         assert_eq!(s0.online[&nas], (true, Some((500, 1000))));
@@ -1520,7 +1530,7 @@ mod tests {
             },
             |_| true,
             |_| Some((500, 1000)),
-            |_| false,
+            |_| Some(false),
         );
         assert_eq!(locate_calls.get(), 1);
         assert_eq!(s1.online[&nas], (true, Some((500, 1000))));
