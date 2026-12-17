@@ -389,8 +389,8 @@ impl MountHints {
 
     /// Best-effort mount point holding `dir` using local mount tables and path
     /// conventions (never touches the target filesystem).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn mount_of(&self, dir: &Path) -> Option<PathBuf> {
+    #[cfg(all(test, target_os = "linux"))]
+    fn mount_of(&self, dir: &Path) -> Option<PathBuf> {
         self.resolve(dir).map(|(mount, _)| mount)
     }
 
