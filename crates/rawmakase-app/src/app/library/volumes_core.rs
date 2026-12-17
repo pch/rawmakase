@@ -91,9 +91,31 @@ fn save(file: &Path, seen: &Seen) -> anyhow::Result<()> {
     crate::storage::atomic_json(file, &DrivesFile { roots })
 }
 
+/// Poll interval for local and removable drives (catches USB/SD attach and
+/// drive-letter swaps promptly).
+const LOCAL_POLL_INTERVAL: Duration = Duration::from_secs(3);
+/// Poll interval for known network/non-local mounts, avoiding frequent
+/// `statfs` and volume-name queries over SMB.
+const REMOTE_POLL_INTERVAL: Duration = Duration::from_secs(30);
+/// Free-space (`df -Pk`) poll interval for known network/non-local mounts
+/// while they stay online; an offline-to-online transition refreshes at once.
+const REMOTE_SPACE_INTERVAL: Duration = Duration::from_secs(300);
+
+/// Cached polling cadence state for one volume.
+#[derive(Clone, Copy, Debug)]
+struct VolumeProbe {
+    local: bool,
+    last_checked: Instant,
+    last_space: Option<Instant>,
+}
+
+type ProbeCache = HashMap<Volume, VolumeProbe>;
+
 pub struct Volumes {
     checked: Arc<Mutex<Checked>>,
+    probes: Arc<Mutex<ProbeCache>>,
     last: Option<Instant>,
+    next_wake: Option<Instant>,
     /// A check is still running, perhaps stuck on a stalled mount: start no other.
     busy: Arc<AtomicBool>,
     file: Option<PathBuf>,
@@ -107,57 +129,74 @@ impl Default for Volumes {
                 seen,
                 online: HashMap::new(),
             })),
+            probes: Arc::new(Mutex::new(HashMap::new())),
             last: None,
+            next_wake: None,
             busy: Default::default(),
             file,
         }
     }
 }
 impl Volumes {
-    /// Re-checks every few seconds, on a background thread, which drive each
-    /// of `roots` is on and whether it is attached, and wakes the host
-    /// when the answer changes. Returns the next recheck interval when a
-    /// check was started so the caller can schedule a follow-up wake.
+    /// Re-checks on a background thread which drive each of `roots` is on and
+    /// whether it is attached, and wakes the host when the answer changes.
+    /// Local and removable drives are polled every 3 s; known network mounts
+    /// are polled every 30 s with free space refreshed every 5 min (or at once
+    /// on reconnect). Returns a delay when the caller should schedule a
+    /// follow-up wake.
     pub fn check(
         &mut self,
         wake: &crate::app::shell::host::Wake,
         roots: Vec<PathBuf>,
     ) -> Option<Duration> {
-        let due = self
-            .last
-            .is_none_or(|t| t.elapsed() > Duration::from_secs(3));
-        if !due {
-            return None;
-        }
-        self.last = Some(Instant::now());
-        let wake = wake.clone();
-        let seen = self.checked.lock().unwrap().seen.clone();
-        let file = self.file.clone();
-        spawn_volume_check(
-            &self.checked,
-            &self.busy,
-            move || wake(),
-            move || {
-                let checked = survey(
-                    &roots,
-                    &seen,
-                    crate::platform::volume::locate,
-                    crate::platform::volume::is_mounted,
-                    crate::platform::volume::space,
+        let now = Instant::now();
+        let prev = self.checked.lock().unwrap().clone();
+        let probes = self.probes.lock().unwrap().clone();
+        match plan_check(&roots, &prev, &probes, self.last, self.next_wake, now) {
+            CheckPlan::Idle => None,
+            CheckPlan::WaitUntil(wake_at) => {
+                self.next_wake = Some(wake_at);
+                Some(wake_at.saturating_duration_since(now))
+            }
+            CheckPlan::Run { next_interval } => {
+                self.last = Some(now);
+                let wake_at = now + next_interval;
+                self.next_wake = Some(wake_at);
+                let wake = wake.clone();
+                let probes_shared = self.probes.clone();
+                let file = self.file.clone();
+                spawn_volume_check(
+                    &self.checked,
+                    &self.busy,
+                    move || wake(),
+                    move || {
+                        let mut probes = probes;
+                        let checked = survey_with_cache(
+                            &roots,
+                            &prev,
+                            &mut probes,
+                            Instant::now,
+                            crate::platform::volume::locate,
+                            crate::platform::volume::is_mounted,
+                            crate::platform::volume::space,
+                            crate::platform::volume::is_local,
+                        );
+                        *probes_shared.lock().unwrap() = probes;
+                        if checked.seen != prev.seen
+                            && let Some(file) = file
+                            && let Err(e) = save(&file, &checked.seen)
+                        {
+                            log::warn!(
+                                "Could not keep the folders' drives in {}: {e}",
+                                file.display()
+                            );
+                        }
+                        checked
+                    },
                 );
-                if checked.seen != seen
-                    && let Some(file) = file
-                    && let Err(e) = save(&file, &checked.seen)
-                {
-                    log::warn!(
-                        "Could not keep the folders' drives in {}: {e}",
-                        file.display()
-                    );
-                }
-                checked
-            },
-        );
-        Some(Duration::from_secs(3))
+                Some(next_interval)
+            }
+        }
     }
     /// The last check's result.
     pub fn snapshot(&self) -> Checked {
@@ -182,6 +221,84 @@ impl Volumes {
         self.checked.lock().unwrap().seen = seen;
     }
 }
+/// Decision returned by [`plan_check`] for [`Volumes::check`].
+#[derive(Debug, PartialEq, Eq)]
+enum CheckPlan {
+    Idle,
+    WaitUntil(Instant),
+    Run { next_interval: Duration },
+}
+
+/// Decides whether [`Volumes::check`] should start a background survey now,
+/// schedule a later wake, or stay idle.
+fn plan_check(
+    roots: &[PathBuf],
+    prev: &Checked,
+    probes: &ProbeCache,
+    last: Option<Instant>,
+    next_wake: Option<Instant>,
+    now: Instant,
+) -> CheckPlan {
+    if roots.is_empty() {
+        if last.is_none() || !prev.online.is_empty() {
+            return CheckPlan::Run {
+                next_interval: LOCAL_POLL_INTERVAL,
+            };
+        }
+        return CheckPlan::Idle;
+    }
+    let mut earliest_due: Option<Instant> = None;
+    let mut all_known_remote = true;
+    for root in roots {
+        let due_at = match prev
+            .seen
+            .get(root)
+            .filter(|vol| prev.online.contains_key(*vol))
+            .and_then(|vol| probes.get(vol))
+        {
+            Some(probe) => {
+                if probe.local {
+                    all_known_remote = false;
+                    probe.last_checked + LOCAL_POLL_INTERVAL
+                } else {
+                    probe.last_checked + REMOTE_POLL_INTERVAL
+                }
+            }
+            None => {
+                all_known_remote = false;
+                now
+            }
+        };
+        earliest_due = Some(match earliest_due {
+            Some(current) => current.min(due_at),
+            None => due_at,
+        });
+    }
+    let due_at = earliest_due.unwrap_or(now);
+    let floor = last.map(|t| t + LOCAL_POLL_INTERVAL);
+    if floor.is_some_and(|f| now < f) {
+        let desired = due_at.max(floor.unwrap());
+        return if next_wake.is_none_or(|w| desired < w) {
+            CheckPlan::WaitUntil(desired)
+        } else {
+            CheckPlan::Idle
+        };
+    }
+    if now >= due_at {
+        CheckPlan::Run {
+            next_interval: if all_known_remote {
+                REMOTE_POLL_INTERVAL
+            } else {
+                LOCAL_POLL_INTERVAL
+            },
+        }
+    } else if next_wake.is_none_or(|w| now >= w || due_at < w) {
+        CheckPlan::WaitUntil(due_at)
+    } else {
+        CheckPlan::Idle
+    }
+}
+
 /// `root`'s drive: as last found, else as its path says.
 fn drive_of(seen: &Seen, root: &Path) -> Volume {
     seen.get(root)
@@ -202,16 +319,63 @@ pub fn survey(
     mounted: impl Fn(&Path) -> bool,
     space: impl Fn(&Path) -> Option<(u64, u64)>,
 ) -> Checked {
+    let prev = Checked {
+        seen: seen.clone(),
+        online: HashMap::new(),
+    };
+    let mut probes = HashMap::new();
+    let now = Instant::now();
+    survey_with_cache(
+        roots,
+        &prev,
+        &mut probes,
+        || now,
+        locate,
+        mounted,
+        space,
+        |_| true,
+    )
+}
+
+/// Like [`survey`], reusing cached state for known network/non-local volumes
+/// between [`REMOTE_POLL_INTERVAL`] checks and throttling their free-space
+/// queries to [`REMOTE_SPACE_INTERVAL`] while they stay online.
+#[allow(clippy::too_many_arguments)]
+fn survey_with_cache(
+    roots: &[PathBuf],
+    prev: &Checked,
+    probes: &mut ProbeCache,
+    now: impl Fn() -> Instant,
+    locate: impl Fn(&Path) -> Option<Volume>,
+    mounted: impl Fn(&Path) -> bool,
+    space: impl Fn(&Path) -> Option<(u64, u64)>,
+    is_local: impl Fn(&Path) -> bool,
+) -> Checked {
+    let started = now();
+    let is_fresh_remote = |probes: &ProbeCache, volume: &Volume| -> bool {
+        prev.online.contains_key(volume)
+            && probes.get(volume).is_some_and(|p| {
+                !p.local && started.saturating_duration_since(p.last_checked) < REMOTE_POLL_INTERVAL
+            })
+    };
+
     let mut attached: HashMap<PathBuf, bool> = HashMap::new();
     let is_attached = |attached: &mut HashMap<PathBuf, bool>, mount: &Path| {
         *attached
             .entry(mount.to_path_buf())
             .or_insert_with(|| mounted(mount))
     };
-    let mut seen = seen.clone();
+    let mut seen = prev.seen.clone();
     // The drives found this time, by the roots found on them.
     let mut located: Vec<Volume> = Vec::new();
     for root in roots {
+        if prev
+            .seen
+            .get(root)
+            .is_some_and(|v| is_fresh_remote(probes, v))
+        {
+            continue;
+        }
         let Some(found) = locate(root) else {
             continue;
         };
@@ -255,6 +419,12 @@ pub fn survey(
         if online.contains_key(&volume) {
             continue;
         }
+        if is_fresh_remote(probes, &volume)
+            && let Some(&cached) = prev.online.get(&volume)
+        {
+            online.insert(volume, cached);
+            continue;
+        }
         let on = match &volume.mount {
             None => true,
             Some(mount) => {
@@ -266,10 +436,41 @@ pub fn survey(
                             == volume.id)
             }
         };
+        let prev_state = prev.online.get(&volume).copied();
+        let was_online = prev_state.is_some_and(|(was_on, _)| was_on);
+        let prev_probe = probes.get(&volume).copied();
+        let local = match &volume.mount {
+            None => true,
+            Some(mount) if on => match prev_probe {
+                Some(p) if was_online => p.local,
+                _ => is_local(mount),
+            },
+            Some(_) => prev_probe.is_none_or(|p| p.local),
+        };
         let mount = volume.mount.as_deref().unwrap_or(Path::new("/"));
-        let free = if on { space(mount) } else { None };
+        let (free, last_space) = if !on {
+            (None, None)
+        } else if !local
+            && was_online
+            && let Some(prev_space_at) = prev_probe.and_then(|p| p.last_space)
+            && started.saturating_duration_since(prev_space_at) < REMOTE_SPACE_INTERVAL
+        {
+            (prev_state.and_then(|(_, free)| free), Some(prev_space_at))
+        } else {
+            let measured = space(mount);
+            (measured, Some(now()))
+        };
+        probes.insert(
+            volume.clone(),
+            VolumeProbe {
+                local,
+                last_checked: now(),
+                last_space,
+            },
+        );
         online.insert(volume, (on, free));
     }
+    probes.retain(|v, _| online.contains_key(v) || seen.values().any(|s| s == v));
     Checked { seen, online }
 }
 /// Runs `job` on a background thread into `shared`, calling `changed` when the
@@ -294,16 +495,18 @@ pub fn spawn_volume_check<T: PartialEq + Send + 'static>(
     }
     let done = Done(busy.clone());
     let shared = shared.clone();
-    std::thread::spawn(move || {
-        let _done = done;
-        let state = job();
-        let mut shared = shared.lock().unwrap();
-        if *shared != state {
-            *shared = state;
-            changed();
-        }
-    });
-    true
+    std::thread::Builder::new()
+        .name("volume-probe".into())
+        .spawn(move || {
+            let _done = done;
+            let state = job();
+            let mut shared = shared.lock().unwrap();
+            if *shared != state {
+                *shared = state;
+                changed();
+            }
+        })
+        .is_ok()
 }
 /// Where folders moved onto drive `volume`'s row go, beside its root
 /// folders, given where those roots are (`roots`): the folder they are all
@@ -785,5 +988,332 @@ mod tests {
         assert_eq!(drive_of(&checked.seen, &found), d);
         assert_eq!(checked.online.len(), 1);
         Ok(())
+    }
+
+    /// Local and removable drives keep their 3 s poll cadence so disk swaps
+    /// (#891) and free-space updates stay prompt.
+    #[test]
+    fn local_and_removable_drives_poll_every_3_seconds_and_refresh_space() {
+        use std::cell::Cell;
+
+        let card = PathBuf::from("/Volumes/SDCard/DCIM");
+        let vol = drive("SDCard", "/Volumes/SDCard");
+        let t0 = Instant::now();
+        let mut probes = ProbeCache::new();
+        let locate_calls = Cell::new(0usize);
+        let space_calls = Cell::new(0usize);
+
+        let first = survey_with_cache(
+            std::slice::from_ref(&card),
+            &Checked::default(),
+            &mut probes,
+            || t0,
+            |_| {
+                locate_calls.set(locate_calls.get() + 1);
+                Some(vol.clone())
+            },
+            |_| true,
+            |_| {
+                space_calls.set(space_calls.get() + 1);
+                Some((50, 100))
+            },
+            |_| true,
+        );
+        assert_eq!(locate_calls.get(), 1);
+        assert_eq!(space_calls.get(), 1);
+        assert_eq!(first.online[&vol], (true, Some((50, 100))));
+
+        let second = survey_with_cache(
+            std::slice::from_ref(&card),
+            &first,
+            &mut probes,
+            || t0 + LOCAL_POLL_INTERVAL,
+            |_| {
+                locate_calls.set(locate_calls.get() + 1);
+                Some(vol.clone())
+            },
+            |_| true,
+            |_| {
+                space_calls.set(space_calls.get() + 1);
+                Some((45, 100))
+            },
+            |_| true,
+        );
+        assert_eq!(locate_calls.get(), 2);
+        assert_eq!(space_calls.get(), 2);
+        assert_eq!(second.online[&vol], (true, Some((45, 100))));
+    }
+
+    /// Known network mounts skip locate/mounted/space probes between 30 s
+    /// checks while local mounts in the same catalog still poll at 3 s, and
+    /// remote free-space (`df -Pk`) refreshes only every 5 min while online.
+    #[test]
+    fn remote_mount_skips_probes_between_30s_ticks_and_throttles_space_to_5_minutes() {
+        use std::cell::Cell;
+
+        let local_root = PathBuf::from("/Users/me/Pictures");
+        let nas_root = PathBuf::from("/Volumes/Synology/Photos");
+        let roots = [local_root, nas_root.clone()];
+        let nas = drive("Synology", "/Volumes/Synology");
+        let t0 = Instant::now();
+        let mut probes = ProbeCache::new();
+
+        let nas_locate = Cell::new(0usize);
+        let nas_mounted = Cell::new(0usize);
+        let nas_space = Cell::new(0usize);
+        let nas_locality = Cell::new(0usize);
+        let local_locate = Cell::new(0usize);
+        let nas_free = Cell::new((500u64, 1000u64));
+
+        let run = |at: Instant, prev: &Checked, probes: &mut ProbeCache| {
+            survey_with_cache(
+                &roots,
+                prev,
+                probes,
+                || at,
+                |p| {
+                    if p == nas_root {
+                        nas_locate.set(nas_locate.get() + 1);
+                        Some(nas.clone())
+                    } else {
+                        local_locate.set(local_locate.get() + 1);
+                        Some(startup())
+                    }
+                },
+                |m| {
+                    if m == Path::new("/Volumes/Synology") {
+                        nas_mounted.set(nas_mounted.get() + 1);
+                    }
+                    true
+                },
+                |m| {
+                    if m == Path::new("/Volumes/Synology") {
+                        nas_space.set(nas_space.get() + 1);
+                        Some(nas_free.get())
+                    } else {
+                        Some((80, 1000))
+                    }
+                },
+                |m| {
+                    if m == Path::new("/Volumes/Synology") {
+                        nas_locality.set(nas_locality.get() + 1);
+                        false
+                    } else {
+                        true
+                    }
+                },
+            )
+        };
+
+        // Initial survey at t = 0 probes both volumes once.
+        let s0 = run(t0, &Checked::default(), &mut probes);
+        assert_eq!(nas_locate.get(), 1);
+        assert_eq!(nas_space.get(), 1);
+        assert_eq!(nas_locality.get(), 1);
+        assert_eq!(local_locate.get(), 1);
+        assert_eq!(s0.online[&nas], (true, Some((500, 1000))));
+
+        // At t = 3 s and t = 15 s: local polls again, remote is untouched.
+        let s1 = run(t0 + Duration::from_secs(3), &s0, &mut probes);
+        let s2 = run(t0 + Duration::from_secs(15), &s1, &mut probes);
+        assert_eq!(local_locate.get(), 3);
+        assert_eq!(nas_locate.get(), 1);
+        assert_eq!(nas_mounted.get(), 0);
+        assert_eq!(nas_space.get(), 1);
+        assert_eq!(nas_locality.get(), 1);
+        assert_eq!(s2.online[&nas], (true, Some((500, 1000))));
+
+        // At t = 30 s: remote mount status is re-checked, but space stays cached.
+        nas_free.set((420, 1000));
+        let s3 = run(t0 + REMOTE_POLL_INTERVAL, &s2, &mut probes);
+        assert_eq!(nas_locate.get(), 2);
+        assert_eq!(nas_space.get(), 1);
+        assert_eq!(nas_locality.get(), 1);
+        assert_eq!(s3.online[&nas], (true, Some((500, 1000))));
+
+        // At t = 300 s (5 min): remote free space refreshes.
+        let s4 = run(t0 + REMOTE_SPACE_INTERVAL, &s3, &mut probes);
+        assert_eq!(nas_locate.get(), 3);
+        assert_eq!(nas_space.get(), 2);
+        assert_eq!(s4.online[&nas], (true, Some((420, 1000))));
+    }
+
+    /// A remote mount that detaches stays on the 30 s cadence while offline
+    /// (avoiding a 3 s storm against a flaky share) and refreshes free space
+    /// immediately upon reattaching.
+    #[test]
+    fn remote_mount_detach_and_reattach_refreshes_space_immediately() {
+        use std::cell::Cell;
+
+        let nas_root = PathBuf::from("/Volumes/Synology/Photos");
+        let nas = drive("Synology", "/Volumes/Synology");
+        let t0 = Instant::now();
+        let mut probes = ProbeCache::new();
+        let attached = Cell::new(true);
+        let locate_calls = Cell::new(0usize);
+        let space_calls = Cell::new(0usize);
+        let locality_calls = Cell::new(0usize);
+        let free_bytes = Cell::new((500u64, 1000u64));
+
+        let run = |at: Instant, prev: &Checked, probes: &mut ProbeCache| {
+            survey_with_cache(
+                std::slice::from_ref(&nas_root),
+                prev,
+                probes,
+                || at,
+                |_| {
+                    locate_calls.set(locate_calls.get() + 1);
+                    attached.get().then(|| nas.clone())
+                },
+                |_| attached.get(),
+                |_| {
+                    space_calls.set(space_calls.get() + 1);
+                    Some(free_bytes.get())
+                },
+                |_| {
+                    locality_calls.set(locality_calls.get() + 1);
+                    false
+                },
+            )
+        };
+
+        let s0 = run(t0, &Checked::default(), &mut probes);
+        assert_eq!(s0.online[&nas], (true, Some((500, 1000))));
+        assert_eq!(space_calls.get(), 1);
+        assert_eq!(locality_calls.get(), 1);
+
+        // Detach: detected at t = 30 s.
+        attached.set(false);
+        let s1 = run(t0 + REMOTE_POLL_INTERVAL, &s0, &mut probes);
+        assert_eq!(s1.online[&nas], (false, None));
+        assert_eq!(locate_calls.get(), 2);
+        assert_eq!(space_calls.get(), 1);
+
+        // Still offline at t = 33 s: skipped because it stays on the 30 s cadence.
+        let s2 = run(
+            t0 + REMOTE_POLL_INTERVAL + LOCAL_POLL_INTERVAL,
+            &s1,
+            &mut probes,
+        );
+        assert_eq!(locate_calls.get(), 2);
+        assert_eq!(s2.online[&nas], (false, None));
+
+        // Reattach: detected at t = 60 s and space refreshes immediately (< 5 min).
+        attached.set(true);
+        free_bytes.set((480, 1000));
+        let s3 = run(t0 + REMOTE_POLL_INTERVAL * 2, &s2, &mut probes);
+        assert_eq!(locate_calls.get(), 3);
+        assert_eq!(space_calls.get(), 2);
+        assert_eq!(locality_calls.get(), 2);
+        assert_eq!(s3.online[&nas], (true, Some((480, 1000))));
+    }
+
+    /// `plan_check` spaces remote-only wakes out to 30 s, avoids redundant
+    /// wakes in between, and tightens or runs immediately when a new root is
+    /// added.
+    #[test]
+    fn plan_check_schedules_30s_for_remote_only_and_wakes_early_for_new_root() {
+        let nas_root = PathBuf::from("/Volumes/Synology/Photos");
+        let local_root = PathBuf::from("/Users/me/Pictures");
+        let nas = drive("Synology", "/Volumes/Synology");
+        let t0 = Instant::now();
+
+        // First call with cold state runs immediately with 3 s initial wake.
+        assert_eq!(
+            plan_check(
+                std::slice::from_ref(&nas_root),
+                &Checked::default(),
+                &ProbeCache::new(),
+                None,
+                None,
+                t0,
+            ),
+            CheckPlan::Run {
+                next_interval: LOCAL_POLL_INTERVAL
+            }
+        );
+
+        let checked = Checked {
+            seen: Seen::from([(nas_root.clone(), nas.clone())]),
+            online: HashMap::from([(nas.clone(), (true, Some((500, 1000))))]),
+        };
+        let probes = ProbeCache::from([(
+            nas,
+            VolumeProbe {
+                local: false,
+                last_checked: t0,
+                last_space: Some(t0),
+            },
+        )]);
+
+        // At t = 3 s (initial wake): remote mount isn't due until t = 30 s.
+        assert_eq!(
+            plan_check(
+                std::slice::from_ref(&nas_root),
+                &checked,
+                &probes,
+                Some(t0),
+                Some(t0 + LOCAL_POLL_INTERVAL),
+                t0 + LOCAL_POLL_INTERVAL,
+            ),
+            CheckPlan::WaitUntil(t0 + REMOTE_POLL_INTERVAL)
+        );
+
+        // At t = 5 s (user interaction): wake already scheduled, stay idle.
+        assert_eq!(
+            plan_check(
+                std::slice::from_ref(&nas_root),
+                &checked,
+                &probes,
+                Some(t0),
+                Some(t0 + REMOTE_POLL_INTERVAL),
+                t0 + Duration::from_secs(5),
+            ),
+            CheckPlan::Idle
+        );
+
+        // At t = 30 s: due -> runs and schedules next check 30 s later.
+        assert_eq!(
+            plan_check(
+                std::slice::from_ref(&nas_root),
+                &checked,
+                &probes,
+                Some(t0),
+                Some(t0 + REMOTE_POLL_INTERVAL),
+                t0 + REMOTE_POLL_INTERVAL,
+            ),
+            CheckPlan::Run {
+                next_interval: REMOTE_POLL_INTERVAL
+            }
+        );
+
+        // New root added at t = 31 s (inside the 3 s floor after t = 30 s):
+        // tightens the 60 s wake down to t = 33 s.
+        assert_eq!(
+            plan_check(
+                &[nas_root.clone(), local_root.clone()],
+                &checked,
+                &probes,
+                Some(t0 + REMOTE_POLL_INTERVAL),
+                Some(t0 + REMOTE_POLL_INTERVAL * 2),
+                t0 + REMOTE_POLL_INTERVAL + Duration::from_secs(1),
+            ),
+            CheckPlan::WaitUntil(t0 + REMOTE_POLL_INTERVAL + LOCAL_POLL_INTERVAL)
+        );
+
+        // New root added at t = 35 s (past the 3 s floor): runs immediately.
+        assert_eq!(
+            plan_check(
+                &[nas_root, local_root],
+                &checked,
+                &probes,
+                Some(t0 + REMOTE_POLL_INTERVAL),
+                Some(t0 + REMOTE_POLL_INTERVAL * 2),
+                t0 + REMOTE_POLL_INTERVAL + Duration::from_secs(5),
+            ),
+            CheckPlan::Run {
+                next_interval: LOCAL_POLL_INTERVAL
+            }
+        );
     }
 }

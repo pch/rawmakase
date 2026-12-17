@@ -599,6 +599,13 @@ pub fn space(path: &Path) -> Option<(u64, u64)> {
     Some((free * 1024, total * 1024))
 }
 
+/// Whether the volume holding `path` is local to this computer (`false` for
+/// SMB, NFS, GVFS and other network or virtual FUSE mounts). Falls back to
+/// `true` if the path cannot be queried.
+pub(crate) fn is_local(path: &Path) -> bool {
+    rawmakase_fs::volume_facts(path).map_or(true, |facts| facts.local)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
