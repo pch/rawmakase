@@ -32,8 +32,9 @@ fn select_all_shortcut_selects_the_filmstrip_for_sync() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// In the Library grid, Shift+Cmd+S opens Sync Settings from the active photo to
-/// the rest of the selection, with no photo open in Develop (issue #445).
+/// In the Library grid, Shift+Cmd+S opens Sync Scope, whose Sync Now goes from
+/// the active photo to the rest of the selection, with no photo open in Develop
+/// (issue #445). With nothing else selected it still opens, to choose the scope.
 #[test]
 fn library_sync_shortcut_syncs_from_the_active_photo() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
@@ -56,11 +57,13 @@ fn library_sync_shortcut_syncs_from_the_active_photo() -> anyhow::Result<()> {
         let mut output = ctx.run_ui(input, |ui| e.draw(ui));
         output.textures_delta.clear();
     };
-    // A photo alone has nothing to sync to.
+    // A photo alone has nothing to sync to, but the scope can be chosen.
     e.core.library.as_mut().unwrap().select(Some(ids[0]));
     assert_eq!(e.sync_target_count(), 0);
     press(&mut e);
-    assert!(e.modal.is_none());
+    assert!(e.sync_scope.open && e.modal.is_none());
+    press(&mut e);
+    assert!(!e.sync_scope.open);
     // The last one clicked is active, and the source.
     e.core.library.as_mut().unwrap().select_range_to(ids[2]);
     assert_eq!(e.core.library.as_ref().unwrap().selected(), Some(ids[2]));
@@ -68,11 +71,9 @@ fn library_sync_shortcut_syncs_from_the_active_photo() -> anyhow::Result<()> {
     assert_eq!(targets, ids[..2]);
     assert_eq!(e.sync_target_count(), 2);
     press(&mut e);
-    assert!(
-        matches!(&e.modal, Some(Modal::CopySettings(dialog))
-            if dialog.purpose == crate::app::develop::settings_transfer::Transfer::Sync),
-        "Shift+Cmd+S opens Synchronize Settings"
-    );
+    assert!(e.sync_scope.open, "Shift+Cmd+S opens Sync Scope");
+    e.sync_now();
+    assert!(!e.sync_scope.open && e.core.activity.is_syncing());
     Ok(())
 }
 

@@ -367,6 +367,10 @@ pub struct SyncCommand {
 pub enum BatchChange {
     /// Sync Settings: the open photo's settings in these groups.
     Settings(GroupSelection),
+    /// Paste Settings on the selected photos: the copied settings in these
+    /// groups, the ones Copy chose. Applied as [`BatchChange::Settings`] is,
+    /// with the clipboard as its source.
+    Paste(GroupSelection),
     /// Lightroom's Match Total Exposures: each photo's Exposure set so that its
     /// aperture, shutter speed and ISO end up as bright as the open photo.
     #[default]
@@ -426,6 +430,7 @@ impl BatchChange {
     pub fn name(&self) -> String {
         match self {
             BatchChange::Settings(_) => "Synchronize Settings".into(),
+            BatchChange::Paste(_) => "Paste Settings".into(),
             BatchChange::MatchTotalExposures => "Match Total Exposures".into(),
             BatchChange::AutoSettings => "Auto Settings".into(),
             BatchChange::NegativeLevels => "Auto Negative Levels".into(),
@@ -464,7 +469,10 @@ impl BatchChange {
     pub fn has_source(&self) -> bool {
         matches!(
             self,
-            BatchChange::Settings(_) | BatchChange::MatchTotalExposures | BatchChange::AutoSync(_)
+            BatchChange::Settings(_)
+                | BatchChange::Paste(_)
+                | BatchChange::MatchTotalExposures
+                | BatchChange::AutoSync(_)
         )
     }
     /// Whether preparing each target may decode its full-size pixels to measure

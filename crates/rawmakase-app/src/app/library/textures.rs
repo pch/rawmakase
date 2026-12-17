@@ -116,6 +116,10 @@ pub struct PreviewTextures {
     /// Should the file's embedded preview fail, the photo is asked about
     /// again and developed with the defaults instead.
     unedited: HashSet<PhotoId>,
+    /// Photos whose edit was written elsewhere (Sync, its Undo) since their
+    /// edited preview was rendered: the old one stays shown until the new one
+    /// comes, and the grid and filmstrip mark them meanwhile.
+    renewing: HashSet<PhotoId>,
     /// Requests for previews developed with the defaults in place of the
     /// embedded preview their file can't give, by ticket, with the file,
     /// until their results come back.
@@ -205,6 +209,7 @@ impl PreviewTextures {
             edit_rx,
             edited_requested: HashMap::new(),
             unedited: HashSet::new(),
+            renewing: HashSet::new(),
             stand_ins: HashMap::new(),
             stand_ins_failed: HashMap::new(),
             copies: HashMap::new(),
@@ -393,6 +398,10 @@ impl PreviewTextures {
                     self.edited_requested.remove(&id);
                     self.kept.insert(id);
                 }
+                // Nothing new is coming: the old edit stays, unmarked.
+                EditResult::Failed(..) if latest => {
+                    self.renewing.remove(&id);
+                }
                 EditResult::Skipped(..) if latest => {
                     self.edited_requested.remove(&id);
                     // Given up for Develop, or out of view: ask ahead again later.
@@ -527,6 +536,7 @@ impl PreviewTextures {
         }
         let buffer = RgbBuffer::from_rgb_image(im);
         self.edited.insert(id, buffer);
+        self.renewing.remove(&id);
         self.revision += 1;
     }
     /// Shows `image`, an sRGB preview of photo `id`'s edit answering its
@@ -571,6 +581,20 @@ impl PreviewTextures {
         self.edited_requested.remove(&id);
         self.unedited.remove(&id);
     }
+    /// The photo's edit was written elsewhere (Sync, its Undo): its edited
+    /// preview is asked for again the next time it is shown, the one shown
+    /// staying, marked as [`Self::renewing`], until the new one comes. Should
+    /// the photo be found without an edit then, the file's own preview shows.
+    pub(crate) fn renew_edited(&mut self, id: PhotoId) {
+        self.ask_again(id);
+        self.kept.remove(&id);
+        self.renewing.insert(id);
+    }
+    /// Whether the photo shows an edit that has since been written over, with
+    /// the new one on its way ([`Self::renew_edited`]).
+    pub(crate) fn renewing(&self, id: PhotoId) -> bool {
+        self.renewing.contains(&id)
+    }
     /// The file at `path` was saved again: its thumbnail is made again the
     /// next time it is shown, the one shown staying until the new one comes.
     pub fn renew_file(&mut self, path: &std::path::Path) {
@@ -587,6 +611,7 @@ impl PreviewTextures {
         self.edited_order.retain(|other| *other != id);
         self.edited_requested.remove(&id);
         self.unedited.remove(&id);
+        self.renewing.remove(&id);
         self.stand_ins_failed.remove(&id);
         for slot in &mut self.slots {
             slot.photos.remove(&id);
@@ -815,6 +840,12 @@ impl PreviewTextures {
         self.edited_requested.insert(photo.id, ticket);
         let Some(source) = edit() else {
             self.unedited.insert(photo.id);
+            // Its edit was taken away (a Sync undone): the file's own preview
+            // shows, not the edit it no longer has.
+            if self.renewing.remove(&photo.id) && self.edited.remove(&photo.id).is_some() {
+                self.edited_order.retain(|other| *other != photo.id);
+                self.revision += 1;
+            }
             return;
         };
         if self
@@ -1591,5 +1622,20 @@ mod demand_slot_tests {
             !cache.has_pending_thumbnails(),
             "off-screen stalled thumbnail reads must not keep remote availability scans paused"
         );
+    }
+
+    /// A Sync undone back to no edit: the thumbnail shows the file's own
+    /// preview again, not the edit kept while the new preview was awaited.
+    #[test]
+    fn a_renewed_photo_found_without_an_edit_drops_its_old_edit() {
+        let (_dir, mut cache) = test_textures();
+        let p = photo(1, "a.RAF");
+        let image = image::RgbImage::new(2, 2);
+        cache.insert_edited(p.id, &image);
+        cache.renew_edited(p.id);
+        assert!(cache.has_edited(p.id) && cache.renewing(p.id));
+        cache.request_edited_in(PreviewSlot::Grid, &p, || None);
+        assert!(!cache.has_edited(p.id));
+        assert!(!cache.renewing(p.id));
     }
 }

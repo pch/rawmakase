@@ -161,8 +161,12 @@ static LIBRARY: &[Row] = &[
         "Rename the photo, or the selected photos in capture order",
     ),
     row(
+        &[Keys(&b::LIBRARY_PASTE)],
+        "Paste the copied settings to the selection",
+    ),
+    row(
         &[Keys(&b::LIBRARY_SYNC)],
-        "Sync the active photo's settings to the selection",
+        "Open Sync Scope, to sync the active photo's settings to the selection",
     ),
     row(
         &[Keys(&b::LIBRARY_AUTO)],
@@ -544,7 +548,7 @@ static DEVELOP: &[Row] = &[
     ),
     row(
         &[Keys(&b::COPY_SETTINGS), Keys(&b::PASTE_SETTINGS)],
-        "Copy / paste settings",
+        "Copy settings / paste them to the selected photos",
     ),
     option(
         &[Keys(&b::PASTE_PREVIOUS)],
@@ -552,7 +556,7 @@ static DEVELOP: &[Row] = &[
     ),
     row(
         &[Keys(&b::DEVELOP_SYNC)],
-        "Sync settings to the selected photos",
+        "Open Sync Scope, to sync settings to the selected photos",
     ),
     option(&[Keys(&b::MATCH_EXPOSURES)], "Match total exposures"),
     option(&[Keys(&b::AUTO_SYNC)], "Turn Auto Sync on / off"),

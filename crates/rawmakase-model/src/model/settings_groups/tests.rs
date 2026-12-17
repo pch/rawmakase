@@ -1389,7 +1389,6 @@ fn the_negative_conversion_group_moves_the_conversion_and_nothing_else() {
     // Paste's default carries it; a preset's Amount doesn't scale it.
     assert!(GroupSelection::default().contains(SettingGroup::NegativeConversion));
     assert!(!SettingGroup::NegativeConversion.scales_with_amount());
-    assert_eq!(SettingGroup::SECTIONS[0].title, "Negative Conversion");
     // A RAW's conversion onto a scanned TIFF: kept as the TIFF had it.
     let tiff = jpeg();
     let own = Recipe::for_rendered(&tiff);
@@ -1871,4 +1870,49 @@ fn exposure_only_edit_with_masked_filter_does_not_mark_masking_changed() {
         !changed.contains(SettingGroup::Masking),
         "Exposure-only edit must not mark Masking changed when masked filters are unchanged"
     );
+}
+
+/// Sync starts without anything that belongs to one photo's frame, and with
+/// everything else Paste takes by default.
+#[test]
+fn sync_starts_without_the_photos_own_crop_spots_and_masks() {
+    let sync = GroupSelection::sync_default();
+    for own in [
+        SettingGroup::Crop,
+        SettingGroup::SpotRemoval,
+        SettingGroup::Masking,
+        SettingGroup::UprightTransforms,
+        SettingGroup::InfraredDustRemoval,
+    ] {
+        assert!(!sync.contains(own), "{own:?}");
+    }
+    let paste = GroupSelection::default();
+    for group in SettingGroup::ALL {
+        if group != SettingGroup::Crop {
+            assert_eq!(sync.contains(group), paste.contains(group), "{group:?}");
+        }
+    }
+}
+
+/// Sync Scope's panels and tools hold every group once, and the groups that
+/// carry one panel's switch sit under one section, so the list can't drift from
+/// the switches it carries.
+#[test]
+fn inspector_sections_hold_every_group_once() {
+    let sections: Vec<InspectorSection> = SettingGroup::PANELS
+        .into_iter()
+        .chain([SettingGroup::TOOLS])
+        .collect();
+    let listed: Vec<SettingGroup> = sections.iter().flat_map(|s| s.groups()).collect();
+    let unique: BTreeSet<SettingGroup> = listed.iter().copied().collect();
+    assert_eq!(listed.len(), unique.len(), "a group is listed twice");
+    assert_eq!(unique, SettingGroup::ALL.into_iter().collect());
+    for panel in Panel::ALL {
+        let holding: BTreeSet<&str> = sections
+            .iter()
+            .filter(|s| s.groups().any(|g| g.panel() == Some(panel)))
+            .map(|s| s.title)
+            .collect();
+        assert!(holding.len() <= 1, "{panel:?} is under {holding:?}");
+    }
 }

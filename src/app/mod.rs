@@ -49,6 +49,12 @@ pub(crate) struct Editor {
     tablet: Option<crate::window_platform::tablet::Tablet>,
     /// Auto Sync's steps waiting to go to the other selected photos, and its batch.
     auto_sync: crate::app::develop::auto_sync::AutoSync,
+    /// The Sync Scope popover.
+    sync_scope: crate::app::develop::sync_scope::SyncScope,
+    /// The open photo's History steps the running batch joins into one Undo
+    /// with what it writes: a Paste's step, made before the batch pastes the
+    /// other selected photos.
+    batch_joins: Vec<u64>,
     /// The Point Curve menu's saved curves and its Save window.
     curves: crate::app::develop::panels::curve_menu::CurveMenu,
     /// Manage Profiles, while it is open.
@@ -650,6 +656,8 @@ impl Editor {
             #[cfg(target_os = "linux")]
             tablet: None,
             auto_sync: Default::default(),
+            sync_scope: Default::default(),
+            batch_joins: Vec::new(),
             curves: Default::default(),
             profile_manager: None,
             restoring_maximized: if session.maximized {

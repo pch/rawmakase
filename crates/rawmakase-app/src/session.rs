@@ -521,9 +521,10 @@ pub struct Session {
     /// `copy_infrared_dust`.
     #[serde(default, with = "known_groups")]
     pub copy_groups: Option<crate::model::settings_groups::GroupSelection>,
-    /// The groups Synchronize Settings applied last time, which Auto Sync applies;
-    /// None until it has been used. Read leniently, skipping names this release does
-    /// not know.
+    /// The sync scope: the groups Sync and Auto Sync apply, Sync's own and apart
+    /// from `copy_groups`. None until it has been changed, when Sync uses
+    /// `GroupSelection::sync_default`. Read leniently, skipping names this release
+    /// does not know.
     #[serde(
         default,
         deserialize_with = "known_groups::deserialize",

@@ -169,6 +169,191 @@ fn return_confirms_copy_settings_and_escape_cancels_it() {
     assert_eq!(clipboard.groups, chosen);
 }
 
+/// Copy Settings lists the groups as Sync Scope does: a panel's checkbox
+/// checks or clears all of its settings, Default goes back to Copy's default
+/// and is off while the choice is that, and with nothing checked Copy is off,
+/// says why, and Return doesn't copy. New Develop Preset leaves out what a
+/// preset can't hold.
+#[test]
+fn copy_settings_lists_by_panel_and_wont_copy_nothing() {
+    use crate::app::develop::settings_transfer::Transfer;
+    use crate::app::testing::{centre, labelled, press_and_release};
+    use crate::model::settings_groups::{GroupSelection, SettingGroup};
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    editor.core.document.metadata = Some(Metadata {
+        wb: [2., 1., 1.8],
+        daylight_wb: [2., 1., 1.8],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    });
+    let frame = |editor: &mut Editor, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 900.))),
+                events,
+                ..Default::default()
+            },
+            |ui| editor.draw(ui),
+        );
+        output.textures_delta.clear();
+        output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility is on")
+    };
+    // The dialog's checkbox, not the inspector's of that name behind it.
+    let checkbox = |tree: &egui::accesskit::TreeUpdate, label: &str| {
+        let dialog = ctx
+            .memory(|m| m.area_rect(egui::Id::new("copy-settings")))
+            .expect("shown");
+        tree.nodes.iter().map(|(_, n)| n.clone()).find(|n| {
+            n.label() == Some(label)
+                && n.role() == egui::accesskit::Role::CheckBox
+                && n.bounds().is_some_and(|_| dialog.contains(centre(n)))
+        })
+    };
+    let click = |editor: &mut Editor, at: Pos2| {
+        let [down, up] = press_and_release(at);
+        frame(editor, down);
+        frame(editor, up);
+    };
+    let groups = |editor: &Editor| match &editor.modal {
+        Some(Modal::CopySettings(dialog)) => dialog.groups.clone(),
+        _ => panic!("Copy Settings is open"),
+    };
+
+    editor.open_copy_dialog(Transfer::Copy);
+    frame(&mut editor, vec![]);
+    let tree = frame(&mut editor, vec![]);
+    assert!(labelled(&tree, "Default").expect("Default").is_disabled());
+    let basic = checkbox(&tree, "Basic").expect("Basic's checkbox");
+    click(&mut editor, centre(&basic));
+    let chosen = groups(&editor);
+    assert!(
+        SettingGroup::PANELS[0]
+            .groups()
+            .all(|g| !chosen.contains(g))
+    );
+    assert!(chosen.contains(SettingGroup::ToneCurve));
+
+    let tree = frame(&mut editor, vec![]);
+    let default = labelled(&tree, "Default").expect("Default");
+    assert!(!default.is_disabled());
+    click(&mut editor, centre(default));
+    assert_eq!(groups(&editor), GroupSelection::default());
+
+    let tree = frame(&mut editor, vec![]);
+    click(
+        &mut editor,
+        centre(labelled(&tree, "Check None").expect("Check None")),
+    );
+    assert!(groups(&editor).is_empty());
+    let tree = frame(&mut editor, vec![]);
+    assert!(labelled(&tree, "Copy").expect("Copy").is_disabled());
+    assert!(labelled(&tree, "Check a setting to copy").is_some());
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut editor, vec![enter]);
+    frame(&mut editor, vec![]);
+    assert!(editor.modal.is_some(), "Return copies nothing");
+    assert!(editor.core.clipboard.is_none());
+    editor.close_copy_dialog(crate::app::develop::settings_transfer::CopyChoice::Cancel);
+
+    editor.open_copy_dialog(Transfer::NewPreset);
+    frame(&mut editor, vec![]);
+    let tree = frame(&mut editor, vec![]);
+    assert!(checkbox(&tree, "Upright Mode").is_some());
+    for left_out in [
+        "Upright Transforms",
+        "AI Denoise",
+        "Negative",
+        "Infrared Dust Removal",
+    ] {
+        assert!(checkbox(&tree, left_out).is_none(), "{left_out} is offered");
+    }
+}
+
+/// New Develop Preset's labels start at the dialog's left edge, in line with
+/// the list of settings, each on its field's middle, and the fields end in
+/// line with the buttons at the right.
+#[test]
+fn new_develop_presets_labels_sit_on_their_fields_and_line_up_with_the_list() {
+    use crate::app::testing::labelled;
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    editor.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::NewPreset);
+    let mut tree = None;
+    for _ in 0..2 {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 900.))),
+                ..Default::default()
+            },
+            |ui| editor.copy_dialog_window(ui.ctx()),
+        );
+        output.textures_delta.clear();
+        tree = output.platform_output.accesskit_update;
+    }
+    let tree = tree.expect("accessibility is on");
+    let bounds = |label: &str, role: egui::accesskit::Role| {
+        tree.nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.role() == role && (n.label() == Some(label) || n.value() == Some(label)))
+            .and_then(|n| n.bounds())
+            .unwrap_or_else(|| panic!("no {label}"))
+    };
+    let middle = |b: egui::accesskit::Rect| (b.y0 + b.y1) / 2.;
+    let name = bounds("Preset Name", egui::accesskit::Role::Label);
+    let group = bounds("Group", egui::accesskit::Role::Label);
+    let basic = bounds("Basic", egui::accesskit::Role::CheckBox);
+    let create = labelled(&tree, "Create")
+        .and_then(|n| n.bounds())
+        .expect("Create");
+    let field = |at: egui::accesskit::Rect| {
+        tree.nodes
+            .iter()
+            .map(|(_, n)| n)
+            .filter(|n| n.role() == egui::accesskit::Role::TextInput)
+            .filter_map(|n| n.bounds())
+            .find(|b| b.y0 <= middle(at) && middle(at) <= b.y1)
+            .expect("a field beside the label")
+    };
+    for label in [name, group] {
+        let field = field(label);
+        assert!(
+            (middle(label) - middle(field)).abs() < 1.,
+            "{label:?} {field:?}"
+        );
+        assert!((label.x0 - basic.x0).abs() < 4., "{label:?} {basic:?}");
+    }
+    assert!(
+        (field(name).x1 - create.x1).abs() < 1.,
+        "{:?} {create:?}",
+        field(name)
+    );
+}
+
 /// New Develop Preset with saved groups to pick from, for
 /// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
 #[test]
@@ -189,16 +374,29 @@ fn shots_of_new_develop_preset() {
     );
 }
 
-/// Copy Settings, Negative Conversion's section first (New Develop Preset leaves it
-/// out), for `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
+/// Copy Settings, listed as Sync Scope lists the groups: as it opens, with
+/// nothing checked, and in a window too short for the list, for
+/// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
 #[test]
 fn shots_of_copy_settings() {
-    crate::app::ui::shots::shot(
-        "copy-settings",
-        egui::vec2(900., 900.),
-        |e, _| e.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Copy),
-        |e, ctx| e.copy_dialog_window(ctx),
-    );
+    for (name, size, empty) in [
+        ("copy-settings", egui::vec2(900., 900.), false),
+        ("copy-settings-none", egui::vec2(900., 900.), true),
+        ("copy-settings-short", egui::vec2(900., 560.), false),
+    ] {
+        crate::app::ui::shots::shot(
+            name,
+            size,
+            move |e, _| {
+                if empty {
+                    e.core.session.copy_groups =
+                        crate::model::settings_groups::GroupSelection::none();
+                }
+                e.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Copy);
+            },
+            |e, ctx| e.copy_dialog_window(ctx),
+        );
+    }
 }
 
 /// Masks pasted with Masking are the copied photo's, not masks of the open

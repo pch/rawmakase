@@ -1,5 +1,5 @@
-//! The settings Copy, Paste and Sync transfer between photos, grouped as Lightroom's
-//! Copy Settings dialog lists them.
+//! The settings Copy, Paste and Sync transfer between photos, in groups, listed
+//! by the inspector panel that edits them.
 //!
 //! Every recipe setting is one of three kinds. Most belong to a group and transfer as
 //! the user set them. Some are worked out for the photo they apply to (white balance
@@ -64,11 +64,22 @@ pub enum SettingGroup {
     ExtensionFilters,
 }
 
-/// A heading in Copy Settings, with the groups under it.
+/// A panel of Develop's inspector, or its tools, with the groups edited there:
+/// how Sync Scope, Copy Settings and New Develop Preset list them, so a
+/// setting is found where it is edited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Section {
+pub struct InspectorSection {
+    /// The panel's name, as its header in the inspector shows it.
     pub title: &'static str,
-    pub groups: &'static [SettingGroup],
+    /// The groups, in the inspector's order, in runs its subheadings part.
+    pub runs: &'static [&'static [SettingGroup]],
+}
+
+impl InspectorSection {
+    /// Every group of the section, in order.
+    pub fn groups(&self) -> impl Iterator<Item = SettingGroup> + '_ {
+        self.runs.iter().flat_map(|run| run.iter().copied())
+    }
 }
 
 impl SettingGroup {
@@ -135,81 +146,75 @@ impl SettingGroup {
                 | ExtensionFilters
         )
     }
-    /// Copy Settings' sections: Negative Conversion, which Lightroom lacks and which
-    /// renders before everything else, then Lightroom's, in its order.
-    pub const SECTIONS: [Section; 16] = {
+    /// The inspector's panels, in the order it draws them, with each group under
+    /// the panel that edits it. With [`SettingGroup::TOOLS`] they hold every
+    /// group once. Process Version, which the inspector doesn't show, is under
+    /// Calibration, as Lightroom Classic shows Process there.
+    pub const PANELS: [InspectorSection; 11] = {
         use SettingGroup::*;
         [
-            Section {
-                title: "Negative Conversion",
-                groups: &[NegativeConversion],
+            InspectorSection {
+                title: "Basic",
+                runs: &[
+                    &[TreatmentAndProfile, HighDynamicRange, WhiteBalance],
+                    &[Exposure, Contrast, Highlights, Shadows, Whites, Blacks],
+                    &[Texture, Clarity, Dehaze, Vibrance, Saturation],
+                ],
             },
-            Section {
-                title: "White Balance",
-                groups: &[WhiteBalance],
-            },
-            Section {
-                title: "Basic Tone",
-                groups: &[Exposure, Contrast, Highlights, Shadows, Whites, Blacks],
-            },
-            Section {
-                title: "High Dynamic Range",
-                groups: &[HighDynamicRange],
-            },
-            Section {
-                title: "Presence",
-                groups: &[Texture, Clarity, Dehaze, Vibrance, Saturation],
-            },
-            Section {
-                title: "Treatment & Profile",
-                groups: &[TreatmentAndProfile],
-            },
-            Section {
+            InspectorSection {
                 title: "Tone Curve",
-                groups: &[ToneCurve],
+                runs: &[&[ToneCurve]],
             },
-            Section {
-                title: "Color",
-                groups: &[ColorAdjustments, BlackWhiteMix, ColorGrading],
+            InspectorSection {
+                title: "Color Mixer",
+                runs: &[&[ColorAdjustments, BlackWhiteMix]],
             },
-            Section {
+            InspectorSection {
+                title: "Color Grading",
+                runs: &[&[ColorGrading]],
+            },
+            InspectorSection {
                 title: "Detail",
-                groups: &[
+                runs: &[&[
                     Sharpening,
                     LuminanceNoiseReduction,
                     ColorNoiseReduction,
                     AiDenoise,
-                ],
+                ]],
             },
-            Section {
+            InspectorSection {
                 title: "Lens Corrections",
-                groups: &[LensProfileCorrections, ChromaticAberration, LensVignetting],
+                runs: &[&[LensProfileCorrections, ChromaticAberration, LensVignetting]],
             },
-            Section {
+            InspectorSection {
                 title: "Transform",
-                groups: &[UprightMode, UprightTransforms, TransformAdjustments],
+                runs: &[&[UprightMode, UprightTransforms, TransformAdjustments]],
             },
-            Section {
+            InspectorSection {
                 title: "Effects",
-                groups: &[PostCropVignetting, Grain],
+                runs: &[&[PostCropVignetting, Grain]],
             },
-            Section {
+            InspectorSection {
+                title: "Calibration",
+                runs: &[&[ProcessVersion, Calibration]],
+            },
+            InspectorSection {
                 title: "Filters",
-                groups: &[ExtensionFilters],
+                runs: &[&[ExtensionFilters]],
             },
-            Section {
-                title: "Process & Calibration",
-                groups: &[ProcessVersion, Calibration],
-            },
-            Section {
-                title: "Crop",
-                groups: &[Crop],
-            },
-            Section {
-                title: "Spot Removal & Masking",
-                groups: &[SpotRemoval, InfraredDustRemoval, Masking],
+            InspectorSection {
+                title: "Negative",
+                runs: &[&[NegativeConversion]],
             },
         ]
+    };
+    /// What the tool rail edits rather than a panel.
+    pub const TOOLS: InspectorSection = {
+        use SettingGroup::*;
+        InspectorSection {
+            title: "Tools",
+            runs: &[&[Crop, SpotRemoval, InfraredDustRemoval, Masking]],
+        }
     };
     /// The checkbox label, as in Lightroom.
     pub fn label(self) -> &'static str {
@@ -464,6 +469,15 @@ impl Default for GroupSelection {
 }
 
 impl GroupSelection {
+    /// What Sync and Auto Sync start with, until the scope is changed: Paste's
+    /// default without Crop, so every setting that belongs to one photo's
+    /// frame (its crop, spot removal and masks) stays with it. Lightroom
+    /// Classic's own Synchronize default has not been checked against this.
+    pub fn sync_default() -> Self {
+        let mut groups = Self::default();
+        groups.set(SettingGroup::Crop, GroupInclusion::Excluded);
+        groups
+    }
     pub fn all() -> Self {
         Self(SettingGroup::ALL.into_iter().collect())
     }

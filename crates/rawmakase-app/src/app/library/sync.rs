@@ -44,7 +44,8 @@ pub struct SyncTarget {
 /// Where a Sync's settings come from.
 #[derive(Clone, Debug)]
 pub enum SyncSource {
-    /// The open photo's settings, as Develop shows them.
+    /// Settings in hand: the open photo's as Develop shows them, or those Copy
+    /// took, for Paste.
     Open(Box<Settings>),
     /// A photo not open in Develop: its edit as Develop would open it with, worked
     /// out with the targets'.
@@ -611,7 +612,7 @@ fn prepare_record(
     let saved_edit = record.saved_for(&identity)?;
     let (needs_metadata, needs_profiles) = match (&saved_edit, change) {
         (None, _) => (true, true),
-        (Some(_), BatchChange::Settings(groups)) => (
+        (Some(_), BatchChange::Settings(groups) | BatchChange::Paste(groups)) => (
             groups.needs_target_metadata(),
             groups.needs_target_profiles(),
         ),
@@ -635,6 +636,7 @@ fn prepare_record(
     let sets_only = match change {
         BatchChange::Proposed(_)
         | BatchChange::Settings(_)
+        | BatchChange::Paste(_)
         | BatchChange::Turn(_)
         | BatchChange::MatchTotalExposures => true,
         BatchChange::AutoSync(c) => c.measure.is_none(),
@@ -731,7 +733,7 @@ fn prepare_record(
         crate::develop::upright::complete(&mut start, photo.image(decoding, cancel)?);
     }
     let transferred = match change {
-        BatchChange::Settings(groups) => {
+        BatchChange::Settings(groups) | BatchChange::Paste(groups) => {
             let source = source()?;
             settings_groups::transfer(
                 Source {

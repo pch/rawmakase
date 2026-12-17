@@ -34,6 +34,7 @@ pub(in crate::app) mod panels;
 pub(in crate::app) mod peek;
 pub(in crate::app) mod profile_download;
 pub(in crate::app) use rawmakase_app::app::develop::profile_download_state;
+pub(in crate::app) mod group_checklist;
 pub(in crate::app) mod readout;
 pub(in crate::app) mod reference;
 pub(in crate::app) mod sample_points;
@@ -42,6 +43,7 @@ pub(in crate::app) use rawmakase_app::app::develop::settings_transfer_state;
 pub(in crate::app) use rawmakase_app::app::develop::stand_in;
 mod stand_in_editor;
 pub(in crate::app) mod state;
+pub(in crate::app) mod sync_scope;
 pub(in crate::app) use rawmakase_app::app::develop::step_name;
 #[cfg(test)]
 pub(in crate::app) mod step_name_tests;
