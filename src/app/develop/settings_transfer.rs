@@ -197,6 +197,16 @@ impl Editor {
         match self.core.module {
             crate::app::Module::Library => self.start_paste(settings, groups, false),
             crate::app::Module::Develop => {
+                // The open photo takes its share first, which it can't until
+                // it has loaded: the others wait with it rather than go alone.
+                if self.document_metadata().is_none() {
+                    if self.core.document.catalog_photo.is_some() {
+                        self.core
+                            .messages
+                            .note("Paste waits for the photo to open: try again in a moment");
+                    }
+                    return;
+                }
                 if self.paste_others().is_empty() {
                     self.apply_settings(&settings, &groups, "Paste Settings");
                 } else {

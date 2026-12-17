@@ -827,7 +827,11 @@ impl Editor {
         self.end_aiming_off_mask();
         // Nor with a menu open, whose keys they are then: Escape closes it, and
         // Delete would delete the selected mask whichever mask's menu it is.
-        if self.view.masking.renaming.is_some() || egui::Popup::is_any_open(ctx) {
+        // Sync Scope, a popover of its own, holds them as a menu does.
+        if self.view.masking.renaming.is_some()
+            || egui::Popup::is_any_open(ctx)
+            || self.sync_scope.open
+        {
             return;
         }
         // Each key with the modifiers held for it; Shift feathers.
@@ -3590,29 +3594,32 @@ impl Editor {
             .rect
             .bottom()
     }
-    /// Removes part `c` of mask `m`, and the mask with its last part.
-    fn remove_component(&mut self, m: usize, c: usize) {
-        let emptied = self.change_edit(None, |r| {
-            if let Some(mask) = r.masks.get_mut(m)
-                && mask.remove_component(c).is_some()
-                && mask.components.is_empty()
-            {
-                r.masks.remove(m);
-                return true;
-            }
-            false
-        });
-        if emptied {
-            // The mask went with its last part: and with it the selection.
-            self.settle_mask_selection();
-        } else {
-            // Another component's removal leaves the selected one selected.
-            let t = &mut self.view.masking;
-            t.component = match t.component {
-                Some(selected) if selected != c => Some(selected - usize::from(selected > c)),
-                _ => Some(0),
-            };
+    /// Removes part `c` of mask `m`. The last part takes the mask with it,
+    /// which is asked first as Delete is ([`Self::ask_to_delete_mask`]).
+    pub(in crate::app) fn remove_component(&mut self, m: usize, c: usize) {
+        let last = self
+            .core
+            .document
+            .edit
+            .recipe()
+            .masks
+            .get(m)
+            .is_some_and(|mask| mask.components.len() == 1);
+        if last {
+            self.ask_to_delete_mask(m);
+            return;
         }
+        self.change_edit(None, |r| {
+            if let Some(mask) = r.masks.get_mut(m) {
+                mask.remove_component(c);
+            }
+        });
+        // Another component's removal leaves the selected one selected.
+        let t = &mut self.view.masking;
+        t.component = match t.component {
+            Some(selected) if selected != c => Some(selected - usize::from(selected > c)),
+            _ => Some(0),
+        };
     }
     /// Settings of the selected part: the brush, a gradient's feather or a
     /// range's limits.

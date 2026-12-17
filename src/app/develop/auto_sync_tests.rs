@@ -432,6 +432,26 @@ fn deleting_a_synced_mask_asks_whether_the_other_photos_delete_it_too() -> anyho
     Ok(())
 }
 
+/// Removing a mask's last part deletes the mask: that asks first too, and
+/// nothing goes until the user answers.
+#[test]
+fn removing_a_synced_masks_last_part_asks_as_delete_does() -> anyhow::Result<()> {
+    let (_d, mut e, photos) = syncing_two_masks()?;
+    e.remove_component(0, 0);
+    let Some(Modal::DeleteSyncedMask(_)) = &e.modal else {
+        panic!("no prompt");
+    };
+    assert_eq!(
+        mask_names(e.core.document.edit.recipe()),
+        ["Vignette", "Glow"]
+    );
+    answer_delete_prompt(&mut e, "Delete from All");
+    for target in &photos[1..] {
+        assert_eq!(mask_names(&saved(&e, target)), ["Glow"]);
+    }
+    Ok(())
+}
+
 /// A mask outside the sync scope, or deleted with Auto Sync off, is deleted
 /// at once: the other photos have nothing to lose.
 #[test]
@@ -509,6 +529,22 @@ fn paste_writes_every_selected_photo_as_one_undo() -> anyhow::Result<()> {
     );
     e.redo();
     assert_eq!(pasted(&e), (0.5, 0.5, 0.5));
+    Ok(())
+}
+
+/// Paste while the open photo is still loading, before it can take its
+/// share, waits with a note: the others aren't pasted to without it.
+#[test]
+fn paste_before_the_open_photo_loads_pastes_to_none() -> anyhow::Result<()> {
+    let (_d, mut e, photos) = three_selected()?;
+    copy_exposure_and_contrast(&mut e, 0.5, -0.2);
+    e.core.document.reset(Some(photos[0].0));
+    e.paste_settings();
+    finish_batch(&mut e);
+    let line = e.core.messages.line();
+    assert!(line.contains("Paste waits for the photo to open"), "{line}");
+    assert_eq!(saved(&e, &photos[1]).exposure, 0.);
+    assert_eq!(saved(&e, &photos[2]).exposure, 0.);
     Ok(())
 }
 

@@ -397,6 +397,7 @@ fn joined_steps_send_the_most_either_sent() {
         Some(MaskChange {
             whole: true,
             renamed_from: Some("A".into()),
+            added: false,
         })
     );
 }
@@ -776,4 +777,122 @@ fn repeated_source_names_each_go_to_their_own() {
         &masking(),
     );
     assert_eq!(out.recipe.masks, [first, second]);
+}
+
+/// A mask duplicated twice gives two copies of one name: the second copy is
+/// new, and Auto Sync sends it, rather than taking it for the first copy.
+#[test]
+fn a_second_copy_of_one_name_is_sent_as_new() {
+    let mut a = mask("A", vec![radial(0.5)], 0.);
+    a.id = id(1);
+    let mut first = mask("A copy", vec![radial(0.5)], 0.);
+    first.id = id(2);
+    let before = Recipe {
+        masks: vec![a.clone(), first.clone()],
+        ..Default::default()
+    };
+    let mut second = first.clone();
+    second.id = id(3);
+    let after = Recipe {
+        masks: vec![a, second, first],
+        ..Default::default()
+    };
+    let step = masking().changed(&before, &after);
+    assert!(step.contains(SettingGroup::Masking));
+    let target = [
+        mask("A", vec![radial(0.5)], 0.),
+        mask("A copy", vec![radial(0.5)], 0.),
+    ];
+    let out = sync(&after.masks, &target, &step);
+    assert_eq!(outcomes(&out), [("A copy", MaskOutcome::Added)]);
+    assert_eq!(names(&out.recipe.masks), ["A", "A copy", "A copy"]);
+}
+
+/// Of two masks of one name on both photos, a change to the second source
+/// mask goes to the second target mask, though the first doesn't go.
+#[test]
+fn a_change_to_the_second_of_a_repeated_name_goes_to_the_second() {
+    let mut first = mask("Face", vec![radial(0.5)], 0.);
+    first.id = id(1);
+    let mut second = mask("Face", vec![radial(0.2)], 0.);
+    second.id = id(2);
+    let before = Recipe {
+        masks: vec![first, second],
+        ..Default::default()
+    };
+    let mut after = before.clone();
+    after.masks[1].adjust.exposure = 1.;
+    let step = masking().changed(&before, &after);
+    let target = [
+        mask("Face", vec![radial(0.4)], 0.3),
+        mask("Face", vec![radial(0.1)], 0.),
+    ];
+    let out = sync(&after.masks, &target, &step);
+    assert_eq!(out.recipe.masks[0], target[0]);
+    assert_eq!(out.recipe.masks[1].adjust.exposure, 1.);
+    assert_eq!(out.recipe.masks[1].components, target[1].components);
+
+    // Whole, a mask that stays on its photo keeps its own match too.
+    let object = mask("Face", vec![raster('o', Some(FEATURE_OBJECT))], 0.);
+    let gradient = mask("Face", vec![radial(0.7)], 2.);
+    let out = sync(&[object, gradient.clone()], &target, &masking());
+    assert_eq!(out.recipe.masks[0], target[0]);
+    assert_eq!(out.recipe.masks[1].components, gradient.components);
+}
+
+/// A rename to a name the target uses for another mask, where the target
+/// has no mask of the old name, replaces that mask whole: its parts were
+/// never this mask's.
+#[test]
+fn a_rename_the_target_cant_follow_goes_whole() {
+    let mut b = mask("B", vec![radial(0.5)], 1.);
+    b.id = id(1);
+    let before = Recipe {
+        masks: vec![b],
+        ..Default::default()
+    };
+    let mut renamed = before.clone();
+    renamed.masks[0].name = "A".into();
+    let step = masking().changed(&before, &renamed);
+    let target = [mask("A", vec![brush()], 0.)];
+    let out = sync(&renamed.masks, &target, &step);
+    assert_eq!(outcomes(&out), [("A", MaskOutcome::Replaced)]);
+    assert_eq!(out.recipe.masks[0].components, renamed.masks[0].components);
+    assert_eq!(out.recipe.masks[0].adjust.exposure, 1.);
+}
+
+/// Deleting an unnamed mask moves the name the next of its kind shows up
+/// ("Radial Gradient 2" becomes "Radial Gradient"): that is no rename, and
+/// nothing goes to the other photos.
+#[test]
+fn an_unnamed_mask_whose_shown_name_moves_up_is_not_sent() {
+    let mut first = mask("", vec![radial(0.5)], 0.);
+    first.id = id(1);
+    let mut second = mask("", vec![radial(0.2)], 0.);
+    second.id = id(2);
+    let before = Recipe {
+        masks: vec![first, second],
+        ..Default::default()
+    };
+    let mut after = before.clone();
+    after.masks.remove(0);
+    assert_ne!(names(&before.masks)[1], names(&after.masks)[0]);
+    assert!(
+        !masking()
+            .changed(&before, &after)
+            .contains(SettingGroup::Masking)
+    );
+}
+
+/// Two masks of one name replaced on one photo count that photo once.
+#[test]
+fn a_tally_counts_each_photo_once_per_mask_name() {
+    let report = |outcome| MaskReport {
+        name: "Vignette".into(),
+        outcome,
+    };
+    let mut tally = MaskTally::default();
+    tally.add(&[report(MaskOutcome::Replaced), report(MaskOutcome::Replaced)]);
+    tally.add(&[report(MaskOutcome::Replaced)]);
+    assert_eq!(tally.sentences(true), ["Vignette replaced on 2 photos"]);
 }

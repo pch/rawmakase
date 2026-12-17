@@ -1590,6 +1590,21 @@ fn a_press_held_through_the_delete_that_drops_its_gradient_drags_nothing() {
     );
 }
 
+/// Sync Scope open over Masking holds the tool's keys, as a menu does:
+/// Delete there deletes no mask.
+#[test]
+fn delete_with_sync_scope_open_deletes_no_mask() {
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![brush_mask("B"), brush_mask("C")]);
+    editor.select_mask(Some(0), Some(0));
+    editor.sync_scope.open = true;
+    photo_frame(&mut editor, vec![delete_key()]);
+    assert_eq!(editor.core.document.edit.recipe().masks.len(), 2);
+    editor.sync_scope.open = false;
+    photo_frame(&mut editor, vec![delete_key()]);
+    assert_eq!(editor.core.document.edit.recipe().masks.len(), 1);
+}
+
 /// Escape drops a waiting gradient and keeps the mask selected; the press
 /// made to draw it, let go without moving, is no click on the photo: it
 /// paints no dab on the selected brush.

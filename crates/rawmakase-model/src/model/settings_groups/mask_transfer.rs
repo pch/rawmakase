@@ -69,6 +69,10 @@ pub struct MaskChange {
     pub whole: bool,
     /// The name it had before a rename, which the target's match still has.
     pub renamed_from: Option<String>,
+    /// It is new: where the source now has more masks of its name than the
+    /// target (a second copy of one mask), it is added, not put over the
+    /// target's match of another.
+    pub added: bool,
 }
 
 impl MaskChoice {
@@ -125,9 +129,12 @@ impl MaskChoice {
     /// Auto Sync's choice: of the masks not left out, only those `after`
     /// changed from `before`, each with what changed. A mask is followed from
     /// one to the other by its identity in the edit session, so a rename is
-    /// seen as one, or by name where either side has none. A deleted mask
-    /// changes nothing: the other photos keep theirs, as Sync Now leaves them.
-    /// `None` when no mask changed.
+    /// seen as one, or by name where either side has none: a mask with an
+    /// identity `before` doesn't have is new, even under a name another
+    /// already has (a second copy of one mask). A deleted mask changes
+    /// nothing: the other photos keep theirs, as Sync Now leaves them. Nor
+    /// does an unnamed mask whose shown name moved up when another was
+    /// deleted. `None` when no mask changed.
     pub fn changed(&self, before: &[MaskGroup], after: &[MaskGroup]) -> Option<Self> {
         let before_names = masks::display_names(before);
         let after_names = masks::display_names(after);
@@ -136,19 +143,28 @@ impl MaskChoice {
             if !self.includes(name) {
                 continue;
             }
+            let by_name = || {
+                before
+                    .iter()
+                    .zip(&before_names)
+                    .position(|(b, n)| n == name && (mask.id.is_none() || b.id.is_none()))
+            };
             let was = mask
                 .id
                 .and_then(|id| before.iter().position(|b| b.id == Some(id)))
-                .or_else(|| before_names.iter().position(|b| b == name));
+                .or_else(by_name);
             let change = match was {
                 None => MaskChange {
                     whole: true,
                     renamed_from: None,
+                    added: true,
                 },
-                Some(i) if before[i] == *mask && before_names[i] == *name => continue,
+                // Equal as saved: at most the name an unnamed mask shows moved.
+                Some(i) if before[i] == *mask => continue,
                 Some(i) => MaskChange {
                     whole: before[i].components != mask.components,
                     renamed_from: (before_names[i] != *name).then(|| before_names[i].clone()),
+                    added: false,
                 },
             };
             changed.push(Changed {
@@ -208,6 +224,7 @@ impl MaskChoice {
             if let Some(at) = earlier {
                 let earlier = mine.remove(at);
                 joined.change.whole |= earlier.change.whole;
+                joined.change.added |= earlier.change.added;
                 joined.change.renamed_from =
                     earlier.change.renamed_from.or(joined.change.renamed_from);
             }
@@ -224,6 +241,7 @@ impl MaskChoice {
             return Some(MaskChange {
                 whole: true,
                 renamed_from: None,
+                added: false,
             });
         };
         changed
@@ -367,7 +385,7 @@ pub(super) fn merge(
     // The target's masks a source mask has replaced: no other takes them
     // again, so each goes to its own.
     let mut claimed = vec![false; to.len()];
-    for (mask, name) in from.iter().zip(&from_names) {
+    for (at, (mask, name)) in from.iter().zip(&from_names).enumerate() {
         let Some(change) = choice.change(mask, name) else {
             continue;
         };
@@ -378,18 +396,31 @@ pub(super) fn merge(
             })
         };
         // The target's match: by the name it had before a rename, else by
-        // its own; of repeated names, the first not yet replaced.
+        // its own. Of repeated names, the n-th of the source's goes to the
+        // n-th of the target's, whether or not the masks before it go,
+        // else to the first not yet replaced.
         let free =
             |wanted: &str| (0..to_names.len()).find(|&j| !claimed[j] && to_names[j] == wanted);
-        let matched = change
-            .renamed_from
-            .as_deref()
-            .and_then(free)
-            .or_else(|| free(name));
+        let nth = from_names[..at].iter().filter(|n| *n == name).count();
+        let own = (0..to_names.len())
+            .filter(|&j| to_names[j] == *name)
+            .nth(nth)
+            .filter(|&j| !claimed[j]);
+        let by_old = change.renamed_from.as_deref().and_then(free);
+        let count = |names: &[String]| names.iter().filter(|n| *n == name).count();
+        let matched = if change.added && count(&from_names) > count(&to_names) {
+            None
+        } else {
+            by_old.or(own).or_else(|| free(name))
+        };
+        // A rename the target can't follow, having no mask of the old name,
+        // replaces its mask of the new name whole, as Sync Now would: that
+        // mask was never this one, so its parts don't stay.
+        let goes_whole = change.whole || (change.renamed_from.is_some() && by_old.is_none());
         // Settings alone leave the target's own parts, so the frame's shape
         // doesn't matter to them; a part picked with clicks still keeps the
         // whole mask on its photo.
-        let settings_only = matched.is_some() && !change.whole;
+        let settings_only = matched.is_some() && !goes_whole;
         let stays = mask.components.iter().find_map(|c| match part(c, frames) {
             Part::Stays(LeftOff::FrameShape) if settings_only => None,
             Part::Stays(why) => Some(why),
@@ -400,7 +431,7 @@ pub(super) fn merge(
             continue;
         }
         let built = match matched {
-            Some(j) if !change.whole => Ok(with_settings(&out[j], mask, name)),
+            Some(j) if !goes_whole => Ok(with_settings(&out[j], mask, name)),
             _ => whole(mask, name, matched.map(|j| &to[j])),
         };
         let mut copy = match built {
@@ -486,9 +517,14 @@ pub struct MaskTally {
     masks: Vec<(String, BTreeMap<MaskOutcome, usize>)>,
 }
 impl MaskTally {
-    /// Counts one photo's reports.
+    /// Counts one photo's reports: two masks of one name with one outcome
+    /// there count the photo once.
     pub fn add(&mut self, reports: &[MaskReport]) {
+        let mut counted = BTreeSet::new();
         for r in reports {
+            if !counted.insert((r.name.as_str(), r.outcome)) {
+                continue;
+            }
             let at = match self.masks.iter().position(|(n, _)| *n == r.name) {
                 Some(at) => at,
                 None => {

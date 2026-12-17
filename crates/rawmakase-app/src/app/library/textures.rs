@@ -590,6 +590,16 @@ impl PreviewTextures {
         self.kept.remove(&id);
         self.renewing.insert(id);
     }
+    /// The photo was looked up, shown or ahead, and has no edit. Should its
+    /// edit have been taken away (a Sync undone), the file's own preview
+    /// shows, not the edit it no longer has, and nothing is renewing.
+    fn found_unedited(&mut self, id: PhotoId) {
+        self.unedited.insert(id);
+        if self.renewing.remove(&id) && self.edited.remove(&id).is_some() {
+            self.edited_order.retain(|other| *other != id);
+            self.revision += 1;
+        }
+    }
     /// Whether the photo shows an edit that has since been written over, with
     /// the new one on its way ([`Self::renew_edited`]).
     pub(crate) fn renewing(&self, id: PhotoId) -> bool {
@@ -839,13 +849,7 @@ impl PreviewTextures {
         let ticket = self.ticket();
         self.edited_requested.insert(photo.id, ticket);
         let Some(source) = edit() else {
-            self.unedited.insert(photo.id);
-            // Its edit was taken away (a Sync undone): the file's own preview
-            // shows, not the edit it no longer has.
-            if self.renewing.remove(&photo.id) && self.edited.remove(&photo.id).is_some() {
-                self.edited_order.retain(|other| *other != photo.id);
-                self.revision += 1;
-            }
+            self.found_unedited(photo.id);
             return;
         };
         if self
@@ -1000,7 +1004,7 @@ impl PreviewTextures {
             let ticket = self.ticket();
             self.edited_requested.insert(photo.id, ticket);
             let Some(source) = edit(photo.id) else {
-                self.unedited.insert(photo.id);
+                self.found_unedited(photo.id);
                 continue;
             };
             if self
@@ -1636,6 +1640,20 @@ mod demand_slot_tests {
         assert!(cache.has_edited(p.id) && cache.renewing(p.id));
         cache.request_edited_in(PreviewSlot::Grid, &p, || None);
         assert!(!cache.has_edited(p.id));
+        assert!(!cache.renewing(p.id));
+    }
+
+    /// The same, for a photo out of view whose edited preview had gone: found
+    /// without an edit by the look ahead, it is no longer renewing, so its
+    /// thumbnail shows no Updating line once it comes into view.
+    #[test]
+    fn a_renewed_photo_looked_up_ahead_without_an_edit_stops_renewing() {
+        let (_dir, mut cache) = test_textures();
+        let p = photo(1, "a.RAF");
+        cache.renew_edited(p.id);
+        assert!(cache.renewing(p.id));
+        cache.set_pace(Pace::Full);
+        cache.request_ahead(std::slice::from_ref(&p), (0, &[0]), 0, |_| None);
         assert!(!cache.renewing(p.id));
     }
 }
