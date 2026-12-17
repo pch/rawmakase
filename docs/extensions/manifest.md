@@ -64,7 +64,7 @@ launch = "external"
 | `name` | yes | Shown in Preferences |
 | `version` | yes | The extension's version, [semver](https://semver.org) (`1.2.0`) |
 | `rawmakase` | yes | The RAWmakase versions it supports, a semver range (`>=0.5, <0.6`). Outside it the package is refused, and an installed one is listed as incompatible. Before 1.0 no compatibility is promised, so state the minor versions tested |
-| `api` | yes | The manifest format it was written for. This version reads `1` to `5`; a higher one is refused as written for a newer RAWmakase. `2` adds [`[[mask-generator]]`](#mask-generator); `3` adds [`[[source]]`](#source), [`[[retouch-generator]]`](#retouch-generator) and the `secret` setting control, with API 2's framing and handle rules; `4` adds [`[[export-destination]]`](#export-destination); `5` adds [`[[filter]]`](#filter). The app tells the program its manifest's `api` when it starts it ([protocol](protocol.md#api-mode)) |
+| `api` | yes | The manifest format it was written for. This version reads `1` to `6`; a higher one is refused as written for a newer RAWmakase. `2` adds [`[[mask-generator]]`](#mask-generator); `3` adds [`[[source]]`](#source), [`[[retouch-generator]]`](#retouch-generator) and the `secret` setting control, with API 2's framing and handle rules; `4` adds [`[[export-destination]]`](#export-destination); `5` adds [`[[filter]]`](#filter); `6` adds an export destination's `name-setting`. The app tells the program its manifest's `api` when it starts it ([protocol](protocol.md#api-mode)) |
 | `authors` | no | Names |
 | `license` | no | An SPDX expression |
 | `repository` | no | `https://github.com/<owner>/<repo>` |
@@ -327,7 +327,7 @@ From `api = 4`; a manifest with an earlier `api` that declares one is
 refused, and the app never sends a delivery to a program serving an earlier
 one. An export destination sends an export's files on as they are written: an
 upload, a web gallery, a printer. The Export dialog offers it under
-Post-Processing's Send To; the app sends the program each file as the export
+Export Location's Send To; the app sends the program each file as the export
 writes it, between a beginning and an end
 ([`export.begin`, `export.file` and `export.end`](protocol.md#exportbegin-exportfile-and-exportend-requests)). Rendering,
 encoding and writing the files stay the app's; sending them is the program's.
@@ -366,6 +366,7 @@ visible-when = { setting = "layout", equals = "Grid" }
 | --- | --- | --- |
 | `id` | — | Lowercase letters, digits and hyphens, unique among the export destinations. Export settings name it `<extension>/<id>` |
 | `name` | — | Its name in Send To and in what the top bar says: one line |
+| `name-setting` | none | From `api = 6`: the id of a `text` `[[setting]]` with the user's own name for it. Send To and the top bar use that name, and Send To lists the destination only while there is one. For something the user sets up several times (accounts, buckets): declare a fixed number of destinations, each with its settings, and a `name` that says which one it is |
 | `option` | none | What the user chooses for each export, below |
 
 **Options** (`[[export-destination.option]]`, each under the destination
