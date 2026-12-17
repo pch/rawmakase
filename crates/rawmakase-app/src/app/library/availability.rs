@@ -84,10 +84,10 @@ impl Availability {
             wake();
         } else {
             let cancel_worker = cancel.clone();
-            let wake = wake.clone();
+            let wake_worker = wake.clone();
             // On spawn failure `tx` drops immediately so `poll` falls back to
             // claiming all photos online without panicking the UI thread.
-            let _ = std::thread::Builder::new()
+            if std::thread::Builder::new()
                 .name("availability-scan".into())
                 .spawn(move || {
                     let token = Cancel::new(&cancel_worker);
@@ -104,14 +104,18 @@ impl Availability {
                             }
                             if last_wake.elapsed() >= WAKE_INTERVAL {
                                 last_wake = Instant::now();
-                                wake();
+                                wake_worker();
                             }
                         },
                     );
                     if !token.is_cancelled() && tx.send(Update::Done(available)).is_ok() {
-                        wake();
+                        wake_worker();
                     }
-                });
+                })
+                .is_err()
+            {
+                wake();
+            }
         }
         self.checking = Some(ActiveScan {
             rx,

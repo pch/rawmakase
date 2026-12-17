@@ -77,22 +77,28 @@ fn is_local_dir(
     mounts: &crate::platform::volume::MountHints,
     cache: &mut HashMap<PathBuf, bool>,
 ) -> bool {
+    is_local_dir_with(dir, mounts, cache, |path| {
+        rawmakase_fs::volume_facts(path).ok().map(|f| f.local)
+    })
+}
+
+fn is_local_dir_with(
+    dir: &Path,
+    mounts: &crate::platform::volume::MountHints,
+    cache: &mut HashMap<PathBuf, bool>,
+    probe: impl Fn(&Path) -> Option<bool>,
+) -> bool {
     let (key, mount) = locality_key(dir, mounts);
     if let Some(&local) = cache.get(&key) {
         return local;
     }
-    let probed = rawmakase_fs::volume_facts(dir).or_else(|_| match mount.as_deref() {
-        Some(m) => rawmakase_fs::volume_facts(m),
-        None => Err(rawmakase_fs::FsError::Io(std::io::Error::from(
-            std::io::ErrorKind::NotFound,
-        ))),
-    });
+    let probed = probe(dir).or_else(|| mount.as_deref().and_then(&probe));
     match probed {
-        Ok(facts) => {
-            cache.insert(key, facts.local);
-            facts.local
+        Some(local) => {
+            cache.insert(key, local);
+            local
         }
-        Err(_) => true,
+        None => true,
     }
 }
 
@@ -455,13 +461,26 @@ mod tests {
     fn missing_subfolder_does_not_poison_locality_cache() {
         let mounts = crate::platform::volume::MountHints::load();
         let mut cache = std::collections::HashMap::new();
-        // A relative path matches no mount entry, so both `dir` and `mount`
-        // probes fail and must not poison the locality cache.
-        let missing = std::path::Path::new("nonexistent-rawmakase-prefix/a/b");
-        assert!(super::is_local_dir(missing, &mounts, &mut cache));
+        let missing = std::path::Path::new("share-prefix/a/missing");
+        let sibling = std::path::Path::new("share-prefix/a/present");
+        // Missing subfolder probe fails -> treated as local without caching.
+        assert!(super::is_local_dir_with(
+            missing,
+            &mounts,
+            &mut cache,
+            |_| None
+        ));
         assert!(
             cache.is_empty(),
-            "failed volume_facts probes must not poison the locality cache: {cache:?}"
+            "failed probes must not poison the locality cache: {cache:?}"
         );
+        // Existing sibling under the same prefix then probes as remote and caches it.
+        assert!(!super::is_local_dir_with(
+            sibling,
+            &mounts,
+            &mut cache,
+            |_| Some(false)
+        ));
+        assert_eq!(cache.len(), 1);
     }
 }
