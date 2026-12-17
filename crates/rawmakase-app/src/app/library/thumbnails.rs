@@ -221,10 +221,16 @@ pub(crate) fn scan_available_paths<F>(grouped: GroupedDirectories, cancel: Cance
 where
     F: FnMut(Vec<PathBuf>, usize, usize),
 {
+    let mounts = crate::platform::volume::MountHints::load();
+    let mut locality = HashMap::new();
     scan_available_paths_with(
         grouped,
         cancel,
-        |path| rawmakase_fs::volume_facts(path).ok().map(|f| f.local),
+        |dir| {
+            is_local_dir_with(dir, &mounts, &mut locality, |path| {
+                rawmakase_fs::volume_facts(path).ok().map(|f| f.local)
+            })
+        },
         on_dir,
     );
 }
@@ -232,7 +238,7 @@ where
 fn scan_available_paths_with<F>(
     grouped: GroupedDirectories,
     cancel: Cancel<'_>,
-    probe: impl Fn(&Path) -> Option<bool>,
+    mut is_local: impl FnMut(&Path) -> bool,
     mut on_dir: F,
 ) where
     F: FnMut(Vec<PathBuf>, usize, usize),
@@ -241,8 +247,6 @@ fn scan_available_paths_with<F>(
     if total == 0 || cancel.is_cancelled() {
         return;
     }
-    let mounts = crate::platform::volume::MountHints::load();
-    let mut locality = HashMap::new();
     let mut priority_local = Vec::new();
     let mut priority_remote = Vec::new();
     let mut rest_local = Vec::new();
@@ -251,7 +255,7 @@ fn scan_available_paths_with<F>(
         if cancel.is_cancelled() {
             return;
         }
-        let local = is_local_dir_with(&entry.0, &mounts, &mut locality, &probe);
+        let local = is_local(&entry.0);
         match (index < grouped.priority_count, local) {
             (true, true) => priority_local.push(entry),
             (true, false) => priority_remote.push(entry),
@@ -475,13 +479,19 @@ mod tests {
 
         let grouped = super::group_directories(&photos, std::slice::from_ref(&remote_dir));
         let active = std::sync::atomic::AtomicBool::new(false);
+        let mut classified = Vec::new();
         let mut seen_order = Vec::new();
         super::scan_available_paths_with(
             grouped,
             rawmakase_cancel::Cancel::new(&active),
-            |path| Some(!path.starts_with(&remote_dir)),
+            |path| {
+                let local = !path.starts_with(&remote_dir);
+                classified.push((path.to_path_buf(), local));
+                local
+            },
             |batch, _, _| seen_order.extend(batch),
         );
+        assert_eq!(classified, vec![(remote_dir, false), (local_dir, true)]);
         assert_eq!(seen_order, vec![remote_file, local_file]);
         Ok(())
     }

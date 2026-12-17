@@ -579,10 +579,12 @@ impl LibraryCore {
                     self.recheck_on_availability = true;
                     false
                 } else {
-                    self.session
-                        .photos()
-                        .iter()
-                        .any(|p| !self.is_available(&p.path))
+                    self.availability.last_check_failed()
+                        || self
+                            .session
+                            .photos()
+                            .iter()
+                            .any(|p| !self.is_available(&p.path))
                 }
             }
         };

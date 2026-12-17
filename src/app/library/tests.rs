@@ -1088,6 +1088,22 @@ fn volumes_checked_mid_initial_scan_defers_recheck_unless_photos_land_offline() 
     library.wait_for_availability();
     assert!(!library.availability.checking());
     assert!(library.is_available(&photo_path));
+
+    // Case 4: initial scan disconnects *before* the first volume survey answers ->
+    // `volumes_checked` still triggers one follow-up scan instead of trusting
+    // the optimistic fallback.
+    library.attached = None;
+    library.availability.queue_disconnected_for_tests();
+    library.wait_for_availability();
+    assert!(!library.availability.checking());
+    library.volumes_checked(&online);
+    assert!(
+        library.availability.checking(),
+        "first volume survey after a disconnected scan must trigger one recheck"
+    );
+    library.wait_for_availability();
+    assert!(!library.availability.checking());
+    assert!(library.is_available(&photo_path));
     Ok(())
 }
 #[test]
