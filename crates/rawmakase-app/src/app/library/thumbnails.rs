@@ -461,8 +461,12 @@ mod tests {
     fn missing_subfolder_does_not_poison_locality_cache() {
         let mounts = crate::platform::volume::MountHints::load();
         let mut cache = std::collections::HashMap::new();
-        let missing = std::path::Path::new("share-prefix/a/missing");
-        let sibling = std::path::Path::new("share-prefix/a/present");
+        let missing = std::path::Path::new("share-prefix/a/b/missing");
+        let sibling = std::path::Path::new("share-prefix/a/b/present");
+        assert_eq!(
+            super::locality_key(missing, &mounts).0,
+            super::locality_key(sibling, &mounts).0
+        );
         // Missing subfolder probe fails -> treated as local without caching.
         assert!(super::is_local_dir_with(
             missing,
@@ -474,7 +478,8 @@ mod tests {
             cache.is_empty(),
             "failed probes must not poison the locality cache: {cache:?}"
         );
-        // Existing sibling under the same prefix then probes as remote and caches it.
+        // Existing sibling under the same shared prefix then probes as remote
+        // and caches `false` for that prefix.
         assert!(!super::is_local_dir_with(
             sibling,
             &mounts,
@@ -482,5 +487,11 @@ mod tests {
             |_| Some(false)
         ));
         assert_eq!(cache.len(), 1);
+        assert!(!super::is_local_dir_with(
+            missing,
+            &mounts,
+            &mut cache,
+            |_| unreachable!("shared prefix must hit the cache")
+        ));
     }
 }
