@@ -46,31 +46,54 @@ pub(crate) fn group_directories(
 
 /// Cache key for probing volume locality at most once per mount or root prefix,
 /// avoiding a per-subfolder `statfs` storm over SMB.
-fn locality_key(dir: &Path) -> (PathBuf, Option<PathBuf>) {
-    if let Some(mount) = crate::platform::volume::volume_of(dir).mount {
+fn locality_key(
+    dir: &Path,
+    mounts: &crate::platform::volume::MountHints,
+) -> (PathBuf, Option<PathBuf>) {
+    if let Some(mount) = mounts.mount_of(dir) {
         return (mount.clone(), Some(mount));
     }
-    let prefix: PathBuf = dir.components().take(3).collect();
+    // Separate top-level folders under `/Users/<user>/...` or `/home/<user>/...`
+    // (4 components) so a share mounted inside a home directory does not share
+    // a prefix key with local folders like `Pictures`.
+    let mut parts = dir.components();
+    let depth = match (parts.next(), parts.next()) {
+        (Some(std::path::Component::RootDir), Some(std::path::Component::Normal(top)))
+            if top == "Users" || top == "home" =>
+        {
+            4
+        }
+        _ => 3,
+    };
+    let prefix: PathBuf = dir.components().take(depth).collect();
     (prefix, None)
 }
 
 /// Classifies `dir` as local (`true`) or network/FUSE (`false`), probing
-/// `rawmakase_fs::volume_facts` at most once per mount or top-level prefix.
-fn is_local_dir(dir: &Path, cache: &mut HashMap<PathBuf, bool>) -> bool {
-    let (key, mount) = locality_key(dir);
+/// `rawmakase_fs::volume_facts` at most once per mount or prefix. Failed probes
+/// (e.g. a missing subfolder) are never cached under a shared prefix key.
+fn is_local_dir(
+    dir: &Path,
+    mounts: &crate::platform::volume::MountHints,
+    cache: &mut HashMap<PathBuf, bool>,
+) -> bool {
+    let (key, mount) = locality_key(dir, mounts);
     if let Some(&local) = cache.get(&key) {
         return local;
     }
-    let probed = rawmakase_fs::volume_facts(dir)
-        .or_else(|_| match mount.as_deref() {
-            Some(m) => rawmakase_fs::volume_facts(m),
-            None => Err(rawmakase_fs::FsError::Io(std::io::Error::from(
-                std::io::ErrorKind::NotFound,
-            ))),
-        })
-        .map_or(true, |facts| facts.local);
-    cache.insert(key, probed);
-    probed
+    let probed = rawmakase_fs::volume_facts(dir).or_else(|_| match mount.as_deref() {
+        Some(m) => rawmakase_fs::volume_facts(m),
+        None => Err(rawmakase_fs::FsError::Io(std::io::Error::from(
+            std::io::ErrorKind::NotFound,
+        ))),
+    });
+    match probed {
+        Ok(facts) => {
+            cache.insert(key, facts.local);
+            facts.local
+        }
+        Err(_) => true,
+    }
 }
 
 fn scan_dir(directory: &Path, wanted: &HashSet<PathBuf>, cancel: Cancel<'_>) -> Vec<PathBuf> {
@@ -128,11 +151,12 @@ fn scan_partition<F>(
     }
     let next = AtomicUsize::new(0);
     let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+    let mut spawned = 0usize;
     std::thread::scope(|scope| {
         for _ in 0..workers {
             let tx = tx.clone();
             let next = &next;
-            let _ = std::thread::Builder::new()
+            if std::thread::Builder::new()
                 .name("availability-scan".into())
                 .spawn_scoped(scope, move || {
                     loop {
@@ -151,7 +175,11 @@ fn scan_partition<F>(
                             break;
                         }
                     }
-                });
+                })
+                .is_ok()
+            {
+                spawned += 1;
+            }
         }
         drop(tx);
         for found in rx {
@@ -162,6 +190,21 @@ fn scan_partition<F>(
             on_dir(found, *done, total);
         }
     });
+    // If OS thread creation failed for every worker, fall back sequentially on
+    // this coordinator thread rather than silently marking the partition offline.
+    if spawned == 0 {
+        for (directory, wanted) in dirs {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let found = scan_dir(directory, wanted, cancel);
+            if cancel.is_cancelled() {
+                break;
+            }
+            *done += 1;
+            on_dir(found, *done, total);
+        }
+    }
 }
 
 /// Scans `directories` on dedicated bounded threads (never the global Rayon
@@ -180,6 +223,7 @@ pub(crate) fn scan_available_paths<F>(
     if total == 0 || cancel.is_cancelled() {
         return;
     }
+    let mounts = crate::platform::volume::MountHints::load();
     let mut locality = HashMap::new();
     let mut local = Vec::new();
     let mut remote = Vec::new();
@@ -187,7 +231,7 @@ pub(crate) fn scan_available_paths<F>(
         if cancel.is_cancelled() {
             return;
         }
-        if is_local_dir(&entry.0, &mut locality) {
+        if is_local_dir(&entry.0, &mounts, &mut locality) {
             local.push(entry);
         } else {
             remote.push(entry);
@@ -405,5 +449,19 @@ mod tests {
         assert_eq!(counts.last(), Some(&(8, 8)));
         assert_eq!(found.len(), 8);
         Ok(())
+    }
+
+    #[test]
+    fn missing_subfolder_does_not_poison_locality_cache() {
+        let mounts = crate::platform::volume::MountHints::load();
+        let mut cache = std::collections::HashMap::new();
+        // A relative path matches no mount entry, so both `dir` and `mount`
+        // probes fail and must not poison the locality cache.
+        let missing = std::path::Path::new("nonexistent-rawmakase-prefix/a/b");
+        assert!(super::is_local_dir(missing, &mounts, &mut cache));
+        assert!(
+            cache.is_empty(),
+            "failed volume_facts probes must not poison the locality cache: {cache:?}"
+        );
     }
 }

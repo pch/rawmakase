@@ -23,19 +23,14 @@ const SHOW_PROGRESS_AFTER: Duration = Duration::from_millis(500);
 const WAKE_INTERVAL: Duration = Duration::from_millis(100);
 
 enum Update {
-    Dir {
-        found: Vec<PathBuf>,
-        done: usize,
-        total: usize,
-    },
-    Done,
+    Progress { done: usize, total: usize },
+    Done(HashSet<PathBuf>),
 }
 
 struct ActiveScan {
     rx: Receiver<Update>,
     cancel: Arc<AtomicBool>,
     started: Instant,
-    found: HashSet<PathBuf>,
     done: usize,
     total: usize,
 }
@@ -79,43 +74,49 @@ impl Availability {
     ) {
         self.cancel_active();
         let (tx, rx) = channel();
+        let photo_count = photos.len();
         let directories = super::thumbnails::group_directories(photos, priority);
         let total = directories.len();
         let cancel = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
         if total == 0 {
-            let _ = tx.send(Update::Done);
+            let _ = tx.send(Update::Done(HashSet::new()));
             wake();
         } else {
             let cancel_worker = cancel.clone();
             let wake = wake.clone();
-            std::thread::spawn(move || {
-                let token = Cancel::new(&cancel_worker);
-                let mut last_wake = Instant::now();
-                super::thumbnails::scan_available_paths(
-                    directories,
-                    token,
-                    |found, done, total| {
-                        if tx.send(Update::Dir { found, done, total }).is_err() {
-                            cancel_worker.store(true, Ordering::Relaxed);
-                            return;
-                        }
-                        if last_wake.elapsed() >= WAKE_INTERVAL {
-                            last_wake = Instant::now();
-                            wake();
-                        }
-                    },
-                );
-                if !token.is_cancelled() && tx.send(Update::Done).is_ok() {
-                    wake();
-                }
-            });
+            // On spawn failure `tx` drops immediately so `poll` falls back to
+            // claiming all photos online without panicking the UI thread.
+            let _ = std::thread::Builder::new()
+                .name("availability-scan".into())
+                .spawn(move || {
+                    let token = Cancel::new(&cancel_worker);
+                    let mut available = HashSet::with_capacity(photo_count);
+                    let mut last_wake = Instant::now();
+                    super::thumbnails::scan_available_paths(
+                        directories,
+                        token,
+                        |found, done, total| {
+                            available.extend(found);
+                            if tx.send(Update::Progress { done, total }).is_err() {
+                                cancel_worker.store(true, Ordering::Relaxed);
+                                return;
+                            }
+                            if last_wake.elapsed() >= WAKE_INTERVAL {
+                                last_wake = Instant::now();
+                                wake();
+                            }
+                        },
+                    );
+                    if !token.is_cancelled() && tx.send(Update::Done(available)).is_ok() {
+                        wake();
+                    }
+                });
         }
         self.checking = Some(ActiveScan {
             rx,
             cancel,
             started,
-            found: HashSet::new(),
             done: 0,
             total,
         });
@@ -135,14 +136,13 @@ impl Availability {
                 scan.rx.try_recv()
             };
             match next {
-                Ok(Update::Dir { found, done, total }) => {
-                    scan.found.extend(found);
+                Ok(Update::Progress { done, total }) => {
                     scan.done = done;
                     scan.total = total;
                 }
-                Ok(Update::Done) => break Some(std::mem::take(&mut scan.found)),
+                Ok(Update::Done(available)) => break Some(available),
                 Err(TryRecvError::Empty) => return false,
-                // The check panicked or stopped unexpectedly: claim nothing is offline.
+                // The check panicked or failed to start: claim nothing is offline.
                 Err(TryRecvError::Disconnected) => break None,
             }
         };
@@ -197,17 +197,12 @@ impl Availability {
     pub fn queue_result_for_tests(&mut self, available: HashSet<PathBuf>) {
         self.cancel_active();
         let (tx, rx) = channel();
-        let _ = tx.send(Update::Dir {
-            found: available.into_iter().collect(),
-            done: 1,
-            total: 1,
-        });
-        let _ = tx.send(Update::Done);
+        let _ = tx.send(Update::Progress { done: 1, total: 1 });
+        let _ = tx.send(Update::Done(available));
         self.checking = Some(ActiveScan {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
             started: Instant::now(),
-            found: HashSet::new(),
             done: 0,
             total: 1,
         });
@@ -287,7 +282,6 @@ mod tests {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
             started: Instant::now(),
-            found: HashSet::new(),
             done: 0,
             total: 1,
         });
@@ -299,17 +293,12 @@ mod tests {
     #[test]
     fn checking_progress_waits_for_slow_threshold() {
         let (tx, rx) = channel::<Update>();
-        let _ = tx.send(Update::Dir {
-            found: Vec::new(),
-            done: 3,
-            total: 10,
-        });
+        let _ = tx.send(Update::Progress { done: 3, total: 10 });
         let mut availability = Availability::default();
         availability.checking = Some(ActiveScan {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
             started: Instant::now(),
-            found: HashSet::new(),
             done: 0,
             total: 10,
         });

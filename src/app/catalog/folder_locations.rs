@@ -567,8 +567,9 @@ pub(in crate::app) fn reopened(
     )
 }
 /// What a folder change did that the catalog opened after it says: whether it
-/// relinked a folder (the worker then checks which photos are here),
-/// the sidecars it couldn't read and the folders found elsewhere.
+/// relinked a folder (the Library then checks which photos are online and
+/// reports the count), the sidecars it couldn't read and the folders found
+/// elsewhere.
 #[derive(Default)]
 pub(in crate::app) struct FolderChange {
     pub(in crate::app) relinked: bool,

@@ -22,7 +22,9 @@ impl LibraryCore {
                 .any(|p| !self.is_available(&p.path))
         {
             let waker = self.wake();
-            self.availability.start(self.session.photos(), &waker);
+            let priority = self.priority_directories();
+            self.availability
+                .start_prioritized(self.session.photos(), &priority, &waker);
             if self.session.sidecar_settings().auto_write {
                 self.sidecar_writer.retry_offline();
             }

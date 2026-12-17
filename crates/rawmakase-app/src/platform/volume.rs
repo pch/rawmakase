@@ -370,6 +370,46 @@ fn mount_of(path: &Path) -> Option<Mount> {
 fn mount_of(_path: &Path) -> Option<Mount> {
     None
 }
+/// Cached mount-point hints loaded once per scan so callers can group
+/// directories by mount without probing every subfolder over the network.
+pub(crate) struct MountHints {
+    #[cfg(target_os = "linux")]
+    entries: Vec<(PathBuf, String)>,
+}
+
+impl MountHints {
+    pub(crate) fn load() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            entries: std::fs::read_to_string("/proc/self/mountinfo")
+                .map(|text| parse_mountinfo(&text))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Best-effort mount point holding `dir` using local mount tables and path
+    /// conventions (never touches the target filesystem).
+    pub(crate) fn mount_of(&self, dir: &Path) -> Option<PathBuf> {
+        #[cfg(target_os = "linux")]
+        {
+            if let Some((point, fs)) = self
+                .entries
+                .iter()
+                .filter(|(p, _)| p.is_absolute() && dir.starts_with(p))
+                .max_by_key(|(p, _)| p.components().count())
+            {
+                if fs == "fuse.gvfsd-fuse"
+                    && let Some((share, _)) = gvfs_share(point, dir)
+                {
+                    return Some(share);
+                }
+                return Some(point.clone());
+            }
+        }
+        volume_of(dir).mount
+    }
+}
+
 /// The longest of `points` holding `path`, by whole names.
 #[cfg_attr(not(any(target_os = "linux", all(test, unix))), allow(dead_code))]
 fn longest_mount<'a>(path: &Path, points: &'a [PathBuf]) -> Option<&'a PathBuf> {

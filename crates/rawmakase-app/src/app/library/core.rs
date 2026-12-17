@@ -432,7 +432,7 @@ impl LibraryCore {
     }
     /// Unique parent directories of photos currently in view (capped to avoid
     /// scanning the whole list), scanned first by [`availability::Availability`].
-    fn priority_directories(&self) -> Vec<PathBuf> {
+    pub(super) fn priority_directories(&self) -> Vec<PathBuf> {
         let start = self.grid_shown.start.min(self.visible.len());
         let end = self.grid_shown.end.min(self.visible.len()).min(start + 200);
         let photos = self.session.photos();
@@ -449,6 +449,7 @@ impl LibraryCore {
     }
     /// Checks which files are online again, after the catalog was read.
     pub fn check_files(&mut self) {
+        self.recheck_on_availability = false;
         let waker = self.wake();
         let priority = self.priority_directories();
         self.availability

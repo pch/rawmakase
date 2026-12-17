@@ -2271,7 +2271,10 @@ impl Editor {
                     if let Some(library) = self.library_host_ref() {
                         if library.preview_progress_active() {
                             library.preview_progress(ui);
-                        } else if library.availability.checking() {
+                        }
+                        if library.availability.checking()
+                            && library.availability.checking_progress().is_none()
+                        {
                             // Reveal folder-check progress once the scan passes the slow threshold.
                             ui.ctx()
                                 .request_repaint_after(std::time::Duration::from_millis(250));
@@ -2740,7 +2743,9 @@ impl Editor {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     library.preview_progress(ui);
                 });
-            } else if library.availability.checking() {
+            }
+            if library.availability.checking() && library.availability.checking_progress().is_none()
+            {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(250));
             }
