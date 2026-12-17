@@ -4,10 +4,10 @@ use crate::app::preferences::display_profile::DisplayProfile;
 use crate::app::shell::host::Wake;
 use crate::catalog::preview_cache::{PreviewCache, Previews, Stamp};
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         mpsc::{self, Receiver, SyncSender},
     },
     thread::JoinHandle,
@@ -87,27 +87,32 @@ pub fn spawn_with(
 ) -> Worker<SyncSender<ThumbJob>, PreviewResult> {
     let (tx, rx) = mpsc::sync_channel::<ThumbJob>(24);
     let (result_tx, result_rx) = mpsc::sync_channel(24);
-    let thread = std::thread::spawn(move || {
-        let threads = thumbnail_threads();
-        let open = || match previews.open() {
-            Ok(cache) => (Some(cache), None),
-            Err(error) => (None, Some(error.to_string())),
-        };
-        // A connection each. The first is opened here and makes the
-        // database; the others on their first request, so a worker that is
-        // never asked opens nothing and ends at once.
-        let first = open();
-        let rx = Mutex::new(rx);
-        let work = |opened: Option<(Option<PreviewCache>, Option<String>)>| {
-            let mut opened = opened;
-            loop {
-                let Ok(ThumbJob { path, display }) = rx
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .recv()
-                else {
-                    break;
-                };
+    let thread = std::thread::Builder::new()
+        .name("thumbnail-dispatch".into())
+        .spawn(move || {
+            struct Queue {
+                jobs: VecDeque<ThumbJob>,
+                closed: bool,
+            }
+
+            let threads = thumbnail_threads();
+            let open = || match previews.open() {
+                Ok(cache) => (Some(cache), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            // A connection each. The first is opened here and makes the
+            // database; the others on their first request, so a worker that is
+            // never asked opens nothing and ends at once.
+            let first = Mutex::new(Some(open()));
+            let queue = Mutex::new(Queue {
+                jobs: VecDeque::with_capacity(threads),
+                closed: false,
+            });
+            let not_empty = Condvar::new();
+            let not_full = Condvar::new();
+            let process = |ThumbJob { path, display }: ThumbJob,
+                           opened: &mut Option<(Option<PreviewCache>, Option<String>)>|
+             -> bool {
                 // Asked for in a folder the grid has left: not made, so the
                 // one shown now isn't kept waiting behind it.
                 if !wanted(&shown, &path) {
@@ -119,12 +124,12 @@ pub fn spawn_with(
                         skipped: true,
                     };
                     if result_tx.send(skipped).is_err() {
-                        break;
+                        return false;
                     }
                     // The UI clears it from what is pending and asks again
                     // once it is shown, which takes a frame.
                     wake();
-                    continue;
+                    return true;
                 }
                 let (cache, open_error) = opened.get_or_insert_with(open);
                 let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -151,7 +156,7 @@ pub fn spawn_with(
                 // After a panic the preview is unavailable, and the cache, which it may
                 // have left mid-write, is opened again for the next one.
                 let (mut image, cache_error) = prepared.unwrap_or_else(|_| {
-                    opened = Some(open());
+                    *opened = Some(open());
                     (None, None)
                 });
                 if let Some(image) = &mut image {
@@ -167,22 +172,103 @@ pub fn spawn_with(
                     })
                     .is_err()
                 {
-                    break;
+                    return false;
                 }
                 wake();
-            }
-        };
-        // One works on this thread, so a worker the system can't start
-        // leaves the others; returns once every worker has ended.
-        let work = &work;
-        std::thread::scope(|scope| {
-            for _ in 1..threads {
-                let _ = std::thread::Builder::new()
-                    .name("thumbnail".into())
-                    .spawn_scoped(scope, move || work(None));
-            }
-            work(Some(first));
-        });
-    });
+                true
+            };
+            let process = &process;
+            let first = &first;
+            let queue = &queue;
+            let not_empty = &not_empty;
+            let not_full = &not_full;
+            // Dedicated worker threads sleep on the condvar rather than holding
+            // a mutex across `mpsc::Receiver::recv`. Returns once every worker
+            // has ended.
+            std::thread::scope(|scope| {
+                let mut spawned = 0usize;
+                for _ in 0..threads {
+                    if std::thread::Builder::new()
+                        .name("thumbnail".into())
+                        .spawn_scoped(scope, move || {
+                            let mut opened = first
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .take();
+                            loop {
+                                let job = {
+                                    let mut q = queue
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    while q.jobs.is_empty() && !q.closed {
+                                        q = not_empty
+                                            .wait(q)
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    }
+                                    match q.jobs.pop_front() {
+                                        Some(job) => {
+                                            not_full.notify_one();
+                                            job
+                                        }
+                                        None => break,
+                                    }
+                                };
+                                if !process(job, &mut opened) {
+                                    let mut q = queue
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    q.closed = true;
+                                    q.jobs.clear();
+                                    not_empty.notify_all();
+                                    not_full.notify_all();
+                                    break;
+                                }
+                            }
+                        })
+                        .is_ok()
+                    {
+                        spawned += 1;
+                    }
+                }
+                if spawned == 0 {
+                    // If OS thread creation failed for every worker, process
+                    // jobs sequentially on this coordinator thread instead.
+                    let mut opened = first
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    while let Ok(job) = rx.recv() {
+                        if !process(job, &mut opened) {
+                            break;
+                        }
+                    }
+                } else {
+                    loop {
+                        let Ok(job) = rx.recv() else {
+                            let mut q = queue
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            q.closed = true;
+                            not_empty.notify_all();
+                            break;
+                        };
+                        let mut q = queue
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        while !q.closed && q.jobs.len() >= threads {
+                            q = not_full
+                                .wait(q)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        }
+                        if q.closed {
+                            break;
+                        }
+                        q.jobs.push_back(job);
+                        not_empty.notify_one();
+                    }
+                }
+            });
+        })
+        .expect("spawn thumbnail dispatcher");
     (tx, result_rx, thread)
 }

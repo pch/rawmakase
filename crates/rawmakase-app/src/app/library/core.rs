@@ -1783,14 +1783,22 @@ impl LibraryCore {
         self.screen.clear_slot(slot);
     }
     /// At full pace, asks for the edited previews of photos just ahead of the
-    /// grid's visible range.
+    /// grid's visible range, skipping photos on known remote/network mounts.
     pub fn request_ahead(&mut self) {
         let catalog = self.session.catalog();
         let filters = &self.extension_filters;
-        self.cache.request_ahead(
+        let remote_mounts = self.volumes.remote_mounts();
+        self.cache.request_ahead_with_filter(
             self.session.photos(),
             (self.shown_version, &self.visible),
             self.grid_shown.end,
+            |path| {
+                if remote_mounts.is_empty() {
+                    return true;
+                }
+                let plain = crate::platform::volume::plain(path);
+                !remote_mounts.iter().any(|mount| plain.starts_with(mount))
+            },
             |id| edit_source_with_filters(catalog, id, Some(filters)),
         );
     }

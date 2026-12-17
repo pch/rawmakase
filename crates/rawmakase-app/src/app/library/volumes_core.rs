@@ -214,6 +214,18 @@ impl Volumes {
         let checked = self.checked.lock().unwrap();
         roots.map(|root| drive_of(&checked.seen, root)).collect()
     }
+    /// Mount points currently known to be non-local (e.g. SMB, NFS, FUSE),
+    /// from cached background probe results alone (never touches the
+    /// filesystem).
+    pub fn remote_mounts(&self) -> Vec<PathBuf> {
+        let probes = self.probes.lock().unwrap();
+        probes
+            .volumes
+            .iter()
+            .filter(|(_, probe)| !probe.local)
+            .filter_map(|(volume, _)| volume.mount.clone())
+            .collect()
+    }
     /// Waits for a running check to finish.
     #[cfg(any(test, feature = "test-support"))]
     pub fn wait(&self) {
@@ -1548,5 +1560,39 @@ mod tests {
                 next_interval: REMOTE_POLL_INTERVAL
             }
         );
+    }
+
+    #[test]
+    fn remote_mounts_reports_only_cached_non_local_mounts() {
+        let volumes = Volumes::default();
+        let now = Instant::now();
+        {
+            let mut probes = volumes.probes.lock().unwrap();
+            probes.volumes.insert(
+                drive("NAS", "/Volumes/NAS"),
+                VolumeProbe {
+                    local: false,
+                    last_checked: now,
+                    last_space: Some(now),
+                },
+            );
+            probes.volumes.insert(
+                drive("SSD", "/Volumes/SSD"),
+                VolumeProbe {
+                    local: true,
+                    last_checked: now,
+                    last_space: Some(now),
+                },
+            );
+            probes.volumes.insert(
+                startup(),
+                VolumeProbe {
+                    local: true,
+                    last_checked: now,
+                    last_space: Some(now),
+                },
+            );
+        }
+        assert_eq!(volumes.remote_mounts(), vec![PathBuf::from("/Volumes/NAS")]);
     }
 }

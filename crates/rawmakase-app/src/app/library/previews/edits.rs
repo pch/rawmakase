@@ -127,6 +127,10 @@ struct State {
     /// Jobs not started, oldest first.
     jobs: Vec<Queued>,
     pace: Pace,
+    /// Embedded thumbnails are still queued on the thumbnail workers: hold off
+    /// starting Library edited-preview renders (still serving cache hits) so
+    /// the grid fills with embedded previews first.
+    thumbs_pending: bool,
     closed: bool,
     /// Renders under way.
     running: Vec<Running>,
@@ -145,11 +149,20 @@ struct Queued {
     /// Asked ahead for a list no longer shown: answered without a render
     /// unless its photo is shown.
     dropped: bool,
+    /// Cached mount locality once probed by the worker thread (`None` until
+    /// checked outside `Shared::state`).
+    local: Option<bool>,
 }
 struct Running {
     slot: u64,
     /// On the full pace's threads, so given up when the pace drops.
     full: bool,
+    /// Started while off-screen (`ahead`), so given up when new visible
+    /// embedded thumbnails need the CPU and disk/network.
+    ahead: bool,
+    /// Rendering from a non-local (network/FUSE) volume, counted against
+    /// [`REMOTE_RENDERS`].
+    remote: bool,
     cancel: Arc<AtomicBool>,
     /// The file rendered: another render of it waits for this one.
     path: PathBuf,
@@ -187,9 +200,27 @@ impl EditQueue {
             job,
             missed: false,
             dropped: false,
+            local: None,
         });
         self.0.changed.notify_all();
         Ok(())
+    }
+    /// Tells the worker whether embedded thumbnails are pending for visible
+    /// photos. While `pending`, new Library edited-preview renders wait (cache
+    /// hits and Develop's own edits still run), and any in-flight off-screen
+    /// `ahead` renders are cancelled so they stop competing for CPU and I/O.
+    pub fn set_thumbnails_pending(&self, pending: bool) {
+        let mut state = self.0.lock();
+        if state.thumbs_pending == pending {
+            return;
+        }
+        state.thumbs_pending = pending;
+        if pending {
+            for running in state.running.iter().filter(|r| r.ahead) {
+                running.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        self.0.changed.notify_all();
     }
     /// From now on renders at `pace`; dropping to [`Pace::Background`] gives up
     /// the renders under way at full pace (answered `Skipped`) and the photos
@@ -291,6 +322,11 @@ pub fn full_threads() -> usize {
 /// data and a half-size image, so a computer with many cores spends the rest
 /// on each render's parallel stages rather than on more renders at once.
 const FULL_RENDERS: usize = 4;
+/// The most edited-preview renders running at once for files on a non-local
+/// (network/FUSE) mount. Running one at a time on the two-thread background
+/// pool avoids saturating CPU and SMB connections while visible thumbnails and
+/// directory scans run alongside.
+const REMOTE_RENDERS: usize = 1;
 /// Memory per render side by side at full pace. With 46-102 MP RAWs, four at
 /// once peaked at 4.7-5.25 GB, against 2.9 GB for the largest alone and 3.2-3.7
 /// GB for one at a time: an 8 GB computer renders two at once, 16 GB or more
@@ -321,6 +357,12 @@ enum Step {
     /// Answer without rendering: the photo is out of view, or was asked for
     /// ahead and the pace dropped.
     Skip(PhotoId, u64),
+    /// Off-screen ahead job on a non-local mount: skipped without touching the
+    /// network, to be rendered once shown.
+    Kept(PhotoId, u64),
+    /// Probe the mount locality of `jobs[index]`'s directory outside the state
+    /// lock and store the answer on the queued job.
+    CheckLocality(usize),
     /// Ask the cache, then render on a miss when `render` (a free slot).
     Look(usize, bool),
     Render(usize),
@@ -395,10 +437,18 @@ pub fn spawn_edited_with_profiles(
             render_ai,
             profiles,
         };
+        let mut locality = crate::platform::volume::LocalityCache::load();
         loop {
-            match next_step(&renders.results.shared, &renders.wanted, full_renders) {
+            match next_step(
+                &renders.results.shared,
+                &renders.wanted,
+                full_renders,
+                |path| locality.cached(path.parent().unwrap_or(path)),
+            ) {
                 Step::Exit => break,
                 Step::Skip(id, ticket) => renders.results.send(EditResult::Skipped(id, ticket)),
+                Step::Kept(id, ticket) => renders.results.send(EditResult::Kept(id, ticket)),
+                Step::CheckLocality(index) => renders.check_locality(index, &mut locality),
                 Step::Store(path, family, tag, stamp, image) => {
                     renders.store(&path, &family, &tag, &stamp, &image)
                 }
@@ -470,6 +520,23 @@ impl Renders {
             Ok(None) => {}
             Err(_) => reopen(&self.cache, &self.previews),
         }
+    }
+    /// Probes mount locality for `jobs[index]` outside the queue lock (so a
+    /// slow network `statfs` never stalls UI queue operations) and records the
+    /// result on the queued job.
+    fn check_locality(&self, index: usize, locality: &mut crate::platform::volume::LocalityCache) {
+        let dir = {
+            let state = self.results.shared.lock();
+            match &state.jobs[index].job {
+                EditJob::Render { path, .. } => path.parent().unwrap_or(path).to_path_buf(),
+                EditJob::Store { .. } | EditJob::Convert { .. } => {
+                    unreachable!("stores and conversions are not locality-checked")
+                }
+            }
+        };
+        let local = locality.is_local(&dir);
+        let mut state = self.results.shared.lock();
+        state.jobs[index].local = Some(local);
     }
     /// Answers the job at `index` from the cache, else renders it when
     /// `render`, else marks it to wait for a render.
@@ -546,6 +613,18 @@ impl Renders {
         if state.closed {
             return;
         }
+        // Embedded thumbnails became pending while this job was looked up: keep
+        // it queued as a miss until thumbnails drain. Develop's own renders
+        // never wait on Library thumbnails.
+        if matches!(
+            state.jobs[index].job,
+            EditJob::Render { develop: false, .. }
+        ) && state.thumbs_pending
+        {
+            state.jobs[index].missed = true;
+            return;
+        }
+        let local = state.jobs[index].local.unwrap_or(true);
         let queued = state.jobs.remove(index);
         let EditJob::Render {
             id,
@@ -559,11 +638,14 @@ impl Renders {
         else {
             unreachable!("stores and conversions are not rendered")
         };
-        if ahead && !shown(&self.wanted, id) {
+        let ahead_only = ahead && !shown(&self.wanted, id);
+        if ahead_only {
             let answer = if queued.dropped || state.pace == Pace::Background {
                 Some(EditResult::Skipped(id, ticket))
+            } else if !local || no_cache {
+                Some(EditResult::Kept(id, ticket))
             } else {
-                no_cache.then_some(EditResult::Kept(id, ticket))
+                None
             };
             if let Some(answer) = answer {
                 drop(state);
@@ -571,7 +653,8 @@ impl Renders {
                 return;
             }
         }
-        let full = state.pace == Pace::Full;
+        let remote = !local;
+        let full = state.pace == Pace::Full && !remote;
         let ai = state.ai.clone();
         let libraries = state.libraries.clone();
         let slot = state.next_slot;
@@ -580,6 +663,8 @@ impl Renders {
         state.running.push(Running {
             slot,
             full,
+            ahead: ahead_only,
+            remote,
             cancel: cancel.clone(),
             path: path.clone(),
         });
@@ -722,7 +807,12 @@ fn replaced(jobs: &[Queued], index: usize) -> bool {
         matches!(&later.job, EditJob::Render { id: other, ahead: false, .. } if other == id)
     })
 }
-fn next_step(shared: &Shared, wanted: &Wanted, full_renders: usize) -> Step {
+fn next_step(
+    shared: &Shared,
+    wanted: &Wanted,
+    full_renders: usize,
+    cached_local: impl Fn(&Path) -> Option<bool>,
+) -> Step {
     let mut state = shared.lock();
     loop {
         if state.closed {
@@ -795,10 +885,17 @@ fn next_step(shared: &Shared, wanted: &Wanted, full_renders: usize) -> Step {
             };
             return Step::Skip(id, ticket);
         }
-        // Every job left is a render, of a photo shown or asked ahead.
-        let visible =
-            |q: &Queued| matches!(&q.job, EditJob::Render { id, .. } if shown.contains(id));
+        // Every job left is a render: of a photo shown, a Develop edit, or
+        // asked ahead.
+        let is_develop = |q: &Queued| matches!(&q.job, EditJob::Render { develop: true, .. });
+        let urgent = |q: &Queued| matches!(&q.job, EditJob::Render { id, develop, .. } if *develop || shown.contains(id));
+        let locality_of = |q: &Queued| match (q.local, &q.job) {
+            (Some(local), _) => Some(local),
+            (None, EditJob::Render { path, .. }) => cached_local(path),
+            (None, EditJob::Store { .. } | EditJob::Convert { .. }) => Some(true),
+        };
         let free = state.running.len() < renders_at(state.pace, full_renders);
+        let remote_free = state.running.iter().filter(|r| r.remote).count() < REMOTE_RENDERS;
         // One render of a file at a time, so its virtual copies share one Camera
         // Look fit (`camera_look::default_profile`): renders on the pool don't
         // wait for each other's fits, as that could deadlock, but fit a file
@@ -807,17 +904,53 @@ fn next_step(shared: &Shared, wanted: &Wanted, full_renders: usize) -> Step {
             EditJob::Render { path, .. } => state.running.iter().any(|r| &r.path == path),
             EditJob::Store { .. } | EditJob::Convert { .. } => false,
         };
-        // Photos shown, the latest first: from the cache whether or not a
-        // render could start, rendered when one can.
-        if let Some(index) = state.jobs.iter().rposition(|q| visible(q) && !q.missed) {
-            return Step::Look(index, free && !rendering(&state.jobs[index]));
+        let pace_allows = |q: &Queued| is_develop(q) || !state.thumbs_pending;
+        // Photos shown (and Develop's own edits), the latest first: from the
+        // cache whether or not a render could start, rendered when one can.
+        if let Some(index) = state.jobs.iter().rposition(|q| urgent(q) && !q.missed) {
+            let q = &state.jobs[index];
+            let could_render = free && pace_allows(q) && !rendering(q);
+            if !could_render {
+                return Step::Look(index, false);
+            }
+            let Some(local) = locality_of(q) else {
+                return Step::CheckLocality(index);
+            };
+            state.jobs[index].local = Some(local);
+            return Step::Look(index, local || remote_free);
         }
         if free {
-            if let Some(index) = state.jobs.iter().rposition(|q| visible(q) && !rendering(q)) {
+            if let Some(index) = state.jobs.iter().rposition(|q| {
+                urgent(q) && pace_allows(q) && !rendering(q) && locality_of(q).is_none()
+            }) {
+                return Step::CheckLocality(index);
+            }
+            if let Some(index) = state.jobs.iter().rposition(|q| {
+                urgent(q)
+                    && pace_allows(q)
+                    && !rendering(q)
+                    && locality_of(q).is_some_and(|local| local || remote_free)
+            }) {
+                let local = locality_of(&state.jobs[index]).unwrap_or(true);
+                state.jobs[index].local = Some(local);
                 return Step::Render(index);
             }
-            // Then the ones asked ahead, in the order asked.
-            if let Some(index) = state.jobs.iter().position(|q| !visible(q) && !rendering(q)) {
+            // Then the ones asked ahead, in the order asked, once embedded
+            // thumbnails have drained. Off-screen ahead jobs on non-local
+            // mounts answer `Kept` without touching the network.
+            if !state.thumbs_pending
+                && let Some(index) = state.jobs.iter().position(|q| !urgent(q) && !rendering(q))
+            {
+                let Some(local) = locality_of(&state.jobs[index]) else {
+                    return Step::CheckLocality(index);
+                };
+                state.jobs[index].local = Some(local);
+                if !local {
+                    let EditJob::Render { id, ticket, .. } = state.jobs.remove(index).job else {
+                        unreachable!()
+                    };
+                    return Step::Kept(id, ticket);
+                }
                 return if state.jobs[index].missed {
                     Step::Render(index)
                 } else {

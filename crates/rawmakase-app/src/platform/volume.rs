@@ -420,6 +420,80 @@ impl MountHints {
     }
 }
 
+/// Mount-grouped locality cache for background workers, probing the filesystem
+/// at most once per mount or top-level folder prefix to avoid a per-subfolder
+/// `statfs` storm over SMB.
+pub(crate) struct LocalityCache {
+    mounts: MountHints,
+    known: std::collections::HashMap<PathBuf, bool>,
+}
+
+impl LocalityCache {
+    pub(crate) fn load() -> Self {
+        Self {
+            mounts: MountHints::load(),
+            known: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Cache key for probing volume locality at most once per mount or root
+    /// prefix, plus the known mount point when one was resolved.
+    fn key(&self, dir: &Path) -> (PathBuf, Option<PathBuf>) {
+        if let Some(mount) = self.mounts.mount_of(dir) {
+            return (mount.clone(), Some(mount));
+        }
+        // Separate top-level folders under `/Users/<user>/...` or
+        // `/home/<user>/...` (4 components) so a share mounted inside a home
+        // directory does not share a prefix key with local folders like
+        // `Pictures`.
+        let mut parts = dir.components();
+        let depth = match (parts.next(), parts.next()) {
+            (Some(Component::RootDir), Some(Component::Normal(top)))
+                if top == "Users" || top == "home" =>
+            {
+                4
+            }
+            _ => 3,
+        };
+        let prefix: PathBuf = dir.components().take(depth).collect();
+        (prefix, None)
+    }
+
+    /// Cached locality for `dir` without touching the filesystem.
+    pub(crate) fn cached(&self, dir: &Path) -> Option<bool> {
+        let (key, _) = self.key(dir);
+        self.known.get(&key).copied()
+    }
+
+    /// Classifies `dir` as local (`true`) or network/FUSE (`false`), probing
+    /// the filesystem at most once per mount or prefix.
+    pub(crate) fn is_local(&mut self, dir: &Path) -> bool {
+        self.is_local_with(dir, is_local)
+    }
+
+    /// Classifies `dir` using `probe`, probing at most once per mount or
+    /// prefix. Failed probes (e.g. a missing subfolder) are never cached under
+    /// a shared prefix key.
+    pub(crate) fn is_local_with(
+        &mut self,
+        dir: &Path,
+        probe: impl Fn(&Path) -> Option<bool>,
+    ) -> bool {
+        let (key, mount) = self.key(dir);
+        if let Some(&local) = self.known.get(&key) {
+            return local;
+        }
+        let probed = probe(dir).or_else(|| mount.as_deref().and_then(&probe));
+        match probed {
+            Some(local) => {
+                self.known.insert(key, local);
+                local
+            }
+            None => true,
+        }
+    }
+}
+
 /// The longest of `points` holding `path`, by whole names.
 #[cfg_attr(not(any(target_os = "linux", all(test, unix))), allow(dead_code))]
 fn longest_mount<'a>(path: &Path, points: &'a [PathBuf]) -> Option<&'a PathBuf> {

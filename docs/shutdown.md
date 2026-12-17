@@ -52,7 +52,11 @@ The Library's edited previews use a wider pool while the Library is in front
 with nothing else rendering (up to four renders on every core but one, one per
 4 GB of memory; see
 `previews::Pace`), and drop back to one render on two threads, cancelling the
-wider renders under way, when it is not. Its thumbnail workers (two to four, by
+wider renders under way, when it is not. While visible embedded thumbnails are
+pending, Library edited-preview renders wait (still serving local cache hits)
+and in-flight off-screen `ahead` renders are cancelled; photos on non-local
+mounts skip off-screen `ahead` renders and run at most one render at a time on
+the two-thread background pool. Its thumbnail workers (two to four, by
 core count) run at normal priority, as the one worker before them did, so the
 grid fills first.
 That pool belongs to the worker: dropping it, when the worker's work returns, lets
@@ -78,7 +82,7 @@ pools as it ends, and nothing joins their threads.
 | Command output jobs | `app/shell/commands/output.rs` | One export or preview job | Each job's cancel, between stages | Yes, after cancelling; the close guard waits for them |
 | Control socket listener | `app/shell/automation/socket.rs` | A blocking `accept`; then its connections, which it joins | The stop flag, seen after a wake-up connection | Yes, under the deadline: if the wake-up connection fails, `accept` never returns |
 | Control socket connections | `app/shell/automation/socket.rs` | A 5 s read; **a wait for the UI thread's reply: 3 s, or up to 8 s for a `wait` command**; a 5 s write | The stop flag; the request queue's receiver dropped, which answers the wait at once | Through the listener, after the request queue's receiver is dropped |
-| Library thumbnails | `app/library/previews/thumbnails.rs` | Two to four workers side by side (scoped threads), each with its own preview cache connection: the shared request channel; preview cache and file reads; **a send on a result channel bounded at 24** | Its channels dropped; the thread joined returns once every worker has | Yes, after dropping the result receiver |
+| Library thumbnails | `app/library/previews/thumbnails.rs` | A dispatcher (`thumbnail-dispatch`) feeding two to four `thumbnail` workers side by side (scoped threads) over a bounded condvar queue, each with its own preview cache connection: preview cache and file reads; **a send on a result channel bounded at 24** | Its channels dropped; the thread joined returns once every worker has | Yes, after dropping the result receiver |
 | Preset thumbnails | `app/presets/thumbnails.rs` | A job: one batch of tiles, each a preset applied (its Auto measured on the decoded photo, uncancellably, on this thread) and rendered on two background-priority threads | `Latest` stopped; the batch's cancel, between tiles and inside a render. A cancelled tile reports nothing | Yes, under the deadline |
 | Stored preview readers (opening, neighbour) | `app/develop/stand_in.rs` | A job; one preview cache read and JPEG decode | Both `Latest`s stopped, between jobs | Yes, both |
 | Library edited previews | `app/library/previews/edits.rs` | A queue of renders, one or several under way on its pools; the preview cache's lock, briefly | Its queue closed (`EditQueue::close`, or dropped), which cancels every render under way; the worker returns once they have stopped | Yes, after closing |

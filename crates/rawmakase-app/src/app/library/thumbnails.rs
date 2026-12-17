@@ -52,54 +52,6 @@ pub(crate) fn group_directories(photos: &[Photo], priority: &[PathBuf]) -> Group
     }
 }
 
-/// Cache key for probing volume locality at most once per mount or root prefix,
-/// avoiding a per-subfolder `statfs` storm over SMB.
-fn locality_key(
-    dir: &Path,
-    mounts: &crate::platform::volume::MountHints,
-) -> (PathBuf, Option<PathBuf>) {
-    if let Some(mount) = mounts.mount_of(dir) {
-        return (mount.clone(), Some(mount));
-    }
-    // Separate top-level folders under `/Users/<user>/...` or `/home/<user>/...`
-    // (4 components) so a share mounted inside a home directory does not share
-    // a prefix key with local folders like `Pictures`.
-    let mut parts = dir.components();
-    let depth = match (parts.next(), parts.next()) {
-        (Some(std::path::Component::RootDir), Some(std::path::Component::Normal(top)))
-            if top == "Users" || top == "home" =>
-        {
-            4
-        }
-        _ => 3,
-    };
-    let prefix: PathBuf = dir.components().take(depth).collect();
-    (prefix, None)
-}
-
-/// Classifies `dir` as local (`true`) or network/FUSE (`false`), probing
-/// `probe` at most once per mount or prefix. Failed probes (e.g. a missing
-/// subfolder) are never cached under a shared prefix key.
-fn is_local_dir_with(
-    dir: &Path,
-    mounts: &crate::platform::volume::MountHints,
-    cache: &mut HashMap<PathBuf, bool>,
-    probe: impl Fn(&Path) -> Option<bool>,
-) -> bool {
-    let (key, mount) = locality_key(dir, mounts);
-    if let Some(&local) = cache.get(&key) {
-        return local;
-    }
-    let probed = probe(dir).or_else(|| mount.as_deref().and_then(&probe));
-    match probed {
-        Some(local) => {
-            cache.insert(key, local);
-            local
-        }
-        None => true,
-    }
-}
-
 fn scan_dir(directory: &Path, wanted: &HashSet<PathBuf>, cancel: Cancel<'_>) -> Vec<PathBuf> {
     let mut found = Vec::new();
     // GVFS directory listings carry file types; avoid one remote stat per photo.
@@ -221,18 +173,8 @@ pub(crate) fn scan_available_paths<F>(grouped: GroupedDirectories, cancel: Cance
 where
     F: FnMut(Vec<PathBuf>, usize, usize),
 {
-    let mounts = crate::platform::volume::MountHints::load();
-    let mut locality = HashMap::new();
-    scan_available_paths_with(
-        grouped,
-        cancel,
-        |dir| {
-            is_local_dir_with(dir, &mounts, &mut locality, |path| {
-                rawmakase_fs::volume_facts(path).ok().map(|f| f.local)
-            })
-        },
-        on_dir,
-    );
+    let mut locality = crate::platform::volume::LocalityCache::load();
+    scan_available_paths_with(grouped, cancel, |dir| locality.is_local(dir), on_dir);
 }
 
 fn scan_available_paths_with<F>(
@@ -534,39 +476,22 @@ mod tests {
 
     #[test]
     fn missing_subfolder_does_not_poison_locality_cache() {
-        let mounts = crate::platform::volume::MountHints::load();
-        let mut cache = std::collections::HashMap::new();
+        let mut cache = crate::platform::volume::LocalityCache::load();
         let missing = std::path::Path::new("share-prefix/a/b/missing");
         let sibling = std::path::Path::new("share-prefix/a/b/present");
-        assert_eq!(
-            super::locality_key(missing, &mounts).0,
-            super::locality_key(sibling, &mounts).0
-        );
         // Missing subfolder probe fails -> treated as local without caching.
-        assert!(super::is_local_dir_with(
-            missing,
-            &mounts,
-            &mut cache,
-            |_| None
-        ));
-        assert!(
-            cache.is_empty(),
-            "failed probes must not poison the locality cache: {cache:?}"
+        assert!(cache.is_local_with(missing, |_| None));
+        assert_eq!(
+            cache.cached(missing),
+            None,
+            "failed probes must not poison the locality cache"
         );
         // Existing sibling under the same shared prefix then probes as remote
         // and caches `false` for that prefix.
-        assert!(!super::is_local_dir_with(
-            sibling,
-            &mounts,
-            &mut cache,
-            |_| Some(false)
-        ));
-        assert_eq!(cache.len(), 1);
-        assert!(!super::is_local_dir_with(
-            missing,
-            &mounts,
-            &mut cache,
-            |_| unreachable!("shared prefix must hit the cache")
-        ));
+        assert!(!cache.is_local_with(sibling, |_| Some(false)));
+        assert_eq!(cache.cached(sibling), Some(false));
+        assert!(!cache.is_local_with(missing, |_| unreachable!(
+            "shared prefix must hit the cache"
+        )));
     }
 }
