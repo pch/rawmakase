@@ -966,7 +966,7 @@ impl Editor {
             && step.load_id == self.core.document.load_id()
             && self.core.document.loading()
         {
-            Some(crate::app::RollbackTarget::DevelopPhoto(step.origin))
+            Some(step.origin)
         } else if let Some(prev) = self.core.document.catalog_photo
             && prev != id
             && self.core.document.failed.is_none()

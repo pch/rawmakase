@@ -842,6 +842,11 @@ impl Editor {
                 "The requested photo could not be opened",
             ));
         }
+        // `command_open` already passed its synchronous preflight check and
+        // told the automation client that `id` is opening in Develop: if the
+        // file vanishes before decode finishes, keep the refusal on `document.failed`
+        // rather than rolling back away from `id`.
+        self.open_rollback = None;
         if let Some(library) = &mut self.core.library {
             library.reveal(id);
         }

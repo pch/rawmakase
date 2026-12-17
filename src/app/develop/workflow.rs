@@ -802,9 +802,9 @@ impl Editor {
         if let Some(id) = self.core.document.catalog_photo
             && let Some(next) = self.develop_step(id, step)
         {
-            // Preserve the last loaded origin across rapid arrow-key presses
-            // (or an arrow press right after a filmstrip click) while an
-            // intermediate photo is still loading asynchronously.
+            // Preserve the rollback destination across rapid arrow-key presses
+            // (or an arrow press right after a Library open or filmstrip click)
+            // while an intermediate photo is still loading asynchronously.
             let origin = self
                 .pending_step
                 .as_ref()
@@ -817,12 +817,9 @@ impl Editor {
                             rb.load_id == self.core.document.load_id()
                                 && self.core.document.loading()
                         })
-                        .and_then(|rb| match rb.target {
-                            crate::app::RollbackTarget::DevelopPhoto(prev) => Some(prev),
-                            crate::app::RollbackTarget::Library => None,
-                        })
+                        .map(|rb| rb.target)
                 })
-                .unwrap_or(id);
+                .unwrap_or(crate::app::RollbackTarget::DevelopPhoto(id));
             let before_load = self.core.document.load_id();
             self.develop_catalog_photo(next);
             if self.core.document.load_id() != before_load

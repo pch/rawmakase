@@ -144,7 +144,7 @@ pub(crate) enum ProbeInput {
 }
 
 struct ProbeSlot {
-    next: Mutex<Option<(RefusalKey, ProbeInput)>>,
+    next: Mutex<Option<(u64, RefusalKey, ProbeInput)>>,
     wake: Condvar,
     stopped: AtomicBool,
 }
@@ -163,9 +163,17 @@ pub(crate) struct RefusalProbe {
     pending: Option<RefusalKey>,
     /// Current editable-preview revision; results from older revisions are dropped.
     revision: u64,
+    /// Monotonic ticket assigned to each submitted probe and advanced on
+    /// `record`, `invalidate_photo`, and `clear` so stale in-flight results
+    /// cannot overwrite fresher entries.
+    next_ticket: u64,
+    /// Minimum ticket required for any photo after `clear` or table compaction.
+    global_min_ticket: u64,
+    /// Per-photo ticket floor raised by `record` and `invalidate_photo`.
+    min_ticket: HashMap<PhotoId, u64>,
     slot: Option<Arc<ProbeSlot>>,
-    result_tx: Sender<(RefusalKey, Option<Refusal>)>,
-    result_rx: Receiver<(RefusalKey, Option<Refusal>)>,
+    result_tx: Sender<(u64, RefusalKey, Option<Refusal>)>,
+    result_rx: Receiver<(u64, RefusalKey, Option<Refusal>)>,
     wake: Wake,
 }
 
@@ -186,6 +194,9 @@ impl RefusalProbe {
             cache: HashMap::new(),
             pending: None,
             revision: 0,
+            next_ticket: 0,
+            global_min_ticket: 0,
+            min_ticket: HashMap::new(),
             slot: None,
             result_tx,
             result_rx,
@@ -194,13 +205,19 @@ impl RefusalProbe {
     }
 
     /// Drains any completed probe answers into the bounded cache, dropping
-    /// results from superseded editable-preview revisions.
+    /// results from superseded editable-preview revisions or invalidated
+    /// per-photo tickets.
     pub(crate) fn drain(&mut self) {
-        while let Ok((key, refusal)) = self.result_rx.try_recv() {
+        while let Ok((ticket, key, refusal)) = self.result_rx.try_recv() {
             if self.pending.as_ref() == Some(&key) {
                 self.pending = None;
             }
-            if key.3 == self.revision {
+            let fresh_ticket = ticket > self.global_min_ticket
+                && self
+                    .min_ticket
+                    .get(&key.0)
+                    .is_none_or(|&floor| ticket > floor);
+            if key.3 == self.revision && fresh_ticket {
                 self.insert_cached(key, refusal);
             }
         }
@@ -219,9 +236,11 @@ impl RefusalProbe {
         self.cache.get(key).cloned()
     }
 
-    /// Records a known refusal result directly (e.g. from the Develop loader).
+    /// Records a known refusal result directly (e.g. from the Develop loader),
+    /// rejecting any earlier in-flight probe for the same photo.
     pub(crate) fn record(&mut self, key: RefusalKey, refusal: Option<Refusal>) {
         self.drain();
+        self.bump_photo_floor(key.0);
         if self.pending.as_ref() == Some(&key) {
             self.pending = None;
         }
@@ -243,9 +262,11 @@ impl RefusalProbe {
         None
     }
 
-    /// Clears all cached entries for `id` so the next lookup re-probes it.
+    /// Clears all cached entries for `id` and raises its ticket floor so any
+    /// in-flight pre-invalidation probe is dropped and the next lookup re-probes.
     pub(crate) fn invalidate_photo(&mut self, id: PhotoId) {
         self.drain();
+        self.bump_photo_floor(id);
         self.cache.retain(|k, _| k.0 != id);
         if self.pending.as_ref().is_some_and(|k| k.0 == id) {
             self.pending = None;
@@ -256,9 +277,22 @@ impl RefusalProbe {
     /// in-flight pre-invalidation probes are discarded when they finish.
     pub(crate) fn clear(&mut self, revision: u64) {
         self.revision = revision;
+        self.next_ticket += 1;
+        self.global_min_ticket = self.next_ticket;
+        self.min_ticket.clear();
         self.cache.clear();
         self.pending = None;
         self.drain();
+    }
+
+    fn bump_photo_floor(&mut self, id: PhotoId) {
+        self.next_ticket += 1;
+        if self.min_ticket.len() >= REFUSAL_CACHE_CAP && !self.min_ticket.contains_key(&id) {
+            self.global_min_ticket = self.next_ticket;
+            self.min_ticket.clear();
+            return;
+        }
+        self.min_ticket.insert(id, self.next_ticket);
     }
 
     fn insert_cached(&mut self, key: RefusalKey, refusal: Option<Refusal>) {
@@ -272,9 +306,11 @@ impl RefusalProbe {
         let Some(slot) = self.ensure_worker().cloned() else {
             return;
         };
+        self.next_ticket += 1;
+        let ticket = self.next_ticket;
         self.pending = Some(key.clone());
         let mut next = slot.next.lock().unwrap_or_else(|e| e.into_inner());
-        *next = Some((key, input));
+        *next = Some((ticket, key, input));
         drop(next);
         slot.wake.notify_one();
     }
@@ -307,7 +343,7 @@ impl RefusalProbe {
                             }
                             next.take()
                         };
-                        let Some((key, input)) = job else {
+                        let Some((ticket, key, input)) = job else {
                             continue;
                         };
                         let refusal =
@@ -318,7 +354,7 @@ impl RefusalProbe {
                         if worker_slot.stopped.load(Ordering::Relaxed) {
                             break;
                         }
-                        if tx.send((key, refusal)).is_err() {
+                        if tx.send((ticket, key, refusal)).is_err() {
                             break;
                         }
                         wake();
@@ -383,7 +419,9 @@ mod tests {
 
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < until {
-            if let Some(res) = probe.cached(&key) {
+            if let Some(res) = probe.cached(&key)
+                && wakes.load(Ordering::Relaxed) >= 1
+            {
                 assert_eq!(
                     res,
                     Some(Refusal::Unsupported {
@@ -391,12 +429,61 @@ mod tests {
                         reason: "CMYK".into(),
                     })
                 );
-                assert!(wakes.load(Ordering::Relaxed) >= 1);
                 return Ok(());
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        panic!("refusal probe did not finish in time");
+        panic!("refusal probe did not finish and wake in time");
+    }
+
+    #[test]
+    fn record_and_invalidate_reject_stale_in_flight_probe_results() {
+        let mut probe = RefusalProbe::new(crate::app::shell::host::noop_wake());
+        let key_a = (PhotoId(1), PathBuf::from("/photos/a.jpg"), true, 0);
+        let key_b = (PhotoId(2), PathBuf::from("/photos/b.jpg"), true, 0);
+        let stale_refusal = Some(Refusal::Unsupported {
+            format: "JPG".into(),
+            reason: "CMYK".into(),
+        });
+
+        // Simulate an in-flight probe ticket 1 for photo A and ticket 2 for photo B.
+        probe.next_ticket = 2;
+        let stale_a_ticket = 1;
+        let current_b_ticket = 2;
+
+        // Fresh open records `None` for photo A, raising A's floor past ticket 1.
+        probe.record(key_a.clone(), None);
+        // Now the stale CMYK probe (ticket 1) arrives alongside unrelated photo B (ticket 2).
+        probe
+            .result_tx
+            .send((stale_a_ticket, key_a.clone(), stale_refusal.clone()))
+            .unwrap();
+        probe
+            .result_tx
+            .send((current_b_ticket, key_b.clone(), stale_refusal.clone()))
+            .unwrap();
+        assert_eq!(
+            probe.cached(&key_a),
+            Some(None),
+            "stale CMYK probe must not overwrite fresh record(None)"
+        );
+        assert_eq!(
+            probe.cached(&key_b),
+            Some(stale_refusal.clone()),
+            "unrelated photo's current-generation probe must still be accepted"
+        );
+
+        // Now invalidate photo B and deliver an older ticket for B: must be dropped.
+        probe.invalidate_photo(PhotoId(2));
+        probe
+            .result_tx
+            .send((current_b_ticket, key_b.clone(), stale_refusal))
+            .unwrap();
+        assert_eq!(
+            probe.cached(&key_b),
+            None,
+            "stale probe arriving after invalidate_photo must be dropped"
+        );
     }
 
     #[test]

@@ -136,7 +136,7 @@ pub(in crate::app) enum RollbackTarget {
 /// State of an interactive Develop arrow-key step (`Editor::navigate`) whose
 /// candidate photo is being verified asynchronously by the loader worker.
 pub(in crate::app) struct PendingStep {
-    pub(in crate::app) origin: crate::catalog::PhotoId,
+    pub(in crate::app) origin: RollbackTarget,
     pub(in crate::app) direction: i32,
     pub(in crate::app) current: crate::catalog::PhotoId,
     pub(in crate::app) load_id: u64,

@@ -2175,6 +2175,7 @@ impl LibraryCore {
             .map(|p| p.id)
             .collect();
         for id in ids {
+            self.refusal_probe.invalidate_photo(id);
             self.cache.ask_again(id);
             self.screen.forget(id);
         }

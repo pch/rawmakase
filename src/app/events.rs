@@ -957,7 +957,9 @@ impl Editor {
                 let next_candidate = self.core.library.as_mut().and_then(|library| {
                     let mut at = library.navigate(step.current, step.direction)?;
                     loop {
-                        if at == step.current || at == step.origin {
+                        if at == step.current
+                            || step.origin == crate::app::RollbackTarget::DevelopPhoto(at)
+                        {
                             return None;
                         }
                         let photo = library.photo(at)?.clone();
@@ -988,28 +990,49 @@ impl Editor {
                         return;
                     }
                 }
-                // No editable photos follow in this direction: keep the origin
-                // photo open and report the first refused photo's reason.
-                let before_load = self.core.document.load_id();
-                self.develop_catalog_photo(step.origin);
-                self.open_rollback = None;
-                if self.core.document.load_id() != before_load {
-                    if let Some((first_name, first_refusal)) = step.first_refusal {
-                        let message = if first_name.is_empty() {
-                            first_refusal.detail()
-                        } else {
-                            format!("{first_name} can't be opened: {}", first_refusal.detail())
-                        };
-                        self.core.messages.warn(message);
+                // No editable photos follow in this direction: restore the
+                // origin (Library or previous Develop photo) and report the
+                // first refused photo's reason.
+                match step.origin {
+                    crate::app::RollbackTarget::Library => {
+                        self.close_document();
+                        self.core.module = Module::Library;
+                        if let Some((first_name, first_refusal)) = step.first_refusal {
+                            let message = if first_name.is_empty() {
+                                first_refusal.detail()
+                            } else {
+                                format!("{first_name} can't be opened: {}", first_refusal.detail())
+                            };
+                            self.core.messages.warn(message);
+                        }
+                        return;
                     }
-                    return;
-                }
-                // Reopening `step.origin` did not start a new load (e.g., busy
-                // activity, failed flush, or origin removed): fall through so
-                // `document.finish_load(id)` clears the loading state.
-                if let Some((first_name, first_refusal)) = step.first_refusal {
-                    filename = (!first_name.is_empty()).then_some(first_name);
-                    refusal = first_refusal;
+                    crate::app::RollbackTarget::DevelopPhoto(origin_id) => {
+                        let before_load = self.core.document.load_id();
+                        self.develop_catalog_photo(origin_id);
+                        self.open_rollback = None;
+                        if self.core.document.load_id() != before_load {
+                            if let Some((first_name, first_refusal)) = step.first_refusal {
+                                let message = if first_name.is_empty() {
+                                    first_refusal.detail()
+                                } else {
+                                    format!(
+                                        "{first_name} can't be opened: {}",
+                                        first_refusal.detail()
+                                    )
+                                };
+                                self.core.messages.warn(message);
+                            }
+                            return;
+                        }
+                        // Reopening `origin_id` did not start a new load (e.g., busy
+                        // activity, failed flush, or origin removed): fall through so
+                        // `document.finish_load(id)` clears the loading state.
+                        if let Some((first_name, first_refusal)) = step.first_refusal {
+                            filename = (!first_name.is_empty()).then_some(first_name);
+                            refusal = first_refusal;
+                        }
+                    }
                 }
             } else if self.core.module == Module::Library {
                 self.close_document();

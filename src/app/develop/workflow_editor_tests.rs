@@ -681,3 +681,84 @@ fn switching_loupe_to_develop_mid_load_returns_to_library_on_refusal() -> anyhow
     );
     Ok(())
 }
+
+/// Pressing Right Arrow while an uneditable photo opened from the Library is
+/// still loading must preserve `RollbackTarget::Library` so that if no
+/// editable photos follow, Develop closes the refused document and returns to
+/// the Library instead of stranding a failed viewport in Develop.
+#[test]
+fn arrow_step_mid_load_from_library_preserves_library_rollback() -> anyhow::Result<()> {
+    use image::ImageEncoder;
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(photos.join("a.jpg"))?);
+    encoder.set_icc_profile(crate::app::worker::cmyk_profile())?;
+    encoder.write_image(&[10; 8 * 8 * 3], 8, 8, image::ExtendedColorType::Rgb8)?;
+    image::RgbImage::new(8, 8).save(photos.join("b.jpg"))?;
+    let catalog = dir.path().join("test.rawmakase");
+    crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
+    let ctx = egui::Context::default();
+    let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
+    let a = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "a.jpg")
+        .unwrap()
+        .id;
+    let b = library.navigate(a, 1).unwrap();
+    std::fs::remove_file(photos.join("b.jpg"))?;
+
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    e.set_library(library);
+    e.core.module = Module::Library;
+
+    // Open `a.jpg` from Library (arms Library rollback), then press Right Arrow
+    // before `a.jpg`'s loader event drains.
+    e.develop_catalog_photo(a);
+    assert_eq!(e.core.module, Module::Develop);
+    e.navigate(1);
+    assert_eq!(e.core.document.catalog_photo, Some(b));
+
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while e.core.document.loading() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.events(&ctx);
+    }
+    assert_eq!(e.core.module, Module::Library);
+    assert_eq!(e.core.document.catalog_photo, None);
+    assert!(e.core.messages.has_entry_with("b.jpg"));
+    Ok(())
+}
+
+/// Rewriting a photo on disk (for example replacing a CMYK file with RGB)
+/// clears its cached Develop refusal so stepping and menus do not stay stuck
+/// on the stale negative result.
+#[test]
+fn file_rewritten_invalidates_cached_refusal() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let path = photos.join("a.jpg");
+    image::RgbImage::new(8, 8).save(&path)?;
+    let catalog = dir.path().join("test.rawmakase");
+    crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
+    let ctx = egui::Context::default();
+    let mut library = crate::app::library::Library::load(&catalog, ctx)?;
+    let photo = library.session.photos()[0].clone();
+    library.record_refusal(
+        &photo,
+        true,
+        Some(crate::app::library::Refusal::Unsupported {
+            format: "JPG".into(),
+            reason: "CMYK".into(),
+        }),
+    );
+    assert!(library.cached_develop_refusal(&photo).is_some());
+
+    library.file_rewritten(&path);
+    assert_eq!(library.cached_develop_refusal(&photo), None);
+    Ok(())
+}
