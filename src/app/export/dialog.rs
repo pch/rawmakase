@@ -534,7 +534,9 @@ impl Editor {
                 "Existing Files",
             );
         });
+        self.send_to(ui);
 
+        let s = &mut self.exports.draft;
         section(ui, "File Naming");
         let naming = s.naming();
         let custom = s.custom_tokens().map(str::to_string);
@@ -900,8 +902,6 @@ impl Editor {
                 form_row(ui, "", |_| {});
             }
         }
-        let destinations = self.core.extensions.export_destinations();
-        let s = &mut self.exports.draft;
         section(ui, "Post-Processing");
         form_row(ui, "After Export", |ui| {
             crate::app::ui::widgets::named_menu(
@@ -916,7 +916,18 @@ impl Editor {
                 "After Export",
             );
         });
-        // Only with an extension's export destination to offer, or one chosen.
+        ui.add_space(space::M);
+        if choose {
+            self.choose_export_folder();
+        }
+    }
+
+    /// Send To and the chosen destination's options, where the files go
+    /// besides the folder: only with an extension's export destination to
+    /// offer, or one chosen.
+    fn send_to(&mut self, ui: &mut egui::Ui) {
+        let destinations = self.core.extensions.export_destinations();
+        let s = &mut self.exports.draft;
         let before = s.send_to.clone();
         if !destinations.is_empty() || s.send_to.is_some() {
             send_to_row(ui, &mut s.send_to, &destinations);
@@ -934,10 +945,6 @@ impl Editor {
         }
         if let Some(destination) = chosen {
             self.send_to_options(ui, &destination);
-        }
-        ui.add_space(space::M);
-        if choose {
-            self.choose_export_folder();
         }
     }
 
@@ -961,8 +968,11 @@ impl Editor {
             let value = values.get(&option.id).cloned().unwrap_or_default();
             let label = option.name.clone().unwrap_or_else(|| option.id.clone());
             let mut set = None;
-            form_row(ui, &label, |ui| {
-                set = self.setting_control(ui, FormOf::Export, key, option, &value);
+            // By its destination: another's options would share a field's Undo.
+            ui.push_id((key, &option.id), |ui| {
+                form_row(ui, &label, |ui| {
+                    set = self.setting_control(ui, FormOf::Export, key, option, &value);
+                });
             });
             if let Some(help) = &option.help {
                 form_row(ui, "", |ui| crate::app::extensions::setting_help(ui, help));
@@ -1118,7 +1128,7 @@ impl Editor {
 
 /// Send To: Nowhere, or an export destination of an enabled extension. One
 /// that can't take the files now is listed, disabled, with why; chosen, it
-/// is named with why beside it, and the export runs without it.
+/// is named with why under it, and the export runs without it.
 pub(super) fn send_to_row(
     ui: &mut egui::Ui,
     send_to: &mut Option<String>,
@@ -1133,13 +1143,13 @@ pub(super) fn send_to_row(
         Some(Ok(d)) => (d.name.clone(), d.unavailable.clone()),
         Some(Err(key)) => (
             key.clone(),
-            Some("its extension isn't installed or is disabled".to_string()),
+            Some("its extension isn't installed, is disabled or no longer offers it".to_string()),
         ),
     };
     form_row(ui, "Send To", |ui| {
         crate::app::ui::widgets::named_menu(
             crate::app::ui::widgets::dropdown(ui, "export-send-to")
-                .width(220.)
+                .width(300.)
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(send_to, None, NOWHERE);
@@ -1157,14 +1167,16 @@ pub(super) fn send_to_row(
                 }),
             "Send To",
         );
-        if let Some(why) = why {
-            ui.label(
-                egui::RichText::new(format!("Not sent: {why}"))
-                    .size(text::SMALL)
-                    .color(theme::palette(ui.ctx()).tone(Tone::SECONDARY)),
-            );
-        }
     });
+    // On a row of its own: beside the menu it is cut off.
+    if let Some(why) = why {
+        form_row(ui, "", |ui| {
+            let why = egui::RichText::new(format!("Not sent: {why}"))
+                .size(text::SMALL)
+                .color(theme::palette(ui.ctx()).tone(Tone::SECONDARY));
+            ui.add(egui::Label::new(why).wrap());
+        });
+    }
 }
 
 /// Keeps `value` as option `option`'s of destination `key` in `settings`,
