@@ -101,11 +101,11 @@ pub(crate) struct Editor {
     /// before it passes its write gate, as `proposal_hook` does.
     #[cfg(test)]
     report_hook: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
-    /// Load id of a photo opened into Develop from the Library: if the loader
-    /// refuses it off the UI thread (offline, unusable copy, or unsupported
-    /// raster format), Develop closes it and returns to the Library with the
-    /// refusal warning.
-    open_return_to_library: Option<u64>,
+    /// Rollback target for a photo opened into Develop: if the loader refuses
+    /// it off the UI thread (offline, unusable copy, or unsupported raster
+    /// format), Develop either returns to the Library or restores the previous
+    /// open Develop photo with the refusal warning.
+    open_rollback: Option<OpenRollback>,
     /// Active arrow-key step in Develop waiting on an off-UI-thread load check;
     /// if the candidate is refused, stepping advances to the next photo or
     /// restores the origin photo when no editable photos follow.
@@ -115,6 +115,23 @@ pub(crate) struct Editor {
     /// computer's installed model.
     #[cfg(test)]
     test_models: Option<tempfile::TempDir>,
+}
+/// Where to return if a photo being opened into Develop is refused off the UI
+/// thread before it finishes loading.
+pub(in crate::app) struct OpenRollback {
+    pub(in crate::app) load_id: u64,
+    pub(in crate::app) target: RollbackTarget,
+}
+/// Rollback destination for [`OpenRollback`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum RollbackTarget {
+    /// Opened from Library into Develop: close the refused document and return
+    /// to the Library.
+    Library,
+    /// Opened another photo while in Develop (for example from the filmstrip
+    /// or metadata auto-advance): reopen the previous Develop photo unless the
+    /// user already switched to the Library.
+    DevelopPhoto(crate::catalog::PhotoId),
 }
 /// State of an interactive Develop arrow-key step (`Editor::navigate`) whose
 /// candidate photo is being verified asynchronously by the loader worker.
@@ -614,7 +631,7 @@ impl Editor {
             pending_dialogs: Default::default(),
             library_ui: None,
             reference: Default::default(),
-            open_return_to_library: None,
+            open_rollback: None,
             pending_step: None,
             egui_views: Default::default(),
             preset_thumbnail_textures:

@@ -129,7 +129,7 @@ impl Editor {
         if let Some(photo) = photo {
             self.request_stand_ins(id, photo, neighbour);
         }
-        self.open_return_to_library = None;
+        self.open_rollback = None;
         self.pending_step = None;
         // What failed for the photo left says nothing of this one.
         self.core.messages.settle(Topic::Load);
@@ -803,14 +803,33 @@ impl Editor {
             && let Some(next) = self.develop_step(id, step)
         {
             // Preserve the last loaded origin across rapid arrow-key presses
-            // while an intermediate photo is still loading asynchronously.
+            // (or an arrow press right after a filmstrip click) while an
+            // intermediate photo is still loading asynchronously.
             let origin = self
                 .pending_step
                 .as_ref()
-                .filter(|s| s.current == id)
-                .map_or(id, |s| s.origin);
+                .filter(|s| s.current == id && s.load_id == self.core.document.load_id())
+                .map(|s| s.origin)
+                .or_else(|| {
+                    self.open_rollback
+                        .as_ref()
+                        .filter(|rb| {
+                            rb.load_id == self.core.document.load_id()
+                                && self.core.document.loading()
+                        })
+                        .and_then(|rb| match rb.target {
+                            crate::app::RollbackTarget::DevelopPhoto(prev) => Some(prev),
+                            crate::app::RollbackTarget::Library => None,
+                        })
+                })
+                .unwrap_or(id);
+            let before_load = self.core.document.load_id();
             self.develop_catalog_photo(next);
-            if self.core.document.catalog_photo == Some(next) && self.core.document.loading() {
+            if self.core.document.load_id() != before_load
+                && self.core.document.catalog_photo == Some(next)
+                && self.core.document.loading()
+            {
+                self.open_rollback = None;
                 self.pending_step = Some(crate::app::PendingStep {
                     origin,
                     direction: step,

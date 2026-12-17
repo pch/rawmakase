@@ -940,22 +940,55 @@ impl Editor {
             {
                 self.view.set_tool(crate::app::develop::state::Tool::None);
             }
+            if self.core.module == Module::Library
+                && self.core.document.loading()
+                && self.core.document.full().is_none()
+            {
+                self.open_rollback = Some(crate::app::OpenRollback {
+                    load_id: self.core.document.load_id(),
+                    target: crate::app::RollbackTarget::Library,
+                });
+            }
             self.core.module = Module::Develop;
             return;
         }
         if !self.ready_for_catalog() {
             return;
         }
-        let from_library = self.core.module == Module::Library;
+        let rollback_target = if self.core.module == Module::Library {
+            Some(crate::app::RollbackTarget::Library)
+        } else if let Some(rb) = self.open_rollback.as_ref()
+            && rb.load_id == self.core.document.load_id()
+            && self.core.document.loading()
+        {
+            Some(rb.target)
+        } else if let Some(step) = self.pending_step.as_ref()
+            && step.load_id == self.core.document.load_id()
+            && self.core.document.loading()
+        {
+            Some(crate::app::RollbackTarget::DevelopPhoto(step.origin))
+        } else if let Some(prev) = self.core.document.catalog_photo
+            && prev != id
+            && self.core.document.failed.is_none()
+        {
+            Some(crate::app::RollbackTarget::DevelopPhoto(prev))
+        } else {
+            None
+        };
         if let Some(l) = &mut self.core.library {
             l.make_active(id)
         }
+        let before_load = self.core.document.load_id();
         self.open_raw(p.path, Some(id));
-        if from_library
+        if self.core.document.load_id() != before_load
             && self.core.document.catalog_photo == Some(id)
             && self.core.document.loading()
+            && let Some(target) = rollback_target
         {
-            self.open_return_to_library = Some(self.core.document.load_id());
+            self.open_rollback = Some(crate::app::OpenRollback {
+                load_id: self.core.document.load_id(),
+                target,
+            });
         }
     }
     /// Starts the open photo from its Lightroom settings `text`, converted as every
@@ -1233,7 +1266,7 @@ impl Editor {
     /// tools and selection go with it. Opening another photo instead goes through
     /// `load_raw`, whose new load supersedes this one's.
     pub(in crate::app) fn close_document(&mut self) {
-        self.open_return_to_library = None;
+        self.open_rollback = None;
         self.pending_step = None;
         self.selection.clear_document();
         self.ai_remove.clear_document();

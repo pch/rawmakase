@@ -505,3 +505,179 @@ fn rapid_double_navigate_preserves_original_photo_on_refusal() -> anyhow::Result
     assert!(e.core.document.full().is_some());
     Ok(())
 }
+
+/// If reopening `step.origin` after a `pending_step` refusal cannot start a new
+/// load (for example because a modal dialog became active meanwhile),
+/// `load_refused` must still settle `document.loading()` so Develop and the
+/// remote availability scan do not stay stuck.
+#[test]
+fn pending_step_refusal_clears_loading_when_origin_cannot_reopen() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    image::RgbImage::new(8, 8).save(photos.join("a.jpg"))?;
+    image::RgbImage::new(8, 8).save(photos.join("b.jpg"))?;
+    let catalog = dir.path().join("test.rawmakase");
+    crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
+    let ctx = egui::Context::default();
+    let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
+    let a = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "a.jpg")
+        .unwrap()
+        .id;
+    let b = library.navigate(a, 1).unwrap();
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    e.set_library(library);
+    e.develop_catalog_photo(a);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while e.core.document.loading() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.events(&ctx);
+    }
+    std::fs::remove_file(photos.join("b.jpg"))?;
+    e.navigate(1);
+    assert_eq!(e.core.document.catalog_photo, Some(b));
+    assert!(e.core.document.loading());
+
+    // Block `ready_for_catalog()` before the refusal event is drained.
+    assert!(e.core.activity.begin_dialog());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while e.core.document.loading() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.events(&ctx);
+    }
+    e.core.activity.finish_dialog();
+    assert!(
+        !e.core.document.loading(),
+        "document.loading() must clear when reopening step.origin is blocked"
+    );
+    assert!(e.core.document.failed.is_some());
+    assert!(
+        e.core.messages.line().contains("b.jpg"),
+        "expected refusal warning naming b.jpg, got: {}",
+        e.core.messages.line()
+    );
+    Ok(())
+}
+
+/// Clicking an unsupported or offline photo in Develop's filmstrip keeps the
+/// previously open photo in Develop and reports the refusal warning instead of
+/// replacing the viewport with a blank failure screen.
+#[test]
+fn filmstrip_click_on_refused_photo_in_develop_restores_open_photo() -> anyhow::Result<()> {
+    use image::ImageEncoder;
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    image::RgbImage::new(8, 8).save(photos.join("a.jpg"))?;
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(photos.join("b.jpg"))?);
+    encoder.set_icc_profile(crate::app::worker::cmyk_profile())?;
+    encoder.write_image(&[10; 8 * 8 * 3], 8, 8, image::ExtendedColorType::Rgb8)?;
+    image::RgbImage::new(8, 8).save(photos.join("c.jpg"))?;
+    let catalog = dir.path().join("test.rawmakase");
+    crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
+    let ctx = egui::Context::default();
+    let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
+    let id = |name: &str| {
+        library
+            .session
+            .photos()
+            .iter()
+            .find(|p| p.filename == name)
+            .unwrap()
+            .id
+    };
+    let (a, b, c) = (id("a.jpg"), id("b.jpg"), id("c.jpg"));
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    e.set_library(library);
+    e.develop_catalog_photo(a);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while e.core.document.loading() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.events(&ctx);
+    }
+    assert_eq!(e.core.document.catalog_photo, Some(a));
+    assert!(e.core.document.full().is_some());
+
+    // Filmstrip click on unsupported CMYK JPEG restores `a`.
+    e.develop_catalog_photo(b);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while (e.core.document.loading() || e.core.document.catalog_photo != Some(a))
+        && std::time::Instant::now() < until
+    {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.events(&ctx);
+    }
+    assert_eq!(e.core.module, Module::Develop);
+    assert_eq!(e.core.document.catalog_photo, Some(a));
+    assert!(e.core.document.full().is_some());
+    assert!(e.core.document.failed.is_none());
+    assert!(e.core.messages.has_entry_with("b.jpg"));
+
+    // Filmstrip click on offline photo also restores `a`.
+    std::fs::remove_file(photos.join("c.jpg"))?;
+    e.develop_catalog_photo(c);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while (e.core.document.loading() || e.core.document.catalog_photo != Some(a))
+        && std::time::Instant::now() < until
+    {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.events(&ctx);
+    }
+    assert_eq!(e.core.module, Module::Develop);
+    assert_eq!(e.core.document.catalog_photo, Some(a));
+    assert!(e.core.document.full().is_some());
+    assert!(e.core.document.failed.is_none());
+    assert!(e.core.messages.has_entry_with("c.jpg"));
+    Ok(())
+}
+
+/// Switching from Library Loupe into Develop while the Loupe load is still in
+/// flight must arm the Library rollback so an async refusal returns to Library.
+#[test]
+fn switching_loupe_to_develop_mid_load_returns_to_library_on_refusal() -> anyhow::Result<()> {
+    use image::ImageEncoder;
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let path = photos.join("cmyk.jpg");
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(&path)?);
+    encoder.set_icc_profile(crate::app::worker::cmyk_profile())?;
+    encoder.write_image(&[10; 8 * 8 * 3], 8, 8, image::ExtendedColorType::Rgb8)?;
+    let catalog = dir.path().join("test.rawmakase");
+    crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
+    let ctx = egui::Context::default();
+    let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
+    let id = library.session.photos()[0].id;
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    e.set_library(library);
+    e.core.module = Module::Library;
+
+    // Loupe starts loading the photo while still in Library.
+    assert!(e.load_raw(path, Some(id)));
+    assert_eq!(e.core.module, Module::Library);
+    assert!(e.core.document.loading());
+    assert!(e.core.document.full().is_none());
+
+    // User presses D to open Develop before the Loupe load finishes.
+    e.develop_catalog_photo(id);
+    assert_eq!(e.core.module, Module::Develop);
+
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while e.core.document.loading() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.events(&ctx);
+    }
+    assert_eq!(e.core.module, Module::Library);
+    assert_eq!(e.core.document.catalog_photo, None);
+    assert!(
+        e.core.messages.line().contains("cmyk.jpg"),
+        "expected refusal warning naming cmyk.jpg, got: {}",
+        e.core.messages.line()
+    );
+    Ok(())
+}

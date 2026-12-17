@@ -427,6 +427,16 @@ impl Editor {
                         full.fast && !self.core.document.opened_from_copy();
                     self.core.document.set_image(full);
                     self.core.document.image_file = file;
+                    if self
+                        .open_rollback
+                        .as_ref()
+                        .is_some_and(|rb| rb.load_id == id)
+                    {
+                        self.open_rollback = None;
+                    }
+                    if self.pending_step.as_ref().is_some_and(|s| s.load_id == id) {
+                        self.pending_step = None;
+                    }
                     self.core.document.finish_load(id);
                     // An Upright mode chosen before the photo decoded still needs analysing.
                     self.ensure_analysis();
@@ -647,8 +657,12 @@ impl Editor {
                     task: TaskKind::Load,
                     error,
                 } if id == self.core.document.load_id() => {
-                    if self.open_return_to_library == Some(id) {
-                        self.open_return_to_library = None;
+                    if self
+                        .open_rollback
+                        .as_ref()
+                        .is_some_and(|rb| rb.load_id == id)
+                    {
+                        self.open_rollback = None;
                     }
                     if self.pending_step.as_ref().is_some_and(|s| s.load_id == id) {
                         self.pending_step = None;
@@ -930,13 +944,15 @@ impl Editor {
                 _ => {}
             }
         }
+        let (mut filename, mut refusal) = (filename, refusal);
         if self.pending_step.as_ref().is_some_and(|s| s.load_id == id) {
             let mut step = self.pending_step.take().unwrap();
             // If the user already left Develop (e.g. pressed G for Library)
             // while the step was in flight, do not yank them back to Develop.
             if self.core.module == Module::Develop {
                 if step.first_refusal.is_none() {
-                    step.first_refusal = Some((filename.unwrap_or_default(), refusal));
+                    step.first_refusal =
+                        Some((filename.clone().unwrap_or_default(), refusal.clone()));
                 }
                 let next_candidate = self.core.library.as_mut().and_then(|library| {
                     let mut at = library.navigate(step.current, step.direction)?;
@@ -955,10 +971,13 @@ impl Editor {
                     }
                 });
                 if let Some(next) = next_candidate {
+                    let before_load = self.core.document.load_id();
                     self.develop_catalog_photo(next);
-                    if self.core.document.catalog_photo == Some(next)
+                    if self.core.document.load_id() != before_load
+                        && self.core.document.catalog_photo == Some(next)
                         && self.core.document.loading()
                     {
+                        self.open_rollback = None;
                         self.pending_step = Some(crate::app::PendingStep {
                             origin: step.origin,
                             direction: step.direction,
@@ -971,32 +990,67 @@ impl Editor {
                 }
                 // No editable photos follow in this direction: keep the origin
                 // photo open and report the first refused photo's reason.
+                let before_load = self.core.document.load_id();
                 self.develop_catalog_photo(step.origin);
-                if let Some((first_name, first_refusal)) = step.first_refusal {
-                    let message = if first_name.is_empty() {
-                        first_refusal.detail()
-                    } else {
-                        format!("{first_name} can't be opened: {}", first_refusal.detail())
-                    };
-                    self.core.messages.warn(message);
+                self.open_rollback = None;
+                if self.core.document.load_id() != before_load {
+                    if let Some((first_name, first_refusal)) = step.first_refusal {
+                        let message = if first_name.is_empty() {
+                            first_refusal.detail()
+                        } else {
+                            format!("{first_name} can't be opened: {}", first_refusal.detail())
+                        };
+                        self.core.messages.warn(message);
+                    }
+                    return;
                 }
-                return;
-            }
-            if self.core.module == Module::Library {
+                // Reopening `step.origin` did not start a new load (e.g., busy
+                // activity, failed flush, or origin removed): fall through so
+                // `document.finish_load(id)` clears the loading state.
+                if let Some((first_name, first_refusal)) = step.first_refusal {
+                    filename = (!first_name.is_empty()).then_some(first_name);
+                    refusal = first_refusal;
+                }
+            } else if self.core.module == Module::Library {
                 self.close_document();
                 return;
             }
         }
-        if self.open_return_to_library == Some(id) {
-            self.open_return_to_library = None;
-            self.close_document();
-            self.core.module = Module::Library;
-            let message = match filename {
-                Some(name) => format!("{name} can't be opened: {}", refusal.detail()),
-                None => refusal.detail(),
-            };
-            self.core.messages.warn(message);
-            return;
+        if self
+            .open_rollback
+            .as_ref()
+            .is_some_and(|rb| rb.load_id == id)
+        {
+            let rollback = self.open_rollback.take().unwrap();
+            match rollback.target {
+                crate::app::RollbackTarget::Library => {
+                    self.close_document();
+                    self.core.module = Module::Library;
+                    let message = match filename {
+                        Some(name) => format!("{name} can't be opened: {}", refusal.detail()),
+                        None => refusal.detail(),
+                    };
+                    self.core.messages.warn(message);
+                    return;
+                }
+                crate::app::RollbackTarget::DevelopPhoto(prev) => {
+                    if self.core.module == Module::Library {
+                        self.close_document();
+                        return;
+                    }
+                    let before_load = self.core.document.load_id();
+                    self.develop_catalog_photo(prev);
+                    self.open_rollback = None;
+                    if self.core.document.load_id() != before_load {
+                        let message = match filename {
+                            Some(name) => format!("{name} can't be opened: {}", refusal.detail()),
+                            None => refusal.detail(),
+                        };
+                        self.core.messages.warn(message);
+                        return;
+                    }
+                }
+            }
         }
         let detail = refusal.detail();
         self.core.document.failed = Some(detail.clone());
@@ -1020,7 +1074,7 @@ impl Editor {
     }
 
     fn header_ready(&mut self, header: LoadedHeader) {
-        self.open_return_to_library = None;
+        self.open_rollback = None;
         self.pending_step = None;
         let LoadedHeader {
             path: p,
