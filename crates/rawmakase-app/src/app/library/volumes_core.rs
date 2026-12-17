@@ -456,10 +456,7 @@ fn survey_with_cache(
         let prev_probe = probes.volumes.get(&volume).copied();
         let local = match &volume.mount {
             None => true,
-            Some(mount) if on => match prev_probe {
-                Some(p) if was_online => p.local,
-                _ => is_local(mount),
-            },
+            Some(mount) if on => is_local(mount),
             Some(_) => prev_probe.is_none_or(|p| p.local),
         };
         let mount = volume.mount.as_deref().unwrap_or(Path::new("/"));
@@ -467,6 +464,7 @@ fn survey_with_cache(
             (None, None)
         } else if !local
             && was_online
+            && prev_probe.is_some_and(|p| !p.local)
             && let Some(prev_space_at) = prev_probe.and_then(|p| p.last_space)
             && started.saturating_duration_since(prev_space_at) < REMOTE_SPACE_INTERVAL
         {
@@ -1141,12 +1139,13 @@ mod tests {
         assert_eq!(nas_locality.get(), 1);
         assert_eq!(s2.online[&nas], (true, Some((500, 1000))));
 
-        // At t = 30 s: remote mount status is re-checked, but space stays cached.
+        // At t = 30 s: remote mount status and locality are re-checked, while
+        // free space (`df -Pk`) stays cached.
         nas_free.set((420, 1000));
         let s3 = run(t0 + REMOTE_POLL_INTERVAL, &s2, &mut probes);
         assert_eq!(nas_locate.get(), 2);
         assert_eq!(nas_space.get(), 1);
-        assert_eq!(nas_locality.get(), 1);
+        assert_eq!(nas_locality.get(), 2);
         assert_eq!(s3.online[&nas], (true, Some((500, 1000))));
 
         // At t = 300 s (5 min): remote free space refreshes.
@@ -1154,6 +1153,62 @@ mod tests {
         assert_eq!(nas_locate.get(), 3);
         assert_eq!(nas_space.get(), 2);
         assert_eq!(s4.online[&nas], (true, Some((420, 1000))));
+    }
+
+    /// If a mount point switches between remote and local between due checks
+    /// (e.g. an SMB share replaced by a removable drive at the same mount path),
+    /// locality revalidates and free space refreshes immediately.
+    #[test]
+    fn replacement_mount_changing_locality_invalidates_space_cache() {
+        use std::cell::Cell;
+
+        let root = PathBuf::from("/Volumes/Photos/2026");
+        let vol = drive("Photos", "/Volumes/Photos");
+        let t0 = Instant::now();
+        let mut probes = ProbeCache::default();
+        let local_now = Cell::new(false);
+        let free_now = Cell::new((500u64, 1000u64));
+        let space_calls = Cell::new(0usize);
+
+        let run = |at: Instant, prev: &Checked, probes: &mut ProbeCache| {
+            survey_with_cache(
+                std::slice::from_ref(&root),
+                prev,
+                probes,
+                || at,
+                |_| Some(vol.clone()),
+                |_| true,
+                |_| {
+                    space_calls.set(space_calls.get() + 1);
+                    Some(free_now.get())
+                },
+                |_| local_now.get(),
+            )
+        };
+
+        let s0 = run(t0, &Checked::default(), &mut probes);
+        assert_eq!(s0.online[&vol], (true, Some((500, 1000))));
+        assert_eq!(space_calls.get(), 1);
+
+        // Replaced by a local removable drive at the same mount path by t = 30 s.
+        local_now.set(true);
+        free_now.set((120, 256));
+        let s1 = run(t0 + REMOTE_POLL_INTERVAL, &s0, &mut probes);
+        assert_eq!(s1.online[&vol], (true, Some((120, 256))));
+        assert_eq!(space_calls.get(), 2);
+        assert!(probes.volumes[&vol].local);
+
+        // Replaced back by a remote share by t = 33 s: invalidates local space cache too.
+        local_now.set(false);
+        free_now.set((480, 1000));
+        let s2 = run(
+            t0 + REMOTE_POLL_INTERVAL + LOCAL_POLL_INTERVAL,
+            &s1,
+            &mut probes,
+        );
+        assert_eq!(s2.online[&vol], (true, Some((480, 1000))));
+        assert_eq!(space_calls.get(), 3);
+        assert!(!probes.volumes[&vol].local);
     }
 
     /// A remote mount that detaches stays on the 30 s cadence while offline
