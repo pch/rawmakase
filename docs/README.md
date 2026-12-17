@@ -58,7 +58,6 @@ Start with the [code map](code-map.md) to find where a change belongs, the
 | [Lightroom extension plan](lightroom-extension-plan.md) | Plan (2026-11-16), step 1 built | Moving Lightroom Classic import into a bundled extension |
 | [Lightroom (cloud) import plan](lightroom-cloud-import-plan.md) | Plan (2026-11-16), not built | Importing from Lightroom (cloud), after the Lightroom extension plan |
 | [Looks browser](looks-browser-plan.md) | Plan (2026-12-01), built | Develop's Looks tab: profiles and looks as tiles of the photo, with hover preview, favorites and search |
-| [Sync and Auto Sync](sync-plan.md) | Plan (2026-12-17), stage 1 built | Sync's split button and the Auto Sync switch, the Sync Scope popover, linked photos in the filmstrip and Paste to the selection; what changed while building it, and later stages |
 | [Editable previews](editable-previews.md) | Plan (2026-11-18), built in four parts | Editing an offline RAW from a 2560 px linear DNG copy, saved as the original's edit |
 
 ## Rendering
