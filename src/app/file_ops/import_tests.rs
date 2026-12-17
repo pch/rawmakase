@@ -6,7 +6,7 @@
 use super::tests::frame;
 use crate::app::Editor;
 use crate::app::testing::editor_with_catalog;
-use crate::catalog::file_ops::{DateFolders, Organize};
+use crate::catalog::file_ops::{self, DateFolders, FileOp, ImportOutcome, Organize};
 use crate::export_settings::NameFields;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -934,11 +934,15 @@ fn held_up(reading: bool) -> anyhow::Result<Option<String>> {
     }
     e.file_ops.import_from_card();
     let long = Duration::from_millis(4600);
+    // Held until it was named, however slowly the frames come.
+    let (release, wait) = std::sync::mpsc::channel::<()>();
     if reading {
-        let once = std::sync::Once::new();
+        let (once, wait) = (std::sync::Once::new(), Mutex::new(wait));
         e.file_ops.import_reading = Some(Arc::new(move |file| {
             if file.ends_with("IMG_2.RAF") {
-                once.call_once(|| std::thread::sleep(long));
+                once.call_once(|| {
+                    let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                });
             }
         }));
     } else {
@@ -951,11 +955,14 @@ fn held_up(reading: bool) -> anyhow::Result<Option<String>> {
     e.press_import();
     let waiting = |e: &mut Editor| {
         let said = e.import_progress();
-        said.is_some_and(|(text, _)| text.ends_with(" photos · waiting 4 s for IMG_2.RAF"))
+        said.is_some_and(|(text, _)| {
+            text.contains(" photos · waiting ") && text.ends_with(" s for IMG_2.RAF")
+        })
     };
     let named = frames_until(&mut e, |e| waiting(e) || !e.file_ops.import_running());
     assert!(named);
     assert_eq!(e.file_ops.import_running(), reading, "the photo waited for");
+    drop(release);
     settle(&mut e);
     Ok(Some(e.core.messages.line().to_string()))
 }
@@ -1299,6 +1306,156 @@ fn close_anyway_unsaved(given_up: bool) -> anyhow::Result<()> {
     assert!(e.file_ops.import_running());
     drop(release);
     Ok(())
+}
+
+/// Close anyway, its save failed, still closes the window when the import ends
+/// before the save has gone through.
+#[test]
+fn close_anyway_closes_once_the_edit_is_saved_also_after_the_import() -> anyhow::Result<()> {
+    use crate::app::shell::close::QuitDecision;
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    let release = hold_import(&mut e, 1);
+    let run = import_run(&e);
+    edit_photo(&mut e, "a.RAF", 2.);
+    let catalog = e.core.library.as_ref().unwrap().session.catalog();
+    let db = catalog.db_for_tests();
+    db.execute_batch(
+        "CREATE TRIGGER fail_save BEFORE UPDATE OF recipe ON photos
+         BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
+    )?;
+    e.core.close.request_close_anyway();
+    let decision = e.on_close_requested(Instant::now());
+    assert!(matches!(decision, QuitDecision::Defer(_)), "{decision:?}");
+    // No frame sees the save go through while the import still runs.
+    e.import_done(run, Err("the card is gone".into()));
+    assert!(let_go(&e));
+    let catalog = e.core.library.as_ref().unwrap().session.catalog();
+    catalog
+        .db_for_tests()
+        .execute_batch("DROP TRIGGER fail_save")?;
+    assert_eq!(e.poll_quit_decision(), Some(QuitDecision::ExitNow));
+    let decision = e.on_close_requested(Instant::now());
+    assert_eq!(decision, QuitDecision::Allow);
+    assert_eq!(saved_exposure(&e, "a.RAF"), Some(2.));
+    drop(release);
+    Ok(())
+}
+
+/// What is being typed stays when the catalog is read again whole after an
+/// import and it can't be saved just then, whether the catalog can be read or
+/// not.
+#[test]
+fn typing_that_cant_be_saved_outlasts_an_import_that_fails() -> anyhow::Result<()> {
+    typing_outlasts_a_failed_import(true)?;
+    typing_outlasts_a_failed_import(false)
+}
+
+fn typing_outlasts_a_failed_import(readable: bool) -> anyhow::Result<()> {
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    let release = hold_import(&mut e, 1);
+    let run = import_run(&e);
+    let photo = photo_named(&e, "a.RAF").id;
+    let mut shown = e.library_host().unwrap();
+    shown.filters.previous_import = false;
+    shown.filter();
+    shown.select(Some(photo));
+    let copy = shown.create_virtual_copy(photo)?.value;
+    shown.select(Some(photo));
+    shown.type_note_for_tests("Ask Anna");
+    shown.type_copy_name_for_tests(copy, "Warm");
+    let read_only = |e: &Editor, on: &str| {
+        let catalog = e.core.library.as_ref().unwrap().session.catalog();
+        let db = catalog.db_for_tests();
+        db.execute_batch(&format!("PRAGMA query_only={on}"))
+    };
+    let rename = |e: &Editor, from: &str, to: &str| {
+        let catalog = e.core.library.as_ref().unwrap().session.catalog();
+        let db = catalog.db_for_tests();
+        db.execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+    };
+    // The worker's connection is done with the catalog: only this one is left.
+    drop(release);
+    let done = Instant::now() + Duration::from_secs(10);
+    while e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .photos()?
+        .len()
+        < 4
+    {
+        assert!(Instant::now() < done, "the import never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !readable {
+        rename(&e, "photos", "photos_away")?;
+    }
+    read_only(&e, "ON")?;
+    e.import_done(run, Err("the card is gone".into()));
+    for _ in 0..3 {
+        frame(&mut e, Vec::new());
+    }
+    assert!(e.library_host_ref().unwrap().has_drafts());
+    read_only(&e, "OFF")?;
+    if !readable {
+        rename(&e, "photos_away", "photos")?;
+    }
+    assert!(e.commit_library_drafts());
+    let catalog = e.core.library.as_ref().unwrap().session.catalog();
+    assert_eq!(catalog.notes_of(&[photo])?[&photo], "Ask Anna");
+    let photos = catalog.photos()?;
+    let copy = photos.iter().find(|p| p.id == copy).unwrap();
+    assert_eq!(copy.copy_name, "Warm");
+    Ok(())
+}
+
+/// The user who left Previous Import during an import isn't taken back there
+/// when what it added can't be read.
+#[test]
+fn an_import_whose_result_cant_be_read_leaves_the_view() -> anyhow::Result<()> {
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    let release = hold_import(&mut e, 1);
+    let run = import_run(&e);
+    let mut shown = e.library_host().unwrap();
+    assert!(shown.filters.previous_import);
+    shown.filters.previous_import = false;
+    shown.filter();
+    // Any batch: its result is never read.
+    let photo = photo_named(&e, "a.RAF").id;
+    let catalog = e.core.library.as_ref().unwrap().session.catalog();
+    let plan = file_ops::plan(
+        catalog,
+        FileOp::RemoveFromCatalog {
+            photos: vec![photo],
+        },
+    )?;
+    let unread = ImportOutcome::Unread {
+        batch: plan.batch().clone(),
+        error: "disk I/O error".into(),
+    };
+    e.import_done(run, Ok(unread));
+    let shown = e.core.library.as_ref().unwrap();
+    assert!(!shown.filters.previous_import);
+    assert!(let_go(&e));
+    drop(release);
+    Ok(())
+}
+
+/// The run under way.
+fn import_run(e: &Editor) -> u64 {
+    e.file_ops.import_run().expect("no import runs")
 }
 
 /// The photos of an import cut short are listed once recovery finishes it.

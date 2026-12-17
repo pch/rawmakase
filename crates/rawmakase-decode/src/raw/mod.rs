@@ -1165,13 +1165,19 @@ mod tests {
     fn the_camera_s_names_are_read_without_the_whole_file() -> anyhow::Result<()> {
         let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/corpus/charts/synthetic-d65.dng");
+        // As large as a photo is: the chart is less than what is read at first.
+        let mut bytes = std::fs::read(chart)?;
+        bytes.resize(8 << 20, 0);
+        let dir = tempfile::tempdir()?;
+        let large = dir.path().join("large.dng");
+        std::fs::write(&large, &bytes)?;
+        let header = rawmakase_raw::header_from_file(&mut std::fs::File::open(&large)?);
+        let read = header.expect("read in pieces").read;
+        assert!(read < 1 << 20, "{read} bytes read");
         let before = super::whole_file_reads();
-        let names = super::file_camera_names(&chart)?;
+        let names = super::file_camera_names(&large)?;
         assert_eq!(super::whole_file_reads(), before, "read whole");
-        assert_eq!(
-            names,
-            rawmakase_raw::file_camera_names(&std::fs::read(&chart)?)?
-        );
+        assert_eq!(names, rawmakase_raw::file_camera_names(&bytes)?);
         assert!(!names.model.is_empty());
         Ok(())
     }

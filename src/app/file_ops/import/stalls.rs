@@ -26,6 +26,10 @@ use std::time::{Duration, Instant};
 /// takes a few milliseconds.
 pub(super) const NO_ANSWER: Duration = Duration::from_secs(4);
 
+/// How long after its last answer a source is taken to be awake still, when a
+/// run begins. Drives and readers go to sleep after minutes.
+const AWAKE: Duration = Duration::from_secs(60);
+
 /// What to do about a card that stalled.
 const ADVICE: &str = "The card may be faulty, or not sit well in its reader. Copy your photos \
     off it and check them before you use or format it again.";
@@ -59,6 +63,8 @@ pub(super) struct Reads {
     /// When the first read ended. Those begun by then may have waited for a
     /// drive to wake, which says nothing of a card.
     warm: Option<Instant>,
+    /// When the last read ended.
+    answered: Option<Instant>,
     /// The source is on a network, whose stalls have other causes.
     remote: bool,
     stalls: Vec<Stall>,
@@ -180,6 +186,7 @@ impl Reads {
         };
         let (photo, from) = self.under_way.remove(at);
         let warm = *self.warm.get_or_insert(now);
+        self.answered = Some(now);
         if !judged || from < warm || now - from < NO_ANSWER {
             return;
         }
@@ -203,9 +210,12 @@ impl Reads {
         self.stalls.push(stall);
     }
 
-    /// Those of a run whose photos `self` read: from the same source.
-    pub(super) fn of_run(&self) -> Self {
+    /// Those of a run that begins at `now`, whose photos `self` read: from the
+    /// same source, whose first read is judged too while it is awake.
+    pub(super) fn of_run(&self, now: Instant) -> Self {
+        let awake = |answered: &Instant| now.saturating_duration_since(*answered) < AWAKE;
         Self {
+            warm: self.answered.filter(awake),
             remote: self.remote,
             ..Self::default()
         }
@@ -326,7 +336,24 @@ mod tests {
         assert!(reads.warning().is_some() && reads.summary().is_some());
         reads.remote = true;
         assert_eq!((reads.warning(), reads.summary()), (None, None));
-        assert!(reads.of_run().remote);
+        assert!(reads.of_run(t).remote);
+    }
+
+    /// The first photo copied is judged when the card was read just before, not
+    /// when it can have gone to sleep since.
+    #[test]
+    fn a_copy_s_first_read_is_judged_while_the_card_is_awake() {
+        let t = Instant::now();
+        for (pause, judged) in [(2, true), (600, false)] {
+            let mut copies = warm(t).of_run(t + S(pause));
+            copies.began(&path("1.DNG"), t + S(pause + 1));
+            copies.ended(&path("1.DNG"), t + S(pause + 10), true);
+            assert_eq!(copies.summary().is_some(), judged, "after {pause} s");
+        }
+        let mut copies = Reads::default().of_run(t);
+        copies.began(&path("1.DNG"), t);
+        copies.ended(&path("1.DNG"), t + S(9), true);
+        assert_eq!(copies.summary(), None, "it never answered before");
     }
 
     /// Reads that began together while a drive woke, whichever ends first.

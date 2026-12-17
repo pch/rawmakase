@@ -2811,6 +2811,19 @@ impl Editor {
     /// Lets the catalog go: what waited may write again, and the
     /// background reads go on.
     fn release_files(&mut self) {
+        // Close anyway was refused for an edit not saved yet, and only an import
+        // let it close by itself once that is. It is asked for again as any
+        // close that waited is.
+        let close = &mut self.core.close;
+        if self.core.activity.is_importing()
+            && close.is_confirming_work()
+            && !close.is_waiting_for_work()
+        {
+            close.finish_close_evaluation(
+                crate::app::shell::close::CloseOutcome::SaveLate,
+                Instant::now(),
+            );
+        }
         self.core.activity.finish_file_change();
         self.core.activity.set_importing(false);
         if let Some(library) = &mut self.core.library {

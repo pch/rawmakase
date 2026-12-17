@@ -229,11 +229,15 @@ impl Catalog {
     pub fn photos(&self) -> Result<Vec<Photo>> {
         self.photos_among(None)
     }
-    /// Those of `ids` the catalog has, as [`Self::photos`] gives them, in no
-    /// particular order: for a few photos just added, where reading every
+    /// Those of `ids` the catalog has, each once, as [`Self::photos`] gives
+    /// them, in no particular order: for a few photos just added, where reading every
     /// photo of a large catalog again would hold up whoever shows it.
     pub fn photos_of(&self, ids: &[PhotoId]) -> Result<Vec<Photo>> {
-        self.photos_among(Some(ids))
+        let mut asked = std::collections::HashSet::new();
+        let ids: Vec<PhotoId> = (ids.iter().copied())
+            .filter(|id| asked.insert(*id))
+            .collect();
+        self.photos_among(Some(&ids))
     }
     fn photos_among(&self, ids: Option<&[PhotoId]>) -> Result<Vec<Photo>> {
         row! {

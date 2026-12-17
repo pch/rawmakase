@@ -1764,6 +1764,9 @@ fn each_photo_can_be_used_as_soon_as_it_is_told_of() -> Result<()> {
     let mut previous = fx.cat.previous_import()?;
     previous.sort();
     assert_eq!(previous, imported);
+    // Asked for twice, each is given once, whole.
+    let twice: Vec<PhotoId> = imported.iter().chain(&imported).copied().collect();
+    assert_eq!(fx.cat.photos_of(&twice)?.len(), imported.len());
     Ok(())
 }
 

@@ -456,12 +456,13 @@ impl Importing {
         Some((line, false))
     }
 
-    /// Whether the source is a camera's card, or a folder on one.
+    /// Whether the source is a camera's card, or its photo folder or one in
+    /// it. Another folder beside that one isn't: a drive can hold both.
     fn on_card(&self) -> bool {
         self.settings.source.as_deref().is_some_and(|source| {
             (self.drives.iter().flatten())
-                .filter_map(|drive| drive.card.as_deref())
-                .any(|card| source.starts_with(card))
+                .filter_map(|drive| Some((&drive.mount, drive.card.as_deref()?)))
+                .any(|(mount, card)| source == mount || source.starts_with(card))
         })
     }
 
@@ -872,7 +873,7 @@ impl Editor {
             .count();
         let location = d.catalog.clone();
         let told = Arc::new(Mutex::new(Told::default()));
-        let copies = Arc::new(Mutex::new(lock(&d.reads).of_run()));
+        let copies = Arc::new(Mutex::new(lock(&d.reads).of_run(Instant::now())));
         self.file_ops.state = State::ImportRunning(Box::new(RunningImport {
             dialog: d,
             inputs,
@@ -1027,10 +1028,21 @@ impl Editor {
     }
 
     /// Reads the catalog again whole, with what is being typed in the Library
-    /// saved first, as that forgets it.
+    /// saved first, and kept when it can't be.
     fn reread_all(&mut self) {
         self.commit_library_drafts();
-        self.reread_after_files(&[], &[]);
+        // Recovery comes first, and failing partway it may have moved or removed
+        // photos.
+        if !self.core.activity.is_importing() {
+            self.reread_after_files(&[], &[]);
+            return;
+        }
+        let reread = self.library_host().map(|mut l| l.reread_after_added());
+        if let Some(Err(e)) = reread {
+            self.core.messages.fail(format!(
+                "Done, but the catalog could not be read again: {e:#}"
+            ));
+        }
     }
 
     /// The run ended, failed or its thread stopped: the catalog is let go,
@@ -1114,7 +1126,8 @@ impl Editor {
                      Check Previous Import; the catalog finishes the rest when it next \
                      changes files."
                 ));
-                if let Some(library) = &mut self.core.library {
+                // Once only, as the first photo shown does.
+                if !shown && let Some(library) = &mut self.core.library {
                     library.show_previous_import();
                 }
                 self.release_files();
@@ -2424,6 +2437,12 @@ impl super::FileOps {
     pub(in crate::app) fn import_open(&self) -> bool {
         matches!(self.state, State::Importing(_))
     }
+    pub(in crate::app) fn import_run(&self) -> Option<u64> {
+        match &self.state {
+            State::ImportRunning(running) => Some(running.run),
+            _ => None,
+        }
+    }
     pub(in crate::app) fn import_running(&self) -> bool {
         matches!(self.state, State::ImportRunning(_))
     }
@@ -2590,6 +2609,9 @@ mod shots_tests {
         assert!(d.card_warning().is_some());
         d.settings.source = Some(dir.path().join("photos"));
         assert_eq!(d.card_warning(), None);
+        // The card itself, chosen as a folder.
+        d.settings.source = Some(dir.path().to_path_buf());
+        assert!(d.card_warning().is_some());
         d.settings.source = Some(dir.path().join("DCIM"));
         d.rescan(&tx, &wake);
         assert_eq!(d.card_warning(), None);

@@ -429,9 +429,11 @@ fn modified_time(path: &Path) -> Option<String> {
     Some(format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}.000"))
 }
 
-/// Reads the thumbnails of the photo files `photos` on a worker, several side
-/// by side as the scan reads the photos, one [`Event::ImportThumbnail`] each as
-/// it is read, until `cancel` is set.
+/// Reads the thumbnails of the photo files `photos` on a worker, up to
+/// [`READERS`] side by side, one [`Event::ImportThumbnail`] each as it is read,
+/// until `cancel` is set. No more on a network volume, as the scan has there: a
+/// TIFF or PNG is decoded whole for its thumbnail, hundreds of megabytes for a
+/// large one.
 pub fn thumbnails(
     generation: u64,
     photos: Vec<PathBuf>,
@@ -446,6 +448,7 @@ pub fn thumbnails(
         move |events| {
             let cancelled = || cancel.load(Ordering::Relaxed);
             let readers = photos.first().and_then(|p| p.parent()).map_or(1, readers);
+            let readers = readers.min(READERS);
             let read = |path: &PathBuf| {
                 let image = crate::app::library::thumbnails::thumbnail_of(path, EDGE)
                     .ok()
