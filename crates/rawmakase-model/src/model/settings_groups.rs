@@ -68,21 +68,48 @@ pub enum SettingGroup {
     ExtensionFilters,
 }
 
-/// A panel of Develop's inspector, or its tools, with the groups edited there:
-/// how Sync Scope, Copy Settings and New Develop Preset list them, so a
-/// setting is found where it is edited.
+/// A section of the list Sync Scope, Copy Settings and New Develop Preset
+/// show: a panel of Develop's inspector, two adjacent panels people take
+/// together, or the tools. Sections follow the inspector's order, so a
+/// setting is found where it is edited; their runs group what is usually
+/// carried or left out together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InspectorSection {
-    /// The panel's name, as its header in the inspector shows it.
+    /// The section's name: the panel's, as its header in the inspector shows
+    /// it, or what the panels it spans have in common.
     pub title: &'static str,
-    /// The groups, in the inspector's order, in runs its subheadings part.
-    pub runs: &'static [&'static [SettingGroup]],
+    /// The groups, in the inspector's order, in runs.
+    pub runs: &'static [Run],
+}
+
+/// Groups of an [`InspectorSection`] listed together. A run with a title is
+/// one the list can check or clear as a whole, as the inspector's subheading
+/// of that name parts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub title: Option<&'static str>,
+    pub groups: &'static [SettingGroup],
+}
+
+impl Run {
+    const fn of(groups: &'static [SettingGroup]) -> Self {
+        Self {
+            title: None,
+            groups,
+        }
+    }
+    const fn titled(title: &'static str, groups: &'static [SettingGroup]) -> Self {
+        Self {
+            title: Some(title),
+            groups,
+        }
+    }
 }
 
 impl InspectorSection {
     /// Every group of the section, in order.
     pub fn groups(&self) -> impl Iterator<Item = SettingGroup> + '_ {
-        self.runs.iter().flat_map(|run| run.iter().copied())
+        self.runs.iter().flat_map(|run| run.groups.iter().copied())
     }
 }
 
@@ -155,61 +182,77 @@ impl SettingGroup {
     /// [`SettingGroup::MASKING`] they hold every group once. Process Version,
     /// which the inspector doesn't show, is under Calibration, as Lightroom
     /// Classic shows Process there.
-    pub const PANELS: [InspectorSection; 11] = {
+    ///
+    /// Basic's Tone and Presence, and White Balance on its own, are what is
+    /// most often left out of a Sync, so each can be checked apart, as in
+    /// Lightroom's Copy Settings. Color takes in the Color Mixer and Color
+    /// Grading panels, which sit together in the inspector, so a photo's
+    /// color can be carried or left out in one click, as in Lightroom.
+    pub const PANELS: [InspectorSection; 10] = {
         use SettingGroup::*;
         [
             InspectorSection {
                 title: "Basic",
                 runs: &[
-                    &[TreatmentAndProfile, HighDynamicRange, WhiteBalance],
-                    &[Exposure, Contrast, Highlights, Shadows, Whites, Blacks],
-                    &[Texture, Clarity, Dehaze, Vibrance, Saturation],
+                    Run::of(&[TreatmentAndProfile, HighDynamicRange, WhiteBalance]),
+                    Run::titled(
+                        "Tone",
+                        &[Exposure, Contrast, Highlights, Shadows, Whites, Blacks],
+                    ),
+                    Run::titled(
+                        "Presence",
+                        &[Texture, Clarity, Dehaze, Vibrance, Saturation],
+                    ),
                 ],
             },
             InspectorSection {
                 title: "Tone Curve",
-                runs: &[&[ToneCurve]],
+                runs: &[Run::of(&[ToneCurve])],
             },
             InspectorSection {
-                title: "Color Mixer",
-                runs: &[&[ColorAdjustments, BlackWhiteMix]],
-            },
-            InspectorSection {
-                title: "Color Grading",
-                runs: &[&[ColorGrading]],
+                title: "Color",
+                runs: &[Run::of(&[ColorAdjustments, BlackWhiteMix, ColorGrading])],
             },
             InspectorSection {
                 title: "Detail",
-                runs: &[&[
+                runs: &[Run::of(&[
                     Sharpening,
                     LuminanceNoiseReduction,
                     ColorNoiseReduction,
                     AiDenoise,
-                ]],
+                ])],
             },
             InspectorSection {
                 title: "Lens Corrections",
-                runs: &[&[LensProfileCorrections, ChromaticAberration, LensVignetting]],
+                runs: &[Run::of(&[
+                    LensProfileCorrections,
+                    ChromaticAberration,
+                    LensVignetting,
+                ])],
             },
             InspectorSection {
                 title: "Transform",
-                runs: &[&[UprightMode, UprightTransforms, TransformAdjustments]],
+                runs: &[Run::of(&[
+                    UprightMode,
+                    UprightTransforms,
+                    TransformAdjustments,
+                ])],
             },
             InspectorSection {
                 title: "Effects",
-                runs: &[&[PostCropVignetting, Grain]],
+                runs: &[Run::of(&[PostCropVignetting, Grain])],
             },
             InspectorSection {
                 title: "Calibration",
-                runs: &[&[ProcessVersion, Calibration]],
+                runs: &[Run::of(&[ProcessVersion, Calibration])],
             },
             InspectorSection {
                 title: "Filters",
-                runs: &[&[ExtensionFilters]],
+                runs: &[Run::of(&[ExtensionFilters])],
             },
             InspectorSection {
                 title: "Negative",
-                runs: &[&[NegativeConversion]],
+                runs: &[Run::of(&[NegativeConversion])],
             },
         ]
     };
@@ -218,14 +261,14 @@ impl SettingGroup {
         use SettingGroup::*;
         InspectorSection {
             title: "Tools",
-            runs: &[&[Crop, SpotRemoval, InfraredDustRemoval]],
+            runs: &[Run::of(&[Crop, SpotRemoval, InfraredDustRemoval])],
         }
     };
     /// Masking, a section of its own: it is chosen mask by mask, so its list
     /// is the photo's masks, not settings, and it is headed by what it lists.
     pub const MASKING: InspectorSection = InspectorSection {
         title: "Masks",
-        runs: &[&[SettingGroup::Masking]],
+        runs: &[Run::of(&[SettingGroup::Masking])],
     };
     /// The checkbox label, as in Lightroom.
     pub fn label(self) -> &'static str {

@@ -80,7 +80,7 @@ only while you set up the conversion, before the open frame is levelled.
 
 1. Give the roll the conversion, as in step 5. In the Library, select the frames
    with the converted frame as the active photo, which Sync takes its settings
-   from, click **Sync Settings…**, check **Negative Conversion** in the Sync Scope
+   from, click **Sync Settings…**, check **Negative** in the Sync Scope
    that opens, and click **Sync Now**.
 2. Select the frames to level in the grid.
 3. In the right panel, under **Quick Develop**, click **Auto Negative Levels**.

@@ -28,9 +28,9 @@ use eframe::egui::{self, Vec2};
 const COLUMN: f32 = 230.;
 const GAP: f32 = 28.;
 /// How many of [`SettingGroup::PANELS`] the left column holds: Basic to
-/// Color Grading, which with Masking under them take about as many rows as
-/// Detail to Negative and the Tools on the right.
-const LEFT_PANELS: usize = 4;
+/// Color, which with Masking under them take about as many rows as Detail to
+/// Negative and the Tools on the right.
+const LEFT_PANELS: usize = 3;
 
 /// The width the list takes.
 pub(in crate::app) const WIDTH: f32 = COLUMN * 2. + GAP;
@@ -155,7 +155,7 @@ pub(in crate::app) fn any_checked(groups: &GroupSelection, offered: GroupsFor) -
         .any(|g| offered.offers(*g) && groups.contains(*g))
 }
 
-/// The list, at most `height` tall: Basic to Color Grading and then Masking,
+/// The list, at most `height` tall: Basic to Color and then Masking,
 /// set apart, on the left; the rest and then the Tools, set apart, on the
 /// right.
 /// Masking lists `masks`, the source photo's, or none when they aren't known
@@ -205,8 +205,10 @@ pub(in crate::app) fn show(
 }
 
 /// A section: its own row, then, when it offers several settings, a row for
-/// each, their checkboxes under its name, in runs parted as its subheadings
-/// part them in the inspector. A section offering none is left out.
+/// each, their checkboxes under its name. A titled run is a row of its own
+/// under the section, checking or clearing the run, with its settings under
+/// its name in turn; untitled runs are parted by a small gap. A section
+/// offering none is left out.
 fn section_rows(
     ui: &mut egui::Ui,
     section: &InspectorSection,
@@ -221,28 +223,48 @@ fn section_rows(
     if all.len() > 1 {
         let mut first = true;
         for run in section.runs {
-            let run: Vec<SettingGroup> =
-                run.iter().copied().filter(|g| offered.offers(*g)).collect();
-            if run.is_empty() {
+            let shown: Vec<SettingGroup> = run
+                .groups
+                .iter()
+                .copied()
+                .filter(|g| offered.offers(*g))
+                .collect();
+            if shown.is_empty() {
                 continue;
             }
             if !first {
                 ui.add_space(space::XS);
             }
             first = false;
-            for group in run {
-                group_row(
-                    ui,
-                    name_inset,
-                    (group.label(), &[group]),
-                    Tone::TEXT,
-                    &[],
-                    groups,
-                );
+            match run.title {
+                Some(title) if shown.len() > 1 => {
+                    let inset = group_row(ui, name_inset, (title, &shown), Tone::TEXT, &[], groups);
+                    setting_rows(ui, inset, &shown, groups);
+                }
+                _ => setting_rows(ui, name_inset, &shown, groups),
             }
         }
     }
     ui.add_space(space::S);
+}
+
+/// A row for each of `shown`, its checkbox `inset` from the left.
+fn setting_rows(
+    ui: &mut egui::Ui,
+    inset: f32,
+    shown: &[SettingGroup],
+    groups: &mut GroupSelection,
+) {
+    for group in shown {
+        group_row(
+            ui,
+            inset,
+            (group.label(), &[*group]),
+            Tone::TEXT,
+            &[],
+            groups,
+        );
+    }
 }
 
 /// Masking's section: its own row, which takes every mask in or none, and

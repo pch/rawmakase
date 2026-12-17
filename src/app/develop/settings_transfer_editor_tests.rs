@@ -250,6 +250,50 @@ fn copy_settings_lists_by_panel_and_wont_copy_nothing() {
     click(&mut editor, centre(default));
     assert_eq!(groups(&editor), GroupSelection::default());
 
+    // Basic's Tone clears its six settings and nothing else of Basic; its box
+    // sits under Basic's name, and its settings' boxes under its own.
+    let tree = frame(&mut editor, vec![]);
+    let tone = checkbox(&tree, "Tone").expect("Tone's checkbox");
+    let [basic_x, tone_x, exposure_x] = ["Basic", "Tone", "Exposure"]
+        .map(|l| checkbox(&tree, l).and_then(|n| n.bounds()).expect(l).x0);
+    assert!(
+        basic_x < tone_x && tone_x < exposure_x,
+        "{basic_x} {tone_x} {exposure_x}"
+    );
+    click(&mut editor, centre(&tone));
+    let chosen = groups(&editor);
+    use SettingGroup::*;
+    for g in [Exposure, Contrast, Highlights, Shadows, Whites, Blacks] {
+        assert!(!chosen.contains(g), "{g:?}");
+    }
+    for g in [WhiteBalance, TreatmentAndProfile, HighDynamicRange, Texture] {
+        assert!(chosen.contains(g), "{g:?}");
+    }
+    let tree = frame(&mut editor, vec![]);
+    let basic = checkbox(&tree, "Basic").expect("Basic");
+    assert_eq!(
+        basic.toggled(),
+        Some(egui::accesskit::Toggled::Mixed),
+        "Basic is partly checked"
+    );
+
+    // Color takes in the Color Mixer's and Color Grading's settings.
+    click(
+        &mut editor,
+        centre(&checkbox(&tree, "Color").expect("Color")),
+    );
+    let chosen = groups(&editor);
+    for g in [ColorAdjustments, BlackWhiteMix, ColorGrading] {
+        assert!(!chosen.contains(g), "{g:?}");
+    }
+    assert!(chosen.contains(ToneCurve));
+    let tree = frame(&mut editor, vec![]);
+    click(
+        &mut editor,
+        centre(labelled(&tree, "Default").expect("Default")),
+    );
+    assert_eq!(groups(&editor), GroupSelection::default());
+
     let tree = frame(&mut editor, vec![]);
     click(
         &mut editor,
@@ -376,7 +420,8 @@ fn shots_of_new_develop_preset() {
 
 /// Copy Settings, listed as Sync Scope lists the groups: as it opens, with
 /// nothing checked, in a window too short for the list, and with the open
-/// photo's masks under Masking, for `RAWMAKASE_UI_SHOTS`
+/// photo's masks under Masking, and with White Balance, Exposure and Color
+/// Grading left out, for `RAWMAKASE_UI_SHOTS`
 /// ([`crate::app::ui::shots`]).
 #[test]
 fn shots_of_copy_settings() {
@@ -385,6 +430,7 @@ fn shots_of_copy_settings() {
         ("copy-settings-none", egui::vec2(900., 900.), true, false),
         ("copy-settings-short", egui::vec2(900., 560.), false, false),
         ("copy-settings-masks", egui::vec2(900., 1000.), false, true),
+        ("copy-settings-partly", egui::vec2(900., 900.), false, false),
     ] {
         crate::app::ui::shots::shot(
             name,
@@ -393,6 +439,12 @@ fn shots_of_copy_settings() {
                 if empty {
                     e.core.session.copy_groups =
                         crate::model::settings_groups::GroupSelection::none();
+                }
+                if name == "copy-settings-partly" {
+                    use crate::model::settings_groups::{GroupInclusion, SettingGroup::*};
+                    for g in [WhiteBalance, Exposure, ColorGrading] {
+                        e.core.session.copy_groups.set(g, GroupInclusion::Excluded);
+                    }
                 }
                 if masks {
                     e.core.document.edit.setup_mut().masks =
