@@ -40,6 +40,9 @@ pub struct Availability {
     /// The check still running, if any.
     checking: Option<ActiveScan>,
     available: HashSet<PathBuf>,
+    /// True when the latest finished scan disconnected (spawn failure or panic)
+    /// and fell back to treating every photo as online for browsing.
+    last_check_failed: bool,
     /// How many photos are online, kept from `count` until the answer or the
     /// photos change: the sidebar shows it every frame.
     counted: Cell<Option<usize>>,
@@ -76,9 +79,10 @@ impl Availability {
         let (tx, rx) = channel();
         let photo_count = photos.len();
         let directories = super::thumbnails::group_directories(photos, priority);
-        let total = directories.len();
+        let total = directories.entries.len();
         let cancel = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
+        self.last_check_failed = false;
         if total == 0 {
             let _ = tx.send(Update::Done(HashSet::new()));
             wake();
@@ -150,11 +154,19 @@ impl Availability {
                 Err(TryRecvError::Disconnected) => break None,
             }
         };
+        self.last_check_failed = finished.is_none();
         self.available =
             finished.unwrap_or_else(|| photos.iter().map(|p| p.path.clone()).collect());
         self.checking = None;
         self.forget_count();
         true
+    }
+
+    /// Whether the most recently completed scan failed (spawn failure or panic)
+    /// and installed the optimistic all-online fallback instead of verified
+    /// filesystem results.
+    pub(crate) fn last_check_failed(&self) -> bool {
+        self.last_check_failed
     }
 
     pub fn checking(&self) -> bool {
@@ -191,6 +203,7 @@ impl Availability {
     /// Installs an availability set already computed off the UI thread.
     pub fn set_available(&mut self, available: HashSet<PathBuf>) {
         self.cancel_active();
+        self.last_check_failed = false;
         self.available = available;
         self.forget_count();
     }
@@ -200,9 +213,28 @@ impl Availability {
     #[cfg(any(test, feature = "test-support"))]
     pub fn queue_result_for_tests(&mut self, available: HashSet<PathBuf>) {
         self.cancel_active();
+        self.last_check_failed = false;
         let (tx, rx) = channel();
         let _ = tx.send(Update::Progress { done: 1, total: 1 });
         let _ = tx.send(Update::Done(available));
+        self.checking = Some(ActiveScan {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            started: Instant::now(),
+            done: 0,
+            total: 1,
+        });
+        self.forget_count();
+    }
+
+    /// Queues a disconnected background check so the next [`Self::poll`] takes
+    /// the optimistic fallback path deterministically.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn queue_disconnected_for_tests(&mut self) {
+        self.cancel_active();
+        self.last_check_failed = false;
+        let (tx, rx) = channel();
+        drop(tx);
         self.checking = Some(ActiveScan {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -291,6 +323,7 @@ mod tests {
         });
         assert!(availability.poll(false, &photos));
         assert!(!availability.checking());
+        assert!(availability.last_check_failed());
         assert!(availability.is_available(&photos[0].path));
     }
 

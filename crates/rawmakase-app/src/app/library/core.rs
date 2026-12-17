@@ -570,10 +570,12 @@ impl LibraryCore {
         // sidebar starts the volume check). Avoid discarding and restarting an
         // in-flight scan (expensive over SMB); if any photo still lands offline
         // when it finishes, `availability_known` runs one follow-up check.
+        let mut defer_recheck = false;
         let returned = match &self.attached {
             Some(before) => attached.iter().any(|volume| !before.contains(volume)),
             None => {
                 if self.availability.checking() {
+                    defer_recheck = true;
                     self.recheck_on_availability = true;
                     false
                 } else {
@@ -591,9 +593,12 @@ impl LibraryCore {
             let priority = self.priority_directories();
             self.availability
                 .start_prioritized(self.session.photos(), &priority, &waker);
-            if self.session.sidecar_settings().auto_write {
-                self.sidecar_writer.retry_offline();
-            }
+        }
+        // Retry deferred offline sidecar writes independently of whether
+        // another availability scan is needed, so a share that reconnected
+        // mid-scan still flushes pending automatic XMP writes.
+        if (returned || defer_recheck) && self.session.sidecar_settings().auto_write {
+            self.sidecar_writer.retry_offline();
         }
     }
     /// Checks again, in the background, which photos are online when one

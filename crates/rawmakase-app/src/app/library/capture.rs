@@ -11,23 +11,21 @@ impl LibraryCore {
     /// capture times still missing, including ones that were offline before.
     pub fn availability_known(&mut self) {
         // The first volume survey answered while the initial scan was running:
-        // if any photo ended up offline, recheck once before reporting or
-        // starting reads (catches a volume mounted mid-scan without duplicating
-        // scans when everything is already online).
+        // if the scan failed or any photo ended up offline, recheck once before
+        // reporting or starting reads (catches a volume mounted mid-scan
+        // without duplicating scans when everything is already verified online).
         if std::mem::take(&mut self.recheck_on_availability)
-            && self
-                .session
-                .photos()
-                .iter()
-                .any(|p| !self.is_available(&p.path))
+            && (self.availability.last_check_failed()
+                || self
+                    .session
+                    .photos()
+                    .iter()
+                    .any(|p| !self.is_available(&p.path)))
         {
             let waker = self.wake();
             let priority = self.priority_directories();
             self.availability
                 .start_prioritized(self.session.photos(), &priority, &waker);
-            if self.session.sidecar_settings().auto_write {
-                self.sidecar_writer.retry_offline();
-            }
             return;
         }
         self.filter();
@@ -47,6 +45,11 @@ impl LibraryCore {
     /// Reports how many photos became available after relinking or clearing a
     /// folder location, once the asynchronous availability check finishes.
     fn report_relink_result(&mut self) {
+        if self.availability.last_check_failed() {
+            self.messages
+                .warn("Folder location changed, but checking which photos are available failed.");
+            return;
+        }
         let total = self.session.photos().len();
         let available = self.availability.count(self.session.photos());
         let said = format!("Folder location changed. {available} of {total} photos are available.");

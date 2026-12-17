@@ -16,13 +16,17 @@ const LOCAL_SCAN_WORKERS: usize = 4;
 /// keeping SMB `readdir` contention low while preview workers run alongside.
 const NETWORK_SCAN_WORKERS: usize = 2;
 
+/// Photo paths grouped by parent directory, with visible/priority directories
+/// stored in the leading `priority_count` slots.
+pub(crate) struct GroupedDirectories {
+    pub(crate) entries: Vec<(PathBuf, HashSet<PathBuf>)>,
+    pub(crate) priority_count: usize,
+}
+
 /// Groups `photos` by parent directory, placing any directories in `priority`
 /// first and sorting the remainder lexicographically for deterministic server
 /// cache locality.
-pub(crate) fn group_directories(
-    photos: &[Photo],
-    priority: &[PathBuf],
-) -> Vec<(PathBuf, HashSet<PathBuf>)> {
+pub(crate) fn group_directories(photos: &[Photo], priority: &[PathBuf]) -> GroupedDirectories {
     let mut directories: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
     for photo in photos {
         if let Some(parent) = photo.path.parent() {
@@ -38,10 +42,14 @@ pub(crate) fn group_directories(
             ordered.push((key, wanted));
         }
     }
+    let priority_count = ordered.len();
     let mut rest: Vec<_> = directories.into_iter().collect();
     rest.sort_by(|(a, _), (b, _)| a.cmp(b));
     ordered.extend(rest);
-    ordered
+    GroupedDirectories {
+        entries: ordered,
+        priority_count,
+    }
 }
 
 /// Cache key for probing volume locality at most once per mount or root prefix,
@@ -70,18 +78,8 @@ fn locality_key(
 }
 
 /// Classifies `dir` as local (`true`) or network/FUSE (`false`), probing
-/// `rawmakase_fs::volume_facts` at most once per mount or prefix. Failed probes
-/// (e.g. a missing subfolder) are never cached under a shared prefix key.
-fn is_local_dir(
-    dir: &Path,
-    mounts: &crate::platform::volume::MountHints,
-    cache: &mut HashMap<PathBuf, bool>,
-) -> bool {
-    is_local_dir_with(dir, mounts, cache, |path| {
-        rawmakase_fs::volume_facts(path).ok().map(|f| f.local)
-    })
-}
-
+/// `probe` at most once per mount or prefix. Failed probes (e.g. a missing
+/// subfolder) are never cached under a shared prefix key.
 fn is_local_dir_with(
     dir: &Path,
     mounts: &crate::platform::volume::MountHints,
@@ -213,42 +211,83 @@ fn scan_partition<F>(
     }
 }
 
-/// Scans `directories` on dedicated bounded threads (never the global Rayon
-/// pool), capping network/non-local mounts to [`NETWORK_SCAN_WORKERS`] and
-/// local mounts to [`LOCAL_SCAN_WORKERS`], checking `cancel` between and within
+/// Scans `grouped` directories on dedicated bounded threads (never the global
+/// Rayon pool), scanning prioritized directories before either remainder while
+/// capping network/non-local mounts to [`NETWORK_SCAN_WORKERS`] and local
+/// mounts to [`LOCAL_SCAN_WORKERS`], checking `cancel` between and within
 /// directories, and reporting each directory's matches and `(done, total)` via
 /// `on_dir`.
-pub(crate) fn scan_available_paths<F>(
-    directories: Vec<(PathBuf, HashSet<PathBuf>)>,
+pub(crate) fn scan_available_paths<F>(grouped: GroupedDirectories, cancel: Cancel<'_>, on_dir: F)
+where
+    F: FnMut(Vec<PathBuf>, usize, usize),
+{
+    scan_available_paths_with(
+        grouped,
+        cancel,
+        |path| rawmakase_fs::volume_facts(path).ok().map(|f| f.local),
+        on_dir,
+    );
+}
+
+fn scan_available_paths_with<F>(
+    grouped: GroupedDirectories,
     cancel: Cancel<'_>,
+    probe: impl Fn(&Path) -> Option<bool>,
     mut on_dir: F,
 ) where
     F: FnMut(Vec<PathBuf>, usize, usize),
 {
-    let total = directories.len();
+    let total = grouped.entries.len();
     if total == 0 || cancel.is_cancelled() {
         return;
     }
     let mounts = crate::platform::volume::MountHints::load();
     let mut locality = HashMap::new();
-    let mut local = Vec::new();
-    let mut remote = Vec::new();
-    for entry in directories {
+    let mut priority_local = Vec::new();
+    let mut priority_remote = Vec::new();
+    let mut rest_local = Vec::new();
+    let mut rest_remote = Vec::new();
+    for (index, entry) in grouped.entries.into_iter().enumerate() {
         if cancel.is_cancelled() {
             return;
         }
-        if is_local_dir(&entry.0, &mounts, &mut locality) {
-            local.push(entry);
-        } else {
-            remote.push(entry);
+        let local = is_local_dir_with(&entry.0, &mounts, &mut locality, &probe);
+        match (index < grouped.priority_count, local) {
+            (true, true) => priority_local.push(entry),
+            (true, false) => priority_remote.push(entry),
+            (false, true) => rest_local.push(entry),
+            (false, false) => rest_remote.push(entry),
         }
     }
     let local_workers =
         std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, LOCAL_SCAN_WORKERS));
     let mut done = 0;
-    scan_partition(&local, local_workers, cancel, &mut done, total, &mut on_dir);
     scan_partition(
-        &remote,
+        &priority_local,
+        local_workers,
+        cancel,
+        &mut done,
+        total,
+        &mut on_dir,
+    );
+    scan_partition(
+        &priority_remote,
+        NETWORK_SCAN_WORKERS,
+        cancel,
+        &mut done,
+        total,
+        &mut on_dir,
+    );
+    scan_partition(
+        &rest_local,
+        local_workers,
+        cancel,
+        &mut done,
+        total,
+        &mut on_dir,
+    );
+    scan_partition(
+        &rest_remote,
         NETWORK_SCAN_WORKERS,
         cancel,
         &mut done,
@@ -406,7 +445,8 @@ mod tests {
             stub_photo(3, std::path::PathBuf::from("/nas/2026/b/3.ARW")),
         ];
         let ordered = super::group_directories(&photos, &[std::path::PathBuf::from("/nas/2026/b")]);
-        let dirs: Vec<_> = ordered.into_iter().map(|(d, _)| d).collect();
+        assert_eq!(ordered.priority_count, 1);
+        let dirs: Vec<_> = ordered.entries.into_iter().map(|(d, _)| d).collect();
         assert_eq!(
             dirs,
             vec![
@@ -415,6 +455,35 @@ mod tests {
                 std::path::PathBuf::from("/nas/2026/c"),
             ]
         );
+    }
+
+    #[test]
+    fn prioritized_remote_directory_scans_before_local_remainder() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let remote_dir = dir.path().join("remote_visible");
+        let local_dir = dir.path().join("local_rest");
+        std::fs::create_dir(&remote_dir)?;
+        std::fs::create_dir(&local_dir)?;
+        let remote_file = remote_dir.join("r.ARW");
+        let local_file = local_dir.join("l.ARW");
+        std::fs::write(&remote_file, b"raw")?;
+        std::fs::write(&local_file, b"raw")?;
+        let photos = vec![
+            stub_photo(1, local_file.clone()),
+            stub_photo(2, remote_file.clone()),
+        ];
+
+        let grouped = super::group_directories(&photos, std::slice::from_ref(&remote_dir));
+        let active = std::sync::atomic::AtomicBool::new(false);
+        let mut seen_order = Vec::new();
+        super::scan_available_paths_with(
+            grouped,
+            rawmakase_cancel::Cancel::new(&active),
+            |path| Some(!path.starts_with(&remote_dir)),
+            |batch, _, _| seen_order.extend(batch),
+        );
+        assert_eq!(seen_order, vec![remote_file, local_file]);
+        Ok(())
     }
 
     #[test]

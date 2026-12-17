@@ -1073,6 +1073,55 @@ fn volumes_checked_mid_initial_scan_defers_recheck_unless_photos_land_offline() 
     library.wait_for_availability();
     assert!(!library.availability.checking());
     assert!(library.is_available(&photo_path));
+
+    // Case 3: initial scan disconnects without a result -> `availability_known`
+    // triggers one follow-up scan rather than treating the optimistic fallback
+    // as a verified all-online result.
+    library.attached = None;
+    library.availability.queue_disconnected_for_tests();
+    library.volumes_checked(&online);
+    library.wait_for_availability();
+    assert!(
+        library.availability.checking(),
+        "a disconnected scan after a mid-scan volume answer must trigger one recheck"
+    );
+    library.wait_for_availability();
+    assert!(!library.availability.checking());
+    assert!(library.is_available(&photo_path));
+    Ok(())
+}
+#[test]
+fn relink_reports_failure_when_availability_scan_disconnects() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let present = photos.join("a.ARW");
+    std::fs::write(&present, b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    let mut catalog = Catalog::create(&path)?;
+    catalog.add_folder(&photos)?;
+    drop(catalog);
+
+    let opened =
+        crate::catalog_session::CatalogSession::open(&crate::catalog::CatalogLocation::File(path))?;
+    let mut ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+    ready.relinked = true;
+    let mut library = crate::app::library::LibraryCore::from_ready(
+        ready,
+        crate::app::shell::host::noop_wake(),
+        &Default::default(),
+    );
+    library.availability.queue_disconnected_for_tests();
+    library.wait_for_availability();
+    let line = library.messages.line();
+    assert!(
+        line.contains("failed"),
+        "relink must report scan failure rather than optimistic fallback count: {line}"
+    );
+    assert!(
+        !line.contains("1 of 1"),
+        "optimistic fallback must not be presented as a verified relink count: {line}"
+    );
     Ok(())
 }
 #[test]

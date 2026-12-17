@@ -395,7 +395,17 @@ impl MountHints {
             if let Some((point, fs)) = self
                 .entries
                 .iter()
-                .filter(|(p, _)| p.is_absolute() && dir.starts_with(p))
+                .filter(|(p, _)| {
+                    // Ignore generic system roots (`/` and `/home`) so paths
+                    // containing symlinks to external mounts (e.g.
+                    // `/home/<user>/NAS -> /mnt/nas`) fall through to
+                    // per-top-level-folder locality keys instead of sharing a
+                    // cached local result with unrelated folders.
+                    p.is_absolute()
+                        && p.components().count() > 1
+                        && *p != Path::new("/home")
+                        && dir.starts_with(p)
+                })
                 .max_by_key(|(p, _)| p.components().count())
             {
                 if fs == "fuse.gvfsd-fuse"
@@ -818,5 +828,35 @@ broken line
         }
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(locate(&dir.path().join("no such folder (590)")), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mount_hints_skips_root_and_home_so_symlinks_do_not_share_locality() {
+        let hints = MountHints {
+            entries: vec![
+                (PathBuf::from("/"), "ext4".to_string()),
+                (PathBuf::from("/home"), "ext4".to_string()),
+                (PathBuf::from("/mnt/nas"), "cifs".to_string()),
+                (
+                    PathBuf::from("/run/user/1000/gvfs"),
+                    "fuse.gvfsd-fuse".to_string(),
+                ),
+            ],
+        };
+        assert_eq!(hints.mount_of(Path::new("/home/alice/Pictures/2025")), None);
+        assert_eq!(hints.mount_of(Path::new("/home/alice/NAS/2025")), None);
+        assert_eq!(
+            hints.mount_of(Path::new("/mnt/nas/2025")),
+            Some(PathBuf::from("/mnt/nas"))
+        );
+        assert_eq!(
+            hints.mount_of(Path::new(
+                "/run/user/1000/gvfs/smb-share:server=nas,share=photos/2025"
+            )),
+            Some(PathBuf::from(
+                "/run/user/1000/gvfs/smb-share:server=nas,share=photos"
+            ))
+        );
     }
 }
