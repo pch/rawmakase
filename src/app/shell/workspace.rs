@@ -558,12 +558,11 @@ impl Editor {
             library.smart_editor_window(&ctx);
             library.session.pause_checksums(busy);
             library.set_preview_pace(pace);
-            let pause_scan = loading || library.has_pending_thumbnails();
-            library.set_availability_paused(pause_scan);
             library.set_display(display);
             library.set_map(map_source);
             library.begin_egui_demand_pass();
             library.poll_previews();
+            library.sync_availability_pause(loading);
             library.sync_textures(&ctx);
             let models = faces_dir
                 .as_deref()
@@ -755,8 +754,10 @@ impl Editor {
         self.core.set_look_thumbnails_shown(views.look_thumbnails);
         self.core.set_curve_histogram_shown(views.curve_histogram);
         self.core.sync_hdr_preview_slots(views.hdr_slots);
+        let loading = self.core.document.loading();
         if let Some(mut library) = self.library_host() {
             library.end_egui_demand_pass();
+            library.sync_availability_pause(loading);
         }
         // The Profile menu went with the adjustments, its preview showing.
         if !views.look_menu {

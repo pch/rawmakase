@@ -738,46 +738,37 @@ impl LibraryCore {
         );
         self.refusal_probe.record(key, refusal);
     }
-    /// Catalog editable-preview fallback metadata for `id`, read from the local
-    /// catalog without touching the photo's original mount.
-    pub fn editable_preview_fallback(
-        &self,
-        id: PhotoId,
-    ) -> Option<crate::app::worker::EditablePreviewFallback> {
-        use crate::app::worker::{EditablePreviewFallback, EditablePreviewSource};
+    /// Catalog offline/editable-preview fallback metadata for `id`, read from
+    /// the local catalog without touching the photo's original mount.
+    pub fn load_fallback(&self, id: PhotoId) -> crate::app::worker::LoadFallback {
+        use crate::app::worker::{EditablePreviewSource, LoadFallback, LoadFallbackKind};
         let catalog = self.session.catalog();
         let copy = match catalog.editable_preview(id) {
             Ok(Some(copy)) => copy,
-            Ok(None) => return None,
+            Ok(None) => return LoadFallback(LoadFallbackKind::OfflineRefusal),
             Err(e) => {
-                return Some(EditablePreviewFallback::Unusable(Unusable::Unreadable(
+                return LoadFallback(LoadFallbackKind::UnusableCopy(Unusable::Unreadable(
                     format!("{e:#}"),
                 )));
             }
         };
         if copy.out_of_date {
-            return Some(EditablePreviewFallback::Unusable(Unusable::OutOfDate));
+            return LoadFallback(LoadFallbackKind::UnusableCopy(Unusable::OutOfDate));
         }
         let folder = catalog.editable_previews_folder();
         match copy.path_in(&folder) {
-            Some(file) => Some(EditablePreviewFallback::Candidate(EditablePreviewSource {
+            Some(file) => LoadFallback(LoadFallbackKind::EditablePreview(EditablePreviewSource {
                 file,
                 original: copy.original,
             })),
-            None => Some(EditablePreviewFallback::Unusable(Unusable::OutOfDate)),
+            None => LoadFallback(LoadFallbackKind::UnusableCopy(Unusable::OutOfDate)),
         }
     }
-    /// Known Develop refusal for `photo` from in-memory availability, local
-    /// catalog editable-preview state, and completed background probes, without
-    /// touching the photo's mount on the UI thread.
-    pub fn known_develop_refusal(&mut self, photo: &Photo) -> Option<Refusal> {
+    /// O(1) in-memory refusal check for stepping past known-uneditable photos
+    /// without touching the filesystem or SQLite, draining any completed
+    /// off-UI-thread refusal probe answers first.
+    pub fn cached_develop_refusal(&mut self, photo: &Photo) -> Option<Refusal> {
         self.refusal_probe.drain();
-        self.known_develop_refusal_ref(photo)
-    }
-    /// Read-only view of [`Self::known_develop_refusal`] (does not drain newly
-    /// arrived probe messages).
-    pub fn known_develop_refusal_ref(&self, photo: &Photo) -> Option<Refusal> {
-        use crate::app::worker::EditablePreviewFallback;
         let available = self.is_available(&photo.path);
         let key = (
             photo.id,
@@ -786,13 +777,20 @@ impl LibraryCore {
             self.editable_previews_revision,
         );
         if !available {
-            return match self.editable_preview_fallback(photo.id) {
-                None => Some(Refusal::Offline),
-                Some(EditablePreviewFallback::Unusable(unusable)) => Some(Refusal::Copy(unusable)),
-                Some(EditablePreviewFallback::Candidate(_)) => {
-                    self.refusal_probe.cached_ref(&key).and_then(Clone::clone)
-                }
+            if let Some(why) = &self.editable_previews_error {
+                return Some(Refusal::Copy(Unusable::Unreadable(why.clone())));
+            }
+            let Some(copy) = self.editable_preview(photo.id) else {
+                return Some(Refusal::Offline);
             };
+            if copy.out_of_date {
+                return Some(Refusal::Copy(Unusable::OutOfDate));
+            }
+            let folder = self.session.catalog().editable_previews_folder();
+            if copy.path_in(&folder).is_none() {
+                return Some(Refusal::Copy(Unusable::OutOfDate));
+            }
+            return self.refusal_probe.cached_ref(&key).and_then(Clone::clone);
         }
         if crate::storage::is_raw(&photo.path) {
             return None;
@@ -1956,14 +1954,12 @@ impl LibraryCore {
     pub fn set_preview_pace(&mut self, pace: edits::Pace) {
         self.cache.set_pace(pace);
     }
-    /// Whether visible embedded thumbnail requests are still pending.
-    pub fn has_pending_thumbnails(&self) -> bool {
-        self.cache.has_pending_thumbnails()
-    }
-    /// Pauses or resumes non-priority remote directory availability scans so
-    /// foreground photo loads and visible thumbnails do not contend over SMB.
-    pub fn set_availability_paused(&mut self, paused: bool) {
-        self.availability.set_paused(paused);
+    /// Pauses or resumes non-priority remote directory availability scans based
+    /// on whether a foreground photo load (`loading`) or visible embedded
+    /// thumbnails are currently pending.
+    pub fn sync_availability_pause(&mut self, loading: bool) {
+        let pause = loading || self.cache.has_pending_thumbnails();
+        self.availability.set_paused(pause);
     }
     /// Queues the previews a shown photo needs under consumer `slot`; its edit
     /// comes from the catalog, and without one, should its file have no

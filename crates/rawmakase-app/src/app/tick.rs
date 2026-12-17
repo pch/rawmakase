@@ -87,8 +87,8 @@ impl AppCore {
         if let Some(library) = self.library.as_mut() {
             library.session.pause_checksums(busy);
             library.set_preview_pace(pace);
-            library.set_availability_paused(loading || library.has_pending_thumbnails());
             library.poll_previews();
+            library.sync_availability_pause(loading);
             availability_waiting = library.availability.checking()
                 && library.availability.checking_progress().is_none();
             if stack_bursts {

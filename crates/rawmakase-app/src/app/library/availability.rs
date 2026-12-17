@@ -69,7 +69,7 @@ impl Availability {
     /// Pauses or resumes background non-priority directory scans on remote
     /// mounts. Priority folders (currently visible in the Grid) and local
     /// volumes are never blocked.
-    pub fn set_paused(&mut self, paused: bool) {
+    pub(crate) fn set_paused(&mut self, paused: bool) {
         if self.paused != paused {
             self.paused = paused;
             if let Some(scan) = &self.checking {

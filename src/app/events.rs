@@ -932,50 +932,60 @@ impl Editor {
         }
         if self.pending_step.as_ref().is_some_and(|s| s.load_id == id) {
             let mut step = self.pending_step.take().unwrap();
-            if step.first_refusal.is_none() {
-                step.first_refusal = Some((filename.unwrap_or_default(), refusal));
-            }
-            let next_candidate = self.core.library.as_ref().and_then(|library| {
-                let mut at = library.navigate(step.current, step.direction)?;
-                loop {
-                    if at == step.current || at == step.origin {
-                        return None;
+            // If the user already left Develop (e.g. pressed G for Library)
+            // while the step was in flight, do not yank them back to Develop.
+            if self.core.module == Module::Develop {
+                if step.first_refusal.is_none() {
+                    step.first_refusal = Some((filename.unwrap_or_default(), refusal));
+                }
+                let next_candidate = self.core.library.as_mut().and_then(|library| {
+                    let mut at = library.navigate(step.current, step.direction)?;
+                    loop {
+                        if at == step.current || at == step.origin {
+                            return None;
+                        }
+                        let photo = library.photo(at)?.clone();
+                        if library.cached_develop_refusal(&photo).is_none() {
+                            return Some(at);
+                        }
+                        match library.navigate(at, step.direction) {
+                            Some(next) if next != at => at = next,
+                            _ => return None,
+                        }
                     }
-                    let photo = library.photo(at)?;
-                    if library.known_develop_refusal_ref(photo).is_none() {
-                        return Some(at);
-                    }
-                    match library.navigate(at, step.direction) {
-                        Some(next) if next != at => at = next,
-                        _ => return None,
+                });
+                if let Some(next) = next_candidate {
+                    self.develop_catalog_photo(next);
+                    if self.core.document.catalog_photo == Some(next)
+                        && self.core.document.loading()
+                    {
+                        self.pending_step = Some(crate::app::PendingStep {
+                            origin: step.origin,
+                            direction: step.direction,
+                            current: next,
+                            load_id: self.core.document.load_id(),
+                            first_refusal: step.first_refusal,
+                        });
+                        return;
                     }
                 }
-            });
-            if let Some(next) = next_candidate {
-                self.develop_catalog_photo(next);
-                if self.core.document.catalog_photo == Some(next) && self.core.document.loading() {
-                    self.pending_step = Some(crate::app::PendingStep {
-                        origin: step.origin,
-                        direction: step.direction,
-                        current: next,
-                        load_id: self.core.document.load_id(),
-                        first_refusal: step.first_refusal,
-                    });
-                    return;
+                // No editable photos follow in this direction: keep the origin
+                // photo open and report the first refused photo's reason.
+                self.develop_catalog_photo(step.origin);
+                if let Some((first_name, first_refusal)) = step.first_refusal {
+                    let message = if first_name.is_empty() {
+                        first_refusal.detail()
+                    } else {
+                        format!("{first_name} can't be opened: {}", first_refusal.detail())
+                    };
+                    self.core.messages.warn(message);
                 }
+                return;
             }
-            // No editable photos follow in this direction: keep the origin
-            // photo open and report the first refused photo's reason.
-            self.develop_catalog_photo(step.origin);
-            if let Some((first_name, first_refusal)) = step.first_refusal {
-                let message = if first_name.is_empty() {
-                    first_refusal.detail()
-                } else {
-                    format!("{first_name} can't be opened: {}", first_refusal.detail())
-                };
-                self.core.messages.warn(message);
+            if self.core.module == Module::Library {
+                self.close_document();
+                return;
             }
-            return;
         }
         if self.open_return_to_library == Some(id) {
             self.open_return_to_library = None;

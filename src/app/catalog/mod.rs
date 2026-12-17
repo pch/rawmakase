@@ -922,21 +922,6 @@ impl Editor {
         else {
             return;
         };
-        if let Some(refusal) = self
-            .core
-            .library
-            .as_mut()
-            .and_then(|l| l.known_develop_refusal(&p))
-        {
-            // In the top bar, so the click is seen to have been answered, and the
-            // right-click it may ask for can be made at once.
-            self.core.messages.warn(format!(
-                "{} can't be opened: {}",
-                p.filename,
-                refusal.detail()
-            ));
-            return;
-        }
         // Already open, e.g. in the Loupe: Develop shows it as it is.
         if self.core.document.catalog_photo == Some(id)
             && (self.core.document.full().is_some() || self.core.document.loading())
@@ -1248,6 +1233,8 @@ impl Editor {
     /// tools and selection go with it. Opening another photo instead goes through
     /// `load_raw`, whose new load supersedes this one's.
     pub(in crate::app) fn close_document(&mut self) {
+        self.open_return_to_library = None;
+        self.pending_step = None;
         self.selection.clear_document();
         self.ai_remove.clear_document();
         self.core.close_document_core();

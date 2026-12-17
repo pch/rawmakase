@@ -352,3 +352,156 @@ fn stale_load_refused_event_is_ignored() -> anyhow::Result<()> {
     assert_eq!(e.core.document.catalog_photo, Some(ids[1]));
     Ok(())
 }
+
+/// An offline photo restored in place on disk can still be opened via
+/// `develop_catalog_photo` (the loader checks the original off-thread and
+/// `header_ready` triggers `LibraryCore::found`).
+#[test]
+fn restored_offline_photo_reopens_and_triggers_availability_found() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let file = photos.join("a.jpg");
+    image::RgbImage::new(8, 8).save(&file)?;
+    let catalog = dir.path().join("test.rawmakase");
+    crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
+    let ctx = egui::Context::default();
+    let mut library = crate::app::library::Library::load(&catalog, ctx.clone())?;
+    let id = library.session.photos()[0].id;
+    let stored = library.session.photos()[0].path.clone();
+
+    // Hide the file and complete an availability scan so the photo is marked offline.
+    let away = photos.join("away.tmp");
+    std::fs::rename(&file, &away)?;
+    library.check_files();
+    library.wait_for_availability();
+    assert!(!library.is_available(&stored));
+
+    // Restore the file in place (no volume detach/reattach).
+    std::fs::rename(&away, &file)?;
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    e.set_library(library);
+    e.core.module = Module::Library;
+    e.develop_catalog_photo(id);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while e.core.document.loading() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.events(&ctx);
+    }
+    assert_eq!(e.core.module, Module::Develop);
+    assert_eq!(e.core.document.catalog_photo, Some(id));
+    assert!(e.core.document.full().is_some());
+    let lib = e.core.library.as_mut().unwrap();
+    lib.wait_for_availability();
+    assert!(lib.is_available(&stored));
+    Ok(())
+}
+
+/// Switching to the Library while a Develop arrow-key `pending_step` is still
+/// loading must not yank the user back into Develop when `LoadRefused` arrives.
+#[test]
+fn switching_to_library_during_pending_step_does_not_yank_back_on_refusal() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    image::RgbImage::new(8, 8).save(photos.join("a.jpg"))?;
+    image::RgbImage::new(8, 8).save(photos.join("b.jpg"))?;
+    let catalog = dir.path().join("test.rawmakase");
+    crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
+    let ctx = egui::Context::default();
+    let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
+    let a = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "a.jpg")
+        .unwrap()
+        .id;
+    let b = library.navigate(a, 1).unwrap();
+    assert_ne!(a, b);
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    e.set_library(library);
+    e.develop_catalog_photo(a);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while e.core.document.loading() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.events(&ctx);
+    }
+    // Remove `b.jpg` before stepping so the loader refuses it with `Offline`.
+    std::fs::remove_file(photos.join("b.jpg"))?;
+    e.navigate(1);
+    assert_eq!(e.core.document.catalog_photo, Some(b));
+
+    // User presses G to return to Library while `b` is still loading.
+    e.core.module = Module::Library;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while e.core.document.loading() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.events(&ctx);
+    }
+    assert_eq!(e.core.module, Module::Library);
+    assert_eq!(e.core.document.catalog_photo, None);
+    Ok(())
+}
+
+/// Pressing Right Arrow twice while an intermediate uneditable photo is still
+/// loading preserves the original photo as `origin` if nothing editable follows.
+#[test]
+fn rapid_double_navigate_preserves_original_photo_on_refusal() -> anyhow::Result<()> {
+    use image::ImageEncoder;
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    image::RgbImage::new(8, 8).save(photos.join("a.jpg"))?;
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(photos.join("b.jpg"))?);
+    encoder.set_icc_profile(crate::app::worker::cmyk_profile())?;
+    encoder.write_image(&[10; 8 * 8 * 3], 8, 8, image::ExtendedColorType::Rgb8)?;
+    image::RgbImage::new(8, 8).save(photos.join("c.jpg"))?;
+    let catalog = dir.path().join("test.rawmakase");
+    crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
+    let ctx = egui::Context::default();
+    let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
+    let id = |name: &str| {
+        library
+            .session
+            .photos()
+            .iter()
+            .find(|p| p.filename == name)
+            .unwrap()
+            .id
+    };
+    let (a, b, c) = (id("a.jpg"), id("b.jpg"), id("c.jpg"));
+    assert_eq!(library.navigate(a, 1), Some(b));
+    assert_eq!(library.navigate(b, 1), Some(c));
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    e.set_library(library);
+    e.develop_catalog_photo(a);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while e.core.document.loading() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.events(&ctx);
+    }
+    // Remove `c.jpg` so both `b.jpg` (CMYK) and `c.jpg` (offline) are refused.
+    std::fs::remove_file(photos.join("c.jpg"))?;
+
+    // Press Right Arrow twice before `b.jpg` settles.
+    e.navigate(1);
+    assert_eq!(e.core.document.catalog_photo, Some(b));
+    e.navigate(1);
+    assert_eq!(e.core.document.catalog_photo, Some(c));
+
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while e.core.document.loading() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.events(&ctx);
+    }
+    assert_eq!(e.core.module, Module::Develop);
+    assert_eq!(
+        e.core.document.catalog_photo,
+        Some(a),
+        "rapid double-step must restore the original loaded photo, not the intermediate candidate"
+    );
+    assert!(e.core.document.full().is_some());
+    Ok(())
+}

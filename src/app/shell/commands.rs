@@ -822,8 +822,15 @@ impl Editor {
             .photo(id)
             .cloned()
             .ok_or_else(|| Error::new("not_found", "No photo has this ID"))?;
-        if let Some(refusal) = crate::app::library::develop_refusal(&photo, photo.path.is_file()) {
+        let exists = photo.path.is_file();
+        if let Some(refusal) = crate::app::library::develop_refusal(&photo, exists) {
             return Err(Error::new("not_editable", refusal.detail()));
+        }
+        if let Some(library) = &mut self.core.library {
+            if exists {
+                library.found(&photo.path);
+            }
+            library.record_refusal(&photo, true, None);
         }
         if !self.flush() {
             return Err(Error::new("save_failed", "The edit could not be saved"));

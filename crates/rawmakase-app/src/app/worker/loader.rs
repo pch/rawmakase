@@ -359,8 +359,8 @@ fn opener(
             let file = crate::storage::Identity::read(&path).ok();
             if file.is_none() {
                 use crate::app::library::refusal::{Refusal, Unusable};
-                match &job.fallback {
-                    super::LoadFallback::EditablePreview(fallback) => {
+                match &job.fallback.0 {
+                    super::LoadFallbackKind::EditablePreview(source) => {
                         if !crate::edits::Original::is_absent(&path) {
                             if !job.cancel.load(Ordering::Relaxed) {
                                 send(
@@ -374,46 +374,41 @@ fn opener(
                             }
                             return Ok(());
                         }
-                        match fallback {
-                            super::EditablePreviewFallback::Unusable(unusable) => {
-                                if !job.cancel.load(Ordering::Relaxed) {
-                                    send(
-                                        &tx,
-                                        &wake,
-                                        Event::LoadRefused {
-                                            id: job.id,
-                                            refusal: Refusal::Copy(unusable.clone()),
-                                        },
-                                    );
-                                }
-                                return Ok(());
-                            }
-                            super::EditablePreviewFallback::Candidate(source) => {
-                                if !source.file.is_file() {
-                                    if !job.cancel.load(Ordering::Relaxed) {
-                                        send(
-                                            &tx,
-                                            &wake,
-                                            Event::LoadRefused {
-                                                id: job.id,
-                                                refusal: Refusal::Copy(Unusable::OutOfDate),
-                                            },
-                                        );
-                                    }
-                                    return Ok(());
-                                }
-                                open_editable_preview(
-                                    &job,
-                                    source,
-                                    &libraries.profiles,
+                        if !source.file.is_file() {
+                            if !job.cancel.load(Ordering::Relaxed) {
+                                send(
                                     &tx,
                                     &wake,
-                                )?;
-                                return Ok(());
+                                    Event::LoadRefused {
+                                        id: job.id,
+                                        refusal: Refusal::Copy(Unusable::OutOfDate),
+                                    },
+                                );
                             }
+                            return Ok(());
                         }
+                        open_editable_preview(&job, source, &libraries.profiles, &tx, &wake)?;
+                        return Ok(());
                     }
-                    super::LoadFallback::OfflineRefusal => {
+                    super::LoadFallbackKind::UnusableCopy(unusable) => {
+                        let refusal = if crate::edits::Original::is_absent(&path) {
+                            Refusal::Copy(unusable.clone())
+                        } else {
+                            Refusal::Copy(Unusable::NotAbsent)
+                        };
+                        if !job.cancel.load(Ordering::Relaxed) {
+                            send(
+                                &tx,
+                                &wake,
+                                Event::LoadRefused {
+                                    id: job.id,
+                                    refusal,
+                                },
+                            );
+                        }
+                        return Ok(());
+                    }
+                    super::LoadFallbackKind::OfflineRefusal => {
                         if crate::edits::Original::is_absent(&path) {
                             if !job.cancel.load(Ordering::Relaxed) {
                                 send(
@@ -428,7 +423,7 @@ fn opener(
                             return Ok(());
                         }
                     }
-                    super::LoadFallback::None => {}
+                    super::LoadFallbackKind::None => {}
                 }
             }
             let prefetched = ahead.take(&path, file.as_ref());
@@ -1329,10 +1324,10 @@ mod tests {
     #[test]
     fn load_fallback_resolves_offline_and_unusable_copies_off_thread() -> anyhow::Result<()> {
         use crate::app::library::refusal::{Refusal, Unusable};
-        use crate::app::worker::{EditablePreviewFallback, EditablePreviewSource, LoadFallback};
+        use crate::app::worker::{EditablePreviewSource, LoadFallback, LoadFallbackKind};
         let dir = tempfile::tempdir()?;
         let cache = dir.path().join("decoded");
-        let run = |path: PathBuf, fallback: LoadFallback| -> Vec<Event> {
+        let run = |path: PathBuf, fallback: LoadFallbackKind| -> Vec<Event> {
             let (tx, rx) = mpsc::channel();
             let mut loader = Loader::new(
                 tx,
@@ -1347,7 +1342,7 @@ mod tests {
                 id: 9,
                 path,
                 from: Default::default(),
-                fallback,
+                fallback: LoadFallback(fallback),
                 copies: crate::app::worker::editable_preview::decoder(Default::default()),
                 cancel: Default::default(),
                 defaults: Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
@@ -1371,7 +1366,7 @@ mod tests {
 
         // 1. Absent original with no copy -> Offline refusal.
         let missing = dir.path().join("absent.ARW");
-        let events = run(missing.clone(), LoadFallback::OfflineRefusal);
+        let events = run(missing.clone(), LoadFallbackKind::OfflineRefusal);
         assert!(matches!(
             &events[..],
             [Event::LoadRefused {
@@ -1391,10 +1386,7 @@ mod tests {
                 prefix_hash: "0".into(),
             },
         };
-        let events = run(
-            blocker,
-            LoadFallback::EditablePreview(EditablePreviewFallback::Candidate(copy.clone())),
-        );
+        let events = run(blocker, LoadFallbackKind::EditablePreview(copy.clone()));
         assert!(matches!(
             &events[..],
             [Event::LoadRefused {
@@ -1404,10 +1396,7 @@ mod tests {
         ));
 
         // 3. Absent original with missing copy file -> OutOfDate.
-        let events = run(
-            missing.clone(),
-            LoadFallback::EditablePreview(EditablePreviewFallback::Candidate(copy)),
-        );
+        let events = run(missing.clone(), LoadFallbackKind::EditablePreview(copy));
         assert!(matches!(
             &events[..],
             [Event::LoadRefused {
@@ -1417,10 +1406,7 @@ mod tests {
         ));
 
         // 4. Absent original with catalog-marked OutOfDate -> OutOfDate.
-        let events = run(
-            missing,
-            LoadFallback::EditablePreview(EditablePreviewFallback::Unusable(Unusable::OutOfDate)),
-        );
+        let events = run(missing, LoadFallbackKind::UnusableCopy(Unusable::OutOfDate));
         assert!(matches!(
             &events[..],
             [Event::LoadRefused {
