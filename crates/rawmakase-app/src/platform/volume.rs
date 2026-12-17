@@ -510,9 +510,13 @@ impl LocalityCache {
         }
     }
 
-    /// Whether this cache's mount hints and entries are older than `max_age`.
-    pub(crate) fn is_stale(&self, max_age: std::time::Duration) -> bool {
-        self.loaded_at.elapsed() >= max_age
+    /// Time remaining until this cache's mount hints and entries expire
+    /// (`Duration::ZERO` once `max_age` has elapsed).
+    pub(crate) fn remaining_until_stale(
+        &self,
+        max_age: std::time::Duration,
+    ) -> std::time::Duration {
+        max_age.saturating_sub(self.loaded_at.elapsed())
     }
 
     /// Resolves `dir`'s cache key and optional mount hint without touching the

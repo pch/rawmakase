@@ -64,6 +64,7 @@ fn rendering_with(
         render,
         render_ai: render_edited_with_ai,
         profiles: |_| String::new(),
+        thumb_stall_timeout: THUMB_STALL_TIMEOUT,
     };
     (renders, rx)
 }
@@ -85,9 +86,10 @@ fn step(
         shared,
         wanted,
         full_renders,
-        || false,
+        || LOCALITY_REFRESH_INTERVAL,
         |dir| locality.target(dir),
         |_state, key| cached_local(key),
+        THUMB_STALL_TIMEOUT,
     )
 }
 
@@ -700,9 +702,14 @@ fn pending_thumbnails_yield_library_renders_and_cancel_ahead_renders() {
     }
 
     queue.set_thumbnails_pending(true);
+    // Raising the gate alone does not cancel ahead renders until the viewport
+    // pass commits (`cancel_offscreen_ahead`), preventing a partially published
+    // grid pass from cancelling a cell drawn later in the same frame.
+    assert!(!offscreen_ahead_cancel.load(Ordering::Relaxed));
+    queue.cancel_offscreen_ahead();
     assert!(
         offscreen_ahead_cancel.load(Ordering::Relaxed),
-        "in-flight off-screen ahead render must cancel when thumbnails become pending"
+        "in-flight off-screen ahead render must cancel once viewport visibility commits"
     );
     assert!(
         !now_visible_ahead_cancel.load(Ordering::Relaxed),
@@ -749,6 +756,18 @@ fn pending_thumbnails_yield_library_renders_and_cancel_ahead_renders() {
     assert!(rx.try_recv().is_err());
     assert_eq!(shared.lock().jobs.len(), 1);
     assert!(shared.lock().jobs[0].missed);
+
+    // If thumbnail workers stall past `thumb_stall_timeout` with zero progress,
+    // visible edited previews resume instead of waiting forever.
+    shared.lock().thumbs_pending_since =
+        Some(std::time::Instant::now() - THUMB_STALL_TIMEOUT - Duration::from_secs(1));
+    assert!(matches!(
+        step(&shared, &wanted, 4, local_only),
+        Step::Render(0)
+    ));
+    // Active thumbnail progress resets the stall window, re-engaging yield.
+    queue.note_thumbnail_progress();
+    assert!(shared.lock().thumbs_pending_since.unwrap().elapsed() < THUMB_STALL_TIMEOUT);
 
     // Once thumbnails drain, the queued visible miss renders immediately.
     queue.set_thumbnails_pending(false);
@@ -1041,17 +1060,19 @@ fn locality_refresh_runs_after_idle_and_expires_queued_job_locality() {
         });
     }
 
-    // Before refresh, with `locality_stale() == true`, `next_step` returns
-    // `Step::RefreshLocality` before making any locality-dependent decision.
+    // Before refresh, with `locality_refresh_in() == Duration::ZERO`,
+    // `next_step` returns `Step::RefreshLocality` before making any
+    // locality-dependent decision.
     let mut locality = crate::platform::volume::LocalityCache::load();
     assert!(matches!(
         next_step(
             &shared,
             &wanted,
             4,
-            || true,
+            || Duration::ZERO,
             |dir| locality.target(dir),
             |state, key| state.locality_known.get(key).copied(),
+            THUMB_STALL_TIMEOUT,
         ),
         Step::RefreshLocality
     ));
@@ -1073,9 +1094,10 @@ fn locality_refresh_runs_after_idle_and_expires_queued_job_locality() {
             &shared,
             &wanted,
             4,
-            || false,
+            || LOCALITY_REFRESH_INTERVAL,
             |dir| locality.target(dir),
             |state, key| state.locality_known.get(key).copied(),
+            THUMB_STALL_TIMEOUT,
         ),
         Step::Render(0)
     ));
@@ -1098,13 +1120,7 @@ fn last_slot_reserved_for_probing_visible_miss_and_new_epoch_retires_stalled_pro
         let mut state = shared.lock();
         state.pace = Pace::Full;
         state.locality_known.insert(local_key, true);
-        state.probing_locality.insert(
-            smb_key,
-            ProbeSlot {
-                generation: 0,
-                active: 1,
-            },
-        );
+        state.probing_locality.insert(smb_key, vec![0]);
         state.active_probes = 1;
         state.jobs.push(Queued {
             job: render_job(2, Path::new("/local/ahead.ARW"), true),
@@ -1127,9 +1143,10 @@ fn last_slot_reserved_for_probing_visible_miss_and_new_epoch_retires_stalled_pro
             &shared,
             &wanted,
             2,
-            || false,
+            || LOCALITY_REFRESH_INTERVAL,
             |dir| crate::platform::volume::LocalityTarget::for_test_key(dir.to_path_buf()),
             |state, key| state.locality_known.get(key).copied(),
+            THUMB_STALL_TIMEOUT,
         ),
         Step::Render(0)
     ));
@@ -1151,9 +1168,10 @@ fn last_slot_reserved_for_probing_visible_miss_and_new_epoch_retires_stalled_pro
             &shared,
             &wanted,
             1,
-            || false,
+            || LOCALITY_REFRESH_INTERVAL,
             |dir| crate::platform::volume::LocalityTarget::for_test_key(dir.to_path_buf()),
             |state, key| state.locality_known.get(key).copied(),
+            THUMB_STALL_TIMEOUT,
         ),
         Step::Kept(PhotoId(3), 3)
     ));
@@ -1170,9 +1188,34 @@ fn last_slot_reserved_for_probing_visible_miss_and_new_epoch_retires_stalled_pro
             &shared,
             &wanted,
             1,
-            || false,
+            || LOCALITY_REFRESH_INTERVAL,
             |dir| crate::platform::volume::LocalityTarget::for_test_key(dir.to_path_buf()),
             |state, key| state.locality_known.get(key).copied(),
+            THUMB_STALL_TIMEOUT,
+        ),
+        Step::ProbeLocality { generation: 1, .. }
+    ));
+    assert_eq!(shared.lock().active_probes, 2);
+
+    // If the generation-1 probe completes without caching while generation 0
+    // remains hung, clearing only generation 1 leaves `[0]`, so another
+    // directory on `/mnt/nas` can still probe in generation 1.
+    {
+        let mut state = shared.lock();
+        state
+            .probing_locality
+            .insert(PathBuf::from("/mnt/nas"), vec![0]);
+        state.active_probes = 1;
+    }
+    assert!(matches!(
+        next_step(
+            &shared,
+            &wanted,
+            1,
+            || LOCALITY_REFRESH_INTERVAL,
+            |dir| crate::platform::volume::LocalityTarget::for_test_key(dir.to_path_buf()),
+            |state, key| state.locality_known.get(key).copied(),
+            THUMB_STALL_TIMEOUT,
         ),
         Step::ProbeLocality { generation: 1, .. }
     ));
@@ -1202,17 +1245,19 @@ fn last_slot_reserved_for_probing_visible_miss_and_new_epoch_retires_stalled_pro
             &shared,
             &wanted,
             1,
-            || false,
+            || LOCALITY_REFRESH_INTERVAL,
             |dir| crate::platform::volume::LocalityTarget::for_test_key(dir.to_path_buf()),
             |state, key| state.locality_known.get(key).copied(),
+            THUMB_STALL_TIMEOUT,
         ),
         Step::ProbeLocality { ref dir, generation: 2, .. } if dir == Path::new("/healthy")
     ));
     assert_eq!(shared.lock().active_probes, 3);
 
     // Even if `MAX_LOCALITY_PROBES` is saturated by hung mounts elsewhere, an
-    // unprobed healthy mount inserted before the hung jobs falls back to local
-    // instead of starving, while the hung keys stay excluded from rendering.
+    // unprobed mount inserted before the hung jobs falls back conservatively to
+    // remote (`local: false`, subject to `REMOTE_RENDERS = 1` and skipping
+    // ahead work) instead of starving, while hung keys stay excluded.
     {
         let mut state = shared.lock();
         state.active_probes = MAX_LOCALITY_PROBES;
@@ -1232,12 +1277,14 @@ fn last_slot_reserved_for_probing_visible_miss_and_new_epoch_retires_stalled_pro
             &shared,
             &wanted,
             1,
-            || false,
+            || LOCALITY_REFRESH_INTERVAL,
             |dir| crate::platform::volume::LocalityTarget::for_test_key(dir.to_path_buf()),
             |state, key| state.locality_known.get(key).copied(),
+            THUMB_STALL_TIMEOUT,
         ),
         Step::Render(0)
     ));
+    assert_eq!(shared.lock().jobs[0].local, Some((2, false)));
 }
 
 fn describe(result: &EditResult) -> String {

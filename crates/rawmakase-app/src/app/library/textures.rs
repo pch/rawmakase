@@ -305,9 +305,13 @@ impl PreviewTextures {
     /// Takes every finished preview. Drain in every workspace so the bounded
     /// worker never waits for the grid.
     pub fn poll(&mut self) {
+        let mut got_thumb = false;
         loop {
             let result = match self.thumb_rx.try_recv() {
-                Ok(result) => result,
+                Ok(result) => {
+                    got_thumb = true;
+                    result
+                }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     // Thumbnail workers have exited: clear pending/deferred
@@ -349,6 +353,9 @@ impl PreviewTextures {
                     self.failed.insert(path);
                 }
             }
+        }
+        if got_thumb {
+            self.edit_tx.note_thumbnail_progress();
         }
         self.sync_thumbnails_pending();
         while let Ok(result) = self.edit_rx.try_recv() {
@@ -769,6 +776,13 @@ impl PreviewTextures {
         if self.thumbs_pending != pending {
             self.thumbs_pending = pending;
             self.edit_tx.set_thumbnails_pending(pending);
+            // Defer cancelling in-flight `ahead` renders until a staging pass
+            // commits complete viewport visibility in `recompute_demand`, so
+            // cell A's thumbnail request does not cancel cell B's ahead render
+            // before B is drawn in the same pass.
+            if pending && self.staging.iter().all(Option::is_none) {
+                self.edit_tx.cancel_offscreen_ahead();
+            }
         }
     }
     fn mark_photo_shown(&mut self, slot: PreviewSlot, id: PhotoId) {
