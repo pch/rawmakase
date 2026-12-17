@@ -427,6 +427,7 @@ fn render_batch_writes_its_jpegs_at_the_quality_asked_for() {
             color_space: OutputSpace::Srgb,
             quality,
             gpu: false,
+            preview_edge: 0,
         };
         let run = run(|console| {
             render_batch(
@@ -489,6 +490,7 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -513,6 +515,73 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
         "a preset applied in part is not rendered"
     );
     assert!(out("new.tif").is_file());
+}
+
+#[test]
+fn render_batch_preview_edge_reduces_decode_and_matches_full_res_dimensions() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let xmp = exposure_xmp(dir.path(), "look.xmp", "+0.50");
+    let render_with = |label: &str, preview_edge: u32| {
+        let folder = dir.path().join(label);
+        std::fs::create_dir_all(&folder).unwrap();
+        let output = folder.join("out.png");
+        let jobs = serde_json::json!([
+            {"xmp": xmp, "output": output, "max_edge": 64},
+        ]);
+        let listing = folder.join("jobs.json");
+        std::fs::write(&listing, jobs.to_string()).unwrap();
+        let batch = run(|console| {
+            render_batch(
+                &RenderBatch {
+                    input: photo.clone(),
+                    jobs: listing,
+                    color_space: OutputSpace::Srgb,
+                    quality: None,
+                    gpu: false,
+                    preview_edge,
+                },
+                &Desktop {
+                    context: &context_for,
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
+                    filter_resolver: None,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        });
+        assert!(batch.result.is_ok(), "{:?}", batch.result);
+        assert!(batch.err.is_empty(), "{}", batch.err);
+        image::open(&output).unwrap().to_rgb8()
+    };
+
+    let full = render_with("full", 0);
+    let preview = render_with("preview", 512);
+    assert_eq!(full.dimensions(), preview.dimensions());
+    let channel_means = |img: &image::RgbImage| -> [f32; 3] {
+        let mut sums = [0.0f64; 3];
+        for p in img.pixels() {
+            for c in 0..3 {
+                sums[c] += p.0[c] as f64;
+            }
+        }
+        let n = (img.width() * img.height()) as f64;
+        [(sums[0] / n) as f32, (sums[1] / n) as f32, (sums[2] / n) as f32]
+    };
+    let full_mean = channel_means(&full);
+    let preview_mean = channel_means(&preview);
+    for c in 0..3 {
+        let diff = (full_mean[c] - preview_mean[c]).abs();
+        assert!(
+            diff < 4.0,
+            "preview-edge channel {c} mean diverged from full-res: full={} preview={}",
+            full_mean[c],
+            preview_mean[c]
+        );
+    }
 }
 
 fn tap() -> rendered::Rendered {
@@ -663,6 +732,7 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
             color_space: OutputSpace::Srgb,
             quality: None,
             gpu,
+            preview_edge: 0,
         };
         let res = run(|console| {
             render_batch(
@@ -1759,6 +1829,7 @@ fn render_batch_supports_sidecar_and_layered_xmp() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -1803,6 +1874,7 @@ fn render_batch_supports_sidecar_and_layered_xmp() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -1976,6 +2048,7 @@ fn render_sidecar_keeps_hdr_off_on_hdr_rendered_photo() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -2096,6 +2169,7 @@ fn render_sidecar_keeps_layered_xmp_beside_photo_as_preset() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,

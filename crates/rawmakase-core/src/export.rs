@@ -292,6 +292,30 @@ impl Photo {
         cancel: Cancel<'_>,
         progress: impl Fn(f32),
     ) -> Result<Exported> {
+        self.export_with_image(None, recipe, request, cancel, progress)
+    }
+
+    /// Like [`Photo::export`], but renders from a pre-decoded (e.g. preview-reduced)
+    /// [`Image`](crate::Image) instead of re-decoding at full sensor resolution.
+    pub fn export_image(
+        &self,
+        image: &crate::Image,
+        recipe: &Recipe,
+        request: &ExportRequest,
+        cancel: Cancel<'_>,
+        progress: impl Fn(f32),
+    ) -> Result<Exported> {
+        self.export_with_image(Some(image), recipe, request, cancel, progress)
+    }
+
+    fn export_with_image(
+        &self,
+        override_image: Option<&crate::Image>,
+        recipe: &Recipe,
+        request: &ExportRequest,
+        cancel: Cancel<'_>,
+        progress: impl Fn(f32),
+    ) -> Result<Exported> {
         let target = request.target.as_path();
         let invalid =
             |message: String| Error::of(rawmakase_model::error::Invalid::new(message).into());
@@ -319,7 +343,10 @@ impl Photo {
             ));
         }
         job::check(&recipe.0, &settings, target).map_err(Error::of)?;
-        let image = self.decode_in(crate::Decode::Full, true, cancel)?;
+        let image = match override_image {
+            Some(image) => image.clone(),
+            None => self.decode_in(crate::Decode::Full, true, cancel)?,
+        };
         let ctx = self.context();
         let mut notices = Vec::new();
         let mut recipe = recipe.0.clone();

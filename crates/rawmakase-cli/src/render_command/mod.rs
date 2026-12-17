@@ -201,6 +201,11 @@ pub struct RenderBatch {
     /// CPU reference output.
     #[arg(long)]
     pub gpu: bool,
+    /// Reduce the decoded photo once to this long edge (pixels) before running batch
+    /// exports, preserving `photo_scale()` for scale-aware stages. `0` (default) renders
+    /// every job at full sensor resolution.
+    #[arg(long, default_value_t = 0)]
+    pub preview_edge: u32,
 }
 
 /// One job of a `render-batch` list. Each job specifies `xmp`, `sidecar`, or
@@ -1087,6 +1092,9 @@ pub fn render_batch(
     let photo = ctx.open(input, cancel)?;
     // Held while the jobs render: each export uses this decode.
     let image = photo.decode(Decode::Full, cancel)?;
+    let preview = (o.preview_edge > 0)
+        .then(|| image.preview(o.preview_edge, cancel))
+        .transpose()?;
     let default_base = photo
         .starting_recipe(&ctx.raw_defaults(&RawDefaults::default()))?
         .recipe;
@@ -1144,7 +1152,10 @@ pub fn render_batch(
                 ..command_line_settings()
             };
             request.set_ai_denoise(ai.clone());
-            let notices = photo.export(&edit, &request, cancel, |_| {})?.notices;
+            let notices = match preview.as_ref() {
+                Some(reduced) => photo.export_image(reduced, &edit, &request, cancel, |_| {})?.notices,
+                None => photo.export(&edit, &request, cancel, |_| {})?.notices,
+            };
             Ok(partly
                 .iter()
                 .map(ToString::to_string)

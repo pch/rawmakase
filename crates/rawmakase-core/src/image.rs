@@ -76,6 +76,27 @@ impl Image {
         &self.image
     }
 
+    /// A reduced-resolution, highlight-recovered copy of this decoded image whose long
+    /// edge fits within `max_edge` pixels, preserving `photo_scale()` for scale-aware
+    /// develop stages (Grain, Clarity, Texture, Sharpening, Vignette).
+    pub fn preview(
+        &self,
+        max_edge: u32,
+        cancel: rawmakase_cancel::Cancel<'_>,
+    ) -> crate::Result<Self> {
+        if max_edge == 0 || self.image.width.max(self.image.height) <= max_edge {
+            return Ok(self.clone());
+        }
+        let reduced = rawmakase_engine::develop::preview(&self.image, max_edge);
+        let recovered = rawmakase_engine::develop::quality::with_recovered(reduced, cancel)
+            .map_err(crate::Error::of)?;
+        Ok(Self::new(
+            Arc::new(recovered),
+            &self.source,
+            self.identity.clone(),
+        ))
+    }
+
     /// The file this image was decoded from.
     pub fn source(&self) -> &Path {
         &self.source
