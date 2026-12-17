@@ -15,7 +15,7 @@ use crate::camera_data::{
     CameraImage, Decode, HighlightTonePriority, Metadata, Source, WhiteBalancePresets,
 };
 #[doc(hidden)]
-pub use own::whole_file_reads;
+pub use own::{whole_file_reads, whole_file_reads_anywhere};
 
 /// A file RAWmakase's decoders don't read: not a RAW file they recognise, or
 /// a variant of one (an encoding, a layout, a sensor) they don't decode, or

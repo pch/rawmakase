@@ -435,7 +435,7 @@ macro_rules! passes_on {
             from: &std::path::Path,
             to: &std::path::Path,
             into: &mut std::fs::File,
-            go_on: &mut dyn FnMut(u64) -> bool,
+            go_on: &mut dyn FnMut(crate::fsops::CopyStep) -> bool,
         ) -> Result<crate::fsops::ContentHash, crate::fsops::CopyError> {
             self.$inner.copy_into(from, to, into, go_on)
         }
@@ -1092,7 +1092,7 @@ impl Disk for Faulty {
         from: &Path,
         to: &Path,
         into: &mut std::fs::File,
-        go_on: &mut dyn FnMut(u64) -> bool,
+        go_on: &mut dyn FnMut(crate::fsops::CopyStep) -> bool,
     ) -> Result<crate::fsops::ContentHash, crate::fsops::CopyError> {
         use crate::fsops::CopyError;
         self.record(Call::Copy(from.into(), to.into()));
@@ -1111,12 +1111,14 @@ impl Disk for Faulty {
             }
             Some(Fault::CrashAfter) | None => {}
         }
-        let copied = Real.copy_into(from, to, into, &mut |written| {
-            self.record(Call::Chunk(written));
-            if let Some(stop) = &self.stop {
-                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let copied = Real.copy_into(from, to, into, &mut |step| {
+            if let crate::fsops::CopyStep::Written(written) = step {
+                self.record(Call::Chunk(written));
+                if let Some(stop) = &self.stop {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
             }
-            go_on(written)
+            go_on(step)
         });
         if copied.is_ok() && self.corrupt {
             let mut bytes = std::fs::read(to).unwrap();

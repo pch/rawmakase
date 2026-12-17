@@ -2,7 +2,7 @@
 //! [`fsops`] calls they make, behind one trait, so tests inject failures
 //! and crashes at any step and record which folders were synced. The real
 //! one is [`Real`]; nothing else implements it outside tests.
-use crate::fsops::{self, ContentHash, CopyError, Entry, FileId, FsError};
+use crate::fsops::{self, ContentHash, CopyError, CopyStep, Entry, FileId, FsError};
 use crate::storage::Identity;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -39,7 +39,7 @@ pub(super) trait Disk {
         from: &Path,
         to: &Path,
         into: &mut std::fs::File,
-        go_on: &mut dyn FnMut(u64) -> bool,
+        go_on: &mut dyn FnMut(CopyStep) -> bool,
     ) -> Result<ContentHash, CopyError>;
     /// The file object `file`, the handle the file at `at` was made
     /// through, is ([`fsops::handle_id`]).
@@ -122,7 +122,7 @@ impl Disk for Real {
         from: &Path,
         _to: &Path,
         into: &mut std::fs::File,
-        go_on: &mut dyn FnMut(u64) -> bool,
+        go_on: &mut dyn FnMut(CopyStep) -> bool,
     ) -> Result<ContentHash, CopyError> {
         fsops::copy_into(from, into, go_on)
     }
@@ -345,7 +345,7 @@ impl Disk for Listed<'_> {
         from: &Path,
         to: &Path,
         into: &mut std::fs::File,
-        go_on: &mut dyn FnMut(u64) -> bool,
+        go_on: &mut dyn FnMut(CopyStep) -> bool,
     ) -> Result<ContentHash, CopyError> {
         self.changes(self.disk.copy_into(from, to, into, go_on))
     }

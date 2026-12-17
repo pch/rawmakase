@@ -51,10 +51,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod stalls;
+
 use rawmakase_app::app::file_ops::import::scan;
 use rawmakase_app::app::file_ops::import::settings;
 pub(in crate::app) use scan::FileReader;
 pub(in crate::app) use settings::ImportCopySettings;
+pub(super) use stalls::Stopped;
+use stalls::{Copying, NO_ANSWER, Reads, lock};
 
 /// Tells each dialog, scan, plan and run of Import Photos from every other.
 static TASKS: AtomicU64 = AtomicU64::new(1);
@@ -68,12 +72,6 @@ struct Row {
     duplicate: Option<Duplicate>,
     checked: bool,
 }
-
-/// How long a scan may go without reading another photo before the dialog
-/// says the source isn't answering. The hangs measured on macOS 27.2, with a
-/// card in a Mac's own slot, lasted from 9 seconds to over 100, the card idle
-/// meanwhile; a photo's read takes a few milliseconds.
-const NO_ANSWER: Duration = Duration::from_secs(4);
 
 /// When a scan last got further.
 struct Pace {
@@ -100,12 +98,6 @@ impl Pace {
         }
         Some(self.since.elapsed()).filter(|waited| *waited >= NO_ANSWER)
     }
-}
-
-/// What a run told of, also after a panic elsewhere held it: plain data.
-fn lock(told: &Mutex<Told>) -> std::sync::MutexGuard<'_, Told> {
-    told.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Where the source's scan is.
@@ -139,6 +131,8 @@ pub(super) struct Importing {
     /// The photos found so far, in path order: the scan adds them as it
     /// reads them, and their suspected duplicates once it is done.
     rows: Vec<Row>,
+    /// How long the scan's photos took to read.
+    reads: Arc<Mutex<Reads>>,
     /// How many of the files the scan listed it has answered for: the
     /// others are shown by name until they are read.
     answered: usize,
@@ -147,9 +141,12 @@ pub(super) struct Importing {
     /// The thumbnails read, by photo file: one can come in before the
     /// scan has read its photo.
     textures: HashMap<PathBuf, egui::TextureHandle>,
-    /// Stops the thumbnails being read.
+    /// Stops the thumbnails being read, through `stopped` alone.
     thumbnails: Arc<AtomicBool>,
+    stopped: Stopped,
     reader: FileReader,
+    /// The imported lens profiles `reader` reads with.
+    lenses: crate::photo::LensProfiles,
     /// The Filename Template Editor, over the dialog.
     editor: Option<NameEditor>,
     saved: Library,
@@ -206,6 +203,8 @@ pub(super) struct RunningImport {
     shown: bool,
     /// When photos may next be shown.
     next: Instant,
+    /// How long the copies' reads of the source took.
+    copies: Arc<Mutex<Reads>>,
 }
 
 /// What a run told of ([`ImportStep`]), summed up until it is taken.
@@ -226,6 +225,8 @@ impl Told {
                 self.added.extend(added);
                 self.decided += photos;
             }
+            // Timed where it is told ([`Copying`]).
+            ImportStep::Reading(_) => {}
         }
     }
 }
@@ -343,9 +344,9 @@ impl Importing {
         self.stop_reads();
         self.rows.clear();
         self.answered = 0;
+        self.reads = Arc::default();
         self.unreadable.clear();
         self.textures.clear();
-        self.thumbnails = Arc::new(AtomicBool::new(false));
         self.planned = None;
         self.changed = false;
         self.choices.clear();
@@ -367,7 +368,13 @@ impl Importing {
                 folder,
                 subfolders: self.settings.subfolders,
                 catalog: self.catalog.clone(),
-                reader: self.reader.clone(),
+                reader: stalls::timed(
+                    self.reader.clone(),
+                    self.lenses.clone(),
+                    progress.listed.clone(),
+                    self.stopped.clone(),
+                    &self.reads,
+                ),
                 cancel,
                 thumbnails: self.thumbnails.clone(),
                 progress,
@@ -383,8 +390,7 @@ impl Importing {
         events: &std::sync::mpsc::Sender<crate::app::worker::Event>,
         wake: &crate::app::shell::host::Wake,
     ) {
-        self.thumbnails.store(true, Ordering::Relaxed);
-        self.thumbnails = Arc::new(AtomicBool::new(false));
+        self.stopped.stop(&mut self.thumbnails);
         let missing: Vec<PathBuf> = (self.rows.iter())
             .map(|r| &r.source.file.path)
             .filter(|path| !self.textures.contains_key(*path))
@@ -434,7 +440,14 @@ impl Importing {
         if let Some(waited) = pace.stalled(read).filter(|_| !all_read) {
             let source = source.unwrap_or_else(|| "The source".to_string());
             let waited = waited.as_secs();
-            return Some((format!("{source} hasn't answered for {waited} s…"), true));
+            let at = match lock(&self.reads).stuck_on(Instant::now()) {
+                Some((photo, _)) => format!(", at {photo}"),
+                None => String::new(),
+            };
+            return Some((
+                format!("{source} hasn't answered for {waited} s{at}…"),
+                true,
+            ));
         }
         let line = match progress.listed.get().map_or(0, Vec::len) {
             0 => "Looking for photos…".to_string(),
@@ -443,12 +456,29 @@ impl Importing {
         Some((line, false))
     }
 
+    /// Whether the source is a camera's card, or a folder on one.
+    fn on_card(&self) -> bool {
+        self.settings.source.as_deref().is_some_and(|source| {
+            (self.drives.iter().flatten())
+                .filter_map(|drive| drive.card.as_deref())
+                .any(|card| source.starts_with(card))
+        })
+    }
+
+    /// That the card the photos are on may be faulty. Nothing of a source
+    /// that isn't a card: a network share can be slow for many reasons.
+    fn card_warning(&self) -> Option<String> {
+        self.on_card()
+            .then(|| lock(&self.reads).warning())
+            .flatten()
+    }
+
     /// Stops the scan and the thumbnails being read.
     fn stop_reads(&mut self) {
         if let Scan::Reading { cancel, .. } = &self.scan {
             cancel.store(true, Ordering::Relaxed);
         }
-        self.thumbnails.store(true, Ordering::Relaxed);
+        self.stopped.stop(&mut self.thumbnails);
     }
 
     /// The checked photos' count and bytes, companions included.
@@ -554,10 +584,13 @@ impl Editor {
             scan: Scan::None,
             rows: Vec::new(),
             answered: 0,
+            reads: Arc::default(),
             unreadable: Vec::new(),
             textures: HashMap::new(),
-            thumbnails: Arc::new(AtomicBool::new(false)),
+            thumbnails: Arc::default(),
+            stopped: self.file_ops.stopped.clone(),
             reader: self.import_reader(),
+            lenses: self.core.libraries.lenses.clone(),
             editor: None,
             saved: Library::load(),
             choices: Vec::new(),
@@ -660,7 +693,7 @@ impl Editor {
                 d.scan = Scan::Done;
             }
             Err(why) => {
-                d.thumbnails.store(true, Ordering::Relaxed);
+                d.stopped.stop(&mut d.thumbnails);
                 d.textures.clear();
                 d.rows.clear();
                 d.unreadable.clear();
@@ -824,7 +857,8 @@ impl Editor {
             ));
         }
         // The card is read for the copies alone now.
-        d.thumbnails.store(true, Ordering::Relaxed);
+        d.stopped.stop(&mut d.thumbnails);
+        let stopped = d.stopped.clone();
         let request = d.request(&inputs);
         let run = next_task();
         #[cfg(test)]
@@ -838,6 +872,7 @@ impl Editor {
             .count();
         let location = d.catalog.clone();
         let told = Arc::new(Mutex::new(Told::default()));
+        let copies = Arc::new(Mutex::new(lock(&d.reads).of_run()));
         self.file_ops.state = State::ImportRunning(Box::new(RunningImport {
             dialog: d,
             inputs,
@@ -848,12 +883,15 @@ impl Editor {
             decided: 0,
             shown: false,
             next: self.now(),
+            copies: copies.clone(),
         }));
         let trash = self.file_ops.trash.clone();
         #[cfg(test)]
         let panics = self.file_ops.import_panics;
         #[cfg(test)]
         let (hold, mut held) = (self.file_ops.import_hold.clone(), 0);
+        #[cfg(test)]
+        let reading = self.file_ops.import_reading.clone();
         let wake = self.core.wake.clone();
         crate::app::task::spawn(
             self.core.tx.clone(),
@@ -861,6 +899,7 @@ impl Editor {
             move |tx| {
                 #[cfg(test)]
                 assert!(!panics, "the import's worker panicked");
+                let mut copying = Copying::new(copies, stopped);
                 let done = super::wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
                         crate::catalog_environment::catalogs()
@@ -879,6 +918,19 @@ impl Editor {
                                 if let ImportStep::Decided { photos, .. } = &step {
                                     held += photos;
                                 }
+                                let step = match step {
+                                    ImportStep::Reading(file) => {
+                                        #[cfg(test)]
+                                        let read = file.clone();
+                                        copying.reading(file);
+                                        #[cfg(test)]
+                                        if let (Some(reading), Some(file)) = (&reading, &read) {
+                                            reading(file);
+                                        }
+                                        return;
+                                    }
+                                    step => step,
+                                };
                                 lock(&told).add(step);
                                 wake();
                                 #[cfg(test)]
@@ -998,6 +1050,7 @@ impl Editor {
             shown,
             told,
             cancel,
+            copies,
             ..
         } = *running;
         if !self.showing_catalog(&dialog.catalog) {
@@ -1069,6 +1122,12 @@ impl Editor {
             }
             Err(e) => (0, Vec::new(), Some(e)),
         };
+        let on_card = dialog.on_card();
+        let stalled = on_card.then(|| {
+            let reads = lock(&copies);
+            reads.summary().zip(reads.warning())
+        });
+        let stalled = stalled.flatten();
         drop(dialog);
         // Before the message, which a catalog that can't be read would replace.
         match added {
@@ -1094,14 +1153,17 @@ impl Editor {
         if let Some(stopped) = &stopped {
             text.push_str(&format!(" · stopped: {stopped}"));
         }
-        let detail = skipped
-            .iter()
+        let mut detail: Vec<String> = (skipped.iter())
             .map(|(path, why)| format!("Not imported {}: {why}", path.display()))
-            .collect::<Vec<_>>()
-            .join("\n");
+            .collect();
+        if let Some((short, long)) = &stalled {
+            text.push_str(&format!(" · {short}"));
+            detail.push(long.clone());
+        }
+        let detail = detail.join("\n");
         if stopped.is_some() || (imported == 0 && !skipped.is_empty()) {
             self.core.messages.fail_with_detail(text, detail);
-        } else if !skipped.is_empty() {
+        } else if stalled.is_some() || !skipped.is_empty() {
             self.core.messages.warn_with_detail(text, detail);
         } else {
             self.core.messages.done(text);
@@ -1428,6 +1490,10 @@ fn draw(
                 ui.set_width(photos_width);
                 ui.set_height(body);
                 source_section(ui, d, palette, shown);
+                if let Some(warning) = d.card_warning() {
+                    ui.add_space(space::S);
+                    note(ui, warning, palette.warning());
+                }
                 ui.add_space(space::M);
                 let well = ui.available_height() - PREVIEW_HEIGHT - space::L;
                 photos_section(ui, d, palette, shown, well);
@@ -2316,8 +2382,12 @@ impl Editor {
             "Stopping after the photo under way…".to_string()
         } else {
             // The photos shown and the count go together.
+            let waiting = match lock(&r.copies).stuck_on(Instant::now()) {
+                Some((photo, waited)) => format!(" · waiting {} s for {photo}", waited.as_secs()),
+                None => "…".to_string(),
+            };
             format!(
-                "Importing {} of {}…",
+                "Importing {} of {}{waiting}",
                 (r.decided + 1).min(r.photos),
                 plural(r.photos, "photo", "photos")
             )
@@ -2340,6 +2410,16 @@ impl super::FileOps {
             State::Importing(d) => d,
             _ => panic!("Import Photos isn't open"),
         }
+    }
+    /// The source is the card of a drive attached.
+    pub(in crate::app) fn import_from_card(&mut self) {
+        let d = self.importing();
+        let card = d.settings.source.clone().unwrap();
+        d.drives = Some(vec![Drive {
+            name: "Card".into(),
+            mount: card.parent().unwrap().to_path_buf(),
+            card: Some(card),
+        }]);
     }
     pub(in crate::app) fn import_open(&self) -> bool {
         matches!(self.state, State::Importing(_))
@@ -2472,10 +2552,53 @@ mod shots_tests {
     use super::*;
     use crate::app::ui::shots::shot;
 
+    /// The scan's read of `photo` waiting for 12 s, after an earlier one;
+    /// `over` once it was answered.
+    fn stall(d: &Importing, photo: &Path, over: bool) {
+        let mut reads = lock(&d.reads);
+        let now = Instant::now();
+        let ago = |s| now - Duration::from_secs(s);
+        for (read, from, until) in [("a", 90, 90), ("L1051512.DNG", 80, 26)] {
+            let read = photo.with_file_name(read);
+            reads.began(&read, ago(from));
+            reads.ended(&read, ago(until), true);
+        }
+        reads.began(photo, ago(12));
+        if over {
+            reads.ended(photo, now, true);
+        }
+    }
+
+    /// Only a card is said to be faulty, from a folder on it too, and until
+    /// another source is read.
+    #[test]
+    fn a_card_that_stalled_may_be_faulty_and_another_source_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_catalog, mut e, _) = crate::app::testing::editor_with_catalog(&[]).unwrap();
+        let ctx = e.context.clone();
+        reading(&mut e, &ctx, dir.path(), 5, "faulty");
+        let (tx, wake) = (e.core.tx.clone(), e.core.wake.clone());
+        let d = e.file_ops.importing();
+        let warning = d.card_warning().unwrap();
+        assert!(
+            warning.starts_with(
+                "This card stopped answering 2 times, for up to 54 s at or near L1051512.DNG."
+            ),
+            "{warning}"
+        );
+        d.settings.source = Some(dir.path().join("DCIM/105LEICA"));
+        assert!(d.card_warning().is_some());
+        d.settings.source = Some(dir.path().join("photos"));
+        assert_eq!(d.card_warning(), None);
+        d.settings.source = Some(dir.path().join("DCIM"));
+        d.rescan(&tx, &wake);
+        assert_eq!(d.card_warning(), None);
+    }
+
     /// What `progress` and the first `shown` of twelve photos (the last
     /// two suspected duplicates, once `done`) put on screen.
     fn reading(e: &mut Editor, ctx: &egui::Context, dir: &Path, shown: usize, state: &str) {
-        let done = state == "done";
+        let done = matches!(state, "done" | "faulty");
         let card = dir.join("DCIM/105LEICA");
         std::fs::create_dir_all(&card).unwrap();
         let photos = dir.join("photos");
@@ -2515,6 +2638,14 @@ mod shots_tests {
             },
         };
         d.answered = shown;
+        if matches!(state, "stalled" | "faulty") {
+            d.drives = Some(vec![Drive {
+                name: "LEICA Q2".into(),
+                mount: dir.to_path_buf(),
+                card: Some(dir.join("DCIM")),
+            }]);
+            stall(d, &card.join("L1051516.DNG"), state == "faulty");
+        }
         for i in 0..shown {
             let path = card.join(format!("L10515{:02}.DNG", 11 + i));
             std::fs::write(&path, b"a card's photo").unwrap();
@@ -2555,6 +2686,7 @@ mod shots_tests {
             ("import-reading-partway", 5, "reading"),
             ("import-reading-no-answer", 5, "stalled"),
             ("import-read", 12, "done"),
+            ("import-read-faulty-card", 12, "faulty"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().to_path_buf();

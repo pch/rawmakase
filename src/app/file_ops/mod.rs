@@ -254,6 +254,8 @@ pub(in crate::app) struct FileOps {
     /// The open photo, moved before it was fully opened: opened again from
     /// its new file once the catalog is let go.
     reopen: Option<(PhotoId, std::path::PathBuf)>,
+    /// Import Photos' thumbnails still read after it stopped them.
+    stopped: import::Stopped,
     /// Tests stop a run before its worker looks, to see it obeys Stop.
     #[cfg(test)]
     stop_first: bool,
@@ -284,6 +286,10 @@ pub(in crate::app) struct FileOps {
     /// each: a test holds the run there.
     #[cfg(test)]
     import_hold: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+    /// Called as a run begins to read a chunk of a file, within its time.
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    import_reading: Option<Arc<dyn Fn(&Path) + Send + Sync>>,
 }
 
 #[derive(Default)]
@@ -374,6 +380,7 @@ impl Default for FileOps {
             trash: Arc::new(crate::platform::trash::SystemTrash),
             pending_recovery: None,
             reopen: None,
+            stopped: Default::default(),
             #[cfg(test)]
             stop_first: false,
             #[cfg(test)]
@@ -392,6 +399,8 @@ impl Default for FileOps {
             import_panics: false,
             #[cfg(test)]
             import_hold: None,
+            #[cfg(test)]
+            import_reading: None,
         }
     }
 }

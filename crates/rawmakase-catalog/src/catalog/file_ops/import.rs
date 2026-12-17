@@ -482,6 +482,10 @@ pub enum ImportStep {
         /// The photos of the request it decided, those it didn't add included.
         photos: usize,
     },
+    /// A chunk of this file is being read to copy it; `None` once it was
+    /// read. Told for every chunk, so whoever times them sees a source that
+    /// stopped answering, whatever else a photo waits for.
+    Reading(Option<PathBuf>),
 }
 
 /// Runs `request` in `catalog`, as `confirmed` (from [`plan_import`])
@@ -1377,13 +1381,18 @@ pub(super) fn execute_telling(
             });
         }
     };
+    step(ImportStep::Began);
+    let step = std::cell::RefCell::new(step);
+    let reading = |file: Option<&Path>| {
+        (step.borrow_mut())(ImportStep::Reading(file.map(Path::to_path_buf)));
+    };
     let cx = copy::Cx {
         computer: &computer,
         folders: &folders,
         disk,
         trash,
+        reading: &reading,
     };
-    step(ImportStep::Began);
     let mut stopped = None;
     let mut items = ids.iter().zip(&planned.items);
     // From here every error stops the run, never the call: what is
@@ -1412,7 +1421,7 @@ pub(super) fn execute_telling(
             run_item(&cx, catalog, *id, false, cancel)
         })();
         match run {
-            Ok(added) => step(ImportStep::Decided {
+            Ok(added) => (step.borrow_mut())(ImportStep::Decided {
                 added,
                 photos: item.photos.len(),
             }),

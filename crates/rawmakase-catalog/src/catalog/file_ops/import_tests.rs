@@ -1738,7 +1738,9 @@ fn each_photo_can_be_used_as_soon_as_it_is_told_of() -> Result<()> {
                         .unwrap();
                 }
             }
-            steps.push(step);
+            if !matches!(step, ImportStep::Reading(_)) {
+                steps.push(step);
+            }
         },
     )?;
     let (imported, skipped) = ran(outcome);
@@ -1806,7 +1808,7 @@ fn what_a_crash_left_is_told_of_before_the_run_begins() -> Result<()> {
                     Some("recovered")
                 }
                 ImportStep::Began => Some("began"),
-                ImportStep::Decided { .. } => None,
+                ImportStep::Decided { .. } | ImportStep::Reading(_) => None,
             })
             .collect();
         match outcome {

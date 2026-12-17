@@ -900,6 +900,66 @@ fn hold_import(e: &mut Editor, after: usize) -> std::sync::mpsc::Sender<()> {
     release
 }
 
+/// A photo whose read keeps the run waiting is named while it does and at the
+/// end, with that the card may be faulty; the import itself went well.
+#[test]
+fn an_import_held_up_by_its_card_says_so() -> anyhow::Result<()> {
+    let line = held_up(true)?;
+    let Some(line) = line else { return Ok(()) };
+    assert!(
+        line.starts_with("Imported 3 photos into library")
+            && line.contains("the card may be faulty: it didn't answer for")
+            && line.ends_with("s at IMG_2.RAF"),
+        "{line}"
+    );
+    Ok(())
+}
+
+/// What else a photo waits for (the catalog, the drive copied to) isn't the
+/// card's doing.
+#[test]
+fn an_import_held_up_by_something_else_doesnt_blame_the_card() -> anyhow::Result<()> {
+    let line = held_up(false)?;
+    let Some(line) = line else { return Ok(()) };
+    assert_eq!(line, "Imported 3 photos into library");
+    Ok(())
+}
+
+/// The message of an import of three photos from a card, the second held up
+/// for longer than a read may take: in its read (`reading`), or before it.
+fn held_up(reading: bool) -> anyhow::Result<Option<String>> {
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF", "IMG_4.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(None);
+    }
+    e.file_ops.import_from_card();
+    let long = Duration::from_millis(4600);
+    if reading {
+        let once = std::sync::Once::new();
+        e.file_ops.import_reading = Some(Arc::new(move |file| {
+            if file.ends_with("IMG_2.RAF") {
+                once.call_once(|| std::thread::sleep(long));
+            }
+        }));
+    } else {
+        e.file_ops.import_hold = Some(Arc::new(move |decided| {
+            if decided == 1 {
+                std::thread::sleep(long);
+            }
+        }));
+    }
+    e.press_import();
+    let waiting = |e: &mut Editor| {
+        let said = e.import_progress();
+        said.is_some_and(|(text, _)| text.ends_with(" photos · waiting 4 s for IMG_2.RAF"))
+    };
+    let named = frames_until(&mut e, |e| waiting(e) || !e.file_ops.import_running());
+    assert!(named);
+    assert_eq!(e.file_ops.import_running(), reading, "the photo waited for");
+    settle(&mut e);
+    Ok(Some(e.core.messages.line().to_string()))
+}
+
 fn photo_named(e: &Editor, name: &str) -> crate::catalog::Photo {
     let library = e.core.library.as_ref().unwrap();
     let mut photos = library.session.photos().iter();
