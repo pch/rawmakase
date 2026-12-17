@@ -896,3 +896,25 @@ fn a_tally_counts_each_photo_once_per_mask_name() {
     tally.add(&[report(MaskOutcome::Replaced)]);
     assert_eq!(tally.sentences(true), ["Vignette replaced on 2 photos"]);
 }
+
+/// Renaming a mask left out of the scope doesn't reach the targets' mask of
+/// its old name: under its new name, taken in, it goes as a mask of its own.
+#[test]
+fn renaming_a_mask_left_out_leaves_the_targets_one_alone() {
+    let mut sky = mask("Sky", vec![radial(0.5)], 1.);
+    sky.id = id(1);
+    let before = Recipe {
+        masks: vec![sky],
+        ..Default::default()
+    };
+    let mut renamed = before.clone();
+    renamed.masks[0].name = "Clouds".into();
+    let mut scope = masking();
+    scope.masks_mut().set("Sky", false);
+    let step = scope.changed(&before, &renamed);
+    let target = [mask("Sky", vec![radial(0.4)], 0.)];
+    let out = sync(&renamed.masks, &target, &step);
+    assert_eq!(out.recipe.masks[0], target[0]);
+    assert_eq!(names(&out.recipe.masks), ["Sky", "Clouds"]);
+    assert_eq!(outcomes(&out), [("Clouds", MaskOutcome::Added)]);
+}

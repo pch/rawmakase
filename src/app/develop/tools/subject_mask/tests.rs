@@ -881,6 +881,12 @@ fn a_new_masks_result_is_applied_over_masks_added_meanwhile() {
         ),
         (1., 0.5, "Sky")
     );
+    // A second Select Subject is numbered, as a second brush is, so Sync
+    // tells the two apart.
+    assert_eq!(
+        (r.masks[1].name.as_str(), r.masks[2].name.as_str()),
+        ("Subject", "Subject 2")
+    );
 }
 
 #[test]

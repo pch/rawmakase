@@ -53,7 +53,7 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # thumbnails marked while a batch writes them (`LibraryCore::{set_edits_coming,
 # edit_pending}`, `BatchProgress::{with_photos, photos}`), and Sync Scope with
 # masks (`LibraryCore::{set_edits_linked, edit_linked, edits_linked_any,
-# linked_updating, edits_revision, edits_unchanged_since}`,
+# linked_updating}`,
 # `Transfer::nothing_checked`, `SyncResult::masks`,
 # `Session::sync_masks_left_out`, `LIBRARY_PASTE`), which the app reads across
 # the crate boundary.

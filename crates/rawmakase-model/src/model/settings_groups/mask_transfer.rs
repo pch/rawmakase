@@ -134,7 +134,9 @@ impl MaskChoice {
     /// already has (a second copy of one mask). A deleted mask changes
     /// nothing: the other photos keep theirs, as Sync Now leaves them. Nor
     /// does an unnamed mask whose shown name moved up when another was
-    /// deleted. `None` when no mask changed.
+    /// deleted. A mask renamed from a name left out goes whole, as a mask of
+    /// its own, and the targets' mask of the old name stays as it is. `None`
+    /// when no mask changed.
     pub fn changed(&self, before: &[MaskGroup], after: &[MaskGroup]) -> Option<Self> {
         let before_names = masks::display_names(before);
         let after_names = masks::display_names(after);
@@ -161,6 +163,15 @@ impl MaskChoice {
                 },
                 // Equal as saved: at most the name an unnamed mask shows moved.
                 Some(i) if before[i] == *mask => continue,
+                // Renamed from a name left out: the targets' mask of that name
+                // stays as it is, and this one goes as a mask of its own.
+                Some(i) if before_names[i] != *name && !self.includes(&before_names[i]) => {
+                    MaskChange {
+                        whole: true,
+                        renamed_from: None,
+                        added: false,
+                    }
+                }
                 Some(i) => MaskChange {
                     whole: before[i].components != mask.components,
                     renamed_from: (before_names[i] != *name).then(|| before_names[i].clone()),
