@@ -745,6 +745,7 @@ pub(crate) fn metadata(path: &Path) -> Result<Metadata> {
         // As `open` finds it, from the infrared page's tags alone.
         has_infrared: infrared::may_have(prepared.decoder.color_type(), false)
             && infrared::present(path, w, h),
+        grey_file: !prepared.decoder.color_type().has_color(),
         ..rendered_metadata(path, width, height, prepared.linear_scan)
     })
 }
@@ -940,6 +941,7 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
         false => None,
     };
     cancel.check("Opening cancelled")?;
+    let grey_file = !decoder.color_type().has_color();
     let mut image = DynamicImage::from_decoder(decoder).map_err(read_error(path))?;
     image.apply_orientation(orientation);
     // The map: a HEIC's decoded with the image, turned as it is.
@@ -1001,6 +1003,7 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
     };
     let metadata = Metadata {
         has_infrared: infrared.is_some(),
+        grey_file,
         ..rendered_metadata(path, width, height, linear_scan)
     };
     let image = CameraImage {

@@ -190,6 +190,7 @@ rawmakase render photo.dng small.jpg --max-edge 1600 --quality 80
 rawmakase render photo.dng edited.tiff --xmp preset.xmp
 rawmakase render photo.dng edited.tiff --sidecar /settings/photo.xmp
 rawmakase render photo.dng edited.jpg --auto
+rawmakase render scan.dng positive.jpg --negative auto --auto-levels   # a film negative
 rawmakase render photo.dng wide.tiff --color-space prophoto
 rawmakase import-catalog Lightroom.lrcat Photos.rawmakase
 rawmakase fingerprint *.NEF        # decode facts per file as JSON lines, for regression checks
@@ -197,6 +198,8 @@ rawmakase help
 ```
 
 `render` starts where the app would. With `--catalog Photos.rawmakase` it uses the photo's edit in that catalog: its saved edit, else its Lightroom edit, else the raw defaults. A path names the master, not a virtual copy, and a photo the catalog doesn't have is an error. Without a catalog it uses the raw defaults chosen in Preferences. `--recipe` replaces that starting point with a saved RAWmakase preset; `--sidecar` replaces it with a photo's own Lightroom/Camera Raw XMP sidecar over Adobe Default wherever the file is kept (so photo folders can stay read-only and Preferences raw defaults do not apply beneath it; conflicts with `--recipe` and `--catalog`); `--xmp` applies an XMP preset on top of it, so settings the XMP leaves out keep the starting point's values. For a render that depends on nothing saved, pass `--recipe` or `--sidecar`. The catalog's export settings don't apply: the output is what the command line asks for. It needs `--overwrite` to replace an existing file. `--quality 1–100` sets a JPEG's quality, as the Export dialog's slider does (92 without it); a `.jxl` output is lossless unless `--jxl-quality` gives it one. `render-batch --quality` applies to the jobs it writes as JPEG.
+
+`--negative color|bw|auto` converts a film negative, as the Negative panel's Film choice does, and `--auto-levels` measures its levels on the frame, as that panel's Auto does; see [Negative conversion](docs/negative-conversion.md#from-the-command-line). `--auto-levels` is not `--auto`, which is the Basic panel's Auto tone and runs afterwards, on the positive.
 
 `thumbnail` writes the photo's embedded preview (a JPEG, PNG, TIFF or HEIC is decoded instead), turned upright, without developing it. `--size` gives the long edge in pixels, never enlarged; without it the preview keeps its own size. The output's extension picks its format (`.png`, `.jpg`, `.webp`; PNG for any other), and an existing file is replaced. It reads no lens profiles, so a file manager can run it for each file as a thumbnailer (`rawmakase thumbnail --size %s %i %o`).
 

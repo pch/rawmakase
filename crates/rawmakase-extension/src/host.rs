@@ -268,7 +268,10 @@ impl Host {
     /// Reports files a source found complete, in its scope `scope`, for the
     /// app to add to that scope's catalog; answered once they are added.
     /// `report` is [`SourceReport`]'s fields: the folder the files are in, the
-    /// files, and whether the last one added is shown.
+    /// files, whether the last one added is shown, and, for a film scanner,
+    /// the film its photos are negatives of ([`SourceReport::negative`]),
+    /// which the app then converts in a batch after answering
+    /// ([`Reported::converting`]).
     ///
     /// While other work holds the catalog (a folder being added, a batch
     /// edit, another report), the app answers [`ErrorCode::Busy`] at once:

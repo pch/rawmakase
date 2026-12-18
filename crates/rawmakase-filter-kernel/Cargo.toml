@@ -12,7 +12,7 @@ rawmakase-extension-protocol = { path = "../rawmakase-extension-protocol", versi
 rayon.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-wasmtime = { version = "51.0.1", default-features = false, features = ["runtime", "std", "cranelift", "parallel-compilation"] }
+wasmtime = { version = "51.0.2", default-features = false, features = ["runtime", "std", "cranelift", "parallel-compilation"] }
 
 [lints]
 workspace = true

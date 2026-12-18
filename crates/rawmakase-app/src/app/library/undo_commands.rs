@@ -385,6 +385,13 @@ pub enum BatchChange {
     /// on that photo through its own conversion and crop; a photo without one is
     /// left as it is.
     NegativeLevels,
+    /// A photo source's new negatives: the Negative panel's Film choice and then
+    /// its Auto on each photo that has no edit of its own and no conversion; any
+    /// other is left as it is. The film, or `None` for the file's own: black &
+    /// white for a file that says it is monochrome
+    /// ([`Metadata::monochrome`](crate::camera_data::Metadata::monochrome)),
+    /// colour for any other. Nothing is guessed from the picture.
+    ConvertNegative(Option<crate::model::negative::FilmType>),
     /// Auto Sync's: one or more steps of the open photo.
     AutoSync(Box<AutoSyncChange>),
     /// A Develop preset at 100%, as a click in Develop's Presets panel applies it.
@@ -437,6 +444,7 @@ impl BatchChange {
             BatchChange::MatchTotalExposures => "Match Total Exposures".into(),
             BatchChange::AutoSettings => "Auto Settings".into(),
             BatchChange::NegativeLevels => "Auto Negative Levels".into(),
+            BatchChange::ConvertNegative(_) => "Convert Negatives".into(),
             BatchChange::AutoSync(c) => match c.measure {
                 None => "Synchronize Settings".into(),
                 Some(AutoKind::Settings) => "Auto Settings".into(),
@@ -460,6 +468,7 @@ impl BatchChange {
                 Step::new("White Balance", "Auto")
             }
             BatchChange::NegativeLevels => Step::new("Negative", "Auto"),
+            BatchChange::ConvertNegative(_) => Step::new("Negative", "Convert"),
             BatchChange::AutoSync(c) if c.measure == Some(AutoKind::Negative) => {
                 Step::new("Negative", "Auto")
             }
@@ -483,7 +492,9 @@ impl BatchChange {
     /// full-size decode at a time.
     pub(super) fn measures_photo(&self) -> bool {
         match self {
-            BatchChange::AutoSettings | BatchChange::NegativeLevels => true,
+            BatchChange::AutoSettings
+            | BatchChange::NegativeLevels
+            | BatchChange::ConvertNegative(_) => true,
             BatchChange::AutoSync(c) => c.measure.is_some(),
             BatchChange::Preset(p) => p.preset.measures_photo(),
             _ => false,

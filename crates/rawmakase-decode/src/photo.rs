@@ -723,9 +723,10 @@ mod tests {
         }
     }
 
-    /// A RAW has no infrared plane, even a DNG SilverFast wrote: its infrared isn't
-    /// known to be a page of its own, and a DNG's grey or masked pages are pictures
-    /// and transparency.
+    /// A DNG SilverFast wrote has no infrared plane: its infrared isn't known to be
+    /// a page of its own, and a DNG's grey or masked pages are pictures and
+    /// transparency. Only RAWmakase Scanner's marked page is one
+    /// (`a_scanners_dng_develops_with_its_infrared_plane`).
     #[test]
     fn a_dng_from_silverfast_has_no_infrared_plane() {
         use rawmakase_model::camera_data::Decode;
@@ -749,6 +750,249 @@ mod tests {
             .unwrap();
         assert!(!image.metadata.has_infrared);
         assert!(image.infrared.plane().is_none());
+    }
+
+    /// A scan as RAWmakase Scanner writes it: [`linear_rgb_dng_with`] naming the
+    /// scanner as its `Software`, with the tags `extra` too, and its infrared page
+    /// of `infrared` (the size of the stored image, `width` × `height`) chained
+    /// after it when there is one.
+    fn scanner_dng(
+        width: u32,
+        height: u32,
+        samples: &[u16],
+        mut extra: Vec<(u16, u16, u32, Vec<u8>)>,
+        infrared: Option<&[u16]>,
+    ) -> (tempfile::TempDir, std::path::PathBuf) {
+        let scanner = b"RAWmakase Scanner\0".to_vec();
+        extra.push((305, 2, scanner.len() as u32, scanner.clone()));
+        let (dir, path) = linear_rgb_dng_with(width, height, samples, extra, "scan.dng");
+        let Some(infrared) = infrared else {
+            return (dir, path);
+        };
+        let short = |v: u16| v.to_le_bytes().to_vec();
+        let long = |v: u32| v.to_le_bytes().to_vec();
+        let mut f = std::fs::read(&path).unwrap();
+        // The first directory's link to the next, which the page becomes.
+        let link = 8 + 2 + 12 * u16::from_le_bytes([f[8], f[9]]) as usize;
+        f.resize(f.len() + f.len() % 2, 0);
+        let strip_at = f.len() as u32;
+        f.extend(infrared.iter().flat_map(|v| v.to_le_bytes()));
+        let description_at = f.len() as u32;
+        f.extend(b"Infrared\0\0");
+        let software_at = f.len() as u32;
+        f.extend(&scanner);
+        f.resize(f.len() + f.len() % 2, 0);
+        let at = f.len() as u32;
+        f[link..link + 4].copy_from_slice(&long(at));
+        let entries: [(u16, u16, u32, Vec<u8>); 11] = [
+            (254, 4, 1, long(0x8000_0000)),
+            (256, 4, 1, long(width)),
+            (257, 4, 1, long(height)),
+            (258, 3, 1, short(16)),
+            (259, 3, 1, short(1)),
+            (262, 3, 1, short(1)),
+            (270, 2, 9, long(description_at)),
+            (273, 4, 1, long(strip_at)),
+            (278, 4, 1, long(height)),
+            (279, 4, 1, long(infrared.len() as u32 * 2)),
+            (305, 2, scanner.len() as u32, long(software_at)),
+        ];
+        f.extend(short(entries.len() as u16));
+        for (tag, kind, count, value) in entries {
+            f.extend(short(tag));
+            f.extend(short(kind));
+            f.extend(long(count));
+            f.extend(value.iter().copied().chain([0; 4]).take(4));
+        }
+        f.extend([0; 4]);
+        std::fs::write(&path, f).unwrap();
+        (dir, path)
+    }
+
+    /// A scan RAWmakase Scanner wrote as a DNG with an infrared page develops with
+    /// that page as its infrared plane, sample for sample, in either mode while it
+    /// develops at full size; its header alone says it has one, and its colour is
+    /// the same scan's without the page. Developed at half size it has no plane:
+    /// none is resampled onto another grid.
+    #[test]
+    fn a_scanners_dng_develops_with_its_infrared_plane() {
+        use rawmakase_model::camera_data::Decode;
+        let (w, h) = (5u32, 3u32);
+        let rgb: Vec<u16> = (0..w * h * 3).map(|i| (300 + i * 97) as u16).collect();
+        let infrared: Vec<u16> = (0..w * h).map(|i| 60000 - 11 * i as u16).collect();
+        let (_dir, scan) = scanner_dng(w, h, &rgb, Vec::new(), Some(&infrared));
+        let (_plain_dir, plain) = scanner_dng(w, h, &rgb, Vec::new(), None);
+        let lenses = crate::photo::LensProfiles::none();
+        let open = |path: &std::path::Path| match super::open_source(path, &lenses, Cancel::NEVER)
+            .unwrap()
+        {
+            super::Opened::Raw(raw) => raw,
+            super::Opened::Rendered(_) => panic!("opened as a rendered file"),
+        };
+        assert!(open(&scan).metadata.has_infrared);
+        assert!(
+            crate::raw::Raw::open_header(&scan)
+                .unwrap()
+                .metadata
+                .has_infrared
+        );
+        assert!(!open(&plain).metadata.has_infrared);
+        let without = open(&plain)
+            .develop(Decode::Full(Default::default()), Cancel::NEVER)
+            .unwrap();
+        assert!(without.infrared.plane().is_none());
+        for decode in [Decode::Full(Default::default()), Decode::Half] {
+            let image = open(&scan).develop(decode, Cancel::NEVER).unwrap();
+            assert!(image.metadata.has_infrared);
+            let plane = image.infrared.plane().expect("a plane");
+            assert_eq!((plane.width(), plane.height()), (w, h));
+            assert_eq!(plane.samples(), &infrared[..]);
+            assert_eq!(image.pixels[..], without.pixels[..]);
+        }
+        let half = open(&scan)
+            .develop_halving(Decode::Half, 0, Cancel::NEVER)
+            .unwrap();
+        assert_eq!((half.width, half.height), (3, 2));
+        assert!(half.infrared.plane().is_none());
+        assert!(!half.metadata.has_infrared);
+    }
+
+    /// The plane covers what the scan develops: of a scan with an active area, the
+    /// page's samples inside it.
+    #[test]
+    fn a_scanners_infrared_plane_is_its_active_areas() {
+        use rawmakase_model::camera_data::Decode;
+        let (w, h) = (5u32, 4u32);
+        let rgb: Vec<u16> = (0..w * h * 3).map(|i| (300 + i * 53) as u16).collect();
+        let infrared: Vec<u16> = (0..w * h).map(|i| 1000 + i as u16).collect();
+        // ActiveArea: top, left, bottom, right.
+        let active: Vec<u8> = [1u32, 1, 3, 4]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let (_dir, scan) = scanner_dng(w, h, &rgb, vec![(50829, 4, 4, active)], Some(&infrared));
+        let image = super::open(&scan, &crate::photo::LensProfiles::none())
+            .unwrap()
+            .develop(Decode::Full(Default::default()), Cancel::NEVER)
+            .unwrap();
+        assert_eq!((image.width, image.height), (3, 2));
+        let plane = image.infrared.plane().expect("a plane");
+        assert_eq!((plane.width(), plane.height()), (3, 2));
+        assert_eq!(plane.samples(), &[1006, 1007, 1008, 1011, 1012, 1013]);
+    }
+
+    /// The decode cache keeps a photo's pixels alone, so a scan with an infrared
+    /// plane is neither stored nor read from it: shown twice, it has its plane both
+    /// times, and a prefetch decodes nothing it couldn't keep.
+    #[test]
+    fn a_scan_with_an_infrared_plane_is_never_the_decode_caches() {
+        use crate::decode::{DecodePolicy, FullSize};
+        let (w, h) = (5u32, 3u32);
+        let rgb: Vec<u16> = (0..w * h * 3).map(|i| (300 + i * 97) as u16).collect();
+        let infrared: Vec<u16> = (0..w * h).map(|i| 60000 - i as u16).collect();
+        let (_dir, scan) = scanner_dng(w, h, &rgb, Vec::new(), Some(&infrared));
+        let (_plain_dir, plain) = scanner_dng(w, h, &rgb, Vec::new(), None);
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache =
+            crate::decode_cache::DecodeCache::new(cache_dir.path().to_path_buf(), u64::MAX, "test");
+        let lenses = crate::photo::LensProfiles::none();
+        let full = FullSize::with_cache(&scan, Default::default(), cache.clone());
+        for _ in 0..2 {
+            let shown = full
+                .get(
+                    || super::open(&scan, &lenses),
+                    DecodePolicy::Show,
+                    Cancel::NEVER,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                shown.infrared.plane().expect("a plane").samples(),
+                &infrared[..]
+            );
+            let recovered = shown.recovered.get().expect("recovered when shown");
+            assert!(recovered.infrared.plane().is_some());
+            assert!(!full.is_cached());
+        }
+        let raw = super::open(&scan, &lenses).unwrap();
+        let kept = full.recovered(raw, true, Cancel::NEVER).unwrap();
+        assert!(kept.infrared.plane().is_some());
+        assert!(!full.is_cached());
+        assert!(
+            full.get(
+                || super::open(&scan, &lenses),
+                DecodePolicy::Prefetch,
+                Cancel::NEVER
+            )
+            .unwrap()
+            .is_none()
+        );
+        // The same scan without the page is cached as any photo is.
+        let full = FullSize::with_cache(&plain, Default::default(), cache);
+        full.get(
+            || super::open(&plain, &lenses),
+            DecodePolicy::Show,
+            Cancel::NEVER,
+        )
+        .unwrap();
+        assert!(full.is_cached());
+    }
+
+    /// Infrared Dust Removal heals a scanner's DNG as it heals a scan opened as a
+    /// rendered file: a speck the plane shows is dark in the render with the
+    /// removal off and healed with it on, and the same scan without the page
+    /// renders the same either way.
+    #[test]
+    fn infrared_dust_removal_heals_a_scanners_dng() {
+        use rawmakase_model::camera_data::Decode;
+        use rawmakase_model::model::recipe::Recipe;
+        let (w, h) = (200u32, 160u32);
+        let speck = |x: u32, y: u32| (x as i32 - 100).pow(2) + (y as i32 - 80).pow(2) <= 9;
+        let mut rgb = Vec::new();
+        let mut infrared = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let v = 1200 + 4 * x + 2 * y;
+                let v = if speck(x, y) { v / 4 } else { v } as u16;
+                rgb.extend([v, v, v]);
+                infrared.push(if speck(x, y) { 6000 } else { 40000 });
+            }
+        }
+        let lenses = crate::photo::LensProfiles::none();
+        let renders = |infrared: Option<&[u16]>| {
+            let (_dir, scan) = scanner_dng(w, h, &rgb, Vec::new(), infrared);
+            let image = super::open(&scan, &lenses)
+                .unwrap()
+                .develop(Decode::Full(Default::default()), Cancel::NEVER)
+                .unwrap();
+            let off = Recipe::with_profiles(&image.metadata, &[]);
+            let mut on = off.clone();
+            on.infrared_dust.enabled = true;
+            [off, on].map(|r| {
+                rawmakase_engine::develop::render(&image, &r.checked().unwrap(), 0, Cancel::NEVER)
+                    .unwrap()
+            })
+        };
+        let [off, on] = renders(Some(&infrared));
+        assert_eq!((off.width, off.height), (w, h));
+        let at = |x: u32, y: u32| (y * w + x) as usize;
+        let luma = |p: &[f32; 3]| p[0] + p[1] + p[2];
+        let (dusty, healed, beside) = (
+            luma(&off.pixels[at(100, 80)]),
+            luma(&on.pixels[at(100, 80)]),
+            luma(&on.pixels[at(110, 80)]),
+        );
+        assert!(
+            dusty * 1.5 < beside,
+            "the speck doesn't show: {dusty} beside {beside}"
+        );
+        assert!(
+            (healed - beside).abs() * 10. < beside,
+            "not healed: {healed} beside {beside}"
+        );
+        assert_eq!(off.pixels[at(20, 20)], on.pixels[at(20, 20)]);
+        let [off, on] = renders(None);
+        assert_eq!(off.pixels, on.pixels, "healed without a plane");
     }
 
     /// An image that is not a mosaic develops at full size in the reduced mode
@@ -1321,6 +1565,34 @@ mod tests {
                 path.display()
             );
             assert_eq!(meta.has_infrared, infrared, "{}", path.display());
+        }
+    }
+
+    /// A rendered file of one grey sample a pixel is a grey file, with
+    /// transparency too, to the header-only metadata as to an open; a grey
+    /// picture stored as RGB is not.
+    #[test]
+    fn a_file_of_one_grey_sample_a_pixel_is_a_grey_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let grey = image::ImageBuffer::<image::Luma<u16>, _>::from_fn(4, 2, |x, y| {
+            image::Luma([8000 * (y * 4 + x) as u16])
+        });
+        let grey = image::DynamicImage::from(grey);
+        let lenses = crate::photo::LensProfiles::none();
+        for (name, image, is_grey) in [
+            ("grey.tif", grey.clone(), true),
+            ("grey.png", grey.clone(), true),
+            ("grey.jpg", grey.to_luma8().into(), true),
+            ("alpha.png", grey.to_luma_alpha16().into(), true),
+            ("rgb.tif", grey.to_rgb16().into(), false),
+            ("rgb.png", grey.to_rgb8().into(), false),
+        ] {
+            let path = dir.path().join(name);
+            image.save(&path).unwrap();
+            let opened = super::open_source(&path, &lenses, Cancel::NEVER).unwrap();
+            assert_eq!(opened.metadata().grey_file, is_grey, "{name}");
+            let header = super::source_metadata(&path, &lenses).unwrap();
+            assert_eq!(header.grey_file, is_grey, "{name}");
         }
     }
 

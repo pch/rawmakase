@@ -313,6 +313,32 @@ mod tests {
         assert!(parsed.is_err(), "rawmakase-cli must not accept --catalog");
     }
 
+    /// `--negative` takes auto, color or bw and nothing else; `--auto-levels` is
+    /// a switch of its own beside `--auto`, and both are off unless given.
+    #[test]
+    fn render_parses_the_negative_options() {
+        use rawmakase_cli::render_command::NegativeArg;
+        let render = |args: &[&str]| {
+            let all = ["rawmakase-cli", "render", "scan.dng", "positive.jpg"]
+                .into_iter()
+                .chain(args.iter().copied());
+            Args::try_parse_from(all).map(|parsed| match parsed.command {
+                Command::Render(render) => render,
+                _ => panic!("expected Render command"),
+            })
+        };
+        let plain = render(&[]).unwrap();
+        assert_eq!((plain.negative, plain.auto_levels), (None, false));
+        let asked = render(&["--negative", "auto", "--auto-levels"]).unwrap();
+        assert_eq!(asked.negative, Some(NegativeArg::Auto));
+        assert!(asked.auto_levels && !asked.auto);
+        for (word, film) in [("color", NegativeArg::Color), ("bw", NegativeArg::Bw)] {
+            assert_eq!(render(&["--negative", word]).unwrap().negative, Some(film));
+        }
+        assert!(render(&["--negative", "slide"]).is_err());
+        assert!(render(&["--negative"]).is_err());
+    }
+
     #[test]
     fn render_parses_file_options() {
         let parsed = Args::try_parse_from([

@@ -268,6 +268,25 @@ pub fn transparency(info: &RawInfo, bytes: &[u8], cancel: Cancel<'_>) -> Result<
     }
 }
 
+/// Whether the file `info` was read from is a film scan with an infrared page
+/// [`infrared`] reads: known from its header alone.
+pub fn has_infrared(info: &RawInfo) -> bool {
+    matches!(&info.plan, variant::Plan::Dng(plan) if plan.infrared.is_some())
+}
+
+/// A film scan's infrared samples, 16 bits each, 0 for no infrared through
+/// the film, row by row at the stored size of [`decode`]'s sensor data
+/// (`width` × `height` of [`Sensor`]): the page RAWmakase Scanner writes
+/// beside a DNG's linear RGB, marked as its own (`NewSubFileType`
+/// 0x80000000, `ImageDescription` "Infrared", `Software` "RAWmakase Scanner"
+/// on it and on the first directory). `None` for a file without one.
+pub fn infrared(info: &RawInfo, bytes: &[u8], cancel: Cancel<'_>) -> Result<Option<Vec<u16>>> {
+    match &info.plan {
+        variant::Plan::Dng(plan) => container::dng::infrared(plan, bytes, cancel),
+        _ => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
