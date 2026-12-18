@@ -419,21 +419,56 @@ impl AppCore {
         }
         self.finish_gesture_core();
         self.poll_autosave_core();
+        // If an already-in-flight save fails for the first time while draining,
+        // retry it once within the original `until` deadline (matching pre-queue
+        // behavior), without retrying a job that already failed its retry here.
+        let open_already_in_flight = matches!(
+            *self.document.edit.save_state(),
+            rawmakase_editing::save_state::SaveState::Saving {
+                ticket,
+                changed: None,
+            } if self.autosave.has_in_flight_ticket(ticket)
+        );
+        let mut submitted_open = !open_already_in_flight;
         if !self.enqueue_open_save() {
             return Flushed::Failed;
         }
-        let failed_submitted = self.submit_all_failed_autosaves();
-        while self.autosave.busy() {
-            match self.autosave.wait_until(until) {
-                Some(finished) => self.background_saved_core(finished),
-                None => return Flushed::Late,
+        let had_initial_failed = self.autosave.has_failed();
+        let mut failed_submitted = self.submit_all_failed_autosaves();
+        let mut retried_departed = had_initial_failed;
+        loop {
+            while self.autosave.busy() {
+                match self.autosave.wait_until(until) {
+                    Some(finished) => self.background_saved_core(finished),
+                    None => return Flushed::Late,
+                }
+            }
+            let open_unsaved =
+                self.save_target_core().is_some() && self.document.edit.save_state().needs_save();
+            let mut resubmitted = false;
+            if Instant::now() < until {
+                if open_unsaved && !submitted_open {
+                    submitted_open = true;
+                    if !self.enqueue_open_save() {
+                        return Flushed::Failed;
+                    }
+                    resubmitted = true;
+                }
+                if self.autosave.has_failed() && !retried_departed && failed_submitted {
+                    retried_departed = true;
+                    if !self.submit_all_failed_autosaves() {
+                        failed_submitted = false;
+                    } else {
+                        resubmitted = true;
+                    }
+                }
+            }
+            if !resubmitted {
+                if !failed_submitted || open_unsaved || self.autosave.has_failed() {
+                    return Flushed::Failed;
+                }
+                return Flushed::Saved;
             }
         }
-        let open_unsaved =
-            self.save_target_core().is_some() && self.document.edit.save_state().needs_save();
-        if !failed_submitted || open_unsaved || self.autosave.has_failed() {
-            return Flushed::Failed;
-        }
-        Flushed::Saved
     }
 }

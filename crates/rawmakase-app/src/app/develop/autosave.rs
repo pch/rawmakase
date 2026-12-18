@@ -188,6 +188,11 @@ impl Autosave {
 
     fn submit_inner(&mut self, job: Arc<Job>, attempts: u32, wake: &Wake) -> Result<(), Arc<Job>> {
         if matches!(self.saver, Saver::Stopped) {
+            if !self.in_flight.is_empty() {
+                // Entries from a lost worker remain; the caller must drain
+                // them before a new worker's completions share the FIFO queue.
+                return Err(job);
+            }
             let (jobs, rx) = mpsc::channel();
             let (tx, completions) = mpsc::channel();
             let wake = wake.clone();
@@ -312,15 +317,28 @@ impl Autosave {
     }
 
     /// Abandons any in-flight saves and removes any failed save retained for
-    /// `(catalog, photo)`. Abandoned in-flight entries stay in the queue so
-    /// channel framing remains aligned, but no longer block or report results.
-    pub(crate) fn discard_for(&mut self, catalog: &CatalogLocation, photo: PhotoId) {
-        self.failed.remove(&(catalog.clone(), photo));
+    /// `(catalog, photo)`, returning the discarded job's RAW path (if any) so
+    /// callers can retire its photo-specific save-failure banner. Abandoned
+    /// in-flight entries stay in the queue so channel framing remains aligned,
+    /// but no longer block or report results.
+    pub(crate) fn discard_for(
+        &mut self,
+        catalog: &CatalogLocation,
+        photo: PhotoId,
+    ) -> Option<PathBuf> {
+        let mut raw = self
+            .failed
+            .remove(&(catalog.clone(), photo))
+            .map(|failed| failed.job.to.raw.clone());
         for entry in &mut self.in_flight {
             if entry.job.to.catalog == *catalog && entry.job.to.photo == photo {
+                if raw.is_none() {
+                    raw = Some(entry.job.to.raw.clone());
+                }
                 entry.abandoned = true;
             }
         }
+        raw
     }
 
     /// Takes failed saves in `catalog` whose retry delay has elapsed at `now`
@@ -754,6 +772,56 @@ mod tests {
             Some(Completion::WorkerLost)
         ));
         assert!(!autosave.busy());
+    }
+
+    #[test]
+    fn lost_worker_with_abandoned_tail_drains_before_new_worker_starts() {
+        let (jobs, _) = mpsc::channel();
+        let (_, completions) = mpsc::channel();
+        let mut autosave = Autosave {
+            saver: Saver::Running(Worker {
+                jobs,
+                completions,
+                thread: None,
+            }),
+            in_flight: VecDeque::from([
+                InFlight {
+                    job: Arc::new(job(PhotoId(1))),
+                    attempts: 0,
+                    abandoned: false,
+                },
+                InFlight {
+                    job: Arc::new(job(PhotoId(2))),
+                    attempts: 0,
+                    abandoned: true,
+                },
+            ]),
+            failed: HashMap::new(),
+            write: panics_on_photo_one(),
+        };
+        let first = autosave.poll().expect("first lost job");
+        assert_eq!(first.job.to.photo, PhotoId(1));
+        assert!(matches!(first.completion, Completion::WorkerLost));
+        assert!(matches!(autosave.saver, Saver::Stopped));
+        assert!(!autosave.busy(), "only the abandoned entry remains");
+
+        // Submitting before draining the abandoned tail must be refused so the
+        // new worker's completion cannot be mispaired with the abandoned entry.
+        let ctx = crate::app::shell::host::noop_wake();
+        let rejected = autosave
+            .submit(job(PhotoId(3)), &ctx)
+            .expect_err("must drain leftover abandoned entry before spawning replacement worker");
+
+        let second = autosave.poll().expect("abandoned lost job");
+        assert_eq!(second.job.to.photo, PhotoId(2));
+        assert!(second.abandoned);
+        assert!(matches!(second.completion, Completion::WorkerLost));
+
+        // Once drained, submitting starts a fresh worker and returns PhotoId(3)'s completion.
+        assert!(autosave.submit(*rejected, &ctx).is_ok());
+        let saved = finish(&mut autosave);
+        assert_eq!(saved.job.to.photo, PhotoId(3));
+        assert!(matches!(saved.completion, Completion::Saved(_)));
     }
 
     #[test]

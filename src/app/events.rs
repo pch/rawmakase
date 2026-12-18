@@ -898,6 +898,7 @@ impl Editor {
                     while self.core.autosave.busy() && self.core.wait_autosave_until(until) {}
                     self.drain_settled_autosaves();
                     self.deferred_left_photos.clear();
+                    self.deferred_reference = false;
                     // A folder chosen for removal belongs to the catalog left.
                     if matches!(self.modal, Some(crate::app::Modal::RemoveFolder(_))) {
                         self.modal = None;
@@ -1222,9 +1223,6 @@ impl Editor {
                 pending_reopen = Some((photo, job, failed));
             } else {
                 self.core.discard_autosave_for(photo);
-                if !self.core.autosave.has_failed() {
-                    self.core.messages.settle(Topic::Save);
-                }
                 let name = job
                     .to
                     .raw

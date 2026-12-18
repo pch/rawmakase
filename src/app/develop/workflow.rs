@@ -387,26 +387,35 @@ impl Editor {
     /// reloads for every background autosave that has now settled on disk.
     pub(in crate::app) fn drain_settled_autosaves(&mut self) {
         let settled = self.core.take_settled_autosaves();
-        if settled.is_empty() {
-            return;
+        if !settled.is_empty() {
+            let open_catalog = self
+                .core
+                .library
+                .as_ref()
+                .map(|l| l.session.catalog().location().clone());
+            for (catalog, photo) in settled {
+                if open_catalog.as_ref() != Some(&catalog) {
+                    continue;
+                }
+                if let Some(deferred) = self.deferred_left_photos.remove(&(catalog, photo))
+                    && self.core.document.catalog_photo != Some(photo)
+                {
+                    self.finish_deferred_left_photo(photo, deferred);
+                }
+                if self.reference.photo == Some(photo)
+                    && self.core.document.catalog_photo != Some(photo)
+                {
+                    self.load_reference();
+                }
+            }
         }
-        let open_catalog = self
-            .core
-            .library
-            .as_ref()
-            .map(|l| l.session.catalog().location().clone());
-        for (catalog, photo) in settled {
-            if open_catalog.as_ref() != Some(&catalog) {
-                continue;
-            }
-            if let Some(deferred) = self.deferred_left_photos.remove(&(catalog, photo))
-                && self.core.document.catalog_photo != Some(photo)
-            {
-                self.finish_deferred_left_photo(photo, deferred);
-            }
-            if self.reference.photo == Some(photo)
-                && self.core.document.catalog_photo != Some(photo)
-            {
+        if self.deferred_reference {
+            let still_in_flight = self
+                .reference
+                .photo
+                .is_some_and(|id| matches!(self.core.unsaved_autosave_for(id), Some((_, None))));
+            if !still_in_flight {
+                self.deferred_reference = false;
                 self.load_reference();
             }
         }

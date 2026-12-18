@@ -180,14 +180,23 @@ impl AppCore {
 
     /// Abandons any in-flight autosaves and removes any failed-retained autosave
     /// for `photo` in the open catalog (when reopening adopts a retained failure,
-    /// when the file on disk was replaced, or when the photo was removed).
+    /// when the file on disk was replaced, or when the photo was removed),
+    /// retiring that photo's save-failure banner without hiding other photos'
+    /// unresolved failures.
     pub fn discard_autosave_for(&mut self, photo: PhotoId) {
         if let Some(catalog) = self
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
         {
-            self.autosave.discard_for(&catalog, photo);
+            if let Some(raw) = self.autosave.discard_for(&catalog, photo) {
+                let prefix = format!("Edits not saved for {}:", file_label(&raw));
+                self.messages
+                    .settle_matching(Topic::Save, |text| text.starts_with(&prefix));
+            }
+            if !self.autosave.has_failed() && !self.document.edit.save_state().needs_save() {
+                self.messages.settle(Topic::Save);
+            }
         }
     }
 
@@ -205,10 +214,15 @@ impl AppCore {
         }
     }
 
-    /// Waits for every in-flight or queued autosave to finish and applies each
-    /// completion in order.
+    /// Waits for every live (non-abandoned) in-flight or queued autosave to
+    /// finish and applies each completion in order. Abandoned-only tails do
+    /// not block strict barriers.
     pub fn drain_autosave_blocking(&mut self) {
-        while let Some(finished) = self.autosave.wait() {
+        self.poll_autosave_core();
+        while self.autosave.busy() {
+            let Some(finished) = self.autosave.wait() else {
+                break;
+            };
             self.background_saved_core(finished);
         }
     }
@@ -474,6 +488,7 @@ impl AppCore {
         self.poll_autosave_core();
         let mut submit_failed = false;
         let can_write = !self.activity.holds_catalog_writes()
+            && !self.activity.is_changing_folder()
             && !self.library.as_ref().is_some_and(|l| l.rereading());
         if can_write {
             if let Some(catalog) = self

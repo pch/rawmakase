@@ -123,6 +123,9 @@ pub(crate) struct Editor {
         (crate::catalog::CatalogLocation, crate::catalog::PhotoId),
         DeferredLeftPhoto,
     >,
+    /// Reference View load was deferred because the reference photo had a
+    /// background autosave in flight; re-triggered once that save finishes.
+    pub(in crate::app) deferred_reference: bool,
     /// A test editor's own empty models folder, kept for the editor's life and
     /// handed to `core.ai_denoise_model`, so a test neither sees nor changes this
     /// computer's installed model.
@@ -668,6 +671,7 @@ impl Editor {
             open_rollback: None,
             pending_step: None,
             deferred_left_photos: Default::default(),
+            deferred_reference: false,
             egui_views: Default::default(),
             preset_thumbnail_textures:
                 crate::app::presets::thumbnail_textures::ThumbnailTextures::new(

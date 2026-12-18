@@ -506,9 +506,16 @@ impl Editor {
             }
         }
         let had_skipped = !skipped.is_empty();
-        for name in skipped {
+        if skipped.len() == 1 {
             self.core.messages.note(format!(
-                "Auto Sync: {name} not changed: its earlier edit is not saved yet"
+                "Auto Sync: {} not changed: its earlier edit is not saved yet",
+                skipped[0]
+            ));
+        } else if !skipped.is_empty() {
+            self.core.messages.note(format!(
+                "Auto Sync: {} photos not changed: earlier edits not saved yet ({})",
+                skipped.len(),
+                skipped.join(", ")
             ));
         }
         if targets.is_empty() {

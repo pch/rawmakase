@@ -822,17 +822,176 @@ fn reopening_replaced_photo_with_in_flight_autosave_warns_and_abandons_it() -> a
     assert!(!editor.core.autosave.has_failed());
 
     // Even if the user leaves A again before the obsolete worker job completes,
-    // letting the worker finish must neither retain a failure nor overwrite A.
+    // a strict flush must NOT block on the abandoned-only queue (gate still
+    // closed), and letting the worker finish later must neither retain a
+    // failure nor overwrite A.
+    let b_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(b)
+        .unwrap()
+        .path
+        .clone();
     editor.develop_catalog_photo(b);
+    assert!(
+        editor.flush(),
+        "strict flush must not block on an abandoned-only stalled autosave"
+    );
+    // Queue a live edit on B behind the abandoned job, release the gate, and
+    // verify the live job saves while the abandoned job is ignored cleanly.
+    editor.core.document.opened_at(b_path.clone());
+    let before_b = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.25;
+    editor.commit_edit(before_b, None);
+    assert!(editor.core.enqueue_open_save());
     {
         let (lock, cvar) = &*gate;
         *lock.lock().unwrap() = true;
         cvar.notify_all();
     }
-    editor.core.drain_autosave_blocking();
-    assert!(!editor.core.autosave.has_failed());
     assert!(editor.flush());
+    assert!(!editor.core.autosave.has_failed());
     let catalog = editor.core.library.as_ref().unwrap().session.catalog();
     assert!(catalog.load_edit(a, &a_path)?.is_none());
+    assert_eq!(
+        catalog.load_edit(b, &b_path)?.unwrap().recipe.exposure,
+        0.25
+    );
+    Ok(())
+}
+
+/// While a folder change (Folder Sync or Relink) is running, due retries for
+/// departed failed saves must not be submitted under their old paths, so
+/// catalog reconciliation can update their paths once the change finishes.
+#[test]
+fn folder_change_blocks_departed_autosave_retries_until_reconciled() -> anyhow::Result<()> {
+    let (_d, mut editor, ids) = crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF"])?;
+    let ctx = editor.context.clone();
+    let (a, b) = (ids[0], ids[1]);
+    let a_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(a)
+        .unwrap()
+        .path
+        .clone();
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(a);
+    editor.core.document.opened_at(a_path.clone());
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.5;
+    editor.commit_edit(before, None);
+
+    // Fail A's departed save by moving its file away.
+    let moved_path = a_path.with_file_name("a_moved.RAF");
+    std::fs::rename(&a_path, &moved_path)?;
+    editor.develop_catalog_photo(b);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.autosave.busy() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.autosave(&ctx);
+    }
+    assert!(editor.core.autosave.has_failed());
+
+    // Simulate a running folder change and advance past the backoff delay:
+    // `autosave_at` must leave A in `failed` rather than submitting it in flight.
+    assert!(editor.core.activity.begin_folder_change());
+    let future = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    editor.autosave_at(future);
+    assert!(
+        !editor.core.autosave.busy(),
+        "departed retry must not start while ChangingFolder is active"
+    );
+    assert!(editor.core.autosave.has_failed());
+    editor.core.activity.finish_dialog();
+    Ok(())
+}
+
+/// Discarding one photo's retained failed save clears its own Save banner
+/// without hiding another photo's unresolved failure banner.
+#[test]
+fn discarding_one_failed_photo_retires_only_its_save_banner() -> anyhow::Result<()> {
+    let (_d, mut editor, ids) =
+        crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
+    let ctx = editor.context.clone();
+    let (a, b, c) = (ids[0], ids[1], ids[2]);
+    let a_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(a)
+        .unwrap()
+        .path
+        .clone();
+    let b_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(b)
+        .unwrap()
+        .path
+        .clone();
+
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(a);
+    editor.core.document.opened_at(a_path.clone());
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.3;
+    editor.commit_edit(before, None);
+    std::fs::remove_file(&a_path)?;
+    editor.develop_catalog_photo(b);
+
+    editor.core.document.opened_at(b_path.clone());
+    let before_b = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.4;
+    editor.commit_edit(before_b, None);
+    std::fs::remove_file(&b_path)?;
+    editor.develop_catalog_photo(c);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.autosave.busy() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.autosave(&ctx);
+    }
+    assert!(
+        editor
+            .core
+            .messages
+            .has_entry_with("Edits not saved for a.RAF:")
+    );
+    assert!(
+        editor
+            .core
+            .messages
+            .has_entry_with("Edits not saved for b.RAF:")
+    );
+
+    editor.core.discard_autosave_for(a);
+    assert!(
+        !editor
+            .core
+            .messages
+            .has_entry_with("Edits not saved for a.RAF:")
+    );
+    assert!(
+        editor
+            .core
+            .messages
+            .has_entry_with("Edits not saved for b.RAF:")
+    );
+
+    editor.core.discard_autosave_for(b);
+    assert!(
+        !editor
+            .core
+            .messages
+            .has_entry_with("Edits not saved for b.RAF:")
+    );
     Ok(())
 }
