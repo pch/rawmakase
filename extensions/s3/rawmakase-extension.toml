@@ -1,0 +1,347 @@
+# Bundled with RAWmakase: the app compiles this manifest in, finds the program
+# beside its executable and starts it for an export sent to it. The version
+# follows the app's, as the program's own does (a test compares them).
+[extension]
+id = "rawmakase.s3"
+name = "S3 Upload"
+version = "0.13.1"
+rawmakase = "*"
+api = 6
+authors = ["RAWmakase"]
+license = "MIT"
+repository = "https://github.com/pch/rawmakase"
+description = "Send exports to S3-compatible storage: Amazon S3, Cloudflare R2, Backblaze B2, MinIO and others."
+
+[access]
+network = true
+files = "any"
+
+[program]
+path = "rawmakase-s3-upload"
+start = "on-demand"
+
+# Four targets, each a name, a bucket and its key, and an export destination:
+# manifests have no lists. The first keeps the plain ids. A test checks that
+# they are alike.
+[[setting]]
+id = "target"
+name = "Set up target"
+help = "Send To in the Export dialog lists each target that has a name"
+control = { segmented = ["1", "2", "3", "4"] }
+default = "1"
+
+[[setting]]
+id = "name"
+name = "Name"
+help = "What Send To calls it, such as Client site or Backup. Empty: not listed"
+control = "text"
+default = "S3"
+visible-when = { setting = "target", equals = "1" }
+
+[[setting]]
+id = "endpoint"
+name = "Endpoint"
+help = "The storage's address, starting with https://. Amazon S3's holds the bucket's region: s3.eu-central-1.amazonaws.com"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "1" }
+
+[[setting]]
+id = "bucket"
+name = "Bucket"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "1" }
+
+[[setting]]
+id = "access-key"
+name = "Access key ID"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "1" }
+
+[[setting]]
+id = "secret-key"
+name = "Secret access key"
+control = "secret"
+default = ""
+visible-when = { setting = "target", equals = "1" }
+
+[[setting]]
+id = "region"
+name = "Region"
+help = "Amazon S3 needs the bucket's, such as eu-central-1. Most others take auto"
+control = "text"
+default = "auto"
+visible-when = { setting = "target", equals = "1" }
+
+[[setting]]
+id = "path-style"
+name = "Path-style URLs"
+help = "On: endpoint/bucket. Off: bucket.endpoint"
+control = "toggle"
+default = true
+visible-when = { setting = "target", equals = "1" }
+
+[[setting]]
+id = "name-2"
+name = "Name"
+help = "What Send To calls it, such as Client site or Backup. Empty: not listed"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "2" }
+
+[[setting]]
+id = "endpoint-2"
+name = "Endpoint"
+help = "The storage's address, starting with https://. Amazon S3's holds the bucket's region: s3.eu-central-1.amazonaws.com"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "2" }
+
+[[setting]]
+id = "bucket-2"
+name = "Bucket"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "2" }
+
+[[setting]]
+id = "access-key-2"
+name = "Access key ID"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "2" }
+
+[[setting]]
+id = "secret-key-2"
+name = "Secret access key"
+control = "secret"
+default = ""
+visible-when = { setting = "target", equals = "2" }
+
+[[setting]]
+id = "region-2"
+name = "Region"
+help = "Amazon S3 needs the bucket's, such as eu-central-1. Most others take auto"
+control = "text"
+default = "auto"
+visible-when = { setting = "target", equals = "2" }
+
+[[setting]]
+id = "path-style-2"
+name = "Path-style URLs"
+help = "On: endpoint/bucket. Off: bucket.endpoint"
+control = "toggle"
+default = true
+visible-when = { setting = "target", equals = "2" }
+
+[[setting]]
+id = "name-3"
+name = "Name"
+help = "What Send To calls it, such as Client site or Backup. Empty: not listed"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "3" }
+
+[[setting]]
+id = "endpoint-3"
+name = "Endpoint"
+help = "The storage's address, starting with https://. Amazon S3's holds the bucket's region: s3.eu-central-1.amazonaws.com"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "3" }
+
+[[setting]]
+id = "bucket-3"
+name = "Bucket"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "3" }
+
+[[setting]]
+id = "access-key-3"
+name = "Access key ID"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "3" }
+
+[[setting]]
+id = "secret-key-3"
+name = "Secret access key"
+control = "secret"
+default = ""
+visible-when = { setting = "target", equals = "3" }
+
+[[setting]]
+id = "region-3"
+name = "Region"
+help = "Amazon S3 needs the bucket's, such as eu-central-1. Most others take auto"
+control = "text"
+default = "auto"
+visible-when = { setting = "target", equals = "3" }
+
+[[setting]]
+id = "path-style-3"
+name = "Path-style URLs"
+help = "On: endpoint/bucket. Off: bucket.endpoint"
+control = "toggle"
+default = true
+visible-when = { setting = "target", equals = "3" }
+
+[[setting]]
+id = "name-4"
+name = "Name"
+help = "What Send To calls it, such as Client site or Backup. Empty: not listed"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "4" }
+
+[[setting]]
+id = "endpoint-4"
+name = "Endpoint"
+help = "The storage's address, starting with https://. Amazon S3's holds the bucket's region: s3.eu-central-1.amazonaws.com"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "4" }
+
+[[setting]]
+id = "bucket-4"
+name = "Bucket"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "4" }
+
+[[setting]]
+id = "access-key-4"
+name = "Access key ID"
+control = "text"
+default = ""
+visible-when = { setting = "target", equals = "4" }
+
+[[setting]]
+id = "secret-key-4"
+name = "Secret access key"
+control = "secret"
+default = ""
+visible-when = { setting = "target", equals = "4" }
+
+[[setting]]
+id = "region-4"
+name = "Region"
+help = "Amazon S3 needs the bucket's, such as eu-central-1. Most others take auto"
+control = "text"
+default = "auto"
+visible-when = { setting = "target", equals = "4" }
+
+[[setting]]
+id = "path-style-4"
+name = "Path-style URLs"
+help = "On: endpoint/bucket. Off: bucket.endpoint"
+control = "toggle"
+default = true
+visible-when = { setting = "target", equals = "4" }
+
+[[export-destination]]
+id = "bucket"
+name = "S3 target 1"
+name-setting = "name"
+
+[[export-destination.option]]
+id = "folder"
+name = "Bucket folder"
+help = "Empty: the export folder's name"
+control = "text"
+default = ""
+
+[[export-destination.option]]
+id = "overwrite"
+name = "Replace existing"
+help = "Off: a file already in the folder stays, and the export's isn't sent"
+control = "toggle"
+default = false
+
+[[export-destination.option]]
+id = "delete-local"
+name = "Delete after upload"
+help = "The exported files that were sent. The others stay"
+control = "toggle"
+default = false
+
+[[export-destination]]
+id = "bucket-2"
+name = "S3 target 2"
+name-setting = "name-2"
+
+[[export-destination.option]]
+id = "folder"
+name = "Bucket folder"
+help = "Empty: the export folder's name"
+control = "text"
+default = ""
+
+[[export-destination.option]]
+id = "overwrite"
+name = "Replace existing"
+help = "Off: a file already in the folder stays, and the export's isn't sent"
+control = "toggle"
+default = false
+
+[[export-destination.option]]
+id = "delete-local"
+name = "Delete after upload"
+help = "The exported files that were sent. The others stay"
+control = "toggle"
+default = false
+
+[[export-destination]]
+id = "bucket-3"
+name = "S3 target 3"
+name-setting = "name-3"
+
+[[export-destination.option]]
+id = "folder"
+name = "Bucket folder"
+help = "Empty: the export folder's name"
+control = "text"
+default = ""
+
+[[export-destination.option]]
+id = "overwrite"
+name = "Replace existing"
+help = "Off: a file already in the folder stays, and the export's isn't sent"
+control = "toggle"
+default = false
+
+[[export-destination.option]]
+id = "delete-local"
+name = "Delete after upload"
+help = "The exported files that were sent. The others stay"
+control = "toggle"
+default = false
+
+[[export-destination]]
+id = "bucket-4"
+name = "S3 target 4"
+name-setting = "name-4"
+
+[[export-destination.option]]
+id = "folder"
+name = "Bucket folder"
+help = "Empty: the export folder's name"
+control = "text"
+default = ""
+
+[[export-destination.option]]
+id = "overwrite"
+name = "Replace existing"
+help = "Off: a file already in the folder stays, and the export's isn't sent"
+control = "toggle"
+default = false
+
+[[export-destination.option]]
+id = "delete-local"
+name = "Delete after upload"
+help = "The exported files that were sent. The others stay"
+control = "toggle"
+default = false

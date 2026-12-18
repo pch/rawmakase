@@ -74,6 +74,8 @@ program exits.
   which the app sends only to a program serving it; the SDK refuses one serving an
   earlier `api` with `invalid_request`. A manifest declaring an
   `[[export-destination]]` declares `api = 4`.
+- **API 5** and **API 6** are API 4 on the wire: they add to the manifest only
+  (filters, and an export destination's `name-setting`).
 
 The app's side keeps the recovery rules in every mode: a program's malformed
 line never ends a session.
@@ -512,7 +514,9 @@ is `null` once the destination takes the delivery. Refusing it (`needs_setup`
 for an account to set up, `unavailable` for a service that can't be reached,
 `invalid_request` for an export it can't take, such as one with no `folder`)
 sends no files; the export goes on, and the top bar says "Not sent to Web
-Gallery: offline".
+Gallery: offline". While one of the extension's secret settings is still being
+read from the credential store, or written to it, no `export.begin` is sent: the export goes on
+without the delivery, and the top bar says so.
 
 ```json
 {"delivery":"3","destination":"web","index":4,
@@ -529,7 +533,8 @@ its file name; `width` and `height` are its pixels; `captured` is when the
 photo was taken by the camera's clock, without a time zone, left out when the
 catalog doesn't know it. The file is written whole when the request is sent;
 the app doesn't touch it afterwards, and nor should the program, which writes
-what it makes (a gallery's pages) beside it or elsewhere. Until the delivery is
+what it makes (a gallery's pages) beside it or elsewhere, unless an option the
+user turned on says it does (S3 Upload's Delete after upload, for files sent). Until the delivery is
 over, a later export doesn't write over it either: an export into a folder a
 delivery under way writes to names its own copies apart wherever it would
 replace a file, as Use Unique Names does, and the top bar says so. That covers
@@ -588,7 +593,8 @@ handler's answer, and the app refuses one that doesn't fit. The top bar says
 what the export did, then what was sent ("Exported 12 of 12 · Sent 11 of 12
 files to Web Gallery"), with the message, the location, why each file wasn't
 sent and each file's URL or remote id when the line is opened. The exported
-files stay either way.
+files stay either way, but for those an option the user turned on deletes once
+they are sent.
 
 **Deadlines.** `export.file` has the usual request deadline. `export.begin`
 has 2 minutes, as it may wait behind a stopped delivery's handler still

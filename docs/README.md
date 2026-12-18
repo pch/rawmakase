@@ -48,6 +48,7 @@ Start with the [code map](code-map.md) to find where a change belongs, the
 | [Library plan](embedding-plan.md) | Plan (2026-11-26), being built | One library other apps link, with parts chosen by feature and configuration given as values: its design, what moves out of the app crate, and the order of work |
 | [MCP](mcp.md) | Current | `rawmakase mcp`, the local MCP adapter |
 | [MIDI](midi.md) | Current | MIDI controllers |
+| [S3 Upload](s3-upload.md) | Current | Sending exports to S3-compatible storage |
 | [Remote inference](remote-inference.md) | Current | Running the selection models on another computer |
 | [Subject and Background masks](subject-and-background-masks.md) | Plan (2026-10-08), built | The selection masks' design; its closing notes record where the build differs |
 | [Extensions](extensions/overview.md) | Current | What an extension can add, trust, installing and managing extensions, the bundled ones |

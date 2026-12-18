@@ -86,7 +86,12 @@ impl S3Client {
                 profile.credentials.secret_access_key.clone(),
             ),
         };
+        // A redirect is never followed: ureq would send a PUT on as a GET
+        // without its body and take the new page's 2xx for a stored object,
+        // and the presigned URL would go to another host. S3 itself answers
+        // a wrong endpoint with a 301 and its own error, reported as such.
         let config = ureq::Agent::config_builder()
+            .max_redirects(0)
             .timeout_connect(Some(transfer.connect_timeout))
             .timeout_recv_response(Some(transfer.request_timeout))
             .timeout_global(Some(transfer.request_timeout))
@@ -944,6 +949,7 @@ impl S3Client {
         let url = action.sign(SIGN_EXPIRES);
         let abort_agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
+                .max_redirects(0)
                 .timeout_connect(Some(self.transfer.abort_timeout))
                 .timeout_global(Some(self.transfer.abort_timeout))
                 .http_status_as_error(false)

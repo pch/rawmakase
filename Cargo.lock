@@ -4931,6 +4931,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rawmakase-s3-upload"
+version = "0.13.1"
+dependencies = [
+ "rawmakase-cancel",
+ "rawmakase-extension",
+ "rawmakase-s3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "rawmakase-selection"
 version = "0.1.0"
 dependencies = [

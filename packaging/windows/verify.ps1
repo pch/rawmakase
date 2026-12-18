@@ -1,16 +1,17 @@
 # Installs the finished setup program silently the way the updater runs it,
 # checks the installed app reports the release version, then uninstalls it.
 #
-#   pwsh packaging/windows/verify.ps1 dist\rawmakase-v0.1.9-x86_64-pc-windows-msvc-setup.exe 0.1.9 [-Mcp] [-Midi] [-AiMasks]
+#   pwsh packaging/windows/verify.ps1 dist\rawmakase-v0.1.9-x86_64-pc-windows-msvc-setup.exe 0.1.9 [-Mcp] [-Midi] [-AiMasks] [-S3]
 #
-# -Mcp, -Midi and -AiMasks check the bundled MCP, MIDI and AI masks
+# -Mcp, -Midi, -AiMasks and -S3 check the bundled MCP, MIDI, AI masks and S3
 # extensions' programs too, for a source that ships them.
 param(
     [Parameter(Mandatory)][string]$Setup,
     [Parameter(Mandatory)][string]$Version,
     [switch]$Mcp,
     [switch]$Midi,
-    [switch]$AiMasks
+    [switch]$AiMasks,
+    [switch]$S3
 )
 $ErrorActionPreference = 'Stop'
 $directory = Join-Path ([System.IO.Path]::GetTempPath()) "rawmakase-verify-$PID"
@@ -33,14 +34,16 @@ if ($reported -ne "rawmakase $Version") { throw "Installed app reports '$reporte
 # The bundled extensions' programs: installed beside the app, built for this
 # Windows and importing only Windows' DLLs; MCP's found by `rawmakase mcp`,
 # which completes an MCP initialize, in the folder where the app looks for
-# MIDI's and AI masks' too.
+# the others too.
 $mcpProgram = Join-Path $directory 'rawmakase-mcp.exe'
 $midiProgram = Join-Path $directory 'rawmakase-midi.exe'
 $aiMasksProgram = Join-Path $directory 'rawmakase-ai-masks.exe'
+$s3Program = Join-Path $directory 'rawmakase-s3-upload.exe'
 $programs = @()
 if ($Mcp) { $programs += $mcpProgram }
 if ($Midi) { $programs += $midiProgram }
 if ($AiMasks) { $programs += $aiMasksProgram }
+if ($S3) { $programs += $s3Program }
 if ($programs.Count -gt 0) {
     $arm64 = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64'
     python (Join-Path $PSScriptRoot '..\check_programs.py') $exe @programs --arch $(if ($arm64) { 'aarch64' } else { 'x86_64' }) --version $Version
@@ -57,4 +60,5 @@ if (Test-Path (Join-Path $directory 'dxcompiler.dll')) { throw 'Uninstall left D
 if (Test-Path $mcpProgram) { throw 'Uninstall left the MCP program behind' }
 if (Test-Path $midiProgram) { throw 'Uninstall left the MIDI program behind' }
 if (Test-Path $aiMasksProgram) { throw 'Uninstall left the AI masks program behind' }
+if (Test-Path $s3Program) { throw 'Uninstall left the S3 program behind' }
 "Installed, reported '$reported' and uninstalled cleanly"

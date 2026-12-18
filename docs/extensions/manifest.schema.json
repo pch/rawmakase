@@ -129,6 +129,13 @@
           "description": "The name Send To lists and the status line says, for example\n`Web Gallery`.",
           "type": "string"
         },
+        "name-setting": {
+          "description": "The `text` setting that holds the user's own name for it, from\n`api = 6`: Send To lists it by that name, and only while there is\none. For a destination the user sets up several times, such as the\naccounts of one service; `name` then says which one it is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "option": {
           "description": "What the user chooses for each export, drawn under Send To in the\nExport dialog and sent with the files: a `[[setting]]`'s shape, with\nthe controls `text`, `toggle`, `number`, `choice` and `segmented`.",
           "items": {

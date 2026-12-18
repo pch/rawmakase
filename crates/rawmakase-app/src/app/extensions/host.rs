@@ -50,6 +50,7 @@ pub const BUNDLED: &[&str] = &[
     include_str!("../../../../../extensions/mcp/rawmakase-extension.toml"),
     include_str!("../../../../../extensions/midi/rawmakase-extension.toml"),
     include_str!("../../../../../extensions/ai-masks/rawmakase-extension.toml"),
+    include_str!("../../../../../extensions/s3/rawmakase-extension.toml"),
 ];
 
 /// Tells a bundled program the folders the app searches for ONNX Runtime
@@ -405,11 +406,11 @@ impl Extension {
         self.secrets.get(id)
     }
     /// Whether a secret setting is still being read from the store: its
-    /// program would be told it is empty meanwhile.
+    /// program would be told it is empty meanwhile, or, while it is read
+    /// again, the value this window had, which another may have replaced.
     pub fn secrets_loading(&self) -> bool {
-        self.secrets
-            .values()
-            .any(|s| matches!(s, secrets::State::Loading))
+        let loading = |s: &secrets::State| matches!(s, secrets::State::Loading);
+        self.secrets.values().any(loading) || !self.secret_reads.is_empty()
     }
     fn error(&mut self, text: impl Into<String>) {
         if self.errors.len() == ERRORS {

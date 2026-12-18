@@ -1,0 +1,31 @@
+[package]
+name = "rawmakase-s3-upload"
+# The bundled extension's manifest carries the app's version, and so does this
+# program (a test compares them).
+version = "0.13.1"
+edition.workspace = true
+rust-version.workspace = true
+description = "Sends RAWmakase exports to S3-compatible storage, as a bundled extension"
+license.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "rawmakase-s3-upload"
+path = "src/main.rs"
+
+[dependencies]
+rawmakase-cancel = { path = "../../crates/rawmakase-cancel", version = "0.1.0" }
+rawmakase-extension = { path = "../../crates/rawmakase-extension", version = "0.1.0" }
+rawmakase-s3 = { path = "../../crates/rawmakase-s3", version = "0.1.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -11,9 +11,10 @@ use crate::{Error, Manifest, Result};
 use std::path::{Path, PathBuf};
 
 /// Bundled extensions that stay off until the user enables them: MIDI, which
-/// only people with a control surface need. The app enables it once for
-/// someone whose earlier version had MIDI devices set up.
-pub const OFF_BY_DEFAULT: &[&str] = &["rawmakase.midi"];
+/// only people with a control surface need, and S3 Upload, which only people
+/// with a bucket do. The app enables MIDI once for someone whose earlier
+/// version had MIDI devices set up.
+pub const OFF_BY_DEFAULT: &[&str] = &["rawmakase.midi", "rawmakase.s3"];
 
 /// Whether extension `id` is enabled while `extensions.json` has no entry for
 /// it.

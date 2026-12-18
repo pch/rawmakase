@@ -37,7 +37,7 @@ any of them.
 | Distribution | Manual install from a GitHub repository's releases or a package file. An official catalogue comes later, once there are third-party extensions to list. No automatic updates: Preferences checks and updates on request |
 | Compatibility | None promised before 1.0. Each package states the RAWmakase versions it supports and is refused outside them |
 | Settings in XMP | Never. Extension data is RAWmakase-only |
-| Official extensions | MIDI, MCP and AI masks move out of the core into extensions bundled with the app, installed and enabled (MIDI disabled, D12a); each one can be disabled. Lens corrections data and community profiles stay as they are |
+| Official extensions | MIDI, MCP and AI masks move out of the core into extensions bundled with the app, installed and enabled (MIDI disabled, D12a); S3 Upload joins them, disabled; each one can be disabled. Lens corrections data and community profiles stay as they are |
 | Missing extension | The photo renders **without** its effects, says which extension to install, and offers to remove the effects (one History step) |
 | Disabled extension | Its filters **still render**, with a message that they come from a disabled extension; its commands, panels and program are off |
 | Export with a missing filter | Exports without the effect, after warning which photos will look different and why |
@@ -828,6 +828,7 @@ other features don't depend on the extension.
 | --- | --- | --- | --- |
 | **MIDI** (`rawmakase.midi`, built) | Device discovery and connection, device profiles, mapping (`extensions/midi`) | Commands, gesture grouping, History | `control-adapter`, `with-app` programs, settings |
 | **MCP** (`rawmakase.mcp`) | The MCP server (`src/mcp.rs`), already a client of the control protocol | The command layer, and `rawmakase mcp` as the entry point clients already launch | An externally launched adapter (below) |
+| **S3 Upload** (`rawmakase.s3`, disabled until turned on) | Nothing: it is new. Uploading an export's files to a bucket (`extensions/s3`), over `rawmakase-s3` | Rendering, encoding and writing the files; Send To | `export-destination`, secret settings |
 | **AI masks** (`rawmakase.ai-masks`) | Select Subject, Sky and Background: the models, their install (`model_install` for those packs), local and remote inference (`rawmakase-remote` as the extension's own worker) | Masks, rasters and their storage; rendering saved masks | `mask-generator`, viewer input, shared memory, heavy native dependencies |
 
 **Lightroom import stays in the core for now.** Moving it out
@@ -988,7 +989,8 @@ Folder does.
 
 Defaults taken for `[[export-destination]]`, built with the test-only
 `dev.rawmakase.destinations` (`extensions/example/destinations`) proving the
-contract here; galleries and uploads are left to others
+contract here; galleries are left to others, and the bundled S3 Upload
+(`extensions/s3`) covers uploads to S3-compatible storage
 ([Export destinations](extensions/overview.md#export-destinations)).
 
 | | Decision |
@@ -1001,6 +1003,7 @@ contract here; galleries and uploads are left to others
 | D38 | The top bar says what was exported first, then, in a second line once `export.end` is answered, how many files were sent; the destination's message and location, why each file wasn't sent and each file's URL or remote id go in that line's detail |
 | D39 | `export.end` has 2 minutes without news, each `progress` moving its deadline on; the top bar shows that progress with a Stop. At most 8 files are unanswered at a time, and deliveries to one extension go one after another, since its program serves requests in turn. While a delivery is under way, a later export into a folder it writes to overwrites nothing there. Stop there or on the extension's page, disabling it and quitting end a delivery, and the program is told (`export-stopped`); an open delivery keeps an `on-demand` program from being stopped as idle, and one whose program ended sends nothing to it started again. The app never sends a delivery again by itself |
 | D40 | A destination declares per-export options as `[[export-destination.option]]`, in a `[[setting]]`'s shape limited to `text`, `toggle`, `number`, `choice` and `segmented`; the Export dialog draws them under Send To with the settings' widgets, the export settings keep the values changed from the defaults by destination (`send_to_options`), and `export.begin` carries every option's value, read when the export is queued |
+| D41 | A destination the user sets up several times (accounts, buckets) is declared a fixed number of times, each with its own settings, and named by the user: `name-setting` (from `api = 6`) is the `text` setting with the name Send To and the top bar use, and one without a name isn't offered. Two named alike are told apart by the manifest's names. A list of accounts the user adds to, with a credential for each, would need settings of its own and is left until an extension needs more |
 
 Not part of the contract yet: opening a delivery's `location` from the top
 bar.

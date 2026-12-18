@@ -49,6 +49,7 @@ flowchart TD
     sdk[rawmakase-extension]
     cargoext[cargo-rawmakase]
     midi[rawmakase-midi]
+    s3ext[rawmakase-s3-upload]
     hdrmerge[rawmakase-hdr-merge]
     pano[rawmakase-pano]
 
@@ -87,6 +88,7 @@ flowchart TD
     filterrt --> filterkernel & engine & model & cancel & extprotocol
     sdk --> extprotocol
     midi --> sdk
+    s3ext --> sdk & s3
     cargoext --> exthost & protocol & filterkernel
 ```
 
@@ -95,7 +97,8 @@ on it directly. The app doesn't link `rawmakase-mcp`: `rawmakase mcp` runs its
 program, installed beside the app, and `scripts/crate-closures.sh` keeps it
 out of the app's tree. Nor does it link `rawmakase-ai-masks`, the selection
 models or the remote client: the AI masks extension's program, installed beside
-the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
+the app, runs them, and `scripts/deps-crates.txt` keeps them out. Nor does it
+link `rawmakase-s3-upload`, whose program sends exports to a bucket.)
 
 | Crate | Owns | Builds without |
 | --- | --- | --- |
@@ -128,6 +131,7 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | `rawmakase-ctl` (`tools/`) | The control client, used by `rawmakase control`, the MCP program and the standalone `rawmakase-ctl` | The app |
 | `rawmakase-ai-masks` (`extensions/ai-masks`) | The bundled AI masks extension: its manifest (the `subject`, `object` and `sky` mask generators, the first and last of which claim the provenance masks saved before it record, and `remove-models`) and its program `rawmakase-ai-masks`, which runs the selection models here (through the ONNX Runtime the app bundles) or on the remote worker, and installs their packs in the local data folder's `models`, where the app always installed them, beside AI Denoise's | Every photo, edit, catalog, renderer, decoder or GUI crate, and the extension host |
 | `rawmakase-midi` (`extensions/midi`) | The bundled MIDI extension: its manifest and its program `rawmakase-midi`, which finds MIDI devices and turns their input into device operations ([Live application control](#live-application-control)) | Every workspace crate but the SDK and the extension protocol |
+| `rawmakase-s3-upload` (`extensions/s3`) | The bundled S3 extension: its manifest (four targets' settings, each with an export destination, `bucket` to `bucket-4`) and its program `rawmakase-s3-upload`, which uploads an export's files in the background as they are written | Every workspace crate but the SDK, the extension protocol, `rawmakase-s3` and `rawmakase-cancel` |
 | `rawmakase-mcp` (`extensions/mcp`) | The bundled MCP extension: its manifest and its program `rawmakase-mcp`, an MCP server that is a client of the control protocol, which `rawmakase mcp` runs | Every workspace crate but `rawmakase-protocol` and `rawmakase-ctl` |
 | `rawmakase-extension-protocol` | What the app and extensions agree on ([extensions](extensions/overview.md)): the manifest and its schema, the protocol's messages, error codes and bounded line framing, host-drawn controls | Every other workspace crate |
 | `rawmakase-extension` | The SDK extension programs are written with: the channel, the run loop, handler traits, receiving and mapping the buffers the app passes (`shm`), a mock host for tests that passes them as the app does | Everything but the extension protocol |

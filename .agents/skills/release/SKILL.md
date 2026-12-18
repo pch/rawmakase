@@ -55,11 +55,12 @@ gh pr list --state merged --base main --search "merged:>=$(git log -1 --format=%
    `rawmakase-ai-masks` dev-dependency pins), `extensions/mcp/Cargo.toml` (the
    MCP server reports it to its clients), `extensions/mcp/rawmakase-extension.toml`,
    `extensions/midi/Cargo.toml`, `extensions/midi/rawmakase-extension.toml`,
-   `extensions/ai-masks/Cargo.toml` and
-   `extensions/ai-masks/rawmakase-extension.toml` (the bundled extensions'
+   `extensions/ai-masks/Cargo.toml`,
+   `extensions/ai-masks/rawmakase-extension.toml`, `extensions/s3/Cargo.toml` and
+   `extensions/s3/rawmakase-extension.toml` (the bundled extensions'
    `version`; tests compare them with the app's), `Cargo.lock` (the
-   `rawmakase`, `rawmakase-mcp`, `rawmakase-midi` and `rawmakase-ai-masks`
-   package entries only), `packaging/macos/Info.plist` (`CFBundleShortVersionString`)
+   `rawmakase`, `rawmakase-mcp`, `rawmakase-midi`, `rawmakase-ai-masks` and
+   `rawmakase-s3-upload` package entries only), `packaging/macos/Info.plist` (`CFBundleShortVersionString`)
    and both `packaging/arch/*/PKGBUILD` (`pkgver`). Compare against the
    previous `Release x.y.z` commit: `git show <prev release commit> --stat`.
 2. Write `packaging/release-notes/vx.y.z.md` following "Writing release notes"

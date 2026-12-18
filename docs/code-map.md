@@ -37,7 +37,16 @@ setup in the local data folder's `models`, where the app installed them
 before, beside AI Denoise's (`models.rs`),
 `remote-inference.json` (`remote.rs`) and which ONNX Runtime they load
 (`runtime.rs`). It is built with the SDK, the selection models, the remote
-client and the installer; the app doesn't link it. Extensions
+client and the installer; the app doesn't link it.
+[`extensions/s3`](../extensions/s3/src/lib.rs) is the bundled S3 extension,
+off until it is turned on: its [manifest](../extensions/s3/rawmakase-extension.toml)
+(four targets' settings, each with an export destination and its options)
+and the `rawmakase-s3-upload` program, which the app starts for an export sent
+there: where the files go ([`target.rs`](../extensions/s3/src/target.rs)), one
+file's attempts and the words for its failure
+([`upload.rs`](../extensions/s3/src/upload.rs)), and an export's uploads on
+their threads ([`delivery.rs`](../extensions/s3/src/delivery.rs)). It is built
+with the SDK and `rawmakase-s3`. Extensions
 have four crates of their own, none of which knows the editor:
 [`crates/rawmakase-extension-protocol`](../crates/rawmakase-extension-protocol/src/lib.rs)
 (the manifest, the messages and their framing, host-drawn controls),

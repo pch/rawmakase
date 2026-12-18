@@ -14,8 +14,9 @@
 //! its program gone: a request after its program's run ended is refused, not
 //! sent to a program started again.
 use super::host::{Extension, Host, Outcome, Pending};
+use super::secrets::Writing;
 use crate::export::batch::BatchPhoto;
-use rawmakase_extensions::protocol::manifest::Setting;
+use rawmakase_extensions::protocol::manifest::{ExportDestination, Setting};
 use rawmakase_extensions::protocol::method::{
     AppRequest, CatalogFacts, ExportBegin, ExportEnd, ExportFile, ExportStopped, LABELS,
 };
@@ -54,12 +55,70 @@ pub struct Open {
 pub struct Destination {
     /// How the export settings name it: `<extension>/<destination>`.
     pub key: String,
-    /// Its name in the manifest.
+    /// What Send To calls it: its name in the manifest, or the user's own.
     pub name: String,
     /// Why it can't take a delivery now, if it can't.
     pub unavailable: Option<String>,
     /// What the user chooses for each export, in the manifest's order.
     pub options: Vec<Setting>,
+}
+
+/// What Send To and the top bar call destination `d` of `e`: the name its
+/// `name-setting` holds, or `None` while that is empty; its own name without
+/// such a setting. One the user named as another of `e`'s is called is told
+/// apart by its own name, and by its id should that still be another's, so
+/// nothing is sent to the wrong one unnoticed.
+fn shown_name(e: &Extension, d: &ExportDestination) -> Option<String> {
+    let settings = e.settings();
+    let all = &e.manifest.export_destinations;
+    let given = |d: &ExportDestination| {
+        let Some(setting) = &d.name_setting else {
+            return Some(d.name.clone());
+        };
+        let text = settings.get(setting)?.as_str()?;
+        let words = text.split(|c: char| c.is_whitespace() || c.is_control());
+        let name = words.filter(|w| !w.is_empty()).collect::<Vec<_>>();
+        (!name.is_empty()).then(|| name.join(" "))
+    };
+    let given: Vec<Option<String>> = all.iter().map(given).collect();
+    let alike = |names: &[Option<String>], name: &String| {
+        names.iter().filter(|n| n.as_ref() == Some(name)).count() > 1
+    };
+    let told: Vec<Option<String>> = all
+        .iter()
+        .zip(&given)
+        .map(|(d, name)| {
+            let name = name.as_ref()?;
+            Some(match alike(&given, name) && d.name_setting.is_some() {
+                true => format!("{name} ({})", d.name),
+                false => name.clone(),
+            })
+        })
+        .collect();
+    let at = all.iter().position(|o| o.id == d.id)?;
+    let name = told[at].clone()?;
+    Some(match alike(&told, &name) && d.name_setting.is_some() {
+        true => format!("{name} [{}]", d.id),
+        false => name,
+    })
+}
+
+/// Destination `d` of `e` as a delivery to it would go now: its name; or why
+/// none can.
+fn receiver(e: &Extension, d: &ExportDestination) -> Result<String, String> {
+    let name = shown_name(e, d)
+        .ok_or_else(|| format!("{} has no name in {}'s settings", d.name, e.name()))?;
+    // Its program would be told that a key which is set isn't, or be told the
+    // one just replaced.
+    let saving = |w: &Writing| matches!(w, Writing::Saving);
+    if e.secrets_loading() || e.secret_writes.values().any(saving) {
+        return Err(format!(
+            "{} is still waiting for the system's credential store; \
+             export again in a moment",
+            e.name()
+        ));
+    }
+    Ok(name)
 }
 
 /// Every option's value for a delivery: the one chosen, where it still fits
@@ -221,22 +280,22 @@ pub struct Begun {
 
 impl Host {
     /// The enabled extensions' export destinations, each with why it can't
-    /// take a delivery now. Disabled extensions offer none.
+    /// take a delivery now. Disabled extensions offer none, and a destination
+    /// the user names isn't offered without a name.
     pub fn export_destinations(&self) -> Vec<Destination> {
         self.extensions
             .iter()
             .filter(|e| e.enabled())
             .flat_map(|e| {
                 let why = e.can_run().err();
-                e.manifest
-                    .export_destinations
-                    .iter()
-                    .map(move |d| Destination {
+                e.manifest.export_destinations.iter().filter_map(move |d| {
+                    Some(Destination {
                         key: format!("{}/{}", e.id(), d.id),
-                        name: d.name.clone(),
+                        name: shown_name(e, d)?,
                         unavailable: why.clone(),
                         options: d.options.clone(),
                     })
+                })
             })
             .collect()
     }
@@ -264,7 +323,7 @@ impl Host {
             .iter()
             .find(|d| d.id == destination)
             .ok_or_else(|| format!("{} has no export destination {destination}", e.name()))?;
-        let name = declared.name.clone();
+        let name = receiver(e, declared)?;
         begin.options = option_values(&declared.options, chosen);
         begin.destination = destination.to_string();
         begin.validate().map_err(|e| format!("{name}: {e}"))?;
@@ -277,8 +336,24 @@ impl Host {
     }
 
     /// Sends `to`'s `export.begin`, starting its program first when it isn't
-    /// running, and keeps the delivery open from then on.
+    /// running, and keeps the delivery open from then on. One that waited its
+    /// turn is refused when its destination is called something else by now:
+    /// the program reads its settings as they are, which may be another
+    /// account's.
     pub fn begin_delivery(&mut self, to: &Begun, begin: ExportBegin) -> Result<(), RemoteError> {
+        let invalid = |why: String| RemoteError::new(ErrorCode::InvalidRequest, why);
+        let declared = self.get(&to.extension).and_then(|e| {
+            let mut all = e.manifest.export_destinations.iter();
+            Some((e, all.find(|d| d.id == to.destination)?))
+        });
+        if let Some((e, declared)) = declared {
+            let name = receiver(e, declared).map_err(invalid)?;
+            if name != to.name {
+                return Err(invalid(format!(
+                    "it was renamed {name} while the export waited; export again"
+                )));
+            }
+        }
         let delivery = begin.delivery.clone();
         self.send(
             &to.extension,

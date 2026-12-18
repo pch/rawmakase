@@ -1364,8 +1364,12 @@ impl Editor {
                 let value = settings.get(&s.id).cloned().unwrap_or(Value::Null);
                 let label = s.name.clone().unwrap_or_else(|| s.id.clone());
                 let mut set = None;
-                form_row(ui, &label, |ui| {
-                    set = self.setting_control(ui, FormOf::Page, id, s, &value);
+                // By its id: settings that take each other's place would share
+                // a field's Undo.
+                ui.push_id((id, &s.id), |ui| {
+                    form_row(ui, &label, |ui| {
+                        set = self.setting_control(ui, FormOf::Page, id, s, &value);
+                    });
                 });
                 if let Some(help) = &s.help {
                     form_row(ui, "", |ui| setting_help(ui, help));

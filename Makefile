@@ -3,12 +3,13 @@ PREFIX ?= $(HOME)/.local
 PKGNAME ?= rawmakase
 BIN := target/release/rawmakase
 # The bundled extensions' programs: MCP's, which `rawmakase mcp` runs, and
-# MIDI's and AI masks', which the app starts. The app looks for its bundled
+# MIDI's, AI masks' and S3's, which the app starts. The app looks for its bundled
 # programs beside its executable and, on Linux, in ../lib/rawmakase
 # (crates/rawmakase-extensions/src/bundled.rs).
 MCP_BIN := target/release/rawmakase-mcp
 MIDI_BIN := target/release/rawmakase-midi
 AI_MASKS_BIN := target/release/rawmakase-ai-masks
+S3_BIN := target/release/rawmakase-s3-upload
 ifeq ($(shell uname -s),Darwin)
 PROGRAM_DIR = $(PREFIX)/bin
 else
@@ -19,7 +20,7 @@ endif
 all: build
 
 build:
-	cargo build --release --locked -p rawmakase -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks
+	cargo build --release --locked -p rawmakase -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks -p rawmakase-s3-upload
 
 # The minimum Rust version Cargo.toml declares, compiled as CI's lint job does.
 MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
@@ -58,9 +59,9 @@ CHECK_VENV ?= target/check-venv
 # The tests read an empty data folder, not this machine's: installed camera
 # profiles change what Develop resolves, and saved export settings would send
 # Export with Previous somewhere real.
-# rawmakase-mcp, rawmakase-midi and rawmakase-ai-masks are built before the
-# app's tests: they run `rawmakase mcp`, which runs the program found beside it
-# in target/debug, and the MIDI and AI masks programs found there.
+# rawmakase-mcp, rawmakase-midi, rawmakase-ai-masks and rawmakase-s3-upload are
+# built before the app's tests: they run `rawmakase mcp`, which runs the program
+# found beside it in target/debug, and the other programs found there.
 TEST_DATA = $(CURDIR)/target/test-data
 TEST_ENV = RAWMAKASE_DATA_DIR="$(TEST_DATA)" XDG_DATA_HOME="$(TEST_DATA)"
 # The tests build every target but the examples, which only link the app again
@@ -74,11 +75,11 @@ check: check-python check-tools check-msrv check-embed
 	cargo fmt --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
 	cargo clippy --locked --all-targets -p rawmakase --no-default-features -- -D warnings
-	cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks
+	cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks -p rawmakase-s3-upload
 	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase -p rawmakase-app -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-dust -p rawmakase-export -p rawmakase-hdr-merge
 	$(TEST_ENV) cargo test --locked --doc -p rawmakase -p rawmakase-app -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-dust -p rawmakase-export -p rawmakase-hdr-merge
 	$(TEST_ENV) cargo test --locked --lib --bins -p rawmakase --no-default-features
-	cargo clippy --locked --all-targets -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-model -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi -- -D warnings
+	cargo clippy --locked --all-targets -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-model -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi -p rawmakase-s3-upload -- -D warnings
 	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase-model --all-features
 	$(TEST_ENV) cargo test --locked --doc -p rawmakase-model --all-features
 	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine
@@ -91,8 +92,8 @@ check: check-python check-tools check-msrv check-embed
 	for gpu in gpu-metal gpu-vulkan gpu-dx12; do cargo check --locked --all-targets -p rawmakase-core --features $$gpu || exit 1; done
 	cargo clippy --locked --all-targets -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12 -- -D warnings
 	$(TEST_ENV) cargo test --locked --lib --tests -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12
-	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-inference -p rawmakase-selection -p rawmakase-faces -p rawmakase-install -p rawmakase-ai-masks -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi
-	$(TEST_ENV) cargo test --locked --doc -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-inference -p rawmakase-selection -p rawmakase-faces -p rawmakase-install -p rawmakase-ai-masks -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi
+	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-inference -p rawmakase-selection -p rawmakase-faces -p rawmakase-install -p rawmakase-ai-masks -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi -p rawmakase-s3-upload
+	$(TEST_ENV) cargo test --locked --doc -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-inference -p rawmakase-selection -p rawmakase-faces -p rawmakase-install -p rawmakase-ai-masks -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi -p rawmakase-s3-upload
 	RUSTDOCFLAGS="-D warnings -A rustdoc::private_intra_doc_links" cargo doc --workspace --all-features --no-deps --locked --document-private-items
 
 # The reference apps on the library (examples/*/), each a workspace of its own
@@ -157,10 +158,12 @@ install:
 	@test -x $(MCP_BIN) || { echo "Run 'make' first to build $(MCP_BIN)"; exit 1; }
 	@test -x $(MIDI_BIN) || { echo "Run 'make' first to build $(MIDI_BIN)"; exit 1; }
 	@test -x $(AI_MASKS_BIN) || { echo "Run 'make' first to build $(AI_MASKS_BIN)"; exit 1; }
+	@test -x $(S3_BIN) || { echo "Run 'make' first to build $(S3_BIN)"; exit 1; }
 	install -Dm755 $(BIN) $(DESTDIR)$(PREFIX)/bin/rawmakase
 	install -Dm755 $(MCP_BIN) $(DESTDIR)$(PROGRAM_DIR)/rawmakase-mcp
 	install -Dm755 $(MIDI_BIN) $(DESTDIR)$(PROGRAM_DIR)/rawmakase-midi
 	install -Dm755 $(AI_MASKS_BIN) $(DESTDIR)$(PROGRAM_DIR)/rawmakase-ai-masks
+	install -Dm755 $(S3_BIN) $(DESTDIR)$(PROGRAM_DIR)/rawmakase-s3-upload
 	install -Dm644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/$(PKGNAME)/LICENSE
 	install -Dm644 licenses/Adobe-DNG-SDK.txt $(DESTDIR)$(PREFIX)/share/licenses/$(PKGNAME)/Adobe-DNG-SDK.txt
 	install -Dm644 licenses/Compact-ICC-Profiles-CC0.txt $(DESTDIR)$(PREFIX)/share/licenses/$(PKGNAME)/Compact-ICC-Profiles-CC0.txt
@@ -184,6 +187,7 @@ uninstall:
 	rm -f $(DESTDIR)$(PROGRAM_DIR)/rawmakase-mcp
 	rm -f $(DESTDIR)$(PROGRAM_DIR)/rawmakase-midi
 	rm -f $(DESTDIR)$(PROGRAM_DIR)/rawmakase-ai-masks
+	rm -f $(DESTDIR)$(PROGRAM_DIR)/rawmakase-s3-upload
 	-rmdir $(DESTDIR)$(PREFIX)/lib/rawmakase 2>/dev/null
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/rawmakase.desktop
 	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/rawmakase.svg

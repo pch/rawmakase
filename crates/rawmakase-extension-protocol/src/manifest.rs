@@ -23,7 +23,7 @@ pub const FILE: &str = "rawmakase-extension.toml";
 /// The manifest format this version reads, the `api` key. A manifest with a
 /// later one was written for a later RAWmakase, which knows tables this one
 /// doesn't.
-pub const API: u32 = 5;
+pub const API: u32 = 6;
 
 /// The first `api` that reads `[[mask-generator]]`.
 pub const MASK_GENERATOR_API: u32 = 2;
@@ -38,6 +38,8 @@ pub const RETOUCH_GENERATOR_API: u32 = 3;
 pub const EXPORT_DESTINATION_API: u32 = 4;
 /// The first `api` that reads `[[filter]]`.
 pub const FILTER_API: u32 = 5;
+/// The first `api` that reads an export destination's `name-setting`.
+pub const NAME_SETTING_API: u32 = 6;
 
 /// The bundled extension that may claim the provenance Select Subject and
 /// Select Sky saved before extensions existed.
@@ -593,6 +595,16 @@ pub struct ExportDestination {
     /// The name Send To lists and the status line says, for example
     /// `Web Gallery`.
     pub name: String,
+    /// The `text` setting that holds the user's own name for it, from
+    /// `api = 6`: Send To lists it by that name, and only while there is
+    /// one. For a destination the user sets up several times, such as the
+    /// accounts of one service; `name` then says which one it is.
+    #[serde(
+        default,
+        rename = "name-setting",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub name_setting: Option<String>,
     /// What the user chooses for each export, drawn under Send To in the
     /// Export dialog and sent with the files: a `[[setting]]`'s shape, with
     /// the controls `text`, `toggle`, `number`, `choice` and `segmented`.
@@ -802,6 +814,17 @@ impl Manifest {
             let name = &destination.name;
             if name.trim().is_empty() || name.chars().any(char::is_control) {
                 return fail("its name is empty or not one line".into());
+            }
+            if let Some(id) = &destination.name_setting {
+                if api < NAME_SETTING_API {
+                    return fail(format!(
+                        "name-setting needs extension.api = {NAME_SETTING_API} or later (this one says {api})"
+                    ));
+                }
+                let text = |s: &Setting| s.id == *id && s.control == SettingControl::Text;
+                if !self.settings.iter().any(text) {
+                    return fail(format!("name-setting {id:?} is no text setting"));
+                }
             }
             let mut seen = std::collections::BTreeSet::new();
             for option in &destination.options {
@@ -1245,7 +1268,7 @@ launch = "external"
             ("id = \"dev.jane.analog\"", "id = \"Dev.Jane.Analog\""),
             ("version = \"1.2.0\"", "version = \"1.2\""),
             ("rawmakase = \">=0.6, <0.7\"", "rawmakase = \"sometime\""),
-            ("api = 1", "api = 6"),
+            ("api = 1", "api = 7"),
             ("api = 1", "api = 0"),
             ("path = \"bin/analog\"", "path = \"../analog\""),
             ("path = \"bin/analog\"", "path = \"/usr/bin/analog\""),
@@ -1753,6 +1776,37 @@ name = "Print Lab"
             ("id = \"print\"", "id = \"print\"\nurl = \"https://x\""),
         ] {
             assert!(destinations(replace, by).is_err(), "{by}");
+        }
+    }
+
+    #[test]
+    fn a_name_setting_needs_api_6_and_a_text_setting() {
+        let named = |api: &str, control: &str, id: &str| {
+            let setting = format!(
+                "[[setting]]\nid = \"shop\"\ncontrol = {control}\n\n[[export-destination]]\nid = \"print\""
+            );
+            let text = DESTINATIONS
+                .replace("api = 4", api)
+                .replace("[[export-destination]]\nid = \"print\"", &setting)
+                .replace(
+                    "name = \"Print Lab\"",
+                    &format!("name = \"Print Lab\"\nname-setting = \"{id}\""),
+                );
+            Manifest::parse(&text)
+        };
+        let text = "\"text\"\ndefault = \"\"";
+        let manifest = named("api = 6", text, "shop").unwrap();
+        let print = &manifest.export_destinations[1];
+        assert_eq!(print.name_setting.as_deref(), Some("shop"));
+        let written = toml::to_string(&manifest).unwrap();
+        assert_eq!(Manifest::parse(&written).unwrap(), manifest);
+        for (api, control, id, why) in [
+            ("api = 5", text, "shop", "api = 6"),
+            ("api = 6", text, "other", "no text setting"),
+            ("api = 6", "\"toggle\"\ndefault = true", "shop", "no text"),
+        ] {
+            let error = named(api, control, id).unwrap_err();
+            assert!(error.0.contains(why), "{error}");
         }
     }
 
