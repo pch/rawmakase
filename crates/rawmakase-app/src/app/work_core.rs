@@ -398,9 +398,9 @@ impl AppCore {
         self.cancel_core_jobs();
         self.close_core_channels();
         let mut stopping = self.stop_core_workers(until);
+        stopping.push(self.session.close());
         let flushed = self.flush_dirty_edit_by(until);
         stopping.push(self.autosave.close());
-        stopping.push(self.session.close());
         let waited = task::wait_for(stopping, until.saturating_duration_since(Instant::now()));
         self.extensions.kill_remaining();
         self.session.mark_clean_exit();

@@ -100,19 +100,35 @@ impl Drop for SessionWriter {
 
 struct WriterSlot {
     worker: Option<SessionWriter>,
+    /// Latest deferred snapshot retained when spawning the background writer
+    /// thread fails, retried on a later spawn or during [`SessionState::close`].
+    unspooled: Option<(PathBuf, Box<Session>)>,
     closed: bool,
     debounce: Duration,
     write_fn: WriteFn,
+    #[cfg(test)]
+    fail_spawn: bool,
 }
 
 impl WriterSlot {
     fn new() -> Self {
         Self {
             worker: None,
+            unspooled: None,
             closed: false,
             debounce: SESSION_DEBOUNCE,
             write_fn: Arc::new(crate::storage::atomic_json),
+            #[cfg(test)]
+            fail_spawn: false,
         }
+    }
+
+    fn spawn_worker(&self) -> std::io::Result<SessionWriter> {
+        #[cfg(test)]
+        if self.fail_spawn {
+            return Err(std::io::Error::other("simulated thread spawn failure"));
+        }
+        SessionWriter::spawn(Arc::clone(&self.write_fn))
     }
 }
 
@@ -502,11 +518,13 @@ impl SessionState {
             return;
         }
         if slot.worker.as_ref().is_none_or(SessionWriter::is_exited) {
-            let Ok(worker) = SessionWriter::spawn(Arc::clone(&slot.write_fn)) else {
+            let Ok(worker) = slot.spawn_worker() else {
+                slot.unspooled = Some((file.clone(), Box::new(session)));
                 return;
             };
             slot.worker = Some(worker);
         }
+        slot.unspooled = None;
         let due = Instant::now() + slot.debounce;
         if let Some(worker) = &slot.worker {
             let (lock, cv) = &*worker.shared;
@@ -533,10 +551,11 @@ impl SessionState {
         };
         let session = self.assemble(owned, path);
         let (active, write_fn) = {
-            let slot = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+            let mut slot = self.writer.lock().unwrap_or_else(|e| e.into_inner());
             if slot.closed {
                 return Err(anyhow::anyhow!("session writer is closed"));
             }
+            slot.unspooled = None;
             let active = slot
                 .worker
                 .as_ref()
@@ -576,7 +595,23 @@ impl SessionState {
     pub fn close(&mut self) -> crate::app::task::lifecycle::Stopping {
         let mut slot = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         slot.closed = true;
+        let unspooled = slot.unspooled.take();
         let Some(mut worker) = slot.worker.take() else {
+            let Some((file, session)) = unspooled else {
+                return crate::app::task::lifecycle::Stopping::new(None);
+            };
+            let write_fn = Arc::clone(&slot.write_fn);
+            drop(slot);
+            if let Ok(thread) = std::thread::Builder::new()
+                .name("session-save".into())
+                .spawn(move || {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let _ = write_fn(&file, &session);
+                    }));
+                })
+            {
+                return crate::app::task::lifecycle::Stopping::new(Some(thread));
+            }
             return crate::app::task::lifecycle::Stopping::new(None);
         };
         let (lock, cv) = &*worker.shared;
@@ -615,7 +650,8 @@ impl SessionState {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_file(&mut self, file: Option<PathBuf>) {
         self.file = file;
-        let slot = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        slot.unspooled = None;
         if let Some(worker) = &slot.worker {
             let (lock, _) = &*worker.shared;
             lock.lock().unwrap_or_else(|e| e.into_inner()).pending = None;
@@ -1005,5 +1041,36 @@ mod writer_tests {
         let stopping = state.close();
         let waited = crate::app::task::lifecycle::wait_for(vec![stopping], Duration::from_secs(2));
         assert_eq!(waited.detached, 0);
+    }
+
+    #[test]
+    fn spawn_failure_retains_latest_snapshot_for_close() {
+        let written = Arc::new(Mutex::new(Vec::<Option<i64>>::new()));
+        let seen = Arc::clone(&written);
+        let mut state = test_state(
+            PathBuf::from("session.json"),
+            Duration::from_secs(60),
+            move |_path, session| {
+                seen.lock()
+                    .unwrap()
+                    .push(session.selected_photo.map(|id| id.0));
+                Ok(())
+            },
+        );
+        state.writer.lock().unwrap().fail_spawn = true;
+
+        state.place.photo = Some(crate::catalog::PhotoId(1));
+        state.schedule_write(Session::default(), None);
+        state.place.photo = Some(crate::catalog::PhotoId(2));
+        state.schedule_write(Session::default(), None);
+        assert!(
+            written.lock().unwrap().is_empty(),
+            "spawn failure must never fall back to synchronous I/O on the draw path"
+        );
+
+        let stopping = state.close();
+        let waited = crate::app::task::lifecycle::wait_for(vec![stopping], Duration::from_secs(2));
+        assert_eq!(waited.detached, 0);
+        assert_eq!(*written.lock().unwrap(), vec![Some(2)]);
     }
 }

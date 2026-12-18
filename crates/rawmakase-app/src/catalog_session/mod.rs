@@ -102,6 +102,10 @@ pub struct CatalogSession {
     /// Cached Lightroom target collection (`None` for the Quick Collection),
     /// kept in step with the catalog so UI frames never query SQLite for it.
     target_collection: Option<CollectionId>,
+    /// Target collection id last known to be persisted in `meta` before it was
+    /// removed, so restoring it recovers the cached target even if a post-commit
+    /// read fails.
+    deleted_target: Option<CollectionId>,
     /// Each collection's photos, limited to the ones in `photos`.
     collection_photos: HashMap<CollectionId, HashSet<PhotoId>>,
     roots: Vec<(RootId, String, Option<String>)>,
@@ -408,6 +412,7 @@ impl CatalogSession {
             folders: Vec::new(),
             collections: Vec::new(),
             target_collection: None,
+            deleted_target: None,
             collection_photos: HashMap::new(),
             roots: Vec::new(),
             overrides: HashMap::new(),
@@ -630,6 +635,9 @@ impl CatalogSession {
         self.folders = folders;
         self.collections = collections;
         self.target_collection = target_collection;
+        if target_collection.is_some() {
+            self.deleted_target = None;
+        }
         self.collection_photos = collection_photos;
         self.roots = roots;
         self.overrides = overrides;

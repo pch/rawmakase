@@ -34,6 +34,13 @@ impl Editor {
         self.cancel_jobs();
         self.close_channels();
         let mut stopping = self.stop_workers(until);
+        // Capture and start flushing the final place and zoom level before the
+        // edit save so a stalled catalog cannot starve session persistence of
+        // the shared shutdown deadline.
+        self.remember_place(crate::app::shell::workspace::LayoutEdit::Settled);
+        // A level chosen by a drag the quit cut short.
+        self.remember_zoom_level();
+        stopping.push(self.core.session.close());
         // Nothing but the terminal is left to say so in: the edit stays as autosave
         // last saved it.
         match self.flush_by(until) {
@@ -45,12 +52,8 @@ impl Editor {
             }
             Flushed::Late => eprintln!("Edits not saved: the catalog did not answer in time"),
         }
-        self.remember_place(crate::app::shell::workspace::LayoutEdit::Settled);
-        // A level chosen by a drag the quit cut short.
-        self.remember_zoom_level();
         // Only now: the save went through it.
         stopping.push(self.core.autosave.close());
-        stopping.push(self.core.session.close());
         let waited = task::wait_for(stopping, until.saturating_duration_since(Instant::now()));
         // Whatever an extension's program left running (its stopper detached,
         // the deadline already past, a helper it started) is ended now; this

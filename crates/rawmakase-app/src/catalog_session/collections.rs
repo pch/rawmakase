@@ -141,7 +141,7 @@ impl CatalogSession {
         self.smart_rules.retain(|id, _| !gone.contains(id));
         self.collection_photos.retain(|id, _| !gone.contains(id));
         if self.target_collection.is_some_and(|id| gone.contains(&id)) {
-            self.target_collection = None;
+            self.deleted_target = self.target_collection.take();
         }
         Ok(removed)
     }
@@ -150,9 +150,7 @@ impl CatalogSession {
     pub fn restore_collections(&mut self, removed: &RemovedCollections) -> Result<()> {
         self.catalog.restore_collections(removed)?;
         self.list_restored(removed);
-        if let Ok(target) = self.catalog.target_collection() {
-            self.target_collection = target;
-        }
+        self.refresh_restored_target();
         Ok(())
     }
     /// The lists after `removed` was put back in the catalog.
@@ -225,7 +223,7 @@ impl CatalogSession {
         self.collections.retain(|c| c.id != id);
         self.collection_photos.remove(&id);
         if self.target_collection == Some(id) {
-            self.target_collection = None;
+            self.deleted_target = self.target_collection.take();
         }
         Ok(removed)
     }
@@ -242,9 +240,7 @@ impl CatalogSession {
             .resave_quick_collection(removed, quick, cleared)?;
         self.list_restored(removed);
         self.follow_members(quick, &change);
-        if let Ok(target) = self.catalog.target_collection() {
-            self.target_collection = target;
-        }
+        self.refresh_restored_target();
         Ok(())
     }
     /// Adds `collection` to the list where the catalog lists it, by name and id.
@@ -261,7 +257,32 @@ impl CatalogSession {
             .catalog
             .target_collection()
             .unwrap_or_else(|_| id.filter(|id| Some(*id) != self.quick_collection()));
+        self.deleted_target = None;
         Ok(())
+    }
+    /// Refreshes the cached target collection after restoring removed
+    /// collections. Falls back to the remembered deleted target id if the
+    /// post-commit catalog read fails so the cache never stays stuck at `None`.
+    fn refresh_restored_target(&mut self) {
+        match self.catalog.target_collection() {
+            Ok(target) => {
+                self.target_collection = target;
+                if target.is_some() {
+                    self.deleted_target = None;
+                }
+            }
+            Err(_) => {
+                if let Some(id) = self.deleted_target
+                    && self
+                        .collections
+                        .iter()
+                        .any(|c| c.id == id && c.kind == CollectionKind::Collection)
+                {
+                    self.target_collection = Some(id);
+                    self.deleted_target = None;
+                }
+            }
+        }
     }
     /// Custom Order's drag, in the catalog: see
     /// [`crate::catalog::Catalog::arrange_collection`]. Returns every
@@ -436,6 +457,26 @@ mod tests {
         session.set_target_collection(Some(quick))?;
         assert_eq!(session.target_collection(), None);
         assert_in_step(&session)?;
+        Ok(())
+    }
+
+    #[test]
+    fn restoring_a_removed_target_recovers_cached_target_when_meta_read_fails() -> Result<()> {
+        let (_directory, mut session, _) = session()?;
+        let japan = session.create_collection(CollectionKind::Collection, "Japan", None, &[])?;
+        session.set_target_collection(Some(japan))?;
+        assert_eq!(session.target_collection(), Some(japan));
+        let removed = session.remove_collections(&[japan])?;
+        assert_eq!(session.target_collection(), None);
+
+        // `restore_collections` writes collections/members without touching
+        // `meta`, so hiding `meta` makes only the post-commit target read fail.
+        session
+            .catalog
+            .db_for_tests()
+            .execute_batch("ALTER TABLE meta RENAME TO meta_gone")?;
+        session.restore_collections(&removed)?;
+        assert_eq!(session.target_collection(), Some(japan));
         Ok(())
     }
 }

@@ -204,11 +204,11 @@ macOS run their panel on the main thread, so they are never joined from it.
       given the absolute shared deadline: it waits for the program to exit for
       at most `min(1 s, deadline − 200 ms)`, then ends its process group or
       job.
-   4. Save the edit, if the close guard did not, as it does, while those wind down;
-      a failure, or a save still running at the deadline, is written to stderr.
-      Remember the final place and zoom level, then close autosave and the
-      session writer (flushing any pending debounced `session.json` snapshot
-      immediately).
+   4. Remember the final place and zoom level and close the session writer so
+      any pending debounced `session.json` snapshot flushes in parallel with
+      saving the edit. Save the edit, if the close guard did not, as it does,
+      while those wind down; a failure, or a save still running at the
+      deadline, is written to stderr. Then drop the autosave job sender.
    5. Join the joinable workers above until the deadline. The renderer is among
       them, so it is done before eframe drops the device; any worker still
       running at the deadline is left detached. Then every extension program's
