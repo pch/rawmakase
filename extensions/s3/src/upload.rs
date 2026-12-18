@@ -134,6 +134,13 @@ fn failed(error: &S3Error) -> Outcome {
                 "" => format!("the server answered HTTP {status}"),
                 message => message.trim_end_matches('.').to_string(),
             };
+            // A redirect without S3's own answer: a login page, or another
+            // address for the endpoint.
+            if (300..400).contains(status) && error.code == format!("Http{status}") {
+                return failed(format!(
+                    "the endpoint sends it elsewhere (HTTP {status}); check its address"
+                ));
+            }
             let why = match error.code.trim() {
                 "" => said,
                 code => format!("{said} ({code})"),

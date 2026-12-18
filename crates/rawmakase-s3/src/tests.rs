@@ -1153,3 +1153,51 @@ fn a_single_put_server_error_or_cancel_after_its_body_is_ambiguous() {
         "{outcome:?}"
     );
 }
+
+/// An endpoint that redirects (`http://` to `https://`, a login page on a
+/// public network) never stored the object: the redirect is not followed,
+/// which would turn the PUT into a GET without its body and count the page's
+/// 200 as published, and the presigned URL goes nowhere else.
+#[test]
+fn a_redirect_is_a_failure_and_is_not_followed() {
+    let elsewhere = MockServer::start(|_, _| MockReply::Http {
+        status: 200,
+        headers: vec![("ETag".into(), "\"a-page\"".into())],
+        body: b"<html>Sign in</html>".to_vec(),
+    });
+    let location = format!("{}/login", elsewhere.endpoint);
+    for status in [301, 302, 303, 307, 308] {
+        let location = location.clone();
+        let server = MockServer::start(move |_, _| MockReply::Http {
+            status,
+            headers: vec![("Location".into(), location.clone())],
+            body: Vec::new(),
+        });
+        let client =
+            S3Client::new(test_profile(&server.endpoint, true), small_transfer(64, 64)).unwrap();
+        for (bytes, policy) in [
+            (&[1u8; 10][..], WritePolicy::NoClobber),
+            (&[1u8; 10][..], WritePolicy::Overwrite),
+            (&[2u8; 200][..], WritePolicy::Overwrite),
+        ] {
+            let sent = client.upload_bytes(
+                "out/a.jpg",
+                bytes,
+                "image/jpeg",
+                policy,
+                "job-redirect",
+                Cancel::NEVER,
+            );
+            assert!(
+                matches!(sent, Err(S3Error::Service { status: s, .. }) if s == status),
+                "{status}: {sent:?}"
+            );
+        }
+        let head = client.head_object("out/a.jpg", Cancel::NEVER);
+        assert!(
+            matches!(head, Err(S3Error::Service { status: s, .. }) if s == status),
+            "{status}: {head:?}"
+        );
+    }
+    assert_eq!(elsewhere.requests().len(), 0);
+}

@@ -510,6 +510,46 @@ fn a_file_changed_since_its_upload_is_not_deleted() {
     host.finish().unwrap();
 }
 
+/// An endpoint that sends the upload elsewhere (to a login page, from
+/// `http://` to `https://`) stored nothing: the file fails, says why, and
+/// stays even with Delete after upload.
+#[test]
+fn a_redirect_is_not_an_upload() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                let lower = line.to_ascii_lowercase();
+                if let Some(n) = lower.strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap_or(0);
+                }
+                line.clear();
+            }
+            // Read whole, so closing sends no reset in place of the answer.
+            let _ = std::io::copy(&mut reader.take(length), &mut std::io::sink());
+            let _ = write!(
+                stream,
+                "HTTP/1.1 302 Found\r\nLocation: https://example.com/login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+    });
+    let host = host(settings(&endpoint));
+    let out = dir.path().join("out");
+    let options = json!({"delete-local": true});
+    let ended = deliver(&host, &out, &["a.jpg"], options).unwrap();
+    let files = unsent(&ended);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].1, Sent::Failed);
+    assert!(files[0].2.contains("HTTP 302"), "{files:?}");
+    assert!(out.join("a.jpg").exists());
+    host.finish().unwrap();
+}
+
 #[test]
 fn two_photos_of_one_name_do_not_replace_each_other() {
     let dir = tempfile::tempdir().unwrap();
