@@ -534,6 +534,9 @@ impl SessionState {
         let session = self.assemble(owned, path);
         let (active, write_fn) = {
             let slot = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.closed {
+                return Err(anyhow::anyhow!("session writer is closed"));
+            }
             let active = slot
                 .worker
                 .as_ref()
@@ -938,9 +941,11 @@ mod writer_tests {
         );
         assert_eq!(*written.lock().unwrap(), vec![Some(42)]);
 
-        // Post-close deferred writes do not respawn a worker.
+        // Post-close deferred writes do not respawn a worker, and post-close
+        // synchronous writes return an error instead of racing a closing worker.
         state.place.photo = Some(crate::catalog::PhotoId(99));
         state.schedule_write(Session::default(), None);
+        assert!(state.write(Session::default(), None).is_err());
         assert_eq!(*written.lock().unwrap(), vec![Some(42)]);
     }
 

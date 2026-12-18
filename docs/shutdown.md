@@ -344,12 +344,12 @@ belong to the headless core live under `crates/rawmakase-app/src/` (such as
 `catalog_session/`, `platform/`), while UI-specific modal/dialog workers stay
 under `src/app/`. The workers quitting stops, and their exact order, are the
 stop steps of `WORK` in `src/app/work.rs` (with core-owned rows backed by
-`work_core.rs`), which also says what closing waits for. Two
-writes still happen on the UI thread without a deadline: a Copy Name or metadata
-field being typed in the Library, which the close guard and the exit hook save
-through the catalog session before the edit, and the session file. Neither is
-expected to stall the way a photo's catalog on a network share can, but a catalog
-that stops answering mid-typing would still hold up closing.
+`work_core.rs`), which also says what closing waits for. One write still
+happens on the UI thread without a deadline: a Copy Name or metadata field
+being typed in the Library, which the close guard and the exit hook save
+through the catalog session before the edit. A catalog on a network share that
+stops answering mid-typing would still hold up closing; exit's session flush
+runs on `session-save` under the shared deadline.
 
 The macOS menu adapter owns no workers. At `on_exit` it disconnects native menu
 targets before releasing their main-thread owner; callbacks only enqueue typed

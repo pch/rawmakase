@@ -1006,7 +1006,7 @@ impl Editor {
         ));
         self.preview.library_thumbnail = Some(self.core.document.edit.recipe().clone());
         self.core.document.path = Some(p);
-        let _ = self.save_session();
+        self.save_session_deferred();
     }
 }
 impl Editor {
