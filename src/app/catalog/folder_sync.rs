@@ -126,13 +126,7 @@ impl Editor {
             SyncScope::All => None,
         };
         self.spawn_scan(name, root, false, move |stopped, ready, progress| {
-            if stopped.is_cancelled() {
-                return Err(rawmakase_cancel::Cancelled::new("Synchronization stopped").into());
-            }
-            let inputs = reader.sync_inputs(scope)?;
-            if stopped.is_cancelled() {
-                return Err(rawmakase_cancel::Cancelled::new("Synchronization stopped").into());
-            }
+            let inputs = reader.sync_inputs(scope, stopped)?;
             ready();
             scan(&inputs, &crate::volume_mounted, stopped, progress)
         });
@@ -194,13 +188,7 @@ impl Editor {
             .unwrap_or_default();
         let root = file.parent().map(PathBuf::from);
         self.spawn_scan(name, root, true, move |stopped, ready, progress| {
-            if stopped.is_cancelled() {
-                return Err(rawmakase_cancel::Cancelled::new("Find on Disk stopped").into());
-            }
-            let inputs = reader.find_inputs(photo, &file)?;
-            if stopped.is_cancelled() {
-                return Err(rawmakase_cancel::Cancelled::new("Find on Disk stopped").into());
-            }
+            let inputs = reader.find_inputs(photo, &file, stopped)?;
             ready();
             find_on_disk(&inputs, &crate::volume_mounted, stopped, progress)
         });
@@ -602,15 +590,10 @@ impl Editor {
             }
         }
     }
-    /// What each photo of `plan` holds, for the review to show.
+    /// What each photo of `plan` held in the sealed snapshot, for the review
+    /// dialog and removal confirmation to show.
     fn badges(&self, plan: &SyncPlan) -> HashMap<PhotoId, Vec<String>> {
-        let Some(library) = &self.core.library else {
-            return HashMap::new();
-        };
-        let session = &library.session;
-        let edited = session.catalog().edit_times().unwrap_or_default();
-        let photos = plan
-            .moves
+        plan.moves
             .iter()
             .map(|m| m.photo)
             .chain(plan.missing.iter().map(|m| m.photo))
@@ -619,51 +602,35 @@ impl Editor {
                     .iter()
                     .flat_map(|c| c.options.iter().map(|m| m.photo)),
             )
-            .collect::<Vec<_>>();
-        // A note is in the catalog only: removing its photo loses it.
-        let notes = session.catalog().notes_of(&photos).unwrap_or_default();
-        photos
-            .into_iter()
             .map(|id| {
-                let copies = session
-                    .photos()
-                    .iter()
-                    .filter(|p| p.master == Some(id))
-                    .count();
-                let photo = session.photos().iter().find(|p| p.id == id);
-                let rating = photo.map_or(0, |p| p.rating);
-                let keywords = photo.is_some_and(|p| !p.keywords.is_empty());
-                let collections = session
-                    .collection_photos()
-                    .values()
-                    .filter(|members| members.contains(&id))
-                    .count();
                 let mut parts = Vec::new();
-                if rating > 0 {
-                    parts.push("\u{2605}".repeat(rating as usize));
-                }
-                if edited.contains_key(&id) {
-                    parts.push("Edited".into());
-                }
-                if keywords {
-                    parts.push("Keywords".into());
-                }
-                if notes.get(&id).is_some_and(|n| !n.is_empty()) {
-                    parts.push("Note".into());
-                }
-                if collections > 0 {
-                    parts.push(crate::app::ui::widgets::plural(
-                        collections,
-                        "collection",
-                        "collections",
-                    ));
-                }
-                if copies > 0 {
-                    parts.push(crate::app::ui::widgets::plural(
-                        copies,
-                        "virtual copy",
-                        "virtual copies",
-                    ));
+                if let Some(summary) = plan.family_summary(id) {
+                    if summary.rating > 0 {
+                        parts.push("\u{2605}".repeat(summary.rating as usize));
+                    }
+                    if summary.edited {
+                        parts.push("Edited".into());
+                    }
+                    if summary.keywords {
+                        parts.push("Keywords".into());
+                    }
+                    if summary.note {
+                        parts.push("Note".into());
+                    }
+                    if summary.collections > 0 {
+                        parts.push(crate::app::ui::widgets::plural(
+                            summary.collections,
+                            "collection",
+                            "collections",
+                        ));
+                    }
+                    if summary.copies > 0 {
+                        parts.push(crate::app::ui::widgets::plural(
+                            summary.copies,
+                            "virtual copy",
+                            "virtual copies",
+                        ));
+                    }
                 }
                 (id, parts)
             })
@@ -3264,6 +3231,39 @@ mod tests {
             "{}",
             e.core.messages.line()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_external_changes_during_scan_show_in_review_badges() -> anyhow::Result<()> {
+        let (_dir, mut e, trip) = editor()?;
+        let a = id(&e, "a.dng");
+        std::fs::remove_file(trip.join("a.dng"))?;
+        let location = e
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .location()
+            .clone();
+
+        // Another connection adds a rating and virtual copy without reloading
+        // this window's in-memory session; the review badges and removal
+        // confirmation still reflect the sealed catalog snapshot.
+        let mut other = crate::catalog::Catalog::open(&location)?;
+        other.set_metadata_of(&[(a, 4, 0, String::new())])?;
+        let _ = other.create_virtual_copy(a)?;
+
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        scanned(&mut e);
+        let review = e.folder_sync.review.as_mut().expect("a review");
+        review.removals.iter_mut().for_each(|r| *r = true);
+        let losses = review.removal_losses();
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        assert!(losses[0].contains("★★★★"), "{losses:?}");
+        assert!(losses[0].contains("1 virtual copy"), "{losses:?}");
         Ok(())
     }
 

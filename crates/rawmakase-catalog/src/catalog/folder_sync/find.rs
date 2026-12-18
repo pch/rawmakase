@@ -37,6 +37,8 @@ impl Catalog {
             &self.opener.computer.id,
             photo,
             file,
+            Cancel::NEVER,
+            || rawmakase_cancel::Cancelled::new("Find on Disk stopped").into(),
         )
     }
 }
@@ -47,8 +49,16 @@ pub(super) fn find_inputs_in(
     computer: &str,
     photo: PhotoId,
     file: &Path,
+    cancel: Cancel<'_>,
+    stopped: impl Fn() -> anyhow::Error,
 ) -> Result<FindInputs> {
+    if cancel.is_cancelled() {
+        return Err(stopped());
+    }
     let master: Option<(PhotoId, crate::catalog::FolderId)> = db.snapshot(|r| {
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
         let id: Option<PhotoId> = r.read_optional(
             sql!("SELECT COALESCE(master_id, id) FROM photos WHERE id=?"),
             &[&photo],
@@ -57,6 +67,9 @@ pub(super) fn find_inputs_in(
         let folder = r.read_optional(sql!("SELECT folder FROM photos WHERE id=?"), &[&id])?;
         Ok(folder.map(|folder| (id, folder)))
     })?;
+    if cancel.is_cancelled() {
+        return Err(stopped());
+    }
     let Some((id, folder)) = master else {
         bail!("The photo is no longer in the catalog");
     };
@@ -70,8 +83,18 @@ pub(super) fn find_inputs_in(
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .canonicalize()?;
+    if cancel.is_cancelled() {
+        return Err(stopped());
+    }
     Ok(FindInputs {
-        sync: super::sync_inputs_in(db, location, computer, SyncScope::Folder(folder))?,
+        sync: super::sync_inputs_in(
+            db,
+            location,
+            computer,
+            SyncScope::Folder(folder),
+            cancel,
+            stopped,
+        )?,
         photo: id,
         file: directory.join(name),
     })
@@ -408,7 +431,9 @@ pub fn find_on_disk(
             .iter()
             .flat_map(|c| c.options.iter().map(|m| m.photo)),
     );
-    plan.scanned = super::seal_acted(s, acted, cancel, stopped)?;
+    let sealed = super::seal_acted(s, acted, cancel, stopped)?;
+    plan.scanned = sealed.scanned;
+    plan.families = sealed.families;
     Ok(plan)
 }
 

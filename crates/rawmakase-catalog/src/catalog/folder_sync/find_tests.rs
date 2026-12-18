@@ -655,14 +655,40 @@ fn two_files_for_one_photo_are_the_users_choice() -> Result<()> {
 
 #[test]
 fn find_on_disk_digests_only_acted_on_families_and_uses_sync_reader() -> Result<()> {
-    let f = fixture()?;
+    let mut f = fixture()?;
     let a = f.id("IMG_1001.dng");
     let to = f.outside().join("IMG_1001.dng");
     f.move_out("IMG_1001.dng", &to)?;
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let stopped = f
+        .cat
+        .sync_reader()
+        .find_inputs(a, &to, Cancel::new(&stop))
+        .err()
+        .expect("cancelled");
+    assert!(stopped.is::<rawmakase_cancel::Cancelled>(), "{stopped:#}");
+
     let _ = super::super::digest::take_family_digests();
-    let inputs = f.cat.sync_reader().find_inputs(a, &to)?;
+    let inputs = f.cat.sync_reader().find_inputs(a, &to, Cancel::NEVER)?;
     let plan = find_on_disk(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
     assert_eq!(plan.moves.iter().map(|m| m.photo).collect::<Vec<_>>(), [a]);
     assert_eq!(super::super::digest::take_family_digests(), vec![a]);
+
+    // If the photo's checksum changes between find_inputs and find_on_disk,
+    // sealing omits it and apply skips with the during-scan reason.
+    f.cat
+        .db_for_tests()
+        .execute("DELETE FROM photo_checksums WHERE photo=?", [a.0])?;
+    let plan = find_on_disk(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+    let applied = f.apply(&plan, &plan.default_accepted())?;
+    assert!(applied.moved.is_empty());
+    assert!(
+        applied
+            .skipped
+            .iter()
+            .any(|s| s.reason == "changed in the catalog during the scan"),
+        "{:?}",
+        applied.skipped
+    );
     Ok(())
 }

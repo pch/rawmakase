@@ -469,7 +469,9 @@ pub fn scan(
                 .flat_map(|c| c.options.iter().map(|m| m.photo)),
         )
         .chain(plan.missing.iter().map(|m| m.photo));
-    plan.scanned = super::seal_acted(inputs, acted, cancel, stopped)?;
+    let sealed = super::seal_acted(inputs, acted, cancel, stopped)?;
+    plan.scanned = sealed.scanned;
+    plan.families = sealed.families;
     Ok(plan)
 }
 

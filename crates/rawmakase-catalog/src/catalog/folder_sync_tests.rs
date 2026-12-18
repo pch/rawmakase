@@ -1622,17 +1622,84 @@ mod scenarios {
                 applied.skipped
             );
         }
+        // Case 5: older-release ID reuse during the scan (photo_uuids deleted/replaced
+        // while reusing the same row id, folder and filename, with no checksum or edit).
+        {
+            let mut f = fixture()?;
+            let a = f.id("IMG_1001.dng");
+            f.cat
+                .db_for_tests()
+                .execute("DELETE FROM photo_checksums WHERE photo=?", [a.0])?;
+            std::fs::remove_file(f.root.join("Lisbon/IMG_1001.dng"))?;
+            let inputs = f.cat.sync_inputs(SyncScope::All)?;
+            // Simulate an older release deleting the photo (cascading photo_uuids)
+            // and inserting a different photo reusing the same id, folder and filename.
+            f.cat
+                .db_for_tests()
+                .execute("DELETE FROM photo_uuids WHERE photo=?", [a.0])?;
+            let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+            assert_eq!(plan.missing.len(), 1);
+            let applied = f.apply(
+                &plan,
+                &Accepted {
+                    removals: vec![a],
+                    ..Default::default()
+                },
+            )?;
+            assert!(applied.removed.is_empty());
+            assert!(
+                applied
+                    .skipped
+                    .iter()
+                    .any(|s| s.reason == "changed in the catalog during the scan"),
+                "{:?}",
+                applied.skipped
+            );
+        }
         Ok(())
     }
 
     #[test]
-    fn sync_reader_prepares_inputs_on_a_read_only_connection() -> Result<()> {
+    fn concurrent_family_changes_during_scan_appear_in_family_summary() -> Result<()> {
+        let mut f = fixture()?;
+        let a = f.id("IMG_1001.dng");
+        std::fs::remove_file(f.root.join("Lisbon/IMG_1001.dng"))?;
+        let inputs = f.cat.sync_inputs(SyncScope::Folder(f.folder("Lisbon")))?;
+        // External mutations during T0..T1: rating, keyword, note, collection, virtual copy, edit.
+        f.cat.set_metadata_of(&[(a, 5, 0, String::new())])?;
+        f.cat.add_keywords(&[a], &[vec!["Keep".into()]])?;
+        f.cat.set_note(&[a], "Do not lose")?;
+        let _ = f.cat.create_collection_of("Selects", None, &[a])?;
+        let _ = f.cat.create_virtual_copy(a)?;
+        f.cat.db_for_tests().execute(
+            "UPDATE photos SET edited_at='2026-01-01 00:00:00' WHERE id=?",
+            [a.0],
+        )?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        let summary = plan.family_summary(a).expect("sealed summary");
+        assert_eq!(summary.rating, 5);
+        assert!(summary.edited);
+        assert!(summary.keywords);
+        assert!(summary.note);
+        assert_eq!(summary.collections, 1);
+        assert_eq!(summary.copies, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn sync_reader_prepares_inputs_on_a_read_only_connection_and_respects_cancel() -> Result<()> {
         let f = fixture()?;
         let a = f.id("IMG_1001.dng");
         let to = f.root.join("Porto/IMG_1001.dng");
         std::fs::rename(f.root.join("Lisbon/IMG_1001.dng"), &to)?;
         let reader = f.cat.sync_reader();
-        let inputs = reader.sync_inputs(SyncScope::Folder(f.folder("Porto")))?;
+        let stop = AtomicBool::new(true);
+        let stopped = reader
+            .sync_inputs(SyncScope::Folder(f.folder("Porto")), Cancel::new(&stop))
+            .err()
+            .expect("cancelled");
+        assert!(stopped.is::<rawmakase_cancel::Cancelled>(), "{stopped:#}");
+        let inputs = reader.sync_inputs(SyncScope::Folder(f.folder("Porto")), Cancel::NEVER)?;
         let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
         assert_eq!(plan.moves.iter().map(|m| m.photo).collect::<Vec<_>>(), [a]);
         Ok(())

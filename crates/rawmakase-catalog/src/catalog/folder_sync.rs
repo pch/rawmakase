@@ -78,21 +78,47 @@ pub struct SyncReader {
 
 impl SyncReader {
     /// What synchronizing `scope` needs, read in one read-only snapshot.
-    pub fn sync_inputs(&self, scope: SyncScope) -> Result<SyncInputs> {
+    /// `cancel` is checked between queries so a stopped scan releases its
+    /// read lock promptly.
+    pub fn sync_inputs(&self, scope: SyncScope, cancel: Cancel<'_>) -> Result<SyncInputs> {
+        let stopped = || rawmakase_cancel::Cancelled::new("Synchronization stopped").into();
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
         let db = Db::open_read_only(&self.location)?;
-        sync_inputs_in(&db, &self.location, &self.computer, scope)
+        sync_inputs_in(&db, &self.location, &self.computer, scope, cancel, stopped)
     }
     /// What finding `photo` at `file` needs, read on a read-only connection.
-    pub fn find_inputs(&self, photo: PhotoId, file: &Path) -> Result<FindInputs> {
+    /// `cancel` is checked between queries and before canonicalizing `file`.
+    pub fn find_inputs(
+        &self,
+        photo: PhotoId,
+        file: &Path,
+        cancel: Cancel<'_>,
+    ) -> Result<FindInputs> {
+        let stopped = || rawmakase_cancel::Cancelled::new("Find on Disk stopped").into();
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
         let db = Db::open_read_only(&self.location)?;
-        find::find_inputs_in(&db, &self.location, &self.computer, photo, file)
+        find::find_inputs_in(
+            &db,
+            &self.location,
+            &self.computer,
+            photo,
+            file,
+            cancel,
+            stopped,
+        )
     }
 }
 
-/// What a scan works from, read in one snapshot. Its photos and checksums
-/// are the catalog's as they were then; [`scan`](fn@scan) and
-/// [`find_on_disk`] seal only the acted-on families' digests, and
-/// [`Catalog::apply_folder_sync`] checks each again before acting.
+/// What a scan works from, read in one snapshot (`T0`). Its photos, UUIDs and
+/// checksums are the catalog's as they were then; [`scan`](fn@scan) and
+/// [`find_on_disk`] verify those scan-relevant facts still match before
+/// sealing each acted-on family's digest and review summary at scan end (`T1`),
+/// and [`Catalog::apply_folder_sync`] verifies the sealed digest again before
+/// acting (`T3`).
 pub struct SyncInputs {
     pub(super) scope: Vec<FolderId>,
     /// Locations walked for new directories besides the scope's folders:
@@ -103,6 +129,9 @@ pub struct SyncInputs {
     pub(super) folders: HashMap<FolderId, Located>,
     /// Every master, by id.
     pub(super) masters: HashMap<PhotoId, Master>,
+    /// Each master's `photo_uuids.uuid` when present, so sealing notices if an
+    /// older release deleted the photo and reused its row id during the scan.
+    pub(super) uuids: HashMap<PhotoId, String>,
     /// The checksums on record, by master.
     pub(super) checksums: HashMap<PhotoId, FileChecksum>,
     /// Masters without a full checksum that had a parseable saved-edit
@@ -225,6 +254,18 @@ pub struct Missing {
     pub path: PathBuf,
 }
 
+/// What an acted-on photo family held in the sealed snapshot, for the review
+/// dialog and removal confirmation to show without reading stale session state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FamilySummary {
+    pub rating: i32,
+    pub edited: bool,
+    pub keywords: bool,
+    pub note: bool,
+    pub collections: usize,
+    pub copies: usize,
+}
+
 /// What a scan found, for the user to review.
 #[derive(Debug, Default)]
 pub struct SyncPlan {
@@ -242,15 +283,22 @@ pub struct SyncPlan {
     pub conflicts: Vec<Conflict>,
     /// Directories more than one location claims equally.
     pub ambiguous: Vec<PathBuf>,
-    /// Each master the plan acts on, as the scan's snapshot had it, and its
-    /// family's digest then.
+    /// Each master the plan acts on, as sealed at scan end, and its family's
+    /// digest then.
     pub(super) scanned: HashMap<PhotoId, (Master, FamilyDigest)>,
+    /// Review badges' facts for each sealed master, read in the same snapshot
+    /// as its digest.
+    pub(super) families: HashMap<PhotoId, FamilySummary>,
     pub(super) kind: PlanKind,
 }
 
 impl SyncPlan {
     pub fn kind(&self) -> &PlanKind {
         &self.kind
+    }
+    /// What master `id`'s family held when the scan sealed it, if it was sealed.
+    pub fn family_summary(&self, id: PhotoId) -> Option<&FamilySummary> {
+        self.families.get(&id)
     }
     /// For Find on Disk, the move to the file the user picked.
     pub fn picked(&self) -> Option<&Move> {
@@ -274,7 +322,14 @@ impl Catalog {
     }
     /// What synchronizing `scope` needs, read in one snapshot.
     pub fn sync_inputs(&self, scope: SyncScope) -> Result<SyncInputs> {
-        sync_inputs_in(&self.db, &self.location, &self.opener.computer.id, scope)
+        sync_inputs_in(
+            &self.db,
+            &self.location,
+            &self.opener.computer.id,
+            scope,
+            Cancel::NEVER,
+            || rawmakase_cancel::Cancelled::new("Synchronization stopped").into(),
+        )
     }
     /// Every catalog folder and where it is on this computer, read in `db`.
     pub(super) fn locate_folders(&self, db: &impl Reads) -> Result<HashMap<FolderId, Located>> {
@@ -288,13 +343,19 @@ pub(super) fn sync_inputs_in(
     location: &CatalogLocation,
     computer: &str,
     scope: SyncScope,
+    cancel: Cancel<'_>,
+    stopped: impl Fn() -> anyhow::Error,
 ) -> Result<SyncInputs> {
+    if cancel.is_cancelled() {
+        return Err(stopped());
+    }
     row! {
         struct PhotoRow {
             id: PhotoId,
             folder: FolderId,
             filename: String,
             identity: Option<String>,
+            uuid: Option<String>,
         }
     }
     row! {
@@ -305,10 +366,29 @@ pub(super) fn sync_inputs_in(
         }
     }
     let (folders, photos, checksums, roots, matcher) = db.snapshot(|s| {
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
+        let folders = locate_folders(s, computer)?;
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
         let photos: Vec<PhotoRow> = s.read(
-            sql!("SELECT id, folder, filename, identity FROM photos WHERE master_id IS NULL"),
+            sql!(
+                "SELECT p.id, p.folder, p.filename, p.identity, u.uuid
+                 FROM photos p
+                 LEFT JOIN photo_uuids u ON u.photo = p.id
+                 WHERE p.master_id IS NULL"
+            ),
             &[],
         )?;
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
+        let checksums = super::checksums::stored(s)?;
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
         let roots: Vec<RootRow> = s.read(
             sql!(
                 "SELECT r.id, r.original_path, l.path FROM roots r LEFT JOIN folder_locations l
@@ -316,14 +396,15 @@ pub(super) fn sync_inputs_in(
             ),
             &[&computer],
         )?;
-        Ok((
-            locate_folders(s, computer)?,
-            photos,
-            super::checksums::stored(s)?,
-            roots,
-            Matcher::read(s, computer)?,
-        ))
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
+        let matcher = Matcher::read(s, computer)?;
+        Ok((folders, photos, checksums, roots, matcher))
     })?;
+    if cancel.is_cancelled() {
+        return Err(stopped());
+    }
     // Where each root is here: its location, else where it was added.
     let roots: Vec<(RootId, PathBuf)> = roots
         .into_iter()
@@ -381,6 +462,7 @@ pub(super) fn sync_inputs_in(
     }
     let mut by_edit: HashMap<(u64, String), Vec<PhotoId>> = HashMap::new();
     let mut edit_identities: HashMap<PhotoId, (u64, String)> = HashMap::new();
+    let mut uuids: HashMap<PhotoId, String> = HashMap::new();
     let mut masters = HashMap::new();
     for p in photos {
         let full = checksums.get(&p.id).is_some_and(|c| c.full.is_some());
@@ -392,6 +474,9 @@ pub(super) fn sync_inputs_in(
             let key = (identity.size, identity.prefix_hash);
             by_edit.entry(key.clone()).or_default().push(p.id);
             edit_identities.insert(p.id, key);
+        }
+        if let Some(uuid) = p.uuid {
+            uuids.insert(p.id, uuid);
         }
         masters.insert(
             p.id,
@@ -407,6 +492,7 @@ pub(super) fn sync_inputs_in(
         walk,
         folders,
         masters,
+        uuids,
         checksums,
         edit_identities,
         by_quick,
@@ -417,20 +503,30 @@ pub(super) fn sync_inputs_in(
     })
 }
 
-/// Seals each acted-on family's digest in one read-only snapshot, after
-/// checking that each photo's master row, resolved folder path, checksum and
-/// saved-edit identity still match the snapshot `inputs` was read from.
-/// Photos whose scan-relevant catalog state changed during the scan are left
-/// unsealed so [`Catalog::apply_folder_sync`] skips them.
+/// Acted-on families sealed in one snapshot at scan end (`T1`).
+#[derive(Default)]
+pub(super) struct Sealed {
+    pub scanned: HashMap<PhotoId, (Master, FamilyDigest)>,
+    pub families: HashMap<PhotoId, FamilySummary>,
+}
+
+/// Seals each acted-on family's digest and review summary in one read-only
+/// snapshot (`T1`), after checking that each photo's master row, `photo_uuids`
+/// identity, resolved folder path, checksum and saved-edit identity still match
+/// the snapshot `inputs` was read from (`T0`). Full family-digest protection
+/// spans `T1` through [`Catalog::apply_folder_sync`], and [`FamilySummary`]
+/// captures the exact `T1` family state for the review dialog. Photos whose
+/// scan-relevant catalog state changed during `T0..T1` are left unsealed so
+/// [`Catalog::apply_folder_sync`] skips them.
 pub(super) fn seal_acted(
     inputs: &SyncInputs,
     acted: impl IntoIterator<Item = PhotoId>,
     cancel: Cancel<'_>,
     stopped: impl Fn() -> anyhow::Error,
-) -> Result<HashMap<PhotoId, (Master, FamilyDigest)>> {
+) -> Result<Sealed> {
     let ids: BTreeSet<PhotoId> = acted.into_iter().collect();
     if ids.is_empty() {
-        return Ok(HashMap::new());
+        return Ok(Sealed::default());
     }
     if cancel.is_cancelled() {
         return Err(stopped());
@@ -441,12 +537,16 @@ pub(super) fn seal_acted(
             filename: String,
             master: Option<PhotoId>,
             identity: Option<String>,
+            rating: i32,
+            edited_at: Option<String>,
+            uuid: Option<String>,
         }
     }
     let db = Db::open_read_only(&inputs.location)?;
     let mut folder_paths: HashMap<FolderId, Option<PathBuf>> = HashMap::new();
     db.snapshot(|s| {
         let mut scanned = HashMap::with_capacity(ids.len());
+        let mut families = HashMap::with_capacity(ids.len());
         for id in ids {
             if cancel.is_cancelled() {
                 return Err(stopped());
@@ -455,7 +555,13 @@ pub(super) fn seal_acted(
                 continue;
             };
             let Some(row): Option<MasterRow> = s.read_optional(
-                sql!("SELECT folder, filename, master_id, identity FROM photos WHERE id=?"),
+                sql!(
+                    "SELECT p.folder, p.filename, p.master_id, p.identity, p.rating,
+                            p.edited_at, u.uuid
+                     FROM photos p
+                     LEFT JOIN photo_uuids u ON u.photo = p.id
+                     WHERE p.id=?"
+                ),
                 &[&id],
             )?
             else {
@@ -464,6 +570,7 @@ pub(super) fn seal_acted(
             if row.master.is_some()
                 || row.folder != master.folder
                 || row.filename != master.filename
+                || row.uuid.as_deref() != inputs.uuids.get(&id).map(String::as_str)
             {
                 continue;
             }
@@ -495,10 +602,50 @@ pub(super) fn seal_acted(
                 }
             }
             if let Some(digest) = digest::family(s, id)? {
+                let edited = row.edited_at.is_some()
+                    || s.read_optional::<i64>(
+                        sql!(
+                            "SELECT 1 FROM lightroom_history
+                             WHERE photo=? AND created IS NOT NULL"
+                        ),
+                        &[&id],
+                    )?
+                    .is_some();
+                let keywords = s
+                    .read_optional::<i64>(
+                        sql!("SELECT 1 FROM photo_keywords WHERE photo=?"),
+                        &[&id],
+                    )?
+                    .is_some();
+                let note = s
+                    .read_optional::<i64>(
+                        sql!("SELECT 1 FROM photo_notes WHERE photo=? AND text<>''"),
+                        &[&id],
+                    )?
+                    .is_some();
+                let collections: i64 = s.read_one(
+                    sql!("SELECT count(*) FROM collection_photos WHERE photo=?"),
+                    &[&id],
+                )?;
+                let copies: i64 = s.read_one(
+                    sql!("SELECT count(*) FROM photos WHERE master_id=?"),
+                    &[&id],
+                )?;
                 scanned.insert(id, (master.clone(), digest));
+                families.insert(
+                    id,
+                    FamilySummary {
+                        rating: row.rating,
+                        edited,
+                        keywords,
+                        note,
+                        collections: usize::try_from(collections).unwrap_or(0),
+                        copies: usize::try_from(copies).unwrap_or(0),
+                    },
+                );
             }
         }
-        Ok(scanned)
+        Ok(Sealed { scanned, families })
     })
 }
 
