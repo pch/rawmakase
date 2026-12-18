@@ -1234,13 +1234,7 @@ impl Editor {
                 }
                 // The reference goes with them, even open as the document
                 // too, where reloading it would keep it.
-                if self
-                    .reference
-                    .photo
-                    .is_some_and(|id| removed.value.contains(&id))
-                {
-                    self.clear_reference();
-                }
+                self.forget_reference_photos(&removed.value);
                 if self
                     .core
                     .document
@@ -1401,7 +1395,9 @@ impl Editor {
                 self.core.messages.absorb(&mut library.messages);
                 self.forget_preview_intent(id);
                 self.core.undo_log.forget_photo(id);
-                // The reference, when it was this copy, goes with it.
+                // The reference, when it was this copy (or a pending rollback
+                // target), goes with it.
+                self.forget_reference_photos(&[id]);
                 self.load_reference();
                 if self.core.document.catalog_photo == Some(id) {
                     // Removed from Develop: show its master there instead.

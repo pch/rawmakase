@@ -205,6 +205,12 @@ impl Editor {
         if !self.reference.open {
             return;
         }
+        // Keep a pending rollback's `open` state aligned with the user's
+        // explicit close so a later refused `set_reference` does not reopen
+        // the panel.
+        if let Some(rb) = &mut self.reference.rollback {
+            rb.open = false;
+        }
         self.reference.open = false;
         self.reference.area = None;
         self.reference.release();
@@ -555,6 +561,20 @@ impl Editor {
             .renderer
             .clear_pane(crate::app::worker::Pane::Reference);
         self.clear_reference_magnifier(false);
+    }
+    /// Drops any reference state naming a photo in `removed` (either the
+    /// current reference or a pending `set_reference` rollback target), whose
+    /// catalog id a newly added photo or virtual copy may reuse.
+    pub(in crate::app) fn forget_reference_photos(&mut self, removed: &[PhotoId]) {
+        if self.reference.photo.is_some_and(|id| removed.contains(&id)) {
+            self.clear_reference();
+        } else if let Some(rb) = &mut self.reference.rollback
+            && rb.photo.is_some_and(|id| removed.contains(&id))
+        {
+            rb.photo = None;
+            rb.error = None;
+            rb.zoom = Zoom::default();
+        }
     }
     /// Out of Develop, on each frame another module is shown: the RGB readout
     /// stops, and a slider's Alt view ends with the photo rendered again, as the
@@ -1518,8 +1538,57 @@ mod tests {
         assert_eq!(editor.reference.error, None);
         assert!(editor.core.messages.line().contains("CMYK"));
 
+        // Closing Reference View mid-check, then calling `set_reference` on
+        // another refused photo while closed, restores `good` and leaves
+        // Reference View closed (matching the state just before the second call).
+        editor.set_reference(cmyk1);
+        editor.close_reference_view();
+        assert!(!editor.reference_view());
+        editor.set_reference(cmyk2);
+        wait_for_reference(&mut editor);
+        assert!(
+            !editor.reference_view(),
+            "refused set_reference from a closed panel must leave Reference View closed"
+        );
+        assert_eq!(editor.reference.photo, Some(good));
+        assert!(editor.core.messages.line().contains("CMYK"));
+
+        // Removing a virtual copy that is held as a pending rollback target
+        // clears the rollback's photo so a new virtual copy reusing that id is
+        // never restored as the reference.
+        let copy = editor
+            .core
+            .library
+            .as_mut()
+            .unwrap()
+            .create_virtual_copy(good)?
+            .value;
+        editor.set_reference(copy);
+        wait_for_reference(&mut editor);
+        assert_eq!(editor.reference.photo, Some(copy));
+        editor.set_reference(cmyk1);
+        editor.close_reference_view();
+        editor.remove_virtual_copy(copy);
+        let reused = editor
+            .core
+            .library
+            .as_mut()
+            .unwrap()
+            .create_virtual_copy(open)?
+            .value;
+        editor.open_reference_view();
+        wait_for_reference(&mut editor);
+        assert_ne!(
+            editor.reference.photo,
+            Some(reused),
+            "a removed rollback target's reused id must never be restored"
+        );
+        assert_eq!(editor.reference.photo, None);
+
         // Clicking an unverified candidate in Develop while its reference check
         // is still running must not drop the rollback or commit the candidate.
+        editor.set_reference(good);
+        wait_for_reference(&mut editor);
         editor.set_reference(cmyk1);
         editor.develop_catalog_photo(cmyk1);
         assert!(
