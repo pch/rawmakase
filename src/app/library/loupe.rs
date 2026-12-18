@@ -603,27 +603,29 @@ impl<
             .as_ref()
             .filter(|(id, _)| !available && *id == photo.id)
             .map(|(_, identity)| identity.clone());
-        if let Some(identity) = stored.clone() {
-            self.ui
-                .loupe
-                .request(ui.ctx(), &photo, view, Some(identity));
-        } else if available {
-            self.ui.loupe.request(ui.ctx(), &photo, view, None);
-            // Once this photo is ready at this size, the next one along is
-            // prepared at it, not at each size a window being resized passes.
-            if self.ui.loupe.shows_as_asked()
-                && let Some(next) = self
-                    .navigate(photo.id, self.loupe_direction)
-                    .filter(|n| *n != photo.id)
-                    .and_then(|n| self.photo(n).cloned())
-                && self.is_available(&next.path)
-                // A photo developed opens through Develop's pipeline instead.
-                && !self.develops(&next)
-            {
-                self.ui.loupe.prepare_ahead(&next, view);
+        if !self.reads_suspended {
+            if let Some(identity) = stored.clone() {
+                self.ui
+                    .loupe
+                    .request(ui.ctx(), &photo, view, Some(identity));
+            } else if available {
+                self.ui.loupe.request(ui.ctx(), &photo, view, None);
+                // Once this photo is ready at this size, the next one along is
+                // prepared at it, not at each size a window being resized passes.
+                if self.ui.loupe.shows_as_asked()
+                    && let Some(next) = self
+                        .navigate(photo.id, self.loupe_direction)
+                        .filter(|n| *n != photo.id)
+                        .and_then(|n| self.photo(n).cloned())
+                    && self.is_available(&next.path)
+                    // A photo developed opens through Develop's pipeline instead.
+                    && !self.develops(&next)
+                {
+                    self.ui.loupe.prepare_ahead(&next, view);
+                }
+            } else if self.ui.loupe.requested.is_some() {
+                self.ui.loupe.reset();
             }
-        } else if self.ui.loupe.requested.is_some() {
-            self.ui.loupe.reset();
         }
         // Said once the photo shown is the one asked for: a failure of the
         // photo stepped away from was dropped by the request above.
@@ -635,10 +637,11 @@ impl<
         self.commit_preview_slot(super::PreviewSlot::Loupe, 0);
         self.sync_textures(ui.ctx());
         let inset = rect.shrink(crate::app::shell::workspace::PHOTO_MARGIN);
-        // Until its own preview is in, the grid's stands in, enlarged. An
-        // offline RAW's stored preview read for an earlier size stays, even if
-        // reading it again for this one failed.
-        let own = available || stored.is_some() && self.ui.loupe.holds(photo.id);
+        // Until its own preview is in, the grid's stands in, enlarged. Check
+        // `holds(photo.id)` for available photos too so stepping between photos
+        // while `reads_suspended` skips `request()` never paints the previous
+        // photo's texture under the new selection.
+        let own = (available || stored.is_some()) && self.ui.loupe.holds(photo.id);
         let texture = self
             .ui
             .loupe
@@ -946,6 +949,11 @@ impl<
 impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target = super::LibraryUi>>
     super::LibraryHost<C, U>
 {
+    /// Number of Loupe preview jobs requested so far, for tests.
+    #[cfg(test)]
+    pub(in crate::app) fn loupe_tickets_for_tests(&self) -> u64 {
+        self.ui.loupe.tickets()
+    }
     /// The size of the Loupe's own preview, for a test.
     #[cfg(test)]
     pub(in crate::app) fn loupe_texture_size_for_tests(&self) -> Option<[usize; 2]> {

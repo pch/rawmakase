@@ -1471,10 +1471,10 @@ impl LibraryCore {
     pub fn is_unfolded(&self, key: &str) -> bool {
         self.expanded.contains(key)
     }
-    /// Holds off the background reads while a file operation holds the
-    /// catalog: the readers stop, Read Metadata from Files with them, what
-    /// they read before is dropped when it comes back, and nothing starts
-    /// them again until [`Self::resume_background_reads`].
+    /// Holds off the background reads (including new preview reads) while a
+    /// file operation holds the catalog: the readers stop, Read Metadata from
+    /// Files with them, what they read before is dropped when it comes back,
+    /// and nothing starts them again until [`Self::resume_background_reads`].
     pub fn suspend_background_reads(&mut self) {
         self.reads_suspended = true;
         self.sidecar_writer.set_paused(true);
@@ -1932,6 +1932,9 @@ impl LibraryCore {
     /// At full pace, asks for the edited previews of photos just ahead of the
     /// grid's visible range, skipping photos on known remote/network mounts.
     pub fn request_ahead(&mut self) {
+        if self.reads_suspended {
+            return;
+        }
         let locality = self.volumes.ahead_locality();
         if locality != self.ahead_locality {
             self.ahead_locality = locality;
@@ -1965,6 +1968,9 @@ impl LibraryCore {
     /// comes from the catalog, and without one, should its file have no
     /// embedded preview to show, it is developed with the defaults.
     pub fn request_previews_in(&mut self, slot: PreviewSlot, photo: &Photo) {
+        if self.reads_suspended {
+            return;
+        }
         let (catalog, defaults, filters) = (
             self.session.catalog(),
             &self.defaults,

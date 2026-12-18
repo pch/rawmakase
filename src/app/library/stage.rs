@@ -117,6 +117,9 @@ impl<
             return (stand_in, Some(note.into()));
         }
         let ppp = ctx.pixels_per_point();
+        if self.core.reads_suspended {
+            return (stand_in, None);
+        }
         let view = [(area.width() * ppp) as u32, (area.height() * ppp) as u32];
         // A JPEG, TIFF or PNG without an edit looks as its file does: the grid's
         // preview of it will do. A photo developed is rendered, so its current
