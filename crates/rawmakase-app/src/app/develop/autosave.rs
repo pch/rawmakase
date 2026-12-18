@@ -309,6 +309,27 @@ impl Autosave {
             || self.failed.contains_key(&(catalog.clone(), photo))
     }
 
+    /// All photos in `catalog` that currently have a non-abandoned in-flight,
+    /// queued, or retained-failed save.
+    pub(crate) fn unsaved_photos_for(
+        &self,
+        catalog: &CatalogLocation,
+    ) -> std::collections::HashSet<PhotoId> {
+        let mut ids: std::collections::HashSet<PhotoId> = self
+            .in_flight
+            .iter()
+            .filter(|entry| !entry.abandoned && entry.job.to.catalog == *catalog)
+            .map(|entry| entry.job.to.photo)
+            .collect();
+        ids.extend(
+            self.failed
+                .keys()
+                .filter(|(cat, _)| cat == catalog)
+                .map(|(_, photo)| *photo),
+        );
+        ids
+    }
+
     /// The newest unsaved job for `(catalog, photo)` — in-flight/queued first,
     /// else a failed save retained after leaving the photo — alongside its
     /// failure error when retained as failed.

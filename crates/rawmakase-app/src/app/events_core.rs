@@ -40,6 +40,7 @@ impl AppCore {
         self.messages.settle(Topic::Render);
         self.clear_gesture_holds();
         self.document.close();
+        self.sync_unsaved_edits();
         self.filter_notices.clear();
         self.presets.clear_document();
         self.looks.clear_document();
@@ -148,7 +149,6 @@ impl AppCore {
             Some(Ok(job)) => job,
         };
         let ticket = job.edit.ticket;
-        let photo = job.to.photo;
         // A saver lost since the last save is drained and started again by a
         // second submit.
         let submitted = self.autosave.submit(job, &self.wake).or_else(|job| {
@@ -159,9 +159,7 @@ impl AppCore {
             self.save_failed_core(ticket, "the autosave thread could not start".into());
             return false;
         }
-        if let Some(library) = &mut self.library {
-            library.unsaved_edits.insert(photo);
-        }
+        self.sync_unsaved_edits();
         true
     }
 
@@ -182,6 +180,23 @@ impl AppCore {
         self.autosave
             .pending_for(library.session.catalog().location(), photo)
             .map(|(job, error)| (Arc::clone(job), error.map(str::to_owned)))
+    }
+
+    /// Keeps `LibraryCore::unsaved_edits` equal to the exact set of photos in
+    /// the open catalog with unsaved edits (either queued/retained on
+    /// `self.autosave` or dirty on the open Develop document).
+    pub(crate) fn sync_unsaved_edits(&mut self) {
+        let Some(library) = &mut self.library else {
+            return;
+        };
+        let location = library.session.catalog().location();
+        let mut unsaved = self.autosave.unsaved_photos_for(location);
+        if self.document.edit.save_state().needs_save()
+            && let Some(photo) = self.document.catalog_photo
+        {
+            unsaved.insert(photo);
+        }
+        library.unsaved_edits = unsaved;
     }
 
     fn retire_save_banner(&mut self, banner: Option<String>) {
@@ -205,9 +220,7 @@ impl AppCore {
             .map(|l| l.session.catalog().location().clone())
         {
             let banner = self.autosave.discard_for(&catalog, photo);
-            if let Some(library) = &mut self.library {
-                library.unsaved_edits.remove(&photo);
-            }
+            self.sync_unsaved_edits();
             self.retire_save_banner(banner);
             if !self.document.edit.save_state().needs_save() {
                 self.settle_open_save_banners();
@@ -272,12 +285,7 @@ impl AppCore {
                 |id| library.photo(id).map(|p| p.path.clone()),
                 now,
             );
-            let autosave = &self.autosave;
-            if let Some(library) = &mut self.library {
-                library
-                    .unsaved_edits
-                    .retain(|&id| autosave.has_unsaved_for(&location, id));
-            }
+            self.sync_unsaved_edits();
             for banner in removed_banners {
                 self.retire_save_banner(Some(banner));
             }
@@ -291,6 +299,7 @@ impl AppCore {
             }
         } else {
             let dropped = self.autosave.drop_other_catalogs(&location);
+            self.sync_unsaved_edits();
             self.settle_open_save_banners();
             if dropped > 0 {
                 self.messages.warn(format!(
@@ -339,11 +348,6 @@ impl AppCore {
                 );
             match saved {
                 Ok(()) => {
-                    if let Some(library) = &mut self.library
-                        && !self.autosave.has_unsaved_for(&location, to.photo)
-                    {
-                        library.unsaved_edits.remove(&to.photo);
-                    }
                     retired_banners.push(entry.banner);
                     self.settled_autosaves.push((location.clone(), to.photo));
                 }
@@ -372,6 +376,7 @@ impl AppCore {
         for banner in retired_banners {
             self.retire_save_banner(Some(banner));
         }
+        self.sync_unsaved_edits();
         if all_ok && !self.autosave.has_failed() {
             if !self.document.edit.save_state().needs_save() {
                 self.saved_to_core(&location);
@@ -442,6 +447,9 @@ impl AppCore {
                     self.autosave
                         .record_failed(job, error, banner, attempts, now);
                     all_submitted = false;
+                    // Stop submitting on worker-unavailable failure rather than
+                    // re-popping the same failed entry until `until` expires.
+                    break;
                 }
             }
         }
@@ -465,6 +473,7 @@ impl AppCore {
             library.edits_written(&[job.to.photo]);
         }
         if abandoned {
+            self.sync_unsaved_edits();
             return;
         }
         let saved = completion.into_result();
@@ -490,12 +499,13 @@ impl AppCore {
         } else {
             // Only treat the open document as owning this photo once its edit
             // and file identity have actually been installed (`path` and `file`
-            // both `Some`). While `Document::open(Some(photo))` is still
-            // loading, or when reopening could not establish file identity, a
-            // failed save must be retained so it is never lost.
+            // both `Some`) and it is not `Protected` (a protected document
+            // cannot retry or save, so any unaccepted failure must remain
+            // retained in `autosave.failed`).
             let is_open_photo = self.document.catalog_photo == Some(job.to.photo)
                 && self.document.path.is_some()
                 && self.document.file.is_some()
+                && !self.document.edit.save_state().is_protected()
                 && self
                     .library
                     .as_ref()
@@ -537,13 +547,8 @@ impl AppCore {
                 }
             }
         }
+        self.sync_unsaved_edits();
         if succeeded && !still_pending {
-            if let Some(library) = &mut self.library
-                && library.session.catalog().location() == &job.to.catalog
-                && !self.autosave.has_unsaved_for(&job.to.catalog, job.to.photo)
-            {
-                library.unsaved_edits.remove(&job.to.photo);
-            }
             self.settled_autosaves
                 .push((job.to.catalog.clone(), job.to.photo));
         }
@@ -562,6 +567,7 @@ impl AppCore {
     /// or live retry, and posts the confirmation note when no departed photo
     /// still has a retained failed save.
     pub fn saved_to_core(&mut self, location: &CatalogLocation) {
+        self.sync_unsaved_edits();
         self.settle_open_save_banners();
         if !self.autosave.has_failed() {
             let CatalogLocation::File(path) = location;
@@ -622,12 +628,11 @@ impl AppCore {
                 && let Some(Ok(job)) = self.start_save_core()
             {
                 let ticket = job.edit.ticket;
-                let photo = job.to.photo;
                 if self.autosave.submit(job, &self.wake).is_err() {
                     self.save_failed_core(ticket, "the autosave thread could not start".into());
                     submit_failed = true;
-                } else if let Some(library) = &mut self.library {
-                    library.unsaved_edits.insert(photo);
+                } else {
+                    self.sync_unsaved_edits();
                 }
             }
         }

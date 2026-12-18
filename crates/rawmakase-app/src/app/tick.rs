@@ -2230,4 +2230,75 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn protected_open_photo_retains_failed_autosave_across_retry_and_flush() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let photos = std::fs::canonicalize(&photos)?;
+        let a_path = photos.join("a.ARW");
+        let b_path = photos.join("b.ARW");
+        std::fs::write(&a_path, b"synthetic raw a")?;
+        std::fs::write(&b_path, b"synthetic raw b")?;
+        let catalog_path = dir.path().join("protected_retry.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+
+        let start = Instant::now();
+        let (mut core, _wakes) = headless_core(start);
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let lib = core.install_ready_catalog(ready);
+        core.replace_library_core(lib);
+        let (a, b) = {
+            let lib = core.library.as_ref().unwrap();
+            let a = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == a_path)
+                .unwrap()
+                .id;
+            let b = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == b_path)
+                .unwrap()
+                .id;
+            (a, b)
+        };
+
+        core.autosave = crate::app::develop::autosave::Autosave::with_writer(|_cat, _job| {
+            anyhow::bail!("persistent failure on a")
+        });
+
+        // Fail A as a departed photo so it is retained in `autosave.failed`.
+        core.document.catalog_photo = Some(a);
+        core.document.opened_at(a_path.clone());
+        core.document.edit.setup_mut().exposure = 0.4;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+        core.document.open(Some(b));
+        core.drain_autosave_blocking();
+        assert!(core.has_unsaved_autosave_for(a));
+
+        // Reopen A as Protected while its failed save stays retained.
+        core.document.open(Some(a));
+        core.document.opened_at(a_path);
+        core.document
+            .edit
+            .save_state_mut()
+            .protect("missing mask raster".into());
+
+        // Close flush must retry A, keep A retained in `autosave.failed`, and
+        // return `Flushed::Failed` rather than silently dropping A's edit.
+        let flushed = core.flush_dirty_edit_by(Instant::now() + Duration::from_secs(5));
+        assert_eq!(flushed, crate::app::work_core::Flushed::Failed);
+        assert!(
+            core.has_unsaved_autosave_for(a),
+            "protected open photo must not drop its retained failed autosave on retry/flush"
+        );
+        Ok(())
+    }
 }
