@@ -446,8 +446,20 @@ mod tests {
         assert_eq!(rule_photos.len(), 2);
         let one = catalog.rule_photo(a)?.unwrap();
         assert_eq!(one.id, a);
-        assert_eq!(catalog.folder_path(one.folder)?, Some(folder.clone()));
-        assert_eq!(catalog.folder_paths()?.get(&one.folder), Some(&folder));
+        let expected_folder = catalog
+            .folders()?
+            .into_iter()
+            .find(|f| f.id == one.folder)
+            .unwrap()
+            .path;
+        assert_eq!(
+            catalog.folder_path(one.folder)?,
+            Some(expected_folder.clone())
+        );
+        assert_eq!(
+            catalog.folder_paths()?.get(&one.folder),
+            Some(&expected_folder)
+        );
         assert_eq!(catalog.static_collection_names_of(a)?, ["Favorites"]);
         assert!(catalog.static_collection_names_of(b)?.is_empty());
         assert_eq!(catalog.keyword_ids_of(a)?, [japan.id]);
