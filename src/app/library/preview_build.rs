@@ -1,6 +1,7 @@
 //! Build Standard-Sized Previews orchestration and progress bar UI (worker and
 //! queue state live in [`super::preview_build_worker`]).
 use super::people::placing;
+use super::preview_build_worker::Op;
 #[cfg(test)]
 use super::preview_build_worker::{
     Builder, Item, JPEG_LIMIT, Outcome, build_one, develop, identity, item_recipe, needs_full,
@@ -11,7 +12,6 @@ use super::preview_build_worker::{Builder, Item, Outcome};
 pub(in crate::app) use super::preview_build_worker::{
     DISCARD_CHOICES, PreviewBuilds, Progress, Queued, STANDARD_SIZES, converts_a_negative, has_edit,
 };
-use super::preview_build_worker::{Files, Op};
 use crate::app::Editor;
 use crate::app::library::compare::{Framing, OneToOne};
 use crate::app::ui::design::{Tone, radius, text};
@@ -86,7 +86,7 @@ impl Editor {
                 self.core.messages.line()
             ));
         }
-        let (items, skipped) = self.build_items(ids, kind, Files::Check)?;
+        let (items, skipped) = self.build_items(ids, kind)?;
         let catalog = self
             .core
             .library
@@ -119,13 +119,12 @@ impl Editor {
         builds.builder(&wake)
     }
 
-    /// What building `ids` would capture now: an item per available RAW or edited
+    /// What building `ids` would capture now: an item per known-online RAW or edited
     /// JPEG, PNG, TIFF, WebP, AVIF, HEIF or JPEG XL, and how many others were skipped.
     fn build_items(
         &self,
         ids: &[PhotoId],
         kind: PreviewKind,
-        files: Files,
     ) -> Result<(Vec<Item>, usize), String> {
         let Some(library) = &self.core.library else {
             return Err("No catalog is open".into());
@@ -135,12 +134,7 @@ impl Editor {
         let mut skipped = 0;
         for &id in ids {
             match library.photo(id) {
-                Some(photo)
-                    if match files {
-                        Files::Check => library.export_refusal(id).is_none(),
-                        Files::Known => library.known_developable(id),
-                    } =>
-                {
+                Some(photo) if library.export_refusal(id).is_none() => {
                     let name = format!(
                         "{}{}",
                         photo.filename,
@@ -227,7 +221,7 @@ impl Editor {
         let catalog = library.session.catalog().location().clone();
         let mut items = Vec::new();
         for kind in PreviewKind::ALL {
-            match self.build_items(ids, kind, Files::Known) {
+            match self.build_items(ids, kind) {
                 Ok((more, _)) => items.extend(more),
                 Err(_) => return,
             }
