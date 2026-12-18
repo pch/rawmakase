@@ -615,6 +615,43 @@ fn a_report_of_negatives_converts_the_photos_it_added_that_nothing_has_edited() 
     assert_eq!(saved(&f.editor, &bw).unwrap().negative, Some(first));
 }
 
+/// A report of negatives whose conversion couldn't start says so, and is
+/// answered with none converting, when the Library couldn't be read again (a
+/// Copy Name being typed can't be saved) and so shows none of the photos
+/// added.
+#[test]
+fn a_report_of_negatives_that_cant_be_converted_says_so() {
+    let mut f = fixture();
+    turn_on(&mut f.editor);
+    hear(&mut f.editor, "started 1 test");
+    // The copy whose name is being typed is gone from the catalog, as
+    // another window removed it: the name can't be saved, so the Library
+    // isn't read again.
+    let mut library = f.editor.library_host().unwrap();
+    let copy = library.create_virtual_copy(f.photo.0).unwrap().value;
+    library.set_copy_name_draft(copy, "Typed name");
+    let catalog = f.editor.core.library.as_ref().unwrap().session.catalog();
+    catalog
+        .opener()
+        .open(catalog.location().clone())
+        .unwrap()
+        .remove_virtual_copy(copy)
+        .unwrap();
+    let unread = f.captures.join("unread.png");
+    crate::app::testing::negative_scan_png(&unread, 0.2, 1.4).unwrap();
+    let reply = report_negatives(&mut f, std::slice::from_ref(&unread), false, "color");
+    assert_eq!(
+        (&reply["added"], &reply["converting"], &reply["photos"]),
+        (&json!(1), &json!(0), &json!([])),
+        "{reply}"
+    );
+    let line = f.editor.core.messages.line().to_owned();
+    assert!(
+        line.contains("the conversion of the photos added couldn't start"),
+        "{line}"
+    );
+}
+
 /// A shown report of a negative opens its photo in Develop with the
 /// conversion: the batch writes the edit after the photo is shown, and the
 /// open photo is read again with it.

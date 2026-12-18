@@ -239,7 +239,11 @@ impl Editor {
                 ReportedNegative::Bw => Some(FilmType::BlackWhite),
             };
             let began = self.convert_new_negatives(film, &new_photos);
-            if began < new_photos.len() {
+            // Counted by the photos added, not those found in the Library:
+            // when it couldn't be read again it shows none of them, and
+            // nothing was converted all the same. Another catalog's photos
+            // are never converted, as they are never shown.
+            if same && began < added.added.len() {
                 self.core.messages.warn(format!(
                     "{title}: the conversion of the photos added couldn't start; \
                      convert them in the Negative panel"
