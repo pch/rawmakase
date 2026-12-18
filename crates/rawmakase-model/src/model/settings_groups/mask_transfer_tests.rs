@@ -1023,6 +1023,20 @@ fn needed_features_respects_reuse_left_out_frame_shape_and_room() {
     );
     let grad = mask("Radial Gradient", vec![radial(0.2)], 0.1);
     assert!(needed_features(&[grad, bg], &almost_full, masking().masks(), same).is_empty());
+
+    // On a full target with a matched slot `X`, two repeated-name model masks
+    // (`Sky` then `Subject`, both named `X`) both stay eligible so if `Sky`
+    // returns Empty, `Subject` still gets generated and replaces `X`.
+    let mut full_with_x: Vec<MaskGroup> = (0..MAX_GROUPS - 1)
+        .map(|i| mask(&format!("M{i}"), vec![radial(0.5)], 0.))
+        .collect();
+    full_with_x.push(mask("X", vec![radial(0.5)], 0.));
+    let sky_x = mask("X", vec![raster('b', Some(FEATURE_SKY))], 0.2);
+    let subj_x = mask("X", vec![raster('a', Some(FEATURE_SUBJECT))], 0.3);
+    assert_eq!(
+        needed_features(&[sky_x, subj_x], &full_with_x, masking().masks(), same),
+        vec![FEATURE_SKY, FEATURE_SUBJECT]
+    );
 }
 
 /// Supplied generated rasters populate Ready masks, report NothingFound on

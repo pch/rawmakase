@@ -569,15 +569,10 @@ fn merge_inner(
         let mut copy = match built {
             Ok(copy) => copy,
             Err(why) => {
-                // When scanning for needed features, reserve matched slots so
-                // repeated names stay aligned, but don't count a tentative new
-                // model mask against MAX_GROUPS: if its generation returns
-                // Empty/Unavailable, a later model mask can still take the slot.
-                if needed.is_some()
-                    && let Some(j) = matched
-                {
-                    claimed[j] = true;
-                }
+                // During `needed_features`, a tentative model mask neither
+                // claims `matched` nor pushes to `out`, so a later mask that
+                // would take its slot if detection returns Empty still gets
+                // its feature requested.
                 report(MaskOutcome::LeftOff(why));
                 continue;
             }
