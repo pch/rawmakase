@@ -13,7 +13,8 @@ use std::path::Path;
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND,
     ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER,
-    ERROR_NOT_SAME_DEVICE, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, INVALID_HANDLE_VALUE,
+    ERROR_NOT_SAME_DEVICE, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -33,7 +34,11 @@ fn wide(path: &Path) -> Vec<u16> {
 
 /// The error of the last call, as callers branch on it.
 fn last_error() -> FsError {
-    let e = std::io::Error::last_os_error();
+    error_of(std::io::Error::last_os_error())
+}
+
+/// `e`, as callers branch on it.
+fn error_of(e: std::io::Error) -> FsError {
     match e.raw_os_error().map(|c| c as u32) {
         Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) => FsError::AlreadyExists,
         Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => FsError::NotFound,
@@ -142,13 +147,37 @@ pub(super) fn rename_exclusive(from: &Path, to: &Path) -> Result<(), FsError> {
     if protocol(from)? == Some(WNNC_NET_SMB) {
         return Err(FsError::Unsupported);
     }
+    // A folder can't be renamed while any file in it is open: an antivirus
+    // scanner or the search indexer opens files just written for a moment,
+    // which refuses it with access denied. It is tried again for as long as
+    // such a look takes; nothing changed while it was refused. A file is
+    // refused at once: photos are renamed a hundred at a time, and a folder
+    // that really can't be written would hold up each of them.
+    let folder = std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir());
     let (from, to) = (wide(from), wide(to));
-    // SAFETY: both are NUL-terminated wide strings that outlive the call.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-        return Err(last_error());
+    let started = std::time::Instant::now();
+    let mut pause = std::time::Duration::from_millis(10);
+    loop {
+        // SAFETY: both are NUL-terminated wide strings that outlive the call.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        let held = matches!(
+            e.raw_os_error().map(|c| c as u32),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+        );
+        if !folder || !held || started.elapsed() >= HELD_FOR {
+            return Err(error_of(e));
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(std::time::Duration::from_millis(100));
     }
-    Ok(())
 }
+
+/// How long a folder's rename, refused for a file in it open elsewhere, is
+/// tried again.
+const HELD_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// NTFS journals renames, and a folder can't be opened to sync it.
 pub(super) fn sync_dir(dir: &Path) -> Result<(), FsError> {

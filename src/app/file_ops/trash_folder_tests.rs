@@ -19,8 +19,22 @@ struct TestTrash {
 impl Trash for TestTrash {
     fn trash(&self, path: &Path) -> Result<TrashReceipt, TrashError> {
         let location = self.dir.join(path.file_name().unwrap());
-        std::fs::rename(path, &location).map_err(|e| TrashError::Failed(e.to_string()))?;
-        Ok(TrashReceipt { location })
+        // As the Recycle Bin and the app's own moves do (`rename_exclusive`), a
+        // folder a scanner or indexer holds a file in for a moment is moved
+        // once it lets go.
+        let started = std::time::Instant::now();
+        loop {
+            match std::fs::rename(path, &location) {
+                Ok(()) => return Ok(TrashReceipt { location }),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::PermissionDenied
+                        && started.elapsed() < std::time::Duration::from_secs(2) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => return Err(TrashError::Failed(e.to_string())),
+            }
+        }
     }
 }
 
