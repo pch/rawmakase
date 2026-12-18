@@ -550,6 +550,7 @@ impl Editor {
         let faces_dir = self.core.faces_model.path();
         let onnx_runtime = self.core.onnx_runtime.clone();
         let changing = self.core.activity.is_changing_folder();
+        let loading = self.core.document.loading();
         let mut people_due = None;
         if let Some(mut library) = self.library_host() {
             // Over whatever is shown, an empty Library or Develop included:
@@ -561,6 +562,7 @@ impl Editor {
             library.set_map(map_source);
             library.begin_egui_demand_pass();
             library.poll_previews();
+            library.sync_availability_pause(loading);
             library.sync_textures(&ctx);
             let models = faces_dir
                 .as_deref()
@@ -752,8 +754,10 @@ impl Editor {
         self.core.set_look_thumbnails_shown(views.look_thumbnails);
         self.core.set_curve_histogram_shown(views.curve_histogram);
         self.core.sync_hdr_preview_slots(views.hdr_slots);
+        let loading = self.core.document.loading();
         if let Some(mut library) = self.library_host() {
             library.end_egui_demand_pass();
+            library.sync_availability_pause(loading);
         }
         // The Profile menu went with the adjustments, its preview showing.
         if !views.look_menu {

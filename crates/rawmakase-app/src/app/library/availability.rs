@@ -30,6 +30,7 @@ enum Update {
 struct ActiveScan {
     rx: Receiver<Update>,
     cancel: Arc<AtomicBool>,
+    gate: Arc<super::thumbnails::ScanGate>,
     started: Instant,
     done: usize,
     total: usize,
@@ -39,6 +40,9 @@ struct ActiveScan {
 pub struct Availability {
     /// The check still running, if any.
     checking: Option<ActiveScan>,
+    /// Whether non-priority remote folder scans are currently paused so
+    /// foreground photo loads and visible thumbnails do not contend over SMB.
+    paused: bool,
     available: HashSet<PathBuf>,
     /// True when the latest finished scan disconnected (spawn failure or panic)
     /// and fell back to treating every photo as online for browsing.
@@ -58,6 +62,19 @@ impl Availability {
     fn cancel_active(&mut self) {
         if let Some(scan) = self.checking.take() {
             scan.cancel.store(true, Ordering::Relaxed);
+            scan.gate.cancel();
+        }
+    }
+
+    /// Pauses or resumes background non-priority directory scans on remote
+    /// mounts. Priority folders (currently visible in the Grid) and local
+    /// volumes are never blocked.
+    pub(crate) fn set_paused(&mut self, paused: bool) {
+        if self.paused != paused {
+            self.paused = paused;
+            if let Some(scan) = &self.checking {
+                scan.gate.set_paused(paused);
+            }
         }
     }
 
@@ -81,6 +98,7 @@ impl Availability {
         let directories = super::thumbnails::group_directories(photos, priority);
         let total = directories.entries.len();
         let cancel = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new(super::thumbnails::ScanGate::new(self.paused));
         let started = Instant::now();
         self.last_check_failed = false;
         if total == 0 {
@@ -88,6 +106,7 @@ impl Availability {
             wake();
         } else {
             let cancel_worker = cancel.clone();
+            let gate_worker = gate.clone();
             let wake_worker = wake.clone();
             // On spawn failure `tx` drops immediately so `poll` falls back to
             // claiming all photos online without panicking the UI thread.
@@ -100,10 +119,12 @@ impl Availability {
                     super::thumbnails::scan_available_paths(
                         directories,
                         token,
+                        Some(&gate_worker),
                         |found, done, total| {
                             available.extend(found);
                             if tx.send(Update::Progress { done, total }).is_err() {
                                 cancel_worker.store(true, Ordering::Relaxed);
+                                gate_worker.cancel();
                                 return;
                             }
                             if last_wake.elapsed() >= WAKE_INTERVAL {
@@ -124,6 +145,7 @@ impl Availability {
         self.checking = Some(ActiveScan {
             rx,
             cancel,
+            gate,
             started,
             done: 0,
             total,
@@ -137,6 +159,9 @@ impl Availability {
         let Some(scan) = &mut self.checking else {
             return false;
         };
+        if wait {
+            scan.gate.set_paused(false);
+        }
         let finished = loop {
             let next = if wait {
                 scan.rx.recv().map_err(|_| TryRecvError::Disconnected)
@@ -220,6 +245,7 @@ impl Availability {
         self.checking = Some(ActiveScan {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
+            gate: Arc::new(super::thumbnails::ScanGate::new(false)),
             started: Instant::now(),
             done: 0,
             total: 1,
@@ -238,6 +264,7 @@ impl Availability {
         self.checking = Some(ActiveScan {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
+            gate: Arc::new(super::thumbnails::ScanGate::new(false)),
             started: Instant::now(),
             done: 0,
             total: 1,
@@ -317,6 +344,7 @@ mod tests {
         availability.checking = Some(ActiveScan {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
+            gate: Arc::new(super::super::thumbnails::ScanGate::new(false)),
             started: Instant::now(),
             done: 0,
             total: 1,
@@ -335,6 +363,7 @@ mod tests {
         availability.checking = Some(ActiveScan {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
+            gate: Arc::new(super::super::thumbnails::ScanGate::new(false)),
             started: Instant::now(),
             done: 0,
             total: 10,

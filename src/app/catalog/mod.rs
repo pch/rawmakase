@@ -922,25 +922,6 @@ impl Editor {
         else {
             return;
         };
-        let exists = p.path.is_file();
-        if exists && let Some(l) = &mut self.core.library {
-            l.found(&p.path);
-        }
-        let from = self
-            .core
-            .library
-            .as_ref()
-            .map(|l| l.develop_from(&p, exists));
-        if let Some(Err(refusal)) = from {
-            // In the top bar, so the click is seen to have been answered, and the
-            // right-click it may ask for can be made at once.
-            self.core.messages.warn(format!(
-                "{} can't be opened: {}",
-                p.filename,
-                refusal.detail()
-            ));
-            return;
-        }
         // Already open, e.g. in the Loupe: Develop shows it as it is.
         if self.core.document.catalog_photo == Some(id)
             && (self.core.document.full().is_some() || self.core.document.loading())
@@ -959,16 +940,57 @@ impl Editor {
             {
                 self.view.set_tool(crate::app::develop::state::Tool::None);
             }
+            if self.core.module == Module::Library
+                && self.core.document.loading()
+                && self.core.document.full().is_none()
+            {
+                self.pending_step = None;
+                self.open_rollback = Some(crate::app::OpenRollback {
+                    load_id: self.core.document.load_id(),
+                    target: crate::app::RollbackTarget::Library,
+                });
+            }
             self.core.module = Module::Develop;
             return;
         }
         if !self.ready_for_catalog() {
             return;
         }
+        let rollback_target = if self.core.module == Module::Library {
+            Some(crate::app::RollbackTarget::Library)
+        } else if let Some(rb) = self.open_rollback.as_ref()
+            && rb.load_id == self.core.document.load_id()
+            && self.core.document.loading()
+        {
+            Some(rb.target)
+        } else if let Some(step) = self.pending_step.as_ref()
+            && step.load_id == self.core.document.load_id()
+            && self.core.document.loading()
+        {
+            Some(step.origin)
+        } else if let Some(prev) = self.core.document.catalog_photo
+            && prev != id
+            && self.core.document.failed.is_none()
+        {
+            Some(crate::app::RollbackTarget::DevelopPhoto(prev))
+        } else {
+            None
+        };
         if let Some(l) = &mut self.core.library {
             l.make_active(id)
         }
+        let before_load = self.core.document.load_id();
         self.open_raw(p.path, Some(id));
+        if self.core.document.load_id() != before_load
+            && self.core.document.catalog_photo == Some(id)
+            && self.core.document.loading()
+            && let Some(target) = rollback_target
+        {
+            self.open_rollback = Some(crate::app::OpenRollback {
+                load_id: self.core.document.load_id(),
+                target,
+            });
+        }
     }
     /// Starts the open photo from its Lightroom settings `text`, converted as every
     /// photo's Lightroom edit is (`crate::edits`): the starting point, not an
@@ -1245,6 +1267,8 @@ impl Editor {
     /// tools and selection go with it. Opening another photo instead goes through
     /// `load_raw`, whose new load supersedes this one's.
     pub(in crate::app) fn close_document(&mut self) {
+        self.open_rollback = None;
+        self.pending_step = None;
         self.selection.clear_document();
         self.ai_remove.clear_document();
         self.core.close_document_core();

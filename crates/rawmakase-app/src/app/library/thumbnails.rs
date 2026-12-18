@@ -5,16 +5,92 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
+        Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
+    time::Duration,
 };
 
 /// Upper bound on concurrent directory listings for local volumes.
 const LOCAL_SCAN_WORKERS: usize = 4;
-/// Upper bound on concurrent directory listings for network/non-local volumes,
-/// keeping SMB `readdir` contention low while preview workers run alongside.
-const NETWORK_SCAN_WORKERS: usize = 2;
+/// Upper bound on concurrent directory listings for network/non-local volumes:
+/// one sequential scanner avoids compounding SMB `readdir` contention against
+/// interactive file opens and thumbnail reads.
+const NETWORK_SCAN_WORKERS: usize = 1;
+/// Brief interruptible pause between remote non-priority directories so
+/// interactive SMB metadata requests (`stat`, `open`) do not queue behind a
+/// solid wall of background directory listings.
+pub(crate) const REMOTE_DIR_YIELD: Duration = Duration::from_millis(25);
+
+/// Pause and cancellation gate for background remote non-priority directory
+/// scans. Priority folders and local volumes never block on this gate.
+pub(crate) struct ScanGate {
+    state: Mutex<ScanGateState>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct ScanGateState {
+    paused: bool,
+    cancelled: bool,
+}
+
+impl ScanGate {
+    pub(crate) fn new(paused: bool) -> Self {
+        Self {
+            state: Mutex::new(ScanGateState {
+                paused,
+                cancelled: false,
+            }),
+            wake: Condvar::new(),
+        }
+    }
+
+    pub(crate) fn set_paused(&self, paused: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.paused != paused {
+            state.paused = paused;
+            if !paused {
+                self.wake.notify_all();
+            }
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.cancelled = true;
+        self.wake.notify_all();
+    }
+
+    /// Blocks while paused until unpaused or cancelled. Returns `false` if
+    /// cancelled.
+    fn wait_while_paused(&self, cancel: Cancel<'_>) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while state.paused && !state.cancelled && !cancel.is_cancelled() {
+            state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        !state.cancelled && !cancel.is_cancelled()
+    }
+
+    /// Yields for up to `delay` between remote directories (waking immediately
+    /// on cancellation), then waits out any active pause. Returns `false` if
+    /// cancelled.
+    fn yield_between_dirs(&self, delay: Duration, cancel: Cancel<'_>) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !delay.is_zero() && !state.cancelled && !cancel.is_cancelled() {
+            let (next, _) = self
+                .wake
+                .wait_timeout_while(state, delay, |s| !s.cancelled && !cancel.is_cancelled())
+                .unwrap_or_else(|e| e.into_inner());
+            state = next;
+        }
+        while state.paused && !state.cancelled && !cancel.is_cancelled() {
+            state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        !state.cancelled && !cancel.is_cancelled()
+    }
+}
 
 /// Photo paths grouped by parent directory, with visible/priority directories
 /// stored in the leading `priority_count` slots.
@@ -81,6 +157,7 @@ fn scan_partition<F>(
     dirs: &[(PathBuf, HashSet<PathBuf>)],
     max_workers: usize,
     cancel: Cancel<'_>,
+    pace: Option<(&ScanGate, Duration)>,
     done: &mut usize,
     total: usize,
     on_dir: &mut F,
@@ -92,7 +169,12 @@ fn scan_partition<F>(
     }
     let workers = max_workers.min(dirs.len()).max(1);
     if workers == 1 {
-        for (directory, wanted) in dirs {
+        for (idx, (directory, wanted)) in dirs.iter().enumerate() {
+            if let Some((gate, _)) = pace
+                && !gate.wait_while_paused(cancel)
+            {
+                break;
+            }
             if cancel.is_cancelled() {
                 break;
             }
@@ -102,6 +184,12 @@ fn scan_partition<F>(
             }
             *done += 1;
             on_dir(found, *done, total);
+            if idx + 1 < dirs.len()
+                && let Some((gate, delay)) = pace
+                && !gate.yield_between_dirs(delay, cancel)
+            {
+                break;
+            }
         }
         return;
     }
@@ -165,21 +253,33 @@ fn scan_partition<F>(
 
 /// Scans `grouped` directories on dedicated bounded threads (never the global
 /// Rayon pool), scanning prioritized directories before either remainder while
-/// capping network/non-local mounts to [`NETWORK_SCAN_WORKERS`] and local
-/// mounts to [`LOCAL_SCAN_WORKERS`], checking `cancel` between and within
-/// directories, and reporting each directory's matches and `(done, total)` via
-/// `on_dir`.
-pub(crate) fn scan_available_paths<F>(grouped: GroupedDirectories, cancel: Cancel<'_>, on_dir: F)
-where
+/// capping network/non-local mounts to [`NETWORK_SCAN_WORKERS`] (and pausing or
+/// yielding non-priority remote scans through `gate` so interactive I/O wins)
+/// and local mounts to [`LOCAL_SCAN_WORKERS`], checking `cancel` between and
+/// within directories, and reporting each directory's matches and
+/// `(done, total)` via `on_dir`.
+pub(crate) fn scan_available_paths<F>(
+    grouped: GroupedDirectories,
+    cancel: Cancel<'_>,
+    gate: Option<&ScanGate>,
+    on_dir: F,
+) where
     F: FnMut(Vec<PathBuf>, usize, usize),
 {
     let mut locality = crate::platform::volume::LocalityCache::load();
-    scan_available_paths_with(grouped, cancel, |dir| locality.is_local(dir), on_dir);
+    scan_available_paths_with(
+        grouped,
+        cancel,
+        gate.map(|g| (g, REMOTE_DIR_YIELD)),
+        |dir| locality.is_local(dir),
+        on_dir,
+    );
 }
 
 fn scan_available_paths_with<F>(
     mut grouped: GroupedDirectories,
     cancel: Cancel<'_>,
+    remote_remainder_pace: Option<(&ScanGate, Duration)>,
     mut is_local: impl FnMut(&Path) -> bool,
     mut on_dir: F,
 ) where
@@ -197,7 +297,7 @@ fn scan_available_paths_with<F>(
     let mut done = 0;
     // Classify and scan the visible priority batch before probing the remainder
     // so a stalled non-priority mount cannot delay priority results or progress.
-    for batch in [priority, remainder] {
+    for (is_remainder, batch) in [(false, priority), (true, remainder)] {
         if batch.is_empty() || cancel.is_cancelled() {
             continue;
         }
@@ -213,11 +313,24 @@ fn scan_available_paths_with<F>(
                 remote.push(entry);
             }
         }
-        scan_partition(&local, local_workers, cancel, &mut done, total, &mut on_dir);
+        scan_partition(
+            &local,
+            local_workers,
+            cancel,
+            None,
+            &mut done,
+            total,
+            &mut on_dir,
+        );
         scan_partition(
             &remote,
             NETWORK_SCAN_WORKERS,
             cancel,
+            if is_remainder {
+                remote_remainder_pace
+            } else {
+                None
+            },
             &mut done,
             total,
             &mut on_dir,
@@ -230,7 +343,7 @@ pub fn available_paths(photos: &[Photo]) -> HashSet<PathBuf> {
     let cancel = Cancel::new(&cancel_flag);
     let directories = group_directories(photos, &[]);
     let mut found = HashSet::new();
-    scan_available_paths(directories, cancel, |batch, _, _| {
+    scan_available_paths(directories, cancel, None, |batch, _, _| {
         found.extend(batch);
     });
     found
@@ -408,6 +521,7 @@ mod tests {
         super::scan_available_paths_with(
             grouped,
             rawmakase_cancel::Cancel::new(&active),
+            None,
             |path| {
                 let local = !path.starts_with(&remote_dir);
                 events
@@ -452,6 +566,7 @@ mod tests {
         super::scan_available_paths(
             super::group_directories(&photos, &[]),
             rawmakase_cancel::Cancel::new(&cancelled),
+            None,
             |_, _, _| reported += 1,
         );
         assert_eq!(reported, 0);
@@ -463,6 +578,7 @@ mod tests {
         super::scan_available_paths(
             super::group_directories(&photos, &[]),
             rawmakase_cancel::Cancel::new(&active),
+            None,
             |batch, done, total| {
                 counts.push((done, total));
                 found.extend(batch);
@@ -493,5 +609,76 @@ mod tests {
         assert!(!cache.is_local_with(missing, |_| unreachable!(
             "shared prefix must hit the cache"
         )));
+    }
+
+    #[test]
+    fn remote_availability_scan_uses_a_single_worker() {
+        assert_eq!(
+            super::NETWORK_SCAN_WORKERS,
+            1,
+            "network mounts should serialize directory scans to one worker to avoid SMB contention"
+        );
+    }
+
+    #[test]
+    fn remote_remainder_pauses_without_blocking_priority_and_wakes_on_cancel() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let prio_dir = dir.path().join("priority");
+        let rem_a = dir.path().join("rem_a");
+        let rem_b = dir.path().join("rem_b");
+        for d in [&prio_dir, &rem_a, &rem_b] {
+            std::fs::create_dir(d)?;
+            std::fs::write(d.join("a.ARW"), b"raw")?;
+        }
+        let photos = vec![
+            stub_photo(1, prio_dir.join("a.ARW")),
+            stub_photo(2, rem_a.join("a.ARW")),
+            stub_photo(3, rem_b.join("a.ARW")),
+        ];
+        let grouped = super::group_directories(&photos, std::slice::from_ref(&prio_dir));
+        let gate = std::sync::Arc::new(super::ScanGate::new(true));
+        let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        let gate_bg = gate.clone();
+        let cancel_bg = cancel_flag.clone();
+        let handle = std::thread::spawn(move || {
+            super::scan_available_paths_with(
+                grouped,
+                rawmakase_cancel::Cancel::new(&cancel_bg),
+                Some((&gate_bg, std::time::Duration::from_secs(60))),
+                |_| false,
+                |batch, done, total| {
+                    let _ = done_tx.send((batch, done, total));
+                },
+            );
+        });
+
+        // Priority remote folder finishes even while paused.
+        let (batch, done, total) = done_rx.recv_timeout(std::time::Duration::from_secs(2))?;
+        assert_eq!(batch, vec![prio_dir.join("a.ARW")]);
+        assert_eq!((done, total), (1, 3));
+
+        // Remote remainder stays paused until unpaused.
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(60))
+                .is_err()
+        );
+
+        // Unpausing scans `rem_a`, then hits the 60s yield before `rem_b`.
+        gate.set_paused(false);
+        let (batch, done, total) = done_rx.recv_timeout(std::time::Duration::from_secs(2))?;
+        assert_eq!(batch, vec![rem_a.join("a.ARW")]);
+        assert_eq!((done, total), (2, 3));
+
+        // Cancelling wakes the inter-directory yield immediately rather than waiting 60s.
+        cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        gate.cancel();
+        let started = std::time::Instant::now();
+        handle.join().unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        Ok(())
     }
 }

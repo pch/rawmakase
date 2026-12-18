@@ -475,6 +475,8 @@ impl<
                 .is_some_and(|copy| !copy.out_of_date),
         };
         let collections = self.collection_tree();
+        let photo_collections = self.photo_collections(photo.id);
+        let editors = self.external_editors.clone();
         let menu = cell::photo_menu(
             &response,
             photo,
@@ -484,10 +486,11 @@ impl<
             stacks,
             cell::MenuCollections {
                 tree: &collections,
-                photo: &self.photo_collections(photo.id),
+                photo: &photo_collections,
                 remove_from: self.collection_removal(),
-                editors: &self.external_editors,
+                editors: &editors,
             },
+            |refresh| self.menu_refusal(photo, available, refresh),
         )
         .or(badge_clicked.then_some(cell::PhotoAction::StackBadge));
         if let Some(menu) = menu {

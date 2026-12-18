@@ -891,6 +891,12 @@ impl PreviewTextures {
             self.ahead_scan.1 = 0;
         }
     }
+    /// Whether any visible embedded thumbnail requests are currently in flight
+    /// or waiting to be queued. Off-screen pending reads (such as a stalled
+    /// network read after switching to a local folder) return `false`.
+    pub(crate) fn has_pending_thumbnails(&self) -> bool {
+        self.has_pending_shown_thumbs()
+    }
     /// At [`Pace::Full`], once the embedded previews asked for are in, asks
     /// for the edited previews of the `photos` at `order` not shown yet, a few
     /// at a time from position `start` on (and then from the first), up to
@@ -1546,5 +1552,44 @@ mod demand_slot_tests {
         );
         assert!(cache.shown_photos.contains(&p.id));
         assert!(cache.thumbs_pending);
+    }
+
+    #[test]
+    fn has_pending_thumbnails_ignores_offscreen_pending_reads() {
+        let (_dir, mut cache) = test_textures();
+        let (thumb_tx, _thumb_rx) = mpsc::sync_channel(16);
+        cache.thumb_tx = thumb_tx;
+        let stalled = photo(1, "stalled_smb.ARW");
+        let local = photo(2, "local.ARW");
+
+        cache.begin_slot(PreviewSlot::Grid);
+        cache.request_in(
+            PreviewSlot::Grid,
+            &stalled,
+            || None,
+            || EditSource::Defaults(Default::default()),
+        );
+        cache.commit_slot(PreviewSlot::Grid, 0);
+        assert!(cache.has_pending_thumbnails());
+
+        // Switching the grid to another photo leaves `stalled` in `pending`,
+        // but it is no longer shown so `has_pending_thumbnails` must clear.
+        cache.thumbs.insert(
+            local.path.clone(),
+            RgbBuffer::from_rgb_image(&image::RgbImage::new(1, 1)),
+        );
+        cache.begin_slot(PreviewSlot::Grid);
+        cache.request_in(
+            PreviewSlot::Grid,
+            &local,
+            || None,
+            || EditSource::Defaults(Default::default()),
+        );
+        cache.commit_slot(PreviewSlot::Grid, 0);
+        assert!(cache.pending.contains(&stalled.path));
+        assert!(
+            !cache.has_pending_thumbnails(),
+            "off-screen stalled thumbnail reads must not keep remote availability scans paused"
+        );
     }
 }

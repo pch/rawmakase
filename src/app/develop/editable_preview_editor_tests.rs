@@ -167,7 +167,8 @@ fn an_offline_photo_opens_from_its_copy_only_while_the_copy_can_stand_in() -> an
     Ok(())
 }
 
-/// Each refusal says why, in the top bar, and nothing opens.
+/// Each refusal says why, in the top bar, and nothing opens (checked off the UI
+/// thread when the original was removed since the last availability scan).
 #[test]
 fn opening_an_offline_photo_whose_copy_cant_stand_in_is_refused_with_the_reason()
 -> anyhow::Result<()> {
@@ -181,6 +182,7 @@ fn opening_an_offline_photo_whose_copy_cant_stand_in_is_refused_with_the_reason(
         .catalog_mut_for_tests()
         .mark_editable_preview_out_of_date(f.id)?;
     f.e.develop_catalog_photo(f.id);
+    settle_load(&mut f.e);
     assert_eq!(f.e.core.module, Module::Library);
     assert_eq!(f.e.core.document.catalog_photo, None);
     assert!(

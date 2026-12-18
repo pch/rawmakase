@@ -40,11 +40,14 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # `Renderer::clear_pane`, `Session::magnifier_modes`, `Context::PhotoViews`,
 # `Session::slider_keys`, the 6 unbound Masking shortcut bindings in
 # `registry::bindings`, `Session::no_export_batch_subfolders`, AI Film Dust
-# Removal (`film_dust`, `DustMap`, `model_installer` pack tracking), and
-# Develop's quiet Standard previews (`StandIns::{in_develop, check_away}`,
-# `Item::asked`, `Builder::take_standard_dropped`), which the app reads across
-# the crate boundary.
-APP_ITEM_BUDGET = 4298
+# Removal (`film_dust`, `DustMap`, `model_installer` pack tracking), Develop's
+# quiet Standard previews (`StandIns::{in_develop, check_away}`, `Item::asked`,
+# `Builder::take_standard_dropped`), and off-UI-thread Develop refusal/fallback
+# loading and remote scan pausing (`Event::LoadRefused`, `LoadFallback`,
+# `LoadJob::fallback`, `LibraryCore::{menu_refusal, record_refusal,
+# load_fallback, cached_develop_refusal, sync_availability_pause}`), which the
+# app reads across the crate boundary.
+APP_ITEM_BUDGET = 4308
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (
