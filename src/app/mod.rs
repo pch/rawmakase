@@ -703,9 +703,8 @@ impl Editor {
         }
         app
     }
-    // A caller may disable preference persistence, e.g. in an isolated UI test.
-    fn save_session(&self) -> anyhow::Result<()> {
-        self.core.session.write(
+    fn session_snapshot(&self) -> (crate::app::preferences::session::Session, Option<PathBuf>) {
+        (
             crate::app::preferences::session::Session {
                 monitor: self.view.monitor.session_path(),
                 monitor_srgb: self.view.monitor.session_srgb(),
@@ -761,6 +760,18 @@ impl Editor {
             },
             self.session_path(),
         )
+    }
+    // A caller may disable preference persistence, e.g. in an isolated UI test.
+    fn save_session(&self) -> anyhow::Result<()> {
+        let (owned, path) = self.session_snapshot();
+        self.core.session.write(owned, path)
+    }
+    /// Schedules a debounced session write on the background session-writer
+    /// thread so draw-time updates never block the UI thread on file I/O or
+    /// fsync.
+    pub(in crate::app) fn save_session_deferred(&self) {
+        let (owned, path) = self.session_snapshot();
+        self.core.session.schedule_write(owned, path);
     }
     /// The Library folder, selected photo and module, as saved in the session.
     fn current_place(&self) -> CatalogPlace {

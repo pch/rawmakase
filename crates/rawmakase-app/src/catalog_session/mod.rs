@@ -99,6 +99,9 @@ pub struct CatalogSession {
     /// Folders, each counting the photos in `photos` it holds.
     folders: Vec<Folder>,
     collections: Vec<Collection>,
+    /// Cached Lightroom target collection (`None` for the Quick Collection),
+    /// kept in step with the catalog so UI frames never query SQLite for it.
+    target_collection: Option<CollectionId>,
     /// Each collection's photos, limited to the ones in `photos`.
     collection_photos: HashMap<CollectionId, HashSet<PhotoId>>,
     roots: Vec<(RootId, String, Option<String>)>,
@@ -227,6 +230,11 @@ impl CatalogSession {
     }
     pub fn collections(&self) -> &[Collection] {
         &self.collections
+    }
+    /// The target collection B adds photos to, cached from the catalog
+    /// (`None` for the Quick Collection).
+    pub(crate) fn target_collection(&self) -> Option<CollectionId> {
+        self.target_collection
     }
     /// Each collection's photos, limited to the ones in [`Self::photos`].
     pub fn collection_photos(&self) -> &HashMap<CollectionId, HashSet<PhotoId>> {
@@ -399,6 +407,7 @@ impl CatalogSession {
             photo_index: std::cell::RefCell::new(None),
             folders: Vec::new(),
             collections: Vec::new(),
+            target_collection: None,
             collection_photos: HashMap::new(),
             roots: Vec::new(),
             overrides: HashMap::new(),
@@ -600,6 +609,7 @@ impl CatalogSession {
             folder.count = counts.get(&folder.id).copied().unwrap_or(0);
         }
         let collections = self.catalog.collections()?;
+        let target_collection = self.catalog.target_collection()?;
         let ids: HashSet<PhotoId> = photos.iter().map(|p| p.id).collect();
         let mut collection_photos = self.catalog.collection_photos()?;
         for members in collection_photos.values_mut() {
@@ -619,6 +629,7 @@ impl CatalogSession {
         self.previous_import = previous_import;
         self.folders = folders;
         self.collections = collections;
+        self.target_collection = target_collection;
         self.collection_photos = collection_photos;
         self.roots = roots;
         self.overrides = overrides;

@@ -140,6 +140,9 @@ impl CatalogSession {
         self.collections.retain(|c| !gone.contains(&c.id));
         self.smart_rules.retain(|id, _| !gone.contains(id));
         self.collection_photos.retain(|id, _| !gone.contains(id));
+        if self.target_collection.is_some_and(|id| gone.contains(&id)) {
+            self.target_collection = None;
+        }
         Ok(removed)
     }
     /// Puts back what [`Self::remove_collections`] deleted, in the catalog
@@ -147,6 +150,9 @@ impl CatalogSession {
     pub fn restore_collections(&mut self, removed: &RemovedCollections) -> Result<()> {
         self.catalog.restore_collections(removed)?;
         self.list_restored(removed);
+        if let Ok(target) = self.catalog.target_collection() {
+            self.target_collection = target;
+        }
         Ok(())
     }
     /// The lists after `removed` was put back in the catalog.
@@ -218,6 +224,9 @@ impl CatalogSession {
         self.follow_members(quick, &back);
         self.collections.retain(|c| c.id != id);
         self.collection_photos.remove(&id);
+        if self.target_collection == Some(id) {
+            self.target_collection = None;
+        }
         Ok(removed)
     }
     /// Redoes [`Self::save_quick_collection`], in the catalog and the lists,
@@ -233,6 +242,9 @@ impl CatalogSession {
             .resave_quick_collection(removed, quick, cleared)?;
         self.list_restored(removed);
         self.follow_members(quick, &change);
+        if let Ok(target) = self.catalog.target_collection() {
+            self.target_collection = target;
+        }
         Ok(())
     }
     /// Adds `collection` to the list where the catalog lists it, by name and id.
@@ -244,7 +256,12 @@ impl CatalogSession {
     }
     /// Makes `id` Lightroom's target collection; `None` the Quick Collection.
     pub fn set_target_collection(&mut self, id: Option<CollectionId>) -> Result<()> {
-        self.catalog.set_target_collection(id)
+        self.catalog.set_target_collection(id)?;
+        self.target_collection = self
+            .catalog
+            .target_collection()
+            .unwrap_or_else(|_| id.filter(|id| Some(*id) != self.quick_collection()));
+        Ok(())
     }
     /// Custom Order's drag, in the catalog: see
     /// [`crate::catalog::Catalog::arrange_collection`]. Returns every
@@ -355,6 +372,10 @@ mod tests {
         let mut listed = session.collection_photos().clone();
         listed.retain(|_, m| !m.is_empty());
         assert_eq!(listed, members);
+        assert_eq!(
+            session.target_collection(),
+            session.catalog.target_collection()?
+        );
         Ok(())
     }
 
@@ -385,12 +406,36 @@ mod tests {
         );
 
         session.move_collection(japan, Some(trips))?;
+        session.set_target_collection(Some(japan))?;
+        assert_eq!(session.target_collection(), Some(japan));
+        assert_in_step(&session)?;
         let deleted = session.remove_collections(&[trips])?;
         assert_in_step(&session)?;
+        assert_eq!(session.target_collection(), None);
         assert!(!session.collections().iter().any(|c| c.id == japan));
         session.restore_collections(&deleted)?;
         assert_in_step(&session)?;
+        assert_eq!(session.target_collection(), Some(japan));
         assert_eq!(session.collection_photos()[&japan].len(), 2);
+
+        // Saving the Quick Collection, targeting it, then undoing and redoing
+        // keeps the cached target collection in step too.
+        let quick = session.ensure_quick_collection()?;
+        session.change_collection(quick, &ids[..1], &[])?;
+        let (saved, quick, cleared) = session.save_quick_collection("Saved Quick", true)?;
+        session.set_target_collection(Some(saved))?;
+        assert_eq!(session.target_collection(), Some(saved));
+        assert_in_step(&session)?;
+        let unsaved = session.unsave_quick_collection(saved, quick, &cleared.removed)?;
+        assert_eq!(session.target_collection(), None);
+        assert_in_step(&session)?;
+        session.resave_quick_collection(&unsaved, quick, &ids[..1])?;
+        assert_eq!(session.target_collection(), Some(saved));
+        assert_in_step(&session)?;
+
+        session.set_target_collection(Some(quick))?;
+        assert_eq!(session.target_collection(), None);
+        assert_in_step(&session)?;
         Ok(())
     }
 }

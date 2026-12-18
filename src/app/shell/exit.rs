@@ -50,6 +50,7 @@ impl Editor {
         self.remember_zoom_level();
         // Only now: the save went through it.
         stopping.push(self.core.autosave.close());
+        stopping.push(self.core.session.close());
         let waited = task::wait_for(stopping, until.saturating_duration_since(Instant::now()));
         // Whatever an extension's program left running (its stopper detached,
         // the deadline already past, a helper it started) is ended now; this

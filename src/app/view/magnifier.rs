@@ -3048,7 +3048,7 @@ impl Editor {
     /// chosen in one of them, so the next launch opens each view in its own.
     pub(in crate::app) fn remember_magnifier_mode(&mut self) {
         if std::mem::take(&mut self.view.magnifier.chosen) {
-            let _ = self.save_session();
+            self.save_session_deferred();
         }
     }
     /// The photo view the magnifier is in, whose own mode it shows.
