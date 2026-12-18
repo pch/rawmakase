@@ -66,10 +66,12 @@ pub struct Destination {
 /// What Send To and the top bar call destination `d` of `e`: the name its
 /// `name-setting` holds, or `None` while that is empty; its own name without
 /// such a setting. One the user named as another of `e`'s is called is told
-/// apart by its own name, so nothing is sent to the wrong one unnoticed.
+/// apart by its own name, and by its id should that still be another's, so
+/// nothing is sent to the wrong one unnoticed.
 fn shown_name(e: &Extension, d: &ExportDestination) -> Option<String> {
     let settings = e.settings();
-    let name_of = |d: &ExportDestination| {
+    let all = &e.manifest.export_destinations;
+    let given = |d: &ExportDestination| {
         let Some(setting) = &d.name_setting else {
             return Some(d.name.clone());
         };
@@ -78,13 +80,25 @@ fn shown_name(e: &Extension, d: &ExportDestination) -> Option<String> {
         let name = words.filter(|w| !w.is_empty()).collect::<Vec<_>>();
         (!name.is_empty()).then(|| name.join(" "))
     };
-    let name = name_of(d)?;
-    let others = e.manifest.export_destinations.iter();
-    let alike = others
-        .filter(|o| name_of(o).as_ref() == Some(&name))
-        .count();
-    Some(match alike > 1 && d.name_setting.is_some() {
-        true => format!("{name} ({})", d.name),
+    let given: Vec<Option<String>> = all.iter().map(given).collect();
+    let alike = |names: &[Option<String>], name: &String| {
+        names.iter().filter(|n| n.as_ref() == Some(name)).count() > 1
+    };
+    let told: Vec<Option<String>> = all
+        .iter()
+        .zip(&given)
+        .map(|(d, name)| {
+            let name = name.as_ref()?;
+            Some(match alike(&given, name) && d.name_setting.is_some() {
+                true => format!("{name} ({})", d.name),
+                false => name.clone(),
+            })
+        })
+        .collect();
+    let at = all.iter().position(|o| o.id == d.id)?;
+    let name = told[at].clone()?;
+    Some(match alike(&told, &name) && d.name_setting.is_some() {
+        true => format!("{name} [{}]", d.id),
         false => name,
     })
 }

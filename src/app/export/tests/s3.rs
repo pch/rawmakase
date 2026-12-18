@@ -17,6 +17,9 @@ struct Locked {
     opened: Condvar,
 }
 impl Locked {
+    fn lock(&self) {
+        *self.open.lock().unwrap() = false;
+    }
     fn unlock(&self) {
         *self.open.lock().unwrap() = true;
         self.opened.notify_all();
@@ -168,6 +171,14 @@ fn targets_are_listed_by_their_names() {
         named(&[("name", "  ")]),
         listed(&[("bucket-3", "Client site")])
     );
+    // A name that is what another is told apart by still leaves two labels.
+    let shown = named(&[
+        ("name", "Client"),
+        ("name-3", "Client"),
+        ("name-2", "Client (S3 target 1)"),
+    ]);
+    let labels: std::collections::BTreeSet<_> = shown.iter().map(|(_, l)| l).collect();
+    assert_eq!(labels.len(), 3, "{shown:?}");
 }
 
 /// An export waiting its turn isn't sent once its target is another's: the
@@ -295,6 +306,29 @@ fn an_export_goes_to_the_bucket() -> anyhow::Result<()> {
 const WAITS: &str = "Not sent: S3 Upload is still waiting for the system's credential store";
 
 /// A key just typed goes with the next export only once it is saved.
+/// A key read again (the extension's page opened, say) may have been replaced
+/// meanwhile, by another window or `rawmakase extensions`: the export waits
+/// for the read rather than taking the one this window had.
+#[test]
+fn a_key_being_read_again_is_waited_for() -> anyhow::Result<()> {
+    let (dir, mut e, ids, _) = editor()?;
+    let data = dir.path().join("data");
+    let store = Arc::new(Locked::default());
+    store.unlock();
+    set_up(&mut e, &data, "http://127.0.0.1:9", store.clone());
+    until(&mut e, "the key", secret_set);
+    store.lock();
+    e.core.extensions.reload();
+    assert!(secret_set(&e));
+    let mut chosen = settings(&dir.path().join("out"));
+    chosen.send_to = Some(BUCKET.into());
+    let scope = e.export_scope_of(vec![ids[0]]).expect("a photo");
+    export(&mut e, scope, chosen)?;
+    assert!(e.core.messages.has_entry_with(WAITS));
+    store.unlock();
+    Ok(())
+}
+
 #[test]
 fn a_key_still_being_saved_is_waited_for() -> anyhow::Result<()> {
     let (dir, mut e, ids, _) = editor()?;
