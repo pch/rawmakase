@@ -1,5 +1,6 @@
-//! The pinned v2 film dust model pack (`r8-rgb-syn`, 3-channel RGB + monochrome),
-//! published at `gradusnikov/film-dust` release `v0.2.0`.
+//! The pinned v4 film dust model pack (`r15-ultra`, 3-channel RGB + monochrome),
+//! published at `gradusnikov/film-dust` release `v0.4.0` (mirrored on Hugging Face
+//! at `wgradkowski/film-dust` tag `v0.4.0`).
 //!
 //! Which files the pack holds and where they live under the app's local data
 //! folder live here; downloading and verifying them is `rawmakase-install`'s job,
@@ -7,36 +8,39 @@
 use rawmakase_pack::PinnedFile;
 use std::path::{Path, PathBuf};
 
-/// Folder name under `<local_data>/models/` for the v2 `r8-rgb-syn` pack.
-pub const DIR_NAME: &str = "film-dust-r8-rgb-syn-v2";
-/// Release URL prefix for the pinned v2 pack.
-pub const RELEASE_BASE: &str = "https://github.com/gradusnikov/film-dust/releases/download/v0.2.0";
+/// Folder name under `<local_data>/models/` for the v4 `r15-ultra` pack.
+pub const DIR_NAME: &str = "film-dust-r15-ultra-v4";
+/// Release URL prefix for the pinned v4 pack on GitHub Releases.
+pub const RELEASE_BASE: &str = "https://github.com/gradusnikov/film-dust/releases/download/v0.4.0";
+/// Fallback mirror URL prefix for the pinned v4 pack on Hugging Face.
+pub const HF_FALLBACK_BASE: &str = "https://huggingface.co/wgradkowski/film-dust/resolve/v0.4.0";
 
-/// The manifest file (`dust-model.json`) pinned to release `v0.2.0`.
+/// The manifest file (`dust-model.json`) pinned to release `v0.4.0`.
 pub const MANIFEST_FILE: PinnedFile = PinnedFile {
     name: "dust-model.json",
-    size_bytes: 27_653,
-    sha256: "dc3e3f050bd718ef72c88a061637b4a9a8c7c2b41b0c0a23929a5f59dac5ac6a",
-    url: "https://github.com/gradusnikov/film-dust/releases/download/v0.2.0/dust-model.json",
-    fallback: None,
+    size_bytes: 3_314,
+    sha256: "45ac87efd0ee0b83e324618488129c6afadef1064f252d14a5a296cf02bb1267",
+    url: "https://github.com/gradusnikov/film-dust/releases/download/v0.4.0/dust-model.json",
+    fallback: Some("https://huggingface.co/wgradkowski/film-dust/resolve/v0.4.0/dust-model.json"),
 };
 
-/// The ONNX weights (`model.onnx`) pinned to release `v0.2.0`.
+/// The ONNX weights (`model.onnx`) pinned to release `v0.4.0`.
 pub const MODEL_FILE: PinnedFile = PinnedFile {
     name: "model.onnx",
-    size_bytes: 7_862_302,
-    sha256: "902e6c9baf450112b16b7606130d7dfcfe9781e4a2fecf68074a8e2021255ab5",
-    url: "https://github.com/gradusnikov/film-dust/releases/download/v0.2.0/model.onnx",
-    fallback: None,
+    size_bytes: 8_113_899,
+    sha256: "6bb66957445bd1f296def878057267672c2332b63e013974bf7f0927e6a5a073",
+    url: "https://github.com/gradusnikov/film-dust/releases/download/v0.4.0/model.onnx",
+    fallback: Some("https://huggingface.co/wgradkowski/film-dust/resolve/v0.4.0/model.onnx"),
 };
 
 /// Credit and licence note shown before downloading the pack.
-pub const ATTRIBUTION: &str = "AI Film Dust Removal uses film-dust v2 (r8-rgb-syn, RGB + monochrome) \
-from https://github.com/gradusnikov/film-dust (MIT licence). Trained on synthetic pairs using \
-defect shapes from FILM-AA / FilmDamageSimulator (D. Ivanova, J. Williamson, P. Henderson, \
-Eurographics 2023, https://doi.org/10.1111/cgf.14749).";
+pub const ATTRIBUTION: &str = "AI Film Dust Removal uses film-dust v4 (r15-ultra, RGB + monochrome) \
+from https://github.com/gradusnikov/film-dust (MIT licence; mirrored at \
+https://huggingface.co/wgradkowski/film-dust). Trained on synthetic pairs and IR-verified clean \
+film crops using defect shapes from FILM-AA / FilmDamageSimulator (D. Ivanova, J. Williamson, \
+P. Henderson, Eurographics 2023, https://doi.org/10.1111/cgf.14749).";
 
-/// The files of the v2 film dust model pack.
+/// The files of the v4 film dust model pack.
 pub fn files() -> Vec<PinnedFile> {
     vec![MANIFEST_FILE, MODEL_FILE]
 }
@@ -82,8 +86,10 @@ mod tests {
             );
             assert!(file.url.starts_with(RELEASE_BASE), "{}", file.url);
             assert!(file.url.ends_with(file.name), "{}", file.url);
-            assert_eq!(file.fallback, None);
+            let fb = file.fallback.expect("Hugging Face fallback mirror");
+            assert!(fb.starts_with(HF_FALLBACK_BASE), "{fb}");
+            assert!(fb.ends_with(file.name), "{fb}");
         }
-        assert_eq!(megabytes(), 8);
+        assert_eq!(megabytes(), 9);
     }
 }
