@@ -452,7 +452,7 @@ impl Editor {
                     }
                     self.schedule();
                 }
-                Event::Reference { ticket, result } => self.reference_ready(ticket, result),
+                Event::Reference { ticket, outcome } => self.reference_ready(ticket, outcome),
                 Event::Rendered {
                     id,
                     pane: Pane::Before,

@@ -1,6 +1,6 @@
 //! Window-free refusal and source types shared by the Library, Develop loader
 //! and worker pipeline.
-use super::previews::source::EditSource;
+use super::previews::source::PreviewDefaults;
 use crate::app::shell::host::Wake;
 use crate::catalog::{Photo, PhotoId};
 use std::{
@@ -95,13 +95,21 @@ pub enum Unusable {
     Unreadable(String),
 }
 
-/// A catalog photo as Develop would open it.
+/// A catalog photo's inputs for Develop's Reference View, read from memory and
+/// the local catalog without touching the photo's file on disk. File
+/// availability, raster format probing, saved-edit identity verification and
+/// file-stamp checks run on the reference worker.
 #[derive(Clone)]
 pub struct DevelopSource {
-    pub path: std::path::PathBuf,
-    pub edit: EditSource,
-    /// Identifies `edit` (the defaults included), the file and the demosaic: it
-    /// changes whenever any of them does.
+    pub(crate) path: std::path::PathBuf,
+    /// The catalog's stored edit record (`None` if unreadable), verified
+    /// against the file's identity on the reference worker.
+    pub(crate) record: Option<crate::edits::EditRecord>,
+    /// The raw defaults to fall back to when the photo has no saved or
+    /// Lightroom edit, or its saved edit is protected.
+    pub(crate) defaults: PreviewDefaults,
+    /// Identifies the catalog edit state (path, stored record, defaults and
+    /// demosaic) without touching the file on disk.
     pub tag: String,
 }
 

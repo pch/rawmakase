@@ -1159,42 +1159,39 @@ impl LibraryCore {
     pub fn photo(&self, id: PhotoId) -> Option<&Photo> {
         self.session.photo(id)
     }
-    /// What photo `id` is developed from, as Develop would open it: its saved edit
-    /// (checked as Develop checks it), else its Lightroom edit, else the defaults;
-    /// for Develop's Reference View. Why not, for a photo Develop cannot open; None
-    /// for a photo no longer in the catalog.
+    /// What photo `id` is developed from for Develop's Reference View, read
+    /// from memory and the local catalog without touching the photo's file on
+    /// disk. Availability, raster format probing, saved-edit identity
+    /// verification and file-stamp checks run off the UI thread on the
+    /// reference worker. Returns `None` for a photo no longer in the catalog.
     pub fn develop_source(
         &self,
         id: PhotoId,
         demosaic: crate::camera_data::Demosaic,
-    ) -> Option<Result<DevelopSource, Refusal>> {
+    ) -> Option<DevelopSource> {
+        use std::hash::{Hash, Hasher};
         let photo = self.photo(id)?;
-        if let Some(refusal) = develop_refusal(photo, photo.path.is_file()) {
-            return Some(Err(refusal));
+        let record = self.session.catalog().edit_record(id).ok();
+        let defaults = self.defaults.clone();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        photo.path.hash(&mut h);
+        if let Some(rec) = &record {
+            true.hash(&mut h);
+            rec.recipe.hash(&mut h);
+            rec.export.hash(&mut h);
+            rec.identity.hash(&mut h);
+            rec.local.hash(&mut h);
+            rec.lightroom.hash(&mut h);
+        } else {
+            false.hash(&mut h);
         }
-        let edit = match self.session.catalog().load_edit(id, &photo.path) {
-            Ok(Some(saved)) => Some(EditSource::saved_with_filters(
-                saved.recipe,
-                Some(&self.extension_filters),
-            )),
-            Ok(None) => match self.session.catalog().preview_edit(id) {
-                Ok(crate::catalog::PreviewEdit::Lightroom(text)) => {
-                    Some(EditSource::Lightroom(text))
-                }
-                _ => None,
-            },
-            // A protected edit: Develop shows the defaults too.
-            Err(_) => None,
-        }
-        .unwrap_or_else(|| EditSource::Defaults(self.defaults.clone()));
-        // The file and the demosaic too: a RAW replaced in place, or decoded another
-        // way, is developed again.
-        let file = crate::storage::Stamp::read(&photo.path).ok();
-        Some(Ok(DevelopSource {
+        EditSource::Defaults(defaults.clone()).tag().hash(&mut h);
+        Some(DevelopSource {
             path: photo.path.clone(),
-            tag: format!("{}-{file:?}-{demosaic:?}", edit.tag()),
-            edit,
-        }))
+            record,
+            defaults,
+            tag: format!("{:016x}-{demosaic:?}", h.finish()),
+        })
     }
     pub fn navigate(&self, id: PhotoId, delta: i32) -> Option<PhotoId> {
         place::navigate_visible(self.session.photos(), &self.visible, id, delta)

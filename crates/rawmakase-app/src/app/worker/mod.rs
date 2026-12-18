@@ -342,10 +342,11 @@ pub enum Event {
         ticket: u64,
         outcomes: Vec<crate::export::batch::Outcome>,
     },
-    /// Develop's Reference View photo, developed (half-size, then full), or why not.
+    /// Develop's Reference View photo, developed (half-size, then full),
+    /// unchanged, refused, or failed.
     Reference {
         ticket: u64,
-        result: Result<Box<ReferenceImage>, String>,
+        outcome: ReferenceOutcome,
     },
 }
 pub struct LoadJob {
@@ -550,7 +551,7 @@ pub mod renderer;
 pub use latest::Latest;
 pub use latest::panic_message;
 pub use loader::Loader;
-pub use reference::{ReferenceImage, ReferenceJob, Resolution, reference_loader};
+pub use reference::{ReferenceImage, ReferenceJob, ReferenceOutcome, Resolution, reference_loader};
 #[cfg(any(test, feature = "test-support"))]
 pub use renderer::holding;
 pub use renderer::{
