@@ -111,7 +111,7 @@ impl Editor {
         let Some(source) = self.sync_source() else {
             return;
         };
-        self.run_batch(change, Some(source), targets);
+        let _ = self.run_batch(change, Some(source), targets);
     }
     /// Whether a batch can change the selected photos now. The open photo's settings
     /// are not final until its Lightroom edit is in, or while an Auto estimate or an
@@ -173,7 +173,7 @@ impl Editor {
         if targets.is_empty() || self.core.activity.is_busy() || !self.flush() {
             return;
         }
-        self.run_batch(change, None, targets);
+        let _ = self.run_batch(change, None, targets);
     }
     /// Auto Negative Levels on the selected photos that have a negative conversion,
     /// as [`Editor::start_batch`] starts a batch. Only a saved edit holds a
@@ -212,19 +212,59 @@ impl Editor {
                  the others"
                     .into(),
             ),
-            Ok(converted) => self.run_batch(BatchChange::NegativeLevels, None, converted),
+            Ok(converted) => {
+                let _ = self.run_batch(BatchChange::NegativeLevels, None, converted);
+            }
+        }
+    }
+    /// Converts `photos`, which a photo source just added, as negatives of `film`
+    /// (`None` for each file's own; [`BatchChange::ConvertNegative`]), as
+    /// [`Editor::start_batch`] starts a batch: one command for Undo, the open photo
+    /// saved first. How many photos the batch began with: 0 when there are none,
+    /// while other work holds the catalog, while a batch can't run
+    /// (profiles being imported, the Library reading metadata) or when the open
+    /// edit can't be saved.
+    pub(in crate::app) fn convert_new_negatives(
+        &mut self,
+        film: Option<crate::model::negative::FilmType>,
+        photos: &[PhotoId],
+    ) -> usize {
+        let Some(library) = &self.core.library else {
+            return 0;
+        };
+        // As `batch_ready`, without its rule about the selection: these photos
+        // are new, and none of them is the open one being measured.
+        if self.core.importing.is_some() || library.rereading() {
+            return 0;
+        }
+        let wanted: std::collections::HashSet<PhotoId> = photos.iter().copied().collect();
+        let targets: Vec<SyncTarget> = library
+            .session
+            .photos()
+            .iter()
+            .filter(|p| wanted.contains(&p.id))
+            .map(sync_target)
+            .collect();
+        let began = targets.len();
+        if targets.is_empty() || self.core.activity.is_busy() || !self.flush() {
+            return 0;
+        }
+        match self.run_batch(BatchChange::ConvertNegative(film), None, targets) {
+            true => began,
+            false => 0,
         }
     }
     /// Starts `change` on `targets` on a worker, with everything it reads captured
     /// now: a later change to the raw defaults, demosaic or presets does not reach it.
+    /// False when it didn't start: no catalog is open, or other work holds it.
     fn run_batch(
         &mut self,
         change: BatchChange,
         source: Option<SyncSource>,
         targets: Vec<SyncTarget>,
-    ) {
+    ) -> bool {
         let Some(library) = &self.core.library else {
-            return;
+            return false;
         };
         let catalog = library.session.catalog().location().clone();
         let (tx, wake) = (self.core.tx.clone(), self.core.wake.clone());
@@ -238,7 +278,7 @@ impl Editor {
         // Moving to another photo or catalog waits, so neither can see an edit change
         // underneath it.
         if !self.core.activity.begin_sync(progress.clone()) {
-            return;
+            return false;
         }
         self.core.messages.note(format!(
             "{} on {}…",
@@ -269,6 +309,7 @@ impl Editor {
             let _ = tx.send(Event::Synced(Box::new(result)));
             wake();
         });
+        true
     }
     /// The open photo, when a Sync or its Undo wrote `ids`' edits, opens again with
     /// what was written, so nothing stale is saved over it.

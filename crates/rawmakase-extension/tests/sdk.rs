@@ -375,6 +375,7 @@ impl Source for Card {
                 folder: folder.clone(),
                 files: vec![folder.join("a.cr3")],
                 show: true,
+                negative: None,
             });
             told.lock()
                 .unwrap()
