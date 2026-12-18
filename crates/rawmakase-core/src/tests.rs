@@ -1935,3 +1935,273 @@ fn active_extension_filters_are_refused_as_unsupported() {
         assert_eq!(err.kind(), ErrorKind::Unsupported);
     }
 }
+
+#[test]
+fn image_preview_preserves_photo_scale_and_honours_cancel() {
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let full = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
+    let full_stats = full.stats();
+    assert!(!full_stats.reduced);
+    assert_eq!(full.camera().photo_scale(), 1.);
+
+    // Zero or >= full edge returns the image unchanged.
+    let same_zero = full.preview(0, Cancel::NEVER).unwrap();
+    assert_eq!(same_zero.stats().width, full_stats.width);
+    assert!(!same_zero.stats().reduced);
+    let same_large = full.preview(full_stats.width + 100, Cancel::NEVER).unwrap();
+    assert_eq!(same_large.stats().width, full_stats.width);
+    assert!(!same_large.stats().reduced);
+
+    // Reduction sets `reduced`/`fast`, preserves `photo_scale()`, and marks
+    // highlights recovered without duplicating the buffer.
+    let reduced = full.preview(320, Cancel::NEVER).unwrap();
+    let stats = reduced.stats();
+    assert_eq!(stats.width.max(stats.height), 320);
+    assert!(stats.reduced);
+    let expected_scale = 320. / full_stats.width.max(full_stats.height) as f32;
+    assert!(
+        (reduced.camera().photo_scale() - expected_scale).abs() < 1e-5,
+        "photo_scale={}, expected={expected_scale}",
+        reduced.camera().photo_scale()
+    );
+    let rec = reduced
+        .camera()
+        .recovered
+        .get()
+        .expect("preview is already highlight-recovered");
+    assert!(rec.pixels.shares_buffer(&reduced.camera().pixels));
+
+    // Cancellation stops before work starts.
+    let flag = std::sync::atomic::AtomicBool::new(true);
+    let err = full
+        .preview(320, Cancel::new(&flag))
+        .expect_err("cancelled preview must fail");
+    assert!(err.is_cancelled(), "{err:#}");
+}
+
+#[cfg(feature = "export")]
+#[test]
+fn export_image_uses_reduced_preview_and_validates_provenance_and_live_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path_a = dir.path().join("a.dng");
+    let path_b = dir.path().join("b.dng");
+    std::fs::copy(chart(), &path_a).unwrap();
+    std::fs::copy(chart(), &path_b).unwrap();
+
+    let ctx = context();
+    let photo_a = ctx.open(&path_a, Cancel::NEVER).unwrap();
+    let photo_b = ctx.open(&path_b, Cancel::NEVER).unwrap();
+    let full_a = photo_a.decode(Decode::Full, Cancel::NEVER).unwrap();
+    let full_b = photo_b.decode(Decode::Full, Cancel::NEVER).unwrap();
+    let preview_a = full_a.preview(320, Cancel::NEVER).unwrap();
+    let preview_b = full_b.preview(320, Cancel::NEVER).unwrap();
+
+    let mut recipe = photo_a.starting_recipe(&adobe()).unwrap().recipe;
+    photo_a
+        .set(&mut recipe, Parameter::SharpeningAmount, 0.9)
+        .unwrap();
+    photo_a
+        .set(&mut recipe, Parameter::SharpeningRadius, 2.5)
+        .unwrap();
+
+    // Exporting `preview_a` without a long-edge cap renders at the preview's
+    // own size rather than re-decoding full sensor resolution, and scales
+    // sharpening by `photo_scale()` rather than full-photo pixels.
+    let out_reduced = dir.path().join("reduced.png");
+    let exported = photo_a
+        .export_image(
+            &preview_a,
+            &recipe,
+            &ExportRequest::new(&out_reduced),
+            Cancel::NEVER,
+            |_| {},
+        )
+        .unwrap();
+    assert_eq!(
+        (exported.width, exported.height),
+        (preview_a.stats().width, preview_a.stats().height)
+    );
+    let rendered_img = ::image::open(&out_reduced).unwrap().to_rgb8();
+    assert_eq!(
+        rendered_img.dimensions(),
+        (preview_a.stats().width, preview_a.stats().height)
+    );
+    // Verify `export_image` applied `photo_scale()` rather than unscaled full-res
+    // sharpening radii (`fast = false`): compare against an unscaled copy of the
+    // same reduced pixels.
+    let mut unscaled_cam = (**preview_a.camera()).clone();
+    unscaled_cam.fast = false;
+    unscaled_cam.pixels.share();
+    let _ = unscaled_cam
+        .recovered
+        .set(std::sync::Arc::new(unscaled_cam.clone()));
+    let unscaled_out = rawmakase_engine::develop::render_export(
+        &unscaled_cam,
+        &recipe.0.checked().unwrap(),
+        None,
+        0,
+        OutputSpace::Srgb,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    let scaled_out = rawmakase_engine::develop::render_export(
+        preview_a.camera(),
+        &recipe.0.checked().unwrap(),
+        None,
+        0,
+        OutputSpace::Srgb,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    assert_eq!(
+        rendered_img.as_raw().as_slice(),
+        scaled_out.rgb8().as_slice()
+    );
+    assert_ne!(
+        rendered_img.as_raw().as_slice(),
+        unscaled_out.rgb8().as_slice(),
+        "export_image must scale sharpening by photo_scale(), not full-photo pixels"
+    );
+
+    // Rendering a reduced preview with Auto Lateral CA enabled must not prime
+    // or poison the full-resolution source decode's `metadata.lateral_ca`.
+    let mut ca_recipe = recipe.clone();
+    ca_recipe.0.lens_ca = true;
+    assert!(full_a.camera().metadata.lateral_ca.get().is_none());
+    let out_ca = dir.path().join("reduced_ca.png");
+    photo_a
+        .export_image(
+            &preview_a,
+            &ca_recipe,
+            &ExportRequest::new(&out_ca),
+            Cancel::NEVER,
+            |_| {},
+        )
+        .unwrap();
+    assert!(
+        preview_a.camera().metadata.lateral_ca.get().is_some(),
+        "preview export should prime its own lateral_ca"
+    );
+    assert!(
+        full_a.camera().metadata.lateral_ca.get().is_none(),
+        "preview export must not poison the full-resolution decode's lateral_ca"
+    );
+
+    // Passing another photo's image (full or preview) is refused.
+    for (name, foreign) in [
+        ("foreign_full.png", &full_b),
+        ("foreign_preview.png", &preview_b),
+    ] {
+        let target = dir.path().join(name);
+        let err = photo_a
+            .export_image(
+                foreign,
+                &recipe,
+                &ExportRequest::new(&target),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .expect_err("another photo's image must be refused");
+        assert_eq!(err.kind(), ErrorKind::Invalid, "{err:#}");
+        assert!(!target.exists());
+    }
+
+    // AI Denoise on a reduced image is refused as Invalid before any render.
+    let mut ai_recipe = recipe.clone();
+    photo_a
+        .set(&mut ai_recipe, Parameter::AiDenoiseAmount, 1.)
+        .unwrap();
+    ai_recipe.set_ai_denoise(true);
+    assert!(full_a.can_export(&ai_recipe));
+    assert!(!preview_a.can_export(&ai_recipe));
+    let ai_target = dir.path().join("ai_reduced.png");
+    let err = photo_a
+        .export_image(
+            &preview_a,
+            &ai_recipe,
+            &ExportRequest::new(&ai_target),
+            Cancel::NEVER,
+            |_| {},
+        )
+        .expect_err("AI Denoise on a reduced preview must be refused");
+    assert_eq!(err.kind(), ErrorKind::Invalid, "{err:#}");
+    assert!(!ai_target.exists());
+
+    // AI Film Dust Removal with an active dust map is refused on a reduced image
+    // instead of silently skipping dust healing and asset validation.
+    let mut film_dust_recipe = recipe.clone();
+    film_dust_recipe.0.film_dust = rawmakase_model::model::film_dust::FilmDust {
+        enabled: true,
+        asset: Some(rawmakase_model::model::film_dust::FilmDustAsset {
+            id: format!("sha256:{}", "0".repeat(64)),
+            width: full_a.stats().width,
+            height: full_a.stats().height,
+            manifest_sha256: "0".repeat(64),
+            within_contract: false,
+            unknown: Default::default(),
+        }),
+        ..Default::default()
+    };
+    assert!(full_a.can_export(&film_dust_recipe));
+    assert!(!preview_a.can_export(&film_dust_recipe));
+    let dust_target = dir.path().join("film_dust_reduced.png");
+    let err = photo_a
+        .export_image(
+            &preview_a,
+            &film_dust_recipe,
+            &ExportRequest::new(&dust_target),
+            Cancel::NEVER,
+            |_| {},
+        )
+        .expect_err("AI Film Dust Removal on a reduced preview must be refused");
+    assert_eq!(err.kind(), ErrorKind::Invalid, "{err:#}");
+    assert!(
+        err.to_string().contains("AI Film Dust Removal"),
+        "expected film-dust full-size message, got {err:#}"
+    );
+    assert!(!dust_target.exists());
+
+    // Infrared Dust Removal without an infrared plane on the photo is a no-op
+    // at full resolution, so `can_export` stays true on a reduced preview.
+    let mut ir_recipe = recipe.clone();
+    ir_recipe.0.infrared_dust.enabled = true;
+    assert!(preview_a.can_export(&ir_recipe));
+
+    // Cancellation stops before exporting.
+    let flag = std::sync::atomic::AtomicBool::new(true);
+    let cancelled_target = dir.path().join("cancelled.png");
+    let err = photo_a
+        .export_image(
+            &preview_a,
+            &recipe,
+            &ExportRequest::new(&cancelled_target),
+            Cancel::new(&flag),
+            |_| {},
+        )
+        .expect_err("cancelled export_image must fail");
+    assert!(err.is_cancelled(), "{err:#}");
+    assert!(!cancelled_target.exists());
+
+    // Replacing the source file on disk is detected even with a held preview.
+    let mut bytes = std::fs::read(&path_a).unwrap();
+    bytes.push(0);
+    std::fs::write(&path_a, &bytes).unwrap();
+    for (name, img) in [
+        ("changed_preview.png", &preview_a),
+        ("changed_full.png", &full_a),
+    ] {
+        let target = dir.path().join(name);
+        let err = photo_a
+            .export_image(
+                img,
+                &recipe,
+                &ExportRequest::new(&target),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .expect_err("replaced source file must return Changed");
+        assert_eq!(err.kind(), ErrorKind::Changed, "{err:#}");
+        assert!(!target.exists());
+    }
+}

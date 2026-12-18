@@ -159,13 +159,13 @@ pub(crate) fn signed_measurement_source(
 }
 /// Dimensions of [`crop_clamped_preview`] for a `width` × `height` image reduced to `max`.
 pub(crate) fn measurement_size(width: u32, height: u32, max: u32) -> (u32, u32) {
-    if width.max(height) <= max {
+    if max == 0 || width == 0 || height == 0 || width.max(height) <= max {
         (width, height)
     } else {
         let scale = max as f32 / width.max(height) as f32;
         (
-            (width as f32 * scale).round() as u32,
-            (height as f32 * scale).round() as u32,
+            ((width as f32 * scale).round() as u32).max(1),
+            ((height as f32 * scale).round() as u32).max(1),
         )
     }
 }

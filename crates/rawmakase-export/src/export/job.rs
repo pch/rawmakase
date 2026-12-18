@@ -136,15 +136,56 @@ pub fn run_with_backend(
     cancel: Cancel<'_>,
     progress: impl Fn(f32),
 ) -> Result<Noted> {
+    run_inner(
+        photo, settings, target, replace, in_flight, backend, true, cancel, progress,
+    )
+}
+
+/// Like [`run_with_backend`], but exports directly from `photo.image` without
+/// upgrading a reduced (`fast`) image to a full-resolution decode.
+///
+/// Scale-aware develop stages still scale by [`CameraImage::photo_scale`]. Edits
+/// that require full-resolution data (AI Denoise, AI Film Dust Removal with a
+/// dust map, or Infrared Dust Removal on a scan with an infrared plane) are
+/// refused when `photo.image.fast` is true.
+#[allow(clippy::too_many_arguments)]
+pub fn run_image_with_backend(
+    photo: Photo,
+    settings: &ExportSettings,
+    target: &Path,
+    replace: super::Replace,
+    in_flight: Option<&super::InFlight>,
+    backend: &crate::develop::ExportBackend,
+    cancel: Cancel<'_>,
+    progress: impl Fn(f32),
+) -> Result<Noted> {
+    run_inner(
+        photo, settings, target, replace, in_flight, backend, false, cancel, progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_inner(
+    photo: Photo,
+    settings: &ExportSettings,
+    target: &Path,
+    replace: super::Replace,
+    in_flight: Option<&super::InFlight>,
+    backend: &crate::develop::ExportBackend,
+    upgrade_draft: bool,
+    cancel: Cancel<'_>,
+    progress: impl Fn(f32),
+) -> Result<Noted> {
     check(&photo.recipe, settings, target)?;
     let target_format =
         crate::export_settings::Format::from_path(target).unwrap_or(settings.format);
-    let prepared = prepare_with_backend(
+    let prepared = prepare_inner(
         &photo,
         None,
         settings,
         backend,
         Some(target_format),
+        upgrade_draft,
         cancel,
         &progress,
     )?;
@@ -266,6 +307,29 @@ pub fn prepare_with_backend(
     cancel: Cancel<'_>,
     progress: &impl Fn(f32),
 ) -> Result<Prepared> {
+    prepare_inner(
+        photo,
+        preset,
+        settings,
+        backend,
+        target_format,
+        true,
+        cancel,
+        progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_inner(
+    photo: &Photo,
+    preset: Option<&crate::watermark::Ready>,
+    settings: &ExportSettings,
+    backend: &crate::develop::ExportBackend,
+    target_format: Option<crate::export_settings::Format>,
+    upgrade_draft: bool,
+    cancel: Cancel<'_>,
+    progress: &impl Fn(f32),
+) -> Result<Prepared> {
     settings.check_output()?;
     let hdr = settings.hdr_output()?;
     if hdr.is_some() {
@@ -309,14 +373,19 @@ pub fn prepare_with_backend(
         Some(w) => Some(w.ready(&photo.watermarks)?),
         None => None,
     };
-    let image = full_size(
-        photo.image.clone(),
-        &photo.source,
-        &photo.lenses,
-        photo.demosaic,
-        photo.cache.as_ref(),
-        cancel,
-    )?;
+    let image = if upgrade_draft {
+        full_size(
+            photo.image.clone(),
+            &photo.source,
+            &photo.lenses,
+            photo.demosaic,
+            photo.cache.as_ref(),
+            cancel,
+        )?
+    } else {
+        check_reduced_image(&photo.recipe, &photo.image)?;
+        photo.image.clone()
+    };
     cancelled()?;
     progress(0.4);
     let options = settings.options();
@@ -453,6 +522,39 @@ pub fn decode_full(
     FullSize::with_cache(source, demosaic, cache.clone()).recovered(raw, false, cancel)
 }
 
+/// Refuses edits that cannot render faithfully from a reduced (`fast`) image:
+/// AI Denoise needs the full-resolution plain decode, AI Film Dust Removal's
+/// dust map only fits full sensor dimensions (skipping healing and asset
+/// validation on `fast` images), and Infrared Dust Removal needs the full-size
+/// infrared plane that reduced copies drop.
+fn check_reduced_image(recipe: &Recipe, image: &CameraImage) -> Result<()> {
+    if !image.fast {
+        return Ok(());
+    }
+    let rendered = recipe.as_rendered();
+    if rendered.ai_denoise.renders() {
+        return Err(
+            rawmakase_model::error::Invalid::new("AI Denoise needs a full-size image").into(),
+        );
+    }
+    if rendered.film_dust.enabled && rendered.film_dust.asset.is_some() {
+        return Err(rawmakase_model::error::Invalid::new(
+            "AI Film Dust Removal needs a full-size image",
+        )
+        .into());
+    }
+    if rendered.infrared_dust.enabled
+        && image.metadata.has_infrared
+        && image.infrared.plane().is_none()
+    {
+        return Err(rawmakase_model::error::Invalid::new(
+            "Infrared Dust Removal needs a full-size image",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// The complete AI Denoise source of `photo` (full-size `image`) when its edit renders
 /// AI Denoise: from the service's cache, a running job, or computed now. An export never
 /// renders the plain image, or a partial result, in its place: without one it fails
@@ -464,6 +566,11 @@ fn ai_source(
 ) -> Result<Option<crate::develop::AiSource>> {
     if !photo.recipe.as_rendered().ai_denoise.renders() {
         return Ok(None);
+    }
+    if image.fast {
+        return Err(
+            rawmakase_model::error::Invalid::new("AI Denoise needs a full-size image").into(),
+        );
     }
     let file = photo.file.clone().ok_or_else(|| {
         anyhow::anyhow!(
@@ -1381,6 +1488,164 @@ mod tests {
             }
             _ => anyhow::bail!("expected Pixels::GainMap"),
         }
+        Ok(())
+    }
+
+    #[test]
+    fn run_image_with_backend_keeps_reduced_image_without_redecoding() -> Result<()> {
+        use crate::export_settings::Format;
+        let dir = tempfile::tempdir()?;
+        // Non-existent source path: any attempt by `full_size` to re-decode
+        // the RAW at full sensor resolution would fail immediately.
+        let missing_source = dir.path().join("never-opened.dng");
+        let mut p = photo(&missing_source, &dir.path().join("cache"));
+        let mut reduced = plain_image();
+        (reduced.width, reduced.height) = (150, 100);
+        reduced.pixels = vec![[0.2, 0.25, 0.3]; 150 * 100].into();
+        reduced.fast = true;
+        reduced.pixels.share();
+        let _ = reduced.recovered.set(Arc::new(reduced.clone()));
+        assert!((reduced.photo_scale() - 0.5).abs() < 1e-6);
+        p.image = Arc::new(reduced);
+
+        let target = dir.path().join("reduced.png");
+        let mut settings = ExportSettings::default();
+        settings.choose_format(Format::Png);
+        let noted = run_image_with_backend(
+            p,
+            &settings,
+            &target,
+            crate::export::Replace::Overwrite,
+            None,
+            &crate::develop::ExportBackend::cpu_only(),
+            Cancel::NEVER,
+            |_| {},
+        )?;
+        assert_eq!(noted.size, (150, 100));
+        assert!(target.is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn run_image_with_backend_refuses_ai_denoise_on_reduced_image() -> Result<()> {
+        use crate::export_settings::Format;
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("photo.dng");
+        std::fs::write(&source, b"synthetic")?;
+        let mut p = photo(&source, &dir.path().join("cache"));
+        let mut reduced = (*p.image).clone();
+        (reduced.width, reduced.height) = (150, 100);
+        reduced.pixels = vec![[0.2, 0.25, 0.3]; 150 * 100].into();
+        reduced.fast = true;
+        reduced.pixels.share();
+        let _ = reduced.recovered.set(Arc::new(reduced.clone()));
+        p.image = Arc::new(reduced);
+        p.recipe.ai_denoise.enabled = true;
+        p.recipe.ai_denoise.amount = 1.;
+
+        let target = dir.path().join("ai.png");
+        let mut settings = ExportSettings::default();
+        settings.choose_format(Format::Png);
+        let err = run_image_with_backend(
+            p,
+            &settings,
+            &target,
+            crate::export::Replace::Overwrite,
+            None,
+            &crate::develop::ExportBackend::cpu_only(),
+            Cancel::NEVER,
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(
+            err.downcast_ref::<rawmakase_model::error::Invalid>()
+                .is_some(),
+            "expected Invalid error, got {err:#}"
+        );
+        assert!(!target.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn run_image_with_backend_refuses_dust_removal_on_reduced_image() -> Result<()> {
+        use crate::export_settings::Format;
+        use rawmakase_model::model::film_dust::{FilmDust, FilmDustAsset};
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("photo.dng");
+        std::fs::write(&source, b"synthetic")?;
+        let mut settings = ExportSettings::default();
+        settings.choose_format(Format::Png);
+
+        let make_reduced = |has_infrared: bool| {
+            let mut reduced = plain_image();
+            (reduced.width, reduced.height) = (150, 100);
+            reduced.pixels = vec![[0.2, 0.25, 0.3]; 150 * 100].into();
+            reduced.metadata.has_infrared = has_infrared;
+            reduced.fast = true;
+            reduced.pixels.share();
+            let _ = reduced.recovered.set(Arc::new(reduced.clone()));
+            Arc::new(reduced)
+        };
+
+        // AI Film Dust Removal with a dust map asset is refused on a reduced image.
+        let mut p = photo(&source, &dir.path().join("cache"));
+        p.image = make_reduced(false);
+        p.recipe.film_dust = FilmDust {
+            enabled: true,
+            asset: Some(FilmDustAsset {
+                id: format!("sha256:{}", "0".repeat(64)),
+                width: 300,
+                height: 200,
+                manifest_sha256: "0".repeat(64),
+                within_contract: false,
+                unknown: Default::default(),
+            }),
+            ..Default::default()
+        };
+        let film_target = dir.path().join("film_dust.png");
+        let err = run_image_with_backend(
+            p,
+            &settings,
+            &film_target,
+            crate::export::Replace::Overwrite,
+            None,
+            &crate::develop::ExportBackend::cpu_only(),
+            Cancel::NEVER,
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(
+            err.downcast_ref::<rawmakase_model::error::Invalid>()
+                .is_some()
+                && err.to_string().contains("AI Film Dust Removal"),
+            "expected Invalid for film dust on reduced image, got {err:#}"
+        );
+        assert!(!film_target.exists());
+
+        // Infrared Dust Removal is refused when the source has an infrared plane
+        // that the reduced image dropped.
+        let mut p = photo(&source, &dir.path().join("cache"));
+        p.image = make_reduced(true);
+        p.recipe.infrared_dust.enabled = true;
+        let ir_target = dir.path().join("ir_dust.png");
+        let err = run_image_with_backend(
+            p,
+            &settings,
+            &ir_target,
+            crate::export::Replace::Overwrite,
+            None,
+            &crate::develop::ExportBackend::cpu_only(),
+            Cancel::NEVER,
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(
+            err.downcast_ref::<rawmakase_model::error::Invalid>()
+                .is_some()
+                && err.to_string().contains("Infrared Dust Removal"),
+            "expected Invalid for infrared dust on reduced image, got {err:#}"
+        );
+        assert!(!ir_target.exists());
         Ok(())
     }
 }

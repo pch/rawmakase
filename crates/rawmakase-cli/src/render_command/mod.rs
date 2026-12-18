@@ -202,8 +202,11 @@ pub struct RenderBatch {
     #[arg(long)]
     pub gpu: bool,
     /// Reduce the decoded photo once to this long edge (pixels) before running batch
-    /// exports, preserving `photo_scale()` for scale-aware stages. `0` (default) renders
-    /// every job at full sensor resolution.
+    /// exports, preserving `photo_scale()` for scale-aware stages. Jobs requiring
+    /// full-resolution data (AI Denoise, AI Film Dust Removal, or Infrared Dust
+    /// Removal) still export from the full-resolution decode. Tone measurements
+    /// for reduced jobs read the reduced preview rather than full-resolution signed
+    /// shadow samples. `0` (default) renders every job at full sensor resolution.
     #[arg(long, default_value_t = 0)]
     pub preview_edge: u32,
 }
@@ -1152,8 +1155,12 @@ pub fn render_batch(
                 ..command_line_settings()
             };
             request.set_ai_denoise(ai.clone());
-            let notices = match preview.as_ref() {
-                Some(reduced) => photo.export_image(reduced, &edit, &request, cancel, |_| {})?.notices,
+            let notices = match preview.as_ref().filter(|reduced| reduced.can_export(&edit)) {
+                Some(reduced) => {
+                    photo
+                        .export_image(reduced, &edit, &request, cancel, |_| {})?
+                        .notices
+                }
                 None => photo.export(&edit, &request, cancel, |_| {})?.notices,
             };
             Ok(partly
