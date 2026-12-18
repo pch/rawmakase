@@ -2452,12 +2452,14 @@ fn leaving_the_photo_builds_the_synced_photos_standard_previews() -> anyhow::Res
     // Develop moves on to b: a, and c, which Auto Sync wrote, are built.
     e.core.stand_ins.in_develop();
     open(&mut e, &photos[1]);
+    let ctx = e.context.clone();
     let until = Instant::now() + Duration::from_secs(20);
     while built(&photos[0]) < 1 || built(&photos[2]) < 1 || !idle(&e) {
         assert!(
             Instant::now() < until,
             "the Standard previews were never built"
         );
+        e.autosave(&ctx);
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(built(&photos[2]), 1);

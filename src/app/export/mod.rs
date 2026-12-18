@@ -808,7 +808,12 @@ impl Editor {
         // chosen (`export_scope`): nothing can be typed while it is open.
         // The open photo is exported as shown; if its edit can't be saved, it is
         // still exported, and the report says so.
-        let unsaved = scope.photos.iter().any(|p| p.open) && !self.flush();
+        let touches_unsaved = scope.photos.iter().any(|p| {
+            p.open
+                || p.id
+                    .is_some_and(|id| self.core.has_unsaved_autosave_for(id))
+        });
+        let unsaved = touches_unsaved && !self.flush();
         let batch = match self.batch_photos(&scope, unsaved, settings.remove_person) {
             Ok(batch) => batch,
             Err(e) => {
@@ -1014,6 +1019,15 @@ impl Editor {
                         unsaved,
                         file: self.core.document.file.clone(),
                     };
+                } else if unsaved
+                    && let Some(id) = chosen.id
+                    && let Some((pending, _)) = self.core.unsaved_autosave_for(id)
+                {
+                    photo.edit = Edit::Shown {
+                        recipe: Box::new(pending.edit.recipe.clone()),
+                        unsaved: true,
+                        file: Some(pending.to.source.clone()),
+                    };
                 }
                 Ok(photo)
             })
@@ -1144,7 +1158,12 @@ impl Editor {
         let Some(scope) = self.export_scope_of(ids) else {
             return;
         };
-        let unsaved = scope.photos.iter().any(|p| p.open) && !self.flush();
+        let touches_unsaved = scope.photos.iter().any(|p| {
+            p.open
+                || p.id
+                    .is_some_and(|id| self.core.has_unsaved_autosave_for(id))
+        });
+        let unsaved = touches_unsaved && !self.flush();
         let batch = match self.batch_photos(&scope, unsaved, settings.remove_person) {
             Ok(batch) => batch,
             Err(e) => {

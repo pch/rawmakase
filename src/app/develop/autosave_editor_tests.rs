@@ -184,3 +184,372 @@ fn autosave_without_a_saver_fails_and_tries_again() -> anyhow::Result<()> {
     assert_eq!(saved.recipe.exposure, 0.8);
     Ok(())
 }
+
+/// Issue 1668: changing photo in Develop must not block the UI thread waiting
+/// for the previous photo's in-flight autosave to finish.
+#[test]
+fn navigating_to_another_photo_does_not_block_on_stalled_autosave() -> anyhow::Result<()> {
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (_d, mut editor, ids) =
+            crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF"]).unwrap();
+        let ctx = editor.context.clone();
+        let a_path = editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .photo(ids[0])
+            .unwrap()
+            .path
+            .clone();
+        editor.core.module = Module::Develop;
+        editor.core.document.catalog_photo = Some(ids[0]);
+        editor.core.document.opened_at(a_path);
+        editor.core.autosave = crate::app::develop::autosave::Autosave::stalled();
+        editor.core.document.edit.setup_mut().exposure = 0.8;
+        *editor.core.document.edit.save_state_mut() = save_state::SaveState::Pending(
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+        );
+        editor.autosave(&ctx);
+        assert!(editor.core.autosave.busy());
+
+        editor.develop_catalog_photo(ids[1]);
+        let _ = done_tx.send((
+            editor.core.document.catalog_photo,
+            editor.core.autosave.busy(),
+        ));
+    });
+    let (open_photo, still_busy) = done_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("develop_catalog_photo blocked on the stalled autosave");
+    assert!(open_photo.is_some());
+    assert!(
+        still_busy,
+        "the stalled autosave should keep running in the background"
+    );
+    Ok(())
+}
+
+/// Navigating away with an unsaved edit queues it in FIFO order on the autosave
+/// worker without blocking, and reopening a photo before its queued save lands
+/// restores its unsaved edit and History instead of reading stale catalog rows.
+#[test]
+fn navigating_queues_saves_and_reopening_restores_in_flight_edit() -> anyhow::Result<()> {
+    let (_d, mut editor, ids) =
+        crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
+    let ctx = editor.context.clone();
+    let path_of = |editor: &Editor, id: crate::catalog::PhotoId| {
+        editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .photo(id)
+            .unwrap()
+            .path
+            .clone()
+    };
+    let (a, b, c) = (ids[0], ids[1], ids[2]);
+    let (a_path, b_path) = (path_of(&editor, a), path_of(&editor, b));
+    let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    editor.core.autosave = crate::app::develop::autosave::Autosave::gated(gate.clone());
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(a);
+    editor.core.document.opened_at(a_path.clone());
+
+    // Edit photo A (with a recorded History step) and immediately move to B
+    // without waiting for the 600 ms settle delay or the gated autosave worker.
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 1.25;
+    editor.commit_edit(before, None);
+    editor.develop_catalog_photo(b);
+    assert_eq!(editor.core.document.catalog_photo, Some(b));
+    assert!(editor.core.autosave.busy());
+    assert!(
+        editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .load_edit(a, &a_path)?
+            .is_none(),
+        "autosave gate is still closed so catalog has not written A yet"
+    );
+
+    // Edit photo B and immediately move to C: both A and B are now queued.
+    editor.core.document.opened_at(b_path.clone());
+    let before_b = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = -0.5;
+    editor.commit_edit(before_b, None);
+    editor.develop_catalog_photo(c);
+    assert_eq!(editor.core.document.catalog_photo, Some(c));
+
+    // Reopen photo A while A's save is still held at the gate.
+    editor.develop_catalog_photo(a);
+    assert_eq!(editor.core.document.catalog_photo, Some(a));
+    let load_id = editor.core.document.load_id();
+    editor
+        .core
+        .tx
+        .send(Event::Header(Box::new(worker::LoadedHeader {
+            id: load_id,
+            path: a_path.clone(),
+            from: worker::OpenedFrom::Original,
+            file: crate::storage::Identity::read(&a_path).ok(),
+            metadata: Default::default(),
+            recipe: Default::default(),
+            export: Default::default(),
+            status: "Original".into(),
+        })))
+        .unwrap();
+    editor.events(&ctx);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 1.25);
+    assert_eq!(editor.core.document.edit.history().steps().0.len(), 1);
+    assert!(
+        editor.core.document.edit.save_state().needs_save(),
+        "reopened photo stays attached to its in-flight save ticket"
+    );
+
+    // Release the gate: both queued saves commit in order and A settles clean.
+    {
+        let (lock, cvar) = &*gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.autosave.busy() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.autosave(&ctx);
+    }
+    assert!(!editor.core.autosave.busy());
+    assert!(!editor.core.document.edit.save_state().needs_save());
+    let catalog = editor.core.library.as_ref().unwrap().session.catalog();
+    assert_eq!(
+        catalog.load_edit(a, &a_path)?.unwrap().recipe.exposure,
+        1.25
+    );
+    assert_eq!(
+        catalog.load_edit(b, &b_path)?.unwrap().recipe.exposure,
+        -0.5
+    );
+    Ok(())
+}
+
+/// If a departed photo's queued save fails, the failure is reported and kept
+/// across further navigation, blocks flush/close, and restores the unsaved edit
+/// when the photo is reopened.
+#[test]
+fn failed_departed_autosave_is_retained_reported_and_restored_on_reopen() -> anyhow::Result<()> {
+    let (_d, mut editor, ids) =
+        crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
+    let ctx = editor.context.clone();
+    let path_of = |editor: &Editor, id: crate::catalog::PhotoId| {
+        editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .photo(id)
+            .unwrap()
+            .path
+            .clone()
+    };
+    let (a, b, c) = (ids[0], ids[1], ids[2]);
+    let (a_path, c_path) = (path_of(&editor, a), path_of(&editor, c));
+    let original_bytes = std::fs::read(&a_path)?;
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(a);
+    editor.core.document.opened_at(a_path.clone());
+
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 1.1;
+    editor.commit_edit(before, None);
+
+    // Replace photo A on disk before moving on so its background save fails.
+    std::fs::write(&a_path, b"different file at the same path")?;
+    editor.develop_catalog_photo(b);
+    assert_eq!(editor.core.document.catalog_photo, Some(b));
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.autosave.busy() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.autosave(&ctx);
+    }
+    assert!(editor.core.autosave.has_failed());
+    assert!(
+        editor.core.messages.line().contains("a.RAF"),
+        "expected failure message naming a.RAF, got: {}",
+        editor.core.messages.line()
+    );
+
+    // Navigating to photo C must not clear the retained save failure banner.
+    editor.develop_catalog_photo(c);
+    let c_load = editor.core.document.load_id();
+    editor
+        .core
+        .tx
+        .send(Event::Header(Box::new(worker::LoadedHeader {
+            id: c_load,
+            path: c_path.clone(),
+            from: worker::OpenedFrom::Original,
+            file: crate::storage::Identity::read(&c_path).ok(),
+            metadata: Default::default(),
+            recipe: Default::default(),
+            export: Default::default(),
+            status: "Original".into(),
+        })))
+        .unwrap();
+    editor.events(&ctx);
+    assert!(editor.core.autosave.has_failed());
+    assert!(editor.core.messages.has_entry_with("a.RAF"));
+
+    // Synchronous flush and bounded close flush both refuse while A is unsaved.
+    assert!(!editor.flush());
+    assert_eq!(
+        editor.flush_by(std::time::Instant::now() + std::time::Duration::from_secs(2)),
+        crate::app::develop::workflow::Flushed::Failed
+    );
+
+    // Restore the original file and reopen photo A: its unsaved edit is
+    // restored from the failed-save store and can now be flushed cleanly.
+    std::fs::write(&a_path, &original_bytes)?;
+    editor.develop_catalog_photo(a);
+    let a_load = editor.core.document.load_id();
+    editor
+        .core
+        .tx
+        .send(Event::Header(Box::new(worker::LoadedHeader {
+            id: a_load,
+            path: a_path.clone(),
+            from: worker::OpenedFrom::Original,
+            file: crate::storage::Identity::read(&a_path).ok(),
+            metadata: Default::default(),
+            recipe: Default::default(),
+            export: Default::default(),
+            status: "Original".into(),
+        })))
+        .unwrap();
+    editor.events(&ctx);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 1.1);
+    assert!(editor.core.document.edit.save_state().needs_save());
+    assert!(
+        !editor.core.autosave.has_failed(),
+        "ownership of A's failed save transferred back to the open document"
+    );
+    assert!(editor.flush());
+    let catalog = editor.core.library.as_ref().unwrap().session.catalog();
+    assert_eq!(catalog.load_edit(a, &a_path)?.unwrap().recipe.exposure, 1.1);
+    Ok(())
+}
+
+/// Closing while a previous photo's autosave is still stalled reports Late
+/// even when the currently open photo is clean, and Close without saving
+/// clears any failed departed saves.
+#[test]
+fn closing_waits_for_departed_stalled_autosave_even_when_open_photo_is_clean() -> anyhow::Result<()>
+{
+    let (_d, mut editor, ids) = crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF"])?;
+    let a_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(ids[0])
+        .unwrap()
+        .path
+        .clone();
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(ids[0]);
+    editor.core.document.opened_at(a_path);
+    editor.core.autosave = crate::app::develop::autosave::Autosave::stalled();
+
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.9;
+    editor.commit_edit(before, None);
+    editor.develop_catalog_photo(ids[1]);
+    assert!(!editor.core.document.edit.save_state().needs_save());
+    assert!(editor.core.autosave.busy());
+
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(50);
+    assert_eq!(
+        editor.flush_by(until),
+        crate::app::develop::workflow::Flushed::Late
+    );
+    Ok(())
+}
+
+/// Leaving an edited photo while its autosave is in flight defers its Standard
+/// preview refresh until the background save lands in the catalog.
+#[test]
+fn deferred_left_photo_refresh_runs_once_background_autosave_settles() -> anyhow::Result<()> {
+    let (_d, mut editor, ids) = crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF"])?;
+    let ctx = editor.context.clone();
+    let a_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(ids[0])
+        .unwrap()
+        .path
+        .clone();
+    let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    editor.core.autosave = crate::app::develop::autosave::Autosave::gated(gate.clone());
+    editor.core.module = Module::Develop;
+    editor.core.stand_ins.in_develop();
+    editor.core.document.catalog_photo = Some(ids[0]);
+    editor.core.document.opened_at(a_path.clone());
+
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 1.5;
+    editor.commit_edit(before, None);
+    editor.develop_catalog_photo(ids[1]);
+    let catalog = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .location()
+        .clone();
+    assert!(
+        editor
+            .deferred_left_photos
+            .contains_key(&(catalog.clone(), ids[0])),
+        "left_photo should be deferred while A's autosave is still in flight"
+    );
+
+    {
+        let (lock, cvar) = &*gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.autosave.busy() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.autosave(&ctx);
+    }
+    assert!(
+        !editor.deferred_left_photos.contains_key(&(catalog, ids[0])),
+        "deferred left_photo should run and clear once A's autosave settles"
+    );
+    assert_eq!(
+        editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .load_edit(ids[0], &a_path)?
+            .unwrap()
+            .recipe
+            .exposure,
+        1.5
+    );
+    Ok(())
+}

@@ -105,11 +105,6 @@ impl AppCore {
             // latest edit and autosave cannot race the catalog write.
             let until = Instant::now() + Duration::from_millis(50);
             let flushed = self.flush_dirty_edit_by(until);
-            if self.autosave.busy()
-                && let Some(completion) = self.autosave.wait_until(until)
-            {
-                self.background_saved_core(completion);
-            }
             match flushed {
                 Flushed::Saved if !self.autosave.busy() => {
                     if let Some(library) = self.library.as_mut()

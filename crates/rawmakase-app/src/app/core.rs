@@ -123,6 +123,10 @@ pub struct AppCore {
     pub stand_ins: StandIns,
     /// Background catalog autosave worker.
     pub autosave: Autosave,
+    /// Photos whose background autosaves succeeded with no newer save still in
+    /// flight, drained by the frontend to refresh deferred previews and
+    /// Reference View.
+    pub(crate) settled_autosaves: Vec<(crate::catalog::CatalogLocation, PhotoId)>,
     /// Active Develop gesture holds (pointer drags, key holds, timed wheel/dial holds).
     pub gestures: GestureLeases,
     /// Shared automation queue and independently configured input adapters.
@@ -308,6 +312,7 @@ impl AppCore {
             ai_denoise: init.ai_denoise,
             stand_ins: init.stand_ins,
             autosave: Autosave::default(),
+            settled_autosaves: Vec::new(),
             gestures: GestureLeases::default(),
             controls: Hub::inactive(),
             automation: Automation::default(),

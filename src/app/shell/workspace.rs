@@ -464,6 +464,7 @@ impl Editor {
         // is drawn.
         self.core
             .tick_ungated_maintenance(host.now, self.ui_work_slows_previews());
+        self.drain_settled_autosaves();
         self.reconcile_view();
     }
     /// `host.visible`-gated polls that run before the Develop frame.
@@ -1038,7 +1039,7 @@ impl Editor {
                 }
             }
             // Cmd+G and Cmd+D are other commands (Stack, Select None).
-            if self.keys(ctx).take(&bindings::LIBRARY).is_some() && self.flush() {
+            if self.keys(ctx).take(&bindings::LIBRARY).is_some() && self.flush_for_navigation() {
                 self.core.module = Module::Library;
                 if let Some(mut library) = self.library_host() {
                     library.show_grid();
@@ -1047,7 +1048,7 @@ impl Editor {
             // E from Develop: the photo in the Library's Loupe.
             if self.core.module == Module::Develop
                 && self.keys(ctx).take(&bindings::LOUPE_FROM_DEVELOP).is_some()
-                && self.flush()
+                && self.flush_for_navigation()
                 && let Some(id) = self.core.document.catalog_photo
                 && let Some(mut library) = self.library_host()
             {
@@ -1600,7 +1601,9 @@ impl Editor {
                                     self.core.module = Module::Develop;
                                 }
                             }
-                            if library.on_hover_text("Library · G").clicked() && self.flush() {
+                            if library.on_hover_text("Library · G").clicked()
+                                && self.flush_for_navigation()
+                            {
                                 self.onboarding.visible = false;
                                 self.core.module = Module::Library;
                             }
@@ -3211,6 +3214,7 @@ impl Editor {
         &mut self,
     ) -> crate::app::shell::close::QuitDecision {
         self.core.document.edit.forget_unsaved_changes();
+        self.core.autosave.abandon_unsaved();
         if let Some(mut library) = self.library_host() {
             library.discard_drafts();
         }
@@ -3244,6 +3248,7 @@ impl Editor {
             && !self.core.close.is_waiting_for_work()
             && self.only_importing()
             && !self.core.autosave.busy()
+            && !self.core.autosave.has_failed()
             && !self.core.document.edit.save_state().needs_save()
             && !self.library_host_ref().is_some_and(|l| l.has_drafts())
         {

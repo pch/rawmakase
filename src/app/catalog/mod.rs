@@ -164,12 +164,12 @@ impl Editor {
                 .warn("Wait for the import to finish, or stop it, first");
             return false;
         }
-        self.ready_to_leave_photo()
+        !self.core.activity.is_busy() && self.flush()
     }
     /// Whether no work in progress stops leaving the open photo and its edit is
-    /// saved; an import doesn't stop it.
+    /// queued for background saving; an import doesn't stop it.
     fn ready_to_leave_photo(&mut self) -> bool {
-        !self.core.activity.is_busy() && self.flush()
+        !self.core.activity.is_busy() && self.flush_for_navigation()
     }
     pub(in crate::app) fn load_catalog(&mut self, path: PathBuf, ctx: &egui::Context) {
         self.open_catalog_file(path, false, ctx);
@@ -999,7 +999,7 @@ impl Editor {
             l.make_active(id)
         }
         let before_load = self.core.document.load_id();
-        self.open_raw(p.path, Some(id));
+        self.open_raw_prepared(p.path, Some(id));
         if self.core.document.load_id() != before_load
             && self.core.document.catalog_photo == Some(id)
             && self.core.document.loading()
@@ -1400,7 +1400,7 @@ impl Editor {
     }
     /// Removes virtual copy `id` once confirmed.
     pub(in crate::app) fn remove_virtual_copy(&mut self, id: PhotoId) {
-        if !self.ready_to_leave_photo() {
+        if self.core.activity.is_busy() || !self.flush() {
             return;
         }
         let Some(library) = &mut self.core.library else {

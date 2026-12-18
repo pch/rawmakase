@@ -11,6 +11,8 @@ use eframe::egui;
 
 impl Editor {
     pub(in crate::app) fn events(&mut self, ctx: &egui::Context) {
+        self.core.poll_autosave_core();
+        self.drain_settled_autosaves();
         // A Point Color sample stops as soon as its tab is no longer where the photo is
         // edited (the Library, Before, another tab), whichever way that happened.
         if self.core.document.point_color_pick.is_running() && !self.point_color_tab_shown() {
@@ -1153,6 +1155,8 @@ impl Editor {
     }
 
     fn header_ready(&mut self, header: LoadedHeader) {
+        self.core.poll_autosave_core();
+        self.drain_settled_autosaves();
         self.open_rollback = None;
         self.pending_step = None;
         let LoadedHeader {
@@ -1185,9 +1189,66 @@ impl Editor {
         self.core.document.file = file;
         self.core.document.from = from;
         self.core.document.metadata = Some(m);
-        self.core.messages.settle(Topic::Save);
+        if !self.core.autosave.has_failed() {
+            self.core.messages.settle(Topic::Save);
+        }
         self.core.messages.note(status);
         self.core.document.export = ex;
+        // If this photo still has a queued, in-flight or failed-retained
+        // background autosave for the same file, restore that unsaved edit
+        // instead of reading stale rows from the catalog.
+        let pending_reopen = self.core.document.catalog_photo.and_then(|photo| {
+            let (job, failed) = self.core.unsaved_autosave_for(photo)?;
+            let same = self
+                .core
+                .document
+                .file
+                .as_ref()
+                .is_some_and(|identity| identity.same_photo(&job.to.source));
+            same.then_some((photo, job, failed))
+        });
+        if let Some((photo, pending_job, failed_error)) = pending_reopen {
+            let stored_history = if let Some(l) = &self.core.library {
+                self.core.document.lightroom_history = l
+                    .session
+                    .catalog()
+                    .lightroom_history(photo)
+                    .unwrap_or_default();
+                self.core.document.snapshots.list =
+                    l.session.catalog().snapshots(photo).unwrap_or_default();
+                if matches!(
+                    pending_job.edit.history_update(),
+                    crate::catalog::HistoryUpdate::Keep
+                ) {
+                    l.session.catalog().load_history(photo)
+                } else {
+                    crate::edit_session::StoredHistory::None
+                }
+            } else {
+                crate::edit_session::StoredHistory::None
+            };
+            self.core.document.origin = crate::app::develop::state::EditOrigin::Saved;
+            self.core.document.export = pending_job.export.clone();
+            self.core.document.lightroom_notice = self
+                .core
+                .document
+                .edit
+                .open_unsaved(&pending_job.edit, stored_history, failed_error.clone())
+                .unwrap_or_default();
+            if let Some(error) = failed_error {
+                self.core.take_failed_autosave_for(photo);
+                self.core
+                    .messages
+                    .fail_on(Topic::Save, format!("Edits not saved: {error}"));
+            }
+            self.preview.opened_orientation = Some(crate::app::develop::state::Orientation::of(
+                self.core.document.edit.recipe(),
+            ));
+            self.preview.library_thumbnail = Some(self.core.document.edit.recipe().clone());
+            self.core.document.path = Some(p);
+            self.save_session_deferred();
+            return;
+        }
         use crate::edit_session::{Opening, Stored};
         let opening = if let (Some(l), Some(photo)) =
             (&self.core.library, self.core.document.catalog_photo)

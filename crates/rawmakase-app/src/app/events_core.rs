@@ -2,13 +2,14 @@
 //! transitions on [`AppCore`].
 use crate::app::catalog::types::ReadyCatalog;
 use crate::app::core::AppCore;
-use crate::app::develop::autosave::{Completion, Job, Target};
+use crate::app::develop::autosave::{Finished, Job, Target};
 use crate::app::library::core::LibraryCore;
 use crate::app::shell::messages_state::Topic;
 use crate::app::worker::Event;
-use crate::catalog::CatalogLocation;
-use crate::edit_session::save_state::SaveTicket;
+use crate::catalog::{CatalogLocation, PhotoId};
+use crate::edit_session::save_state::{SaveState, SaveTicket};
 use crate::session::Module;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const UNIDENTIFIED: &str = "the photo's file could not be read when it was opened";
@@ -120,29 +121,266 @@ impl AppCore {
         }))
     }
 
+    /// Enqueues the open document's edit on the background autosave worker
+    /// without blocking on any save already in flight.
+    ///
+    /// Returns `true` when nothing needs saving, when the exact current edit is
+    /// already in flight on the autosave worker, or when a new save was queued.
+    /// Returns `false` only on an immediate failure (unidentified file or
+    /// unable to start the autosave thread).
+    pub fn enqueue_open_save(&mut self) -> bool {
+        if let SaveState::Saving {
+            ticket,
+            changed: None,
+        } = *self.document.edit.save_state()
+            && self.autosave.has_in_flight_ticket(ticket)
+        {
+            return true;
+        }
+        let job = match self.start_save_core() {
+            None => return true,
+            Some(Err(())) => return false,
+            Some(Ok(job)) => job,
+        };
+        let ticket = job.edit.ticket;
+        // A saver lost since the last save is drained and started again by a
+        // second submit.
+        let submitted = self.autosave.submit(job, &self.wake).or_else(|job| {
+            self.poll_autosave_core();
+            self.autosave.submit(*job, &self.wake)
+        });
+        if submitted.is_err() {
+            self.save_failed_core(ticket, "the autosave thread could not start".into());
+            return false;
+        }
+        true
+    }
+
+    /// Whether `photo` in the open catalog has an in-flight, queued or
+    /// failed-retained background autosave.
+    pub fn has_unsaved_autosave_for(&self, photo: PhotoId) -> bool {
+        let Some(library) = &self.library else {
+            return false;
+        };
+        self.autosave
+            .has_unsaved_for(library.session.catalog().location(), photo)
+    }
+
+    /// The newest in-flight, queued or failed-retained background save for
+    /// `photo` in the open catalog, with its error when retained as failed.
+    pub fn unsaved_autosave_for(&self, photo: PhotoId) -> Option<(Arc<Job>, Option<String>)> {
+        let library = self.library.as_ref()?;
+        self.autosave
+            .pending_for(library.session.catalog().location(), photo)
+            .map(|(job, error)| (Arc::clone(job), error.map(str::to_owned)))
+    }
+
+    /// Removes any failed-retained autosave for `photo` in the open catalog
+    /// once reopening the photo adopts it back into `Document::edit`.
+    pub fn take_failed_autosave_for(&mut self, photo: PhotoId) {
+        if let Some(catalog) = self
+            .library
+            .as_ref()
+            .map(|l| l.session.catalog().location().clone())
+        {
+            self.autosave.clear_failed(&catalog, photo);
+        }
+    }
+
+    /// Drains photos whose background autosaves succeeded with no newer save
+    /// still in flight, so the frontend can refresh deferred previews and
+    /// Reference View.
+    pub fn take_settled_autosaves(&mut self) -> Vec<(CatalogLocation, PhotoId)> {
+        std::mem::take(&mut self.settled_autosaves)
+    }
+
+    /// Drains every already-finished autosave completion without blocking.
+    pub fn poll_autosave_core(&mut self) {
+        while let Some(finished) = self.autosave.poll() {
+            self.background_saved_core(finished);
+        }
+    }
+
+    /// Waits for every in-flight or queued autosave to finish and applies each
+    /// completion in order.
+    pub fn drain_autosave_blocking(&mut self) {
+        while let Some(finished) = self.autosave.wait() {
+            self.background_saved_core(finished);
+        }
+    }
+
+    /// Retries any failed background saves retained for departed photos in the
+    /// open catalog synchronously on the catalog session. Returns `true` only
+    /// when no failed saves remain anywhere in [`Self::autosave`].
+    pub fn retry_failed_autosaves_sync(&mut self) -> bool {
+        if !self.autosave.has_failed() {
+            return true;
+        }
+        let Some(location) = self
+            .library
+            .as_ref()
+            .map(|l| l.session.catalog().location().clone())
+        else {
+            return false;
+        };
+        let failed = self.autosave.take_all_failed(&location);
+        let now = self.now();
+        let mut all_ok = true;
+        for entry in failed {
+            let (to, edit) = (&entry.job.to, &entry.job.edit);
+            let saved = self
+                .library
+                .as_mut()
+                .expect("checked above")
+                .session
+                .save_edit(
+                    to.photo,
+                    crate::edits::Original {
+                        path: &to.raw,
+                        recorded: to.recorded.as_ref(),
+                    },
+                    &to.source,
+                    &edit.recipe,
+                    &entry.job.export,
+                    edit.history_update(),
+                );
+            match saved {
+                Ok(()) => {
+                    self.settled_autosaves.push((location.clone(), to.photo));
+                }
+                Err(error) => {
+                    let error = error.to_string();
+                    let name = file_label(&to.raw);
+                    self.messages
+                        .fail_on(Topic::Save, format!("Edits not saved for {name}: {error}"));
+                    self.autosave.record_failed(
+                        entry.job,
+                        error,
+                        entry.attempts.saturating_add(1),
+                        now,
+                    );
+                    all_ok = false;
+                }
+            }
+        }
+        if all_ok && !self.autosave.has_failed() {
+            if !self.document.edit.save_state().needs_save() {
+                self.saved_to_core(&location);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Re-submits every failed save retained for departed photos in the open
+    /// catalog onto the background autosave worker (used by bounded close/exit
+    /// flushes). Returns `false` if any failed save could not be submitted or
+    /// belongs to another catalog.
+    pub(crate) fn submit_all_failed_autosaves(&mut self) -> bool {
+        if !self.autosave.has_failed() {
+            return true;
+        }
+        let Some(location) = self
+            .library
+            .as_ref()
+            .map(|l| l.session.catalog().location().clone())
+        else {
+            return false;
+        };
+        let failed = self.autosave.take_all_failed(&location);
+        let now = self.now();
+        let mut all_submitted = true;
+        for entry in failed {
+            let attempts = entry.attempts;
+            let error = entry.error;
+            let submitted = self
+                .autosave
+                .submit_retry(entry.job, attempts, &self.wake)
+                .or_else(|job| {
+                    self.poll_autosave_core();
+                    self.autosave.submit_retry(job, attempts, &self.wake)
+                });
+            if let Err(job) = submitted {
+                self.autosave.record_failed(job, error, attempts, now);
+                all_submitted = false;
+            }
+        }
+        all_submitted && !self.autosave.has_failed()
+    }
+
     /// Accepts a completed background autosave and updates catalog/edit state.
-    pub fn background_saved_core(&mut self, completion: Completion) {
+    pub(crate) fn background_saved_core(&mut self, finished: Finished) {
+        let Finished {
+            job,
+            completion,
+            attempts,
+            abandoned,
+        } = finished;
         // Whether or not the document still takes the result, the catalog may
         // have the edit.
-        if let Some((catalog, photo)) = self.autosave.take_written()
-            && let Some(library) = &mut self.library
-            && library.session.catalog().location() == &catalog
+        if let Some(library) = &mut self.library
+            && library.session.catalog().location() == &job.to.catalog
         {
-            library.edits_written(&[photo]);
+            library.edits_written(&[job.to.photo]);
+        }
+        if abandoned {
+            return;
         }
         let saved = completion.into_result();
+        let succeeded = saved.is_ok();
         let result = saved.as_ref().map(|_| ()).map_err(Clone::clone);
-        let Some(ticket) = self.autosave.take_ticket() else {
-            return;
-        };
-        if !self.document.edit.finish_save(ticket, result) {
-            return;
+        let ticket = job.edit.ticket;
+        let accepted_by_open_doc = self.document.edit.finish_save(ticket, result);
+        let still_pending = self
+            .autosave
+            .has_in_flight_for(&job.to.catalog, job.to.photo);
+        if accepted_by_open_doc {
+            match saved {
+                Ok(location) => {
+                    self.autosave.clear_failed(&job.to.catalog, job.to.photo);
+                    if !self.autosave.has_failed() {
+                        self.saved_to_core(&location);
+                    }
+                }
+                Err(error) => self
+                    .messages
+                    .fail_on(Topic::Save, format!("Edits not saved: {error}")),
+            }
+        } else {
+            let is_open_photo = self.document.catalog_photo == Some(job.to.photo)
+                && self
+                    .library
+                    .as_ref()
+                    .is_some_and(|l| l.session.catalog().location() == &job.to.catalog);
+            if !still_pending {
+                match saved {
+                    Ok(location) => {
+                        self.autosave.clear_failed(&job.to.catalog, job.to.photo);
+                        if !self.autosave.has_failed()
+                            && !self.document.edit.save_state().needs_save()
+                        {
+                            self.saved_to_core(&location);
+                        }
+                    }
+                    Err(error) if !is_open_photo => {
+                        let name = file_label(&job.to.raw);
+                        self.messages
+                            .fail_on(Topic::Save, format!("Edits not saved for {name}: {error}"));
+                        self.autosave.record_failed(
+                            Arc::clone(&job),
+                            error,
+                            attempts.saturating_add(1),
+                            self.now(),
+                        );
+                    }
+                    Err(_) => {}
+                }
+            }
         }
-        match saved {
-            Ok(location) => self.saved_to_core(&location),
-            Err(error) => self
-                .messages
-                .fail_on(Topic::Save, format!("Edits not saved: {error}")),
+        if succeeded && !still_pending {
+            self.settled_autosaves
+                .push((job.to.catalog.clone(), job.to.photo));
         }
     }
 
@@ -156,30 +394,68 @@ impl AppCore {
         ));
     }
 
-    /// Polls completed autosaves and submits a new autosave when due at `now`.
+    fn open_photo_autosave_in_flight(&self) -> bool {
+        let (Some(library), Some(photo)) = (&self.library, self.document.catalog_photo) else {
+            return false;
+        };
+        self.autosave
+            .has_in_flight_for(library.session.catalog().location(), photo)
+    }
+
+    /// Polls completed autosaves, retries due failed saves for departed photos,
+    /// and submits a new autosave for the open photo when due at `now`.
     /// Schedules the next autosave wake deadline when an edit is still pending.
     ///
-    /// Returns `true` when submitting to the autosave worker failed (so a
-    /// caller with synchronous flush support can fall back to saving directly).
+    /// Returns `true` when submitting the open photo's save to the autosave
+    /// worker failed (so a caller with synchronous flush support can fall back
+    /// to saving directly).
     pub fn autosave_core_at(&mut self, now: Instant) -> bool {
-        if let Some(completion) = self.autosave.poll() {
-            self.background_saved_core(completion);
-        }
+        self.poll_autosave_core();
         let mut submit_failed = false;
-        if self.document.edit.autosave_due_at(now)
-            && !self.autosave.busy()
-            && !self.activity.holds_catalog_writes()
-            && !self.library.as_ref().is_some_and(|l| l.rereading())
-            && let Some(Ok(job)) = self.start_save_core()
-        {
-            let ticket = job.edit.ticket;
-            if self.autosave.submit(job, &self.wake).is_err() {
-                self.save_failed_core(ticket, "the autosave thread could not start".into());
-                submit_failed = true;
+        let can_write = !self.activity.holds_catalog_writes()
+            && !self.library.as_ref().is_some_and(|l| l.rereading());
+        if can_write {
+            if let Some(catalog) = self
+                .library
+                .as_ref()
+                .map(|l| l.session.catalog().location().clone())
+            {
+                for failed in self.autosave.take_due_failed(&catalog, now) {
+                    let attempts = failed.attempts;
+                    let error = failed.error;
+                    let submitted = self
+                        .autosave
+                        .submit_retry(failed.job, attempts, &self.wake)
+                        .or_else(|job| {
+                            self.poll_autosave_core();
+                            self.autosave.submit_retry(job, attempts, &self.wake)
+                        });
+                    if let Err(job) = submitted {
+                        self.autosave.record_failed(job, error, attempts, now);
+                    }
+                }
+            }
+            if self.document.edit.autosave_due_at(now)
+                && !self.open_photo_autosave_in_flight()
+                && let Some(Ok(job)) = self.start_save_core()
+            {
+                let ticket = job.edit.ticket;
+                if self.autosave.submit(job, &self.wake).is_err() {
+                    self.save_failed_core(ticket, "the autosave thread could not start".into());
+                    submit_failed = true;
+                }
             }
         }
         if let Some(due) = self.document.edit.save_state().due_in_at(now) {
             // Just after it is due, so the next tick finds it ready.
+            self.schedule_after(due + Duration::from_millis(10));
+        }
+        if let Some(catalog) = self
+            .library
+            .as_ref()
+            .map(|l| l.session.catalog().location())
+            && let Some(due) = self.autosave.next_failed_due_in(catalog, now)
+        {
             self.schedule_after(due + Duration::from_millis(10));
         }
         submit_failed
@@ -214,4 +490,10 @@ impl AppCore {
         }
         remaining
     }
+}
+
+fn file_label(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
 }

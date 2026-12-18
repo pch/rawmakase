@@ -594,6 +594,39 @@ impl EditSession {
         }
         protect
     }
+    /// Reopens a photo whose edit is still being saved in the background (or
+    /// failed to save after it was left), restoring `saving`'s settings and
+    /// History (falling back to `stored_history` when `saving` kept the stored
+    /// History) and attaching the save state to `saving.ticket` or to
+    /// `failed_error`.
+    pub fn open_unsaved(
+        &mut self,
+        saving: &Saving,
+        stored_history: StoredHistory,
+        failed_error: Option<String>,
+    ) -> Option<String> {
+        let stored = match saving.history_update() {
+            HistoryUpdate::Keep => Stored::Edit(stored_history),
+            HistoryUpdate::Replace(saved) if saved.steps.is_empty() => {
+                Stored::Edit(StoredHistory::None)
+            }
+            HistoryUpdate::Replace(saved) => {
+                Stored::Edit(StoredHistory::Saved(Box::new(saved.clone())))
+            }
+        };
+        let notice = self.open(Opening {
+            recipe: saving.recipe.clone(),
+            stored,
+        });
+        if !self.save.is_protected() {
+            self.history_cleared = saving.history_cleared;
+            match failed_error {
+                Some(error) => self.save.failed(error),
+                None => self.save.attach_saving(saving.ticket),
+            }
+        }
+        notice
+    }
     /// Gives the masks of every state of a History read back with the edit,
     /// which saves no identities, theirs: step by step outward from the
     /// settings shown, each mask taking the identity of the one it aligns
@@ -1866,5 +1899,51 @@ mod tests {
         protected.mark_assets_changed();
         assert!(protected.save_state().is_protected());
         assert!(!protected.save_state().needs_save());
+    }
+
+    #[test]
+    fn open_unsaved_restores_in_flight_cleared_and_failed_saves() {
+        // In-flight save with History steps.
+        let mut session = EditSession::default();
+        session.change(None, |r| r.exposure = 1.25);
+        let saving = session.begin_save().unwrap();
+        let mut reopened = EditSession::default();
+        assert_eq!(
+            reopened.open_unsaved(&saving, StoredHistory::None, None),
+            None
+        );
+        assert_eq!(reopened.recipe().exposure, 1.25);
+        assert_eq!(reopened.history().steps().0.len(), 1);
+        assert!(reopened.save_state().needs_save());
+        assert!(reopened.finish_save(saving.ticket, Ok(())));
+        assert!(!reopened.save_state().needs_save());
+
+        // Editing while attached to an in-flight ticket keeps it pending when finished.
+        let mut reopened2 = EditSession::default();
+        reopened2.open_unsaved(&saving, StoredHistory::None, None);
+        reopened2.change(None, |r| r.contrast = 20.);
+        assert!(reopened2.finish_save(saving.ticket, Ok(())));
+        assert!(matches!(reopened2.save_state(), SaveState::Pending(_)));
+
+        // Cleared History is preserved so the next save still replaces it as empty.
+        let mut cleared = EditSession::default();
+        cleared.change(None, |r| r.exposure = 0.5);
+        cleared.clear_history();
+        let cleared_saving = cleared.begin_save().unwrap();
+        let mut reopened_cleared = EditSession::default();
+        reopened_cleared.open_unsaved(
+            &cleared_saving,
+            StoredHistory::None,
+            Some("disk full".into()),
+        );
+        assert!(matches!(
+            reopened_cleared.save_state(),
+            SaveState::Failed { error, .. } if error == "disk full"
+        ));
+        let next = reopened_cleared.begin_save().unwrap();
+        assert!(matches!(
+            next.history_update(),
+            HistoryUpdate::Replace(h) if h.steps.is_empty()
+        ));
     }
 }
