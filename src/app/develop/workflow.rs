@@ -305,9 +305,7 @@ impl Editor {
                 self.core.document.edit.finish_save(edit.ticket, result);
                 match saved {
                     Ok(p) => {
-                        if !self.core.autosave.has_failed() {
-                            self.saved_to(&p);
-                        }
+                        self.saved_to(&p);
                         true
                     }
                     Err(e) => {

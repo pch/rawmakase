@@ -2135,4 +2135,96 @@ mod tests {
         assert!(core.messages.has_entry_with("Edits not saved for b.ARW:"));
         Ok(())
     }
+
+    #[test]
+    fn open_doc_generic_save_banner_is_retired_on_success_while_other_photo_fails()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let a_path = photos.join("a.ARW");
+        let b_path = photos.join("b.ARW");
+        std::fs::write(&a_path, b"synthetic raw a")?;
+        std::fs::write(&b_path, b"synthetic raw b")?;
+        let catalog_path = dir.path().join("open_banner.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+
+        let start = Instant::now();
+        let (mut core, _wakes) = headless_core(start);
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let lib = core.install_ready_catalog(ready);
+        core.replace_library_core(lib);
+        let (a, b) = {
+            let lib = core.library.as_ref().unwrap();
+            let a = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == a_path)
+                .unwrap()
+                .id;
+            let b = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == b_path)
+                .unwrap()
+                .id;
+            (a, b)
+        };
+
+        let a_calls = Arc::new(AtomicUsize::new(0));
+        let a_calls_w = a_calls.clone();
+        core.autosave = crate::app::develop::autosave::Autosave::with_writer(move |_cat, job| {
+            if job.to.photo == b {
+                anyhow::bail!("permanent failure on b");
+            }
+            if job.to.photo == a {
+                let n = a_calls_w.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    anyhow::bail!("transient failure on a");
+                }
+            }
+            Ok(job.to.catalog.clone())
+        });
+
+        // 1. Leave B failing so its departed Save banner stays retained.
+        core.document.catalog_photo = Some(b);
+        core.document.opened_at(b_path);
+        core.document.edit.setup_mut().exposure = 0.3;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+        core.document.open(Some(a));
+        core.drain_autosave_blocking();
+        assert!(core.has_unsaved_autosave_for(b));
+        assert!(core.messages.has_entry_with("Edits not saved for b.ARW:"));
+
+        // 2. Edit open photo A: first save fails with the generic open-photo banner.
+        core.document.opened_at(a_path);
+        core.document.edit.setup_mut().exposure = 0.6;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+        core.drain_autosave_blocking();
+        assert_eq!(a_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            core.messages
+                .has_entry_with("Edits not saved: transient failure on a")
+        );
+
+        // 3. A's next save succeeds: its generic banner must clear while B's stays up.
+        assert!(core.enqueue_open_save());
+        core.drain_autosave_blocking();
+        assert_eq!(a_calls.load(Ordering::SeqCst), 2);
+        assert!(!core.document.edit.save_state().needs_save());
+        assert!(
+            !core.messages.has_entry_with("Edits not saved: "),
+            "open photo's own failure banner must clear once it saves"
+        );
+        assert!(
+            core.messages.has_entry_with("Edits not saved for b.ARW:"),
+            "departed photo B's failure banner must remain visible"
+        );
+        Ok(())
+    }
 }

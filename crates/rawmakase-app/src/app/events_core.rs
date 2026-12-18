@@ -436,11 +436,8 @@ impl AppCore {
         if accepted_by_open_doc {
             match saved {
                 Ok(location) => {
-                    let cleared = self.autosave.clear_failed(&job.to.catalog, job.to.photo);
-                    self.retire_save_banner(prior_banner.or(cleared));
-                    if !self.autosave.has_failed() {
-                        self.saved_to_core(&location);
-                    }
+                    self.autosave.clear_failed(&job.to.catalog, job.to.photo);
+                    self.saved_to_core(&location);
                 }
                 Err(error) => {
                     self.retire_save_banner(prior_banner);
@@ -501,14 +498,20 @@ impl AppCore {
         }
     }
 
-    /// Settles the Save message topic and posts the confirmation note.
+    /// Retires any Save failure banners no longer owned by a retained failure
+    /// or live retry, and posts the confirmation note when no departed photo
+    /// still has a retained failed save.
     pub fn saved_to_core(&mut self, location: &CatalogLocation) {
-        self.messages.settle(Topic::Save);
-        let CatalogLocation::File(path) = location;
-        self.messages.note(format!(
-            "Saved {}",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        ));
+        let autosave = &self.autosave;
+        self.messages
+            .settle_matching(Topic::Save, |text| !autosave.has_failed_banner(text));
+        if !self.autosave.has_failed() {
+            let CatalogLocation::File(path) = location;
+            self.messages.note(format!(
+                "Saved {}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
     }
 
     fn open_photo_autosave_in_flight(&self) -> bool {
