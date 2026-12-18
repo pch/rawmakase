@@ -6,6 +6,7 @@ use super::value::row;
 use super::{Catalog, FolderId, PhotoId, RootId};
 use crate::model::recipe::Recipe;
 use anyhow::{Context, Result, ensure};
+use rawmakase_cancel::Cancel;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -1250,12 +1251,20 @@ pub(in crate::catalog) enum Matched {
     Conflict(Conflict),
     Ambiguous(Vec<FolderLocation>),
 }
+/// Raw catalog rows a [`Matcher`] is resolved from, read inside a SQLite
+/// snapshot so filesystem canonicalization can run after the snapshot closes.
+pub(in crate::catalog) struct MatcherRows {
+    rows: HashMap<RootId, Vec<(String, PathBuf)>>,
+    roots: Vec<(RootId, String)>,
+}
+
 impl Matcher {
     pub(in crate::catalog) fn new(catalog: &Catalog) -> Result<Self> {
         Self::read(&catalog.db, &catalog.opener.computer.id)
     }
-    /// The locations of `computer`, read in `db`'s transaction.
-    pub(in crate::catalog) fn read(db: &impl Reads, computer: &str) -> Result<Self> {
+    /// Reads the catalog rows `computer`'s matcher needs, without touching
+    /// the filesystem.
+    pub(in crate::catalog) fn read_rows(db: &impl Reads, computer: &str) -> Result<MatcherRows> {
         let mut rows: HashMap<RootId, Vec<(String, PathBuf)>> = HashMap::new();
         let located: Vec<(RootId, String, String)> = db
             .read::<LocationRow>(
@@ -1273,42 +1282,60 @@ impl Matcher {
                 .or_default()
                 .push((relative, PathBuf::from(path)));
         }
-        let root_rows: Vec<RootRow> =
-            db.read(sql!("SELECT id, original_path FROM roots ORDER BY id"), &[])?;
+        let roots: Vec<(RootId, String)> = db
+            .read::<RootRow>(sql!("SELECT id, original_path FROM roots ORDER BY id"), &[])?
+            .into_iter()
+            .map(|r| (r.id, r.original))
+            .collect();
+        Ok(MatcherRows { rows, roots })
+    }
+    /// Resolves `raw` against the disk (`canonicalize`), checking `cancel`
+    /// between locations so a stopped scan does not keep probing locations.
+    pub(in crate::catalog) fn resolve(
+        mut raw: MatcherRows,
+        cancel: Cancel<'_>,
+        stopped: impl Fn() -> anyhow::Error,
+    ) -> Result<Self> {
         // Paths are compared as the disk has them (no symlinks, no trailing
         // separators); one that isn't there stays as it is.
         let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let mut locations = Vec::new();
         let mut roots = HashMap::new();
-        for RootRow { id: root, original } in root_rows {
-            let own = rows.remove(&root).unwrap_or_default();
+        for (root, original) in raw.roots {
+            if cancel.is_cancelled() {
+                return Err(stopped());
+            }
+            let own = raw.rows.remove(&root).unwrap_or_default();
             // Where it was added counts even when it is located elsewhere
             // here: what is left there is then a stale copy, reported by the
             // forward check, never a second root.
             let path = PathBuf::from(&original);
+            let original_real = real(&path);
+            let original_on_disk = original_real.to_string_lossy().into_owned();
             locations.push((
                 FolderLocation {
                     root,
                     relative: String::new(),
-                    path: path.clone(),
+                    path,
                 },
-                real(&path),
+                original_real,
             ));
+            let mut rows_on_disk = Vec::with_capacity(own.len());
             for (relative, path) in &own {
+                if cancel.is_cancelled() {
+                    return Err(stopped());
+                }
+                let on_disk = real(path);
                 locations.push((
                     FolderLocation {
                         root,
                         relative: relative.clone(),
                         path: path.clone(),
                     },
-                    real(path),
+                    on_disk.clone(),
                 ));
+                rows_on_disk.push((relative.clone(), on_disk));
             }
-            let rows_on_disk = own
-                .iter()
-                .map(|(relative, path)| (relative.clone(), real(path)))
-                .collect();
-            let original_on_disk = real(Path::new(&original)).to_string_lossy().into_owned();
             roots.insert(
                 root,
                 Root {
@@ -1320,6 +1347,11 @@ impl Matcher {
             );
         }
         Ok(Self { locations, roots })
+    }
+    /// The locations of `computer`, read in `db`'s transaction.
+    pub(in crate::catalog) fn read(db: &impl Reads, computer: &str) -> Result<Self> {
+        let raw = Self::read_rows(db, computer)?;
+        Self::resolve(raw, Cancel::NEVER, || anyhow::anyhow!("cancelled"))
     }
     /// Whether a root or folder location is at `directory` or below it, as
     /// the disk has them: then it can't become a root of its own.

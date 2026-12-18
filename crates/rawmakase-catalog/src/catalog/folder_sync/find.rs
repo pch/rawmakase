@@ -9,9 +9,9 @@
 //! offline, not observed missing, moves only on a verified match.
 use super::scan::{Listing, list, merge_choices};
 use super::{FileState, Move, PlanKind, SyncInputs, SyncPlan, SyncScope, Target, folded, state_of};
-use crate::catalog::db::{Reads, sql};
+use crate::catalog::db::{Db, Reads, sql};
 use crate::catalog::ingest::{Matched, Place};
-use crate::catalog::{Catalog, PhotoId};
+use crate::catalog::{Catalog, CatalogLocation, PhotoId};
 use crate::storage::{ChecksumRead, FileChecksum, Identity};
 use anyhow::{Result, bail};
 use rawmakase_cancel::Cancel;
@@ -31,34 +31,73 @@ impl Catalog {
     /// What finding `photo` (a master or a virtual copy, which stands for
     /// its master) at `file` needs, read in one snapshot.
     pub fn find_inputs(&self, photo: PhotoId, file: &Path) -> Result<FindInputs> {
-        let master: Option<(PhotoId, crate::catalog::FolderId)> = self.db.snapshot(|r| {
-            let id: Option<PhotoId> = r.read_optional(
-                sql!("SELECT COALESCE(master_id, id) FROM photos WHERE id=?"),
-                &[&photo],
-            )?;
-            let Some(id) = id else { return Ok(None) };
-            let folder = r.read_optional(sql!("SELECT folder FROM photos WHERE id=?"), &[&id])?;
-            Ok(folder.map(|folder| (id, folder)))
-        })?;
-        let Some((id, folder)) = master else {
-            bail!("The photo is no longer in the catalog");
-        };
-        // Its directory as the disk has it, so it is placed as Add Folder
-        // places it; the file's own name is kept.
-        let name = file
-            .file_name()
-            .ok_or_else(|| anyhow::anyhow!("{} is not a file", file.display()))?;
-        let directory = file
-            .parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .canonicalize()?;
-        Ok(FindInputs {
-            sync: self.sync_inputs(SyncScope::Folder(folder))?,
-            photo: id,
-            file: directory.join(name),
-        })
+        find_inputs_in(
+            &self.db,
+            &self.location,
+            &self.opener.computer.id,
+            photo,
+            file,
+            Cancel::NEVER,
+            || rawmakase_cancel::Cancelled::new("Find on Disk stopped").into(),
+        )
     }
+}
+
+pub(super) fn find_inputs_in(
+    db: &Db,
+    location: &CatalogLocation,
+    computer: &str,
+    photo: PhotoId,
+    file: &Path,
+    cancel: Cancel<'_>,
+    stopped: impl Fn() -> anyhow::Error,
+) -> Result<FindInputs> {
+    if cancel.is_cancelled() {
+        return Err(stopped());
+    }
+    let master: Option<(PhotoId, crate::catalog::FolderId)> = db.snapshot(|r| {
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
+        let id: Option<PhotoId> = r.read_optional(
+            sql!("SELECT COALESCE(master_id, id) FROM photos WHERE id=?"),
+            &[&photo],
+        )?;
+        let Some(id) = id else { return Ok(None) };
+        let folder = r.read_optional(sql!("SELECT folder FROM photos WHERE id=?"), &[&id])?;
+        Ok(folder.map(|folder| (id, folder)))
+    })?;
+    if cancel.is_cancelled() {
+        return Err(stopped());
+    }
+    let Some((id, folder)) = master else {
+        bail!("The photo is no longer in the catalog");
+    };
+    // Its directory as the disk has it, so it is placed as Add Folder
+    // places it; the file's own name is kept.
+    let name = file
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("{} is not a file", file.display()))?;
+    let directory = file
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    if cancel.is_cancelled() {
+        return Err(stopped());
+    }
+    Ok(FindInputs {
+        sync: super::sync_inputs_in(
+            db,
+            location,
+            computer,
+            SyncScope::Folder(folder),
+            cancel,
+            stopped,
+        )?,
+        photo: id,
+        file: directory.join(name),
+    })
 }
 
 /// How a file matched a photo.
@@ -392,11 +431,9 @@ pub fn find_on_disk(
             .iter()
             .flat_map(|c| c.options.iter().map(|m| m.photo)),
     );
-    for id in acted {
-        if let (Some(master), Some(digest)) = (s.masters.get(&id), s.digests.get(&id)) {
-            plan.scanned.insert(id, (master.clone(), *digest));
-        }
-    }
+    let sealed = super::seal_acted(s, acted, cancel, stopped)?;
+    plan.scanned = sealed.scanned;
+    plan.families = sealed.families;
     Ok(plan)
 }
 
