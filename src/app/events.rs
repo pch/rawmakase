@@ -1009,9 +1009,16 @@ impl Editor {
                         }
                     }
                 });
+                let shift = self.shift_kept(step.shift.take());
                 if let Some(next) = next_candidate {
                     let before_load = self.core.document.load_id();
                     self.develop_catalog_photo(next);
+                    let moved = match shift.clone() {
+                        Some(s) if self.core.document.catalog_photo == Some(next) => {
+                            self.shift_to(s.anchor, s.before, next)
+                        }
+                        other => other,
+                    };
                     if self.core.document.load_id() != before_load
                         && self.core.document.catalog_photo == Some(next)
                         && self.core.document.loading()
@@ -1023,6 +1030,7 @@ impl Editor {
                             current: next,
                             load_id: self.core.document.load_id(),
                             first_refusal: step.first_refusal,
+                            shift: moved,
                         });
                         return;
                     }
@@ -1034,6 +1042,7 @@ impl Editor {
                     crate::app::RollbackTarget::Library => {
                         self.close_document();
                         self.core.module = Module::Library;
+                        self.shift_back(shift);
                         if let Some((first_name, first_refusal)) = step.first_refusal {
                             let message = if first_name.is_empty() {
                                 first_refusal.detail()
@@ -1047,6 +1056,9 @@ impl Editor {
                     crate::app::RollbackTarget::DevelopPhoto(origin_id) => {
                         let before_load = self.core.document.load_id();
                         self.develop_catalog_photo(origin_id);
+                        if self.core.document.catalog_photo == Some(origin_id) {
+                            self.shift_back(shift);
+                        }
                         self.open_rollback = None;
                         if self.core.document.load_id() != before_load {
                             if let Some((first_name, first_refusal)) = step.first_refusal {
@@ -1072,7 +1084,10 @@ impl Editor {
                     }
                 }
             } else if self.core.module == Module::Library {
+                // G pressed while the step's photo loaded: its range goes too.
+                let shift = self.shift_kept(step.shift.take());
                 self.close_document();
+                self.shift_back(shift);
                 return;
             }
         }

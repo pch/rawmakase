@@ -905,6 +905,10 @@ fn loupe_keys_move_one_photo_and_act_on_the_photo_shown() {
         (Key::ArrowDown, NONE, "active", "4"),
         (Key::Home, NONE, "active", "0"),
         (Key::End, NONE, "active", "7"),
+        // Shift extends the selection, as in the grid.
+        (Key::ArrowRight, SHIFT, "selected", "1,2,3,4"),
+        (Key::ArrowLeft, SHIFT, "selected", "1,2"),
+        (Key::Home, SHIFT, "selected", "0,1"),
         (Key::C, NONE, "view", "compare"),
         (Key::N, NONE, "view", "survey"),
         (Key::I, NONE, "info", "Info1"),
@@ -927,8 +931,8 @@ fn loupe_keys_move_one_photo_and_act_on_the_photo_shown() {
     }
     let o = tap(Place::Loupe, Key::B, NONE);
     assert!(o.is("photos", &photos_with(&[(3, "r0f0_q")])), "{o:?}");
-    // The arrows, Home and End alone (#963): Shift, which extends in the
-    // Grid, and Alt moved here too. Cmd does not move.
+    // The arrows, Home and End with Shift alone (#963): Alt moved here too.
+    // Cmd does not move.
     for key in [
         Key::ArrowLeft,
         Key::ArrowRight,
@@ -937,7 +941,7 @@ fn loupe_keys_move_one_photo_and_act_on_the_photo_shown() {
         Key::Home,
         Key::End,
     ] {
-        for m in [SHIFT, ALT, cmd()] {
+        for m in [ALT, cmd()] {
             assert!(
                 tap(Place::Loupe, key, m).get("active").is_none(),
                 "{key:?} {m:?}"
@@ -1417,6 +1421,10 @@ fn develop_keys_change_the_view() {
         (Key::T, SHIFT, "tool", "Guided"),
         (Key::ArrowRight, NONE, "open", "4"),
         (Key::ArrowLeft, NONE, "open", "2"),
+        // Shift extends the filmstrip's selection from its anchor, as in the grid.
+        (Key::ArrowRight, SHIFT, "open", "4"),
+        (Key::ArrowRight, SHIFT, "selected", "1,2,3,4"),
+        (Key::ArrowLeft, SHIFT, "selected", "1,2"),
         (Key::A, cmd(), "selected", "0,1,2,3,4,5,6,7"),
         (Key::D, cmd(), "selected", ""),
         // Select Flagged: the one pick, with the open photo kept for Sync.
@@ -1465,6 +1473,11 @@ fn develop_keys_change_the_view() {
             .is_some()
     );
     assert!(repeat(Place::Develop, Key::ArrowRight, NONE).is("open", "4"));
+    // Opening each photo keeps the range's anchor: Shift+Right twice grows it.
+    let mut f = Fixture::new(Place::Develop);
+    tap_in(&mut f, Key::ArrowRight, SHIFT);
+    let o = tap_in(&mut f, Key::ArrowRight, SHIFT);
+    assert!(o.is("open", "5") && o.is("selected", "1,2,3,4,5"), "{o:?}");
     // Modifiers they refuse.
     assert!(tap(Place::Develop, Key::Y, cmd()).get("compare").is_none());
     assert!(tap(Place::Develop, Key::C, cmd()).get("tool").is_none());
@@ -1937,8 +1950,7 @@ fn extra_modifiers_no_longer_run_a_command() {
         (Develop, Key::C, SHIFT, "tool"),
         (Develop, Key::C, ALT, "tool"),
         (Develop, Key::R, ALT, "tool"),
-        // Develop's Left and Right alone.
-        (Develop, Key::ArrowLeft, SHIFT, "open"),
+        // Develop's Left and Right with Shift alone.
         (Develop, Key::ArrowRight, ALT, "open"),
         (Develop, Key::ArrowRight, cmd(), "open"),
         // `\\`, `|` and Shift+`\\` without Cmd.

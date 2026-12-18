@@ -763,3 +763,232 @@ fn file_rewritten_invalidates_cached_refusal() -> anyhow::Result<()> {
     assert_eq!(library.cached_develop_refusal(&photo), None);
     Ok(())
 }
+
+/// Photos `names` in a new catalog, `cmyk` saved as a CMYK JPEG Develop refuses
+/// once it reads it; the editor has the first open and settled.
+fn develop_on_first(
+    dir: &std::path::Path,
+    names: &[&str],
+    cmyk: &str,
+) -> anyhow::Result<(egui::Context, Editor, Vec<crate::catalog::PhotoId>)> {
+    let (ctx, mut e, ids) = editor_on(dir, names, cmyk)?;
+    e.develop_catalog_photo(ids[0]);
+    settle(&ctx, &mut e);
+    Ok((ctx, e, ids))
+}
+
+/// As [`develop_on_first`], with nothing open yet.
+fn editor_on(
+    dir: &std::path::Path,
+    names: &[&str],
+    cmyk: &str,
+) -> anyhow::Result<(egui::Context, Editor, Vec<crate::catalog::PhotoId>)> {
+    use image::ImageEncoder;
+    let photos = dir.join("photos");
+    std::fs::create_dir(&photos)?;
+    for name in names {
+        if *name == cmyk {
+            let mut encoder =
+                image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(photos.join(name))?);
+            encoder.set_icc_profile(crate::app::worker::cmyk_profile())?;
+            encoder.write_image(&[10; 8 * 8 * 3], 8, 8, image::ExtendedColorType::Rgb8)?;
+        } else {
+            image::RgbImage::new(8, 8).save(photos.join(name))?;
+        }
+    }
+    let catalog = dir.join("test.rawmakase");
+    crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
+    let ctx = egui::Context::default();
+    let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
+    let ids = names
+        .iter()
+        .map(|name| {
+            library
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.filename == *name)
+                .unwrap()
+                .id
+        })
+        .collect::<Vec<_>>();
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    e.set_library(library);
+    Ok((ctx, e, ids))
+}
+
+fn settle(ctx: &egui::Context, e: &mut Editor) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while e.core.document.loading() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        e.events(ctx);
+    }
+}
+
+fn selected(e: &Editor) -> Vec<crate::catalog::PhotoId> {
+    e.core.library.as_ref().unwrap().selected_ids()
+}
+
+/// Shift+Right onto a photo Develop refuses goes on to the next one, and the
+/// range runs from the anchor to it, as when the refusal was known before.
+#[test]
+fn a_shift_step_past_a_refused_photo_selects_up_to_the_one_opened() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (ctx, mut e, ids) = develop_on_first(dir.path(), &["a.jpg", "b.jpg", "c.jpg"], "b.jpg")?;
+    e.navigate_selecting(1, true);
+    settle(&ctx, &mut e);
+    assert_eq!(e.core.document.catalog_photo, Some(ids[2]));
+    assert_eq!(selected(&e), ids);
+    Ok(())
+}
+
+/// Shift+Right onto a refused last photo goes back, and the refused photo
+/// leaves the selection.
+#[test]
+fn a_shift_step_back_from_a_refused_last_photo_leaves_it_unselected() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (ctx, mut e, ids) = develop_on_first(dir.path(), &["a.jpg", "b.jpg"], "b.jpg")?;
+    e.navigate_selecting(1, true);
+    settle(&ctx, &mut e);
+    assert_eq!(e.core.document.catalog_photo, Some(ids[0]));
+    assert_eq!(selected(&e), [ids[0]]);
+    Ok(())
+}
+
+/// Shift+Right on the last photo opens nothing and keeps the selection Sync
+/// reaches.
+#[test]
+fn a_shift_step_that_opens_nothing_keeps_the_selection() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (ctx, mut e, ids) = develop_on_first(dir.path(), &["a.jpg", "b.jpg"], "")?;
+    e.navigate_selecting(1, false);
+    settle(&ctx, &mut e);
+    e.core.library.as_mut().unwrap().select_all();
+    e.navigate_selecting(1, true);
+    assert_eq!(e.core.document.catalog_photo, Some(ids[1]));
+    assert_eq!(selected(&e), ids);
+    Ok(())
+}
+
+/// Shift+Right on the last photo keeps the range's anchor: Shift+Left then
+/// shrinks the range rather than starting a new one at the last photo.
+#[test]
+fn a_shift_step_past_the_end_keeps_the_anchor() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (ctx, mut e, ids) = develop_on_first(dir.path(), &["a.jpg", "b.jpg"], "")?;
+    e.navigate_selecting(1, true);
+    settle(&ctx, &mut e);
+    e.navigate_selecting(1, true);
+    e.navigate_selecting(-1, true);
+    settle(&ctx, &mut e);
+    assert_eq!(e.core.document.catalog_photo, Some(ids[0]));
+    assert_eq!(selected(&e), [ids[0]]);
+    Ok(())
+}
+
+/// A selection made while a Shift step's photo loads stays when that photo is
+/// refused and the step goes on.
+#[test]
+fn a_selection_made_while_a_shift_step_loads_stays() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let names = ["a.jpg", "b.jpg", "c.jpg", "d.jpg"];
+    let (ctx, mut e, ids) = develop_on_first(dir.path(), &names, "b.jpg")?;
+    e.navigate_selecting(1, true);
+    e.core.library.as_mut().unwrap().select_all();
+    settle(&ctx, &mut e);
+    assert_eq!(e.core.document.catalog_photo, Some(ids[2]));
+    assert_eq!(selected(&e), ids);
+    Ok(())
+}
+
+/// A Shift step onto a refused last photo goes back to the photo it came from
+/// with the selection it had, as when the refusal was known before.
+#[test]
+fn a_shift_step_back_from_a_refused_photo_keeps_the_selection() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (ctx, mut e, ids) = develop_on_first(dir.path(), &["a.jpg", "b.jpg", "c.jpg"], "c.jpg")?;
+    e.navigate_selecting(1, false);
+    settle(&ctx, &mut e);
+    e.core.library.as_mut().unwrap().select_all();
+    e.navigate_selecting(1, true);
+    settle(&ctx, &mut e);
+    assert_eq!(e.core.document.catalog_photo, Some(ids[1]));
+    assert_eq!(selected(&e), ids);
+    Ok(())
+}
+
+/// A Shift step pressed while the photo opened from the Library loads, onto a
+/// refused last photo, goes back to the Library with the selection it had.
+#[test]
+fn a_shift_step_back_to_the_library_keeps_the_selection() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (ctx, mut e, ids) = editor_on(dir.path(), &["a.jpg", "b.jpg"], "b.jpg")?;
+    e.core.module = Module::Library;
+    e.develop_catalog_photo(ids[0]);
+    e.navigate_selecting(1, true);
+    settle(&ctx, &mut e);
+    assert_eq!(e.core.module, Module::Library);
+    assert_eq!(selected(&e), [ids[0]]);
+    Ok(())
+}
+
+/// A Shift step pressed after a Select All made while the last step's photo
+/// loaded goes back, when refused, to that Select All, not to the selection
+/// from before the first step.
+#[test]
+fn a_shift_step_after_a_new_selection_goes_back_to_it() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (ctx, mut e, ids) = develop_on_first(dir.path(), &["a.jpg", "b.jpg", "c.jpg"], "c.jpg")?;
+    e.navigate_selecting(1, true);
+    e.core.library.as_mut().unwrap().select_all();
+    e.navigate_selecting(1, true);
+    settle(&ctx, &mut e);
+    assert_eq!(e.core.document.catalog_photo, Some(ids[0]));
+    assert_eq!(selected(&e), ids);
+    Ok(())
+}
+
+/// G pressed while a Shift step's photo loads: when that photo is refused in
+/// the Library, the selection from before the step comes back.
+#[test]
+fn a_shift_step_refused_after_going_to_the_library_leaves_no_range() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (ctx, mut e, ids) = develop_on_first(dir.path(), &["a.jpg", "b.jpg"], "b.jpg")?;
+    e.navigate_selecting(1, true);
+    e.core.module = Module::Library;
+    settle(&ctx, &mut e);
+    assert_eq!(selected(&e), [ids[0]]);
+    Ok(())
+}
+
+/// G pressed while a Shift step's photo loads, then Shift+End in the grid,
+/// which keeps the anchor: when the photo is refused, the grid's selection
+/// stays.
+#[test]
+fn a_grid_selection_with_the_same_anchor_stays_after_a_refused_shift_step() -> anyhow::Result<()> {
+    use rawmakase_app::app::library::selection_state::Step;
+    let dir = tempfile::tempdir()?;
+    let (ctx, mut e, ids) = develop_on_first(dir.path(), &["a.jpg", "b.jpg", "c.jpg"], "b.jpg")?;
+    e.navigate_selecting(1, true);
+    e.core.module = Module::Library;
+    e.core.library.as_mut().unwrap().step(Step::End, true);
+    settle(&ctx, &mut e);
+    assert_eq!(selected(&e), ids);
+    Ok(())
+}
+
+/// A second Shift step after a selection made with the same anchor while the
+/// first one's photo loads goes back, when refused, to that selection.
+#[test]
+fn a_chained_shift_step_goes_back_to_a_selection_with_the_same_anchor() -> anyhow::Result<()> {
+    use rawmakase_app::app::library::selection_state::Step;
+    let dir = tempfile::tempdir()?;
+    let (ctx, mut e, ids) = develop_on_first(dir.path(), &["a.jpg", "b.jpg", "c.jpg"], "c.jpg")?;
+    e.navigate_selecting(1, true);
+    e.core.library.as_mut().unwrap().step(Step::End, true);
+    e.navigate_selecting(1, true);
+    settle(&ctx, &mut e);
+    assert_eq!(e.core.document.catalog_photo, Some(ids[0]));
+    assert_eq!(selected(&e), ids);
+    Ok(())
+}
