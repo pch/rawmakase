@@ -625,7 +625,7 @@ impl LibraryCore {
     /// change that may give photos' ids to others.
     pub fn cancel_reread(&mut self) {
         if self.reread.take().is_some() {
-            if !self.reads_suspended {
+            if !self.background_held {
                 self.sidecar_writer.set_paused(false);
                 if self.session.sidecar_settings().auto_write {
                     self.sidecar_writer.nudge_auto();
@@ -734,7 +734,7 @@ impl LibraryCore {
                 }
             }
         };
-        if !self.reads_suspended {
+        if !self.background_held {
             self.sidecar_writer.set_paused(false);
             if self.session.sidecar_settings().auto_write {
                 self.sidecar_writer.nudge_auto();

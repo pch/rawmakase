@@ -1109,3 +1109,66 @@ fn week_start_change_invalidates_incremental_baseline() -> Result<()> {
     assert!(after[&this_week].as_ref().unwrap().is_empty());
     Ok(())
 }
+
+/// Photos an import adds are matched on their own, as a rating changed is, and
+/// no smart collection is worked out again over the whole catalog while one
+/// runs: that read would hold up its writes.
+#[test]
+fn photos_an_import_adds_are_matched_on_their_own() -> Result<()> {
+    let (directory, mut session, ids) = session()?;
+    let all = add_smart(
+        &mut session,
+        "All",
+        Some(&rule("rating", ">=", Some(Value::Number(0.)))),
+    )?;
+    settled(&mut session, &clock());
+    // As a file operation begins: nothing changed yet, nothing is read.
+    session.hold_smart(true);
+    session.bump_generation();
+    assert!(matches!(
+        session.smart_status(&clock()),
+        SmartStatus::Ready(_)
+    ));
+    assert!(session.smart.job.is_none());
+    let folder = directory.path().join("trips").join("Nara");
+    std::fs::create_dir_all(&folder)?;
+    image::RgbImage::new(8, 8).save(folder.join("c.jpg"))?;
+    session.catalog_mut_for_tests().add_folder(&folder)?;
+    let added: Vec<PhotoId> = (session.catalog().photos()?.iter())
+        .map(|p| p.id)
+        .filter(|id| !ids.contains(id))
+        .collect();
+    assert_eq!(added.len(), 1);
+    session.add_photos(&added)?;
+    let members = settled(&mut session, &clock());
+    assert_eq!(session.smart.last_job_was_incremental, Some(true));
+    assert_eq!(members[&all].as_ref().unwrap().len(), 3);
+    // Read again whole, with nothing to add to: not while it is held.
+    session.reload()?;
+    for _ in 0..5 {
+        assert_eq!(session.smart_status(&clock()), SmartStatus::Pending);
+    }
+    assert!(session.smart.job.is_none(), "a full job started");
+    session.hold_smart(false);
+    let members = settled(&mut session, &clock());
+    assert_eq!(session.smart.last_job_was_incremental, Some(false));
+    assert_eq!(members[&all].as_ref().unwrap().len(), 3);
+    Ok(())
+}
+
+/// A job under way is stopped before photos added are read, which it would
+/// otherwise hold up.
+#[test]
+fn adding_photos_stops_the_job_first() -> Result<()> {
+    let (_d, mut session, _) = session()?;
+    add_smart(
+        &mut session,
+        "Five",
+        Some(&rule("rating", ">=", Some(Value::Number(5.)))),
+    )?;
+    assert_eq!(session.smart_status(&clock()), SmartStatus::Pending);
+    let cancel = session.smart.job.as_ref().unwrap().cancel.clone();
+    session.add_photos(&[])?;
+    assert!(cancel.load(Ordering::Relaxed));
+    Ok(())
+}

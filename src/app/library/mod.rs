@@ -350,7 +350,7 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
     pub(in crate::app) fn reread_after_added(&mut self) -> Result<()> {
         let unsaved = self.has_unsaved_fields();
         let copy_name = self.ui.copy_names.is_unsaved(self.core.session.photos());
-        self.core.reload()?;
+        self.core.reload_after_added()?;
         self.core.check_files();
         let fields = std::mem::take(&mut self.ui.fields);
         let copy_names = std::mem::take(&mut self.ui.copy_names);

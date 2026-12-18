@@ -296,7 +296,8 @@ fn a_failed_save_stops_the_import_and_copies_nothing() -> anyhow::Result<()> {
 /// No import holds folders and files any more, and the background reads and
 /// sidecar writes it paused go on.
 fn let_go(e: &Editor) -> bool {
-    let reads = !e.core.library.as_ref().unwrap().reads_suspended;
+    let library = e.core.library.as_ref().unwrap();
+    let reads = !library.reads_suspended && !library.background_held_for_tests();
     reads && !e.core.activity.is_importing() && !e.core.activity.is_busy()
 }
 
@@ -897,6 +898,9 @@ fn hold_import(e: &mut Editor, after: usize) -> std::sync::mpsc::Sender<()> {
     );
     assert!(e.file_ops.import_running());
     assert!(e.core.activity.is_importing() && !e.core.activity.is_busy());
+    // The photos copied are culled: their previews are read, and nothing else.
+    let library = e.core.library.as_ref().unwrap();
+    assert!(!library.reads_suspended && library.background_held_for_tests());
     release
 }
 

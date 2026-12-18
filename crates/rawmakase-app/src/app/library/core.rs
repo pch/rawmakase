@@ -177,9 +177,13 @@ pub struct LibraryCore {
     /// None before the first check.
     pub attached: Option<HashSet<crate::platform::volume::Volume>>,
     pub messages: crate::app::shell::messages_state::Messages,
-    /// Background reads are held off while a file operation holds the
-    /// catalog: nothing starts them until it lets go.
+    /// Preview reads, and those below, are held off while a file operation
+    /// holds the catalog: nothing starts them until it lets go.
     pub reads_suspended: bool,
+    /// The background reads, the sidecar writer and Read Metadata are held off
+    /// for as long, also once previews are read again
+    /// ([`Self::resume_preview_reads`]).
+    pub(crate) background_held: bool,
     /// The offline RAW in the Loupe and its stored preview's identity, as the
     /// editor works it out.
     pub loupe_stored: Option<(PhotoId, String)>,
@@ -327,6 +331,7 @@ impl LibraryCore {
             outbox: Default::default(),
             messages: Default::default(),
             reads_suspended: false,
+            background_held: false,
             loupe_stored: None,
             refusal_probe: refusal::RefusalProbe::new(waker.clone()),
             editable_previews_revision: 0,
@@ -642,7 +647,7 @@ impl LibraryCore {
         *self.filter_usage_counts_cache.borrow_mut() = None;
         self.ui_signals.gpu_prune_previews = true;
         self.ui_signals.gpu_prune_screen = true;
-        let reread = self.reload();
+        let reread = self.reload_after_added();
         match &reread {
             // Moved and added photos are looked for where they are now.
             Ok(()) => {
@@ -668,6 +673,21 @@ impl LibraryCore {
             }
         }
         reread
+    }
+    /// [`Self::reload`] after a change that may have added photos: those the
+    /// catalog gained are online, as they were just added, while a check of
+    /// what is under way runs.
+    pub fn reload_after_added(&mut self) -> Result<()> {
+        let listed: HashSet<PhotoId> = self.session.photos().iter().map(|p| p.id).collect();
+        self.reload()?;
+        let gained: Vec<PathBuf> = (self.session.photos().iter())
+            .filter(|p| !listed.contains(&p.id))
+            .map(|p| p.path.clone())
+            .collect();
+        if !gained.is_empty() {
+            self.availability.added(gained);
+        }
+        Ok(())
     }
     /// Reads the catalog again into the lists shown.
     pub fn reload(&mut self) -> Result<()> {
@@ -721,8 +741,12 @@ impl LibraryCore {
     }
     /// [`Self::photos_added`], before the view is filtered again.
     fn list_added(&mut self, added: &[PhotoId]) -> Result<()> {
+        // Those listed already keep what the online check found of them.
+        let new: Vec<PhotoId> = (added.iter().copied())
+            .filter(|id| self.photo(*id).is_none())
+            .collect();
         self.session.add_photos(added)?;
-        let paths = (added.iter())
+        let paths = (new.iter())
             .filter_map(|id| self.photo(*id).map(|p| p.path.clone()))
             .collect();
         self.availability.added(paths);
@@ -1699,6 +1723,8 @@ impl LibraryCore {
     /// and nothing starts them again until [`Self::resume_background_reads`].
     pub fn suspend_background_reads(&mut self) {
         self.reads_suspended = true;
+        self.background_held = true;
+        self.session.hold_smart(true);
         self.sidecar_writer.set_paused(true);
         self.cancel_reread();
         self.stop_background_reads();
@@ -1716,6 +1742,8 @@ impl LibraryCore {
     /// capture times, photo info and checksums, for what is still missing.
     pub fn resume_background_reads(&mut self) {
         self.reads_suspended = false;
+        self.background_held = false;
+        self.session.hold_smart(false);
         self.sidecar_writer.set_paused(false);
         if self.session.sidecar_settings().auto_write {
             self.sidecar_writer.nudge_auto();
@@ -1726,6 +1754,24 @@ impl LibraryCore {
         self.start_import_stacks();
         self.start_checksums();
     }
+    /// [`Self::wait_for_availability`] with every read held, so that the check
+    /// settling starts no background reader that a test's file changes race.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn wait_for_availability_held(&mut self) {
+        (self.reads_suspended, self.background_held) = (true, true);
+        self.wait_for_availability();
+        (self.reads_suspended, self.background_held) = (false, false);
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn background_held_for_tests(&self) -> bool {
+        self.background_held
+    }
+    /// Previews are read again while the rest stays held: an import that has
+    /// begun to copy only adds files, which no preview read can get in the way
+    /// of, and its photos are culled meanwhile.
+    pub fn resume_preview_reads(&mut self) {
+        self.reads_suspended = false;
+    }
     /// Shared pause gate for `file_ops` and Read Metadata from Files to wait
     /// off the UI thread for any in-flight sidecar write to finish.
     pub fn sidecar_pause_gate(&self) -> std::sync::Arc<sidecar_writer::PauseGate> {
@@ -1735,7 +1781,7 @@ impl LibraryCore {
     /// their XMP sidecars (Cmd+S / Ctrl+S or thumbnail menu).
     pub fn save_metadata_to_files(&mut self, ids: &[PhotoId]) {
         // The writer is paused for as long, and would show a save standing still.
-        if self.reads_suspended {
+        if self.background_held {
             self.messages
                 .warn("Metadata can be saved to files once the import has finished");
             return;

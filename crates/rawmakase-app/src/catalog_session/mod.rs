@@ -477,8 +477,10 @@ impl CatalogSession {
     /// Starts a new structural generation without reading the catalog
     /// again: what background readers read before is dropped when it comes
     /// back, as before a change that may free photos' ids.
+    /// Nothing changed yet: smart collections' members stay, and are checked
+    /// again by photo as photos change.
     pub fn bump_generation(&mut self) {
-        self.changed();
+        self.smart.cancel_running();
         self.generation = GENERATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     }
     /// Changes whenever what a smart collection's rules see may have changed:
@@ -641,6 +643,8 @@ impl CatalogSession {
     /// structural generation stays, and reading every photo again, as
     /// [`Self::reload`] does, isn't needed.
     pub(crate) fn add_photos(&mut self, added: &[PhotoId]) -> Result<()> {
+        // Before the reads below, which a smart collections' read would hold up.
+        self.smart.cancel_running();
         let listed: HashSet<PhotoId> = self.photos.iter().map(|p| p.id).collect();
         let new: Vec<PhotoId> = (added.iter().copied())
             .filter(|id| !listed.contains(id))
@@ -659,7 +663,10 @@ impl CatalogSession {
                 self.catalog.recent_keywords()?,
             )),
         };
-        self.changed();
+        // Nothing listed changes: the new photos alone are matched against the
+        // smart collections.
+        self.query_revision += 1;
+        (self.smart).note_ratings_changed(new.iter().map(|p| p.id));
         if let Some((keywords, recent)) = keywords {
             self.set_keywords(keywords, recent);
             // A keyword made for a new photo can change how one of the same

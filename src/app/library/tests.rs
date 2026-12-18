@@ -9868,3 +9868,51 @@ fn read_metadata_from_files_leaves_a_photo_it_cannot_convert() -> Result<()> {
     assert_eq!(library.take_reread_finished(), Some(Vec::new()));
     Ok(())
 }
+
+/// Photos listed again by an import that ends keep what the online check found
+/// of them: a drive gone meanwhile leaves them offline.
+#[test]
+fn photos_listed_again_keep_what_the_online_check_found() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir_all(&photos)?;
+    std::fs::write(photos.join("a.ARW"), b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+    let mut library = Library::load(&path, egui::Context::default())?;
+    library.wait_for_availability();
+    let photo = library.session.photos()[0].clone();
+    library.availability.set_available(HashSet::new());
+    library.photos_added(&[photo.id])?;
+    assert!(!library.is_available(&photo.path));
+    Ok(())
+}
+
+/// Photos the catalog gained, read again while Find Missing Photos runs, are
+/// online meanwhile: they were just added.
+#[test]
+fn photos_read_again_during_find_missing_photos_are_online() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let (photos, more) = (d.path().join("photos"), d.path().join("more"));
+    for (dir, name) in [(&photos, "a.ARW"), (&more, "b.ARW")] {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(dir.join(name), b"raw")?;
+    }
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+    let mut library = Library::load(&path, egui::Context::default())?;
+    library.wait_for_availability();
+    Catalog::open(&path)?.add_folder(&more)?;
+    library.find_missing_photos();
+    library.reread_after_added()?;
+    let added = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "b.ARW");
+    let added = added.expect("listed").path.clone();
+    assert!(library.is_available(&added), "offline while the check runs");
+    library.wait_for_availability();
+    assert!(library.is_available(&added));
+    Ok(())
+}

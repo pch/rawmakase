@@ -973,6 +973,9 @@ impl Editor {
         if began {
             self.core.activity.finish_file_change();
             self.core.activity.set_importing(true);
+            if let Some(library) = &mut self.core.library {
+                library.resume_preview_reads();
+            }
             self.reopen_after_files();
             self.core.schedule_frame();
         }

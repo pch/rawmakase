@@ -125,7 +125,8 @@ pub struct Availability {
     /// Kind of the scan that most recently completed in [`Self::poll`], cleared
     /// by [`Self::take_finished_kind`].
     last_finished: Option<FinishedKind>,
-    /// Added while the check runs, which doesn't know of them.
+    /// Added while the check runs, which doesn't know of them: online again
+    /// whatever it answers.
     arrived: Vec<PathBuf>,
     /// How many photos are online, kept from `count` until the answer or the
     /// photos change: the sidebar shows it every frame.
@@ -140,6 +141,8 @@ impl Drop for Availability {
 
 impl Availability {
     fn cancel_active(&mut self) {
+        // What arrived is in `available`, where a check begun now finds it.
+        self.arrived.clear();
         if let Some(scan) = self.checking.take() {
             scan.cancel.store(true, Ordering::Relaxed);
             scan.gate.cancel();
@@ -160,7 +163,8 @@ impl Availability {
     /// Finds out which of `photos` are online, in the background. Local
     /// directories are scanned eagerly; non-priority remote directories are
     /// deferred until visited or checked by [`Self::start_full`].
-    pub fn start(&mut self, photos: &[Photo], wake: &Wake) {
+    #[cfg(test)]
+    fn start(&mut self, photos: &[Photo], wake: &Wake) {
         self.start_prioritized(photos, &[], wake);
     }
 
@@ -339,11 +343,6 @@ impl Availability {
             done: 0,
             total,
         });
-        // A check of every folder looks for these too; one of a few folders
-        // may not.
-        if matches!(kind, ScanKind::Replace { .. }) {
-            self.arrived.clear();
-        }
         self.forget_count();
     }
 
@@ -527,19 +526,19 @@ impl Availability {
         }
     }
 
-    /// `paths` were just added, and are online, whatever a check under way
-    /// answers.
+    /// `paths` were just added, and are online at once, whatever a check under
+    /// way answers when it ends.
     pub(crate) fn added(&mut self, paths: Vec<PathBuf>) {
-        match self.checking {
-            Some(_) => self.arrived.extend(paths),
-            None => self.available.extend(paths),
+        if self.checking.is_some() {
+            self.arrived.extend(paths.iter().cloned());
         }
+        self.available.extend(paths);
         self.forget_count();
     }
 
     /// How many of `photos` are online. Kept until `forget_count`, which the
     /// Library calls whenever its photos change.
-    pub fn count(&self, photos: &[Photo]) -> usize {
+    pub(crate) fn count(&self, photos: &[Photo]) -> usize {
         if let Some(n) = self.counted.get() {
             return n;
         }
@@ -711,6 +710,57 @@ mod tests {
         availability.added(vec![during.clone()]);
         assert!(availability.poll(true, &[]));
         assert!(availability.is_available(&before) && availability.is_available(&during));
+    }
+
+    /// A photo added during a check, then found missing by a check of its folder
+    /// begun after, is offline: the first check's list of what arrived goes
+    /// with it.
+    #[test]
+    fn a_photo_added_then_found_missing_is_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("photos");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a.ARW"), b"x").unwrap();
+        let (a, gone) = (folder.join("a.ARW"), folder.join("gone.ARW"));
+        let mut photos = vec![photo(1, a.clone())];
+        let mut availability = Availability::default();
+        availability.set_available(HashSet::from([a.clone()]));
+        let wake = crate::app::shell::host::noop_wake();
+        availability.start_incremental(&photos, std::slice::from_ref(&folder), false, &wake);
+        availability.added(vec![gone.clone()]);
+        photos.push(photo(2, gone.clone()));
+        availability.start_incremental(&photos, std::slice::from_ref(&folder), true, &wake);
+        assert!(availability.poll(true, &photos));
+        assert!(availability.is_available(&a));
+        assert!(!availability.is_available(&gone), "brought back online");
+    }
+
+    /// Photos just added are online at once, while a check of a few folders
+    /// runs and after it, wherever it looks.
+    #[test]
+    fn photos_added_during_a_check_of_a_few_folders_are_online_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (seen, imported) = (dir.path().join("seen"), dir.path().join("imported"));
+        std::fs::create_dir(&seen).unwrap();
+        std::fs::write(seen.join("a.ARW"), b"x").unwrap();
+        let photos = vec![photo(1, seen.join("a.ARW"))];
+        let mut availability = Availability::default();
+        availability.set_available(HashSet::from([seen.join("a.ARW")]));
+        let wake = crate::app::shell::host::noop_wake();
+        availability.start_incremental(&photos, std::slice::from_ref(&seen), false, &wake);
+        assert!(availability.checking());
+        let new = imported.join("b.ARW");
+        availability.added(vec![new.clone()]);
+        assert!(
+            availability.is_available(&new),
+            "offline while the check runs"
+        );
+        assert!(availability.poll(true, &photos));
+        assert!(availability.is_available(&new));
+        // Another check of a few folders, begun after, keeps it.
+        availability.start_incremental(&photos, &[seen], false, &wake);
+        assert!(availability.poll(true, &photos));
+        assert!(availability.is_available(&new));
     }
 
     #[test]

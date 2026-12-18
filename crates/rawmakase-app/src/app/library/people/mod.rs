@@ -372,7 +372,7 @@ impl LibraryCore {
             self.reload_grouping();
         }
         let idle = self.people.scan.is_none() && !self.people.stopped && !pause;
-        if let (true, Some(models)) = (idle && !self.reads_suspended, models) {
+        if let (true, Some(models)) = (idle && !self.background_held, models) {
             let todo = self.people_todo();
             if !todo.is_empty() {
                 let generation = self.session.generation();

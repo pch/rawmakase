@@ -149,7 +149,7 @@ impl LibraryCore {
         }
     }
     pub fn start_capture_times(&mut self) {
-        if self.reads_suspended {
+        if self.background_held {
             return;
         }
         let availability = &self.availability;

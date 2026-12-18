@@ -32,9 +32,7 @@ pub(super) fn editor_with_folders(
     // Settle the initial availability scan while all fixture files are online,
     // without launching background file readers that would race with later
     // filesystem mutations on Windows.
-    library.reads_suspended = true;
-    library.wait_for_availability();
-    library.reads_suspended = false;
+    library.wait_for_availability_held();
     let ids = library.session.photos().iter().map(|p| p.id).collect();
     e.set_library(library);
     e.core.module = Module::Library;
