@@ -2082,9 +2082,45 @@ fn a_lightroom_edit_leaves_the_camera_preview_unframed() {
         None,
         "unknown camera conservatively withholds framing when any style preset exists"
     );
+    // A JPEG's file stands in as a RAW's camera preview does, and is framed
+    // the same way: the raw defaults don't frame it, and a Lightroom edit's
+    // crop isn't worked out.
     let jpeg = Path::new("photo.jpg");
     assert_eq!(
-        stand_in_framing(&lightroom, jpeg, &master_preset, Some("Fujifilm X-T5")),
+        stand_in_framing(&none, jpeg, &master_preset, Some("Fujifilm X-T5")),
         Some(Framing::default())
     );
+    assert_eq!(
+        stand_in_framing(&lightroom, jpeg, &master_preset, Some("Fujifilm X-T5")),
+        None
+    );
+}
+
+/// A JPEG's file, standing in for its edit's previews in the magnifier, is
+/// framed as its edit frames it: turned and cropped as the thumbnail is.
+#[test]
+fn a_jpeg_s_file_is_framed_as_its_edit_frames_it() {
+    let (_dir, mut e, ids, _cache) = editor(&["a.JPG"]);
+    let a = ids[0];
+    let path = path_of(&e, a);
+    let recipe = Recipe {
+        rotation: 1,
+        crop: [0.1, 0.2, 0.9, 0.8],
+        ..Default::default()
+    };
+    let library = e.core.library.as_mut().unwrap();
+    library
+        .session
+        .save_edit(
+            a,
+            &path,
+            &crate::storage::Identity::read(&path).unwrap(),
+            &recipe,
+            &Default::default(),
+            crate::catalog::HistoryUpdate::Keep,
+        )
+        .unwrap();
+    let stamp = library.session.catalog().edit_stamp(a).unwrap();
+    let found = e.look_up_one_to_one(a, stamp).unwrap().unwrap();
+    assert_eq!(found.framing, Some(Framing::of(&recipe)));
 }
