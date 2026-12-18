@@ -427,6 +427,7 @@ fn render_batch_writes_its_jpegs_at_the_quality_asked_for() {
             color_space: OutputSpace::Srgb,
             quality,
             gpu: false,
+            preview_edge: 0,
         };
         let run = run(|console| {
             render_batch(
@@ -489,6 +490,7 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -513,6 +515,77 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
         "a preset applied in part is not rendered"
     );
     assert!(out("new.tif").is_file());
+}
+
+#[test]
+fn render_batch_preview_edge_reduces_decode_and_matches_full_res_dimensions() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let xmp = exposure_xmp(dir.path(), "look.xmp", "+0.50");
+    let render_with = |label: &str, preview_edge: u32| {
+        let folder = dir.path().join(label);
+        std::fs::create_dir_all(&folder).unwrap();
+        let output = folder.join("out.png");
+        let jobs = serde_json::json!([
+            {"xmp": xmp, "output": output, "max_edge": 64},
+        ]);
+        let listing = folder.join("jobs.json");
+        std::fs::write(&listing, jobs.to_string()).unwrap();
+        let batch = run(|console| {
+            render_batch(
+                &RenderBatch {
+                    input: photo.clone(),
+                    jobs: listing,
+                    color_space: OutputSpace::Srgb,
+                    quality: None,
+                    gpu: false,
+                    preview_edge,
+                },
+                &Desktop {
+                    context: &context_for,
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
+                    filter_resolver: None,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        });
+        assert!(batch.result.is_ok(), "{:?}", batch.result);
+        assert!(batch.err.is_empty(), "{}", batch.err);
+        image::open(&output).unwrap().to_rgb8()
+    };
+
+    let full = render_with("full", 0);
+    let preview = render_with("preview", 512);
+    assert_eq!(full.dimensions(), preview.dimensions());
+    let channel_means = |img: &image::RgbImage| -> [f32; 3] {
+        let mut sums = [0.0f64; 3];
+        for p in img.pixels() {
+            for c in 0..3 {
+                sums[c] += p.0[c] as f64;
+            }
+        }
+        let n = (img.width() * img.height()) as f64;
+        [
+            (sums[0] / n) as f32,
+            (sums[1] / n) as f32,
+            (sums[2] / n) as f32,
+        ]
+    };
+    let full_mean = channel_means(&full);
+    let preview_mean = channel_means(&preview);
+    for c in 0..3 {
+        let diff = (full_mean[c] - preview_mean[c]).abs();
+        assert!(
+            diff < 4.0,
+            "preview-edge channel {c} mean diverged from full-res: full={} preview={}",
+            full_mean[c],
+            preview_mean[c]
+        );
+    }
 }
 
 fn tap() -> rendered::Rendered {
@@ -663,6 +736,7 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
             color_space: OutputSpace::Srgb,
             quality: None,
             gpu,
+            preview_edge: 0,
         };
         let res = run(|console| {
             render_batch(
@@ -1452,671 +1526,6 @@ fn render_accepts_lightroom_sidecar_bookkeeping_and_refuses_active_extended_curv
     assert!(err.contains("ExtendedToneCurvePV2012"), "{err}");
 }
 
-/// `--sidecar` reads an XMP kept in another folder under photo-settings rules
-/// even without `photoshop:SidecarForExtension`: preserving resolved
-/// `WhiteBalance="Auto"` and `"As Shot"` Temperature/Tint, substituting missing
-/// `Adobe Standard`, and ignoring nested `<crs:Preset>` provenance.
-#[test]
-fn render_sidecar_reads_photo_settings_from_another_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let photos = dir.path().join("photos");
-    let settings = dir.path().join("settings");
-    std::fs::create_dir_all(&photos).unwrap();
-    std::fs::create_dir_all(&settings).unwrap();
-    let photo = chart(&photos, "DSC_0001.dng");
-
-    for (wb, temp, tint) in [("Auto", 6350.0_f32, 10.0_f32), ("As Shot", 5800.0, 7.0)] {
-        let xmp_body = format!(
-            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
-                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-                    <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
-                        crs:Version="15.4" crs:ProcessVersion="15.4"
-                        crs:CameraProfile="Adobe Standard"
-                        crs:WhiteBalance="{wb}" crs:Temperature="{temp}" crs:Tint="{tint:+}"
-                        crs:Exposure2012="+0.50" crs:HasSettings="True">
-                        <crs:Preset><rdf:Description crs:Name="Provenance"/></crs:Preset>
-                    </rdf:Description>
-                </rdf:RDF>
-            </x:xmpmeta>"#
-        );
-        let beside = photos.join("DSC_0001.xmp");
-        let other = settings.join("renamed.xmp");
-        std::fs::write(&beside, &xmp_body).unwrap();
-        std::fs::write(&other, &xmp_body).unwrap();
-
-        let beside_out = dir.path().join(format!("beside-{wb}.tif"));
-        let sidecar_out = dir.path().join(format!("sidecar-{wb}.tif"));
-        let beside_recipe = dir.path().join(format!("beside-{wb}.json"));
-        let sidecar_recipe = dir.path().join(format!("sidecar-{wb}.json"));
-
-        for (out, rec, use_sidecar) in [
-            (&beside_out, &beside_recipe, false),
-            (&sidecar_out, &sidecar_recipe, true),
-        ] {
-            let res = run(|console| {
-                render(
-                    &Render {
-                        input: photo.clone(),
-                        output: out.clone(),
-                        sidecar: use_sidecar.then(|| other.clone()),
-                        xmp: (!use_sidecar).then(|| beside.clone()),
-                        save_recipe: Some(rec.clone()),
-                        max_edge: 64,
-                        ..Default::default()
-                    },
-                    &Desktop {
-                        context: &context_for,
-                        libraries: &Default::default(),
-                        raw_defaults: &RawDefaults::default,
-                        catalog_edit: None,
-                        legacy_sidecar: None,
-                        filter_resolver: None,
-                    },
-                    Cancel::NEVER,
-                    console,
-                )
-            });
-            assert!(
-                res.result.is_ok(),
-                "{wb} use_sidecar={use_sidecar}: {:?}: {}",
-                res.result,
-                res.err
-            );
-        }
-
-        let r_beside = presets::load_preset(&beside_recipe).unwrap().recipe;
-        let r_sidecar = presets::load_preset(&sidecar_recipe).unwrap().recipe;
-        assert_eq!(r_sidecar.temperature, temp, "{wb}");
-        assert_eq!(r_sidecar.tint, tint, "{wb}");
-        assert_eq!(r_sidecar.temperature, r_beside.temperature, "{wb}");
-        assert_eq!(r_sidecar.tint, r_beside.tint, "{wb}");
-        assert_eq!(
-            std::fs::read(&beside_out).unwrap(),
-            std::fs::read(&sidecar_out).unwrap(),
-            "{wb}: --sidecar in another folder must match beside-photo --xmp"
-        );
-    }
-}
-
-/// `--sidecar` starts from Adobe Default (never calling `raw_defaults` or
-/// reading a legacy sidecar), lets `--xmp` and `--exposure` layer on top, and
-/// rejects `--recipe` and `--catalog`.
-#[test]
-fn render_sidecar_uses_adobe_default_base_and_layers_overrides() {
-    let dir = tempfile::tempdir().unwrap();
-    let photos = dir.path().join("photos");
-    let settings = dir.path().join("settings");
-    std::fs::create_dir_all(&photos).unwrap();
-    std::fs::create_dir_all(&settings).unwrap();
-    let photo = chart(&photos, "DSC_0002.dng");
-
-    // Sparse sidecar omitting Exposure2012 (must stay 0.0 from Adobe Default).
-    let sidecar = settings.join("DSC_0002.xmp");
-    std::fs::write(
-        &sidecar,
-        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
-            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-                <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
-                    crs:Version="15.4" crs:ProcessVersion="15.4"
-                    crs:WhiteBalance="Auto" crs:Temperature="6100" crs:Tint="+5"
-                    crs:Contrast2012="+20" crs:HasSettings="True"/>
-            </rdf:RDF>
-        </x:xmpmeta>"#,
-    )
-    .unwrap();
-    let overlay = exposure_xmp(&settings, "Overlay.xmp", "+0.60");
-    let metadata = photo::open(&photo, &photo::LensProfiles::none())
-        .unwrap()
-        .metadata;
-    let legacy = Recipe {
-        exposure: 1.25,
-        ..Recipe::for_metadata(&metadata)
-    };
-    let with_legacy = |_: &Path| Ok(Some(legacy.clone()));
-    let panic_defaults = || -> RawDefaults {
-        panic!("desktop.raw_defaults must not be consulted when --sidecar is set");
-    };
-
-    // 1. `--sidecar` alone: starts from Adobe Default (exposure = 0.0, not legacy 1.25).
-    let rec_base = dir.path().join("base.json");
-    let res = run(|console| {
-        render(
-            &Render {
-                input: photo.clone(),
-                output: dir.path().join("base.tif"),
-                sidecar: Some(sidecar.clone()),
-                save_recipe: Some(rec_base.clone()),
-                max_edge: 64,
-                ..Default::default()
-            },
-            &Desktop {
-                context: &context_for,
-                libraries: &Default::default(),
-                raw_defaults: &panic_defaults,
-                catalog_edit: None,
-                legacy_sidecar: Some(&with_legacy),
-                filter_resolver: None,
-            },
-            Cancel::NEVER,
-            console,
-        )
-    });
-    assert!(res.result.is_ok(), "{:?}: {}", res.result, res.err);
-    let saved = presets::load_preset(&rec_base).unwrap().recipe;
-    assert_eq!(saved.exposure, 0.0);
-    assert!((saved.contrast - 0.20).abs() < 1e-6);
-    assert_eq!(saved.temperature, 6100.0);
-
-    // 2. `--sidecar` + `--xmp` layers the preset on top while preserving sidecar settings.
-    let rec_layered = dir.path().join("layered.json");
-    let res = run(|console| {
-        render(
-            &Render {
-                input: photo.clone(),
-                output: dir.path().join("layered.tif"),
-                sidecar: Some(sidecar.clone()),
-                xmp: Some(overlay.clone()),
-                save_recipe: Some(rec_layered.clone()),
-                max_edge: 64,
-                ..Default::default()
-            },
-            &Desktop {
-                context: &context_for,
-                libraries: &Default::default(),
-                raw_defaults: &panic_defaults,
-                catalog_edit: None,
-                legacy_sidecar: Some(&with_legacy),
-                filter_resolver: None,
-            },
-            Cancel::NEVER,
-            console,
-        )
-    });
-    assert!(res.result.is_ok(), "{:?}: {}", res.result, res.err);
-    let layered = presets::load_preset(&rec_layered).unwrap().recipe;
-    assert_eq!(layered.exposure, 0.6);
-    assert!((layered.contrast - 0.20).abs() < 1e-6);
-    assert_eq!(layered.temperature, 6100.0);
-
-    // 3. `--sidecar` + `--exposure` overrides the sidecar's exposure.
-    let rec_exp = dir.path().join("exp.json");
-    let res = run(|console| {
-        render(
-            &Render {
-                input: photo.clone(),
-                output: dir.path().join("exp.tif"),
-                sidecar: Some(sidecar.clone()),
-                exposure: Some(-0.4),
-                save_recipe: Some(rec_exp.clone()),
-                max_edge: 64,
-                ..Default::default()
-            },
-            &Desktop {
-                context: &context_for,
-                libraries: &Default::default(),
-                raw_defaults: &panic_defaults,
-                catalog_edit: None,
-                legacy_sidecar: None,
-                filter_resolver: None,
-            },
-            Cancel::NEVER,
-            console,
-        )
-    });
-    assert!(res.result.is_ok(), "{:?}: {}", res.result, res.err);
-    assert_eq!(
-        presets::load_preset(&rec_exp).unwrap().recipe.exposure,
-        -0.4
-    );
-
-    // 4. Programmatic conflict guards against `--recipe` and `--catalog`.
-    for (recipe, catalog) in [
-        (Some(rec_base), None),
-        (None, Some(dir.path().join("photos.rawmakase"))),
-    ] {
-        let res = run(|console| {
-            render(
-                &Render {
-                    input: photo.clone(),
-                    output: dir.path().join("conflict.tif"),
-                    sidecar: Some(sidecar.clone()),
-                    recipe,
-                    catalog,
-                    max_edge: 64,
-                    ..Default::default()
-                },
-                &Desktop {
-                    context: &context_for,
-                    libraries: &Default::default(),
-                    raw_defaults: &panic_defaults,
-                    catalog_edit: None,
-                    legacy_sidecar: None,
-                    filter_resolver: None,
-                },
-                Cancel::NEVER,
-                console,
-            )
-        });
-        assert!(res.result.is_err());
-        assert!(
-            res.result
-                .unwrap_err()
-                .to_string()
-                .contains("--sidecar cannot be combined"),
-        );
-    }
-}
-
-/// `render-batch` accepts `"sidecar"` in another folder (matching beside-RAW
-/// `--xmp`), allows layering `"xmp"` on top of `"sidecar"`, and rejects jobs
-/// that specify neither.
-#[test]
-fn render_batch_supports_sidecar_and_layered_xmp() {
-    let dir = tempfile::tempdir().unwrap();
-    let photos = dir.path().join("photos");
-    let settings = dir.path().join("settings");
-    std::fs::create_dir_all(&photos).unwrap();
-    std::fs::create_dir_all(&settings).unwrap();
-    let photo = chart(&photos, "DSC_0003.dng");
-
-    let xmp_body = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
-        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-            <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
-                crs:Version="15.4" crs:ProcessVersion="15.4"
-                crs:CameraProfile="Adobe Standard"
-                crs:WhiteBalance="Auto" crs:Temperature="6350" crs:Tint="+10"
-                crs:Exposure2012="+0.25" crs:HasSettings="True">
-                <crs:Preset><rdf:Description crs:Name="Provenance"/></crs:Preset>
-            </rdf:Description>
-        </rdf:RDF>
-    </x:xmpmeta>"#;
-    let beside = photos.join("DSC_0003.xmp");
-    let other = settings.join("other.xmp");
-    std::fs::write(&beside, xmp_body).unwrap();
-    std::fs::write(&other, xmp_body).unwrap();
-    let overlay = exposure_xmp(&settings, "Brighter.xmp", "+1.00");
-
-    let out_beside = dir.path().join("beside.tif");
-    let out_sidecar = dir.path().join("sidecar.tif");
-    let out_layered = dir.path().join("layered.tif");
-    let jobs = dir.path().join("jobs.json");
-    std::fs::write(
-        &jobs,
-        serde_json::to_string(&serde_json::json!([
-            { "xmp": beside, "output": out_beside, "max_edge": 64 },
-            { "sidecar": other, "output": out_sidecar, "max_edge": 64 },
-            { "sidecar": other, "xmp": overlay, "output": out_layered, "max_edge": 64 },
-        ]))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let res = run(|console| {
-        render_batch(
-            &RenderBatch {
-                input: photo.clone(),
-                jobs: jobs.clone(),
-                color_space: OutputSpace::Srgb,
-                quality: None,
-                gpu: false,
-            },
-            &Desktop {
-                context: &context_for,
-                libraries: &Default::default(),
-                raw_defaults: &RawDefaults::default,
-                catalog_edit: None,
-                legacy_sidecar: None,
-                filter_resolver: None,
-            },
-            Cancel::NEVER,
-            console,
-        )
-    });
-    assert!(res.result.is_ok(), "{:?}: {}", res.result, res.err);
-    assert!(res.err.is_empty(), "unexpected job error: {}", res.err);
-    assert_eq!(
-        std::fs::read(&out_beside).unwrap(),
-        std::fs::read(&out_sidecar).unwrap(),
-        "render-batch sidecar in another folder must match beside-RAW xmp"
-    );
-    assert_ne!(
-        std::fs::read(&out_sidecar).unwrap(),
-        std::fs::read(&out_layered).unwrap(),
-        "layered xmp preset must alter the sidecar render"
-    );
-
-    // A manifest job with neither `xmp` nor `sidecar` is refused.
-    let bad_jobs = dir.path().join("bad.json");
-    std::fs::write(
-        &bad_jobs,
-        serde_json::to_string(&serde_json::json!([
-            { "output": dir.path().join("nope.tif"), "max_edge": 64 }
-        ]))
-        .unwrap(),
-    )
-    .unwrap();
-    let bad = run(|console| {
-        render_batch(
-            &RenderBatch {
-                input: photo,
-                jobs: bad_jobs,
-                color_space: OutputSpace::Srgb,
-                quality: None,
-                gpu: false,
-            },
-            &Desktop {
-                context: &context_for,
-                libraries: &Default::default(),
-                raw_defaults: &RawDefaults::default,
-                catalog_edit: None,
-                legacy_sidecar: None,
-                filter_resolver: None,
-            },
-            Cancel::NEVER,
-            console,
-        )
-    });
-    assert!(bad.result.is_err());
-    assert!(
-        bad.result
-            .unwrap_err()
-            .to_string()
-            .contains("must specify `xmp` or `sidecar`")
-    );
-}
-
-#[test]
-fn render_sidecar_keeps_hdr_off_on_hdr_rendered_photo() {
-    let dir = tempfile::tempdir().unwrap();
-    let raw = chart(dir.path(), "chart.dng");
-    let metadata = photo::open(&raw, &photo::LensProfiles::none())
-        .unwrap()
-        .metadata;
-    let mut hdr = Recipe::for_metadata(&metadata);
-    hdr.hdr.enabled = true;
-    let hdr_recipe = dir.path().join("hdr.json");
-    presets::save_preset(&hdr_recipe, &hdr, &metadata).unwrap();
-    let hdr_photo = dir.path().join("hdr-photo.tif");
-    let make_hdr = run(|console| {
-        render(
-            &Render {
-                input: raw,
-                output: hdr_photo.clone(),
-                recipe: Some(hdr_recipe),
-                fast: true,
-                hdr_export: Some(HdrTransferArg::Pq),
-                ..Default::default()
-            },
-            &Desktop {
-                context: &context_for,
-                libraries: &Default::default(),
-                raw_defaults: &RawDefaults::default,
-                catalog_edit: None,
-                legacy_sidecar: None,
-                filter_resolver: None,
-            },
-            Cancel::NEVER,
-            console,
-        )
-    });
-    assert!(make_hdr.result.is_ok(), "{:?}", make_hdr.result);
-
-    // An SDR Lightroom sidecar in another folder that omits `crs:HDREditMode`
-    // and retains a dormant `crs:SDRBrightness` value must keep HDR off and
-    // ignore the dormant SDR rendition slider.
-    let sidecar_dir = dir.path().join("sidecars");
-    std::fs::create_dir_all(&sidecar_dir).unwrap();
-    let sdr_with_dormant = sidecar_dir.join("dormant.xmp");
-    let sdr_clean = sidecar_dir.join("clean.xmp");
-    std::fs::write(
-        &sdr_with_dormant,
-        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
- <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-  <rdf:Description rdf:about=""
-    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
-    crs:Version="15.4" crs:ProcessVersion="15.4"
-    crs:HasSettings="True" crs:Exposure2012="+0.25"
-    crs:SDRBrightness="+50"/>
- </rdf:RDF>
-</x:xmpmeta>"#,
-    )
-    .unwrap();
-    std::fs::write(
-        &sdr_clean,
-        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
- <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-  <rdf:Description rdf:about=""
-    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
-    crs:Version="15.4" crs:ProcessVersion="15.4"
-    crs:HasSettings="True" crs:Exposure2012="+0.25"/>
- </rdf:RDF>
-</x:xmpmeta>"#,
-    )
-    .unwrap();
-
-    let out_dormant = dir.path().join("out-dormant.tif");
-    let out_clean = dir.path().join("out-clean.tif");
-    let saved_recipe = dir.path().join("saved.json");
-    let run_sidecar =
-        |sidecar: PathBuf, output: PathBuf, save_recipe: Option<PathBuf>, hdr_export| {
-            run(|console| {
-                render(
-                    &Render {
-                        input: hdr_photo.clone(),
-                        output,
-                        sidecar: Some(sidecar),
-                        save_recipe,
-                        hdr_export,
-                        max_edge: 64,
-                        ..Default::default()
-                    },
-                    &Desktop {
-                        context: &context_for,
-                        libraries: &Default::default(),
-                        raw_defaults: &RawDefaults::default,
-                        catalog_edit: None,
-                        legacy_sidecar: None,
-                        filter_resolver: None,
-                    },
-                    Cancel::NEVER,
-                    console,
-                )
-            })
-        };
-
-    let r1 = run_sidecar(
-        sdr_with_dormant.clone(),
-        out_dormant.clone(),
-        Some(saved_recipe.clone()),
-        None,
-    );
-    assert!(r1.result.is_ok(), "{:?}: {}", r1.result, r1.err);
-    let r2 = run_sidecar(sdr_clean.clone(), out_clean.clone(), None, None);
-    assert!(r2.result.is_ok(), "{:?}: {}", r2.result, r2.err);
-    assert_eq!(
-        std::fs::read(&out_dormant).unwrap(),
-        std::fs::read(&out_clean).unwrap(),
-        "dormant crs:SDRBrightness must not alter pixels when sidecar omits HDREditMode"
-    );
-
-    let saved = rawmakase_core::Recipe::load_from(&saved_recipe).unwrap();
-    assert!(!saved.hdr(), "saved recipe must keep HDR off");
-
-    // Attempting an HDR export with an SDR sidecar must be refused.
-    let r_hdr = run_sidecar(
-        sdr_with_dormant.clone(),
-        dir.path().join("refused-hdr.tif"),
-        None,
-        Some(HdrTransferArg::Pq),
-    );
-    assert!(r_hdr.result.is_err());
-    assert!(
-        r_hdr.result.unwrap_err().to_string().contains("HDR off"),
-        "expected HDR-off refusal"
-    );
-
-    // `render-batch` with `sidecar` must also start from `adobe_default` (HDR off).
-    let batch_dormant = dir.path().join("batch-dormant.tif");
-    let batch_clean = dir.path().join("batch-clean.tif");
-    let jobs = dir.path().join("jobs.json");
-    std::fs::write(
-        &jobs,
-        serde_json::to_string(&serde_json::json!([
-            { "sidecar": sdr_with_dormant, "output": batch_dormant, "max_edge": 64 },
-            { "sidecar": sdr_clean, "output": batch_clean, "max_edge": 64 },
-        ]))
-        .unwrap(),
-    )
-    .unwrap();
-    let batch = run(|console| {
-        render_batch(
-            &RenderBatch {
-                input: hdr_photo,
-                jobs,
-                color_space: OutputSpace::Srgb,
-                quality: None,
-                gpu: false,
-            },
-            &Desktop {
-                context: &context_for,
-                libraries: &Default::default(),
-                raw_defaults: &RawDefaults::default,
-                catalog_edit: None,
-                legacy_sidecar: None,
-                filter_resolver: None,
-            },
-            Cancel::NEVER,
-            console,
-        )
-    });
-    assert!(batch.result.is_ok(), "{:?}: {}", batch.result, batch.err);
-    assert_eq!(
-        std::fs::read(&batch_dormant).unwrap(),
-        std::fs::read(&batch_clean).unwrap(),
-        "render-batch sidecar must keep HDR off and ignore dormant SDRBrightness"
-    );
-}
-
-#[test]
-fn render_sidecar_keeps_layered_xmp_beside_photo_as_preset() {
-    let dir = tempfile::tempdir().unwrap();
-    let photo = chart(dir.path(), "chart.dng");
-    let sidecar_dir = dir.path().join("sidecars");
-    std::fs::create_dir_all(&sidecar_dir).unwrap();
-
-    // Base photo sidecar sets a warm white balance.
-    let sidecar = sidecar_dir.join("chart.xmp");
-    std::fs::write(
-        &sidecar,
-        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
- <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-  <rdf:Description rdf:about=""
-    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
-    crs:Version="15.4" crs:ProcessVersion="15.4"
-    crs:HasSettings="True" crs:WhiteBalance="Custom"
-    crs:Temperature="6500" crs:Tint="+10"/>
- </rdf:RDF>
-</x:xmpmeta>"#,
-    )
-    .unwrap();
-
-    // A develop preset that happens to sit beside `chart.dng` with matching
-    // filename (`chart.xmp`), setting `WhiteBalance="As Shot"` while also
-    // carrying a dummy `Temperature="9000"`. Under preset rules, `As Shot`
-    // resets to the camera's As Shot WB (ignoring `9000`); under photo-settings
-    // rules it would apply `9000`.
-    let preset_beside = dir.path().join("chart.xmp");
-    let preset_elsewhere = dir.path().join("presets-reset.xmp");
-    let preset_xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
- <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-  <rdf:Description rdf:about=""
-    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
-    crs:PresetType="Normal" crs:Version="15.4"
-    crs:WhiteBalance="As Shot" crs:Temperature="9000" crs:Tint="+40"/>
- </rdf:RDF>
-</x:xmpmeta>"#;
-    std::fs::write(&preset_beside, preset_xml).unwrap();
-    std::fs::write(&preset_elsewhere, preset_xml).unwrap();
-
-    let out_beside = dir.path().join("out-beside.tif");
-    let out_elsewhere = dir.path().join("out-elsewhere.tif");
-    for (xmp, out) in [
-        (&preset_beside, &out_beside),
-        (&preset_elsewhere, &out_elsewhere),
-    ] {
-        let res = run(|console| {
-            render(
-                &Render {
-                    input: photo.clone(),
-                    output: out.clone(),
-                    sidecar: Some(sidecar.clone()),
-                    xmp: Some(xmp.clone()),
-                    fast: true,
-                    max_edge: 64,
-                    ..Default::default()
-                },
-                &Desktop {
-                    context: &context_for,
-                    libraries: &Default::default(),
-                    raw_defaults: &RawDefaults::default,
-                    catalog_edit: None,
-                    legacy_sidecar: None,
-                    filter_resolver: None,
-                },
-                Cancel::NEVER,
-                console,
-            )
-        });
-        assert!(res.result.is_ok(), "{:?}: {}", res.result, res.err);
-    }
-    assert_eq!(
-        std::fs::read(&out_beside).unwrap(),
-        std::fs::read(&out_elsewhere).unwrap(),
-        "when --sidecar is passed, --xmp beside the photo must still parse as a preset"
-    );
-
-    // Same check for `render-batch`.
-    let batch_beside = dir.path().join("batch-beside.tif");
-    let batch_elsewhere = dir.path().join("batch-elsewhere.tif");
-    let jobs = dir.path().join("jobs.json");
-    std::fs::write(
-        &jobs,
-        serde_json::to_string(&serde_json::json!([
-            { "sidecar": sidecar, "xmp": preset_beside, "output": batch_beside, "max_edge": 64 },
-            { "sidecar": sidecar, "xmp": preset_elsewhere, "output": batch_elsewhere, "max_edge": 64 },
-        ]))
-        .unwrap(),
-    )
-    .unwrap();
-    let batch = run(|console| {
-        render_batch(
-            &RenderBatch {
-                input: photo,
-                jobs,
-                color_space: OutputSpace::Srgb,
-                quality: None,
-                gpu: false,
-            },
-            &Desktop {
-                context: &context_for,
-                libraries: &Default::default(),
-                raw_defaults: &RawDefaults::default,
-                catalog_edit: None,
-                legacy_sidecar: None,
-                filter_resolver: None,
-            },
-            Cancel::NEVER,
-            console,
-        )
-    });
-    assert!(batch.result.is_ok(), "{:?}: {}", batch.result, batch.err);
-    assert_eq!(
-        std::fs::read(&batch_beside).unwrap(),
-        std::fs::read(&batch_elsewhere).unwrap(),
-        "when render-batch job has sidecar, xmp beside photo must parse as a preset"
-    );
-}
-
 /// A synthetic scan of a negative in `dir`: a 16-bit PNG whose film is thin
 /// (bright) at the left and dense (dark) at the right, one grey sample a pixel,
 /// or RGB with an orange mask's cast when `orange`.
@@ -2455,5 +1864,829 @@ fn auto_levels_needs_a_conversion_and_runs_before_auto() {
         both.recipe.unwrap().negative,
         levelled.recipe.unwrap().negative,
         "Auto tone changed the conversion"
+    );
+}
+
+/// `--sidecar` reads an XMP kept in another folder under photo-settings rules
+/// even without `photoshop:SidecarForExtension`: preserving resolved
+/// `WhiteBalance="Auto"` and `"As Shot"` Temperature/Tint, substituting missing
+/// `Adobe Standard`, and ignoring nested `<crs:Preset>` provenance.
+#[test]
+fn render_sidecar_reads_photo_settings_from_another_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    let settings = dir.path().join("settings");
+    std::fs::create_dir_all(&photos).unwrap();
+    std::fs::create_dir_all(&settings).unwrap();
+    let photo = chart(&photos, "DSC_0001.dng");
+
+    for (wb, temp, tint) in [("Auto", 6350.0_f32, 10.0_f32), ("As Shot", 5800.0, 7.0)] {
+        let xmp_body = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                        crs:Version="15.4" crs:ProcessVersion="15.4"
+                        crs:CameraProfile="Adobe Standard"
+                        crs:WhiteBalance="{wb}" crs:Temperature="{temp}" crs:Tint="{tint:+}"
+                        crs:Exposure2012="+0.50" crs:HasSettings="True">
+                        <crs:Preset><rdf:Description crs:Name="Provenance"/></crs:Preset>
+                    </rdf:Description>
+                </rdf:RDF>
+            </x:xmpmeta>"#
+        );
+        let beside = photos.join("DSC_0001.xmp");
+        let other = settings.join("renamed.xmp");
+        std::fs::write(&beside, &xmp_body).unwrap();
+        std::fs::write(&other, &xmp_body).unwrap();
+
+        let beside_out = dir.path().join(format!("beside-{wb}.tif"));
+        let sidecar_out = dir.path().join(format!("sidecar-{wb}.tif"));
+        let beside_recipe = dir.path().join(format!("beside-{wb}.json"));
+        let sidecar_recipe = dir.path().join(format!("sidecar-{wb}.json"));
+
+        for (out, rec, use_sidecar) in [
+            (&beside_out, &beside_recipe, false),
+            (&sidecar_out, &sidecar_recipe, true),
+        ] {
+            let res = run(|console| {
+                render(
+                    &Render {
+                        input: photo.clone(),
+                        output: out.clone(),
+                        sidecar: use_sidecar.then(|| other.clone()),
+                        xmp: (!use_sidecar).then(|| beside.clone()),
+                        save_recipe: Some(rec.clone()),
+                        max_edge: 64,
+                        ..Default::default()
+                    },
+                    &Desktop {
+                        context: &context_for,
+                        libraries: &Default::default(),
+                        raw_defaults: &RawDefaults::default,
+                        catalog_edit: None,
+                        legacy_sidecar: None,
+                        filter_resolver: None,
+                    },
+                    Cancel::NEVER,
+                    console,
+                )
+            });
+            assert!(
+                res.result.is_ok(),
+                "{wb} use_sidecar={use_sidecar}: {:?}: {}",
+                res.result,
+                res.err
+            );
+        }
+
+        let r_beside = presets::load_preset(&beside_recipe).unwrap().recipe;
+        let r_sidecar = presets::load_preset(&sidecar_recipe).unwrap().recipe;
+        assert_eq!(r_sidecar.temperature, temp, "{wb}");
+        assert_eq!(r_sidecar.tint, tint, "{wb}");
+        assert_eq!(r_sidecar.temperature, r_beside.temperature, "{wb}");
+        assert_eq!(r_sidecar.tint, r_beside.tint, "{wb}");
+        assert_eq!(
+            std::fs::read(&beside_out).unwrap(),
+            std::fs::read(&sidecar_out).unwrap(),
+            "{wb}: --sidecar in another folder must match beside-photo --xmp"
+        );
+    }
+}
+
+/// `--sidecar` starts from Adobe Default (never calling `raw_defaults` or
+/// reading a legacy sidecar), lets `--xmp` and `--exposure` layer on top, and
+/// rejects `--recipe` and `--catalog`.
+#[test]
+fn render_sidecar_uses_adobe_default_base_and_layers_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    let settings = dir.path().join("settings");
+    std::fs::create_dir_all(&photos).unwrap();
+    std::fs::create_dir_all(&settings).unwrap();
+    let photo = chart(&photos, "DSC_0002.dng");
+
+    // Sparse sidecar omitting Exposure2012 (must stay 0.0 from Adobe Default).
+    let sidecar = settings.join("DSC_0002.xmp");
+    std::fs::write(
+        &sidecar,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                    crs:Version="15.4" crs:ProcessVersion="15.4"
+                    crs:WhiteBalance="Auto" crs:Temperature="6100" crs:Tint="+5"
+                    crs:Contrast2012="+20" crs:HasSettings="True"/>
+            </rdf:RDF>
+        </x:xmpmeta>"#,
+    )
+    .unwrap();
+    let overlay = exposure_xmp(&settings, "Overlay.xmp", "+0.60");
+    let metadata = photo::open(&photo, &photo::LensProfiles::none())
+        .unwrap()
+        .metadata;
+    let legacy = Recipe {
+        exposure: 1.25,
+        ..Recipe::for_metadata(&metadata)
+    };
+    let with_legacy = |_: &Path| Ok(Some(legacy.clone()));
+    let panic_defaults = || -> RawDefaults {
+        panic!("desktop.raw_defaults must not be consulted when --sidecar is set");
+    };
+
+    // 1. `--sidecar` alone: starts from Adobe Default (exposure = 0.0, not legacy 1.25).
+    let rec_base = dir.path().join("base.json");
+    let res = run(|console| {
+        render(
+            &Render {
+                input: photo.clone(),
+                output: dir.path().join("base.tif"),
+                sidecar: Some(sidecar.clone()),
+                save_recipe: Some(rec_base.clone()),
+                max_edge: 64,
+                ..Default::default()
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &panic_defaults,
+                catalog_edit: None,
+                legacy_sidecar: Some(&with_legacy),
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(res.result.is_ok(), "{:?}: {}", res.result, res.err);
+    let saved = presets::load_preset(&rec_base).unwrap().recipe;
+    assert_eq!(saved.exposure, 0.0);
+    assert!((saved.contrast - 0.20).abs() < 1e-6);
+    assert_eq!(saved.temperature, 6100.0);
+
+    // 2. `--sidecar` + `--xmp` layers the preset on top while preserving sidecar settings.
+    let rec_layered = dir.path().join("layered.json");
+    let res = run(|console| {
+        render(
+            &Render {
+                input: photo.clone(),
+                output: dir.path().join("layered.tif"),
+                sidecar: Some(sidecar.clone()),
+                xmp: Some(overlay.clone()),
+                save_recipe: Some(rec_layered.clone()),
+                max_edge: 64,
+                ..Default::default()
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &panic_defaults,
+                catalog_edit: None,
+                legacy_sidecar: Some(&with_legacy),
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(res.result.is_ok(), "{:?}: {}", res.result, res.err);
+    let layered = presets::load_preset(&rec_layered).unwrap().recipe;
+    assert_eq!(layered.exposure, 0.6);
+    assert!((layered.contrast - 0.20).abs() < 1e-6);
+    assert_eq!(layered.temperature, 6100.0);
+
+    // 3. `--sidecar` + `--exposure` overrides the sidecar's exposure.
+    let rec_exp = dir.path().join("exp.json");
+    let res = run(|console| {
+        render(
+            &Render {
+                input: photo.clone(),
+                output: dir.path().join("exp.tif"),
+                sidecar: Some(sidecar.clone()),
+                exposure: Some(-0.4),
+                save_recipe: Some(rec_exp.clone()),
+                max_edge: 64,
+                ..Default::default()
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &panic_defaults,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(res.result.is_ok(), "{:?}: {}", res.result, res.err);
+    assert_eq!(
+        presets::load_preset(&rec_exp).unwrap().recipe.exposure,
+        -0.4
+    );
+
+    // 4. Programmatic conflict guards against `--recipe` and `--catalog`.
+    for (recipe, catalog) in [
+        (Some(rec_base), None),
+        (None, Some(dir.path().join("photos.rawmakase"))),
+    ] {
+        let res = run(|console| {
+            render(
+                &Render {
+                    input: photo.clone(),
+                    output: dir.path().join("conflict.tif"),
+                    sidecar: Some(sidecar.clone()),
+                    recipe,
+                    catalog,
+                    max_edge: 64,
+                    ..Default::default()
+                },
+                &Desktop {
+                    context: &context_for,
+                    libraries: &Default::default(),
+                    raw_defaults: &panic_defaults,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
+                    filter_resolver: None,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        });
+        assert!(res.result.is_err());
+        assert!(
+            res.result
+                .unwrap_err()
+                .to_string()
+                .contains("--sidecar cannot be combined"),
+        );
+    }
+}
+
+/// `render-batch` accepts `"sidecar"` in another folder (matching beside-RAW
+/// `--xmp`), allows layering `"xmp"` on top of `"sidecar"`, and rejects jobs
+/// that specify neither.
+#[test]
+fn render_batch_supports_sidecar_and_layered_xmp() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    let settings = dir.path().join("settings");
+    std::fs::create_dir_all(&photos).unwrap();
+    std::fs::create_dir_all(&settings).unwrap();
+    let photo = chart(&photos, "DSC_0003.dng");
+
+    let xmp_body = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                crs:Version="15.4" crs:ProcessVersion="15.4"
+                crs:CameraProfile="Adobe Standard"
+                crs:WhiteBalance="Auto" crs:Temperature="6350" crs:Tint="+10"
+                crs:Exposure2012="+0.25" crs:HasSettings="True">
+                <crs:Preset><rdf:Description crs:Name="Provenance"/></crs:Preset>
+            </rdf:Description>
+        </rdf:RDF>
+    </x:xmpmeta>"#;
+    let beside = photos.join("DSC_0003.xmp");
+    let other = settings.join("other.xmp");
+    std::fs::write(&beside, xmp_body).unwrap();
+    std::fs::write(&other, xmp_body).unwrap();
+    let overlay = exposure_xmp(&settings, "Brighter.xmp", "+1.00");
+
+    let out_beside = dir.path().join("beside.tif");
+    let out_sidecar = dir.path().join("sidecar.tif");
+    let out_layered = dir.path().join("layered.tif");
+    let jobs = dir.path().join("jobs.json");
+    std::fs::write(
+        &jobs,
+        serde_json::to_string(&serde_json::json!([
+            { "xmp": beside, "output": out_beside, "max_edge": 64 },
+            { "sidecar": other, "output": out_sidecar, "max_edge": 64 },
+            { "sidecar": other, "xmp": overlay, "output": out_layered, "max_edge": 64 },
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let res = run(|console| {
+        render_batch(
+            &RenderBatch {
+                input: photo.clone(),
+                jobs: jobs.clone(),
+                color_space: OutputSpace::Srgb,
+                quality: None,
+                gpu: false,
+                preview_edge: 0,
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(res.result.is_ok(), "{:?}: {}", res.result, res.err);
+    assert!(res.err.is_empty(), "unexpected job error: {}", res.err);
+    assert_eq!(
+        std::fs::read(&out_beside).unwrap(),
+        std::fs::read(&out_sidecar).unwrap(),
+        "render-batch sidecar in another folder must match beside-RAW xmp"
+    );
+    assert_ne!(
+        std::fs::read(&out_sidecar).unwrap(),
+        std::fs::read(&out_layered).unwrap(),
+        "layered xmp preset must alter the sidecar render"
+    );
+
+    // A manifest job with neither `xmp` nor `sidecar` is refused.
+    let bad_jobs = dir.path().join("bad.json");
+    std::fs::write(
+        &bad_jobs,
+        serde_json::to_string(&serde_json::json!([
+            { "output": dir.path().join("nope.tif"), "max_edge": 64 }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let bad = run(|console| {
+        render_batch(
+            &RenderBatch {
+                input: photo,
+                jobs: bad_jobs,
+                color_space: OutputSpace::Srgb,
+                quality: None,
+                gpu: false,
+                preview_edge: 0,
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(bad.result.is_err());
+    assert!(
+        bad.result
+            .unwrap_err()
+            .to_string()
+            .contains("must specify `xmp` or `sidecar`")
+    );
+}
+
+#[test]
+fn render_sidecar_keeps_hdr_off_on_hdr_rendered_photo() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = chart(dir.path(), "chart.dng");
+    let metadata = photo::open(&raw, &photo::LensProfiles::none())
+        .unwrap()
+        .metadata;
+    let mut hdr = Recipe::for_metadata(&metadata);
+    hdr.hdr.enabled = true;
+    let hdr_recipe = dir.path().join("hdr.json");
+    presets::save_preset(&hdr_recipe, &hdr, &metadata).unwrap();
+    let hdr_photo = dir.path().join("hdr-photo.tif");
+    let make_hdr = run(|console| {
+        render(
+            &Render {
+                input: raw,
+                output: hdr_photo.clone(),
+                recipe: Some(hdr_recipe),
+                fast: true,
+                hdr_export: Some(HdrTransferArg::Pq),
+                ..Default::default()
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(make_hdr.result.is_ok(), "{:?}", make_hdr.result);
+
+    // An SDR Lightroom sidecar in another folder that omits `crs:HDREditMode`
+    // and retains a dormant `crs:SDRBrightness` value must keep HDR off and
+    // ignore the dormant SDR rendition slider.
+    let sidecar_dir = dir.path().join("sidecars");
+    std::fs::create_dir_all(&sidecar_dir).unwrap();
+    let sdr_with_dormant = sidecar_dir.join("dormant.xmp");
+    let sdr_clean = sidecar_dir.join("clean.xmp");
+    std::fs::write(
+        &sdr_with_dormant,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="15.4" crs:ProcessVersion="15.4"
+    crs:HasSettings="True" crs:Exposure2012="+0.25"
+    crs:SDRBrightness="+50"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &sdr_clean,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="15.4" crs:ProcessVersion="15.4"
+    crs:HasSettings="True" crs:Exposure2012="+0.25"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+    )
+    .unwrap();
+
+    let out_dormant = dir.path().join("out-dormant.tif");
+    let out_clean = dir.path().join("out-clean.tif");
+    let saved_recipe = dir.path().join("saved.json");
+    let run_sidecar =
+        |sidecar: PathBuf, output: PathBuf, save_recipe: Option<PathBuf>, hdr_export| {
+            run(|console| {
+                render(
+                    &Render {
+                        input: hdr_photo.clone(),
+                        output,
+                        sidecar: Some(sidecar),
+                        save_recipe,
+                        hdr_export,
+                        max_edge: 64,
+                        ..Default::default()
+                    },
+                    &Desktop {
+                        context: &context_for,
+                        libraries: &Default::default(),
+                        raw_defaults: &RawDefaults::default,
+                        catalog_edit: None,
+                        legacy_sidecar: None,
+                        filter_resolver: None,
+                    },
+                    Cancel::NEVER,
+                    console,
+                )
+            })
+        };
+
+    let r1 = run_sidecar(
+        sdr_with_dormant.clone(),
+        out_dormant.clone(),
+        Some(saved_recipe.clone()),
+        None,
+    );
+    assert!(r1.result.is_ok(), "{:?}: {}", r1.result, r1.err);
+    let r2 = run_sidecar(sdr_clean.clone(), out_clean.clone(), None, None);
+    assert!(r2.result.is_ok(), "{:?}: {}", r2.result, r2.err);
+    assert_eq!(
+        std::fs::read(&out_dormant).unwrap(),
+        std::fs::read(&out_clean).unwrap(),
+        "dormant crs:SDRBrightness must not alter pixels when sidecar omits HDREditMode"
+    );
+
+    let saved = rawmakase_core::Recipe::load_from(&saved_recipe).unwrap();
+    assert!(!saved.hdr(), "saved recipe must keep HDR off");
+
+    // Attempting an HDR export with an SDR sidecar must be refused.
+    let r_hdr = run_sidecar(
+        sdr_with_dormant.clone(),
+        dir.path().join("refused-hdr.tif"),
+        None,
+        Some(HdrTransferArg::Pq),
+    );
+    assert!(r_hdr.result.is_err());
+    assert!(
+        r_hdr.result.unwrap_err().to_string().contains("HDR off"),
+        "expected HDR-off refusal"
+    );
+
+    // `render-batch` with `sidecar` must also start from `adobe_default` (HDR off).
+    let batch_dormant = dir.path().join("batch-dormant.tif");
+    let batch_clean = dir.path().join("batch-clean.tif");
+    let jobs = dir.path().join("jobs.json");
+    std::fs::write(
+        &jobs,
+        serde_json::to_string(&serde_json::json!([
+            { "sidecar": sdr_with_dormant, "output": batch_dormant, "max_edge": 64 },
+            { "sidecar": sdr_clean, "output": batch_clean, "max_edge": 64 },
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let batch = run(|console| {
+        render_batch(
+            &RenderBatch {
+                input: hdr_photo,
+                jobs,
+                color_space: OutputSpace::Srgb,
+                quality: None,
+                gpu: false,
+                preview_edge: 0,
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(batch.result.is_ok(), "{:?}: {}", batch.result, batch.err);
+    assert_eq!(
+        std::fs::read(&batch_dormant).unwrap(),
+        std::fs::read(&batch_clean).unwrap(),
+        "render-batch sidecar must keep HDR off and ignore dormant SDRBrightness"
+    );
+}
+
+#[test]
+fn render_sidecar_keeps_layered_xmp_beside_photo_as_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let sidecar_dir = dir.path().join("sidecars");
+    std::fs::create_dir_all(&sidecar_dir).unwrap();
+
+    // Base photo sidecar sets a warm white balance.
+    let sidecar = sidecar_dir.join("chart.xmp");
+    std::fs::write(
+        &sidecar,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="15.4" crs:ProcessVersion="15.4"
+    crs:HasSettings="True" crs:WhiteBalance="Custom"
+    crs:Temperature="6500" crs:Tint="+10"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+    )
+    .unwrap();
+
+    // A develop preset that happens to sit beside `chart.dng` with matching
+    // filename (`chart.xmp`), setting `WhiteBalance="As Shot"` while also
+    // carrying a dummy `Temperature="9000"`. Under preset rules, `As Shot`
+    // resets to the camera's As Shot WB (ignoring `9000`); under photo-settings
+    // rules it would apply `9000`.
+    let preset_beside = dir.path().join("chart.xmp");
+    let preset_elsewhere = dir.path().join("presets-reset.xmp");
+    let preset_xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:PresetType="Normal" crs:Version="15.4"
+    crs:WhiteBalance="As Shot" crs:Temperature="9000" crs:Tint="+40"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    std::fs::write(&preset_beside, preset_xml).unwrap();
+    std::fs::write(&preset_elsewhere, preset_xml).unwrap();
+
+    let out_beside = dir.path().join("out-beside.tif");
+    let out_elsewhere = dir.path().join("out-elsewhere.tif");
+    for (xmp, out) in [
+        (&preset_beside, &out_beside),
+        (&preset_elsewhere, &out_elsewhere),
+    ] {
+        let res = run(|console| {
+            render(
+                &Render {
+                    input: photo.clone(),
+                    output: out.clone(),
+                    sidecar: Some(sidecar.clone()),
+                    xmp: Some(xmp.clone()),
+                    fast: true,
+                    max_edge: 64,
+                    ..Default::default()
+                },
+                &Desktop {
+                    context: &context_for,
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
+                    filter_resolver: None,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        });
+        assert!(res.result.is_ok(), "{:?}: {}", res.result, res.err);
+    }
+    assert_eq!(
+        std::fs::read(&out_beside).unwrap(),
+        std::fs::read(&out_elsewhere).unwrap(),
+        "when --sidecar is passed, --xmp beside the photo must still parse as a preset"
+    );
+
+    // Same check for `render-batch`.
+    let batch_beside = dir.path().join("batch-beside.tif");
+    let batch_elsewhere = dir.path().join("batch-elsewhere.tif");
+    let jobs = dir.path().join("jobs.json");
+    std::fs::write(
+        &jobs,
+        serde_json::to_string(&serde_json::json!([
+            { "sidecar": sidecar, "xmp": preset_beside, "output": batch_beside, "max_edge": 64 },
+            { "sidecar": sidecar, "xmp": preset_elsewhere, "output": batch_elsewhere, "max_edge": 64 },
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let batch = run(|console| {
+        render_batch(
+            &RenderBatch {
+                input: photo,
+                jobs,
+                color_space: OutputSpace::Srgb,
+                quality: None,
+                gpu: false,
+                preview_edge: 0,
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(batch.result.is_ok(), "{:?}: {}", batch.result, batch.err);
+    assert_eq!(
+        std::fs::read(&batch_beside).unwrap(),
+        std::fs::read(&batch_elsewhere).unwrap(),
+        "when render-batch job has sidecar, xmp beside photo must parse as a preset"
+    );
+}
+
+#[test]
+fn render_batch_preview_edge_uses_full_image_for_ai_denoise_jobs() {
+    use rawmakase_core::CacheLimits;
+    use rawmakase_decode::ai::cache::{AiCache, AiEntry};
+    use rawmakase_inference::Provider;
+
+    let dir = tempfile::tempdir().unwrap();
+    let photo_path = chart(dir.path(), "chart.dng");
+    let local = dir.path().join("local");
+    let cache_dir = dir.path().join("cache");
+    let build = "render-batch-ai-test";
+
+    // Place a stand-in AI Denoise model pack with a valid receipt so the
+    // service sees the pack as installed without downloading weights.
+    let pack = rawmakase_denoise::pack::dir(&local);
+    std::fs::create_dir_all(&pack).unwrap();
+    for file in rawmakase_denoise::pack::files() {
+        std::fs::File::create(pack.join(file.name))
+            .unwrap()
+            .set_len(file.size_bytes)
+            .unwrap();
+    }
+    std::fs::write(
+        pack.join(rawmakase_pack::RECEIPT),
+        rawmakase_pack::receipt(&rawmakase_denoise::pack::files()),
+    )
+    .unwrap();
+
+    // Seed the AI Denoise disk cache with a valid entry matching the full RAW
+    // mosaic layout so AI Denoise resolves from cache without loading ONNX.
+    let raw = rawmakase_decode::photo::open(&photo_path, &Default::default()).unwrap();
+    let packed = raw.packed_bayer(Cancel::NEVER).unwrap();
+    let identity = storage::Identity::read(&photo_path).unwrap();
+    let ai_cache = AiCache::under(&cache_dir, CacheLimits::default().ai_denoise, build);
+    let entry = AiEntry {
+        layout: packed.layout,
+        gain: 1.,
+        rgb: vec![0.25; 3 * packed.layout.output_pixels()],
+        clipped: packed.clipped,
+    };
+    for provider in [
+        Provider::Cpu,
+        Provider::Cuda,
+        Provider::CoreML,
+        Provider::NeuralEngine,
+    ] {
+        ai_cache
+            .store(
+                &rawmakase_denoise::key(&ai_cache, &identity, provider),
+                &entry,
+            )
+            .unwrap();
+    }
+
+    // Camera Raw Enhance (Denoise 50) photo sidecar.
+    const TABLE: &str = "n5000pY/cquVcVffup(T[k}as/H+T2Yttj4-p(NGE{9TVjT]|osF/bt%r%UblZt.U[G3wO:M|ePG#z7'`-7|/`1y`goF:3ufXr8G$ROCv|ed]3z2@V@b`/Moy`c#m3O)kVyC[IqrR'ir=AdrQSzz.LrD%L6ag4+^t79$R*a{37VKHvDy%-(t6I:Or@=@hV*TGSApKx!2U(%jJfygtB{{m89ZVNNr(Uuxv:GeD*:SD|bLsTYMlJKVluiW2tRyNX^^ij=SzPFks8D`jc^HG-pa{K`S{E+`Sl7umBWxkvl-W%X}ozm1)V]bRIq.O$T.CC{}peAZWo'wIY+K0FW(*{$|vhfB(:(RtHMv}@`Ogj36gKA0c5vA/G+0";
+    let denoise_sidecar = dir.path().join("denoise.xmp");
+    std::fs::write(
+        &denoise_sidecar,
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   photoshop:SidecarForExtension="DNG"
+   crs:Version="18.7"
+   crs:ProcessVersion="15.4"
+   crs:LuminanceSmoothing="0"
+   crs:ColorNoiseReduction="0"
+   crs:CompatibleVersion="285212672"
+   crs:AllowFilters="1"
+   crs:Table_BACB028467919733C28B990B0C544192="{TABLE}">
+   <crs:FilterList rdf:parseType="Resource">
+    <crs:Filters>
+     <rdf:Seq>
+      <rdf:li>
+       <rdf:Description
+        crs:Name="Enhance"
+        crs:Title="$$$/CRaw/Filter/Title/Denoise=Denoise"
+        crs:FilterID="1"
+        crs:CompressedSettings="BACB028467919733C28B990B0C544192"/>
+      </rdf:li>
+     </rdf:Seq>
+    </crs:Filters>
+   </crs:FilterList>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#
+        ),
+    )
+    .unwrap();
+    let plain_xmp = exposure_xmp(dir.path(), "plain.xmp", "+0.25");
+
+    let ctx_factory = |_gpu: bool| -> Result<Context> {
+        Ok(Context::builder()
+            .gpu(rawmakase_core::Gpu::Off)
+            .local_data_dir(&local)
+            .cache(&cache_dir, CacheLimits::default(), build)
+            .onnx_runtimes([dir.path().join("libonnxruntime.so")])
+            .build()?)
+    };
+
+    let render_pair = |label: &str, preview_edge: u32| {
+        let folder = dir.path().join(label);
+        std::fs::create_dir_all(&folder).unwrap();
+        let out_ai = folder.join("ai.png");
+        let out_plain = folder.join("plain.png");
+        let jobs = folder.join("jobs.json");
+        std::fs::write(
+            &jobs,
+            serde_json::json!([
+                { "sidecar": denoise_sidecar, "output": out_ai, "max_edge": 64 },
+                { "xmp": plain_xmp, "output": out_plain, "max_edge": 64 },
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let res = run(|console| {
+            render_batch(
+                &RenderBatch {
+                    input: photo_path.clone(),
+                    jobs,
+                    color_space: OutputSpace::Srgb,
+                    quality: None,
+                    gpu: false,
+                    preview_edge,
+                },
+                &Desktop {
+                    context: &ctx_factory,
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
+                    filter_resolver: None,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        });
+        assert!(res.result.is_ok(), "{:?}: {}", res.result, res.err);
+        assert!(res.err.is_empty(), "unexpected job error: {}", res.err);
+        assert!(out_ai.is_file());
+        assert!(out_plain.is_file());
+        (std::fs::read(&out_ai).unwrap(), out_plain)
+    };
+
+    let (ai_full, _) = render_pair("full", 0);
+    let (ai_with_preview, _) = render_pair("preview", 256);
+    assert_eq!(
+        ai_full, ai_with_preview,
+        "AI Denoise jobs under --preview-edge must render identically to full-res"
     );
 }

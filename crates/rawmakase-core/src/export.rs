@@ -292,6 +292,42 @@ impl Photo {
         cancel: Cancel<'_>,
         progress: impl Fn(f32),
     ) -> Result<Exported> {
+        self.export_with_image(None, recipe, request, cancel, progress)
+    }
+
+    /// Like [`Photo::export`], but renders directly from a pre-decoded (e.g.
+    /// [`Image::preview`](crate::Image::preview)-reduced) [`Image`](crate::Image)
+    /// instead of re-decoding at full sensor resolution.
+    ///
+    /// Scale-aware develop stages scale to the reduced image's size via its
+    /// photo scale rather than upgrading back to a full decode. Still checks
+    /// that `image` was decoded from this photo and that the photo's file on
+    /// disk has not changed since it was opened.
+    ///
+    /// Errors: in addition to [`Photo::export`]'s errors,
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) when `image` is not a
+    /// decode of this photo or when [`Image::can_export`](crate::Image::can_export)
+    /// is `false` for `recipe` (a reduced image paired with AI Denoise, AI Film
+    /// Dust Removal, or Infrared Dust Removal on a scan with an infrared plane).
+    pub fn export_image(
+        &self,
+        image: &crate::Image,
+        recipe: &Recipe,
+        request: &ExportRequest,
+        cancel: Cancel<'_>,
+        progress: impl Fn(f32),
+    ) -> Result<Exported> {
+        self.export_with_image(Some(image), recipe, request, cancel, progress)
+    }
+
+    fn export_with_image(
+        &self,
+        override_image: Option<&crate::Image>,
+        recipe: &Recipe,
+        request: &ExportRequest,
+        cancel: Cancel<'_>,
+        progress: impl Fn(f32),
+    ) -> Result<Exported> {
         let target = request.target.as_path();
         let invalid =
             |message: String| Error::of(rawmakase_model::error::Invalid::new(message).into());
@@ -311,6 +347,14 @@ impl Photo {
         };
         rawmakase_export::export::check_destination(target, self.path(), replace)
             .map_err(Error::of)?;
+        if let Some(image) = override_image {
+            self.decoded_here(image)?;
+            if let Some(feature) = image.full_size_only_feature(&recipe.0) {
+                return Err(invalid(format!(
+                    "{feature} needs a full-size image: export with Photo::export or a full-resolution decode"
+                )));
+            }
+        }
         let ai = ai_service(self.context(), recipe, request)?;
         if recipe.0.has_active_filters() {
             return Err(Error::new(
@@ -319,7 +363,14 @@ impl Photo {
             ));
         }
         job::check(&recipe.0, &settings, target).map_err(Error::of)?;
-        let image = self.decode_in(crate::Decode::Full, true, cancel)?;
+        let (image, predecoded) = match override_image {
+            Some(image) => {
+                crate::photo::cancelled(cancel, "Export cancelled")?;
+                self.still_the_file_opened()?;
+                (image.clone(), true)
+            }
+            None => (self.decode_in(crate::Decode::Full, true, cancel)?, false),
+        };
         let ctx = self.context();
         let mut notices = Vec::new();
         let mut recipe = recipe.0.clone();
@@ -345,18 +396,33 @@ impl Photo {
                 rawmakase_engine::develop::filters::ResolvedFilters::none(),
             ),
         };
-        let noted = job::run_with_backend(
-            job,
-            &settings,
-            target,
-            replace,
-            // An export of the library's leaves nothing behind for a
-            // program's cleanup: the app's are its own.
-            None,
-            ctx.export_backend(),
-            cancel,
-            progress,
-        )
+        let noted = if predecoded {
+            job::run_image_with_backend(
+                job,
+                &settings,
+                target,
+                replace,
+                // An export of the library's leaves nothing behind for a
+                // program's cleanup: the app's are its own.
+                None,
+                ctx.export_backend(),
+                cancel,
+                progress,
+            )
+        } else {
+            job::run_with_backend(
+                job,
+                &settings,
+                target,
+                replace,
+                // An export of the library's leaves nothing behind for a
+                // program's cleanup: the app's are its own.
+                None,
+                ctx.export_backend(),
+                cancel,
+                progress,
+            )
+        }
         .map_err(Error::of)?;
         // The library draws no watermark, so a JPEG over its size limit is
         // the one thing the writing can note.

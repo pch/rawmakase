@@ -540,7 +540,9 @@ impl core::fmt::Debug for rawmakase_core::GpuOptions
 pub fn rawmakase_core::GpuOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct rawmakase_core::Image
 impl rawmakase_core::Image
+pub fn rawmakase_core::Image::can_export(&self, &rawmakase_core::Recipe) -> bool
 pub fn rawmakase_core::Image::output_size(&self, &rawmakase_core::Recipe) -> rawmakase_core::Result<(u32, u32)>
+pub fn rawmakase_core::Image::preview(&self, u32, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<Self>
 pub fn rawmakase_core::Image::size_in(&self, &rawmakase_core::Recipe, rawmakase_core::View) -> rawmakase_core::Result<(u32, u32)>
 pub fn rawmakase_core::Image::source(&self) -> &std::path::Path
 pub fn rawmakase_core::Image::stats(&self) -> rawmakase_core::DecodeStats
@@ -600,6 +602,7 @@ pub fn rawmakase_core::Photo::set_profile(&self, &mut rawmakase_core::Recipe, &r
 pub fn rawmakase_core::Photo::value(&self, &rawmakase_core::Recipe, rawmakase_core::Parameter) -> f32
 impl rawmakase_core::Photo
 pub fn rawmakase_core::Photo::export(&self, &rawmakase_core::Recipe, &rawmakase_core::ExportRequest, rawmakase_cancel::Cancel<'_>, impl core::ops::function::Fn(f32)) -> rawmakase_core::Result<rawmakase_core::Exported>
+pub fn rawmakase_core::Photo::export_image(&self, &rawmakase_core::Image, &rawmakase_core::Recipe, &rawmakase_core::ExportRequest, rawmakase_cancel::Cancel<'_>, impl core::ops::function::Fn(f32)) -> rawmakase_core::Result<rawmakase_core::Exported>
 impl core::fmt::Debug for rawmakase_core::Photo
 pub fn rawmakase_core::Photo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct rawmakase_core::PhotoKey(_)
