@@ -413,6 +413,7 @@ impl AppCore {
         let now = self.now();
         let mut all_submitted = true;
         let mut submitted_any = false;
+        let mut took_any = false;
         let mut timed_out = false;
         loop {
             if !self.autosave.has_failed_matching(&location, |id| {
@@ -429,6 +430,7 @@ impl AppCore {
             }) else {
                 break;
             };
+            took_any = true;
             let key = (location.clone(), entry.job.to.photo);
             let attempts = entry.attempts;
             let error = entry.error;
@@ -455,6 +457,9 @@ impl AppCore {
                     break;
                 }
             }
+        }
+        if took_any {
+            self.sync_unsaved_edits();
         }
         (all_submitted, submitted_any, timed_out)
     }
@@ -608,7 +613,9 @@ impl AppCore {
                 .as_ref()
                 .map(|l| l.session.catalog().location().clone())
             {
-                for failed in self.autosave.take_due_failed(&catalog, now) {
+                let due = self.autosave.take_due_failed(&catalog, now);
+                let had_due = !due.is_empty();
+                for failed in due {
                     let attempts = failed.attempts;
                     let error = failed.error;
                     let banner = failed.banner;
@@ -624,6 +631,9 @@ impl AppCore {
                         self.autosave
                             .record_failed(job, error, banner, attempts, now);
                     }
+                }
+                if had_due {
+                    self.sync_unsaved_edits();
                 }
             }
             if self.document.edit.autosave_due_at(now)

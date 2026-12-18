@@ -256,13 +256,15 @@ impl AppCore {
     /// Cancels gesture `id`, reverting the active gesture span if it matches.
     pub fn cancel_gesture_id_core(&mut self, id: GestureId) -> bool {
         self.gestures.release(id);
-        if self.document.edit.cancel_gesture_id(id) {
+        let needed_save = self.document.edit.save_state().needs_save();
+        let reverted = self.document.edit.cancel_gesture_id(id);
+        if reverted {
             self.edited();
-            self.sync_unsaved_edits();
-            true
-        } else {
-            false
         }
+        if reverted || (needed_save && !self.document.edit.save_state().needs_save()) {
+            self.sync_unsaved_edits();
+        }
+        reverted
     }
 
     /// Advances active gesture leases against `host`, finishing expired spans
