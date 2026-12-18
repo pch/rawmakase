@@ -1324,7 +1324,9 @@ impl Editor {
              catalog with the values in the files, including your edits. \
              Develop settings in a file replace the photo's edit and masks, \
              as a \"From Metadata\" step in its History. Fields the files \
-             don't have are kept. Virtual copies are not read.",
+             don't have are kept, except face hints from other apps: a file \
+             without named faces clears them, and Undo doesn't bring them back. \
+             Virtual copies are not read.",
             false,
             &[("Cancel", false), ("Read", true)],
             false,
