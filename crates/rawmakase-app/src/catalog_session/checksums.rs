@@ -38,6 +38,9 @@ pub(super) struct Checksums {
     paused: bool,
     /// Masters with a full checksum, and masters, in the catalog.
     pub(super) count: (usize, usize),
+    /// Set when a recount failed so the next checksum save repairs `count`
+    /// instead of applying deltas to a stale baseline.
+    count_stale: bool,
     /// Number of full-catalog recounts executed, for regression tests.
     #[cfg(test)]
     recounts: usize,
@@ -170,9 +173,13 @@ impl CatalogSession {
             match self.catalog_for_write().save_checksums(&read) {
                 Ok(saved) => {
                     out.saved = saved.saved;
-                    let (full, masters) = self.backfill.checksums.count;
-                    let full = full.saturating_add_signed(saved.full_delta).min(masters);
-                    self.backfill.checksums.count = (full, masters);
+                    if self.backfill.checksums.count_stale {
+                        self.count_checksums();
+                    } else {
+                        let (full, masters) = self.backfill.checksums.count;
+                        let full = full.saturating_add_signed(saved.full_delta).min(masters);
+                        self.backfill.checksums.count = (full, masters);
+                    }
                 }
                 Err(e) => out.error = Some(e),
             }
@@ -185,8 +192,14 @@ impl CatalogSession {
         {
             self.backfill.checksums.recounts += 1;
         }
-        if let Ok(count) = self.catalog.checksum_count() {
-            self.backfill.checksums.count = count;
+        match self.catalog.checksum_count() {
+            Ok(count) => {
+                self.backfill.checksums.count = count;
+                self.backfill.checksums.count_stale = false;
+            }
+            Err(_) => {
+                self.backfill.checksums.count_stale = true;
+            }
         }
     }
 }
@@ -672,6 +685,79 @@ mod tests {
         let removed = session.remove_folders(&[folder], None)?;
         assert!(removed.listed.is_err());
         assert_eq!(session.checksum_count(), (0, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn poll_checksums_recovers_after_a_failed_recount() -> Result<()> {
+        let (_dir, mut session) = session()?;
+        let a = session
+            .photos
+            .iter()
+            .find(|p| p.filename == "a.dng")
+            .unwrap()
+            .clone();
+        let b = session
+            .photos
+            .iter()
+            .find(|p| p.filename == "b.dng")
+            .unwrap()
+            .clone();
+        let make = |photo: &crate::catalog::Photo| -> Result<ReadChecksum> {
+            let ChecksumRead::Done(checksum) = FileChecksum::read_full(&photo.path, |_| true)?
+            else {
+                panic!("not read");
+            };
+            Ok(ReadChecksum {
+                photo: photo.id,
+                folder: photo.folder,
+                filename: photo.filename.clone(),
+                path: photo.path.clone(),
+                checksum,
+            })
+        };
+
+        // Simulate a failed initial recount leaving the cache at (0, 0).
+        session.backfill.checksums.count = (0, 0);
+        session
+            .catalog
+            .db_for_tests()
+            .execute_batch("ALTER TABLE photo_checksums RENAME TO photo_checksums_gone")?;
+        session.count_checksums();
+        assert_eq!(session.checksum_count(), (0, 0));
+        assert!(session.backfill.checksums.count_stale);
+        session
+            .catalog
+            .db_for_tests()
+            .execute_batch("ALTER TABLE photo_checksums_gone RENAME TO photo_checksums")?;
+
+        let (tx, rx) = channel();
+        let control = Arc::new(Control {
+            cancel: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+        });
+        session.backfill.checksums.reader = Some(Reader {
+            rx,
+            control,
+            generation: session.generation,
+        });
+
+        // First successful save recounts once to repair the stale baseline.
+        let recounts_before = session.backfill.checksums.recounts;
+        tx.send(vec![make(&a)?])?;
+        let polled = session.poll_checksums();
+        assert!(polled.error.is_none());
+        assert_eq!(session.checksum_count(), (1, 2));
+        assert!(!session.backfill.checksums.count_stale);
+        assert_eq!(session.backfill.checksums.recounts, recounts_before + 1);
+
+        // Subsequent saves return to incremental delta updates with no recount.
+        tx.send(vec![make(&b)?])?;
+        drop(tx);
+        let polled = session.poll_checksums();
+        assert!(polled.error.is_none());
+        assert_eq!(session.checksum_count(), (2, 2));
+        assert_eq!(session.backfill.checksums.recounts, recounts_before + 1);
         Ok(())
     }
 
