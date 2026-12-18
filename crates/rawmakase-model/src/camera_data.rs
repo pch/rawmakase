@@ -268,7 +268,7 @@ pub struct Metadata {
     pub linear_scan: bool,
     /// A rendered file that stores grey alone, one sample a pixel (with or without
     /// transparency), as a scanner writes black & white film. A grey picture stored
-    /// as RGB is not one. Read again on open and by the header-only metadata, not
+    /// as RGB is not one, nor is an AVIF or HEIF, whose decoders give RGB. Read again on open and by the header-only metadata, not
     /// saved. A one-sample DNG is [`Self::monochrome`].
     #[serde(skip)]
     pub grey_file: bool,

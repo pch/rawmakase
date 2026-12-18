@@ -415,13 +415,23 @@ pub fn library_raw_defaults(desktop: &raw_defaults::RawDefaults) -> RawDefaults 
     }
 }
 
-/// `converted` with the profile `edit` has. Converting a colour negative takes
-/// RAWmakase Color, the default look, for RAWmakase Standard; one the command
-/// line chose with `--profile` is no default, and stays. The library can't tell
-/// the two apart.
-fn with_profile_of(converted: &library::Recipe, edit: &library::Recipe) -> Result<library::Recipe> {
-    let mut recipe = model::saved_format::from_text(&converted.to_json())?;
-    recipe.profile = model::saved_format::from_text(&edit.to_json())?.profile;
+/// `converted`, which `edit` became, with the profile `edit` has where that is
+/// still `chosen`'s, the edit as `--profile` left it: `--xmp` may have set
+/// another since. Converting a colour negative takes RAWmakase Color, the default
+/// look, for RAWmakase Standard; one the command line chose is no default, and
+/// stays. The library can't tell the two apart.
+fn keeping_profile(
+    converted: library::Recipe,
+    edit: &library::Recipe,
+    chosen: &library::Recipe,
+) -> Result<library::Recipe> {
+    let saved = |r: &library::Recipe| model::saved_format::from_text(&r.to_json());
+    let profile = saved(edit)?.profile;
+    if profile != saved(chosen)?.profile {
+        return Ok(converted);
+    }
+    let mut recipe = saved(&converted)?;
+    recipe.profile = profile;
     Ok(library::Recipe::from_json(&model::saved_format::to_text(
         &recipe,
     ))?)
@@ -541,9 +551,12 @@ pub fn render(
     if let Some(e) = o.exposure {
         photo.set(&mut edit, Parameter::Exposure, e)?;
     }
+    // The edit as `--profile` left it, for `--negative` to keep that profile.
+    let mut chosen = None;
     if let Some(profile) = &explicit_profile {
         // A chosen profile starts at 100%, as in the app.
         photo.set_profile(&mut edit, profile)?;
+        chosen = Some(edit.clone());
     }
     edit.validate()?;
     if let Some(path) = &o.xmp {
@@ -583,8 +596,8 @@ pub fn render(
         };
         if let Some(film) = film {
             let converted = photo.convert_negative(&edit, film);
-            edit = match explicit_profile {
-                Some(_) => with_profile_of(&converted, &edit)?,
+            edit = match &chosen {
+                Some(chosen) => keeping_profile(converted, &edit, chosen)?,
                 None => converted,
             };
         }

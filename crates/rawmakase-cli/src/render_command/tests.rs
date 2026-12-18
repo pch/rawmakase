@@ -2334,6 +2334,25 @@ fn a_profile_given_is_kept_by_a_colour_conversion() {
         );
     }
 
+    // A profile that isn't `--profile`'s any more, as after an XMP set another,
+    // is converted as any edit's is.
+    let photo = context_for(false)
+        .unwrap()
+        .open(&raw, Cancel::NEVER)
+        .unwrap();
+    let chosen = photo.adobe_default().unwrap();
+    let mut edit = chosen.clone();
+    let named = photo.load_profile(&look).unwrap();
+    photo.set_profile(&mut edit, &named).unwrap();
+    let name = |chosen: &rawmakase_core::Recipe| {
+        let made = photo.convert_negative(&edit, Film::Color);
+        let made = keeping_profile(made, &edit, chosen).unwrap();
+        let saved = model::saved_format::from_text(&made.to_json()).unwrap();
+        saved.profile.unwrap().name.clone()
+    };
+    assert_eq!(name(&chosen), open::STANDARD);
+    assert_eq!(name(&edit), open::COLOR);
+
     // The same look from the starting edit, which `--profile` didn't name.
     let default = converted(&raw, |o| {
         o.recipe = Some(preset.clone());

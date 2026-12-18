@@ -78,12 +78,13 @@ rawmakase render scan.dng positive.jpg --negative auto --auto-levels
   levels carried over as the panel carries them (B&W has one density for all three
   channels); a new one has no levels measured yet. Color on the default look also takes
   RAWmakase Standard as the profile, as in the panel; a profile given with `--profile`
-  is kept, RAWmakase Color too.
+  is kept, RAWmakase Color too, unless `--xmp` sets another.
 - `--negative auto` keeps a conversion the edit already has exactly as it is (a
   `--recipe`'s, or the catalog's edit with `--catalog`). Without one it takes the film
   from the file: B&W for one that stores a single grey sample a pixel, a monochrome DNG
-  or a grayscale TIFF; Color for any other. Nothing is guessed from the picture, so
-  black & white film scanned in colour, or saved as RGB, needs `--negative bw`.
+  or a grayscale TIFF, PNG or JPEG; Color for any other. Nothing is guessed from the
+  picture, so black & white film scanned in colour, or saved as RGB, needs
+  `--negative bw`; so does an AVIF or HEIF, which is always read as colour.
 - `--auto-levels` measures the conversion's levels on this frame, inside the edit's
   crop, as the panel's **Auto** does: only the levels change, and a picked film base
   is kept. The edit needs a conversion, its own or `--negative`'s; without one, and for
