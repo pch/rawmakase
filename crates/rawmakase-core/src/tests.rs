@@ -1107,6 +1107,49 @@ fn auto_tone_measures_the_photo() {
     balanced.validate().unwrap();
 }
 
+/// A negative's conversion is the Negative panel's: the film chosen, a second
+/// choice changing the film of the same conversion, and Auto's levels measured
+/// on the photo's own decode alone. A camera's RAW is a colour file.
+#[test]
+fn a_negative_is_converted_and_levelled_on_its_own_decode() {
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+    assert_eq!(recipe.negative(), None);
+    assert_eq!(photo.film_of(), Film::Color);
+    let e = (photo.auto_negative_levels(&recipe, &image, Cancel::NEVER)).unwrap_err();
+    assert!(format!("{e:#}").contains("film"), "{e:#}");
+    let converted = photo.convert_negative(&recipe, Film::Color);
+    converted.validate().unwrap();
+    assert_eq!(converted.negative(), Some(Film::Color));
+    let levelled = photo
+        .auto_negative_levels(&converted, &image, Cancel::NEVER)
+        .unwrap();
+    levelled.validate().unwrap();
+    let (was, now) = (
+        converted.0.negative.unwrap(),
+        levelled.0.negative.clone().unwrap(),
+    );
+    assert_eq!((now.film, now.base), (was.film, was.base));
+    assert_ne!((now.dmin, now.dmax), (was.dmin, was.dmax));
+    // Another film keeps the base, and carries the levels as the panel does.
+    let other = photo.convert_negative(&levelled, Film::BlackWhite);
+    assert_eq!(other.negative(), Some(Film::BlackWhite));
+    assert_eq!(other.0.negative.unwrap().base, now.base);
+    assert_eq!(levelled.0.exposure, recipe.0.exposure);
+
+    let theirs = ctx
+        .open(
+            chart().with_file_name("canon-eos-r100-d65.dng"),
+            Cancel::NEVER,
+        )
+        .unwrap();
+    let image = theirs.decode(Decode::Half, Cancel::NEVER).unwrap();
+    let e = (photo.auto_negative_levels(&levelled, &image, Cancel::NEVER)).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
+}
+
 /// Auto, and a preset's Auto settings, measure the photo they are asked of:
 /// another photo's decode is refused, a copy of the file elsewhere too, and
 /// the same file opened again, by another spelling of its path, is the same

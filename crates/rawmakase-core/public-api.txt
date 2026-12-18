@@ -83,6 +83,18 @@ impl core::fmt::Debug for rawmakase_core::Existing
 pub fn rawmakase_core::Existing::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for rawmakase_core::Existing
 impl core::marker::StructuralPartialEq for rawmakase_core::Existing
+pub enum rawmakase_core::Film
+pub rawmakase_core::Film::BlackWhite
+pub rawmakase_core::Film::Color
+impl core::clone::Clone for rawmakase_core::Film
+pub fn rawmakase_core::Film::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::Film
+impl core::cmp::PartialEq for rawmakase_core::Film
+pub fn rawmakase_core::Film::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::Film
+pub fn rawmakase_core::Film::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rawmakase_core::Film
+impl core::marker::StructuralPartialEq for rawmakase_core::Film
 pub enum rawmakase_core::Gpu
 pub rawmakase_core::Gpu::Off
 pub rawmakase_core::Gpu::Open(rawmakase_core::GpuOptions)
@@ -577,9 +589,12 @@ pub fn rawmakase_core::Photo::starting_recipe(&self, &rawmakase_core::Defaults) 
 impl rawmakase_core::Photo
 pub fn rawmakase_core::Photo::apply_preset(&self, &rawmakase_core::Recipe, &rawmakase_core::Preset, core::option::Option<&rawmakase_core::Image>) -> rawmakase_core::Result<rawmakase_core::Applied>
 pub fn rawmakase_core::Photo::apply_settings(&self, &rawmakase_core::Recipe, &rawmakase_core::Preset, core::option::Option<&rawmakase_core::Image>) -> rawmakase_core::Result<rawmakase_core::Applied>
+pub fn rawmakase_core::Photo::auto_negative_levels(&self, &rawmakase_core::Recipe, &rawmakase_core::Image, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Recipe>
 pub fn rawmakase_core::Photo::auto_tone(&self, &rawmakase_core::Recipe, &rawmakase_core::Image, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Recipe>
 pub fn rawmakase_core::Photo::auto_white_balance(&self, &rawmakase_core::Recipe, &rawmakase_core::Image, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Recipe>
 pub fn rawmakase_core::Photo::control(&self, &rawmakase_core::Recipe, rawmakase_core::Parameter) -> rawmakase_model::model::params::Control
+pub fn rawmakase_core::Photo::convert_negative(&self, &rawmakase_core::Recipe, rawmakase_core::Film) -> rawmakase_core::Recipe
+pub fn rawmakase_core::Photo::film_of(&self) -> rawmakase_core::Film
 pub fn rawmakase_core::Photo::load_profile(&self, impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<rawmakase_core::Profile>
 pub fn rawmakase_core::Photo::save_as_preset(&self, &rawmakase_core::Recipe, impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<()>
 pub fn rawmakase_core::Photo::set(&self, &mut rawmakase_core::Recipe, rawmakase_core::Parameter, f32) -> rawmakase_core::Result<()>
@@ -657,6 +672,7 @@ pub fn rawmakase_core::Recipe::curve_mut(&mut self) -> rawmakase_core::CurveMut<
 pub fn rawmakase_core::Recipe::from_json(&str) -> rawmakase_core::Result<rawmakase_core::Recipe>
 pub fn rawmakase_core::Recipe::hdr(&self) -> bool
 pub fn rawmakase_core::Recipe::load_from(impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<rawmakase_core::Recipe>
+pub fn rawmakase_core::Recipe::negative(&self) -> core::option::Option<rawmakase_core::Film>
 pub fn rawmakase_core::Recipe::profile(&self) -> core::option::Option<&str>
 pub fn rawmakase_core::Recipe::save_to(&self, impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<()>
 pub fn rawmakase_core::Recipe::set_ai_denoise(&mut self, bool)

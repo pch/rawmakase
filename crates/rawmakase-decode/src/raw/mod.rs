@@ -471,6 +471,7 @@ impl Raw {
             hdr_source: None,
             // A RAW is never one: the rule is a rendered file's (`raster`).
             linear_scan: false,
+            grey_file: false,
             // A scan RAWmakase Scanner wrote with an infrared page, known from
             // the header: the plane itself is read when the scan is developed.
             has_infrared: own.has_infrared(),

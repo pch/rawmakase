@@ -20,13 +20,14 @@
 //! `--catalog`), else the catalog's edit, else the raw defaults (printing the
 //! warnings of a Lightroom edit or the note of raw defaults that could not be
 //! used); then `--exposure`, `--profile`, the decoded photo's `--xmp` preset (with
-//! `--exposure` again over it), Auto white balance and Auto. [`render_batch`]
+//! `--exposure` again over it), `--negative`, `--auto-levels`, Auto white balance
+//! and Auto. [`render_batch`]
 //! develops one photo once and renders each job with its own `sidecar` and/or
 //! `xmp` over the photo's Adobe Default, skipping jobs whose output exists.
 use anyhow::{Context as _, Result, anyhow, ensure};
 use rawmakase_cancel::Cancel;
 use rawmakase_core::{
-    self as library, AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings,
+    self as library, AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings, Film,
     GuidedUpright, Parameter, RawDefaults,
 };
 use rawmakase_decode::{camera_look, decode, libraries, photo};
@@ -77,6 +78,15 @@ pub enum HdrGamutArg {
     Rec709,
 }
 
+/// `render --negative`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum NegativeArg {
+    /// B&W for a monochrome DNG or a grayscale TIFF, color for any other file.
+    Auto,
+    Color,
+    Bw,
+}
+
 // `rawmakase render`'s options, parsed by clap: a field's doc comment is its
 // `--help` text, so the ones the help leaves out are plain comments.
 #[derive(Clone, Debug, Default, clap::Args)]
@@ -125,6 +135,19 @@ pub struct Render {
     /// Apply Auto white balance, as the WB menu's Auto does (before --auto).
     #[arg(long)]
     pub auto_wb: bool,
+    /// Convert a film negative, as the Negative panel's Film choice does: color,
+    /// bw, or auto, which keeps a conversion the edit already has and else takes
+    /// bw for a file of one grey sample a pixel (a monochrome DNG, a grayscale
+    /// TIFF) and color for any other. A profile given with --profile is kept. The
+    /// levels are measured only with --auto-levels.
+    #[arg(long, value_enum)]
+    pub negative: Option<NegativeArg>,
+    /// Measure the negative conversion's levels on this frame, as the Negative
+    /// panel's Auto does (after --negative, before --auto-wb and --auto). Not
+    /// --auto, the Basic panel's. The edit needs a conversion: its own or
+    /// --negative's.
+    #[arg(long)]
+    pub auto_levels: bool,
     /// Write the photo at a stage of the pipeline instead, as a 32-bit float TIFF
     /// of linear ProPhoto RGB at full size (docs/scene-tone-stage.md).
     #[arg(long, value_enum)]
@@ -400,6 +423,28 @@ pub fn library_raw_defaults(desktop: &raw_defaults::RawDefaults) -> RawDefaults 
     }
 }
 
+/// `converted`, which `edit` became, with the profile `edit` has where that is
+/// still `chosen`'s, the edit as `--profile` left it: `--xmp` may have set
+/// another since. Converting a colour negative takes RAWmakase Color, the default
+/// look, for RAWmakase Standard; one the command line chose is no default, and
+/// stays. The library can't tell the two apart.
+fn keeping_profile(
+    converted: library::Recipe,
+    edit: &library::Recipe,
+    chosen: &library::Recipe,
+) -> Result<library::Recipe> {
+    let saved = |r: &library::Recipe| model::saved_format::from_text(&r.to_json());
+    let profile = saved(edit)?.profile;
+    if profile != saved(chosen)?.profile {
+        return Ok(converted);
+    }
+    let mut recipe = saved(&converted)?;
+    recipe.profile = profile;
+    Ok(library::Recipe::from_json(&model::saved_format::to_text(
+        &recipe,
+    ))?)
+}
+
 /// Refuses AI Denoise without its model in the command's words, before the
 /// library's checks of what the context was given: a missing model is what a
 /// user of the command line can do something about.
@@ -514,9 +559,12 @@ pub fn render(
     if let Some(e) = o.exposure {
         photo.set(&mut edit, Parameter::Exposure, e)?;
     }
+    // The edit as `--profile` left it, for `--negative` to keep that profile.
+    let mut chosen = None;
     if let Some(profile) = &explicit_profile {
         // A chosen profile starts at 100%, as in the app.
         photo.set_profile(&mut edit, profile)?;
+        chosen = Some(edit.clone());
     }
     edit.validate()?;
     if let Some(path) = &o.xmp {
@@ -544,6 +592,38 @@ pub fn render(
         if let Some(e) = o.exposure {
             photo.set(&mut edit, Parameter::Exposure, e)?;
         }
+    }
+    if let Some(asked) = o.negative {
+        let film = match asked {
+            NegativeArg::Color => Some(Film::Color),
+            NegativeArg::Bw => Some(Film::BlackWhite),
+            // The edit's own conversion, a recipe's or a catalog's, is someone's
+            // choice and stays; only a photo without one is given the file's.
+            NegativeArg::Auto if edit.negative().is_some() => None,
+            NegativeArg::Auto => Some(photo.film_of()),
+        };
+        if let Some(film) = film {
+            let converted = photo.convert_negative(&edit, film);
+            edit = match &chosen {
+                Some(chosen) => keeping_profile(converted, &edit, chosen)?,
+                None => converted,
+            };
+        }
+        let film = match edit.negative() {
+            Some(Film::Color) => "color",
+            Some(Film::BlackWhite) => "bw",
+            None => "none",
+        };
+        writeln!(console.err, "Negative: {film}")?;
+    }
+    if o.auto_levels {
+        ensure!(
+            edit.negative().is_some(),
+            "--auto-levels measures a negative conversion: add --negative, or start from an edit that has one"
+        );
+        let t = Instant::now();
+        edit = photo.auto_negative_levels(&edit, image()?, cancel)?;
+        writeln!(console.err, "Auto negative levels ({:?})", t.elapsed())?;
     }
     if o.auto_wb {
         let t = Instant::now();
