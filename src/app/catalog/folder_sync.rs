@@ -278,15 +278,20 @@ impl Editor {
         let Some(scan) = self.folder_sync.scan.take_if(|s| s.id == scanned.id) else {
             return;
         };
+        if scan.cancel.load(Ordering::Relaxed) {
+            self.core.messages.note(if scan.finding {
+                "Find on Disk stopped"
+            } else {
+                "Synchronization stopped"
+            });
+            return;
+        }
         let current = self.core.library.as_ref().is_some_and(|l| {
             *l.session.catalog().location() == scan.catalog
                 && l.session.generation() == scan.generation
         });
         if scan.finding {
             match scanned.result {
-                Err(_) if scan.cancel.load(Ordering::Relaxed) => {
-                    self.core.messages.note("Find on Disk stopped");
-                }
                 Err(e) => self.core.messages.fail(format!("Find on Disk: {e}")),
                 Ok(_) if !current => {
                     self.core
@@ -298,10 +303,6 @@ impl Editor {
             return;
         }
         match scanned.result {
-            Err(e) if scan.cancel.load(Ordering::Relaxed) => {
-                let _ = e;
-                self.core.messages.note("Synchronization stopped");
-            }
             Err(e) => self
                 .core
                 .messages
@@ -3264,6 +3265,98 @@ mod tests {
         assert_eq!(losses.len(), 1, "{losses:?}");
         assert!(losses[0].contains("★★★★"), "{losses:?}");
         assert!(losses[0].contains("1 virtual copy"), "{losses:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancelled_scan_that_finished_before_delivery_is_discarded() -> anyhow::Result<()> {
+        // Synchronize Folder: Stop pressed after the worker produced Ok(plan),
+        // before folder_sync_scanned handles it, must not open a review.
+        {
+            let (_dir, mut e, trip) = editor()?;
+            std::fs::remove_file(trip.join("a.dng"))?;
+            let plan = {
+                let library = e.core.library.as_ref().unwrap();
+                let inputs = library.session.catalog().sync_inputs(SyncScope::All)?;
+                scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?
+            };
+            assert!(!plan.missing.is_empty());
+            let cancel = Arc::new(AtomicBool::new(true));
+            e.folder_sync.scan = Some(Scan {
+                id: 7,
+                name: "trip".into(),
+                root: None,
+                finding: false,
+                catalog: e
+                    .core
+                    .library
+                    .as_ref()
+                    .unwrap()
+                    .session
+                    .catalog()
+                    .location()
+                    .clone(),
+                generation: e.core.library.as_ref().unwrap().session.generation(),
+                preparing: Arc::new(AtomicBool::new(false)),
+                files: Default::default(),
+                cancel,
+                sent: Arc::new(AtomicBool::new(true)),
+                thread: None,
+            });
+            e.folder_sync_scanned(Scanned {
+                id: 7,
+                result: Ok(plan),
+            });
+            assert!(e.folder_sync.review.is_none());
+            assert!(!e.folder_sync.showing);
+            assert_eq!(e.core.messages.line(), "Synchronization stopped");
+        }
+        // Find on Disk: Stop pressed after a lone verified match finished
+        // must not auto-apply the relink.
+        {
+            let (_dir, mut e, trip) = editor()?;
+            let a = id(&e, "a.dng");
+            let to = move_out(&trip, "a.dng")?;
+            let plan = {
+                let library = e.core.library.as_ref().unwrap();
+                let inputs = library.session.catalog().find_inputs(a, &to)?;
+                find_on_disk(&inputs, &|_| true, Cancel::NEVER, &|_| {})?
+            };
+            assert_eq!(plan.moves.len(), 1);
+            let cancel = Arc::new(AtomicBool::new(true));
+            e.folder_sync.scan = Some(Scan {
+                id: 8,
+                name: "a.dng".into(),
+                root: to.parent().map(PathBuf::from),
+                finding: true,
+                catalog: e
+                    .core
+                    .library
+                    .as_ref()
+                    .unwrap()
+                    .session
+                    .catalog()
+                    .location()
+                    .clone(),
+                generation: e.core.library.as_ref().unwrap().session.generation(),
+                preparing: Arc::new(AtomicBool::new(false)),
+                files: Default::default(),
+                cancel,
+                sent: Arc::new(AtomicBool::new(true)),
+                thread: None,
+            });
+            e.folder_sync_scanned(Scanned {
+                id: 8,
+                result: Ok(plan),
+            });
+            assert!(e.folder_sync.review.is_none());
+            assert!(!e.core.activity.is_busy());
+            assert_eq!(e.core.messages.line(), "Find on Disk stopped");
+            assert_eq!(
+                e.core.library.as_ref().unwrap().photo(a).unwrap().path,
+                trip.join("a.dng")
+            );
+        }
         Ok(())
     }
 

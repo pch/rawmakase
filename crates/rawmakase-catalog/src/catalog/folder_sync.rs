@@ -132,6 +132,11 @@ pub struct SyncInputs {
     /// Each master's `photo_uuids.uuid` when present, so sealing notices if an
     /// older release deleted the photo and reused its row id during the scan.
     pub(super) uuids: HashMap<PhotoId, String>,
+    /// `T0` family digests for masters without a `photo_uuids` row (for
+    /// example, added by an older release after the catalog opened): empty in
+    /// catalogs opened by this release, and checked during sealing so two
+    /// missing UUIDs never mask an ID-reused replacement.
+    pub(super) unidentified_digests: HashMap<PhotoId, FamilyDigest>,
     /// The checksums on record, by master.
     pub(super) checksums: HashMap<PhotoId, FileChecksum>,
     /// Masters without a full checksum that had a parseable saved-edit
@@ -365,43 +370,71 @@ pub(super) fn sync_inputs_in(
             location: Option<String>,
         }
     }
-    let (folders, photos, checksums, roots, matcher) = db.snapshot(|s| {
-        if cancel.is_cancelled() {
-            return Err(stopped());
-        }
-        let folders = locate_folders(s, computer)?;
-        if cancel.is_cancelled() {
-            return Err(stopped());
-        }
-        let photos: Vec<PhotoRow> = s.read(
-            sql!(
-                "SELECT p.id, p.folder, p.filename, p.identity, u.uuid
-                 FROM photos p
-                 LEFT JOIN photo_uuids u ON u.photo = p.id
-                 WHERE p.master_id IS NULL"
-            ),
-            &[],
-        )?;
-        if cancel.is_cancelled() {
-            return Err(stopped());
-        }
-        let checksums = super::checksums::stored(s)?;
-        if cancel.is_cancelled() {
-            return Err(stopped());
-        }
-        let roots: Vec<RootRow> = s.read(
-            sql!(
-                "SELECT r.id, r.original_path, l.path FROM roots r LEFT JOIN folder_locations l
-                 ON l.root = r.id AND l.relative_path = '' AND l.computer = ?"
-            ),
-            &[&computer],
-        )?;
-        if cancel.is_cancelled() {
-            return Err(stopped());
-        }
-        let matcher = Matcher::read(s, computer)?;
-        Ok((folders, photos, checksums, roots, matcher))
-    })?;
+    let (folders, photos, checksums, roots, matcher_rows, unidentified_digests) =
+        db.snapshot(|s| {
+            if cancel.is_cancelled() {
+                return Err(stopped());
+            }
+            let folders = locate_folders(s, computer)?;
+            if cancel.is_cancelled() {
+                return Err(stopped());
+            }
+            let photos: Vec<PhotoRow> = s.read(
+                sql!(
+                    "SELECT p.id, p.folder, p.filename, p.identity, u.uuid
+                     FROM photos p
+                     LEFT JOIN photo_uuids u ON u.photo = p.id
+                     WHERE p.master_id IS NULL"
+                ),
+                &[],
+            )?;
+            if cancel.is_cancelled() {
+                return Err(stopped());
+            }
+            let checksums = super::checksums::stored(s)?;
+            if cancel.is_cancelled() {
+                return Err(stopped());
+            }
+            let roots: Vec<RootRow> = s.read(
+                sql!(
+                    "SELECT r.id, r.original_path, l.path FROM roots r LEFT JOIN folder_locations l
+                     ON l.root = r.id AND l.relative_path = '' AND l.computer = ?"
+                ),
+                &[&computer],
+            )?;
+            if cancel.is_cancelled() {
+                return Err(stopped());
+            }
+            // Read only the raw SQLite rows inside the snapshot; canonicalize
+            // locations after the snapshot closes so a stalled mount cannot
+            // hold the SQLite read lock.
+            let matcher_rows = Matcher::read_rows(s, computer)?;
+            // Fallback T0 digest only for photos that lack a UUID (for example,
+            // added by an older release after this catalog opened).
+            let mut unidentified_digests = HashMap::new();
+            for p in &photos {
+                if p.uuid.is_none() {
+                    if cancel.is_cancelled() {
+                        return Err(stopped());
+                    }
+                    if let Some(digest) = digest::family(s, p.id)? {
+                        unidentified_digests.insert(p.id, digest);
+                    }
+                }
+            }
+            Ok((
+                folders,
+                photos,
+                checksums,
+                roots,
+                matcher_rows,
+                unidentified_digests,
+            ))
+        })?;
+    if cancel.is_cancelled() {
+        return Err(stopped());
+    }
+    let matcher = Matcher::resolve(matcher_rows, cancel, &stopped)?;
     if cancel.is_cancelled() {
         return Err(stopped());
     }
@@ -493,6 +526,7 @@ pub(super) fn sync_inputs_in(
         folders,
         masters,
         uuids,
+        unidentified_digests,
         checksums,
         edit_identities,
         by_quick,
@@ -524,12 +558,12 @@ pub(super) fn seal_acted(
     cancel: Cancel<'_>,
     stopped: impl Fn() -> anyhow::Error,
 ) -> Result<Sealed> {
+    if cancel.is_cancelled() {
+        return Err(stopped());
+    }
     let ids: BTreeSet<PhotoId> = acted.into_iter().collect();
     if ids.is_empty() {
         return Ok(Sealed::default());
-    }
-    if cancel.is_cancelled() {
-        return Err(stopped());
     }
     row! {
         struct MasterRow {
@@ -544,7 +578,7 @@ pub(super) fn seal_acted(
     }
     let db = Db::open_read_only(&inputs.location)?;
     let mut folder_paths: HashMap<FolderId, Option<PathBuf>> = HashMap::new();
-    db.snapshot(|s| {
+    let sealed = db.snapshot(|s| {
         let mut scanned = HashMap::with_capacity(ids.len());
         let mut families = HashMap::with_capacity(ids.len());
         for id in ids {
@@ -602,6 +636,13 @@ pub(super) fn seal_acted(
                 }
             }
             if let Some(digest) = digest::family(s, id)? {
+                // Without a UUID at T0, do not treat two missing UUIDs as
+                // identity proof: require the full T0 fallback digest to match.
+                if !inputs.uuids.contains_key(&id)
+                    && inputs.unidentified_digests.get(&id) != Some(&digest)
+                {
+                    continue;
+                }
                 let edited = row.edited_at.is_some()
                     || s.read_optional::<i64>(
                         sql!(
@@ -613,7 +654,11 @@ pub(super) fn seal_acted(
                     .is_some();
                 let keywords = s
                     .read_optional::<i64>(
-                        sql!("SELECT 1 FROM photo_keywords WHERE photo=?"),
+                        sql!(
+                            "SELECT 1 FROM photo_keywords pk
+                             JOIN keywords k ON k.id=pk.keyword
+                             WHERE pk.photo=? AND k.name<>''"
+                        ),
                         &[&id],
                     )?
                     .is_some();
@@ -646,7 +691,11 @@ pub(super) fn seal_acted(
             }
         }
         Ok(Sealed { scanned, families })
-    })
+    })?;
+    if cancel.is_cancelled() {
+        return Err(stopped());
+    }
+    Ok(sealed)
 }
 
 /// This computer's location rows, by root: each a logical path (`''` for the

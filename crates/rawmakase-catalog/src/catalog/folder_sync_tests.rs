@@ -1656,6 +1656,58 @@ mod scenarios {
                 applied.skipped
             );
         }
+        // Case 6: photo added without a UUID before T0 and replaced at the same
+        // (id, folder, filename) with a different rating during T0..T1 (both
+        // UUIDs absent): the T0 fallback digest detects the replacement.
+        {
+            let mut f = fixture()?;
+            let a = f.id("IMG_1001.dng");
+            f.cat
+                .db_for_tests()
+                .execute("DELETE FROM photo_checksums WHERE photo=?", [a.0])?;
+            f.cat
+                .db_for_tests()
+                .execute("DELETE FROM photo_uuids WHERE photo=?", [a.0])?;
+            std::fs::remove_file(f.root.join("Lisbon/IMG_1001.dng"))?;
+            let inputs = f.cat.sync_inputs(SyncScope::All)?;
+            // Simulate replacement at the same row id with a different rating,
+            // still without a UUID.
+            f.cat.set_metadata_of(&[(a, 5, 0, String::new())])?;
+            let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+            assert_eq!(plan.missing.len(), 1);
+            let applied = f.apply(
+                &plan,
+                &Accepted {
+                    removals: vec![a],
+                    ..Default::default()
+                },
+            )?;
+            assert!(applied.removed.is_empty());
+            assert!(
+                applied
+                    .skipped
+                    .iter()
+                    .any(|s| s.reason == "changed in the catalog during the scan"),
+                "{:?}",
+                applied.skipped
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn nameless_lightroom_keyword_does_not_trigger_keywords_badge() -> Result<()> {
+        let f = fixture()?;
+        let a = f.id("IMG_1001.dng");
+        f.cat.db_for_tests().execute_batch(&format!(
+            "INSERT INTO keywords(id, name, parent) VALUES (900, '', NULL);
+             INSERT INTO photo_keywords(photo, keyword) VALUES ({}, 900);",
+            a.0
+        ))?;
+        std::fs::remove_file(f.root.join("Lisbon/IMG_1001.dng"))?;
+        let plan = f.plan(SyncScope::Folder(f.folder("Lisbon")))?;
+        let summary = plan.family_summary(a).expect("sealed summary");
+        assert!(!summary.keywords, "nameless keyword must not set badge");
         Ok(())
     }
 
