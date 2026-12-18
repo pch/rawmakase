@@ -1209,9 +1209,10 @@ impl Editor {
         self.core.document.export = ex;
         // If this photo still has a queued, in-flight or failed-retained
         // background autosave for the same file, restore that unsaved edit
-        // instead of reading stale rows from the catalog. If a failed save was
-        // for a different file now replaced on disk, drop it with a warning so
-        // it cannot permanently block flush or close.
+        // instead of reading stale rows from the catalog. If the unsaved save
+        // was for a different file now replaced on disk, discard it (abandoning
+        // any in-flight job) with a warning so the edit is never silently
+        // dropped and cannot permanently block flush or close.
         let mut pending_reopen = None;
         if let Some(photo) = self.core.document.catalog_photo
             && let Some((job, failed)) = self.core.unsaved_autosave_for(photo)
@@ -1219,8 +1220,11 @@ impl Editor {
         {
             if identity.same_photo(&job.to.source) {
                 pending_reopen = Some((photo, job, failed));
-            } else if failed.is_some() {
-                self.core.take_failed_autosave_for(photo);
+            } else {
+                self.core.discard_autosave_for(photo);
+                if !self.core.autosave.has_failed() {
+                    self.core.messages.settle(Topic::Save);
+                }
                 let name = job
                     .to
                     .raw
@@ -1261,7 +1265,7 @@ impl Editor {
                 .open_unsaved(&pending_job.edit, stored_history, failed_error.clone())
                 .unwrap_or_default();
             if let Some(error) = failed_error {
-                self.core.take_failed_autosave_for(photo);
+                self.core.discard_autosave_for(photo);
                 self.core
                     .messages
                     .fail_on(Topic::Save, format!("Edits not saved: {error}"));

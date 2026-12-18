@@ -956,7 +956,7 @@ impl Editor {
         for &id in removed {
             self.forget_preview_intent(id);
             self.core.undo_log.forget_photo(id);
-            self.core.take_failed_autosave_for(id);
+            self.core.discard_autosave_for(id);
         }
         self.forget_reference_photos(removed);
     }

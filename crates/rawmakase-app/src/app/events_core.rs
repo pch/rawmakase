@@ -178,15 +178,16 @@ impl AppCore {
             .map(|(job, error)| (Arc::clone(job), error.map(str::to_owned)))
     }
 
-    /// Removes any failed-retained autosave for `photo` in the open catalog
-    /// once reopening the photo adopts it back into `Document::edit`.
-    pub fn take_failed_autosave_for(&mut self, photo: PhotoId) {
+    /// Abandons any in-flight autosaves and removes any failed-retained autosave
+    /// for `photo` in the open catalog (when reopening adopts a retained failure,
+    /// when the file on disk was replaced, or when the photo was removed).
+    pub fn discard_autosave_for(&mut self, photo: PhotoId) {
         if let Some(catalog) = self
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
         {
-            self.autosave.clear_failed(&catalog, photo);
+            self.autosave.discard_for(&catalog, photo);
         }
     }
 
@@ -428,7 +429,13 @@ impl AppCore {
                             self.now(),
                         );
                     }
-                    Err(_) => {}
+                    Err(error) => {
+                        if !self.document.edit.save_state().needs_save() {
+                            let name = file_label(&job.to.raw);
+                            self.messages
+                                .warn(format!("Edits not saved for {name}: {error}"));
+                        }
+                    }
                 }
             }
         }

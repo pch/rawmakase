@@ -311,6 +311,18 @@ impl Autosave {
         self.failed.remove(&(catalog.clone(), photo));
     }
 
+    /// Abandons any in-flight saves and removes any failed save retained for
+    /// `(catalog, photo)`. Abandoned in-flight entries stay in the queue so
+    /// channel framing remains aligned, but no longer block or report results.
+    pub(crate) fn discard_for(&mut self, catalog: &CatalogLocation, photo: PhotoId) {
+        self.failed.remove(&(catalog.clone(), photo));
+        for entry in &mut self.in_flight {
+            if entry.job.to.catalog == *catalog && entry.job.to.photo == photo {
+                entry.abandoned = true;
+            }
+        }
+    }
+
     /// Takes failed saves in `catalog` whose retry delay has elapsed at `now`
     /// and that do not already have a newer save in flight.
     pub(crate) fn take_due_failed(
@@ -478,6 +490,9 @@ fn run(jobs: Receiver<Arc<Job>>, completions: Sender<Completion>, wake: Wake, wr
     let mut catalog = None;
     for job in jobs {
         let saved = panic::catch_unwind(AssertUnwindSafe(|| write.write(&mut catalog, &job)));
+        // Release the worker's `Arc<Job>` before notifying the UI thread so
+        // `Arc::get_mut` on a retained failed save never races with worker drop.
+        drop(job);
         let completion = match saved {
             Ok(Ok(path)) => Completion::Saved(path),
             Ok(Err(e)) => Completion::Failed(e.to_string()),

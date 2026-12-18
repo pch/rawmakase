@@ -757,3 +757,82 @@ fn switching_catalogs_clears_old_catalog_autosave_failures_and_deferred_previews
     assert!(editor.flush());
     Ok(())
 }
+
+/// If a photo's file is replaced on disk while its prior autosave is still
+/// queued/in-flight, reopening the photo warns the user immediately and
+/// abandons the obsolete in-flight job so the edit is never silently dropped
+/// and the abandoned job cannot later be re-retained as a failure.
+#[test]
+fn reopening_replaced_photo_with_in_flight_autosave_warns_and_abandons_it() -> anyhow::Result<()> {
+    let (_d, mut editor, ids) = crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF"])?;
+    let ctx = editor.context.clone();
+    let (a, b) = (ids[0], ids[1]);
+    let a_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(a)
+        .unwrap()
+        .path
+        .clone();
+    let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    editor.core.autosave = crate::app::develop::autosave::Autosave::gated(gate.clone());
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(a);
+    editor.core.document.opened_at(a_path.clone());
+
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.6;
+    editor.commit_edit(before, None);
+
+    // Leave A while its autosave is stalled on the worker, then replace A on disk.
+    editor.develop_catalog_photo(b);
+    assert!(editor.core.has_unsaved_autosave_for(a));
+    std::fs::write(&a_path, b"different file contents replacing a.RAF")?;
+
+    // Reopen A before the gated save finishes.
+    editor.develop_catalog_photo(a);
+    let load_id = editor.core.document.load_id();
+    editor
+        .core
+        .tx
+        .send(Event::Header(Box::new(worker::LoadedHeader {
+            id: load_id,
+            path: a_path.clone(),
+            from: worker::OpenedFrom::Original,
+            file: crate::storage::Identity::read(&a_path).ok(),
+            metadata: Default::default(),
+            recipe: Default::default(),
+            export: Default::default(),
+            status: "Original".into(),
+        })))
+        .unwrap();
+    editor.events(&ctx);
+
+    assert!(
+        editor
+            .core
+            .messages
+            .has_entry_with("changed on disk; its unsaved edit was not saved"),
+        "reopening a replaced photo with an in-flight autosave must warn the user"
+    );
+    assert_eq!(editor.core.document.edit.recipe().exposure, 0.0);
+    assert!(!editor.core.has_unsaved_autosave_for(a));
+    assert!(!editor.core.autosave.has_failed());
+
+    // Even if the user leaves A again before the obsolete worker job completes,
+    // letting the worker finish must neither retain a failure nor overwrite A.
+    editor.develop_catalog_photo(b);
+    {
+        let (lock, cvar) = &*gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    editor.core.drain_autosave_blocking();
+    assert!(!editor.core.autosave.has_failed());
+    assert!(editor.flush());
+    let catalog = editor.core.library.as_ref().unwrap().session.catalog();
+    assert!(catalog.load_edit(a, &a_path)?.is_none());
+    Ok(())
+}
