@@ -75,6 +75,7 @@ pools as it ends, and nothing joins their threads.
 | Vectorscope, the edit's and the Reference View photo's | `app/develop/vectorscope.rs` | A job: measuring a preview frame (with a mask's weights over it) in a few milliseconds; for the Reference View photo, or an HDR edit's range mask, a CPU render of the photo reduced to 1024 pixels | Both `Latest`s stopped, between jobs; the photo's cancel, set when the scope stops showing or another photo is asked for, between render stages. A cancelled job publishes nothing | Yes, both |
 | Reference View loader | `app/worker/reference.rs` | A job; file I/O and decodes | `Latest` stopped; the reference `Task` | Yes |
 | Autosave | `app/develop/autosave.rs` | The job channel; one SQLite commit | Its job sender dropped | Yes, after the save at exit and dropping the job sender, which lets a save in flight finish |
+| Session writer | `app/preferences/session.rs` (`SessionState`, thread `session-save`, spawned lazily on the first deferred write) | Its condvar (400 ms debounce window) and one atomic write + fsync (`storage::atomic_json`) of `session.json` at a time | `SessionState::close` at exit (flushes any pending debounced snapshot immediately without waiting for debounce, then exits); `Drop` signals stop without flushing or joining | Yes, under the shared exit deadline, after `remember_place` and `remember_zoom_level`, before `mark_clean_exit` |
 | XMP sidecar writer | `app/library/sidecar_writer.rs` (`SidecarWriter`, thread `sidecar-writer` on `raw::spawn_background`) | Its command channel (with 400 ms auto-flush debounce); one file at a time: acquiring `file_ops::OperationLock`, one SQLite snapshot, reading/merging/staging/fsyncing/renaming one sidecar, and one CAS delete from `sidecar_pending` | Its stop flag (and manual batch cancel flag), checked between files, plus `PauseGate` paused and its command sender dropped; `Drop` only signals and never joins | Yes, under the shared exit deadline (`work::Kind::SidecarWrite`). The close guard waits only for an explicit manual Save Metadata to Files batch (with Cancel); unwritten automatic rows stay persisted in `sidecar_pending` for the next open |
 | Export queue | `export/queue.rs` | A batch: decodes, renders (sharing one headless `develop::ExportBackend` across all lanes and with Preview builds, one render at a time, a lane waiting for a build's render seeing its cancel as soon as it has the GPU; checked for cancel between GPU pyramid stages, channels, and bands, and in 2 ms poll slices up to a 5 s per-submission deadline, with reusable GPU buffers released when the queue drains to idle; a device turned off after a loss, a stall, a driver error or a panic is dropped on a detached `export-gpu-drop` thread, never joined) and file writes, on lanes the queue's thread joins (several photos at once on a computer with nine or more logical CPUs, each lane on its own background pool); a lane waits for memory for its next photo at most 50 ms past a cancel | `closed`, between batches; the running batch's cancel, between photos, stages, and GPU submissions | Yes, after cancelling the running batch |
 | Preview builds | `app/library/preview_build.rs` | A queue of photos: decodes, renders through the export queue's `develop::ExportBackend` (on the GPU when it takes the edit, waiting for an export's GPU render first and seeing its cancel as soon as it has the GPU; its working GPU buffers released when the queue drains) and one SQLite write each; while nothing waits, giving back the space discarded previews left, in writes of about 25 ms at most, each followed by a pause as long. At exit it closes its cache connection without folding the WAL into the file (`PreviewCache::close_at_exit`), which as the last connection took up to 1.65 s on a busy Windows runner; the next connection reads the WAL | `closed`, between photos and between those writes; the running build's cancel, inside the decode and render | Yes, after cancelling |
@@ -204,9 +205,12 @@ macOS run their panel on the main thread, so they are never joined from it.
       given the absolute shared deadline: it waits for the program to exit for
       at most `min(1 s, deadline − 200 ms)`, then ends its process group or
       job.
-   4. Save the edit, if the close guard did not, as it does, while those wind down;
-      a failure, or a save still running at the deadline, is written to stderr.
-      Then drop the autosave job sender.
+   4. Commit any pending Library draft, then remember the final place and zoom
+      level and close the session writer so any pending debounced `session.json`
+      snapshot flushes in parallel with saving the edit. Save the edit, if the
+      close guard did not, as it does, while those wind down; a failure, or a
+      save still running at the deadline, is written to stderr. Then drop the
+      autosave job sender.
    5. Join the joinable workers above until the deadline. The renderer is among
       them, so it is done before eframe drops the device; any worker still
       running at the deadline is left detached. Then every extension program's
@@ -342,12 +346,12 @@ belong to the headless core live under `crates/rawmakase-app/src/` (such as
 `catalog_session/`, `platform/`), while UI-specific modal/dialog workers stay
 under `src/app/`. The workers quitting stops, and their exact order, are the
 stop steps of `WORK` in `src/app/work.rs` (with core-owned rows backed by
-`work_core.rs`), which also says what closing waits for. Two
-writes still happen on the UI thread without a deadline: a Copy Name or metadata
-field being typed in the Library, which the close guard and the exit hook save
-through the catalog session before the edit, and the session file. Neither is
-expected to stall the way a photo's catalog on a network share can, but a catalog
-that stops answering mid-typing would still hold up closing.
+`work_core.rs`), which also says what closing waits for. One write still
+happens on the UI thread without a deadline: a Copy Name or metadata field
+being typed in the Library, which the close guard and the exit hook save
+through the catalog session before the edit. A catalog on a network share that
+stops answering mid-typing would still hold up closing; exit's session flush
+runs on `session-save` under the shared deadline.
 
 The macOS menu adapter owns no workers. At `on_exit` it disconnects native menu
 targets before releasing their main-thread owner; callbacks only enqueue typed

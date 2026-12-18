@@ -65,6 +65,7 @@ fn window_frame(
     );
     let mut output = ctx.run_ui(input, |ui| e.remember_maximized(ui.ctx()));
     output.textures_delta.clear();
+    e.core.session.flush();
     let asked = output.viewport_output[&egui::ViewportId::ROOT]
         .commands
         .contains(&egui::ViewportCommand::Maximized(true));
@@ -436,6 +437,7 @@ fn a_second_crash_during_recovery_still_guards_the_next_launch() -> anyhow::Resu
     library.select(Some(b));
     library.open_loupe();
     second.remember_place(LayoutEdit::Settled);
+    second.core.session.flush();
     drop(second);
 
     let mut third =
@@ -640,6 +642,30 @@ fn slider_keys_state_persists_between_launches() -> anyhow::Result<()> {
     assert!(!e.view.slider_keys.on);
     let reopened_off = Editor::with_context(&ctx, None, saved(&path), Some(path.clone()));
     assert!(!reopened_off.view.slider_keys.on);
+    Ok(())
+}
+
+/// `remember_place` runs inside `draw` and must not perform synchronous file
+/// writes or fsyncs on the UI thread; rapid updates coalesce and flush on exit
+/// (#1649).
+#[test]
+fn remember_place_debounces_session_writes_off_the_ui_thread() -> anyhow::Result<()> {
+    use crate::app::shell::workspace::LayoutEdit;
+    let (d, mut e, ids) = crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF"])?;
+    let session = d.path().join("session.json");
+    e.core.session.set_file(Some(session.clone()));
+
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
+    e.remember_place(LayoutEdit::Settled);
+    assert!(
+        !session.exists(),
+        "remember_place must not write session.json synchronously on the UI thread"
+    );
+
+    e.core.library.as_mut().unwrap().select(Some(ids[1]));
+    e.remember_place(LayoutEdit::Settled);
+    e.exit_within(std::time::Duration::from_secs(5));
+    assert_eq!(saved(&session).selected_photo, Some(ids[1]));
     Ok(())
 }
 

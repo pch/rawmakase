@@ -878,7 +878,7 @@ impl Editor {
             &mut self.core.session.expanded,
             &mut self.core.session.solo,
         ) {
-            let _ = self.save_session();
+            self.save_session_deferred();
         }
         self.remember_maximized(&ctx);
         self.sync_undo();
@@ -955,7 +955,7 @@ impl Editor {
             && maximized != self.core.session.maximized
         {
             self.core.session.maximized = maximized;
-            let _ = self.save_session();
+            self.save_session_deferred();
         }
     }
     /// Saves the session when the place in the catalog, or a settled layout, changed.
@@ -967,7 +967,7 @@ impl Editor {
             .session
             .remember_place(place, shown, layout == LayoutEdit::Changing)
         {
-            let _ = self.save_session();
+            self.save_session_deferred();
         }
     }
     /// Saves the session when the zoom level a click zooms to changed. Called
@@ -976,7 +976,7 @@ impl Editor {
         let level = self.view.zoom.saved_level();
         if self.core.session.zoom_level.unwrap_or(1.) != level {
             self.core.session.zoom_level = Some(level);
-            let _ = self.save_session();
+            self.save_session_deferred();
         }
     }
     fn workspace_shortcuts(&mut self, ctx: &egui::Context) {
