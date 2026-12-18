@@ -486,6 +486,7 @@ impl AppCore {
                         );
                     }
                     Err(error) => {
+                        self.retire_save_banner(prior_banner);
                         if !self.document.edit.save_state().needs_save() {
                             let name = file_label(&job.to.raw);
                             self.messages
