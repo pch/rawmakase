@@ -452,7 +452,7 @@ impl Editor {
                     }
                     self.schedule();
                 }
-                Event::Reference { ticket, result } => self.reference_ready(ticket, result),
+                Event::Reference { ticket, outcome } => self.reference_ready(ticket, outcome),
                 Event::Rendered {
                     id,
                     pane: Pane::Before,
@@ -858,6 +858,10 @@ impl Editor {
                 if let Some(library) = &mut self.core.library {
                     library.start_initial_availability();
                 }
+                // A same-catalog sync may have moved or relinked the reference
+                // photo; refresh it so any in-flight check on its old path is
+                // superseded by the new path.
+                self.load_reference();
                 let _ = self.save_session();
             }
             Ok(mut l) => {

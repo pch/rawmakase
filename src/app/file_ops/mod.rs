@@ -2648,9 +2648,7 @@ impl Editor {
             self.forget_preview_intent(id);
             self.core.undo_log.forget_photo(id);
         }
-        if self.reference.photo.is_some_and(|id| removed.contains(&id)) {
-            self.clear_reference();
-        }
+        self.forget_reference_photos(removed);
         if self
             .core
             .document

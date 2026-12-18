@@ -25,7 +25,7 @@ use crate::app::develop::before_after::{Axis, FitKey, Pane, Side, best_axis};
 use crate::app::develop::sample_points::Shown;
 use crate::app::ui::design::{Tone, text};
 use crate::app::view::navigator::Zoom;
-use crate::app::worker::{ReferenceImage, ReferenceJob, Resolution};
+use crate::app::worker::{ReferenceJob, ReferenceOutcome, Resolution};
 use crate::model::recipe::Recipe;
 use crate::{
     app::{library::DraggedPhoto, ui::theme},
@@ -60,8 +60,11 @@ pub(in crate::app) struct ReferenceView {
     pub(in crate::app) zoom: Zoom,
     /// The reference as developed, once it is.
     loaded: Option<Loaded>,
-    /// The photo and edit being developed.
-    pending: Option<(PhotoId, String)>,
+    /// The photo, path and edit being developed.
+    pending: Option<(PhotoId, std::path::PathBuf, String)>,
+    /// Prior reference state captured by [`Editor::set_reference`] so an
+    /// off-UI-thread refusal restores the previous state cleanly.
+    rollback: Option<SetRollback>,
     load: crate::app::task::Task,
     /// Why the reference could not be shown.
     pub(in crate::app) error: Option<String>,
@@ -93,6 +96,7 @@ impl Default for ReferenceView {
             zoom: Zoom::default(),
             loaded: None,
             pending: None,
+            rollback: None,
             load: Default::default(),
             error: None,
             viewport: Vec2::ZERO,
@@ -104,13 +108,32 @@ impl Default for ReferenceView {
 /// The reference photo as developed.
 struct Loaded {
     photo: PhotoId,
-    /// Its edit's tag then: another edit, or other defaults, develop it again.
+    /// Its catalog edit's tag then: another edit, or other defaults, develop
+    /// it again.
     tag: String,
+    /// The file's stamp when this full-size decode was opened (`None` for a
+    /// half-size decode or after [`Editor::reload_reference`]).
+    stamp: Option<crate::storage::Stamp>,
     image: Arc<CameraImage>,
     recipe: Recipe,
     /// Whether `image` is a full-resolution decode (false for the interim
     /// half-size decode shown while the full decode runs).
     full: bool,
+}
+/// Snapshot kept while a photo chosen by [`Editor::set_reference`] has not yet
+/// been verified off the UI thread, so a refusal (even after closing and
+/// reopening Reference View, leaving and returning to Develop, or reloading)
+/// restores the last confirmed reference state instead of leaving an unchecked
+/// photo selected. Holds only lightweight view state (never the previous
+/// decoded image) so peak decode memory is unchanged while the candidate loads.
+struct SetRollback {
+    /// The unverified photo chosen by [`Editor::set_reference`].
+    candidate: PhotoId,
+    open: bool,
+    photo: Option<PhotoId>,
+    error: Option<String>,
+    zoom: Zoom,
+    layout: crate::app::develop::before_after::Fitted,
 }
 /// What the Reference panel renders: the photo and its edit.
 pub(in crate::app) struct ReferenceSide {
@@ -139,6 +162,7 @@ impl ReferenceView {
     fn clear(&mut self) {
         self.photo = None;
         self.release();
+        self.rollback = None;
         self.error = None;
         self.zoom = Zoom::default();
     }
@@ -167,6 +191,12 @@ impl Editor {
         if self.reference.open {
             return;
         }
+        // If the user explicitly reopens Reference View while an earlier
+        // `set_reference` candidate is still unverified, keep the panel open if
+        // that candidate is later refused.
+        if let Some(rb) = &mut self.reference.rollback {
+            rb.open = true;
+        }
         self.reference.open = true;
         self.load_reference();
     }
@@ -174,6 +204,12 @@ impl Editor {
     pub(in crate::app) fn close_reference_view(&mut self) {
         if !self.reference.open {
             return;
+        }
+        // Keep a pending rollback's `open` state aligned with the user's
+        // explicit close so a later refused [`Self::set_reference`] does not
+        // reopen the panel (symmetric with [`Self::open_reference_view`]).
+        if let Some(rb) = &mut self.reference.rollback {
+            rb.open = false;
         }
         self.reference.open = false;
         self.reference.area = None;
@@ -213,24 +249,35 @@ impl Editor {
         }
     }
     /// Makes catalog photo `id` the reference and shows Reference View, as dropping
-    /// it on the Reference panel or Set as Reference Photo does.
+    /// it on the Reference panel or Set as Reference Photo does. Refusal checks
+    /// run off the UI thread on the reference worker; if `id` is refused, the
+    /// prior reference state is restored.
     pub(in crate::app) fn set_reference(&mut self, id: PhotoId) {
-        let source = self
+        let exists = self
             .core
             .library
             .as_ref()
-            .and_then(|l| l.develop_source(id, self.core.session.demosaic));
-        let Some(source) = source else {
-            return;
-        };
-        if let Err(refusal) = source {
-            self.core.messages.warn(format!(
-                "Can't be the reference photo: {}",
-                refusal.detail()
-            ));
+            .is_some_and(|l| l.photo(id).is_some());
+        if !exists {
             return;
         }
-        if self.reference.photo != Some(id) {
+        let replacing = self.reference.photo != Some(id);
+        // Preserve an earlier rollback target when switching again before the
+        // previous candidate was confirmed, so chained refusals restore the
+        // last confirmed reference rather than an unverified candidate.
+        let prior = self
+            .reference
+            .rollback
+            .take()
+            .unwrap_or_else(|| SetRollback {
+                candidate: id,
+                open: self.reference.open,
+                photo: self.reference.photo,
+                error: self.reference.error.clone(),
+                zoom: self.reference.zoom,
+                layout: self.reference.layout,
+            });
+        if replacing {
             self.reference.clear();
             self.reference.photo = Some(id);
             self.preview.reference.clear();
@@ -239,62 +286,88 @@ impl Editor {
                 .clear_pane(crate::app::worker::Pane::Reference);
             self.clear_reference_magnifier(true);
         }
-        self.open_reference_view();
+        self.reference.rollback = Some(SetRollback {
+            candidate: id,
+            ..prior
+        });
+        self.reference.open = true;
         self.load_reference();
     }
-    /// Develops the reference photo when it is not, or its edit changed since; the
-    /// photo being edited needs nothing, as it is already open.
+    /// Develops the reference photo when it is not, or its edit or file changed
+    /// since; the photo being edited needs nothing, as it is already open. All
+    /// file I/O (availability, raster refusal probing, identity verification
+    /// and stamp checking) runs off the UI thread on the reference worker.
     pub(in crate::app) fn load_reference(&mut self) {
         let Some(id) = self.reference.photo else {
             return;
         };
         if self.core.document.catalog_photo == Some(id) {
-            // Shown live: open, so whatever kept it from loading is past, and a
-            // load still running for it can only bring back a stale error.
-            self.reference.error = None;
-            self.reference.cancel_load();
-            return;
+            let unverified = self
+                .reference
+                .rollback
+                .as_ref()
+                .is_some_and(|rb| rb.candidate == id);
+            let live_original = !self.core.document.opened_from_copy()
+                && (self.core.document.full().is_some()
+                    || (!self.core.document.loading() && self.core.document.failed.is_none()));
+            if !unverified || live_original {
+                // Shown live from its original: open, so whatever kept it from
+                // loading is past, and a load still running for it can only
+                // bring back a stale error.
+                self.reference.error = None;
+                self.reference.rollback = None;
+                self.reference.cancel_load();
+                return;
+            }
+            // Unverified candidate whose original is not live in Develop (still
+            // loading, failed, or opened from an offline editable preview):
+            // fall through so the reference worker checks the original.
         }
-        let source = self
+        let Some(source) = self
             .core
             .library
             .as_ref()
-            .and_then(|l| l.develop_source(id, self.core.session.demosaic));
-        let source = match source {
+            .and_then(|l| l.develop_source(id, self.core.session.demosaic))
+        else {
             // No longer in the catalog, e.g. a virtual copy removed.
-            None => return self.clear_reference(),
-            Some(Err(refusal)) => {
-                self.reference.error = Some(refusal.detail());
-                return;
-            }
-            Some(Ok(source)) => source,
+            return self.clear_reference();
         };
-        // Available again, e.g. its volume is back.
-        self.reference.error = None;
-        let developed = self
-            .reference
-            .loaded
-            .as_ref()
-            .is_some_and(|l| l.photo == id && l.tag == source.tag);
-        let pending = self.reference.pending.as_ref();
-        if developed || pending.is_some_and(|(p, tag)| *p == id && *tag == source.tag) {
-            return;
-        }
         // Checked above even while hidden, so a reference removed from the
         // catalog still goes; developed only while Develop shows it.
         if !self.reference_view() {
             return;
         }
-        let wanted = (id, source.tag);
+        if self
+            .reference
+            .pending
+            .as_ref()
+            .is_some_and(|(p, _, tag)| *p == id && *tag == source.tag)
+        {
+            return;
+        }
+        let unchanged_stamp = self
+            .reference
+            .loaded
+            .as_ref()
+            .filter(|l| l.photo == id && l.tag == source.tag && l.full)
+            .map(|l| l.stamp);
+        let path = self
+            .core
+            .library
+            .as_ref()
+            .and_then(|l| l.photo(id))
+            .map(|p| p.path.clone())
+            .unwrap_or_default();
+        let wanted = (id, path, source.tag.clone());
         let (ticket, cancel) = self.reference.load.start();
         self.reference.pending = Some(wanted);
-        self.core.reference_loader.submit(ReferenceJob {
+        self.core.reference_loader.submit(ReferenceJob::new(
             ticket,
-            path: source.path,
-            edit: source.edit,
+            source,
+            unchanged_stamp,
             cancel,
-            demosaic: self.core.session.demosaic,
-        });
+            self.core.session.demosaic,
+        ));
     }
     /// Develops the reference photo again even when its edit and file are as they
     /// were: what they resolve to changed, e.g. camera profiles were imported. It keeps
@@ -302,24 +375,21 @@ impl Editor {
     pub(in crate::app) fn reload_reference(&mut self) {
         if let Some(loaded) = &mut self.reference.loaded {
             loaded.tag.clear();
+            loaded.stamp = None;
         }
         self.reference.cancel_load();
         self.load_reference();
     }
-    /// The reference photo developed, or why not.
-    pub(in crate::app) fn reference_ready(
-        &mut self,
-        ticket: u64,
-        result: Result<Box<ReferenceImage>, String>,
-    ) {
+    /// The reference photo developed, unchanged, refused, or failed.
+    pub(in crate::app) fn reference_ready(&mut self, ticket: u64, outcome: ReferenceOutcome) {
         if ticket != self.reference.load.id() {
             return;
         }
-        let Some((photo, tag)) = self.reference.pending.clone() else {
+        let Some((photo, pending_path, tag)) = self.reference.pending.clone() else {
             return;
         };
-        match result {
-            Ok(developed) => {
+        match outcome {
+            ReferenceOutcome::Image(developed) => {
                 // Only the full decode counts as developed: after a half-size one
                 // alone (the full one failed), it is developed again when asked.
                 let full = developed.resolution == Resolution::Full;
@@ -327,22 +397,123 @@ impl Editor {
                     self.reference.load.finish(ticket);
                     self.reference.pending = None;
                 }
+                self.reference.rollback = None;
+                self.reference.error = None;
+                if let Some(library) = &mut self.core.library
+                    && let Some(entry) = library.photo(photo).cloned()
+                    && entry.path == pending_path
+                {
+                    if !library.is_available(&entry.path) {
+                        library.found(&entry.path);
+                    }
+                    library.record_refusal(&entry, true, None);
+                }
                 self.reference.loaded = Some(Loaded {
                     photo,
                     tag: if full { tag } else { String::new() },
+                    stamp: if full { developed.stamp } else { None },
                     image: developed.image,
                     recipe: developed.recipe,
                     full,
                 });
+                self.schedule_sides();
             }
-            Err(error) => {
+            ReferenceOutcome::Unchanged => {
                 self.reference.load.finish(ticket);
                 self.reference.pending = None;
+                self.reference.rollback = None;
+                self.reference.error = None;
+                if let Some(library) = &mut self.core.library
+                    && let Some(entry) = library.photo(photo).cloned()
+                    && entry.path == pending_path
+                {
+                    if !library.is_available(&entry.path) {
+                        library.found(&entry.path);
+                    }
+                    library.record_refusal(&entry, true, None);
+                }
+            }
+            ReferenceOutcome::Refused(refusal) => {
+                self.reference.load.finish(ticket);
+                self.reference.pending = None;
+                if let Some(library) = &mut self.core.library
+                    && let Some(entry) = library.photo(photo).cloned()
+                    && entry.path == pending_path
+                    && matches!(refusal, crate::app::library::Refusal::Unsupported { .. })
+                {
+                    library.record_refusal(&entry, true, Some(refusal.clone()));
+                }
+                let rollback = self
+                    .reference
+                    .rollback
+                    .take()
+                    .filter(|rb| rb.candidate == photo);
+                if let Some(rb) = rollback {
+                    self.restore_reference_rollback(rb, photo, &refusal);
+                    self.core.messages.warn(format!(
+                        "Can't be the reference photo: {}",
+                        refusal.detail()
+                    ));
+                } else {
+                    self.reference.error = Some(refusal.detail());
+                }
+            }
+            ReferenceOutcome::Failed(error) => {
+                self.reference.load.finish(ticket);
+                self.reference.pending = None;
+                self.reference.rollback = None;
                 self.core.messages.fail(format!("Reference photo: {error}"));
                 self.reference.error = Some(error);
+                self.schedule_sides();
             }
         }
-        self.schedule_sides();
+    }
+    /// Restores the prior reference state captured by [`Self::set_reference`]
+    /// when the newly chosen reference is refused off the UI thread.
+    fn restore_reference_rollback(
+        &mut self,
+        rb: SetRollback,
+        refused_photo: PhotoId,
+        refusal: &crate::app::library::Refusal,
+    ) {
+        let still_in_catalog = rb.photo.is_none_or(|prev| {
+            self.core
+                .library
+                .as_ref()
+                .is_some_and(|l| l.photo(prev).is_some())
+        });
+        if !still_in_catalog {
+            self.clear_reference();
+            if !rb.open {
+                self.close_reference_view();
+            }
+            return;
+        }
+        let same_photo = rb.photo == Some(refused_photo);
+        self.reference.photo = rb.photo;
+        if !same_photo {
+            self.reference.loaded = None;
+        }
+        self.reference.error = if same_photo && rb.open {
+            Some(refusal.detail())
+        } else {
+            rb.error
+        };
+        self.reference.zoom = rb.zoom;
+        self.reference.layout = rb.layout;
+        if !rb.open {
+            self.close_reference_view();
+            return;
+        }
+        self.reference.open = true;
+        if !same_photo
+            && self.reference.photo.is_some()
+            && self.core.document.catalog_photo != self.reference.photo
+        {
+            self.load_reference();
+        } else {
+            self.schedule_sides();
+        }
     }
     /// What the Reference panel shows: the reference as developed, or the photo being
     /// edited, live, when it is the reference.
@@ -379,6 +550,7 @@ impl Editor {
         self.reference.loaded = Some(Loaded {
             photo,
             tag: String::new(),
+            stamp: None,
             image,
             recipe,
             full: true,
@@ -402,6 +574,20 @@ impl Editor {
             .renderer
             .clear_pane(crate::app::worker::Pane::Reference);
         self.clear_reference_magnifier(false);
+    }
+    /// Drops any reference state naming a photo in `removed` (either the
+    /// current reference or a pending [`Self::set_reference`] rollback target),
+    /// whose catalog id a newly added photo or virtual copy may reuse.
+    pub(in crate::app) fn forget_reference_photos(&mut self, removed: &[PhotoId]) {
+        if self.reference.photo.is_some_and(|id| removed.contains(&id)) {
+            self.clear_reference();
+        } else if let Some(rb) = &mut self.reference.rollback
+            && rb.photo.is_some_and(|id| removed.contains(&id))
+        {
+            rb.photo = None;
+            rb.error = None;
+            rb.zoom = Zoom::default();
+        }
     }
     /// Out of Develop, on each frame another module is shown: the RGB readout
     /// stops, and a slider's Alt view ends with the photo rendered again, as the
@@ -851,7 +1037,7 @@ mod tests {
                 .rx
                 .recv_timeout(std::time::Duration::from_secs(60))
             {
-                Ok(Event::Reference { ticket, result }) => editor.reference_ready(ticket, result),
+                Ok(Event::Reference { ticket, outcome }) => editor.reference_ready(ticket, outcome),
                 Ok(_) => {}
                 Err(e) => panic!("{e}"),
             }
@@ -945,7 +1131,7 @@ mod tests {
         let stale = editor.reference.load.id();
         editor.develop_catalog_photo(other);
         assert!(!editor.reference.loading());
-        editor.reference_ready(stale, Err("stale".into()));
+        editor.reference_ready(stale, ReferenceOutcome::Failed("stale".into()));
         assert_eq!(editor.core.document.catalog_photo, Some(other));
         assert!(editor.preview.reference.texture.is_some());
         // Open now, it can't be offline; until it decodes, it shows as developed.
@@ -993,15 +1179,26 @@ mod tests {
             .path
             .clone();
         // Gone for a while, it says why and keeps its picture; back, it says nothing.
+        let before_away = editor.reference_side().unwrap().image;
         let away = path.with_extension("away");
         std::fs::rename(&path, &away)?;
         editor.load_reference();
+        assert!(
+            editor.reference.loading(),
+            "load_reference checks availability off the UI thread"
+        );
+        wait_for_reference(editor);
         assert!(editor.reference.error.is_some());
         assert!(editor.reference_side().is_some());
         std::fs::rename(&away, &path)?;
         editor.load_reference();
+        wait_for_reference(editor);
         assert_eq!(editor.reference.error, None);
         assert!(!editor.reference.loading());
+        assert!(
+            Arc::ptr_eq(&before_away, &editor.reference_side().unwrap().image),
+            "unchanged file back online reuses its loaded image without re-decoding"
+        );
         // What its edit resolves to changed (profiles imported): developed again.
         editor.reload_reference();
         assert!(editor.reference.loading());
@@ -1038,13 +1235,17 @@ mod tests {
         let image = editor.reference_side().unwrap().image;
         editor.reload_reference();
         let ticket = editor.reference.load.id();
-        let half = ReferenceImage {
+        let half = crate::app::worker::ReferenceImage {
             image,
             recipe: Recipe::default(),
             resolution: Resolution::Half,
+            stamp: None,
         };
-        editor.reference_ready(ticket, Ok(Box::new(half)));
-        editor.reference_ready(ticket, Err("full decode failed".into()));
+        editor.reference_ready(ticket, ReferenceOutcome::Image(Box::new(half)));
+        editor.reference_ready(
+            ticket,
+            ReferenceOutcome::Failed("full decode failed".into()),
+        );
         assert!(!editor.reference.loading());
         editor.load_reference();
         assert!(editor.reference.loading());
@@ -1151,9 +1352,421 @@ mod tests {
             .clone();
         std::fs::remove_file(path)?;
         editor.set_reference(other);
+        assert!(
+            editor.reference.loading(),
+            "set_reference checks file availability off the UI thread"
+        );
+        wait_for_reference(editor);
         assert_eq!(editor.reference.photo, None);
+        assert!(!editor.reference_view());
         assert_eq!(editor.view.compare, Compare::Off);
         assert!(editor.core.messages.line().contains("reference"));
+        Ok(())
+    }
+
+    #[test]
+    fn setting_a_cmyk_jpeg_reference_probes_off_the_ui_thread_and_rolls_back() -> anyhow::Result<()>
+    {
+        use image::ImageEncoder;
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let chart =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng");
+        std::fs::copy(&chart, photos.join("a.dng"))?;
+        let mut encoder =
+            image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(photos.join("cmyk.jpg"))?);
+        encoder.set_icc_profile(crate::app::worker::cmyk_profile())?;
+        encoder.write_image(&[10; 8 * 8 * 3], 8, 8, image::ExtendedColorType::Rgb8)?;
+        let catalog = dir.path().join("test.rawmakase");
+        let mut c = crate::catalog::Catalog::create(&catalog)?;
+        c.add_folder(&photos)?;
+        drop(c);
+        let ctx = egui::Context::default();
+        let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
+        let id = |name: &str| {
+            library
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.filename == name)
+                .unwrap()
+                .id
+        };
+        let (open, cmyk) = (id("a.dng"), id("cmyk.jpg"));
+        let mut editor = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        editor.set_library(library);
+        editor.core.document.catalog_photo = Some(open);
+        editor.core.document.opened_at(photos.join("a.dng"));
+        editor.view.viewport = eframe::egui::Vec2::new(200., 150.);
+
+        editor.set_reference(cmyk);
+        assert!(
+            editor.reference.loading(),
+            "set_reference must not synchronously probe raster headers on the UI thread"
+        );
+        wait_for_reference(&mut editor);
+        assert_eq!(editor.reference.photo, None);
+        assert!(!editor.reference_view());
+        assert!(editor.core.messages.line().contains("reference"));
+        assert!(editor.core.messages.line().contains("CMYK"));
+        let photo = editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .photo(cmyk)
+            .unwrap()
+            .clone();
+        assert!(
+            matches!(
+                editor
+                    .core
+                    .library
+                    .as_mut()
+                    .unwrap()
+                    .cached_develop_refusal(&photo),
+                Some(crate::app::library::Refusal::Unsupported { reason, .. })
+                    if reason == "CMYK"
+            ),
+            "refusal discovered on the reference worker populates the refusal cache"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn refused_set_reference_restores_previous_reference_and_supports_chained_rollback()
+    -> anyhow::Result<()> {
+        use image::ImageEncoder;
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let chart =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng");
+        for name in ["a.dng", "b.dng"] {
+            std::fs::copy(&chart, photos.join(name))?;
+        }
+        for name in ["cmyk1.jpg", "cmyk2.jpg"] {
+            let mut encoder =
+                image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(photos.join(name))?);
+            encoder.set_icc_profile(crate::app::worker::cmyk_profile())?;
+            encoder.write_image(&[10; 8 * 8 * 3], 8, 8, image::ExtendedColorType::Rgb8)?;
+        }
+        let catalog = dir.path().join("test.rawmakase");
+        let mut c = crate::catalog::Catalog::create(&catalog)?;
+        c.add_folder(&photos)?;
+        drop(c);
+        let ctx = egui::Context::default();
+        let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
+        let id = |name: &str| {
+            library
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.filename == name)
+                .unwrap()
+                .id
+        };
+        let (open, good, cmyk1, cmyk2) =
+            (id("a.dng"), id("b.dng"), id("cmyk1.jpg"), id("cmyk2.jpg"));
+        let mut editor = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        editor.set_library(library);
+        editor.core.document.catalog_photo = Some(open);
+        editor.core.document.opened_at(photos.join("a.dng"));
+        editor.view.viewport = eframe::egui::Vec2::new(200., 150.);
+
+        editor.set_reference(good);
+        wait_for_reference(&mut editor);
+        assert!(editor.reference_side().is_some());
+
+        // Switching to a refused photo restores `good` and reloads it cleanly.
+        editor.set_reference(cmyk1);
+        assert!(editor.reference.loading());
+        wait_for_reference(&mut editor);
+        assert!(editor.reference_view());
+        assert_eq!(editor.reference.photo, Some(good));
+        assert!(editor.reference_side().is_some());
+        assert!(editor.core.messages.line().contains("CMYK"));
+
+        // Chained switch (cmyk1 -> cmyk2) before cmyk1 finishes still rolls back to `good`.
+        editor.set_reference(cmyk1);
+        editor.set_reference(cmyk2);
+        wait_for_reference(&mut editor);
+        assert!(editor.reference_view());
+        assert_eq!(editor.reference.photo, Some(good));
+        assert!(editor.reference_side().is_some());
+
+        // Closing Reference View mid-check cancels the in-flight check (so a
+        // stale refusal is ignored) while keeping the rollback armed: when the
+        // panel reopens, the unchecked candidate is checked and rolled back to
+        // `good` with a warning rather than showing as a broken reference.
+        editor.set_reference(cmyk1);
+        let stale_ticket = editor.reference.load.id();
+        editor.close_reference_view();
+        assert!(!editor.reference_view());
+        assert!(!editor.reference.loading());
+        editor.reference_ready(
+            stale_ticket,
+            ReferenceOutcome::Refused(crate::app::library::Refusal::Offline),
+        );
+        assert!(!editor.reference_view());
+        editor.open_reference_view();
+        wait_for_reference(&mut editor);
+        assert!(editor.reference_view());
+        assert_eq!(
+            editor.reference.photo,
+            Some(good),
+            "reopening after closing mid-check must still roll back a refused candidate"
+        );
+        assert!(editor.reference_side().is_some());
+        assert_eq!(editor.reference.error, None);
+        assert!(editor.core.messages.line().contains("CMYK"));
+
+        // Leaving Develop mid-check and returning to Develop also keeps the
+        // rollback armed so the refused candidate rolls back to `good`.
+        editor.set_reference(cmyk1);
+        editor.core.module = crate::app::Module::Library;
+        editor.left_develop();
+        assert!(!editor.reference.loading());
+        editor.core.module = crate::app::Module::Develop;
+        editor.load_reference();
+        wait_for_reference(&mut editor);
+        assert!(editor.reference_view());
+        assert_eq!(
+            editor.reference.photo,
+            Some(good),
+            "returning to Develop after leaving mid-check must roll back a refused candidate"
+        );
+        assert!(editor.reference_side().is_some());
+        assert_eq!(editor.reference.error, None);
+        assert!(editor.core.messages.line().contains("CMYK"));
+
+        // Closing Reference View mid-check, then calling `set_reference` on
+        // another refused photo while closed, restores `good` and leaves
+        // Reference View closed (matching the state just before the second call).
+        editor.set_reference(cmyk1);
+        editor.close_reference_view();
+        assert!(!editor.reference_view());
+        editor.set_reference(cmyk2);
+        wait_for_reference(&mut editor);
+        assert!(
+            !editor.reference_view(),
+            "refused set_reference from a closed panel must leave Reference View closed"
+        );
+        assert_eq!(editor.reference.photo, Some(good));
+        assert!(editor.core.messages.line().contains("CMYK"));
+
+        // Removing a virtual copy that is held as a pending rollback target
+        // clears the rollback's photo so a new virtual copy reusing that id is
+        // never restored as the reference.
+        let copy = editor
+            .core
+            .library
+            .as_mut()
+            .unwrap()
+            .create_virtual_copy(good)?
+            .value;
+        editor.set_reference(copy);
+        wait_for_reference(&mut editor);
+        assert_eq!(editor.reference.photo, Some(copy));
+        editor.set_reference(cmyk1);
+        editor.close_reference_view();
+        editor.remove_virtual_copy(copy);
+        assert_eq!(
+            editor.reference.rollback.as_ref().and_then(|rb| rb.photo),
+            None,
+            "removing a rollback target must forget its id immediately"
+        );
+        editor.open_reference_view();
+        wait_for_reference(&mut editor);
+        assert_eq!(editor.reference.photo, None);
+
+        // Clicking an unverified candidate in Develop while its reference check
+        // is still running must not drop the rollback or commit the candidate.
+        editor.set_reference(good);
+        wait_for_reference(&mut editor);
+        editor.set_reference(cmyk1);
+        editor.develop_catalog_photo(cmyk1);
+        assert!(
+            editor.reference.loading(),
+            "reference check stays active until the candidate is verified"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while (editor.reference.loading() || editor.core.document.loading())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            editor.events(&ctx);
+        }
+        assert_eq!(editor.reference.photo, Some(good));
+        assert!(editor.reference_side().is_some());
+        assert_eq!(editor.core.document.catalog_photo, Some(open));
+
+        // Reverse order: starting a Develop load for `cmyk1` FIRST and then
+        // calling `set_reference(cmyk1)` while Develop is loading must still
+        // submit a reference check and roll back to `good`.
+        editor.develop_catalog_photo(cmyk1);
+        editor.set_reference(cmyk1);
+        assert!(
+            editor.reference.loading(),
+            "set_reference on an actively loading candidate must submit a reference check"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while (editor.reference.loading() || editor.core.document.loading())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            editor.events(&ctx);
+        }
+        assert_eq!(editor.reference.photo, Some(good));
+        assert!(editor.reference_side().is_some());
+
+        // Calling `set_reference` on an active document whose load failed must
+        // still verify the original and roll back to `good`.
+        editor.core.document.reset(Some(cmyk1));
+        editor.core.document.failed = Some("failed".into());
+        editor.set_reference(cmyk1);
+        assert!(editor.reference.loading());
+        wait_for_reference(&mut editor);
+        assert_eq!(editor.reference.photo, Some(good));
+        assert!(editor.reference_side().is_some());
+
+        // Calling `set_reference` on an active offline photo displayed from an
+        // editable preview must verify its original and roll back to `good`.
+        let copy_preview = editor.reference_side().unwrap().image;
+        std::fs::remove_file(photos.join("cmyk2.jpg"))?;
+        editor.core.document.reset(Some(cmyk2));
+        editor.core.document.from = crate::app::worker::OpenedFrom::EditablePreview(
+            crate::app::worker::EditablePreviewSource {
+                file: photos.join("preview.dng"),
+                original: crate::storage::Identity {
+                    size: 1,
+                    modified_ns: 1,
+                    prefix_hash: "0".into(),
+                },
+            },
+        );
+        editor.core.document.set_image(copy_preview);
+        editor.set_reference(cmyk2);
+        assert!(editor.reference.loading());
+        wait_for_reference(&mut editor);
+        assert_eq!(editor.reference.photo, Some(good));
+        assert!(editor.reference_side().is_some());
+
+        // Replacing a loaded RGB JPEG reference temporarily with a CMYK JPEG
+        // caches Unsupported; restoring the original RGB file (matching stamp ->
+        // Unchanged) must clear both the panel error and the cached refusal.
+        let rgb_path = photos.join("rgb.jpg");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([40, 80, 120])).save(&rgb_path)?;
+        let saved_rgb = dir.path().join("saved_rgb.jpg");
+        std::fs::rename(&rgb_path, &saved_rgb)?;
+        std::fs::rename(&saved_rgb, &rgb_path)?;
+        let cmyk_temp = dir.path().join("cmyk_temp.jpg");
+        {
+            let mut encoder =
+                image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(&cmyk_temp)?);
+            encoder.set_icc_profile(crate::app::worker::cmyk_profile())?;
+            encoder.write_image(&[10; 8 * 8 * 3], 8, 8, image::ExtendedColorType::Rgb8)?;
+        }
+        let rgb_id = {
+            let mut c = crate::catalog::Catalog::open(&catalog)?;
+            c.add_folder(&photos)?;
+            drop(c);
+            let reloaded = crate::app::library::Library::load(&catalog, ctx.clone())?;
+            let id = reloaded
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.filename == "rgb.jpg")
+                .unwrap()
+                .id;
+            editor.set_library(reloaded);
+            id
+        };
+        editor.set_reference(rgb_id);
+        wait_for_reference(&mut editor);
+        let rgb_img = editor.reference_side().unwrap().image;
+        // Swap RGB out for CMYK while keeping the original RGB file's stamp intact.
+        std::fs::rename(&rgb_path, &saved_rgb)?;
+        std::fs::rename(&cmyk_temp, &rgb_path)?;
+        editor.load_reference();
+        wait_for_reference(&mut editor);
+        assert!(editor.reference.error.is_some());
+        let rgb_entry = editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .photo(rgb_id)
+            .unwrap()
+            .clone();
+        assert!(
+            editor
+                .core
+                .library
+                .as_mut()
+                .unwrap()
+                .cached_develop_refusal(&rgb_entry)
+                .is_some()
+        );
+        // Restore original RGB file -> Unchanged must clear both error and cached refusal.
+        std::fs::remove_file(&rgb_path)?;
+        std::fs::rename(&saved_rgb, &rgb_path)?;
+        editor.load_reference();
+        wait_for_reference(&mut editor);
+        assert_eq!(editor.reference.error, None);
+        assert!(Arc::ptr_eq(
+            &rgb_img,
+            &editor.reference_side().unwrap().image
+        ));
+        assert_eq!(
+            editor
+                .core
+                .library
+                .as_mut()
+                .unwrap()
+                .cached_develop_refusal(&rgb_entry),
+            None,
+            "Unchanged outcome must clear a stale cached refusal"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn develop_source_reads_catalog_without_touching_photo_files() -> anyhow::Result<()> {
+        let mut fixture = fixture()?;
+        let other = fixture.other;
+        let editor = &mut fixture.editor;
+        let path = editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .photo(other)
+            .unwrap()
+            .path
+            .clone();
+        // `other` has a saved edit in the fixture. Removing its file must not
+        // prevent `develop_source` from returning the catalog inputs without I/O.
+        std::fs::remove_file(&path)?;
+        let source = editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .develop_source(other, editor.core.session.demosaic)
+            .expect("photo is still in catalog");
+        assert!(!source.tag.is_empty());
         Ok(())
     }
 
