@@ -390,7 +390,13 @@ pub(super) fn write(
     let edge = fit.long_edge_pixels(ppi);
     saved["long_edge"] = edge.into();
     if let Some(whole) = &later.whole {
-        saved["fit"] = whole.clone();
+        let mut whole = whole.clone();
+        if let Some(map) = whole.as_object_mut()
+            && map.contains_key("over_ppi")
+        {
+            map.insert("over_ppi".into(), ppi.clamp(1, 10_000).into());
+        }
+        saved["fit"] = whole;
         return Ok(());
     }
     if later.extra.is_empty() && *fit == Fit::long_edge(edge) {
@@ -850,5 +856,32 @@ mod saved_tests {
         assert_eq!(reloaded.fit.unit, SizeUnit::Pixels);
         assert_eq!(reloaded.fit.long_edge, 24_000.);
         assert!(reloaded.check_output().is_ok());
+    }
+
+    #[test]
+    fn changing_resolution_keeps_a_preserved_later_fit_with_over_ppi() {
+        let later = json!({
+            "mode": "Fill",
+            "unit": "Inches",
+            "over": 1600,
+            "over_ppi": 240
+        });
+        let mut s = read(json!({
+            "resize": true,
+            "ppi": 240,
+            "long_edge": 1600,
+            "fit": later
+        }));
+        assert!(s.later_fit.is_later());
+
+        // Changing Resolution in this release updates over_ppi on the preserved
+        // object so reloading still keeps and refuses the later-release mode.
+        s.ppi = 300;
+        let saved = s.to_value().unwrap();
+        assert_eq!(saved["fit"]["over_ppi"], 300);
+
+        let reloaded = read(saved);
+        assert!(reloaded.later_fit.is_later());
+        assert!(reloaded.check_output().is_err());
     }
 }

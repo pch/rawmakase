@@ -1368,30 +1368,43 @@ fn image_sizing_rows(
                     drag.range(min..=max).speed(0.05).max_decimals(decimals)
                 };
                 let response = named(ui.add(drag), name);
+                let edited_id = response.id.with("length-edited");
+                if response.gained_focus() {
+                    ui.data_mut(|d| d.insert_temp(edited_id, false));
+                }
+                let has_text_event = ui.input(|i| {
+                    i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut
+                        )
+                    })
+                });
+                if response.has_focus() && has_text_event {
+                    ui.data_mut(|d| d.insert_temp(edited_id, true));
+                }
                 // Leaving a focused DragValue without editing re-parses the rounded
                 // display text; ignore a blur whose parsed value matches the
-                // unchanged rounded display unless text was submitted in this frame
-                // via Enter (which surrenders focus without transferring it).
+                // unchanged rounded display unless text was edited during this focus
+                // session (including same-frame Enter submission, which surrenders
+                // focus without transferring it).
                 let formatted_value = format!("{:.decimals$}", *value)
                     .parse::<f64>()
                     .unwrap_or(*value)
                     .clamp(min, max);
                 let same_frame_text_submit = response.lost_focus()
                     && ui.memory(|m| m.focused().is_none())
-                    && ui.input(|i| {
-                        !i.pointer.any_pressed()
-                            && i.events.iter().any(|e| {
-                                matches!(
-                                    e,
-                                    egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut
-                                )
-                            })
-                    });
-                let unchanged_blur = response.lost_focus()
-                    && !same_frame_text_submit
-                    && (draft - formatted_value).abs() <= 1e-12;
+                    && ui.input(|i| !i.pointer.any_pressed())
+                    && has_text_event;
+                let edited = ui.data(|d| d.get_temp::<bool>(edited_id).unwrap_or(false))
+                    || same_frame_text_submit;
+                let unchanged_blur =
+                    response.lost_focus() && !edited && (draft - formatted_value).abs() <= 1e-12;
                 if response.dragged() || (response.changed() && !unchanged_blur) {
                     *value = draft;
+                }
+                if response.lost_focus() {
+                    ui.data_mut(|d| d.remove::<bool>(edited_id));
                 }
             }
             let tone = palette.tone(if s.resize {
@@ -1968,6 +1981,63 @@ mod tests {
         assert!(
             (s.fit.width - 1.23).abs() < 1e-9,
             "explicit edit matching rounded display must commit, got {}",
+            s.fit.width
+        );
+
+        // Typing the rounded display value ("1.23") over 1.2345 on one frame and
+        // tabbing out on a later frame must also commit 1.23.
+        s.fit.width = 1.2345;
+        run(&ctx, &mut s, egui::RawInput::default(), &mut width_rect);
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![egui::Event::Text("1.23".into())],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        assert!(
+            (s.fit.width - 1.23).abs() < 1e-9,
+            "separate-frame rounded edit followed by Tab must commit, got {}",
             s.fit.width
         );
     }
