@@ -1009,6 +1009,7 @@ impl Editor {
                     let moved = moved_files(library.session.photos(), &applied);
                     let catalog = library.session.catalog().location().clone();
                     self.move_preview_intents(&catalog, &moved);
+                    self.load_reference();
                     self.core.messages.fail(format!(
                         "Synchronized, but the catalog could not be opened again: {e}. It was read again."
                     ));

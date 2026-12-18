@@ -60,8 +60,8 @@ pub(in crate::app) struct ReferenceView {
     pub(in crate::app) zoom: Zoom,
     /// The reference as developed, once it is.
     loaded: Option<Loaded>,
-    /// The photo and edit being developed.
-    pending: Option<(PhotoId, String)>,
+    /// The photo, path and edit being developed.
+    pending: Option<(PhotoId, std::path::PathBuf, String)>,
     /// Prior reference state captured by [`Editor::set_reference`] so an
     /// off-UI-thread refusal restores the previous state cleanly.
     rollback: Option<SetRollback>,
@@ -341,7 +341,7 @@ impl Editor {
             .reference
             .pending
             .as_ref()
-            .is_some_and(|(p, tag)| *p == id && *tag == source.tag)
+            .is_some_and(|(p, _, tag)| *p == id && *tag == source.tag)
         {
             return;
         }
@@ -351,7 +351,14 @@ impl Editor {
             .as_ref()
             .filter(|l| l.photo == id && l.tag == source.tag && l.full)
             .map(|l| l.stamp);
-        let wanted = (id, source.tag.clone());
+        let path = self
+            .core
+            .library
+            .as_ref()
+            .and_then(|l| l.photo(id))
+            .map(|p| p.path.clone())
+            .unwrap_or_default();
+        let wanted = (id, path, source.tag.clone());
         let (ticket, cancel) = self.reference.load.start();
         self.reference.pending = Some(wanted);
         self.core.reference_loader.submit(ReferenceJob::new(
@@ -378,7 +385,7 @@ impl Editor {
         if ticket != self.reference.load.id() {
             return;
         }
-        let Some((photo, tag)) = self.reference.pending.clone() else {
+        let Some((photo, pending_path, tag)) = self.reference.pending.clone() else {
             return;
         };
         match outcome {
@@ -394,6 +401,7 @@ impl Editor {
                 self.reference.error = None;
                 if let Some(library) = &mut self.core.library
                     && let Some(entry) = library.photo(photo).cloned()
+                    && entry.path == pending_path
                 {
                     if !library.is_available(&entry.path) {
                         library.found(&entry.path);
@@ -417,9 +425,12 @@ impl Editor {
                 self.reference.error = None;
                 if let Some(library) = &mut self.core.library
                     && let Some(entry) = library.photo(photo).cloned()
-                    && !library.is_available(&entry.path)
+                    && entry.path == pending_path
                 {
-                    library.found(&entry.path);
+                    if !library.is_available(&entry.path) {
+                        library.found(&entry.path);
+                    }
+                    library.record_refusal(&entry, true, None);
                 }
             }
             ReferenceOutcome::Refused(refusal) => {
@@ -427,6 +438,7 @@ impl Editor {
                 self.reference.pending = None;
                 if let Some(library) = &mut self.core.library
                     && let Some(entry) = library.photo(photo).cloned()
+                    && entry.path == pending_path
                     && matches!(refusal, crate::app::library::Refusal::Unsupported { .. })
                 {
                     library.record_refusal(&entry, true, Some(refusal.clone()));
@@ -1650,6 +1662,83 @@ mod tests {
         wait_for_reference(&mut editor);
         assert_eq!(editor.reference.photo, Some(good));
         assert!(editor.reference_side().is_some());
+
+        // Replacing a loaded RGB JPEG reference temporarily with a CMYK JPEG
+        // caches Unsupported; restoring the original RGB file (matching stamp ->
+        // Unchanged) must clear both the panel error and the cached refusal.
+        let rgb_path = photos.join("rgb.jpg");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([40, 80, 120])).save(&rgb_path)?;
+        let saved_rgb = dir.path().join("saved_rgb.jpg");
+        std::fs::rename(&rgb_path, &saved_rgb)?;
+        std::fs::rename(&saved_rgb, &rgb_path)?;
+        let cmyk_temp = dir.path().join("cmyk_temp.jpg");
+        {
+            let mut encoder =
+                image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(&cmyk_temp)?);
+            encoder.set_icc_profile(crate::app::worker::cmyk_profile())?;
+            encoder.write_image(&[10; 8 * 8 * 3], 8, 8, image::ExtendedColorType::Rgb8)?;
+        }
+        let rgb_id = {
+            let mut c = crate::catalog::Catalog::open(&catalog)?;
+            c.add_folder(&photos)?;
+            drop(c);
+            let reloaded = crate::app::library::Library::load(&catalog, ctx.clone())?;
+            let id = reloaded
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.filename == "rgb.jpg")
+                .unwrap()
+                .id;
+            editor.set_library(reloaded);
+            id
+        };
+        editor.set_reference(rgb_id);
+        wait_for_reference(&mut editor);
+        let rgb_img = editor.reference_side().unwrap().image;
+        // Swap RGB out for CMYK while keeping the original RGB file's stamp intact.
+        std::fs::rename(&rgb_path, &saved_rgb)?;
+        std::fs::rename(&cmyk_temp, &rgb_path)?;
+        editor.load_reference();
+        wait_for_reference(&mut editor);
+        assert!(editor.reference.error.is_some());
+        let rgb_entry = editor
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .photo(rgb_id)
+            .unwrap()
+            .clone();
+        assert!(
+            editor
+                .core
+                .library
+                .as_mut()
+                .unwrap()
+                .cached_develop_refusal(&rgb_entry)
+                .is_some()
+        );
+        // Restore original RGB file -> Unchanged must clear both error and cached refusal.
+        std::fs::remove_file(&rgb_path)?;
+        std::fs::rename(&saved_rgb, &rgb_path)?;
+        editor.load_reference();
+        wait_for_reference(&mut editor);
+        assert_eq!(editor.reference.error, None);
+        assert!(Arc::ptr_eq(
+            &rgb_img,
+            &editor.reference_side().unwrap().image
+        ));
+        assert_eq!(
+            editor
+                .core
+                .library
+                .as_mut()
+                .unwrap()
+                .cached_develop_refusal(&rgb_entry),
+            None,
+            "Unchanged outcome must clear a stale cached refusal"
+        );
         Ok(())
     }
 
