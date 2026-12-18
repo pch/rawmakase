@@ -748,7 +748,9 @@ its scope ([Photo sources](overview.md#photo-sources)):
   one History step, "Negative", and the file is never changed. Three kinds
   of photo are left exactly as they are: one the catalog had already, one
   that came with an edit (a saved one, or a sidecar's settings), and one
-  whose starting edit already converts a negative. Without `negative` nothing
+  whose starting edit already converts a negative. One that another window
+  edits while it is being converted keeps that edit, and the batch's summary
+  names it. Without `negative` nothing
   is converted, as before. Any other value is refused `invalid_request`, and
   nothing is added.
 
