@@ -1,6 +1,7 @@
 //! The Library filter bar's test of an entry. It follows Lightroom's
-//! Attribute filter (any combination of flags, a rating compared with ≥, ≤
-//! or =, any set of color labels, masters or virtual copies), its Metadata
+//! Attribute filter (any combination of flags, edited or unedited photos, a
+//! rating compared with ≥, ≤ or =, any set of color labels, masters or
+//! virtual copies), its Metadata
 //! filter (any of each column's chosen values, every column chosen in) and the
 //! search.
 use super::{Attribute, Entry};
@@ -70,11 +71,22 @@ pub enum Kind {
     Copies,
 }
 
+/// Edited photos, unedited ones or both, as Lightroom's Edit attribute:
+/// edited is having a saved edit ([`super::EditFacts::adjusted`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EditStatus {
+    #[default]
+    All,
+    Edited,
+    Unedited,
+}
+
 /// What the filter bar has set, borrowed from it, as one test of an entry.
 #[derive(Clone, Copy, Debug)]
 pub struct Bar<'a> {
     /// The flags shown (1 picked, 0 unflagged, -1 rejected); none is every flag.
     pub flags: &'a BTreeSet<i32>,
+    pub edit: EditStatus,
     /// The rating limit and how it is compared; None is every rating.
     pub rating: Option<(RatingOp, i32)>,
     /// The labels shown; none is every label.
@@ -92,6 +104,11 @@ impl Bar<'_> {
     pub fn shows(&self, entry: &Entry<'_>, except: Option<Attribute>) -> bool {
         let one = |attribute: Attribute| attribute.values(entry).into_iter().next();
         (self.flags.is_empty() || self.flags.contains(&entry.flag))
+            && match self.edit {
+                EditStatus::All => true,
+                EditStatus::Edited => entry.edit.adjusted,
+                EditStatus::Unedited => !entry.edit.adjusted,
+            }
             && self
                 .rating
                 .is_none_or(|(op, limit)| op.holds(entry.rating, limit))

@@ -899,6 +899,8 @@ pub struct LibraryLayout {
     /// Color names, "none" for no label and "other" for any other.
     pub labels: Vec<String>,
     pub kind: String,
+    /// "all", "edited" or "unedited".
+    pub edit: String,
     /// Cmd+L turned the filter bar off.
     pub filters_off: bool,
     /// Show Photos in Subfolders turned off.

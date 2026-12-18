@@ -60,6 +60,12 @@ impl<
             self.filter();
             self.scroll_to_active = true;
         }
+        // Photos edited since the Library was last drawn, in Develop or by a
+        // batch, leave or join the view filtered by Edit.
+        if self.read_edits() {
+            self.filter();
+            self.scroll_to_active = true;
+        }
         // Compare settles its pair, so the strip highlights the photo it shows.
         if self.compare_open() {
             if self.keep_compared_shown().is_some() {

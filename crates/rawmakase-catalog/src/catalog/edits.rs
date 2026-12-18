@@ -160,6 +160,24 @@ impl Catalog {
     ) -> Result<Option<SavedEdit>> {
         self.edit_record(id)?.saved(original)
     }
+    /// Whether each of `ids` has a saved edit, RAWmakase's or Lightroom's, as
+    /// [`super::Photo::edited`] reads it; false for a photo no longer there.
+    pub fn edited(&self, ids: &[PhotoId]) -> Result<Vec<bool>> {
+        self.db.snapshot(|s| {
+            ids.iter()
+                .map(|id| {
+                    s.read_optional::<bool>(
+                        sql!(
+                            "SELECT recipe IS NOT NULL OR length(COALESCE(lightroom_develop,''))>0
+                             FROM photos WHERE id=?"
+                        ),
+                        &[id],
+                    )
+                    .map(Option::unwrap_or_default)
+                })
+                .collect()
+        })
+    }
     /// When each edited photo was last edited, as "YYYY-MM-DD HH:MM:SS"
     /// UTC: in RAWmakase, or else in Lightroom, whose history counts seconds
     /// from 2001.

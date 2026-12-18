@@ -8,7 +8,7 @@ use crate::catalog::sort::stacked;
 use crate::catalog::{Photo, PhotoId};
 use crate::catalog_session::entry;
 use crate::collection_rules::Bar;
-pub use crate::collection_rules::{Kind, Label, RatingOp};
+pub use crate::collection_rules::{EditStatus, Kind, Label, RatingOp};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -25,6 +25,8 @@ pub struct Filters {
     pub query: String,
     /// The flags shown (1 picked, 0 unflagged, -1 rejected); none is every flag.
     pub flags: BTreeSet<i32>,
+    /// Edited photos, unedited ones or both.
+    pub edit: EditStatus,
     /// The rating compared with `rating_op`; None is every rating.
     pub rating: Option<i32>,
     pub rating_op: RatingOp,
@@ -50,6 +52,7 @@ impl Default for Filters {
             members: HashSet::new(),
             query: String::new(),
             flags: BTreeSet::new(),
+            edit: EditStatus::All,
             rating: None,
             rating_op: RatingOp::default(),
             labels: BTreeSet::new(),
@@ -172,6 +175,7 @@ impl Filters {
     fn bar<'a>(&'a self, query: &'a str) -> Bar<'a> {
         Bar {
             flags: &self.flags,
+            edit: self.edit,
             rating: self.rating.map(|limit| (self.rating_op, limit)),
             labels: &self.labels,
             kind: self.kind,
@@ -183,6 +187,7 @@ impl Filters {
     pub fn bar_set(&self) -> bool {
         !self.query.is_empty()
             || !self.flags.is_empty()
+            || self.edit != EditStatus::All
             || self.rating.is_some()
             || !self.labels.is_empty()
             || self.kind != Kind::All
@@ -192,6 +197,7 @@ impl Filters {
     pub fn clear_bar(&mut self) {
         self.query.clear();
         self.flags.clear();
+        self.edit = EditStatus::All;
         self.rating = None;
         self.rating_op = RatingOp::default();
         self.labels.clear();

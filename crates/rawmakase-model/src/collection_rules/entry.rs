@@ -51,6 +51,7 @@ pub struct Entry<'a> {
     pub gps: Option<bool>,
     /// The local date its edit was last saved; None when it has none.
     pub edited: Option<Date>,
+    /// The filter bar sets `adjusted` alone, for its Edit attribute.
     pub edit: EditFacts,
 }
 

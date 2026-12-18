@@ -1,11 +1,11 @@
 //! The filter bar above the grid: search, then Lightroom's Attribute
-//! filter. Flags and labels toggle in any combination, the rating is
-//! compared with the operator chosen from its menu, and Kind picks masters
-//! or virtual copies. Metadata picks cameras, lenses, shooting settings,
+//! filter. Flags and labels toggle in any combination, Edit picks edited or
+//! unedited photos, the rating is compared with the operator chosen from its
+//! menu, and Kind picks masters or virtual copies. Metadata picks cameras, lenses, shooting settings,
 //! file types and keywords, from buttons in the bar or the strip under it
 //! (`metadata_bar.rs`), as Lightroom's Metadata filter does. Cmd+L turns the bar off and on; changing
 //! it turns it on.
-use super::filter::{Kind, Label, RatingOp, toggle};
+use super::filter::{EditStatus, Kind, Label, RatingOp, toggle};
 use super::grid::filter_caption;
 use super::metadata_bar::bar_button;
 use crate::app::library::photo_metadata::{LABELS, flag_icon, label_color};
@@ -46,6 +46,8 @@ impl<
                     changed |= ui.horizontal(|ui| self.search_field(ui, compact)).inner;
                     ui.add_space(space::L);
                     changed |= ui.horizontal(|ui| self.flag_filter(ui, compact)).inner;
+                    ui.add_space(space::L);
+                    changed |= ui.horizontal(|ui| self.edit_filter(ui, compact)).inner;
                     ui.add_space(space::L);
                     changed |= ui.horizontal(|ui| self.rating_filter(ui, compact)).inner;
                     ui.add_space(space::L);
@@ -219,6 +221,38 @@ impl<
             }
             if response.on_hover_text(name).clicked() {
                 toggle(&mut self.filters.labels, label);
+                changed = true;
+            }
+        }
+        self.turn_on(changed)
+    }
+    /// Lightroom's Edit attribute: photos with a saved edit, or without one.
+    /// The two toggle each other off; clicking the one on shows both.
+    fn edit_filter(&mut self, ui: &mut egui::Ui, compact: bool) -> bool {
+        use crate::app::ui::icons::{self, Icon};
+        let palette = theme::palette(ui.ctx());
+        if !compact {
+            ui.label(filter_caption(&palette, "Edit"));
+        }
+        let mut changed = false;
+        for (status, name) in [
+            (EditStatus::Edited, "Edited"),
+            (EditStatus::Unedited, "Unedited"),
+        ] {
+            let on = self.filters.edit == status;
+            let (rect, response) = toggle_cell(ui, 22., on);
+            let tint = palette.tone(if on { Tone::BRIGHT } else { Tone::SOFT });
+            icons::paint_at(ui.painter(), Icon::Edit, rect.center(), 13., tint);
+            if status == EditStatus::Unedited {
+                // Struck through, as Rejected's flag is.
+                let half = egui::vec2(6., -6.);
+                ui.painter().line_segment(
+                    [rect.center() - half, rect.center() + half],
+                    egui::Stroke::new(1.5, tint),
+                );
+            }
+            if response.on_hover_text(name).clicked() {
+                self.filters.edit = if on { EditStatus::All } else { status };
                 changed = true;
             }
         }

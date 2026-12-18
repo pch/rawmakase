@@ -21,6 +21,9 @@ pub struct Photo {
     /// The keywords themselves, by id.
     pub keyword_ids: Vec<i64>,
     pub has_lightroom_edits: bool,
+    /// It has a saved edit, RAWmakase's or Lightroom's: what Has Adjustments
+    /// and the filter bar's Edited count.
+    pub edited: bool,
 }
 impl Photo {
     /// The capture time as Lightroom shows it, "29/06/2016 18:24:27.000";

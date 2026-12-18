@@ -22,7 +22,7 @@ pub mod lua;
 mod rules;
 
 pub use attribute::{Attribute, Facets, PhotoFacets};
-pub use bar::{Bar, Kind, LABELS, Label, RatingOp};
+pub use bar::{Bar, EditStatus, Kind, LABELS, Label, RatingOp};
 pub use entry::{EditFacts, Entry};
 pub use eval::{CRITERIA, Clock, Date, Matcher, NOTE, Unsupported, criteria_name};
 pub use rules::{

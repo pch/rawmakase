@@ -263,7 +263,12 @@ impl Editor {
         let result = saved.as_ref().map(|_| ()).map_err(Clone::clone);
         self.core.document.edit.finish_save(edit.ticket, result);
         match saved {
-            Ok(p) => self.saved_to(&p),
+            Ok(p) => {
+                if let Some(l) = &mut self.core.library {
+                    l.note_edited(&[to.photo]);
+                }
+                self.saved_to(&p)
+            }
             Err(e) => {
                 self.core
                     .messages

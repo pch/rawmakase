@@ -5,7 +5,7 @@
 //! renaming one in the interface keeps what was saved.
 use super::cell::Style;
 use super::facets::Attribute;
-use super::filter::{Kind, Label, RatingOp};
+use super::filter::{EditStatus, Kind, Label, RatingOp};
 use super::sort::Sort;
 use super::views::View;
 use crate::app::preferences::session::LibraryLayout;
@@ -90,6 +90,16 @@ impl Keyed for Kind {
         }
     }
 }
+impl Keyed for EditStatus {
+    const ALL: &'static [Self] = &[Self::All, Self::Edited, Self::Unedited];
+    fn key(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Edited => "edited",
+            Self::Unedited => "unedited",
+        }
+    }
+}
 fn label_key(label: &Label) -> String {
     match label {
         Label::Color(name) => name.clone(),
@@ -133,6 +143,7 @@ impl<
         filters.rating_op = RatingOp::from_key(&layout.rating_op);
         filters.labels = layout.labels.iter().map(|l| label_from_key(l)).collect();
         filters.kind = Kind::from_key(&layout.kind);
+        filters.edit = EditStatus::from_key(&layout.edit);
         filters.enabled = !layout.filters_off;
         // An attribute this version doesn't know is left out.
         filters.metadata = layout
@@ -196,6 +207,7 @@ impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target 
             rating_op: filters.rating_op.key().into(),
             labels: filters.labels.iter().map(label_key).collect(),
             kind: filters.kind.key().into(),
+            edit: filters.edit.key().into(),
             filters_off: !filters.enabled,
             subfolders_hidden: !self.subfolders_shown,
             metadata: filters

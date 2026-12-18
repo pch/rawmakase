@@ -17,6 +17,10 @@ pub fn entry<'a>(p: &'a Photo, facets: Option<&'a PhotoFacets>) -> Entry<'a> {
         captured: &p.captured,
         keywords: &p.keywords,
         facets: facets.and_then(|f| facets_of(f, p)),
+        edit: crate::collection_rules::EditFacts {
+            adjusted: p.edited,
+            ..Default::default()
+        },
         ..Entry::default()
     }
 }
