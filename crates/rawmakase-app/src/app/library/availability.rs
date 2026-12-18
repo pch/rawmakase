@@ -348,7 +348,7 @@ impl Availability {
 
     /// Takes updates from the running check (or waits for it to finish).
     /// Returns whether the final answer arrived, so the caller can filter again.
-    pub fn poll(&mut self, wait: bool, photos: &[Photo]) -> bool {
+    pub(crate) fn poll(&mut self, wait: bool, photos: &[Photo]) -> bool {
         let Some(scan) = &mut self.checking else {
             return false;
         };

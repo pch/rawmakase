@@ -143,7 +143,7 @@ pub fn start(source: Source, events: Sender<Event>, wake: crate::app::shell::hos
 /// The scan itself: `listed` is given the photo files found, in path
 /// order, before any is read; `sent` is given what was found, in that
 /// order, as it is read. `None` once cancelled.
-pub fn scan(
+fn scan(
     source: &Source,
     listed: impl FnOnce(&[PathBuf]),
     mut sent: impl FnMut(Vec<Found>),
@@ -371,7 +371,7 @@ fn walk(
 /// Reads the photo file at `path` for the import: its identity and its
 /// companions' before and after what `reader` reads (its sidecar's title or
 /// rating among it), read again once if any of them changed meanwhile.
-pub fn read_photo(path: &Path, reader: &FileReader) -> Found {
+fn read_photo(path: &Path, reader: &FileReader) -> Found {
     let unreadable = |why: String| Found::Unreadable {
         path: path.to_path_buf(),
         why,
