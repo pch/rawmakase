@@ -531,6 +531,10 @@ static DEVELOP: &[Row] = &[
         "Previous / next photo",
     ),
     row(
+        &[Text("Shift+Left / Shift+Right / Shift+click")],
+        "Extend the selection in the filmstrip, for Sync",
+    ),
+    row(
         &[Keys(&b::DEVELOP_SELECT_ALL)],
         "Select all in the filmstrip, for Sync",
     ),

@@ -186,6 +186,10 @@ pub(super) const DEVELOP: &[Shortcut] = &[
     ("drag / scroll", "Pan when zoomed in"),
     ("Shift+Z", "Magnifier over the photo; wheel: magnification"),
     ("Left / Right", "Previous / next photo"),
+    (
+        "Shift+Left / Shift+Right / Shift+click",
+        "Extend the selection in the filmstrip, for Sync",
+    ),
     ("Cmd+A", "Select all in the filmstrip, for Sync"),
     ("Cmd+D", "Select none in the filmstrip"),
     (

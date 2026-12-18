@@ -2396,10 +2396,11 @@ impl Editor {
                     });
             }
             if transfer.is_none() && !crate::app::ui::range_bar::has_focus(ctx) {
-                if self.keys(ctx).take(&b::NEXT).is_some() {
-                    self.navigate(1);
-                } else if self.keys(ctx).take(&b::PREVIOUS).is_some() {
-                    self.navigate(-1);
+                use crate::app::shell::keymap::Mods;
+                if let Some(mods) = self.keys(ctx).take(&b::NEXT) {
+                    self.navigate_selecting(1, mods.contains(Mods::SHIFT));
+                } else if let Some(mods) = self.keys(ctx).take(&b::PREVIOUS) {
+                    self.navigate_selecting(-1, mods.contains(Mods::SHIFT));
                 }
             }
             // As in Lightroom, Y: Before/After left and right; Option+Y top

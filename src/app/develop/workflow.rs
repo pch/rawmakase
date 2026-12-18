@@ -797,6 +797,86 @@ impl Editor {
     fn fills_navigator(&self) -> bool {
         !self.view.zoom.on || self.preview.navigator.is_none()
     }
+    /// Left or Right in Develop: with `extend` (Shift) the filmstrip's selection
+    /// runs from its anchor to the photo opened, as Shift+click does.
+    /// A step that opens nothing leaves the selection as it was.
+    pub(in crate::app) fn navigate_selecting(&mut self, delta: isize, extend: bool) {
+        let from = self.core.document.catalog_photo;
+        let Some(before) = self
+            .core
+            .library
+            .as_ref()
+            .filter(|_| extend)
+            .map(|l| l.selection.clone())
+        else {
+            return self.navigate(delta);
+        };
+        let Some(anchor) = before.anchor.or(before.active).or(from) else {
+            return self.navigate(delta);
+        };
+        // A step pressed while the last one loads goes back as far as it does,
+        // while the selection is still the one the last one made.
+        let chained = self
+            .pending_step
+            .as_ref()
+            .filter(|s| Some(s.current) == from && s.load_id == self.core.document.load_id())
+            .and_then(|s| self.shift_kept(s.shift.clone()))
+            .map(|s| s.before);
+        self.navigate(delta);
+        let Some(open) = self
+            .core
+            .document
+            .catalog_photo
+            .filter(|&id| Some(id) != from)
+        else {
+            // Reopening the photo at the end made it the anchor.
+            if let Some(library) = &mut self.core.library {
+                library.selection = before;
+            }
+            return;
+        };
+        let shift = self.shift_to(anchor, chained.unwrap_or(before), open);
+        // A refused photo moves the step on or back; the range follows it there.
+        if let Some(step) = &mut self.pending_step
+            && step.current == open
+        {
+            step.shift = shift;
+        }
+    }
+    /// Selects the shown photos from `anchor` to `id`: the Shift step that
+    /// made it, from the selection `before` it.
+    pub(in crate::app) fn shift_to(
+        &mut self,
+        anchor: PhotoId,
+        before: rawmakase_app::app::library::selection_state::Selection,
+        id: PhotoId,
+    ) -> Option<crate::app::ShiftStep> {
+        let library = self.core.library.as_mut()?;
+        library.select_range(anchor, id);
+        Some(crate::app::ShiftStep {
+            anchor,
+            before,
+            after: library.selection.clone(),
+        })
+    }
+    /// `shift` while the selection is still the one it made; None once
+    /// something else chose the photos meanwhile (Cmd+A, a click, a key in the
+    /// grid).
+    pub(in crate::app) fn shift_kept(
+        &self,
+        shift: Option<crate::app::ShiftStep>,
+    ) -> Option<crate::app::ShiftStep> {
+        let library = self.core.library.as_ref()?;
+        shift.filter(|s| library.selection == s.after)
+    }
+    /// Puts back the selection from before `shift`, the step going back.
+    pub(in crate::app) fn shift_back(&mut self, shift: Option<crate::app::ShiftStep>) {
+        if let Some(shift) = shift
+            && let Some(library) = &mut self.core.library
+        {
+            library.selection = shift.before;
+        }
+    }
     pub(in crate::app) fn navigate(&mut self, delta: isize) {
         let step = delta as i32;
         if let Some(id) = self.core.document.catalog_photo
@@ -833,6 +913,7 @@ impl Editor {
                     current: next,
                     load_id: self.core.document.load_id(),
                     first_refusal: None,
+                    shift: None,
                 });
             }
         }

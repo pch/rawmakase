@@ -141,6 +141,21 @@ pub(in crate::app) struct PendingStep {
     pub(in crate::app) current: crate::catalog::PhotoId,
     pub(in crate::app) load_id: u64,
     pub(in crate::app) first_refusal: Option<(String, crate::app::library::Refusal)>,
+    /// A Shift step's change to the selection, followed to the photo the step
+    /// settles on.
+    pub(in crate::app) shift: Option<ShiftStep>,
+}
+/// What a Shift step in Develop did to the selection, so that a refused photo
+/// moves the range on, or the step going back puts the selection back.
+#[derive(Clone)]
+pub(in crate::app) struct ShiftStep {
+    /// Where the range starts.
+    pub(in crate::app) anchor: crate::catalog::PhotoId,
+    /// The selection before the step.
+    pub(in crate::app) before: rawmakase_app::app::library::selection_state::Selection,
+    /// The selection the step made: while it is still the selection, nothing
+    /// else has chosen the photos since.
+    pub(in crate::app) after: rawmakase_app::app::library::selection_state::Selection,
 }
 /// Immediate-mode `egui` frame bookkeeping: records which Develop views and
 /// panels actually rendered during `Editor::draw` so hidden views trigger

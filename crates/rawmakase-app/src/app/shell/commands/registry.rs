@@ -504,14 +504,15 @@ pub mod bindings {
         GRID_FIRST = b("first_photo", Grid, &[d(&[Key::Home], NONE)]).variant(SHIFT);
         GRID_LAST = b("last_photo", Grid, &[d(&[Key::End], NONE)]).variant(SHIFT);
 
+        // Shift extends the selection, as in the grid.
         LOUPE_PREVIOUS = b("previous", Loupe, &[
             d(&[Key::ArrowLeft, Key::ArrowUp], NONE).off_card(),
-        ]);
+        ]).variant(SHIFT);
         LOUPE_NEXT = b("next", Loupe, &[
             d(&[Key::ArrowRight, Key::ArrowDown], NONE).off_card(),
-        ]);
-        LOUPE_FIRST = b("first_photo", Loupe, &[d(&[Key::Home], NONE).off_card()]);
-        LOUPE_LAST = b("last_photo", Loupe, &[d(&[Key::End], NONE).off_card()]);
+        ]).variant(SHIFT);
+        LOUPE_FIRST = b("first_photo", Loupe, &[d(&[Key::Home], NONE).off_card()]).variant(SHIFT);
+        LOUPE_LAST = b("last_photo", Loupe, &[d(&[Key::End], NONE).off_card()]).variant(SHIFT);
         LOUPE_CLOSE = b("close_view", Loupe, &[d(&[Key::Escape], NONE)]);
         LOUPE_DELETE = b("delete", Loupe, &[d(DELETE_KEYS, NONE).once_per_press().off_card()]);
         LOUPE_REMOVE_FROM_CATALOG = b("remove_from_catalog", Loupe, &[
@@ -719,8 +720,9 @@ pub mod bindings {
             d(&[Key::ArrowRight], CMD_ALT_SHIFT),
         ]);
         SWAP_BEFORE_AFTER = b("before_after:swap", Develop, &[d(&[Key::ArrowUp], CMD_ALT_SHIFT)]);
-        NEXT = b("next", Develop, &[d(&[Key::ArrowRight], NONE)]);
-        PREVIOUS = b("previous", Develop, &[d(&[Key::ArrowLeft], NONE)]);
+        // Shift extends the filmstrip's selection.
+        NEXT = b("next", Develop, &[d(&[Key::ArrowRight], NONE)]).variant(SHIFT);
+        PREVIOUS = b("previous", Develop, &[d(&[Key::ArrowLeft], NONE)]).variant(SHIFT);
         BEFORE_AFTER_LEFT_RIGHT = b("before_after:left_right", Develop, &[
             d(&[Key::Y], NONE).once_per_press(),
         ]);
