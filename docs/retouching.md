@@ -240,11 +240,43 @@ A plane compressed in one strip (LZW, Deflate) is read with room for compression
 grows it, up to half again the plane's size. That bit alone isn't
 infrared (TIFF uses it for masks), nor a fourth sample, an alpha channel, any grey
 page, or a page of another size, which is never resampled onto the colour: those
-files open as the RGB photos they are, without the section. A DNG's or a RAW's
-infrared isn't read. The plane never changes the colour: the RGB decodes sample for
-sample as it does without it. The header-only metadata Library Sync and Auto Sync read
-(`raster::metadata`) says whether a file has the page from its tags alone, as
-opening it does, without reading the page.
+files open as the RGB photos they are, without the section. The plane never changes
+the colour: the RGB decodes sample for sample as it does without it. The header-only
+metadata Library Sync and Auto Sync read (`raster::metadata`) says whether a file has
+the page from its tags alone, without reading the page. Opening the file reads it: a
+page whose tags fit but whose samples are damaged counts in the header's metadata and
+opens without a plane, so without the section.
+
+RAWmakase Scanner's DNGs too (`rawmakase_raw`'s `container::dng`, attached by
+`raw::Raw::develop`). Such a scan is a DNG whose first directory holds the raw image,
+16-bit integer LinearRaw RGB, with `Software` exactly `RAWmakase Scanner`, and which
+has one more directory, chained after it (not among its SubIFDs), marked in all three of these ways:
+`NewSubfileType` 0x80000000 (2147483648, a private value: bit 2, SilverFast's mark, is
+a transparency mask's in a DNG, which other readers would lay over the picture),
+`ImageDescription` exactly `Infrared`, and `Software` exactly `RAWmakase Scanner`.
+That page holds one 16-bit unsigned sample a pixel, BlackIsZero (0 is no infrared
+through the film), at exactly the raw image's `ImageWidth` and `ImageLength`, in
+strips or tiles, uncompressed with no predictor, or Deflate with none or horizontal
+differencing, its rows and columns not interleaved. A tile holds no more samples than the image, or 2^20 for a small scan's
+padded tiles: a tile is decoded whole, so a larger one would cost a small file the
+memory of a huge one.
+A marked page that doesn't fit (another size, depth, photometric interpretation or
+storage), two marked pages, a monochrome or floating-point scan, or any page of a DNG
+another program wrote (SilverFast's among them, whose DNG infrared isn't known) is no
+plane, and the DNG opens as it always has. A transparency mask is never taken for
+infrared. A page whose strips or tiles hold fewer samples than their rows (a
+truncated file) isn't read either: the zeros that would fill them in mean no infrared,
+which is dust. The header-only metadata says such a file has a plane, from its tags
+alone, while opening it full size, which reads the page, says it has none and
+develops it without: a scan listed with the plane whose Dust Removal section is
+missing has a page that couldn't be read.
+The plane covers what develops: of a scan with an `ActiveArea`, the samples inside it.
+A scan over 100 megapixels develops at half size wherever a RAW's reduced decode is
+taken (Develop's draft, the Library's stored previews and Loupe, the CLI's fast
+render), and that image has no plane, since none is resampled: there its dust shows,
+while Develop's full-size image and an export heal it. The decode cache keeps
+pixels alone, so a scan with a plane is neither stored in it nor read from it, and is
+not decoded ahead of time. Its header says it has the page, as a TIFF's tags do.
 
 **What is saved.** Only the switch and the sensitivity, as `infrared_dust` at the
 recipe's top level, omitted at its default (off, 50), without a new schema version:
@@ -344,7 +376,7 @@ peaked at 825 MB (550 MB off) for a full-size CLI export. Reduced copies (the
 pyramid, Auto's and the tiles') hold no plane; a copy at the photo's own size
 shares the one plane. The plane is read whenever such a file opens, the switch on or
 off. The CLI's server mode reserves 24 bytes a pixel more for a job whose recipe
-turns the switch on for a rendered file (`memory::INFRARED_DUST_BYTES_PER_PIXEL`: the
+turns the switch on (`memory::INFRARED_DUST_BYTES_PER_PIXEL`: the
 plane, the healed copy and the mask's working planes).
 
 **Limits.**

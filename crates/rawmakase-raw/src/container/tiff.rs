@@ -9,6 +9,9 @@ use std::io::Cursor;
 /// An image file directory.
 pub(crate) struct Ifd {
     pub entries: BTreeMap<u16, Entry>,
+    /// Whether it was found through another directory (its SubIFDs, EXIF, a
+    /// private one), not in the file's chain.
+    pub nested: bool,
 }
 
 impl Ifd {
@@ -123,7 +126,10 @@ impl<'a> TiffFile<'a> {
     /// a maker note's or a private one.
     pub(crate) fn ifd_at(&self, offset: u64) -> Option<Ifd> {
         let mut t = Tiff::headless(Cursor::new(self.bytes.data), 0, self.little());
-        t.ifd(offset).map(|entries| Ifd { entries })
+        t.ifd(offset).map(|entries| Ifd {
+            entries,
+            nested: true,
+        })
     }
     /// A maker note whose offsets count from `base` in `file`, in `order`:
     /// it has no directories of its own (`ifds` is empty); read them with
@@ -329,7 +335,10 @@ fn follow(file: &[u8], base: u64) -> Option<Followed<'_>> {
             .bytes(next + 2 + count * 12, 4)
             .map(|b| u64::from(t.u32(&b)))
             .unwrap_or(0);
-        let ifd = Ifd { entries };
+        let ifd = Ifd {
+            entries,
+            nested: false,
+        };
         let subs = ifd.entries.get(&330).and_then(|e| t.offsets(e));
         ifds.push(ifd);
         for sub in subs.into_iter().flatten() {
@@ -341,7 +350,12 @@ fn follow(file: &[u8], base: u64) -> Option<Followed<'_>> {
         .first()
         .and_then(|i| i.entries.get(&34665))
         .and_then(|e| t.offset(e));
-    let exif = exif_at.and_then(|at| t.ifd(at).map(|entries| Ifd { entries }));
+    let exif = exif_at.and_then(|at| {
+        t.ifd(at).map(|entries| Ifd {
+            entries,
+            nested: true,
+        })
+    });
     seen.extend(exif_at);
     Some(Followed {
         t,
@@ -406,7 +420,10 @@ fn walk(
     }
     seen.push(at);
     let Some(entries) = t.ifd(at) else { return };
-    let ifd = Ifd { entries };
+    let ifd = Ifd {
+        entries,
+        nested: true,
+    };
     let subs = ifd.entries.get(&330).and_then(|e| t.offsets(e));
     ifds.push(ifd);
     for sub in subs.into_iter().flatten() {

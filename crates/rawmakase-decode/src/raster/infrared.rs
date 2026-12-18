@@ -4,7 +4,9 @@
 //! BlackIsZero samples the colour page's size, marked with `NewSubfileType`'s
 //! transparency-mask bit (4). That bit alone doesn't mean infrared (TIFF uses it for
 //! masks), nor does a fourth sample or any grey page; the file must also name
-//! SilverFast as its `Software`. A DNG's or a fourth sample's infrared isn't read.
+//! SilverFast as its `Software`. A fourth sample's infrared isn't read. A DNG is a
+//! RAW, not read here: RAWmakase Scanner's marks its infrared page as its own
+//! (the RAW decoders read it), which `raw::Raw::develop` attaches.
 //!
 //! Only a colour page of 16-bit integer RGB without HDR light, as SilverFast's HDRi
 //! scans are, is given its plane ([`may_have`]): an HDR file's light renders without
