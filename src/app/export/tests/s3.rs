@@ -179,6 +179,39 @@ fn targets_are_listed_by_their_names() {
     ]);
     let labels: std::collections::BTreeSet<_> = shown.iter().map(|(_, l)| l).collect();
     assert_eq!(labels.len(), 3, "{shown:?}");
+    // Nor one typed as the label another is given.
+    let shown = named(&[("name-4", "Client (S3 target 1) [bucket]")]);
+    let labels: std::collections::BTreeSet<_> = shown.iter().map(|(_, l)| l).collect();
+    assert_eq!(labels.len(), 4, "{shown:?}");
+}
+
+/// An export to a program still starting waits for its `hello`. Renamed
+/// meanwhile, its target may be another's: it isn't sent.
+#[test]
+fn a_target_renamed_while_its_program_starts_gets_nothing() -> anyhow::Result<()> {
+    let (dir, mut e, ids, ctx) = editor()?;
+    let (endpoint, keys) = bucket();
+    let data = dir.path().join("data");
+    set_up(&mut e, &data, &endpoint, Arc::new(MemoryStore::default()));
+    until(&mut e, "the key", secret_set);
+    let mut chosen = settings(&dir.path().join("out"));
+    chosen.send_to = Some(BUCKET.into());
+    let scope = e.export_scope_of(vec![ids[0]]).expect("a photo");
+    export(&mut e, scope, chosen)?;
+    let host = &mut e.core.extensions;
+    let starting = host
+        .get(S3)
+        .and_then(|x| x.run.as_ref())
+        .is_some_and(|r| !r.ready());
+    assert!(starting, "the export.begin waits for the program");
+    host.set_setting(S3, "name", "Someone else".into()).unwrap();
+    wait(&mut e, &ctx);
+    let why = "it was renamed Someone else while the export waited";
+    until(&mut e, "the refusal", |e| {
+        e.core.messages.has_entry_with(why)
+    });
+    assert_eq!(*keys.lock().unwrap(), Vec::<String>::new());
+    Ok(())
 }
 
 /// An export waiting its turn isn't sent once its target is another's: the
