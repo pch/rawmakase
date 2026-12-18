@@ -995,3 +995,109 @@ fn discarding_one_failed_photo_retires_only_its_save_banner() -> anyhow::Result<
     );
     Ok(())
 }
+
+/// Two photos in different folders sharing the same file name (`IMG_0001.RAF`):
+/// discarding one photo's failed save must keep the other photo's failure
+/// banner visible until that second photo is resolved too.
+#[test]
+fn discarding_one_same_named_photo_keeps_the_other_photos_save_banner() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let card1 = dir.path().join("card1");
+    let card2 = dir.path().join("card2");
+    std::fs::create_dir_all(&card1)?;
+    std::fs::create_dir_all(&card2)?;
+    let p1 = card1.join("IMG_0001.RAF");
+    let p2 = card2.join("IMG_0001.RAF");
+    let p3 = card2.join("other.RAF");
+    std::fs::write(&p1, b"card1 raw bytes")?;
+    std::fs::write(&p2, b"card2 raw bytes")?;
+    std::fs::write(&p3, b"other raw bytes")?;
+    let cat_path = dir.path().join("test.rawmakase");
+    let mut cat = crate::catalog::Catalog::create(&cat_path)?;
+    cat.add_folder(&card1)?;
+    cat.add_folder(&card2)?;
+    drop(cat);
+
+    let ctx = egui::Context::default();
+    let lib = crate::app::library::Library::load(&cat_path, ctx.clone())?;
+    let a = lib
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.path == p1)
+        .unwrap()
+        .id;
+    let b = lib
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.path == p2)
+        .unwrap()
+        .id;
+    let c = lib
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.path == p3)
+        .unwrap()
+        .id;
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    editor.set_library(lib);
+    editor.core.module = Module::Develop;
+
+    editor.core.document.catalog_photo = Some(a);
+    editor.core.document.opened_at(p1.clone());
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.3;
+    editor.commit_edit(before, None);
+    std::fs::remove_file(&p1)?;
+    editor.develop_catalog_photo(b);
+
+    editor.core.document.opened_at(p2.clone());
+    let before_b = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.4;
+    editor.commit_edit(before_b, None);
+    std::fs::remove_file(&p2)?;
+    editor.develop_catalog_photo(c);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.autosave.busy() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.autosave(&ctx);
+    }
+    assert!(editor.core.has_unsaved_autosave_for(a));
+    assert!(editor.core.has_unsaved_autosave_for(b));
+    assert!(
+        editor
+            .core
+            .messages
+            .has_entry_with("Edits not saved for IMG_0001.RAF:")
+    );
+
+    // Discarding card1/IMG_0001.RAF must NOT hide card2/IMG_0001.RAF's banner.
+    editor.core.discard_autosave_for(a);
+    assert!(!editor.core.has_unsaved_autosave_for(a));
+    assert!(editor.core.has_unsaved_autosave_for(b));
+    assert!(
+        editor
+            .core
+            .messages
+            .has_entry_with("Edits not saved for IMG_0001.RAF:"),
+        "discarding one photo must not hide another same-named photo's failure banner"
+    );
+
+    // Once card2/IMG_0001.RAF is also discarded, the banner clears.
+    editor.core.discard_autosave_for(b);
+    assert!(
+        !editor
+            .core
+            .messages
+            .has_entry_with("Edits not saved for IMG_0001.RAF:")
+    );
+    Ok(())
+}

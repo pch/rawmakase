@@ -178,6 +178,15 @@ impl AppCore {
             .map(|(job, error)| (Arc::clone(job), error.map(str::to_owned)))
     }
 
+    fn retire_save_banner(&mut self, banner: Option<String>) {
+        if let Some(banner) = banner
+            && !self.autosave.has_failed_banner(&banner)
+        {
+            self.messages
+                .settle_matching(Topic::Save, |text| text == banner);
+        }
+    }
+
     /// Abandons any in-flight autosaves and removes any failed-retained autosave
     /// for `photo` in the open catalog (when reopening adopts a retained failure,
     /// when the file on disk was replaced, or when the photo was removed),
@@ -189,11 +198,8 @@ impl AppCore {
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
         {
-            if let Some(raw) = self.autosave.discard_for(&catalog, photo) {
-                let prefix = format!("Edits not saved for {}:", file_label(&raw));
-                self.messages
-                    .settle_matching(Topic::Save, |text| text.starts_with(&prefix));
-            }
+            let banner = self.autosave.discard_for(&catalog, photo);
+            self.retire_save_banner(banner);
             if !self.autosave.has_failed() && !self.document.edit.save_state().needs_save() {
                 self.messages.settle(Topic::Save);
             }
@@ -252,11 +258,17 @@ impl AppCore {
         if reloaded {
             let now = self.now();
             let library = self.library.as_ref().expect("checked above");
-            self.autosave.reconcile_catalog(
+            let removed_banners = self.autosave.reconcile_catalog(
                 &location,
                 |id| library.photo(id).map(|p| p.path.clone()),
                 now,
             );
+            for banner in removed_banners {
+                self.retire_save_banner(Some(banner));
+            }
+            if !self.autosave.has_failed() && !self.document.edit.save_state().needs_save() {
+                self.messages.settle(Topic::Save);
+            }
             if let Some(due) = self.autosave.next_failed_due_in(&location, now) {
                 self.schedule_after(due + Duration::from_millis(10));
             } else if self.autosave.has_failed() {
@@ -310,16 +322,21 @@ impl AppCore {
                 );
             match saved {
                 Ok(()) => {
+                    self.retire_save_banner(Some(entry.banner));
                     self.settled_autosaves.push((location.clone(), to.photo));
                 }
                 Err(error) => {
                     let error = error.to_string();
                     let name = file_label(&to.raw);
-                    self.messages
-                        .fail_on(Topic::Save, format!("Edits not saved for {name}: {error}"));
+                    let banner = format!("Edits not saved for {name}: {error}");
+                    if entry.banner != banner {
+                        self.retire_save_banner(Some(entry.banner));
+                    }
+                    self.messages.fail_on(Topic::Save, banner.clone());
                     self.autosave.record_failed(
                         entry.job,
                         error,
+                        banner,
                         entry.attempts.saturating_add(1),
                         now,
                     );
@@ -337,40 +354,56 @@ impl AppCore {
         }
     }
 
-    /// Re-submits every failed save retained for departed photos in the open
-    /// catalog onto the background autosave worker (used by bounded close/exit
-    /// flushes). Returns `false` if any failed save could not be submitted or
-    /// belongs to another catalog.
-    pub(crate) fn submit_all_failed_autosaves(&mut self) -> bool {
+    /// Re-submits failed saves retained for departed photos in the open
+    /// catalog onto the background autosave worker, skipping photos already in
+    /// `already_retried` and recording each newly submitted photo there (used
+    /// by bounded close/exit flushes). Returns `(all_submitted_ok, submitted_any)`.
+    pub(crate) fn submit_failed_autosaves_except(
+        &mut self,
+        already_retried: &mut std::collections::HashSet<(CatalogLocation, PhotoId)>,
+    ) -> (bool, bool) {
         if !self.autosave.has_failed() {
-            return true;
+            return (true, false);
         }
         let Some(location) = self
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
         else {
-            return false;
+            return (false, false);
         };
-        let failed = self.autosave.take_all_failed(&location);
+        let failed = self.autosave.take_failed_matching(&location, |id| {
+            !already_retried.contains(&(location.clone(), id))
+        });
         let now = self.now();
         let mut all_submitted = true;
+        let mut submitted_any = false;
         for entry in failed {
+            let key = (location.clone(), entry.job.to.photo);
             let attempts = entry.attempts;
             let error = entry.error;
+            let banner = entry.banner;
             let submitted = self
                 .autosave
-                .submit_retry(entry.job, attempts, &self.wake)
+                .submit_retry(entry.job, attempts, banner.clone(), &self.wake)
                 .or_else(|job| {
                     self.poll_autosave_core();
-                    self.autosave.submit_retry(job, attempts, &self.wake)
+                    self.autosave
+                        .submit_retry(job, attempts, banner.clone(), &self.wake)
                 });
-            if let Err(job) = submitted {
-                self.autosave.record_failed(job, error, attempts, now);
-                all_submitted = false;
+            match submitted {
+                Ok(()) => {
+                    already_retried.insert(key);
+                    submitted_any = true;
+                }
+                Err(job) => {
+                    self.autosave
+                        .record_failed(job, error, banner, attempts, now);
+                    all_submitted = false;
+                }
             }
         }
-        all_submitted && !self.autosave.has_failed()
+        (all_submitted, submitted_any)
     }
 
     /// Accepts a completed background autosave and updates catalog/edit state.
@@ -380,6 +413,7 @@ impl AppCore {
             completion,
             attempts,
             abandoned,
+            banner: prior_banner,
         } = finished;
         // Whether or not the document still takes the result, the catalog may
         // have the edit.
@@ -402,14 +436,17 @@ impl AppCore {
         if accepted_by_open_doc {
             match saved {
                 Ok(location) => {
-                    self.autosave.clear_failed(&job.to.catalog, job.to.photo);
+                    let cleared = self.autosave.clear_failed(&job.to.catalog, job.to.photo);
+                    self.retire_save_banner(prior_banner.or(cleared));
                     if !self.autosave.has_failed() {
                         self.saved_to_core(&location);
                     }
                 }
-                Err(error) => self
-                    .messages
-                    .fail_on(Topic::Save, format!("Edits not saved: {error}")),
+                Err(error) => {
+                    self.retire_save_banner(prior_banner);
+                    self.messages
+                        .fail_on(Topic::Save, format!("Edits not saved: {error}"));
+                }
             }
         } else {
             // Only treat the open document as owning this photo once its edit
@@ -425,7 +462,8 @@ impl AppCore {
             if !still_pending {
                 match saved {
                     Ok(location) => {
-                        self.autosave.clear_failed(&job.to.catalog, job.to.photo);
+                        let cleared = self.autosave.clear_failed(&job.to.catalog, job.to.photo);
+                        self.retire_save_banner(prior_banner.or(cleared));
                         if !self.autosave.has_failed()
                             && !self.document.edit.save_state().needs_save()
                         {
@@ -434,11 +472,15 @@ impl AppCore {
                     }
                     Err(error) if !is_open_photo => {
                         let name = file_label(&job.to.raw);
-                        self.messages
-                            .fail_on(Topic::Save, format!("Edits not saved for {name}: {error}"));
+                        let banner = format!("Edits not saved for {name}: {error}");
+                        if prior_banner.as_deref() != Some(banner.as_str()) {
+                            self.retire_save_banner(prior_banner);
+                        }
+                        self.messages.fail_on(Topic::Save, banner.clone());
                         self.autosave.record_failed(
                             Arc::clone(&job),
                             error,
+                            banner,
                             attempts.saturating_add(1),
                             self.now(),
                         );
@@ -499,15 +541,18 @@ impl AppCore {
                 for failed in self.autosave.take_due_failed(&catalog, now) {
                     let attempts = failed.attempts;
                     let error = failed.error;
+                    let banner = failed.banner;
                     let submitted = self
                         .autosave
-                        .submit_retry(failed.job, attempts, &self.wake)
+                        .submit_retry(failed.job, attempts, banner.clone(), &self.wake)
                         .or_else(|job| {
                             self.poll_autosave_core();
-                            self.autosave.submit_retry(job, attempts, &self.wake)
+                            self.autosave
+                                .submit_retry(job, attempts, banner.clone(), &self.wake)
                         });
                     if let Err(job) = submitted {
-                        self.autosave.record_failed(job, error, attempts, now);
+                        self.autosave
+                            .record_failed(job, error, banner, attempts, now);
                     }
                 }
             }

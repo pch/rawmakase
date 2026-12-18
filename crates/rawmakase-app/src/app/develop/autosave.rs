@@ -72,6 +72,7 @@ pub(crate) struct Finished {
     pub(crate) completion: Completion,
     pub(crate) attempts: u32,
     pub(crate) abandoned: bool,
+    pub(crate) banner: Option<String>,
 }
 
 /// A background save for a photo no longer open in Develop that failed and is
@@ -79,6 +80,7 @@ pub(crate) struct Finished {
 pub(crate) struct FailedSave {
     pub(crate) job: Arc<Job>,
     pub(crate) error: String,
+    pub(crate) banner: String,
     pub(crate) retry_after: Instant,
     pub(crate) attempts: u32,
 }
@@ -110,6 +112,7 @@ struct InFlight {
     job: Arc<Job>,
     attempts: u32,
     abandoned: bool,
+    banner: Option<String>,
 }
 
 /// The saver thread's two ends, held while it runs.
@@ -167,26 +170,35 @@ impl Autosave {
     /// Queues `job` for background saving in FIFO order, or hands it back if
     /// the saver thread cannot accept it.
     pub(crate) fn submit(&mut self, job: Job, wake: &Wake) -> Result<(), Box<Job>> {
-        self.submit_inner(Arc::new(job), 0, wake).map_err(|arc| {
-            Box::new(
-                Arc::try_unwrap(arc)
-                    .ok()
-                    .expect("a failed send holds the sole reference to its job"),
-            )
-        })
+        self.submit_inner(Arc::new(job), 0, None, wake)
+            .map_err(|arc| {
+                Box::new(
+                    Arc::try_unwrap(arc)
+                        .ok()
+                        .expect("a failed send holds the sole reference to its job"),
+                )
+            })
     }
 
-    /// Re-queues a previously failed `job` with its prior `attempts` count.
+    /// Re-queues a previously failed `job` with its prior `attempts` count and
+    /// active Save banner text.
     pub(crate) fn submit_retry(
         &mut self,
         job: Arc<Job>,
         attempts: u32,
+        banner: String,
         wake: &Wake,
     ) -> Result<(), Arc<Job>> {
-        self.submit_inner(job, attempts, wake)
+        self.submit_inner(job, attempts, Some(banner), wake)
     }
 
-    fn submit_inner(&mut self, job: Arc<Job>, attempts: u32, wake: &Wake) -> Result<(), Arc<Job>> {
+    fn submit_inner(
+        &mut self,
+        job: Arc<Job>,
+        attempts: u32,
+        banner: Option<String>,
+        wake: &Wake,
+    ) -> Result<(), Arc<Job>> {
         if matches!(self.saver, Saver::Stopped) {
             if !self.in_flight.is_empty() {
                 // Entries from a lost worker remain; the caller must drain
@@ -220,11 +232,15 @@ impl Autosave {
             }
             return Err(job);
         }
-        self.failed.remove(&(job.to.catalog.clone(), job.to.photo));
+        let prior_banner = self
+            .failed
+            .remove(&(job.to.catalog.clone(), job.to.photo))
+            .map(|failed| failed.banner);
         self.in_flight.push_back(InFlight {
             job,
             attempts,
             abandoned: false,
+            banner: banner.or(prior_banner),
         });
         Ok(())
     }
@@ -295,6 +311,7 @@ impl Autosave {
         &mut self,
         job: Arc<Job>,
         error: String,
+        banner: String,
         attempts: u32,
         now: Instant,
     ) {
@@ -305,40 +322,60 @@ impl Autosave {
             FailedSave {
                 job,
                 error,
+                banner,
                 retry_after: now + delay,
                 attempts,
             },
         );
     }
 
-    /// Removes any failed save retained for `(catalog, photo)`.
-    pub(crate) fn clear_failed(&mut self, catalog: &CatalogLocation, photo: PhotoId) {
-        self.failed.remove(&(catalog.clone(), photo));
+    /// Removes any failed save retained for `(catalog, photo)`, returning its
+    /// posted Save banner text if one was recorded.
+    pub(crate) fn clear_failed(
+        &mut self,
+        catalog: &CatalogLocation,
+        photo: PhotoId,
+    ) -> Option<String> {
+        self.failed
+            .remove(&(catalog.clone(), photo))
+            .map(|failed| failed.banner)
+    }
+
+    /// Whether any remaining failed save (or non-abandoned retry in flight)
+    /// still owns `banner`.
+    pub(crate) fn has_failed_banner(&self, banner: &str) -> bool {
+        self.failed.values().any(|failed| failed.banner == banner)
+            || self
+                .in_flight
+                .iter()
+                .any(|entry| !entry.abandoned && entry.banner.as_deref() == Some(banner))
     }
 
     /// Abandons any in-flight saves and removes any failed save retained for
-    /// `(catalog, photo)`, returning the discarded job's RAW path (if any) so
-    /// callers can retire its photo-specific save-failure banner. Abandoned
-    /// in-flight entries stay in the queue so channel framing remains aligned,
-    /// but no longer block or report results.
+    /// `(catalog, photo)`, returning the discarded photo's posted Save banner
+    /// text (if any) so callers can retire it cleanly. Abandoned in-flight
+    /// entries stay in the queue so channel framing remains aligned, but no
+    /// longer block or report results.
     pub(crate) fn discard_for(
         &mut self,
         catalog: &CatalogLocation,
         photo: PhotoId,
-    ) -> Option<PathBuf> {
-        let mut raw = self
+    ) -> Option<String> {
+        let mut banner = self
             .failed
             .remove(&(catalog.clone(), photo))
-            .map(|failed| failed.job.to.raw.clone());
+            .map(|failed| failed.banner);
         for entry in &mut self.in_flight {
             if entry.job.to.catalog == *catalog && entry.job.to.photo == photo {
-                if raw.is_none() {
-                    raw = Some(entry.job.to.raw.clone());
+                if banner.is_none() {
+                    banner = entry.banner.take();
+                } else {
+                    entry.banner = None;
                 }
                 entry.abandoned = true;
             }
         }
-        raw
+        banner
     }
 
     /// Takes failed saves in `catalog` whose retry delay has elapsed at `now`
@@ -365,10 +402,20 @@ impl Autosave {
 
     /// Takes every failed save retained for `catalog`, sorted by photo id.
     pub(crate) fn take_all_failed(&mut self, catalog: &CatalogLocation) -> Vec<FailedSave> {
+        self.take_failed_matching(catalog, |_| true)
+    }
+
+    /// Takes failed saves retained for `catalog` whose photo matches `include`,
+    /// sorted by photo id.
+    pub(crate) fn take_failed_matching(
+        &mut self,
+        catalog: &CatalogLocation,
+        mut include: impl FnMut(PhotoId) -> bool,
+    ) -> Vec<FailedSave> {
         let mut keys: Vec<(CatalogLocation, PhotoId)> = self
             .failed
             .keys()
-            .filter(|(cat, _)| cat == catalog)
+            .filter(|(cat, photo)| cat == catalog && include(*photo))
             .cloned()
             .collect();
         keys.sort_by_key(|(_, photo)| photo.0);
@@ -392,25 +439,28 @@ impl Autosave {
     }
 
     /// Reconciles failed-retained saves for `catalog` after a catalog reload
-    /// (Relink or Folder Sync): drops entries whose photo was removed, and
-    /// updates `to.raw` (resetting retry backoff to `now`) for moved photos so
-    /// they save at their new path immediately.
+    /// (Relink or Folder Sync): drops entries whose photo was removed (returning
+    /// their Save banners), and updates `to.raw` (resetting retry backoff to
+    /// `now`) for moved photos so they save at their new path immediately.
     pub(crate) fn reconcile_catalog(
         &mut self,
         catalog: &CatalogLocation,
         mut path_of: impl FnMut(PhotoId) -> Option<PathBuf>,
         now: Instant,
-    ) {
+    ) -> Vec<String> {
         let keys: Vec<(CatalogLocation, PhotoId)> = self
             .failed
             .keys()
             .filter(|(cat, _)| cat == catalog)
             .cloned()
             .collect();
+        let mut removed_banners = Vec::new();
         for key in keys {
             match path_of(key.1) {
                 None => {
-                    self.failed.remove(&key);
+                    if let Some(failed) = self.failed.remove(&key) {
+                        removed_banners.push(failed.banner);
+                    }
                 }
                 Some(new_path) => {
                     if let Some(entry) = self.failed.get_mut(&key)
@@ -424,6 +474,7 @@ impl Autosave {
                 }
             }
         }
+        removed_banners
     }
 
     /// Drops failed saves and abandons any still-in-flight saves belonging to
@@ -500,6 +551,7 @@ impl Autosave {
             completion,
             attempts: entry.attempts,
             abandoned: entry.abandoned,
+            banner: entry.banner,
         })
     }
 }
@@ -563,6 +615,20 @@ impl Autosave {
                 std::thread::sleep(Duration::from_secs(60));
                 Ok(job.to.catalog.clone())
             })),
+            ..Self::default()
+        }
+    }
+
+    /// An autosave that runs a custom writer closure, for unit tests.
+    #[cfg(test)]
+    pub(crate) fn with_writer(
+        f: impl Fn(&mut Option<Catalog>, &Job) -> anyhow::Result<CatalogLocation>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self {
+            write: Writer::Custom(Arc::new(f)),
             ..Self::default()
         }
     }
@@ -717,11 +783,13 @@ mod tests {
                     job: Arc::new(job(PhotoId(1))),
                     attempts: 0,
                     abandoned: false,
+                    banner: None,
                 },
                 InFlight {
                     job: Arc::new(job(PhotoId(2))),
                     attempts: 0,
                     abandoned: false,
+                    banner: None,
                 },
             ]),
             failed: HashMap::new(),
@@ -763,6 +831,7 @@ mod tests {
                 job: Arc::new(job(PhotoId(1))),
                 attempts: 0,
                 abandoned: false,
+                banner: None,
             }]),
             failed: HashMap::new(),
             write: Writer::Live,
@@ -789,11 +858,13 @@ mod tests {
                     job: Arc::new(job(PhotoId(1))),
                     attempts: 0,
                     abandoned: false,
+                    banner: None,
                 },
                 InFlight {
                     job: Arc::new(job(PhotoId(2))),
                     attempts: 0,
                     abandoned: true,
+                    banner: None,
                 },
             ]),
             failed: HashMap::new(),

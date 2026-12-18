@@ -1911,4 +1911,110 @@ mod tests {
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
         Ok(())
     }
+
+    #[test]
+    fn flush_dirty_edit_by_retries_first_time_departed_failure_without_retrying_prior_failure()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let a_path = photos.join("a.ARW");
+        let b_path = photos.join("b.ARW");
+        let c_path = photos.join("c.ARW");
+        std::fs::write(&a_path, b"synthetic raw a")?;
+        std::fs::write(&b_path, b"synthetic raw b")?;
+        std::fs::write(&c_path, b"synthetic raw c")?;
+        let catalog_path = dir.path().join("flush_retry.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+
+        let start = Instant::now();
+        let (mut core, _wakes) = headless_core(start);
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let lib = core.install_ready_catalog(ready);
+        core.replace_library_core(lib);
+        let (a, b, c) = {
+            let lib = core.library.as_ref().unwrap();
+            let a = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == a_path)
+                .unwrap()
+                .id;
+            let b = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == b_path)
+                .unwrap()
+                .id;
+            let c = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == c_path)
+                .unwrap()
+                .id;
+            (a, b, c)
+        };
+
+        // Writer: A always fails; B fails on its first call then succeeds.
+        let a_calls = Arc::new(AtomicUsize::new(0));
+        let b_calls = Arc::new(AtomicUsize::new(0));
+        let a_calls_w = a_calls.clone();
+        let b_calls_w = b_calls.clone();
+        core.autosave = crate::app::develop::autosave::Autosave::with_writer(move |_cat, job| {
+            if job.to.photo == a {
+                a_calls_w.fetch_add(1, Ordering::SeqCst);
+                anyhow::bail!("permanent failure on a");
+            }
+            if job.to.photo == b {
+                let n = b_calls_w.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    anyhow::bail!("transient failure on b");
+                }
+            }
+            Ok(job.to.catalog.clone())
+        });
+
+        // 1. Fail A first and let it settle into `failed`.
+        core.document.catalog_photo = Some(a);
+        core.document.opened_at(a_path);
+        core.document.edit.setup_mut().exposure = 0.2;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+        core.document.open(Some(b));
+        core.drain_autosave_blocking();
+        assert_eq!(a_calls.load(Ordering::SeqCst), 1);
+        assert!(core.has_unsaved_autosave_for(a));
+
+        // 2. Enqueue B so B is in flight while A is already retained-failed,
+        //    switch document to C, and call `flush_dirty_edit_by`.
+        core.document.catalog_photo = Some(b);
+        core.document.opened_at(b_path);
+        core.document.edit.setup_mut().exposure = 0.5;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+        core.document.open(Some(c));
+
+        let flushed = core.flush_dirty_edit_by(Instant::now() + Duration::from_secs(5));
+        // Overall flush returns Failed because A always fails,
+        // but A was retried only ONCE (total calls = 2: initial + 1 flush retry),
+        // and B's first-time failure during drain WAS retried once and succeeded!
+        assert_eq!(flushed, crate::app::work_core::Flushed::Failed);
+        assert_eq!(
+            a_calls.load(Ordering::SeqCst),
+            2,
+            "A must not be double-retried"
+        );
+        assert_eq!(
+            b_calls.load(Ordering::SeqCst),
+            2,
+            "B must be retried once after first failure"
+        );
+        assert!(core.has_unsaved_autosave_for(a));
+        assert!(!core.has_unsaved_autosave_for(b));
+        Ok(())
+    }
 }

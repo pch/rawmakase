@@ -433,9 +433,8 @@ impl AppCore {
         if !self.enqueue_open_save() {
             return Flushed::Failed;
         }
-        let had_initial_failed = self.autosave.has_failed();
-        let mut failed_submitted = self.submit_all_failed_autosaves();
-        let mut retried_departed = had_initial_failed;
+        let mut retried_departed = std::collections::HashSet::new();
+        let (mut failed_submitted, _) = self.submit_failed_autosaves_except(&mut retried_departed);
         loop {
             while self.autosave.busy() {
                 match self.autosave.wait_until(until) {
@@ -454,11 +453,12 @@ impl AppCore {
                     }
                     resubmitted = true;
                 }
-                if self.autosave.has_failed() && !retried_departed && failed_submitted {
-                    retried_departed = true;
-                    if !self.submit_all_failed_autosaves() {
+                if self.autosave.has_failed() && failed_submitted {
+                    let (ok, any) = self.submit_failed_autosaves_except(&mut retried_departed);
+                    if !ok {
                         failed_submitted = false;
-                    } else {
+                    }
+                    if any {
                         resubmitted = true;
                     }
                 }
