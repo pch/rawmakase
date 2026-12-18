@@ -220,17 +220,9 @@ impl Db {
     ) -> Result<(Self, rusqlite::InterruptHandle)> {
         let CatalogLocation::File(path) = location;
         let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        ensure!(
-            db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == APPLICATION_ID,
-            "Not a RAWmakase catalog"
-        );
-        ensure!(
-            opens(
-                db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-                NEWEST
-            ),
-            "Unsupported RAWmakase catalog version; file left unchanged"
-        );
+        // Configure busy_timeout and progress_handler before header pragmas so
+        // a concurrent writer's commit fsync does not fail opening with
+        // immediate SQLITE_BUSY, and cancellation still aborts header reads.
         db.busy_timeout(Duration::from_secs(5))?;
         // A read over many photos runs more distinct statements than the
         // default cache keeps, which then prepares them again for each photo.
@@ -244,6 +236,17 @@ impl Db {
             let progress_flag = Arc::clone(flag);
             db.progress_handler(1000, Some(move || progress_flag.load(Ordering::Relaxed)))?;
         }
+        ensure!(
+            db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == APPLICATION_ID,
+            "Not a RAWmakase catalog"
+        );
+        ensure!(
+            opens(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+                NEWEST
+            ),
+            "Unsupported RAWmakase catalog version; file left unchanged"
+        );
         let interrupt = db.get_interrupt_handle();
         Ok((
             Self {

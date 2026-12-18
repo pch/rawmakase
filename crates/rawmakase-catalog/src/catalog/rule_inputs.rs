@@ -131,8 +131,9 @@ fn assemble_rule_texts(
 }
 
 /// Resolves one photo's [`EditFacts`] from its stored RAWmakase or Lightroom
-/// edit columns.
-fn edit_facts_from_row(db: &impl Reads, e: &EditRow) -> EditFacts {
+/// edit columns. Genuine unreadable recipes fall back to `adjusted = true`,
+/// while read cancellation propagates as [`rawmakase_cancel::Cancelled`].
+fn edit_facts_from_row(db: &super::db::Db, e: &EditRow) -> Result<EditFacts> {
     let mut facts = EditFacts {
         adjusted: true,
         ..EditFacts::default()
@@ -141,9 +142,14 @@ fn edit_facts_from_row(db: &impl Reads, e: &EditRow) -> EditFacts {
         // The stored form names its profile and calibration, which only a read
         // through the catalog's assets resolves.
         let source = super::recipe_assets::ReadsSource(db);
-        if let Ok(recipe) = crate::model::stored_recipe::from_text(&source, recipe) {
-            facts.cropped = recipe.crop != [0., 0., 1., 1.];
-            facts.grayscale = recipe.treatment() == crate::model::recipe::Treatment::BlackWhite;
+        match crate::model::stored_recipe::from_text(&source, recipe) {
+            Ok(recipe) => {
+                facts.cropped = recipe.crop != [0., 0., 1., 1.];
+                facts.grayscale = recipe.treatment() == crate::model::recipe::Treatment::BlackWhite;
+            }
+            Err(_) => {
+                db.check_cancelled()?;
+            }
         }
     } else if let Some((cropped, grayscale)) = e
         .lightroom
@@ -153,7 +159,7 @@ fn edit_facts_from_row(db: &impl Reads, e: &EditRow) -> EditFacts {
         facts.cropped = cropped;
         facts.grayscale = grayscale;
     }
-    facts
+    Ok(facts)
 }
 
 /// A photo's searchable descriptive text, as rules compare it.
@@ -357,7 +363,7 @@ impl Catalog {
             if i & 255 == 0 {
                 self.db.check_cancelled()?;
             }
-            let facts = edit_facts_from_row(&self.db, &e);
+            let facts = edit_facts_from_row(&self.db, &e)?;
             out.insert(e.id, facts);
         }
         Ok(out)
@@ -373,7 +379,7 @@ impl Catalog {
             ),
             &[&id],
         )?;
-        Ok(edit.map(|e| edit_facts_from_row(&self.db, &e)))
+        edit.map(|e| edit_facts_from_row(&self.db, &e)).transpose()
     }
 }
 

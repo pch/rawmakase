@@ -326,18 +326,23 @@ impl LibraryCore {
             return;
         }
         self.people.models = models.is_some();
-        self.poll_scan();
-        // Turned off meanwhile, as a save found (perhaps by another window): no scan
-        // starts.
-        if !self.finds_people() {
-            return;
-        }
-        if !folder_change {
-            self.poll_grouping();
-            // Its answer found finding people turned off: grouping stops as when it is
-            // turned off here, and none starts again.
+        // Defer background face-scan/grouping commits while a smart-collection
+        // scan is running so housekeeping neither starves smart evaluation nor
+        // contends on SQLite's lock; the smart worker calls `wake()` on finish.
+        if !self.session.smart_running() {
+            self.poll_scan();
+            // Turned off meanwhile, as a save found (perhaps by another window): no scan
+            // starts.
             if !self.finds_people() {
                 return;
+            }
+            if !folder_change {
+                self.poll_grouping();
+                // Its answer found finding people turned off: grouping stops as when it is
+                // turned off here, and none starts again.
+                if !self.finds_people() {
+                    return;
+                }
             }
         }
         if self

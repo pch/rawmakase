@@ -903,3 +903,58 @@ fn change_collection_cancels_in_flight_smart_evaluation_immediately() -> Result<
     let _ = settled(&mut session, &clock());
     Ok(())
 }
+
+/// Background checksum polling must defer while smart-collection evaluation is
+/// running so it never starves smart collections or blocks the UI thread on
+/// SQLite's lock, then flush buffered checksums once smart evaluation finishes.
+#[test]
+fn checksum_polling_defers_while_smart_evaluation_runs_without_starving_it() -> Result<()> {
+    let (_d, mut session, ids) = session()?;
+    add_smart(
+        &mut session,
+        "All",
+        Some(&rule("rating", ">=", Some(Value::Number(0.)))),
+    )?;
+    session.start_checksums(|_| true);
+    let started = std::time::Instant::now();
+    let mut smart_done = false;
+    let mut checksums_saved = 0usize;
+    while !smart_done || checksums_saved < ids.len() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "timed out: smart_done={smart_done}, checksums_saved={checksums_saved}"
+        );
+        if !smart_done {
+            match session.smart_status(&clock()) {
+                SmartStatus::Ready(members) => {
+                    assert_eq!(
+                        members.values().next().unwrap().as_ref().unwrap().len(),
+                        ids.len()
+                    );
+                    smart_done = true;
+                }
+                SmartStatus::Pending => {
+                    // While a smart job is running, poll_checksums must not cancel it.
+                    let job_cancel = session.smart.job.as_ref().map(|j| j.cancel.clone());
+                    let saved = session.poll_checksums();
+                    assert!(
+                        saved.saved.is_empty(),
+                        "checksums should defer while smart runs"
+                    );
+                    if let Some(cancel) = job_cancel {
+                        assert!(
+                            !cancel.load(Ordering::Relaxed),
+                            "poll_checksums must not cancel an in-flight smart scan"
+                        );
+                    }
+                }
+                other => panic!("{other:?}"),
+            }
+        } else {
+            let saved = session.poll_checksums();
+            checksums_saved += saved.saved.len();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    Ok(())
+}

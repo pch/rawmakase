@@ -73,6 +73,11 @@ pub(super) struct Smart {
 }
 
 impl Smart {
+    /// Whether a background smart-collection evaluation is currently running.
+    pub(super) fn is_running(&self) -> bool {
+        self.job.is_some()
+    }
+
     /// Cancels and interrupts any background smart-collection read currently
     /// running so a foreground catalog write does not wait on its SQLite
     /// shared lock.
@@ -212,6 +217,10 @@ fn apply_delta(baseline: &mut Members, delta: Delta) -> bool {
 }
 
 impl CatalogSession {
+    /// Whether a background smart-collection evaluation is currently running.
+    pub(crate) fn smart_running(&self) -> bool {
+        self.smart.is_running()
+    }
     /// The members of the catalog's smart collections at this revision on
     /// `clock`'s day: ready, or pending while a job works them out (started
     /// here when none runs for them). Called again once the session's wake

@@ -330,3 +330,22 @@ fn progress_handler_aborts_active_scan_even_without_sqlite3_interrupt() -> Resul
     assert_eq!(rating(&writer)?, 4);
     Ok(())
 }
+
+#[test]
+fn read_only_open_waits_for_brief_exclusive_writer_via_busy_timeout() -> Result<()> {
+    let (_dir, path, _) = catalog()?;
+    let location = CatalogLocation::File(path.clone());
+    let holder = Connection::open(&path)?;
+    holder.execute_batch("BEGIN EXCLUSIVE")?;
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let opener = std::thread::spawn(move || {
+        let _ = ready_tx.send(());
+        Db::open_read_only_cancellable(&location, Arc::new(AtomicBool::new(false)))
+    });
+    ready_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    holder.execute_batch("ROLLBACK")?;
+    let (ro, _interrupt) = opener.join().unwrap()?;
+    assert_eq!(rating(&ro)?, 1);
+    Ok(())
+}

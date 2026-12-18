@@ -139,6 +139,13 @@ impl CatalogSession {
             out.start_again = true;
             return out;
         }
+        // Defer background checksum commits while a smart-collection scan is
+        // running so housekeeping neither starves smart evaluation nor contends
+        // on SQLite's lock on the UI thread; the smart worker calls `wake()`
+        // when it finishes, flushing buffered checksums in one transaction.
+        if self.smart.is_running() {
+            return out;
+        }
         let mut read = Vec::new();
         let done = loop {
             match reader.rx.try_recv() {
