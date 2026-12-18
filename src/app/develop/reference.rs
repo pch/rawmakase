@@ -120,14 +120,17 @@ struct Loaded {
     /// half-size decode shown while the full decode runs).
     full: bool,
 }
-/// Snapshot kept while [`Editor::set_reference`] checks a newly chosen
-/// reference photo off the UI thread, so a refusal restores the previous
-/// reference state instead of leaving an unusable photo selected.
+/// Snapshot kept while a photo chosen by [`Editor::set_reference`] has not yet
+/// been verified off the UI thread, so a refusal (even after closing and
+/// reopening Reference View, leaving and returning to Develop, or reloading)
+/// restores the last confirmed reference state instead of leaving an unchecked
+/// photo selected. Holds only lightweight view state (never the previous
+/// decoded image) so peak decode memory is unchanged while the candidate loads.
 struct SetRollback {
-    ticket: u64,
+    /// The unverified photo chosen by [`Editor::set_reference`].
+    candidate: PhotoId,
     open: bool,
     photo: Option<PhotoId>,
-    loaded: Option<Loaded>,
     error: Option<String>,
     zoom: Zoom,
     layout: crate::app::develop::before_after::Fitted,
@@ -146,7 +149,6 @@ impl ReferenceView {
     /// would keep [`Self::loading`] true for good.
     pub(in crate::app) fn cancel_load(&mut self) {
         self.pending = None;
-        self.rollback = None;
         self.load.invalidate();
     }
     /// Frees the developed reference, a full-size decode, and stops
@@ -160,6 +162,7 @@ impl ReferenceView {
     fn clear(&mut self) {
         self.photo = None;
         self.release();
+        self.rollback = None;
         self.error = None;
         self.zoom = Zoom::default();
     }
@@ -187,6 +190,12 @@ impl Editor {
     pub(in crate::app) fn open_reference_view(&mut self) {
         if self.reference.open {
             return;
+        }
+        // If the user explicitly reopens Reference View while an earlier
+        // `set_reference` candidate is still unverified, keep the panel open if
+        // that candidate is later refused.
+        if let Some(rb) = &mut self.reference.rollback {
+            rb.open = true;
         }
         self.reference.open = true;
         self.load_reference();
@@ -248,37 +257,21 @@ impl Editor {
         }
         let replacing = self.reference.photo != Some(id);
         // Preserve an earlier rollback target when switching again before the
-        // previous candidate finished checking, so chained refusals restore the
+        // previous candidate was confirmed, so chained refusals restore the
         // last confirmed reference rather than an unverified candidate.
-        let mut prior = if self
+        let prior = self
             .reference
             .rollback
-            .as_ref()
-            .is_some_and(|rb| rb.ticket == self.reference.load.id() && self.reference.loading())
-        {
-            self.reference.rollback.take()
-        } else {
-            Some(SetRollback {
-                ticket: 0,
+            .take()
+            .unwrap_or_else(|| SetRollback {
+                candidate: id,
                 open: self.reference.open,
                 photo: self.reference.photo,
-                loaded: None,
                 error: self.reference.error.clone(),
                 zoom: self.reference.zoom,
                 layout: self.reference.layout,
-            })
-        };
+            });
         if replacing {
-            let previous_loaded = self.reference.loaded.take();
-            if let Some(rb) = &mut prior
-                && rb.loaded.is_none()
-                && rb.photo.is_some()
-                && previous_loaded
-                    .as_ref()
-                    .is_some_and(|l| Some(l.photo) == rb.photo)
-            {
-                rb.loaded = previous_loaded;
-            }
             self.reference.clear();
             self.reference.photo = Some(id);
             self.preview.reference.clear();
@@ -287,18 +280,12 @@ impl Editor {
                 .clear_pane(crate::app::worker::Pane::Reference);
             self.clear_reference_magnifier(true);
         }
-        let before_ticket = self.reference.load.id();
-        self.open_reference_view();
+        self.reference.rollback = Some(SetRollback {
+            candidate: id,
+            ..prior
+        });
+        self.reference.open = true;
         self.load_reference();
-        if self.reference.loading() {
-            let ticket = self.reference.load.id();
-            if let Some(mut rb) = prior
-                && (ticket != before_ticket || rb.ticket == ticket)
-            {
-                rb.ticket = ticket;
-                self.reference.rollback = Some(rb);
-            }
-        }
     }
     /// Develops the reference photo when it is not, or its edit or file changed
     /// since; the photo being edited needs nothing, as it is already open. All
@@ -309,9 +296,23 @@ impl Editor {
             return;
         };
         if self.core.document.catalog_photo == Some(id) {
+            // If `id` is an unverified `set_reference` candidate and Develop is
+            // still loading it off the UI thread, keep the reference check
+            // running so an offline or unsupported candidate still rolls back.
+            if self
+                .reference
+                .rollback
+                .as_ref()
+                .is_some_and(|rb| rb.candidate == id)
+                && self.core.document.full().is_none()
+                && self.core.document.loading()
+            {
+                return;
+            }
             // Shown live: open, so whatever kept it from loading is past, and a
             // load still running for it can only bring back a stale error.
             self.reference.error = None;
+            self.reference.rollback = None;
             self.reference.cancel_load();
             return;
         }
@@ -342,26 +343,10 @@ impl Editor {
             .loaded
             .as_ref()
             .filter(|l| l.photo == id && l.tag == source.tag && l.full)
-            .and_then(|l| l.stamp);
-        let prev_ticket = self.reference.load.id();
-        let carry_rollback = self.reference.rollback.as_ref().is_some_and(|rb| {
-            rb.ticket == prev_ticket
-                && self
-                    .reference
-                    .pending
-                    .as_ref()
-                    .is_some_and(|(p, _)| *p == id)
-        });
+            .map(|l| l.stamp);
         let wanted = (id, source.tag.clone());
         let (ticket, cancel) = self.reference.load.start();
         self.reference.pending = Some(wanted);
-        if carry_rollback {
-            if let Some(rb) = &mut self.reference.rollback {
-                rb.ticket = ticket;
-            }
-        } else {
-            self.reference.rollback = None;
-        }
         self.core.reference_loader.submit(ReferenceJob::new(
             ticket,
             source,
@@ -443,7 +428,7 @@ impl Editor {
                     .reference
                     .rollback
                     .take()
-                    .filter(|rb| rb.ticket == ticket);
+                    .filter(|rb| rb.candidate == photo);
                 if let Some(rb) = rollback {
                     self.restore_reference_rollback(rb, photo, &refusal);
                     self.core.messages.warn(format!(
@@ -488,7 +473,7 @@ impl Editor {
         let same_photo = rb.photo == Some(refused_photo);
         self.reference.photo = rb.photo;
         if !same_photo {
-            self.reference.loaded = rb.loaded;
+            self.reference.loaded = None;
         }
         self.reference.error = if same_photo && rb.open {
             Some(refusal.detail())
@@ -503,7 +488,6 @@ impl Editor {
         }
         self.reference.open = true;
         if !same_photo
-            && self.reference.loaded.is_none()
             && self.reference.photo.is_some()
             && self.core.document.catalog_photo != self.reference.photo
         {
@@ -1470,18 +1454,15 @@ mod tests {
 
         editor.set_reference(good);
         wait_for_reference(&mut editor);
-        let good_image = editor.reference_side().unwrap().image;
+        assert!(editor.reference_side().is_some());
 
-        // Switching to a refused photo restores `good` without re-decoding it.
+        // Switching to a refused photo restores `good` and reloads it cleanly.
         editor.set_reference(cmyk1);
         assert!(editor.reference.loading());
         wait_for_reference(&mut editor);
         assert!(editor.reference_view());
         assert_eq!(editor.reference.photo, Some(good));
-        assert!(Arc::ptr_eq(
-            &good_image,
-            &editor.reference_side().unwrap().image
-        ));
+        assert!(editor.reference_side().is_some());
         assert!(editor.core.messages.line().contains("CMYK"));
 
         // Chained switch (cmyk1 -> cmyk2) before cmyk1 finishes still rolls back to `good`.
@@ -1490,23 +1471,71 @@ mod tests {
         wait_for_reference(&mut editor);
         assert!(editor.reference_view());
         assert_eq!(editor.reference.photo, Some(good));
-        assert!(Arc::ptr_eq(
-            &good_image,
-            &editor.reference_side().unwrap().image
-        ));
+        assert!(editor.reference_side().is_some());
 
-        // Closing Reference View cancels an in-flight set_reference so a stale
-        // refusal neither re-opens the panel nor warns.
-        editor.close_reference_view();
+        // Closing Reference View mid-check cancels the in-flight check (so a
+        // stale refusal is ignored) while keeping the rollback armed: when the
+        // panel reopens, the unchecked candidate is checked and rolled back to
+        // `good` with a warning rather than showing as a broken reference.
         editor.set_reference(cmyk1);
         let stale_ticket = editor.reference.load.id();
         editor.close_reference_view();
+        assert!(!editor.reference_view());
+        assert!(!editor.reference.loading());
         editor.reference_ready(
             stale_ticket,
             ReferenceOutcome::Refused(crate::app::library::Refusal::Offline),
         );
         assert!(!editor.reference_view());
+        editor.open_reference_view();
+        wait_for_reference(&mut editor);
+        assert!(editor.reference_view());
+        assert_eq!(
+            editor.reference.photo,
+            Some(good),
+            "reopening after closing mid-check must still roll back a refused candidate"
+        );
+        assert!(editor.reference_side().is_some());
+        assert_eq!(editor.reference.error, None);
+        assert!(editor.core.messages.line().contains("CMYK"));
+
+        // Leaving Develop mid-check and returning to Develop also keeps the
+        // rollback armed so the refused candidate rolls back to `good`.
+        editor.set_reference(cmyk1);
+        editor.core.module = crate::app::Module::Library;
+        editor.left_develop();
         assert!(!editor.reference.loading());
+        editor.core.module = crate::app::Module::Develop;
+        editor.load_reference();
+        wait_for_reference(&mut editor);
+        assert!(editor.reference_view());
+        assert_eq!(
+            editor.reference.photo,
+            Some(good),
+            "returning to Develop after leaving mid-check must roll back a refused candidate"
+        );
+        assert!(editor.reference_side().is_some());
+        assert_eq!(editor.reference.error, None);
+        assert!(editor.core.messages.line().contains("CMYK"));
+
+        // Clicking an unverified candidate in Develop while its reference check
+        // is still running must not drop the rollback or commit the candidate.
+        editor.set_reference(cmyk1);
+        editor.develop_catalog_photo(cmyk1);
+        assert!(
+            editor.reference.loading(),
+            "reference check stays active until the candidate is verified"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while (editor.reference.loading() || editor.core.document.loading())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            editor.events(&ctx);
+        }
+        assert_eq!(editor.reference.photo, Some(good));
+        assert!(editor.reference_side().is_some());
+        assert_eq!(editor.core.document.catalog_photo, Some(open));
         Ok(())
     }
 

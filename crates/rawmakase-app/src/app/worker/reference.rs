@@ -29,10 +29,11 @@ pub struct ReferenceJob {
     ticket: u64,
     source: DevelopSource,
     /// When the reference is already loaded in full for the same catalog edit
-    /// and demosaic, the file stamp it was loaded from: if the file is still
-    /// online with the same stamp, the worker reports
+    /// and demosaic, the file stamp it was loaded from (`Some(stamp)`, where
+    /// the inner `None` represents a file whose stamp could not be read): if
+    /// the file is still online with the same stamp, the worker reports
     /// [`ReferenceOutcome::Unchanged`] without re-decoding.
-    unchanged_stamp: Option<Stamp>,
+    unchanged_stamp: Option<Option<Stamp>>,
     cancel: Arc<AtomicBool>,
     /// The demosaic of the full-size decode and of its decode-cache key.
     demosaic: camera_data::Demosaic,
@@ -43,7 +44,7 @@ impl ReferenceJob {
     pub fn new(
         ticket: u64,
         source: DevelopSource,
-        unchanged_stamp: Option<Stamp>,
+        unchanged_stamp: Option<Option<Stamp>>,
         cancel: Arc<AtomicBool>,
         demosaic: camera_data::Demosaic,
     ) -> Self {
@@ -151,7 +152,7 @@ fn develop(
         return Ok(());
     }
     let stamp = Stamp::read(path).ok();
-    if job.unchanged_stamp.is_some() && job.unchanged_stamp == stamp {
+    if job.unchanged_stamp == Some(stamp) {
         emit(ReferenceOutcome::Unchanged);
         return Ok(());
     }
@@ -449,7 +450,7 @@ mod tests {
             &ReferenceJob::new(
                 3,
                 test_source(ok),
-                Some(stamp),
+                Some(Some(stamp)),
                 Default::default(),
                 Demosaic::default(),
             ),
