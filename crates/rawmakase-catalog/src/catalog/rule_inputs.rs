@@ -352,10 +352,15 @@ impl Catalog {
             ),
             &[],
         )?;
-        Ok(edits
-            .into_iter()
-            .map(|e| (e.id, edit_facts_from_row(&self.db, &e)))
-            .collect())
+        let mut out = HashMap::with_capacity(edits.len());
+        for (i, e) in edits.into_iter().enumerate() {
+            if i & 255 == 0 {
+                self.db.check_cancelled()?;
+            }
+            let facts = edit_facts_from_row(&self.db, &e);
+            out.insert(e.id, facts);
+        }
+        Ok(out)
     }
     /// What photo `id`'s saved edit does, or `None` when it has neither a
     /// RAWmakase nor a Lightroom edit.

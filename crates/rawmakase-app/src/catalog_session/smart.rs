@@ -76,7 +76,7 @@ impl Smart {
     /// Cancels and interrupts any background smart-collection read currently
     /// running so a foreground catalog write does not wait on its SQLite
     /// shared lock.
-    fn cancel_running(&self) {
+    pub(super) fn cancel_running(&self) {
         if let Some(job) = &self.job {
             job.signal.cancel();
         }
@@ -92,10 +92,14 @@ impl Smart {
     /// `ids` for incremental re-evaluation when a baseline is already ready.
     pub(super) fn note_ratings_changed(&mut self, ids: impl IntoIterator<Item = PhotoId>) {
         self.cancel_running();
-        if let Some(dirty) = &mut self.incremental {
-            dirty.extend(ids);
+        let Some(dirty) = &mut self.incremental else {
+            return;
+        };
+        for id in ids {
+            dirty.insert(id);
             if dirty.len() > INCREMENTAL_LIMIT {
                 self.incremental = None;
+                return;
             }
         }
     }

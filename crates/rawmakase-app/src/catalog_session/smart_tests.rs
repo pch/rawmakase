@@ -677,6 +677,8 @@ fn incremental_rating_updates_match_full_evaluation_across_all_rule_types() -> R
             Rule::new("collection", "any", text("quick")),
         )),
     )?;
+    let mut recent_edit = Rule::new("touchTime", "inLast", Some(Value::Number(2.)));
+    recent_edit.units = Some("days".into());
     let c_meta = add_smart(
         &mut session,
         "Rated Temple Camera Cropped",
@@ -684,16 +686,33 @@ fn incremental_rating_updates_match_full_evaluation_across_all_rule_types() -> R
             Combine::Intersect,
             vec![
                 Item::Rule(Rule::new("rating", ">=", Some(Value::Number(4.)))),
+                Item::Rule(Rule::new("folder", "words", text("trips"))),
                 Item::Rule(Rule::new("title", "words", text("temple"))),
                 Item::Rule(Rule::new("creator", "==", text("ann lee"))),
                 Item::Rule(Rule::new("hasGPSData", "==", Some(Value::Bool(true)))),
                 Item::Rule(Rule::new("camera", "==", text("X-T5"))),
                 Item::Rule(Rule::new("cropped", "isTrue", Some(Value::Bool(true)))),
                 Item::Rule(Rule::new("treatment", "==", text("grayscale"))),
+                Item::Rule(recent_edit),
                 Item::Rule(Rule::new("all", "any", text("print"))),
             ],
         )),
     )?;
+    // Lightroom-imported rule searching "print" must exclude notes incrementally too.
+    let c_lr_note = {
+        let catalog = session.catalog_mut_for_tests();
+        let id: i64 = catalog.db_for_tests().query_row(
+            "INSERT INTO collections(name, parent, kind)
+             VALUES ('LR Print', NULL, 'com.adobe.ag.library.smart_collection') RETURNING id",
+            [],
+            |r| r.get(0),
+        )?;
+        let id = CollectionId(id);
+        let lr = "s = {\n\t{\n\t\tcriteria = \"rating\",\n\t\toperation = \">=\",\n\t\tvalue = 4,\n\t},\n\t{\n\t\tcriteria = \"all\",\n\t\toperation = \"any\",\n\t\tvalue = \"print\",\n\t},\n\tcombine = \"intersect\",\n}\n";
+        catalog.set_smart_rules(id, &crate::catalog::SmartRules::from_lightroom(lr))?;
+        session.reload()?;
+        id
+    };
     let c_copy_cam = add_smart(
         &mut session,
         "Picked X-T5",
@@ -750,6 +769,7 @@ fn incremental_rating_updates_match_full_evaluation_across_all_rule_types() -> R
         after_rate[&c_meta].as_ref().unwrap(),
         &HashSet::from([ids[0]])
     );
+    assert!(after_rate[&c_lr_note].as_ref().unwrap().is_empty());
     assert_eq!(
         after_rate[&c_copy_cam].as_ref().unwrap(),
         &HashSet::from([copy])
@@ -858,5 +878,28 @@ fn failed_incremental_evaluation_clears_baseline_and_reports_error() -> Result<(
         "{error}"
     );
     assert!(session.smart.incremental.is_none());
+    Ok(())
+}
+
+/// Non-rating CatalogSession writes (such as Quick Collection / collection
+/// membership edits) must also cancel an in-flight smart-collection scan before
+/// acquiring SQLite's write lock.
+#[test]
+fn change_collection_cancels_in_flight_smart_evaluation_immediately() -> Result<()> {
+    let (_d, mut session, ids) = session()?;
+    let quick = session.ensure_quick_collection()?;
+    add_smart(
+        &mut session,
+        "Five",
+        Some(&rule("rating", ">=", Some(Value::Number(5.)))),
+    )?;
+    assert_eq!(session.smart_status(&clock()), SmartStatus::Pending);
+    let cancel = session.smart.job.as_ref().unwrap().cancel.clone();
+    session.change_collection(quick, &[ids[0]], &[])?;
+    assert!(
+        cancel.load(Ordering::Relaxed),
+        "change_collection must cancel any running smart-collection scan before writing"
+    );
+    let _ = settled(&mut session, &clock());
     Ok(())
 }

@@ -182,15 +182,18 @@ impl Catalog {
             ),
             &[],
         )?;
-        rows.into_iter()
-            .map(|row| {
-                let time = row
-                    .edited
-                    .or_else(|| row.created.and_then(lightroom_time))
-                    .context("Lightroom edit time out of range")?;
-                Ok((row.id, time))
-            })
-            .collect()
+        let mut out = std::collections::HashMap::with_capacity(rows.len());
+        for (i, row) in rows.into_iter().enumerate() {
+            if i & 255 == 0 {
+                self.db.check_cancelled()?;
+            }
+            let time = row
+                .edited
+                .or_else(|| row.created.and_then(lightroom_time))
+                .context("Lightroom edit time out of range")?;
+            out.insert(row.id, time);
+        }
+        Ok(out)
     }
     /// When photo `id` was last edited, as "YYYY-MM-DD HH:MM:SS" UTC, or
     /// `None` if it has neither a RAWmakase edit time nor a Lightroom history

@@ -171,6 +171,13 @@ impl CatalogSession {
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
     }
+    /// The catalog for a UI-thread write: cancels and interrupts any in-flight
+    /// background smart-collection read first so SQLite's write lock does not
+    /// wait on its shared read lock.
+    pub(super) fn catalog_for_write(&mut self) -> &mut Catalog {
+        self.smart.cancel_running();
+        &mut self.catalog
+    }
     /// The catalog's photos, without macOS "._" metadata files.
     pub fn photos(&self) -> &[Photo] {
         &self.photos
@@ -320,7 +327,7 @@ impl CatalogSession {
         id: PhotoId,
         now: &crate::storage::Identity,
     ) -> Result<Option<crate::catalog::EditablePreview>> {
-        self.catalog.note_original(id, now)
+        self.catalog_for_write().note_original(id, now)
     }
     /// Records master photo `id`'s editable preview of the file `original`
     /// names ([`Catalog::record_editable_preview`]), returning the file it
@@ -330,12 +337,13 @@ impl CatalogSession {
         id: PhotoId,
         original: &crate::storage::Identity,
     ) -> Result<Option<String>> {
-        self.catalog.record_editable_preview(id, original)
+        self.catalog_for_write()
+            .record_editable_preview(id, original)
     }
     /// Forgets the editable previews of `ids` ([`Catalog::discard_editable_previews`]),
     /// returning their files. Changes no list.
     pub fn discard_editable_previews(&mut self, ids: &[PhotoId]) -> Result<Vec<String>> {
-        self.catalog.discard_editable_previews(ids)
+        self.catalog_for_write().discard_editable_previews(ids)
     }
     /// Adds a snapshot of `photo` ([`Catalog::add_snapshot`]). Changes no list.
     pub fn add_snapshot(
@@ -344,7 +352,7 @@ impl CatalogSession {
         name: &str,
         recipe: &crate::model::recipe::Recipe,
     ) -> Result<i64> {
-        self.catalog.add_snapshot(photo, name, recipe)
+        self.catalog_for_write().add_snapshot(photo, name, recipe)
     }
     /// Changes no list.
     pub fn update_snapshot(
@@ -352,15 +360,15 @@ impl CatalogSession {
         id: i64,
         recipe: &crate::model::recipe::Recipe,
     ) -> Result<()> {
-        self.catalog.update_snapshot(id, recipe)
+        self.catalog_for_write().update_snapshot(id, recipe)
     }
     /// Changes no list.
     pub fn rename_snapshot(&mut self, id: i64, name: &str) -> Result<()> {
-        self.catalog.rename_snapshot(id, name)
+        self.catalog_for_write().rename_snapshot(id, name)
     }
     /// Changes no list.
     pub fn delete_snapshot(&mut self, id: i64) -> Result<()> {
-        self.catalog.delete_snapshot(id)
+        self.catalog_for_write().delete_snapshot(id)
     }
     /// Saves camera sequences read from the files ([`Catalog::save_sequences`]).
     /// Changes no list.
@@ -368,12 +376,12 @@ impl CatalogSession {
         &mut self,
         read: &[(PhotoId, crate::catalog::SavedSequence)],
     ) -> Result<()> {
-        self.catalog.save_sequences(read)
+        self.catalog_for_write().save_sequences(read)
     }
     /// Renames this computer for the folder locations
     /// ([`Catalog::rename_computer`]). Changes no list.
     pub fn rename_computer(&mut self, name: &str) -> Result<()> {
-        self.catalog.rename_computer(name)
+        self.catalog_for_write().rename_computer(name)
     }
     /// Orders the photos by capture time, then file name and id, as the
     /// catalog lists them, after capture times were filled in or read again.
@@ -519,7 +527,7 @@ impl CatalogSession {
         &mut self,
         settings: crate::catalog::SidecarSettings,
     ) -> Result<()> {
-        self.catalog.set_sidecar_settings(settings)?;
+        self.catalog_for_write().set_sidecar_settings(settings)?;
         self.sidecar_settings = settings;
         if !settings.auto_write {
             self.sidecar_dirty = false;

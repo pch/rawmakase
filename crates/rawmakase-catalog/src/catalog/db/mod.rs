@@ -219,7 +219,7 @@ impl Db {
         cancel: Option<Arc<AtomicBool>>,
     ) -> Result<(Self, rusqlite::InterruptHandle)> {
         let CatalogLocation::File(path) = location;
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         ensure!(
             db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == APPLICATION_ID,
             "Not a RAWmakase catalog"
@@ -235,6 +235,15 @@ impl Db {
         // A read over many photos runs more distinct statements than the
         // default cache keeps, which then prepares them again for each photo.
         db.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+        // SQLite resets `isInterrupted` when `sqlite3_step` begins with
+        // `nVdbeActive == 0`, so a one-shot `sqlite3_interrupt` can be lost
+        // between statements. A progress handler checks the flag inside the
+        // VM independently of `isInterrupted`, closing that TOCTOU window,
+        // while `ReadInterrupt` also breaks busy waits immediately.
+        if let Some(flag) = &cancel {
+            let progress_flag = Arc::clone(flag);
+            db.progress_handler(1000, Some(move || progress_flag.load(Ordering::Relaxed)))?;
+        }
         let interrupt = db.get_interrupt_handle();
         Ok((
             Self {
@@ -749,6 +758,19 @@ impl Db {
 
     fn cancel(&self) -> Option<&AtomicBool> {
         self.cancel.as_deref()
+    }
+
+    /// Returns [`rawmakase_cancel::Cancelled`] if this read-only connection
+    /// has been cancelled.
+    pub(in crate::catalog) fn check_cancelled(&self) -> Result<()> {
+        if self
+            .cancel
+            .as_deref()
+            .is_some_and(|c| c.load(Ordering::Acquire))
+        {
+            return Err(rawmakase_cancel::Cancelled::new("Catalog read cancelled").into());
+        }
+        Ok(())
     }
 
     #[cfg(any(test, feature = "test-support"))]

@@ -152,7 +152,7 @@ impl CatalogSession {
             out.start_again = std::mem::take(&mut self.backfill.checksums.again);
         }
         if !read.is_empty() {
-            match self.catalog.save_checksums(&read) {
+            match self.catalog_for_write().save_checksums(&read) {
                 Ok(saved) => {
                     out.saved = saved;
                     self.count_checksums();

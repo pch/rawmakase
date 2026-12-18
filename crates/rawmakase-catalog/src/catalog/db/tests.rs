@@ -281,3 +281,52 @@ fn interrupting_active_read_only_scan_unblocks_concurrent_writer() -> Result<()>
     assert_eq!(rating(&writer)?, 5);
     Ok(())
 }
+
+#[test]
+fn progress_handler_aborts_active_scan_even_without_sqlite3_interrupt() -> Result<()> {
+    let (_dir, path, mut writer) = catalog()?;
+    let location = CatalogLocation::File(path);
+    writer.write(|w| {
+        for i in 2..=5000i64 {
+            let name = format!("p{i}.dng");
+            let orig = format!("/photos/{name}");
+            w.execute(
+                sql!(
+                    "INSERT INTO photos(id, folder, filename, original_path, rating)
+                     VALUES (?, 1, ?, ?, 0)"
+                ),
+                &[&i, &name, &orig],
+            )?;
+        }
+        Ok(())
+    })?;
+
+    let flag = Arc::new(AtomicBool::new(false));
+    let (ro, _interrupt) = Db::open_read_only_cancellable(&location, Arc::clone(&flag))?;
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let _ = started_tx.send(());
+        // Cross-join produces zero rows so only the progress handler can abort
+        // it once it has entered sqlite3_step.
+        ro.read::<i64>(
+            sql!("SELECT a.id FROM photos a, photos b WHERE a.id + b.id = -1"),
+            &[],
+        )
+    });
+    started_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+
+    let t0 = std::time::Instant::now();
+    // Flip only the atomic flag (simulating a lost one-shot sqlite3_interrupt).
+    flag.store(true, Ordering::Release);
+    writer.write(|w| w.execute(sql!("UPDATE photos SET rating=4 WHERE id=1"), &[]))?;
+    let write_elapsed = t0.elapsed();
+    let read_err = reader.join().unwrap().unwrap_err();
+    assert!(read_err.is::<rawmakase_cancel::Cancelled>(), "{read_err:#}");
+    assert!(
+        write_elapsed < Duration::from_secs(1),
+        "writer waited too long for progress handler to abort scan: {write_elapsed:?}"
+    );
+    assert_eq!(rating(&writer)?, 4);
+    Ok(())
+}
