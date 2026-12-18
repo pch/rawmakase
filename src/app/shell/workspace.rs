@@ -3106,6 +3106,8 @@ impl Editor {
     pub(in crate::app) fn quitting_would_cut_off_work(&self) -> bool {
         self.closing_waits_for().is_some()
             || self.core.document.edit.save_state().needs_save()
+            || self.core.autosave.busy()
+            || self.core.autosave.has_failed()
             || self.library_host_ref().is_some_and(|l| l.has_drafts())
     }
     /// Saves the open edit once due, or wakes the app when it will be.

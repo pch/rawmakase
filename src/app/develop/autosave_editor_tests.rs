@@ -754,6 +754,21 @@ fn switching_catalogs_clears_old_catalog_autosave_failures_and_deferred_previews
     editor.catalog_arrived(Ok(lib2.core), None);
     assert!(!editor.core.autosave.has_failed());
     assert!(editor.deferred_left_photos.is_empty());
+    assert!(
+        !editor
+            .core
+            .messages
+            .has_entry_with("Edits not saved for a.RAF:"),
+        "old catalog's Save failure banner must be retired on catalog switch"
+    );
+    assert!(
+        editor
+            .core
+            .messages
+            .shown_entry()
+            .is_some_and(|e| e.text.contains("from the previous catalog")),
+        "catalog-switch warning must not be hidden behind a stale failure banner"
+    );
     assert!(editor.flush());
     Ok(())
 }
@@ -1162,8 +1177,9 @@ fn opening_or_flushing_clears_open_photo_save_banner_while_departed_photo_fails(
             .has_entry_with("Edits not saved for c.RAF:")
     );
 
-    // 2. Fail open photo A's save transiently (unnamed `"Edits not saved: …"`),
-    //    then restore A's file and navigate to B.
+    // 2. Fail open photo A's save transiently (unnamed `"Edits not saved: …"`).
+    //    While the unnamed banner is active, status_save_error() suppresses duplication;
+    //    then synchronous flush saving A clears that active banner while keeping C's.
     editor.core.document.opened_at(a_path.clone());
     let before_a = editor.core.document.edit.recipe().clone();
     editor.core.document.edit.setup_mut().exposure = 0.7;
@@ -1172,8 +1188,31 @@ fn opening_or_flushing_clears_open_photo_save_banner_while_departed_photo_fails(
     std::fs::rename(&a_path, &a_backup)?;
     assert!(!editor.flush_open_only());
     assert!(editor.core.messages.has_entry_with("Edits not saved: "));
+    assert!(
+        editor.status_save_error().is_none(),
+        "status line must not duplicate an active open-photo banner"
+    );
+    std::fs::rename(&a_backup, &a_path)?;
+    assert!(editor.flush_open_only());
+    assert!(
+        !editor.core.messages.has_entry_with("Edits not saved: "),
+        "synchronous flush saving A must clear its active unnamed banner"
+    );
+    assert!(
+        editor
+            .core
+            .messages
+            .has_entry_with("Edits not saved for c.RAF:")
+    );
 
-    // Dismiss A's banner while C's banner remains: status line must still show A's error.
+    // 3. Fail A again, dismiss A's banner while C's banner remains: status line
+    //    must still show A's error (and likewise for Protected save state).
+    let before_a2 = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.8;
+    editor.commit_edit(before_a2, None);
+    std::fs::rename(&a_path, &a_backup)?;
+    assert!(!editor.flush_open_only());
+    assert!(editor.core.messages.has_entry_with("Edits not saved: "));
     let open_id = editor
         .core
         .messages
@@ -1187,31 +1226,42 @@ fn opening_or_flushing_clears_open_photo_save_banner_while_departed_photo_fails(
         editor.status_save_error().is_some(),
         "dismissed open-photo failure must stay visible in the status line even while a departed banner is up"
     );
-
-    // Re-post A's open failure via synchronous flush, then restore A's file and
-    // verify synchronous `flush_open_only` clears A's unnamed banner while keeping C's.
-    assert!(!editor.flush_open_only());
     std::fs::rename(&a_backup, &a_path)?;
     assert!(editor.flush_open_only());
-    assert!(!editor.core.messages.has_entry_with("Edits not saved: "));
-    assert!(
-        editor
-            .core
-            .messages
-            .has_entry_with("Edits not saved for c.RAF:")
-    );
 
-    // 3. Fail A again while open, restore A, navigate to B, and deliver B's header:
-    //    B opening must clear A's unnamed banner while keeping C's named banner.
-    let before_a2 = editor.core.document.edit.recipe().clone();
+    // Protected save state must also remain visible in the status line while C's banner is up.
+    editor
+        .core
+        .document
+        .edit
+        .save_state_mut()
+        .protect("protected reason".into());
+    assert_eq!(editor.status_save_error(), Some("protected reason"));
+    *editor.core.document.edit.save_state_mut() = save_state::SaveState::Clean;
+
+    // 4. Fail A again while open, restore A, and navigate to B: `load_raw_inner`
+    //    must clear A's unnamed banner immediately (even before `header_ready`),
+    //    and keep C's named banner.
+    let before_a3 = editor.core.document.edit.recipe().clone();
     editor.core.document.edit.setup_mut().exposure = 0.9;
-    editor.commit_edit(before_a2, None);
+    editor.commit_edit(before_a3, None);
     std::fs::rename(&a_path, &a_backup)?;
     assert!(!editor.flush_open_only());
     assert!(editor.core.messages.has_entry_with("Edits not saved: "));
     std::fs::rename(&a_backup, &a_path)?;
 
     editor.develop_catalog_photo(b);
+    assert!(
+        !editor.core.messages.has_entry_with("Edits not saved: "),
+        "leaving A must clear A's unnamed banner immediately, even before B's header arrives"
+    );
+    assert!(
+        editor
+            .core
+            .messages
+            .has_entry_with("Edits not saved for c.RAF:"),
+        "departed photo C's banner must remain visible"
+    );
     let load_id = editor.core.document.load_id();
     editor
         .core
@@ -1236,7 +1286,7 @@ fn opening_or_flushing_clears_open_photo_save_banner_while_departed_photo_fails(
 
     assert!(
         !editor.core.messages.has_entry_with("Edits not saved: "),
-        "previous open photo's unnamed banner must clear when B opens"
+        "previous open photo's unnamed banner must stay cleared after B opens"
     );
     assert!(
         editor
@@ -1247,5 +1297,71 @@ fn opening_or_flushing_clears_open_photo_save_banner_while_departed_photo_fails(
     );
     let catalog = editor.core.library.as_ref().unwrap().session.catalog();
     assert_eq!(catalog.load_edit(a, &a_path)?.unwrap().recipe.exposure, 0.9);
+    Ok(())
+}
+
+/// `quitting_would_cut_off_work()` must report true when the open photo is
+/// clean but a departed photo still has an in-flight or retained-failed
+/// background autosave, so macOS Dock quit / logout always routes through the
+/// close guard instead of terminating immediately.
+#[test]
+fn quitting_would_cut_off_work_tracks_in_flight_and_failed_departed_autosaves() -> anyhow::Result<()>
+{
+    let (_d, mut editor, ids) = crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF"])?;
+    let ctx = editor.context.clone();
+    let (a, b) = (ids[0], ids[1]);
+    let a_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(a)
+        .unwrap()
+        .path
+        .clone();
+    let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    editor.core.autosave = crate::app::develop::autosave::Autosave::gated(gate.clone());
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(a);
+    editor.core.document.opened_at(a_path.clone());
+    assert!(!editor.quitting_would_cut_off_work());
+
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.5;
+    editor.commit_edit(before, None);
+
+    // Move to B while A's save is gated in flight: open document is clean, but
+    // quitting must still be guarded while A's autosave is in flight.
+    editor.develop_catalog_photo(b);
+    assert!(!editor.core.document.edit.save_state().needs_save());
+    assert!(editor.core.autosave.busy());
+    assert!(
+        editor.quitting_would_cut_off_work(),
+        "in-flight departed autosave must hold the quit guard"
+    );
+
+    // Remove A and release the gate so A's save fails and is retained:
+    // quitting must still be guarded while A's failed save is retained.
+    std::fs::remove_file(&a_path)?;
+    {
+        let (lock, cvar) = &*gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.autosave.busy() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.autosave(&ctx);
+    }
+    assert!(!editor.core.autosave.busy());
+    assert!(editor.core.autosave.has_failed());
+    assert!(
+        editor.quitting_would_cut_off_work(),
+        "retained-failed departed autosave must hold the quit guard"
+    );
+
+    // Once discarded, quitting is no longer blocked.
+    editor.core.discard_autosave_for(a);
+    assert!(!editor.quitting_would_cut_off_work());
     Ok(())
 }

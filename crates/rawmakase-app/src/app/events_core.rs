@@ -202,8 +202,8 @@ impl AppCore {
         {
             let banner = self.autosave.discard_for(&catalog, photo);
             self.retire_save_banner(banner);
-            if !self.autosave.has_failed() && !self.document.edit.save_state().needs_save() {
-                self.messages.settle(Topic::Save);
+            if !self.document.edit.save_state().needs_save() {
+                self.settle_open_save_banners();
             }
         }
     }
@@ -268,8 +268,8 @@ impl AppCore {
             for banner in removed_banners {
                 self.retire_save_banner(Some(banner));
             }
-            if !self.autosave.has_failed() && !self.document.edit.save_state().needs_save() {
-                self.messages.settle(Topic::Save);
+            if !self.document.edit.save_state().needs_save() {
+                self.settle_open_save_banners();
             }
             if let Some(due) = self.autosave.next_failed_due_in(&location, now) {
                 self.schedule_after(due + Duration::from_millis(10));
@@ -278,6 +278,7 @@ impl AppCore {
             }
         } else {
             let dropped = self.autosave.drop_other_catalogs(&location);
+            self.settle_open_save_banners();
             if dropped > 0 {
                 self.messages.warn(format!(
                     "{dropped} unsaved background {} from the previous catalog could not be saved before switching",

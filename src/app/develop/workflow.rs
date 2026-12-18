@@ -143,6 +143,7 @@ impl Editor {
         self.open_rollback = None;
         self.pending_step = None;
         // What failed for the photo left says nothing of this one.
+        self.core.settle_open_save_banners();
         self.core.messages.settle(Topic::Load);
         self.core.messages.settle(Topic::Render);
         let reading_copy = !available && fallback.has_editable_preview();
