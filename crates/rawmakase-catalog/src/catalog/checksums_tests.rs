@@ -26,12 +26,31 @@ fn read(photo: &Photo) -> Result<ReadChecksum> {
     })
 }
 
+fn read_quick(photo: &Photo) -> Result<ReadChecksum> {
+    let ChecksumRead::Done(checksum) = FileChecksum::read_quick(&photo.path, |_| true)? else {
+        panic!("not read");
+    };
+    Ok(ReadChecksum {
+        photo: photo.id,
+        folder: photo.folder,
+        filename: photo.filename.clone(),
+        path: photo.path.clone(),
+        checksum,
+    })
+}
+
 #[test]
 fn a_checksum_is_saved_for_the_photo_it_was_read_from() -> Result<()> {
     let (_dir, mut cat, photos) = catalog()?;
     let (a, b) = (read(&photos[0])?, read(&photos[1])?);
     assert_eq!(cat.checksum_count()?, (0, 2));
-    assert_eq!(cat.save_checksums(std::slice::from_ref(&a))?, [a.photo]);
+    assert_eq!(
+        cat.save_checksums(std::slice::from_ref(&a))?,
+        SavedChecksums {
+            saved: vec![a.photo],
+            full_delta: 1,
+        }
+    );
     assert_eq!(cat.checksums()?[&a.photo], a.checksum);
     assert_eq!(cat.checksum_count()?, (1, 2));
     // Renamed outside RAWmakase meanwhile, as an older release would: dropped.
@@ -39,11 +58,14 @@ fn a_checksum_is_saved_for_the_photo_it_was_read_from() -> Result<()> {
         "UPDATE photos SET filename='renamed.dng' WHERE id=?",
         [b.photo.0],
     )?;
-    assert!(cat.save_checksums(std::slice::from_ref(&b))?.is_empty());
+    assert_eq!(
+        cat.save_checksums(std::slice::from_ref(&b))?,
+        SavedChecksums::default()
+    );
     // Removed meanwhile, its id perhaps given to another photo: dropped.
     cat.db_for_tests()
         .execute("DELETE FROM photos WHERE id=?", [b.photo.0])?;
-    assert!(cat.save_checksums(&[b])?.is_empty());
+    assert_eq!(cat.save_checksums(&[b])?, SavedChecksums::default());
     assert_eq!(cat.checksums()?.len(), 1);
     Ok(())
 }
@@ -54,7 +76,7 @@ fn a_photo_made_a_copy_meanwhile_keeps_no_checksum() -> Result<()> {
     let a = read(&photos[0])?;
     let copy = cat.create_virtual_copy(a.photo)?;
     cat.set_copy_as_master(copy)?;
-    assert!(cat.save_checksums(&[a])?.is_empty());
+    assert_eq!(cat.save_checksums(&[a])?, SavedChecksums::default());
     Ok(())
 }
 
@@ -105,10 +127,90 @@ fn a_checksum_read_before_its_folder_was_located_elsewhere_is_dropped() -> Resul
     std::fs::rename(dir.path().join("photos"), &moved)?;
     let root = cat.roots()?[0].0;
     cat.relink_root(root, &moved)?;
-    assert!(cat.save_checksums(std::slice::from_ref(&a))?.is_empty());
+    assert_eq!(
+        cat.save_checksums(std::slice::from_ref(&a))?,
+        SavedChecksums::default()
+    );
     // Read again where it is now, it is kept.
     let a = read(&cat.photos()?.into_iter().find(|p| p.id == a.photo).unwrap())?;
-    assert_eq!(cat.save_checksums(std::slice::from_ref(&a))?, [a.photo]);
+    assert_eq!(
+        cat.save_checksums(std::slice::from_ref(&a))?,
+        SavedChecksums {
+            saved: vec![a.photo],
+            full_delta: 1,
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn save_checksums_reports_exact_full_delta_across_transitions() -> Result<()> {
+    let (_dir, mut cat, photos) = catalog()?;
+    // Virtual copy does not affect master or full checksum counts.
+    cat.create_virtual_copy(photos[0].id)?;
+    let a_quick = read_quick(&photos[0])?;
+    let a_full = read(&photos[0])?;
+    let b_quick = read_quick(&photos[1])?;
+    let b_full = read(&photos[1])?;
+
+    let mut full = 0usize;
+    assert_eq!(cat.checksum_count()?, (0, 2));
+    assert_eq!(cat.save_checksums(&[])?, SavedChecksums::default());
+
+    // Quick only: no full checksum yet.
+    let saved = cat.save_checksums(std::slice::from_ref(&a_quick))?;
+    assert_eq!(saved.saved, [a_quick.photo]);
+    assert_eq!(saved.full_delta, 0);
+    full = full.checked_add_signed(saved.full_delta).unwrap();
+    assert_eq!(cat.checksum_count()?, (full, 2));
+
+    // Quick -> full: +1.
+    let saved = cat.save_checksums(std::slice::from_ref(&a_full))?;
+    assert_eq!(saved.full_delta, 1);
+    full = full.checked_add_signed(saved.full_delta).unwrap();
+    assert_eq!(cat.checksum_count()?, (full, 2));
+
+    // Full -> full: 0.
+    let saved = cat.save_checksums(std::slice::from_ref(&a_full))?;
+    assert_eq!(saved.full_delta, 0);
+    full = full.checked_add_signed(saved.full_delta).unwrap();
+    assert_eq!(cat.checksum_count()?, (full, 2));
+
+    // Full -> quick (as when a file changed on disk): -1.
+    let saved = cat.save_checksums(std::slice::from_ref(&a_quick))?;
+    assert_eq!(saved.full_delta, -1);
+    full = full.checked_add_signed(saved.full_delta).unwrap();
+    assert_eq!(cat.checksum_count()?, (full, 2));
+    assert_eq!(full, 0);
+
+    // Same photo quick then full in one batch: net +1.
+    let saved = cat.save_checksums(&[b_quick.clone(), b_full.clone()])?;
+    assert_eq!(saved.saved, [b_quick.photo, b_full.photo]);
+    assert_eq!(saved.full_delta, 1);
+    full = full.checked_add_signed(saved.full_delta).unwrap();
+    assert_eq!(cat.checksum_count()?, (full, 2));
+
+    // Same photo quick then full when already full: net 0.
+    let saved = cat.save_checksums(&[b_quick.clone(), b_full.clone()])?;
+    assert_eq!(saved.full_delta, 0);
+    full = full.checked_add_signed(saved.full_delta).unwrap();
+    assert_eq!(cat.checksum_count()?, (full, 2));
+
+    // Old-version full overwritten by current-version quick (0), then full (+1).
+    cat.db_for_tests().execute(
+        "UPDATE photo_checksums SET version = version + 1 WHERE photo = ?",
+        [b_full.photo.0],
+    )?;
+    full = cat.checksum_count()?.0;
+    assert_eq!(full, 0);
+    let saved = cat.save_checksums(std::slice::from_ref(&b_quick))?;
+    assert_eq!(saved.full_delta, 0);
+    full = full.checked_add_signed(saved.full_delta).unwrap();
+    assert_eq!(cat.checksum_count()?, (full, 2));
+    let saved = cat.save_checksums(std::slice::from_ref(&b_full))?;
+    assert_eq!(saved.full_delta, 1);
+    full = full.checked_add_signed(saved.full_delta).unwrap();
+    assert_eq!(cat.checksum_count()?, (full, 2));
     Ok(())
 }
 
