@@ -52,6 +52,59 @@ type PhotoRead = (
     Option<Result<Converted, String>>,
 );
 
+/// A photo's files as one stat each tells of them, before and after they
+/// are read: its own file (none: it is missing) and its sidecar (the first;
+/// others are ignored). A file written to, or moved over another, while it
+/// is read differs in one of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileSeen {
+    original: Option<Seen>,
+    sidecar: Option<(std::path::PathBuf, Option<Seen>)>,
+}
+
+/// What one stat tells of a file: its size, its times and, on Unix, which
+/// file it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seen {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    created: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    node: (u64, u64, i64, i64),
+}
+
+/// What one stat tells of the file at `path`, or none if it is missing.
+fn seen(path: &std::path::Path) -> std::io::Result<Option<Seen>> {
+    let m = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    #[cfg(unix)]
+    let node = {
+        use std::os::unix::fs::MetadataExt;
+        (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+    };
+    Ok(Some(Seen {
+        size: m.len(),
+        modified: m.modified().ok(),
+        created: m.created().ok(),
+        #[cfg(unix)]
+        node,
+    }))
+}
+
+/// What [`seen`] tells of the photo at `path`'s files.
+fn files_seen(path: &std::path::Path) -> std::io::Result<FileSeen> {
+    let original = seen(path)?;
+    let sidecar = crate::catalog::sidecars(path)
+        .into_iter()
+        .next()
+        .map(|sidecar| Ok::<_, std::io::Error>((sidecar.clone(), seen(&sidecar)?)))
+        .transpose()?;
+    Ok(FileSeen { original, sidecar })
+}
+
 /// The History step a read adds to each photo whose file has develop settings.
 const FROM_METADATA: &str = "From Metadata";
 
@@ -157,14 +210,44 @@ fn convert(
 /// What the files of the photo at `path` hold, read with `read_file`, and the
 /// develop settings `develop` works out from their packet, given the file's
 /// identity. Nothing read from a file replaced while it was read is kept: the
-/// photo is listed as not read.
+/// photo is listed as not read. A missing file's sidecar is read, but not its
+/// develop settings, which need the file: the photo is read in part.
 fn read_photo(
     path: &std::path::Path,
     read_file: impl FnOnce(&std::path::Path) -> FilesRead,
     develop: impl FnOnce(&crate::storage::Identity, &str) -> Option<Result<Converted, String>>,
 ) -> PhotoRead {
     let read = read_unchanged(path, |identity| {
-        let read = read_file(path);
+        let mut read = read_file(path);
+        if identity.is_none()
+            && let Some(r) = read.0.as_mut()
+        {
+            r.sidecar_only = true;
+            if r.develop.take().is_some() {
+                read.1.unreadable.push((
+                    path.to_path_buf(),
+                    "its develop settings wait for the photo's file; read it again once the file is back"
+                        .to_owned(),
+                ));
+                // Nothing else it could give: nothing of it is read. Faces
+                // People can't keep, and the place it names (only ever used
+                // to name files), don't count.
+                let mut kept = r.descriptive.clone();
+                kept.place = Default::default();
+                if !crate::catalog::names_a_face(&kept) {
+                    kept.faces = None;
+                }
+                if kept == Default::default() {
+                    read.0 = None;
+                }
+            }
+        }
+        // A missing file with no sidecar to read is listed, as before.
+        if identity.is_none() && read.0.is_none() && read.1.unreadable.is_empty() {
+            read.1
+                .unreadable
+                .push((path.to_path_buf(), "the photo's file is missing".to_owned()));
+        }
         // The file is opened again only when the camera's counts.
         let location = crate::catalog_session::camera_location(read.0.as_ref(), &read.1, || {
             crate::catalog_session::exif_location(path)
@@ -173,33 +256,56 @@ fn read_photo(
             .0
             .as_ref()
             .and_then(|r| r.develop.as_deref())
-            .and_then(|packet| develop(identity, packet));
+            .zip(identity)
+            .and_then(|(packet, identity)| develop(identity, packet));
         (read, location, converted)
     });
-    read.unwrap_or_else(|e| {
-        let mut report = crate::catalog::SidecarReport::default();
-        report
-            .unreadable
-            .push((path.to_path_buf(), format!("{e:#}")));
-        ((None, report), None, None)
-    })
+    match read {
+        Ok((read, location, converted)) => (read, location, converted),
+        Err(e) => {
+            let mut report = crate::catalog::SidecarReport::default();
+            report
+                .unreadable
+                .push((path.to_path_buf(), format!("{e:#}")));
+            ((None, report), None, None)
+        }
+    }
 }
 
-/// What `read` gives from the file at `path`, given its identity read first,
-/// or an error if that identity can't be read or the file changed meanwhile:
-/// what is read from one file is never saved as another's.
+/// What `read` gives from the file at `path`, given its identity read first
+/// (none: the file is missing), or an error if that identity can't be read or
+/// the file or its sidecar changed meanwhile: what is read from one file is
+/// never saved as another's, nor what a sidecar held half written.
 fn read_unchanged<T>(
     path: &std::path::Path,
-    read: impl FnOnce(&crate::storage::Identity) -> T,
+    read: impl FnOnce(Option<&crate::storage::Identity>) -> T,
 ) -> Result<T> {
-    let identity = crate::storage::Identity::read(path)?;
-    let value = read(&identity);
+    let missing = |e: &anyhow::Error| {
+        e.root_cause()
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    let before = files_seen(path)?;
+    let identity = match crate::storage::Identity::read(path) {
+        Ok(identity) => Some(identity),
+        Err(e) if missing(&e) => None,
+        Err(e) => return Err(e),
+    };
+    let value = read(identity.as_ref());
+    let now = match crate::storage::Identity::read(path) {
+        Ok(now) => Some(now),
+        Err(e) if missing(&e) => None,
+        Err(e) => return Err(e),
+    };
     ensure!(
-        crate::storage::Identity::read(path)? == identity,
-        "the file changed while it was read; read it again"
+        now == identity && files_seen(path)? == before,
+        "{CHANGED_WHILE_READ}"
     );
     Ok(value)
 }
+
+/// Why a photo whose file changed while it was read is left as it was.
+const CHANGED_WHILE_READ: &str = "the file changed while it was read; read it again";
 
 /// Read Metadata from Files while its files are being read.
 pub struct Reread {
@@ -907,7 +1013,12 @@ mod tests {
         assert_eq!(report.unreadable.len(), 1, "{report:?}");
         assert!(report.unreadable[0].1.contains("changed while it was read"));
         // A file whose identity can't be read isn't read either.
-        std::fs::remove_file(&path)?;
+        std::fs::write(&path, b"first")?;
+        std::fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(std::time::UNIX_EPOCH - std::time::Duration::from_secs(1))?;
+        assert!(crate::storage::Identity::read(&path).is_err());
         let ((read, report), ..) = super::read_photo(
             &path,
             crate::catalog_session::reread_file_metadata,
@@ -915,6 +1026,48 @@ mod tests {
         );
         assert!(read.is_none(), "{report:?}");
         assert_eq!(report.unreadable.len(), 1, "{report:?}");
+        // A missing original's sidecar is read, but not its develop settings,
+        // which need the original.
+        std::fs::remove_file(&path)?;
+        let ((read, report), _, converted) = super::read_photo(
+            &path,
+            crate::catalog_session::reread_file_metadata,
+            |_, _| panic!("no develop settings without the original"),
+        );
+        assert_eq!(
+            read.and_then(|r| r.descriptive.rating),
+            Some(3),
+            "{report:?}"
+        );
+        assert!(converted.is_none());
+        // One that appears while its sidecar is read isn't.
+        let ((read, report), ..) = super::read_photo(
+            &path,
+            |p| {
+                let read = crate::catalog_session::reread_file_metadata(p);
+                std::fs::write(p, b"other").unwrap();
+                read
+            },
+            |_, _| None,
+        );
+        assert!(read.is_none(), "{report:?}");
+        assert_eq!(report.unreadable.len(), 1, "{report:?}");
+        // A sidecar written to while it is read isn't read: what was read may
+        // be half the old file and half the new.
+        std::fs::write(&path, b"first")?;
+        let ((read, report), ..) = super::read_photo(
+            &path,
+            |p| {
+                let read = crate::catalog_session::reread_file_metadata(p);
+                let mut text = std::fs::read_to_string(&xmp).unwrap();
+                text.push(' ');
+                std::fs::write(&xmp, text).unwrap();
+                read
+            },
+            |_, _| None,
+        );
+        assert!(read.is_none(), "{report:?}");
+        assert!(report.unreadable[0].1.contains("changed while it was read"));
         Ok(())
     }
 }

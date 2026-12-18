@@ -907,6 +907,7 @@ fn a_read_whose_transaction_is_lost_writes_nothing_more() -> Result<()> {
             ..Default::default()
         },
         develop: None,
+        sidecar_only: false,
     };
     let reads = vec![(a, file_a, rated(3)), (b, file_b, rated(4))];
     let written = cat.apply_file_metadata_with_edits(
@@ -944,6 +945,7 @@ fn a_read_gives_the_metadata_its_write_changed() -> Result<()> {
     let read = |read: crate::xmp::descriptive::Read| FileMetadata {
         descriptive: read,
         develop: None,
+        sidecar_only: false,
     };
     let location = crate::metadata::Location::At {
         lat: 1.,

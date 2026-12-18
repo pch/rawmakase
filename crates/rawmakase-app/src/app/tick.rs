@@ -1390,6 +1390,236 @@ mod tests {
         Ok(())
     }
 
+    /// What [`read_one_photo`] found.
+    struct OneRead {
+        rating: i32,
+        history: bool,
+        left: Vec<String>,
+        partial: Vec<String>,
+        /// The rating after the read's Undo, if it has one.
+        undone: Option<i32>,
+    }
+
+    /// Reads the sidecar `xmp` of a photo whose original was imported, after
+    /// `before`. Gives the photo's rating, whether it has a
+    /// History, the photos left out and those read in part, and the read's
+    /// Undo, done.
+    fn read_one_photo(
+        xmp_attrs: &str,
+        before: impl FnOnce(&std::path::Path),
+    ) -> anyhow::Result<OneRead> {
+        let dir = tempfile::tempdir()?;
+        let photos = std::fs::canonicalize(dir.path())?.join("photos");
+        std::fs::create_dir(&photos)?;
+        let raw = photos.join("a.ARW");
+        std::fs::write(&raw, b"synthetic raw")?;
+        let catalog_path = dir.path().join("replaced.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+        // Written after the import, so only the read can give the rating.
+        std::fs::write(
+            photos.join("a.xmp"),
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                        xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" {xmp_attrs}/>
+                </rdf:RDF>
+            </x:xmpmeta>"#
+            ),
+        )?;
+        before(&raw);
+        let (mut core, _) = headless_core(Instant::now());
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
+        core.replace_library_core(lib);
+        let library = core.library.as_mut().unwrap();
+        let a = library.session.photos()[0].id;
+        library.read_metadata_from_files(&[a], Default::default(), Default::default())?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !library.poll_reread_batch() {
+            assert!(Instant::now() < deadline, "files were not read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        while library.reread.is_some() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            library.poll_reread();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let rating = library.photo(a).unwrap().rating;
+        let history = library
+            .session
+            .catalog()
+            .load_history(a)
+            .readable()
+            .unwrap()
+            .is_some();
+        let (left, partial) = library.take_reread_left_out();
+        let done = library.take_descriptive_done();
+        let undone = match done.first() {
+            Some(done) => {
+                library.restore_descriptive_with_edits(
+                    &done.before,
+                    &done.after,
+                    &done.ratings_before,
+                    &done.ratings_after,
+                    &done.edits_before,
+                    &done.edits_after,
+                )?;
+                Some(library.photo(a).unwrap().rating)
+            }
+            None => None,
+        };
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(OneRead {
+            rating,
+            history,
+            left,
+            partial,
+            undone,
+        })
+    }
+
+    #[test]
+    fn a_missing_originals_sidecar_is_read_without_its_develop_settings() -> anyhow::Result<()> {
+        let OneRead {
+            rating,
+            history,
+            left,
+            partial,
+            undone,
+        } = read_one_photo(
+            r#"xmp:Rating="2" crs:HasSettings="True" crs:Exposure2012="+0.50""#,
+            |raw| std::fs::remove_file(raw).unwrap(),
+        )?;
+        assert_eq!(rating, 2);
+        assert!(!history, "no From Metadata step without the file");
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(partial.len(), 1, "{partial:?}");
+        assert!(
+            partial[0].contains("wait for the photo's file"),
+            "{partial:?}"
+        );
+        assert_eq!(undone, Some(0));
+        // Only develop settings, which need the file, and a face with no
+        // name, which People can't keep: nothing is read.
+        let OneRead {
+            rating,
+            history,
+            left,
+            partial,
+            undone,
+        } = read_one_photo(
+            r#"crs:HasSettings="True" crs:Exposure2012="+0.50"
+                xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+                xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#"><mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Type>Face</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions></rdf:Description><rdf:Description rdf:about="""#,
+            |raw| std::fs::remove_file(raw).unwrap(),
+        )?;
+        assert_eq!(rating, 0);
+        assert!(!history);
+        assert!(partial.is_empty(), "{partial:?}");
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(undone, None);
+        // Nor with a headline, which names files but isn't kept.
+        let OneRead { left, partial, .. } = read_one_photo(
+            r#"crs:HasSettings="True" crs:Exposure2012="+0.50"
+                xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Headline="Example""#,
+            |raw| std::fs::remove_file(raw).unwrap(),
+        )?;
+        assert!(partial.is_empty(), "{partial:?}");
+        assert_eq!(left.len(), 1, "{left:?}");
+        // Neither the file nor its sidecar: listed as not read.
+        let OneRead { left, partial, .. } = read_one_photo(r#"xmp:Rating="2""#, |raw| {
+            std::fs::remove_file(raw).unwrap();
+            std::fs::remove_file(raw.with_extension("xmp")).unwrap();
+        })?;
+        assert!(partial.is_empty(), "{partial:?}");
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].contains("missing"), "{left:?}");
+        Ok(())
+    }
+
+    /// The face regions a missing original may hold are unknown, so a read of
+    /// its sidecar alone keeps those the catalog has, as a file that can't be
+    /// opened does.
+    #[test]
+    fn a_missing_originals_face_regions_are_kept() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = std::fs::canonicalize(dir.path())?.join("photos");
+        std::fs::create_dir(&photos)?;
+        let raw = photos.join("a.ARW");
+        std::fs::write(&raw, b"synthetic raw")?;
+        let sidecar = |body: &str| {
+            std::fs::write(
+                photos.join("a.xmp"),
+                format!(
+                    r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+ xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+ xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#">{body}</rdf:Description></rdf:RDF></x:xmpmeta>"#
+                ),
+            )
+        };
+        sidecar(
+            r#"<xmp:Rating>1</xmp:Rating><mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Name>Ann</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>"#,
+        )?;
+        let catalog_path = dir.path().join("regions.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+        let (mut core, _) = headless_core(Instant::now());
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
+        core.replace_library_core(lib);
+        let library = core.library.as_mut().unwrap();
+        let a = library.session.photos()[0].id;
+        let regions = |library: &mut crate::LibraryCore| -> i64 {
+            library
+                .session
+                .catalog_mut_for_tests()
+                .db_for_tests()
+                .query_row("SELECT count(*) FROM faces WHERE model='mwg-rs'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(regions(library), 1, "the import reads the region");
+        std::fs::remove_file(&raw)?;
+        sidecar("<xmp:Rating>2</xmp:Rating>")?;
+        library.read_metadata_from_files(&[a], Default::default(), Default::default())?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while library.reread.is_some() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            library.poll_reread();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(library.photo(a).unwrap().rating, 2);
+        assert_eq!(regions(library), 1);
+        // A sidecar whose regions are none of them faces has no faces either.
+        sidecar(
+            r#"<xmp:Rating>3</xmp:Rating><mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Name>Rex</mwg-rs:Name><mwg-rs:Type>Pet</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>"#,
+        )?;
+        library.read_metadata_from_files(&[a], Default::default(), Default::default())?;
+        while library.reread.is_some() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            library.poll_reread();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(library.photo(a).unwrap().rating, 3);
+        assert_eq!(regions(library), 1);
+        // Nor does one whose faces have no names, which People can't keep.
+        sidecar(
+            r#"<xmp:Rating>4</xmp:Rating><mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Name> </mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.2" stArea:y="0.2" stArea:w="0.1" stArea:h="0.1" stArea:unit="normalized"/><mwg-rs:Type>Face</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>"#,
+        )?;
+        library.read_metadata_from_files(&[a], Default::default(), Default::default())?;
+        while library.reread.is_some() {
+            assert!(Instant::now() < deadline, "reread did not finish");
+            library.poll_reread();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(library.photo(a).unwrap().rating, 4);
+        assert_eq!(regions(library), 1);
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(())
+    }
+
     #[test]
     fn a_reads_undo_leaves_the_photos_it_skipped() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
