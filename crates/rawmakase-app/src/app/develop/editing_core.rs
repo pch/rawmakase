@@ -258,6 +258,7 @@ impl AppCore {
         self.gestures.release(id);
         if self.document.edit.cancel_gesture_id(id) {
             self.edited();
+            self.sync_unsaved_edits();
             true
         } else {
             false

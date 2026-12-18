@@ -144,7 +144,10 @@ impl AppCore {
             return true;
         }
         let job = match self.start_save_core() {
-            None => return true,
+            None => {
+                self.sync_unsaved_edits();
+                return true;
+            }
             Some(Err(())) => return false,
             Some(Ok(job)) => job,
         };
