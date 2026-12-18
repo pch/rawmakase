@@ -42,16 +42,15 @@ impl Editor {
                 Event::FoldersAdded { result, source } => {
                     let added = result.is_ok();
                     self.core.set_catalog_work(None);
-                    let result = result.map(|ready| self.install_ready_catalog(*ready));
-                    self.catalog_ready(result);
-                    if added && let Some(library) = &mut self.core.library {
-                        library.show_added_folders(&source);
+                    let result = result.map(|ready| self.install_ready_catalog_deferred(*ready));
+                    self.catalog_arrived_with(result, None, added.then_some(source.as_slice()));
+                    if added {
                         let _ = self.save_session();
                     }
                 }
                 Event::CatalogReady(result) => {
                     self.core.set_catalog_work(None);
-                    let result = result.map(|ready| self.install_ready_catalog(*ready));
+                    let result = result.map(|ready| self.install_ready_catalog_deferred(*ready));
                     self.catalog_ready(result);
                 }
                 Event::FolderSyncScanned(scanned) => self.folder_sync_scanned(*scanned),
@@ -776,13 +775,22 @@ impl Editor {
     ) -> Box<crate::app::library::LibraryCore> {
         self.core.install_ready_catalog(ready)
     }
+    /// Like [`Self::install_ready_catalog`], deferring the initial availability
+    /// scan until [`Self::catalog_arrived_with`] restores the session source or
+    /// newly added folders.
+    pub(in crate::app) fn install_ready_catalog_deferred(
+        &self,
+        ready: crate::app::catalog::types::ReadyCatalog,
+    ) -> Box<crate::app::library::LibraryCore> {
+        self.core.install_ready_catalog_deferred(ready)
+    }
     /// A catalog arrived (opened, or read again after adding or relinking a folder), or
     /// failed to.
     pub(in crate::app) fn catalog_ready(
         &mut self,
         result: Result<Box<crate::app::library::LibraryCore>, String>,
     ) {
-        self.catalog_arrived(result, None);
+        self.catalog_arrived_with(result, None, None);
     }
     /// The catalog read again after a synchronization, `follow` naming the photo open in
     /// Develop and where its file was found moved: it stays open where the catalog still
@@ -791,6 +799,14 @@ impl Editor {
         &mut self,
         result: Result<Box<crate::app::library::LibraryCore>, String>,
         follow: Option<crate::app::catalog::Follow>,
+    ) {
+        self.catalog_arrived_with(result, follow, None);
+    }
+    fn catalog_arrived_with(
+        &mut self,
+        result: Result<Box<crate::app::library::LibraryCore>, String>,
+        follow: Option<crate::app::catalog::Follow>,
+        added_folders: Option<&[String]>,
     ) {
         self.core.activity.finish_dialog();
         self.save_computer_name();
@@ -833,6 +849,9 @@ impl Editor {
                 if let (Some(mut library), Some(id)) = (self.library_host(), selected) {
                     library.apply_layout(&layout);
                     library.select(Some(id));
+                }
+                if let Some(library) = &mut self.core.library {
+                    library.start_initial_availability();
                 }
                 let _ = self.save_session();
             }
@@ -899,6 +918,9 @@ impl Editor {
                     if restore.is_some() || reloaded {
                         library.apply_layout(&layout);
                     }
+                    if let Some(source) = added_folders {
+                        library.show_added_folders(source);
+                    }
                     if restore.as_ref().is_some_and(|r| r.clear_selection) {
                         library.select(None);
                     }
@@ -914,6 +936,13 @@ impl Editor {
                     self.develop_catalog_photo(id);
                 }
                 self.open_pending_photo();
+                // Start the initial availability check only after the restored
+                // source, newly added folders, and any immediate Develop load
+                // are in place so priority directories match what is shown and
+                // remote scans start paused behind an active Develop load.
+                if let Some(library) = &mut self.core.library {
+                    library.start_initial_availability();
+                }
                 let _ = self.save_session();
             }
             Err(e) => {

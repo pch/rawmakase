@@ -21,6 +21,16 @@ impl AppCore {
         Box::new(library)
     }
 
+    /// Like [`Self::install_ready_catalog`], deferring the initial availability
+    /// scan until [`LibraryCore::start_initial_availability`] runs after
+    /// restoring the session source or selecting newly added folders.
+    pub fn install_ready_catalog_deferred(&self, ready: ReadyCatalog) -> Box<LibraryCore> {
+        let mut library =
+            LibraryCore::from_ready_deferred(ready, self.wake.clone(), &self.libraries);
+        library.set_extension_filters(self.extensions.filters.clone());
+        Box::new(library)
+    }
+
     /// Closes the open Develop document's core state (messages, gestures,
     /// edit session, load generation, preset/look document caches).
     pub fn close_document_core(&mut self) {

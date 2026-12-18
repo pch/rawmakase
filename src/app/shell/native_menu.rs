@@ -149,6 +149,14 @@ impl Editor {
                 free
             }
             Action::AddFolder | Action::ImportPhotos => free && library,
+            Action::FindMissingPhotos => {
+                free && library
+                    && !self
+                        .core
+                        .library
+                        .as_ref()
+                        .is_some_and(|l| l.availability.is_full_check_running())
+            }
             Action::Export => photos && selected,
             Action::EditIn => photos && selected,
             Action::Develop => workspace && selected,
@@ -250,6 +258,7 @@ impl Editor {
             Action::OpenCatalog => self.catalog_dialog(CatalogDialog::Open, ctx),
             Action::AddFolder => self.catalog_dialog(CatalogDialog::Folder(FolderAction::Add), ctx),
             Action::ImportPhotos => self.request_import(),
+            Action::FindMissingPhotos => self.find_missing_photos(),
             Action::Export => self.open_export_dialog(),
             Action::EditIn => self.edit_in_chosen(0),
             Action::Close => {
@@ -801,6 +810,7 @@ mod tests {
             Action::OpenCatalog,
             Action::AddFolder,
             Action::ImportPhotos,
+            Action::FindMissingPhotos,
             Action::Export,
             Action::Undo,
             Action::Redo,
@@ -905,6 +915,40 @@ mod tests {
         assert!(editor.core.module == Module::Develop);
         assert!(!editor.flush());
         editor.library_host().unwrap().discard_drafts();
+        Ok(())
+    }
+
+    #[test]
+    fn menu_find_missing_photos_starts_full_scan_and_disables_while_running() -> anyhow::Result<()>
+    {
+        let (_dir, mut editor, _) = editor_with_catalog(&["one.ARW"])?;
+        let ctx = editor.context.clone();
+        editor.onboarding.visible = false;
+        editor
+            .core
+            .library
+            .as_mut()
+            .unwrap()
+            .wait_for_availability();
+        assert!(editor.menu_state(Action::FindMissingPhotos, &ctx).0);
+        editor.menu_action(Action::FindMissingPhotos, &ctx);
+        assert!(
+            editor
+                .core
+                .library
+                .as_ref()
+                .unwrap()
+                .availability
+                .is_full_check_running()
+        );
+        assert!(!editor.menu_state(Action::FindMissingPhotos, &ctx).0);
+        editor
+            .core
+            .library
+            .as_mut()
+            .unwrap()
+            .wait_for_availability();
+        assert!(editor.menu_state(Action::FindMissingPhotos, &ctx).0);
         Ok(())
     }
 

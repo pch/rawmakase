@@ -1,6 +1,12 @@
 //! Which originals are online. Listing every folder can take seconds on a
-//! network share, so the Library opens without waiting and treats photos as
-//! online until it is known.
+//! network share, so the Library opens without waiting and treats unchecked
+//! folders as online until verified.
+//!
+//! Local folders are checked eagerly on launch; on mounted network volumes,
+//! automatic scans check only visible/priority folders and lazily verify other
+//! folders when visited. Explicit "Find Missing Photos" and folder relinks run
+//! a full check across every catalog folder.
+use super::thumbnails::ScanMode;
 use crate::app::shell::host::Wake;
 use crate::catalog::Photo;
 use rawmakase_cancel::Cancel;
@@ -22,31 +28,98 @@ const SHOW_PROGRESS_AFTER: Duration = Duration::from_millis(500);
 /// Minimum interval between intermediate UI wakes while a scan streams progress.
 const WAKE_INTERVAL: Duration = Duration::from_millis(100);
 
+/// Result of a completed availability worker run.
+struct ScanOutcome {
+    found: HashSet<PathBuf>,
+    checked_dirs: HashSet<PathBuf>,
+    skipped_remote_dirs: usize,
+}
+
 enum Update {
     Progress { done: usize, total: usize },
-    Done(HashSet<PathBuf>),
+    Done(ScanOutcome),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScanKind {
+    /// Replaces prior availability on completion (startup, reload, relink,
+    /// volume attach/detach, `found()`, or explicit Find Missing Photos).
+    Replace {
+        mode: ScanMode,
+        /// Whether photos optimistically read as online while this scan runs
+        /// (true for catalog refresh / `found()`, false for an explicit Find
+        /// Missing Photos so already-known offline badges do not flicker).
+        optimistic_while_running: bool,
+    },
+    /// Scans a subset of newly visible directories and merges their results
+    /// without resetting previously verified folders.
+    Incremental,
+}
+
+/// Kind of scan that most recently completed in [`Availability::poll`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FinishedKind {
+    Replace(ScanMode),
+    Incremental,
 }
 
 struct ActiveScan {
     rx: Receiver<Update>,
     cancel: Arc<AtomicBool>,
     gate: Arc<super::thumbnails::ScanGate>,
+    kind: ScanKind,
+    /// Directories targeted by an [`ScanKind::Incremental`] scan.
+    targets: HashSet<PathBuf>,
     started: Instant,
     done: usize,
     total: usize,
+}
+
+impl ActiveScan {
+    fn optimistic_while_running(&self) -> bool {
+        matches!(
+            self.kind,
+            ScanKind::Replace {
+                optimistic_while_running: true,
+                ..
+            }
+        )
+    }
+}
+
+/// Which catalog directories have verified membership in `available`.
+enum Checked {
+    /// Every catalog directory was verified (full scan, local-only scan, or
+    /// [`Availability::set_available`]). Any path absent from `available` is
+    /// offline.
+    All,
+    /// Only these parent directories have verified membership in `available`.
+    /// Paths in any other directory (such as unvisited folders on a mounted
+    /// network share, or before the first scan completes) are assumed online.
+    Dirs(HashSet<PathBuf>),
+}
+
+impl Default for Checked {
+    fn default() -> Self {
+        Self::Dirs(HashSet::new())
+    }
 }
 
 #[derive(Default)]
 pub struct Availability {
     /// The check still running, if any.
     checking: Option<ActiveScan>,
-    /// Whether non-priority remote folder scans are currently paused so
-    /// foreground photo loads and visible thumbnails do not contend over SMB.
+    /// Whether remote folder scans are currently paused so foreground photo
+    /// loads and visible thumbnails do not contend over SMB.
     paused: bool,
     available: HashSet<PathBuf>,
+    checked: Checked,
     /// True when the latest finished scan disconnected (spawn failure or panic)
-    /// and fell back to treating every photo as online for browsing.
+    /// and fell back to treating affected photos as online for browsing.
     last_check_failed: bool,
+    /// Kind of the scan that most recently completed in [`Self::poll`], cleared
+    /// by [`Self::take_finished_kind`].
+    last_finished: Option<FinishedKind>,
     /// How many photos are online, kept from `count` until the answer or the
     /// photos change: the sidebar shows it every frame.
     counted: Cell<Option<usize>>,
@@ -66,8 +139,7 @@ impl Availability {
         }
     }
 
-    /// Pauses or resumes background non-priority directory scans on remote
-    /// mounts. Priority folders (currently visible in the Grid) and local
+    /// Pauses or resumes background directory scans on remote mounts. Local
     /// volumes are never blocked.
     pub(crate) fn set_paused(&mut self, paused: bool) {
         if self.paused != paused {
@@ -78,18 +150,80 @@ impl Availability {
         }
     }
 
-    /// Finds out which of `photos` are online, in the background. Until the
-    /// answer is in, every photo counts as online.
+    /// Finds out which of `photos` are online, in the background. Local
+    /// directories are scanned eagerly; non-priority remote directories are
+    /// deferred until visited or checked by [`Self::start_full`].
     pub fn start(&mut self, photos: &[Photo], wake: &Wake) {
         self.start_prioritized(photos, &[], wake);
     }
 
-    /// Like [`Self::start`], scanning `priority` directories first so the
-    /// folders currently visible in the Grid settle ahead of the rest.
+    /// Like [`Self::start`], scanning `priority` directories first (local or
+    /// remote) while skipping unvisited remote directories.
     pub(crate) fn start_prioritized(
         &mut self,
         photos: &[Photo],
         priority: &[PathBuf],
+        wake: &Wake,
+    ) {
+        self.spawn_scan(
+            photos,
+            priority,
+            ScanKind::Replace {
+                mode: ScanMode::Lazy,
+                optimistic_while_running: true,
+            },
+            HashSet::new(),
+            wake,
+        );
+    }
+
+    /// Scans every directory in `photos` (local and remote), prioritizing
+    /// `priority` folders first. Used by Find Missing Photos and folder relink.
+    pub(crate) fn start_full(
+        &mut self,
+        photos: &[Photo],
+        priority: &[PathBuf],
+        optimistic_while_running: bool,
+        wake: &Wake,
+    ) {
+        self.spawn_scan(
+            photos,
+            priority,
+            ScanKind::Replace {
+                mode: ScanMode::Full,
+                optimistic_while_running,
+            },
+            HashSet::new(),
+            wake,
+        );
+    }
+
+    /// Incrementally scans only the catalog photos inside `dirs`, merging the
+    /// verified directories into the existing availability state without
+    /// resetting previously verified folders.
+    pub(crate) fn start_incremental(&mut self, photos: &[Photo], dirs: &[PathBuf], wake: &Wake) {
+        let targets: HashSet<PathBuf> = dirs.iter().cloned().collect();
+        if targets.is_empty() {
+            return;
+        }
+        let subset: Vec<Photo> = photos
+            .iter()
+            .filter(|p| p.path.parent().is_some_and(|dir| targets.contains(dir)))
+            .cloned()
+            .collect();
+        if subset.is_empty() {
+            return;
+        }
+        let priority: Vec<PathBuf> = dirs.to_vec();
+        self.spawn_scan(&subset, &priority, ScanKind::Incremental, targets, wake);
+    }
+
+    fn spawn_scan(
+        &mut self,
+        photos: &[Photo],
+        priority: &[PathBuf],
+        kind: ScanKind,
+        targets: HashSet<PathBuf>,
         wake: &Wake,
     ) {
         self.cancel_active();
@@ -97,31 +231,42 @@ impl Availability {
         let photo_count = photos.len();
         let directories = super::thumbnails::group_directories(photos, priority);
         let total = directories.entries.len();
+        let mode = match kind {
+            ScanKind::Replace { mode, .. } => mode,
+            ScanKind::Incremental => ScanMode::Full,
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         let gate = Arc::new(super::thumbnails::ScanGate::new(self.paused));
         let started = Instant::now();
         self.last_check_failed = false;
         if total == 0 {
-            let _ = tx.send(Update::Done(HashSet::new()));
+            let _ = tx.send(Update::Done(ScanOutcome {
+                found: HashSet::new(),
+                checked_dirs: HashSet::new(),
+                skipped_remote_dirs: 0,
+            }));
             wake();
         } else {
             let cancel_worker = cancel.clone();
             let gate_worker = gate.clone();
             let wake_worker = wake.clone();
             // On spawn failure `tx` drops immediately so `poll` falls back to
-            // claiming all photos online without panicking the UI thread.
+            // claiming affected photos online without panicking the UI thread.
             if std::thread::Builder::new()
                 .name("availability-scan".into())
                 .spawn(move || {
                     let token = Cancel::new(&cancel_worker);
-                    let mut available = HashSet::with_capacity(photo_count);
+                    let mut found = HashSet::with_capacity(photo_count);
+                    let mut checked_dirs = HashSet::with_capacity(total);
                     let mut last_wake = Instant::now();
-                    super::thumbnails::scan_available_paths(
+                    let skipped_remote_dirs = super::thumbnails::scan_available_paths(
                         directories,
+                        mode,
                         token,
                         Some(&gate_worker),
-                        |found, done, total| {
-                            available.extend(found);
+                        |scanned, done, total| {
+                            checked_dirs.insert(scanned.directory);
+                            found.extend(scanned.found);
                             if tx.send(Update::Progress { done, total }).is_err() {
                                 cancel_worker.store(true, Ordering::Relaxed);
                                 gate_worker.cancel();
@@ -133,7 +278,15 @@ impl Availability {
                             }
                         },
                     );
-                    if !token.is_cancelled() && tx.send(Update::Done(available)).is_ok() {
+                    if !token.is_cancelled()
+                        && tx
+                            .send(Update::Done(ScanOutcome {
+                                found,
+                                checked_dirs,
+                                skipped_remote_dirs,
+                            }))
+                            .is_ok()
+                    {
                         wake_worker();
                     }
                 })
@@ -146,6 +299,8 @@ impl Availability {
             rx,
             cancel,
             gate,
+            kind,
+            targets,
             started,
             done: 0,
             total,
@@ -173,22 +328,71 @@ impl Availability {
                     scan.done = done;
                     scan.total = total;
                 }
-                Ok(Update::Done(available)) => break Some(available),
+                Ok(Update::Done(outcome)) => break Some(outcome),
                 Err(TryRecvError::Empty) => return false,
-                // The check panicked or failed to start: claim nothing is offline.
+                // The check panicked or failed to start: fall back to online.
                 Err(TryRecvError::Disconnected) => break None,
             }
         };
+        let completed = self.checking.take().expect("checked above");
         self.last_check_failed = finished.is_none();
-        self.available =
-            finished.unwrap_or_else(|| photos.iter().map(|p| p.path.clone()).collect());
-        self.checking = None;
+        self.last_finished = Some(match completed.kind {
+            ScanKind::Replace { mode, .. } => FinishedKind::Replace(mode),
+            ScanKind::Incremental => FinishedKind::Incremental,
+        });
+        match (completed.kind, finished) {
+            (ScanKind::Replace { .. }, Some(outcome)) => {
+                self.available = outcome.found;
+                self.checked = if outcome.skipped_remote_dirs == 0 {
+                    Checked::All
+                } else {
+                    Checked::Dirs(outcome.checked_dirs)
+                };
+            }
+            (ScanKind::Replace { .. }, None) => {
+                self.available = photos.iter().map(|p| p.path.clone()).collect();
+                self.checked = Checked::All;
+            }
+            (ScanKind::Incremental, Some(outcome)) => {
+                self.available.retain(|p| {
+                    p.parent()
+                        .is_none_or(|dir| !outcome.checked_dirs.contains(dir))
+                });
+                self.available.extend(outcome.found);
+                if let Checked::Dirs(dirs) = &mut self.checked {
+                    dirs.extend(outcome.checked_dirs);
+                }
+            }
+            (ScanKind::Incremental, None) => {
+                // Mark failed incremental targets optimistically online and
+                // recorded as visited so the demand pass does not spin retrying
+                // a broken thread spawn every frame.
+                for photo in photos {
+                    if photo
+                        .path
+                        .parent()
+                        .is_some_and(|dir| completed.targets.contains(dir))
+                    {
+                        self.available.insert(photo.path.clone());
+                    }
+                }
+                if let Checked::Dirs(dirs) = &mut self.checked {
+                    dirs.extend(completed.targets);
+                }
+            }
+        }
         self.forget_count();
         true
     }
 
+    /// Returns and clears the kind of scan that most recently completed in
+    /// [`Self::poll`].
+    pub(crate) fn take_finished_kind(&mut self) -> Option<FinishedKind> {
+        self.last_finished.take()
+    }
+
     /// Whether the most recently completed scan failed (spawn failure or panic)
-    /// and installed the optimistic all-online fallback instead of verified
+    /// and installed the optimistic online fallback instead of verified
     /// filesystem results.
     pub(crate) fn last_check_failed(&self) -> bool {
         self.last_check_failed
@@ -196,6 +400,50 @@ impl Availability {
 
     pub fn checking(&self) -> bool {
         self.checking.is_some()
+    }
+
+    /// Whether an explicit full-catalog availability scan (such as Find Missing
+    /// Photos or a relink verification) is currently running.
+    pub fn is_full_check_running(&self) -> bool {
+        matches!(
+            self.checking.as_ref().map(|s| s.kind),
+            Some(ScanKind::Replace {
+                mode: ScanMode::Full,
+                ..
+            })
+        )
+    }
+
+    pub(crate) fn is_replace_running(&self) -> bool {
+        matches!(
+            self.checking.as_ref().map(|s| s.kind),
+            Some(ScanKind::Replace { .. })
+        )
+    }
+
+    pub(crate) fn is_all_checked(&self) -> bool {
+        matches!(self.checked, Checked::All)
+    }
+
+    /// Directories from `dirs` whose availability has not yet been verified.
+    pub(crate) fn unchecked_dirs(&self, dirs: &[PathBuf]) -> Vec<PathBuf> {
+        let Checked::Dirs(checked) = &self.checked else {
+            return Vec::new();
+        };
+        dirs.iter()
+            .filter(|dir| !checked.contains(*dir))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether an in-flight incremental scan already covers every directory in
+    /// `dirs`.
+    pub(crate) fn incremental_covers(&self, dirs: &[PathBuf]) -> bool {
+        let Some(scan) = &self.checking else {
+            return false;
+        };
+        matches!(scan.kind, ScanKind::Incremental)
+            && dirs.iter().all(|dir| scan.targets.contains(dir))
     }
 
     /// `(folders_done, folders_total)` while an availability scan has been
@@ -207,7 +455,20 @@ impl Availability {
     }
 
     pub fn is_available(&self, path: &Path) -> bool {
-        self.checking.is_some() || self.available.contains(path)
+        if self
+            .checking
+            .as_ref()
+            .is_some_and(ActiveScan::optimistic_while_running)
+        {
+            return true;
+        }
+        match &self.checked {
+            Checked::All => self.available.contains(path),
+            Checked::Dirs(dirs) => match path.parent() {
+                Some(parent) if dirs.contains(parent) => self.available.contains(path),
+                _ => true,
+            },
+        }
     }
 
     /// How many of `photos` are online. Kept until `forget_count`, which the
@@ -229,7 +490,9 @@ impl Availability {
     pub fn set_available(&mut self, available: HashSet<PathBuf>) {
         self.cancel_active();
         self.last_check_failed = false;
+        self.last_finished = None;
         self.available = available;
+        self.checked = Checked::All;
         self.forget_count();
     }
 
@@ -241,11 +504,20 @@ impl Availability {
         self.last_check_failed = false;
         let (tx, rx) = channel();
         let _ = tx.send(Update::Progress { done: 1, total: 1 });
-        let _ = tx.send(Update::Done(available));
+        let _ = tx.send(Update::Done(ScanOutcome {
+            found: available,
+            checked_dirs: HashSet::new(),
+            skipped_remote_dirs: 0,
+        }));
         self.checking = Some(ActiveScan {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
             gate: Arc::new(super::thumbnails::ScanGate::new(false)),
+            kind: ScanKind::Replace {
+                mode: ScanMode::Full,
+                optimistic_while_running: true,
+            },
+            targets: HashSet::new(),
             started: Instant::now(),
             done: 0,
             total: 1,
@@ -265,6 +537,11 @@ impl Availability {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
             gate: Arc::new(super::thumbnails::ScanGate::new(false)),
+            kind: ScanKind::Replace {
+                mode: ScanMode::Full,
+                optimistic_while_running: true,
+            },
+            targets: HashSet::new(),
             started: Instant::now(),
             done: 0,
             total: 1,
@@ -345,6 +622,11 @@ mod tests {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
             gate: Arc::new(super::super::thumbnails::ScanGate::new(false)),
+            kind: ScanKind::Replace {
+                mode: ScanMode::Lazy,
+                optimistic_while_running: true,
+            },
+            targets: HashSet::new(),
             started: Instant::now(),
             done: 0,
             total: 1,
@@ -364,6 +646,11 @@ mod tests {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
             gate: Arc::new(super::super::thumbnails::ScanGate::new(false)),
+            kind: ScanKind::Replace {
+                mode: ScanMode::Lazy,
+                optimistic_while_running: true,
+            },
+            targets: HashSet::new(),
             started: Instant::now(),
             done: 0,
             total: 10,
@@ -374,5 +661,158 @@ mod tests {
             Instant::now() - SHOW_PROGRESS_AFTER - Duration::from_millis(10);
         assert_eq!(availability.checking_progress(), Some((3, 10)));
         drop(tx);
+    }
+
+    #[test]
+    fn partial_lazy_result_keeps_unchecked_dirs_online_and_merges_incremental_without_flicker() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir_a = dir.path().join("a");
+        let dir_b = dir.path().join("b");
+        std::fs::create_dir(&dir_a).unwrap();
+        std::fs::create_dir(&dir_b).unwrap();
+        let a_ok = dir_a.join("ok.ARW");
+        let a_miss = dir_a.join("missing.ARW");
+        let b_ok = dir_b.join("ok.ARW");
+        let b_miss = dir_b.join("missing.ARW");
+        std::fs::write(&a_ok, b"x").unwrap();
+        std::fs::write(&b_ok, b"x").unwrap();
+        let photos = vec![
+            photo(1, a_ok.clone()),
+            photo(2, a_miss.clone()),
+            photo(3, b_ok.clone()),
+            photo(4, b_miss.clone()),
+        ];
+
+        // Simulate a lazy scan that verified `dir_a` and skipped remote `dir_b`.
+        let (tx, rx) = channel::<Update>();
+        let _ = tx.send(Update::Done(ScanOutcome {
+            found: HashSet::from([a_ok.clone()]),
+            checked_dirs: HashSet::from([dir_a.clone()]),
+            skipped_remote_dirs: 1,
+        }));
+        let mut availability = Availability::default();
+        availability.checking = Some(ActiveScan {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            gate: Arc::new(super::super::thumbnails::ScanGate::new(false)),
+            kind: ScanKind::Replace {
+                mode: ScanMode::Lazy,
+                optimistic_while_running: true,
+            },
+            targets: HashSet::new(),
+            started: Instant::now(),
+            done: 0,
+            total: 1,
+        });
+        assert!(availability.poll(false, &photos));
+        assert_eq!(
+            availability.take_finished_kind(),
+            Some(FinishedKind::Replace(ScanMode::Lazy))
+        );
+        assert!(!availability.is_all_checked());
+        assert!(availability.is_available(&a_ok));
+        assert!(!availability.is_available(&a_miss));
+        // Unchecked remote directory `dir_b` stays optimistically online.
+        assert!(availability.is_available(&b_ok));
+        assert!(availability.is_available(&b_miss));
+        assert_eq!(
+            availability.unchecked_dirs(&[dir_a.clone(), dir_b.clone()]),
+            vec![dir_b.clone()]
+        );
+
+        // Start an incremental scan for `dir_b`: `a_miss` must remain offline
+        // while `dir_b` is scanning (no flicker).
+        let wake = crate::app::shell::host::noop_wake();
+        availability.start_incremental(&photos, std::slice::from_ref(&dir_b), &wake);
+        assert!(availability.incremental_covers(std::slice::from_ref(&dir_b)));
+        assert!(!availability.is_available(&a_miss));
+        assert!(availability.is_available(&b_miss));
+
+        assert!(availability.poll(true, &photos));
+        assert_eq!(
+            availability.take_finished_kind(),
+            Some(FinishedKind::Incremental)
+        );
+        assert!(availability.is_available(&a_ok));
+        assert!(!availability.is_available(&a_miss));
+        assert!(availability.is_available(&b_ok));
+        assert!(!availability.is_available(&b_miss));
+        assert!(availability.unchecked_dirs(&[dir_a, dir_b]).is_empty());
+    }
+
+    #[test]
+    fn disconnected_incremental_scan_marks_targets_checked_optimistic_without_retrying() {
+        let dir_a = PathBuf::from("/share/a");
+        let dir_b = PathBuf::from("/share/b");
+        let a_miss = dir_a.join("missing.ARW");
+        let b_photo = dir_b.join("photo.ARW");
+        let photos = vec![photo(1, a_miss.clone()), photo(2, b_photo.clone())];
+
+        let mut availability = Availability::default();
+        availability.checked = Checked::Dirs(HashSet::from([dir_a]));
+        let (tx, rx) = channel::<Update>();
+        drop(tx);
+        availability.checking = Some(ActiveScan {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            gate: Arc::new(super::super::thumbnails::ScanGate::new(false)),
+            kind: ScanKind::Incremental,
+            targets: HashSet::from([dir_b.clone()]),
+            started: Instant::now(),
+            done: 0,
+            total: 1,
+        });
+
+        assert!(availability.poll(false, &photos));
+        assert!(availability.last_check_failed());
+        assert!(!availability.is_available(&a_miss));
+        assert!(availability.is_available(&b_photo));
+        assert!(
+            availability.unchecked_dirs(&[dir_b]).is_empty(),
+            "failed incremental targets must be marked visited to prevent retry loops"
+        );
+    }
+
+    #[test]
+    fn full_scan_preserves_known_offline_status_until_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let present = dir.path().join("ok.ARW");
+        let missing = dir.path().join("missing.ARW");
+        std::fs::write(&present, b"x").unwrap();
+        let photos = vec![photo(1, present.clone()), photo(2, missing.clone())];
+
+        let mut availability = Availability::default();
+        availability.set_available(HashSet::from([present.clone()]));
+        assert!(!availability.is_available(&missing));
+
+        let (tx, rx) = channel::<Update>();
+        availability.checking = Some(ActiveScan {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            gate: Arc::new(super::super::thumbnails::ScanGate::new(false)),
+            kind: ScanKind::Replace {
+                mode: ScanMode::Full,
+                optimistic_while_running: false,
+            },
+            targets: HashSet::new(),
+            started: Instant::now(),
+            done: 0,
+            total: 1,
+        });
+        assert!(availability.is_full_check_running());
+        assert!(
+            !availability.is_available(&missing),
+            "explicit full check must not flicker already-offline photos back online while running"
+        );
+
+        let _ = tx.send(Update::Done(ScanOutcome {
+            found: HashSet::from([present]),
+            checked_dirs: HashSet::from([dir.path().to_path_buf()]),
+            skipped_remote_dirs: 0,
+        }));
+        assert!(availability.poll(false, &photos));
+        assert!(!availability.is_full_check_running());
+        assert!(availability.is_all_checked());
+        assert!(!availability.is_available(&missing));
     }
 }

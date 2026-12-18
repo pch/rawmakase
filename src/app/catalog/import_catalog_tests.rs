@@ -135,9 +135,47 @@ fn shots_of_import_from_catalog_in_the_catalog_menu() {
     let path = dir.path().to_path_buf();
     crate::app::ui::shots::shot(
         "import-from-catalog-menu",
-        egui::Vec2::new(300., 340.),
+        egui::Vec2::new(300., 380.),
         move |e, _ctx| {
             e.core.library = Some(library(&path).unwrap());
+            e.onboarding.visible = false;
+        },
+        |e, ctx| {
+            crate::app::ui::shots::panel(ctx, 268., |ui| e.catalog_menu(ui, ctx));
+        },
+    );
+}
+
+#[test]
+fn shots_of_find_missing_photos_in_the_catalog_menu() {
+    if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let dir_busy = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let path_busy = dir_busy.path().to_path_buf();
+    crate::app::ui::shots::shot(
+        "find-missing-photos-menu",
+        egui::Vec2::new(300., 380.),
+        move |e, _ctx| {
+            let mut lib = library(&path).unwrap();
+            lib.wait_for_availability();
+            e.core.library = Some(lib);
+            e.onboarding.visible = false;
+        },
+        |e, ctx| {
+            crate::app::ui::shots::panel(ctx, 268., |ui| e.catalog_menu(ui, ctx));
+        },
+    );
+    crate::app::ui::shots::shot(
+        "find-missing-photos-menu-checking",
+        egui::Vec2::new(300., 380.),
+        move |e, _ctx| {
+            let mut lib = library(&path_busy).unwrap();
+            lib.wait_for_availability();
+            lib.availability.queue_result_for_tests(Default::default());
+            e.core.library = Some(lib);
             e.onboarding.visible = false;
         },
         |e, ctx| {

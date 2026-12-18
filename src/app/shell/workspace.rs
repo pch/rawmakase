@@ -1272,6 +1272,31 @@ impl Editor {
             );
             ui.close();
         }
+        let checking_all = self
+            .core
+            .library
+            .as_ref()
+            .is_some_and(|l| l.availability.is_full_check_running());
+        if menu_row(
+            ui,
+            Icon::Search,
+            if checking_all {
+                "Finding Missing Photos…"
+            } else {
+                "Find Missing Photos"
+            },
+            location.is_some() && !checking_all,
+        )
+        .on_hover_text(if checking_all {
+            "Checking every folder in the catalog for missing photos…"
+        } else {
+            "Check every folder in the catalog to find missing or offline photos"
+        })
+        .clicked()
+        {
+            self.find_missing_photos();
+            ui.close();
+        }
         if menu_row(
             ui,
             Icon::Rejected,
@@ -1331,6 +1356,14 @@ impl Editor {
             ui.close();
         }
         ui.add_space(space::XS);
+    }
+    /// Starts an explicit full-catalog availability scan across every local and
+    /// network folder, reporting the result and showing Offline Photographs
+    /// when any photos are missing.
+    pub(in crate::app) fn find_missing_photos(&mut self) {
+        if let Some(library) = &mut self.core.library {
+            library.find_missing_photos();
+        }
     }
     /// Whether the catalog's sidebar shows: in both modules, not the setup view.
     fn sidebar_shown(&self) -> bool {

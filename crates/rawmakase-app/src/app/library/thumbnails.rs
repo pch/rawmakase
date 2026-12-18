@@ -23,8 +23,8 @@ const NETWORK_SCAN_WORKERS: usize = 1;
 /// solid wall of background directory listings.
 pub(crate) const REMOTE_DIR_YIELD: Duration = Duration::from_millis(25);
 
-/// Pause and cancellation gate for background remote non-priority directory
-/// scans. Priority folders and local volumes never block on this gate.
+/// Pause and cancellation gate for background remote directory scans. Local
+/// volumes never block on this gate.
 pub(crate) struct ScanGate {
     state: Mutex<ScanGateState>,
     wake: Condvar,
@@ -90,6 +90,24 @@ impl ScanGate {
         }
         !state.cancelled && !cancel.is_cancelled()
     }
+}
+
+/// How remote (network/FUSE) directories outside `priority` are handled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScanMode {
+    /// Scan every local directory and every `priority` directory (local or
+    /// remote), skipping non-priority remote directories so a large network
+    /// share is not walked on launch.
+    Lazy,
+    /// Scan every directory, local and remote (explicit Find Missing Photos
+    /// checks and folder relinking).
+    Full,
+}
+
+/// Result of listing one catalog directory for expected photo files.
+pub(crate) struct DirScan {
+    pub(crate) directory: PathBuf,
+    pub(crate) found: Vec<PathBuf>,
 }
 
 /// Photo paths grouped by parent directory, with visible/priority directories
@@ -162,7 +180,7 @@ fn scan_partition<F>(
     total: usize,
     on_dir: &mut F,
 ) where
-    F: FnMut(Vec<PathBuf>, usize, usize),
+    F: FnMut(DirScan, usize, usize),
 {
     if dirs.is_empty() || cancel.is_cancelled() {
         return;
@@ -183,7 +201,14 @@ fn scan_partition<F>(
                 break;
             }
             *done += 1;
-            on_dir(found, *done, total);
+            on_dir(
+                DirScan {
+                    directory: directory.clone(),
+                    found,
+                },
+                *done,
+                total,
+            );
             if idx + 1 < dirs.len()
                 && let Some((gate, delay)) = pace
                 && !gate.yield_between_dirs(delay, cancel)
@@ -194,7 +219,7 @@ fn scan_partition<F>(
         return;
     }
     let next = AtomicUsize::new(0);
-    let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+    let (tx, rx) = mpsc::channel::<DirScan>();
     let mut spawned = 0usize;
     std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -215,7 +240,13 @@ fn scan_partition<F>(
                         if cancel.is_cancelled() {
                             break;
                         }
-                        if tx.send(found).is_err() {
+                        if tx
+                            .send(DirScan {
+                                directory: directory.clone(),
+                                found,
+                            })
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -226,12 +257,12 @@ fn scan_partition<F>(
             }
         }
         drop(tx);
-        for found in rx {
+        for scanned in rx {
             if cancel.is_cancelled() {
                 break;
             }
             *done += 1;
-            on_dir(found, *done, total);
+            on_dir(scanned, *done, total);
         }
     });
     // If OS thread creation failed for every worker, fall back sequentially on
@@ -246,7 +277,14 @@ fn scan_partition<F>(
                 break;
             }
             *done += 1;
-            on_dir(found, *done, total);
+            on_dir(
+                DirScan {
+                    directory: directory.clone(),
+                    found,
+                },
+                *done,
+                total,
+            );
         }
     }
 }
@@ -254,40 +292,48 @@ fn scan_partition<F>(
 /// Scans `grouped` directories on dedicated bounded threads (never the global
 /// Rayon pool), scanning prioritized directories before either remainder while
 /// capping network/non-local mounts to [`NETWORK_SCAN_WORKERS`] (and pausing or
-/// yielding non-priority remote scans through `gate` so interactive I/O wins)
-/// and local mounts to [`LOCAL_SCAN_WORKERS`], checking `cancel` between and
-/// within directories, and reporting each directory's matches and
-/// `(done, total)` via `on_dir`.
+/// yielding remote scans through `gate` so interactive I/O wins) and local
+/// mounts to [`LOCAL_SCAN_WORKERS`], checking `cancel` between and within
+/// directories, and reporting each directory's matches and `(done, total)` via
+/// `on_dir`.
+///
+/// In [`ScanMode::Lazy`], non-priority remote directories are skipped without
+/// calling `read_dir`; returns how many remote directories were skipped.
 pub(crate) fn scan_available_paths<F>(
     grouped: GroupedDirectories,
+    mode: ScanMode,
     cancel: Cancel<'_>,
     gate: Option<&ScanGate>,
     on_dir: F,
-) where
-    F: FnMut(Vec<PathBuf>, usize, usize),
+) -> usize
+where
+    F: FnMut(DirScan, usize, usize),
 {
     let mut locality = crate::platform::volume::LocalityCache::load();
     scan_available_paths_with(
         grouped,
+        mode,
         cancel,
         gate.map(|g| (g, REMOTE_DIR_YIELD)),
         |dir| locality.is_local(dir),
         on_dir,
-    );
+    )
 }
 
 fn scan_available_paths_with<F>(
     mut grouped: GroupedDirectories,
+    mode: ScanMode,
     cancel: Cancel<'_>,
-    remote_remainder_pace: Option<(&ScanGate, Duration)>,
+    remote_pace: Option<(&ScanGate, Duration)>,
     mut is_local: impl FnMut(&Path) -> bool,
     mut on_dir: F,
-) where
-    F: FnMut(Vec<PathBuf>, usize, usize),
+) -> usize
+where
+    F: FnMut(DirScan, usize, usize),
 {
-    let total = grouped.entries.len();
+    let mut total = grouped.entries.len();
     if total == 0 || cancel.is_cancelled() {
-        return;
+        return 0;
     }
     let split = grouped.priority_count.min(total);
     let remainder = grouped.entries.split_off(split);
@@ -295,6 +341,7 @@ fn scan_available_paths_with<F>(
     let local_workers =
         std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, LOCAL_SCAN_WORKERS));
     let mut done = 0;
+    let mut skipped_remote = 0;
     // Classify and scan the visible priority batch before probing the remainder
     // so a stalled non-priority mount cannot delay priority results or progress.
     for (is_remainder, batch) in [(false, priority), (true, remainder)] {
@@ -305,13 +352,18 @@ fn scan_available_paths_with<F>(
         let mut remote = Vec::new();
         for entry in batch {
             if cancel.is_cancelled() {
-                return;
+                return skipped_remote;
             }
             if is_local(&entry.0) {
                 local.push(entry);
             } else {
                 remote.push(entry);
             }
+        }
+        if is_remainder && mode == ScanMode::Lazy && !remote.is_empty() {
+            skipped_remote += remote.len();
+            total = total.saturating_sub(remote.len());
+            remote.clear();
         }
         scan_partition(
             &local,
@@ -326,16 +378,13 @@ fn scan_available_paths_with<F>(
             &remote,
             NETWORK_SCAN_WORKERS,
             cancel,
-            if is_remainder {
-                remote_remainder_pace
-            } else {
-                None
-            },
+            remote_pace,
             &mut done,
             total,
             &mut on_dir,
         );
     }
+    skipped_remote
 }
 
 pub fn available_paths(photos: &[Photo]) -> HashSet<PathBuf> {
@@ -343,9 +392,15 @@ pub fn available_paths(photos: &[Photo]) -> HashSet<PathBuf> {
     let cancel = Cancel::new(&cancel_flag);
     let directories = group_directories(photos, &[]);
     let mut found = HashSet::new();
-    scan_available_paths(directories, cancel, None, |batch, _, _| {
-        found.extend(batch);
-    });
+    scan_available_paths(
+        directories,
+        ScanMode::Full,
+        cancel,
+        None,
+        |scanned, _, _| {
+            found.extend(scanned.found);
+        },
+    );
     found
 }
 
@@ -520,6 +575,7 @@ mod tests {
         let events = std::cell::RefCell::new(Vec::new());
         super::scan_available_paths_with(
             grouped,
+            super::ScanMode::Full,
             rawmakase_cancel::Cancel::new(&active),
             None,
             |path| {
@@ -529,8 +585,8 @@ mod tests {
                     .push(if local { "probe:local" } else { "probe:remote" });
                 local
             },
-            |batch, _, _| {
-                for path in batch {
+            |scanned, _, _| {
+                for path in scanned.found {
                     events.borrow_mut().push(if path == remote_file {
                         "scan:remote"
                     } else if path == local_file {
@@ -565,6 +621,7 @@ mod tests {
         let mut reported = 0usize;
         super::scan_available_paths(
             super::group_directories(&photos, &[]),
+            super::ScanMode::Full,
             rawmakase_cancel::Cancel::new(&cancelled),
             None,
             |_, _, _| reported += 1,
@@ -577,11 +634,12 @@ mod tests {
         let mut found = std::collections::HashSet::new();
         super::scan_available_paths(
             super::group_directories(&photos, &[]),
+            super::ScanMode::Full,
             rawmakase_cancel::Cancel::new(&active),
             None,
-            |batch, done, total| {
+            |scanned, done, total| {
                 counts.push((done, total));
-                found.extend(batch);
+                found.extend(scanned.found);
             },
         );
         assert_eq!(counts.len(), 8);
@@ -621,8 +679,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_remainder_pauses_without_blocking_priority_and_wakes_on_cancel() -> anyhow::Result<()>
-    {
+    fn remote_scan_pauses_yields_between_dirs_and_wakes_on_cancel() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let prio_dir = dir.path().join("priority");
         let rem_a = dir.path().join("rem_a");
@@ -646,29 +703,30 @@ mod tests {
         let handle = std::thread::spawn(move || {
             super::scan_available_paths_with(
                 grouped,
+                super::ScanMode::Full,
                 rawmakase_cancel::Cancel::new(&cancel_bg),
                 Some((&gate_bg, std::time::Duration::from_secs(60))),
                 |_| false,
-                |batch, done, total| {
-                    let _ = done_tx.send((batch, done, total));
+                |scanned, done, total| {
+                    let _ = done_tx.send((scanned.found, done, total));
                 },
             );
         });
 
-        // Priority remote folder finishes even while paused.
-        let (batch, done, total) = done_rx.recv_timeout(std::time::Duration::from_secs(2))?;
-        assert_eq!(batch, vec![prio_dir.join("a.ARW")]);
-        assert_eq!((done, total), (1, 3));
-
-        // Remote remainder stays paused until unpaused.
+        // Remote scan stays paused until unpaused.
         assert!(
             done_rx
                 .recv_timeout(std::time::Duration::from_millis(60))
                 .is_err()
         );
 
-        // Unpausing scans `rem_a`, then hits the 60s yield before `rem_b`.
+        // Unpausing scans `prio_dir` (1 priority dir -> no yield inside the
+        // 1-element priority partition), then scans `rem_a` and hits the 60s
+        // yield before `rem_b`.
         gate.set_paused(false);
+        let (batch, done, total) = done_rx.recv_timeout(std::time::Duration::from_secs(2))?;
+        assert_eq!(batch, vec![prio_dir.join("a.ARW")]);
+        assert_eq!((done, total), (1, 3));
         let (batch, done, total) = done_rx.recv_timeout(std::time::Duration::from_secs(2))?;
         assert_eq!(batch, vec![rem_a.join("a.ARW")]);
         assert_eq!((done, total), (2, 3));
@@ -679,6 +737,133 @@ mod tests {
         let started = std::time::Instant::now();
         handle.join().unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        Ok(())
+    }
+
+    #[test]
+    fn remote_priority_directories_pause_under_scan_gate_while_local_does_not() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let local_prio = dir.path().join("local_prio");
+        let remote_prio = dir.path().join("remote_prio");
+        for d in [&local_prio, &remote_prio] {
+            std::fs::create_dir(d)?;
+            std::fs::write(d.join("a.ARW"), b"raw")?;
+        }
+        let photos = vec![
+            stub_photo(1, local_prio.join("a.ARW")),
+            stub_photo(2, remote_prio.join("a.ARW")),
+        ];
+        let grouped = super::group_directories(&photos, &[local_prio.clone(), remote_prio.clone()]);
+        let gate = std::sync::Arc::new(super::ScanGate::new(true));
+        let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        let gate_bg = gate.clone();
+        let local_prefix = local_prio.clone();
+        let handle = std::thread::spawn(move || {
+            super::scan_available_paths_with(
+                grouped,
+                super::ScanMode::Lazy,
+                rawmakase_cancel::Cancel::new(&cancel_flag),
+                Some((&gate_bg, std::time::Duration::ZERO)),
+                |path| path.starts_with(&local_prefix),
+                |scanned, done, total| {
+                    let _ = done_tx.send((scanned.found, done, total));
+                },
+            );
+        });
+
+        // Local priority folder finishes even while ScanGate is paused.
+        let (batch, done, total) = done_rx.recv_timeout(std::time::Duration::from_secs(2))?;
+        assert_eq!(batch, vec![local_prio.join("a.ARW")]);
+        assert_eq!((done, total), (1, 2));
+
+        // Remote priority folder must stay paused while foreground I/O holds ScanGate.
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(80))
+                .is_err(),
+            "remote priority directories must pause under ScanGate while foreground I/O is active"
+        );
+
+        gate.set_paused(false);
+        let (batch, done, total) = done_rx.recv_timeout(std::time::Duration::from_secs(2))?;
+        assert_eq!(batch, vec![remote_prio.join("a.ARW")]);
+        assert_eq!((done, total), (2, 2));
+        handle.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn lazy_mode_skips_non_priority_remote_directories_while_scanning_local_and_priority()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let local_prio = dir.path().join("local_prio");
+        let remote_prio = dir.path().join("remote_prio");
+        let local_rem = dir.path().join("local_rem");
+        let remote_rem_a = dir.path().join("remote_rem_a");
+        let remote_rem_b = dir.path().join("remote_rem_b");
+        for d in [
+            &local_prio,
+            &remote_prio,
+            &local_rem,
+            &remote_rem_a,
+            &remote_rem_b,
+        ] {
+            std::fs::create_dir(d)?;
+            std::fs::write(d.join("a.ARW"), b"raw")?;
+        }
+        let photos = vec![
+            stub_photo(1, local_prio.join("a.ARW")),
+            stub_photo(2, remote_prio.join("a.ARW")),
+            stub_photo(3, local_rem.join("a.ARW")),
+            stub_photo(4, remote_rem_a.join("a.ARW")),
+            stub_photo(5, remote_rem_b.join("a.ARW")),
+        ];
+        let active = std::sync::atomic::AtomicBool::new(false);
+        let is_local = |p: &std::path::Path| p == local_prio || p == local_rem;
+
+        // Lazy mode scans local priority, remote priority, and local remainder,
+        // skipping both non-priority remote directories.
+        let mut scanned_dirs = std::collections::HashSet::new();
+        let mut last_progress = None;
+        let skipped = super::scan_available_paths_with(
+            super::group_directories(&photos, &[local_prio.clone(), remote_prio.clone()]),
+            super::ScanMode::Lazy,
+            rawmakase_cancel::Cancel::new(&active),
+            None,
+            is_local,
+            |scanned, done, total| {
+                scanned_dirs.insert(scanned.directory);
+                last_progress = Some((done, total));
+            },
+        );
+        assert_eq!(skipped, 2);
+        assert_eq!(last_progress, Some((3, 3)));
+        assert_eq!(
+            scanned_dirs,
+            std::collections::HashSet::from([
+                local_prio.clone(),
+                remote_prio.clone(),
+                local_rem.clone(),
+            ])
+        );
+
+        // Full mode scans every directory including non-priority remote ones.
+        let mut full_dirs = std::collections::HashSet::new();
+        let full_skipped = super::scan_available_paths_with(
+            super::group_directories(&photos, &[local_prio.clone(), remote_prio]),
+            super::ScanMode::Full,
+            rawmakase_cancel::Cancel::new(&active),
+            None,
+            is_local,
+            |scanned, _, _| {
+                full_dirs.insert(scanned.directory);
+            },
+        );
+        assert_eq!(full_skipped, 0);
+        assert_eq!(full_dirs.len(), 5);
         Ok(())
     }
 }
