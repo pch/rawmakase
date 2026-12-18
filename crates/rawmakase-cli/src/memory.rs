@@ -20,8 +20,8 @@
 //! - **AI Denoise (when enabled):** `512 MiB` fixed worker/ONNX Runtime & tile
 //!   overhead plus `40 B/px * src_px` (`PackedBayer` + assembled denoised RGB +
 //!   highlight recovery).
-//! - **Infrared Dust Removal (when the edit turns it on for a rendered source):**
-//!   `24 B/px * src_px` (the scan's `u16` infrared plane, the healed `f32x3`
+//! - **Infrared Dust Removal (when the edit turns it on, for a rendered source or a
+//!   RAW):** `24 B/px * src_px` (the scan's `u16` infrared plane, the healed `f32x3`
 //!   copy of the photo, and the dust mask's working planes).
 //!
 //! Unlike desktop `Lanes::Gate` (which lets a single oversized photo run alone),

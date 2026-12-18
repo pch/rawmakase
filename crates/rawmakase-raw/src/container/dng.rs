@@ -455,7 +455,8 @@ fn infrared_page(t: &TiffFile, width: u32, height: u32) -> Option<DngPlan> {
         return None;
     }
     let mut pages = t.ifds.iter().filter(|ifd| {
-        t.int(ifd, 254) == Some(INFRARED_PAGE)
+        !ifd.nested
+            && t.int(ifd, 254) == Some(INFRARED_PAGE)
             && t.text_upto(ifd, 270, NAME_MAX).as_deref() == Some(INFRARED)
             && scanner(ifd)
     });
@@ -469,6 +470,10 @@ fn infrared_page(t: &TiffFile, width: u32, height: u32) -> Option<DngPlan> {
         && t.int(ifd, 277).unwrap_or(1) == 1
         && t.int(ifd, 258) == Some(16)
         && t.int(ifd, 339).unwrap_or(1) == 1
+        // Rows or columns stored apart, as `open` refuses in the raw image.
+        && [50975, 52547]
+            .iter()
+            .all(|&tag| t.int(ifd, tag).unwrap_or(1) == 1)
         // Uncompressed, or Deflate with no prediction or horizontal
         // differences, which `int_tile` undoes for Deflate alone.
         && matches!(
@@ -2334,6 +2339,8 @@ pub(crate) mod tests {
         held: Option<usize>,
         /// The size of the one tile the page is stored as, when not a strip.
         tile: Option<(u32, u32)>,
+        /// A RowInterleaveFactor or ColumnInterleaveFactor of 2, by its tag.
+        interleaved: Option<u16>,
     }
 
     impl Default for InfraredPage {
@@ -2349,6 +2356,7 @@ pub(crate) mod tests {
                 predictor: 1,
                 held: None,
                 tile: None,
+                interleaved: None,
             }
         }
     }
@@ -2440,6 +2448,7 @@ pub(crate) mod tests {
             ]
             .to_vec(),
         });
+        entries.extend(page.interleaved.map(|tag| (tag, 4, 1, le32(2))));
         entries.sort_by_key(|e| e.0);
         f.extend(le16(entries.len() as u16));
         for (tag, kind, count, v) in entries {
@@ -2576,7 +2585,7 @@ pub(crate) mod tests {
 
     /// A page stored another way than the reader undoes is no plane:
     /// uncompressed with horizontal differences, which only Deflate's are
-    /// undone for, or in a tile far larger than the image, which is decoded
+    /// undone for, with its rows or columns apart, or in a tile far larger than the image, which is decoded
     /// whole. A small scan's padded tile, Deflate, and Deflate's differences
     /// are read.
     #[test]
@@ -2588,6 +2597,20 @@ pub(crate) mod tests {
                 "uncompressed differences",
                 InfraredPage {
                     predictor: 2,
+                    ..page
+                },
+            ),
+            (
+                "rows apart",
+                InfraredPage {
+                    interleaved: Some(50975),
+                    ..page
+                },
+            ),
+            (
+                "columns apart",
+                InfraredPage {
+                    interleaved: Some(52547),
                     ..page
                 },
             ),
@@ -2633,6 +2656,41 @@ pub(crate) mod tests {
                 "{what}"
             );
         }
+    }
+
+    /// A marked page the raw image's directory names in its SubIFDs, not
+    /// chained after it, is no plane, and takes none from one that is.
+    #[test]
+    fn a_nested_infrared_page_is_not_read() {
+        let le32 = |v: u32| v.to_le_bytes().to_vec();
+        let name = [super::SCANNER.as_bytes(), &[0]].concat();
+        let mut extra = linear_raw();
+        extra.push((305, 2, name.len() as u32, name));
+        extra.push((330, 4, 1, le32(0)));
+        let samples: Vec<u16> = (0..18).map(|i| 1000 + 97 * i).collect();
+        let page = InfraredPage::default();
+        let mut f = with_infrared(with_samples(dng(3, 2, &extra), &samples), &page);
+        // The chain's link to the page becomes the SubIFDs entry's offset.
+        let u16_at = |f: &[u8], at: usize| u16::from_le_bytes([f[at], f[at + 1]]);
+        let ifd = u32::from_le_bytes(f[4..8].try_into().unwrap()) as usize;
+        let count = u16_at(&f, ifd) as usize;
+        let link = ifd + 2 + 12 * count;
+        let subs = (0..count)
+            .map(|i| ifd + 2 + 12 * i)
+            .find(|&at| u16_at(&f, at) == 330)
+            .unwrap();
+        f.copy_within(link..link + 4, subs + 8);
+        f[link..link + 4].fill(0);
+        let t = super::TiffFile::parse(&f, 0).unwrap();
+        assert!(t.ifds.len() == 2 && t.ifds[1].nested);
+        assert!(!crate::has_infrared(&crate::open(&f).unwrap()));
+
+        let both = with_infrared(f, &page);
+        let info = crate::open(&both).unwrap();
+        assert_eq!(
+            crate::infrared(&info, &both, Cancel::NEVER).unwrap(),
+            Some(infrared_samples(6))
+        );
     }
 
     /// A page whose strip holds fewer samples than the image is an error,

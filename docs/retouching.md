@@ -250,14 +250,14 @@ opens without a plane, so without the section.
 RAWmakase Scanner's DNGs too (`rawmakase_raw`'s `container::dng`, attached by
 `raw::Raw::develop`). Such a scan is a DNG whose first directory holds the raw image,
 16-bit integer LinearRaw RGB, with `Software` exactly `RAWmakase Scanner`, and which
-has one more directory, chained after it, marked in all three of these ways:
+has one more directory, chained after it (not among its SubIFDs), marked in all three of these ways:
 `NewSubfileType` 0x80000000 (2147483648, a private value: bit 2, SilverFast's mark, is
 a transparency mask's in a DNG, which other readers would lay over the picture),
 `ImageDescription` exactly `Infrared`, and `Software` exactly `RAWmakase Scanner`.
 That page holds one 16-bit unsigned sample a pixel, BlackIsZero (0 is no infrared
 through the film), at exactly the raw image's `ImageWidth` and `ImageLength`, in
 strips or tiles, uncompressed with no predictor, or Deflate with none or horizontal
-differencing. A tile holds no more samples than the image, or 2^20 for a small scan's
+differencing, its rows and columns not interleaved. A tile holds no more samples than the image, or 2^20 for a small scan's
 padded tiles: a tile is decoded whole, so a larger one would cost a small file the
 memory of a huge one.
 A marked page that doesn't fit (another size, depth, photometric interpretation or

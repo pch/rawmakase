@@ -230,7 +230,13 @@ fn raw_directory(bytes: &[u8], raw_at: u64) -> Option<(TiffFile<'_>, Ifd)> {
     let at = t.int(&t.ifds[0], 0xf000)?;
     let entries =
         rawmakase_tiff::Tiff::open(std::io::Cursor::new(bytes), raw_at)?.ifd(u64::from(at))?;
-    Some((t, Ifd { entries }))
+    Some((
+        t,
+        Ifd {
+            entries,
+            nested: true,
+        },
+    ))
 }
 
 /// What is read of the raw data's start before its directory says where its
