@@ -129,6 +129,8 @@ pub struct CatalogSession {
     generation: u64,
     /// See [`Self::query_revision`].
     query_revision: u64,
+    /// See [`Self::keywords_revision`].
+    keywords_revision: u64,
     /// Smart collections' members and the job working them out.
     smart: smart::Smart,
     /// Each smart collection's rules, by collection.
@@ -207,9 +209,13 @@ impl CatalogSession {
         let id = self.relabeled.get(name)?;
         self.keyword_labels.get(id).map(String::as_str)
     }
-    /// Keeps `keywords` as the catalog's, with their names, noting the
-    /// names that changed.
-    fn set_keywords(&mut self, keywords: Vec<crate::catalog::ListedKeyword>) {
+    /// Keeps `keywords` and `recent_keywords` as the catalog's, with their
+    /// names, noting the names that changed and advancing [`Self::keywords_revision`].
+    fn set_keywords(
+        &mut self,
+        keywords: Vec<crate::catalog::ListedKeyword>,
+        recent_keywords: Vec<i64>,
+    ) {
         let labels = crate::catalog::keyword_labels(&keywords);
         for (id, new) in &labels {
             if let Some(old) = self.keyword_labels.get(id)
@@ -219,7 +225,9 @@ impl CatalogSession {
             }
         }
         self.keywords = keywords;
+        self.recent_keywords = recent_keywords;
         self.keyword_labels = labels;
+        self.keywords_revision += 1;
     }
     /// Folders, each counting the photos in [`Self::photos`] it holds.
     pub fn folders(&self) -> &[Folder] {
@@ -412,6 +420,7 @@ impl CatalogSession {
             wake: std::sync::Arc::new(|| {}),
             generation: 0,
             query_revision: 0,
+            keywords_revision: 0,
             smart: Default::default(),
             smart_rules: HashMap::new(),
             sidecar_settings: Default::default(),
@@ -445,6 +454,11 @@ impl CatalogSession {
     /// processes are seen only once the catalog is read again.
     pub fn query_revision(&self) -> u64 {
         self.query_revision
+    }
+    /// Changes whenever [`Self::keywords`] or [`Self::recent_keywords`] is
+    /// read again from the catalog (keyword edits, metadata reads, reloads).
+    pub fn keywords_revision(&self) -> u64 {
+        self.keywords_revision
     }
     /// Edits of `ids` were written on another connection (autosave, Sync and
     /// its Undo, batch presets and Auto, extension proposals), whether or not
@@ -547,8 +561,7 @@ impl CatalogSession {
         }
         let keywords = self.catalog.keyword_list()?;
         let recent_keywords = self.catalog.recent_keywords()?;
-        self.set_keywords(keywords);
-        self.recent_keywords = recent_keywords;
+        self.set_keywords(keywords, recent_keywords);
         // Every photo's names, not only these photos': a keyword made,
         // renamed or deleted can change how another of its name is named.
         for p in &mut self.photos {
@@ -614,8 +627,7 @@ impl CatalogSession {
         let sidecar_settings = self.catalog.sidecar_settings()?;
         self.photos = photos;
         self.invalidate_photo_index();
-        self.set_keywords(keywords);
-        self.recent_keywords = recent_keywords;
+        self.set_keywords(keywords, recent_keywords);
         self.previous_import = previous_import;
         self.folders = folders;
         self.collections = collections;

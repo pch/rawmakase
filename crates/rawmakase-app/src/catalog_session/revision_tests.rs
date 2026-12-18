@@ -137,3 +137,44 @@ fn another_connections_write_is_seen_once_the_catalog_is_read_again() -> Result<
     assert!(session.query_revision() > before);
     Ok(())
 }
+
+#[test]
+fn keywords_revision_advances_only_when_keywords_are_reloaded() -> Result<()> {
+    let (_directory, mut session, ids) = session()?;
+    let a = ids[0];
+    let rev0 = session.keywords_revision();
+    assert!(rev0 > 0);
+
+    // Non-keyword writes advance query_revision without touching keywords_revision.
+    session.set_ratings(&[(a, 4, 1, "Red".into())])?;
+    let quick = session.ensure_quick_collection()?;
+    session.change_collection(quick, &[a], &[])?;
+    session.start_photo_info(|_| true);
+    let started = std::time::Instant::now();
+    while session.reading_photo_info() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        session.poll_photo_info();
+        std::thread::yield_now();
+    }
+    assert_eq!(session.keywords_revision(), rev0);
+
+    // Keyword writes advance keywords_revision.
+    session.edit_descriptive(
+        &[a],
+        DescriptiveEdit::AddKeywords(vec![vec!["Japan".into()]]),
+    )?;
+    let rev1 = session.keywords_revision();
+    assert!(rev1 > rev0);
+
+    // Keyword-list edits and reloads advance keywords_revision too.
+    session.edit_keyword_list(KeywordListEdit::Create {
+        name: "Unused".into(),
+        parent: None,
+    })?;
+    let rev2 = session.keywords_revision();
+    assert!(rev2 > rev1);
+
+    session.reload()?;
+    assert!(session.keywords_revision() > rev2);
+    Ok(())
+}
