@@ -10,7 +10,7 @@ use super::collections_core::SmartCount;
 use super::core::LibraryCore;
 use crate::catalog::{CollectionId, CollectionKind};
 use crate::catalog_session::smart::SmartStatus;
-use crate::collection_rules::Date;
+use crate::collection_rules::Clock;
 use std::collections::HashMap;
 
 /// What the Library took last from the session's smart members.
@@ -18,8 +18,9 @@ use std::collections::HashMap;
 pub struct Smart {
     /// What the panel shows of each smart collection.
     pub counts: HashMap<CollectionId, SmartCount>,
-    /// The revision and day the counts and the source's members are of.
-    taken: Option<(u64, Date)>,
+    /// The revision and clock (day and week start) the counts and the source's
+    /// members are of.
+    taken: Option<(u64, Clock)>,
     /// The catalog could not be read for the members.
     failed: Option<String>,
     /// Why each smart collection that lists no photos lists none.
@@ -89,7 +90,7 @@ impl LibraryCore {
             return;
         }
         let clock = crate::platform::clock::clock();
-        let at = (self.session.query_revision(), clock.today);
+        let at = (self.session.query_revision(), clock);
         if self.smart.taken == Some(at) {
             return;
         }
@@ -149,7 +150,7 @@ impl LibraryCore {
         self.smart.taken
             == Some((
                 self.session.query_revision(),
-                crate::platform::clock::clock().today,
+                crate::platform::clock::clock(),
             ))
     }
     /// Whether the smart collection shown has its members for this revision

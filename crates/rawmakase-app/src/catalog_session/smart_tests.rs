@@ -1005,3 +1005,43 @@ fn smart_running_is_false_for_cancelled_job() -> Result<()> {
     let _ = settled(&mut session, &clock());
     Ok(())
 }
+
+/// Changing `Clock::week_start` on the same calendar day must invalidate any
+/// incremental baseline and re-evaluate `thisWeek` rules with a full scan.
+#[test]
+fn week_start_change_invalidates_incremental_baseline() -> Result<()> {
+    let (_d, mut session, ids) = session()?;
+    // Sunday Dec 6, 2026: in "thisWeek" on Monday Dec 7 when week starts Sunday (0),
+    // but not when week starts Monday (1).
+    session.catalog_mut_for_tests().db_for_tests().execute(
+        "UPDATE photos SET captured = '2026-12-06T12:00:00' WHERE id = ?",
+        [ids[0].0],
+    )?;
+    session.reload()?;
+    let this_week = add_smart(
+        &mut session,
+        "This Week",
+        Some(&rule("captureTime", "thisWeek", None)),
+    )?;
+    let sunday_start = Clock {
+        today: Date::from_ymd(2026, 12, 7),
+        week_start: 0,
+    };
+    let monday_start = Clock {
+        today: Date::from_ymd(2026, 12, 7),
+        week_start: 1,
+    };
+    let before = settled(&mut session, &sunday_start);
+    assert_eq!(
+        before[&this_week].as_ref().unwrap(),
+        &HashSet::from([ids[0]])
+    );
+
+    // Rate a different photo, then poll under the new week_start: must run a
+    // full scan and drop ids[0] from This Week.
+    session.set_ratings(&[(ids[1], 5, 0, String::new())])?;
+    let after = settled(&mut session, &monday_start);
+    assert_eq!(session.smart.last_job_was_incremental, Some(false));
+    assert!(after[&this_week].as_ref().unwrap().is_empty());
+    Ok(())
+}

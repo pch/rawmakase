@@ -220,33 +220,50 @@ impl Db {
     ) -> Result<(Self, rusqlite::InterruptHandle)> {
         let CatalogLocation::File(path) = location;
         let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        // Configure busy_timeout and progress_handler before header pragmas so
+        // Configure busy handling and progress_handler before header pragmas so
         // a concurrent writer's commit fsync does not fail opening with
-        // immediate SQLITE_BUSY, and cancellation still aborts header reads.
-        db.busy_timeout(Duration::from_secs(5))?;
+        // immediate SQLITE_BUSY, and cancellation aborts both lock waits and
+        // active queries promptly.
+        if let Some(flag) = &cancel {
+            let busy_flag = Arc::clone(flag);
+            db.busy_handler(Some(move |attempts: i32| {
+                if busy_flag.load(Ordering::Acquire) || attempts >= 500 {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                !busy_flag.load(Ordering::Acquire)
+            }))?;
+            let progress_flag = Arc::clone(flag);
+            db.progress_handler(1000, Some(move || progress_flag.load(Ordering::Relaxed)))?;
+        } else {
+            db.busy_timeout(Duration::from_secs(5))?;
+        }
         // A read over many photos runs more distinct statements than the
         // default cache keeps, which then prepares them again for each photo.
         db.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
-        // SQLite resets `isInterrupted` when `sqlite3_step` begins with
-        // `nVdbeActive == 0`, so a one-shot `sqlite3_interrupt` can be lost
-        // between statements. A progress handler checks the flag inside the
-        // VM independently of `isInterrupted`, closing that TOCTOU window,
-        // while `ReadInterrupt` also breaks busy waits immediately.
-        if let Some(flag) = &cancel {
-            let progress_flag = Arc::clone(flag);
-            db.progress_handler(1000, Some(move || progress_flag.load(Ordering::Relaxed)))?;
-        }
+        let map_open_err = |e: rusqlite::Error| -> anyhow::Error {
+            if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+                || cancel.as_deref().is_some_and(|c| c.load(Ordering::Acquire))
+            {
+                rawmakase_cancel::Cancelled::new("Catalog read cancelled").into()
+            } else {
+                e.into()
+            }
+        };
+        let app_id = db
+            .query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))
+            .map_err(map_open_err)?;
+        ensure!(app_id == APPLICATION_ID, "Not a RAWmakase catalog");
+        let version = db
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .map_err(map_open_err)?;
         ensure!(
-            db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == APPLICATION_ID,
-            "Not a RAWmakase catalog"
-        );
-        ensure!(
-            opens(
-                db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-                NEWEST
-            ),
+            opens(version, NEWEST),
             "Unsupported RAWmakase catalog version; file left unchanged"
         );
+        if cancel.as_deref().is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err(rawmakase_cancel::Cancelled::new("Catalog read cancelled").into());
+        }
         let interrupt = db.get_interrupt_handle();
         Ok((
             Self {

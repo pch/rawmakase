@@ -60,11 +60,11 @@ pub enum SmartStatus<'a> {
 /// The members known, and the job working them out.
 #[derive(Default)]
 pub(super) struct Smart {
-    /// The revision and day of `result`.
-    at: Option<(u64, Date)>,
+    /// The revision and clock (day and week start) of `result`.
+    at: Option<(u64, Clock)>,
     result: Option<Result<Members, String>>,
     /// Photos whose rating/flag/label changed since `at` while `result` holds
-    /// a valid `Ok(Members)` baseline for the same day. `None` means a full
+    /// a valid `Ok(Members)` baseline for the same clock. `None` means a full
     /// catalog evaluation is required.
     incremental: Option<HashSet<PhotoId>>,
     job: Option<Job>,
@@ -180,7 +180,7 @@ struct Delta {
 }
 
 struct Job {
-    at: (u64, Date),
+    at: (u64, Clock),
     rx: Receiver<Result<Outcome, String>>,
     signal: Arc<CancelSignal>,
     /// Alias of `signal.cancelled` for tests inspecting job cancellation.
@@ -241,14 +241,15 @@ impl CatalogSession {
             self.smart.clear();
             return SmartStatus::None;
         }
-        // Relative date rules depend on the local calendar day: a new day
-        // invalidates any incremental baseline from yesterday.
-        if self.smart.at.is_some_and(|(_, day)| day != clock.today) {
+        // Relative date rules depend on both the local calendar day and
+        // week_start (e.g. `thisWeek`): a clock change invalidates any
+        // incremental baseline computed under the old clock.
+        if self.smart.at.is_some_and(|(_, c)| c != *clock) {
             self.smart.at = None;
             self.smart.result = None;
             self.smart.incremental = None;
         }
-        let at = (self.query_revision, clock.today);
+        let at = (self.query_revision, *clock);
         if let Some(job) = &self.smart.job {
             match job.rx.try_recv() {
                 Ok(result) => {
@@ -304,7 +305,7 @@ impl CatalogSession {
         }
         if self.smart.at != Some(at) {
             let can_incremental = matches!(self.smart.result, Some(Ok(_)))
-                && self.smart.at.is_some_and(|(_, day)| day == clock.today)
+                && self.smart.at.is_some_and(|(_, c)| c == *clock)
                 && self.smart.incremental.is_some();
             if !can_incremental {
                 self.smart.result = None;
@@ -400,7 +401,7 @@ fn start(
     smart: Vec<(CollectionId, Result<Group, Unsupported>)>,
     lightroom: HashSet<CollectionId>,
     clock: Clock,
-    at: (u64, Date),
+    at: (u64, Clock),
     mode: Mode,
     wake: super::Wake,
 ) -> Job {

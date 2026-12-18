@@ -349,3 +349,36 @@ fn read_only_open_waits_for_brief_exclusive_writer_via_busy_timeout() -> Result<
     assert_eq!(rating(&ro)?, 1);
     Ok(())
 }
+
+#[test]
+fn cancelling_during_header_busy_wait_aborts_promptly() -> Result<()> {
+    let (_dir, path, _) = catalog()?;
+    let location = CatalogLocation::File(path.clone());
+    let holder = Connection::open(&path)?;
+    holder.execute_batch("BEGIN EXCLUSIVE")?;
+    let flag = Arc::new(AtomicBool::new(false));
+    let worker_flag = Arc::clone(&flag);
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let opener = std::thread::spawn(move || {
+        let _ = ready_tx.send(());
+        Db::open_read_only_cancellable(&location, worker_flag)
+    });
+    ready_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+
+    let t0 = std::time::Instant::now();
+    flag.store(true, Ordering::Release);
+    let err = opener
+        .join()
+        .unwrap()
+        .err()
+        .expect("cancelled open must return Err");
+    let elapsed = t0.elapsed();
+    holder.execute_batch("ROLLBACK")?;
+    assert!(err.is::<rawmakase_cancel::Cancelled>(), "{err:#}");
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "cancelled open waited too long on busy handler: {elapsed:?}"
+    );
+    Ok(())
+}
