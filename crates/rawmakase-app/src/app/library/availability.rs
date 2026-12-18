@@ -51,16 +51,21 @@ enum ScanKind {
         /// Missing Photos so already-known offline badges do not flicker).
         optimistic_while_running: bool,
     },
-    /// Scans a subset of newly visible directories and merges their results
-    /// without resetting previously verified folders.
-    Incremental,
+    /// Scans a subset of newly visible (or restored) directories and merges
+    /// their results without resetting previously verified folders.
+    Incremental {
+        /// True when triggered by `LibraryCore::found` after an offline photo
+        /// returned on disk, so background metadata/checksum/people readers
+        /// retry the restored directory on completion.
+        restored: bool,
+    },
 }
 
 /// Kind of scan that most recently completed in [`Availability::poll`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FinishedKind {
     Replace(ScanMode),
-    Incremental,
+    Incremental { restored: bool },
 }
 
 struct ActiveScan {
@@ -201,7 +206,13 @@ impl Availability {
     /// Incrementally scans only the catalog photos inside `dirs`, merging the
     /// verified directories into the existing availability state without
     /// resetting previously verified folders.
-    pub(crate) fn start_incremental(&mut self, photos: &[Photo], dirs: &[PathBuf], wake: &Wake) {
+    pub(crate) fn start_incremental(
+        &mut self,
+        photos: &[Photo],
+        dirs: &[PathBuf],
+        restored: bool,
+        wake: &Wake,
+    ) {
         let targets: HashSet<PathBuf> = dirs.iter().cloned().collect();
         if targets.is_empty() {
             return;
@@ -215,7 +226,13 @@ impl Availability {
             return;
         }
         let priority: Vec<PathBuf> = dirs.to_vec();
-        self.spawn_scan(&subset, &priority, ScanKind::Incremental, targets, wake);
+        self.spawn_scan(
+            &subset,
+            &priority,
+            ScanKind::Incremental { restored },
+            targets,
+            wake,
+        );
     }
 
     fn spawn_scan(
@@ -233,7 +250,7 @@ impl Availability {
         let total = directories.entries.len();
         let mode = match kind {
             ScanKind::Replace { mode, .. } => mode,
-            ScanKind::Incremental => ScanMode::Full,
+            ScanKind::Incremental { .. } => ScanMode::Full,
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let gate = Arc::new(super::thumbnails::ScanGate::new(self.paused));
@@ -338,7 +355,7 @@ impl Availability {
         self.last_check_failed = finished.is_none();
         self.last_finished = Some(match completed.kind {
             ScanKind::Replace { mode, .. } => FinishedKind::Replace(mode),
-            ScanKind::Incremental => FinishedKind::Incremental,
+            ScanKind::Incremental { restored } => FinishedKind::Incremental { restored },
         });
         match (completed.kind, finished) {
             (ScanKind::Replace { .. }, Some(outcome)) => {
@@ -353,7 +370,7 @@ impl Availability {
                 self.available = photos.iter().map(|p| p.path.clone()).collect();
                 self.checked = Checked::All;
             }
-            (ScanKind::Incremental, Some(outcome)) => {
+            (ScanKind::Incremental { .. }, Some(outcome)) => {
                 self.available.retain(|p| {
                     p.parent()
                         .is_none_or(|dir| !outcome.checked_dirs.contains(dir))
@@ -363,7 +380,7 @@ impl Availability {
                     dirs.extend(outcome.checked_dirs);
                 }
             }
-            (ScanKind::Incremental, None) => {
+            (ScanKind::Incremental { .. }, None) => {
                 // Mark failed incremental targets optimistically online and
                 // recorded as visited so the demand pass does not spin retrying
                 // a broken thread spawn every frame.
@@ -722,7 +739,7 @@ mod tests {
         // Start an incremental scan for `dir_b`: `a_miss` must remain offline
         // while `dir_b` is scanning (no flicker).
         let wake = crate::app::shell::host::noop_wake();
-        availability.start_incremental(&photos, std::slice::from_ref(&dir_b), &wake);
+        availability.start_incremental(&photos, std::slice::from_ref(&dir_b), false, &wake);
         assert!(availability.checking());
         assert!(!availability.is_replace_running());
         assert!(!availability.is_available(&a_miss));
@@ -731,13 +748,26 @@ mod tests {
         assert!(availability.poll(true, &photos));
         assert_eq!(
             availability.take_finished_kind(),
-            Some(FinishedKind::Incremental)
+            Some(FinishedKind::Incremental { restored: false })
         );
         assert!(availability.is_available(&a_ok));
         assert!(!availability.is_available(&a_miss));
         assert!(availability.is_available(&b_ok));
         assert!(!availability.is_available(&b_miss));
-        assert!(availability.unchecked_dirs(&[dir_a, dir_b]).is_empty());
+        assert!(
+            availability
+                .unchecked_dirs(&[dir_a.clone(), dir_b])
+                .is_empty()
+        );
+
+        // Incremental scan triggered by `found()` sets `restored: true` so
+        // background metadata/checksum readers retry the restored folder.
+        availability.start_incremental(&photos, &[dir_a], true, &wake);
+        assert!(availability.poll(true, &photos));
+        assert_eq!(
+            availability.take_finished_kind(),
+            Some(FinishedKind::Incremental { restored: true })
+        );
     }
 
     #[test]
@@ -756,7 +786,7 @@ mod tests {
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
             gate: Arc::new(super::super::thumbnails::ScanGate::new(false)),
-            kind: ScanKind::Incremental,
+            kind: ScanKind::Incremental { restored: false },
             targets: HashSet::from([dir_b.clone()]),
             started: Instant::now(),
             done: 0,

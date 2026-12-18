@@ -611,7 +611,7 @@ impl LibraryCore {
         }
         let waker = self.wake();
         self.availability
-            .start_incremental(self.session.photos(), &unchecked, &waker);
+            .start_incremental(self.session.photos(), &unchecked, false, &waker);
     }
     /// After a change made through another connection that could not be
     /// shown by opening the catalog again: forgets the previews of the
@@ -801,6 +801,7 @@ impl LibraryCore {
                 self.availability.start_incremental(
                     self.session.photos(),
                     &[parent.to_path_buf()],
+                    true,
                     &waker,
                 );
             } else {
@@ -2539,7 +2540,7 @@ mod priority_tests {
         let wake = library.wake();
         library
             .availability
-            .start_incremental(library.session.photos(), &[parent_a], &wake);
+            .start_incremental(library.session.photos(), &[parent_a], false, &wake);
         assert!(library.availability.checking());
         assert!(!library.availability.is_replace_running());
 

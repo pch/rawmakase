@@ -11,9 +11,18 @@ impl LibraryCore {
     /// Once it is known which photos are online, filters again and reads the
     /// capture times still missing, including ones that were offline before.
     pub fn availability_known(&mut self) {
-        if self.availability.take_finished_kind() == Some(FinishedKind::Incremental) {
+        if let Some(FinishedKind::Incremental { restored }) = self.availability.take_finished_kind()
+        {
             self.filter();
             self.screen.retry_failed();
+            if restored {
+                self.session.retry_capture_times();
+                self.retry_people();
+                self.start_capture_times();
+                self.start_photo_info();
+                self.start_import_stacks();
+                self.start_checksums();
+            }
             self.ensure_visible_checked();
             return;
         }
