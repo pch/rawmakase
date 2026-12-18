@@ -736,7 +736,7 @@ impl Editor {
         }
         // Why the choice can't be exported as it is: ProPhoto RGB in JPEG or PNG,
         // or a space from a later release.
-        if let Err(e) = s.check_output() {
+        if let Err(e) = s.check_encoding() {
             form_row(ui, "", |ui| {
                 ui.label(
                     egui::RichText::new(e.to_string())
@@ -747,28 +747,7 @@ impl Editor {
         }
 
         section(ui, "Image Sizing");
-        form_row(ui, "", |ui| {
-            ui.checkbox(&mut s.resize, "Resize to Fit: Long Edge");
-            crate::app::ui::widgets::named(
-                ui.add_enabled(
-                    s.resize,
-                    egui::DragValue::new(&mut s.long_edge)
-                        .range(100..=30_000)
-                        .suffix(" px"),
-                ),
-                "Long Edge",
-            );
-        });
-        form_row(ui, "Resolution", |ui| {
-            crate::app::ui::widgets::named(
-                ui.add(
-                    egui::DragValue::new(&mut s.ppi)
-                        .range(1..=10_000)
-                        .suffix(" pixels per inch"),
-                ),
-                "Resolution",
-            );
-        });
+        image_sizing_rows(ui, s, &palette);
 
         section(ui, "Output Sharpening");
         output_sharpening_rows(ui, s, &palette);
@@ -1302,6 +1281,199 @@ fn hdr_rows(ui: &mut egui::Ui, s: &mut crate::export_settings::ExportSettings) {
     });
     if s.hdr != Some(output) {
         s.choose_hdr(Some(output));
+    }
+}
+
+/// Image Sizing: Resize to Fit's mode, the size it takes in its unit, and the
+/// Resolution that turns inches and centimetres into pixels.
+fn image_sizing_rows(
+    ui: &mut egui::Ui,
+    s: &mut crate::export_settings::ExportSettings,
+    palette: &theme::Palette,
+) {
+    use crate::app::ui::widgets::{dropdown, named, named_menu};
+    use crate::export_settings::{
+        FitMode, MAX_EDGE, MEGAPIXELS_MAX, MEGAPIXELS_MIN, PERCENT_MAX, PERCENT_MIN,
+        ResolutionUnit, SizeUnit,
+    };
+    let before = s.fit;
+    let later = s.later_fit.is_later();
+    let muted = |ui: &mut egui::Ui, text: &str| {
+        ui.label(
+            egui::RichText::new(text)
+                .size(text::LABEL)
+                .color(palette.tone(Tone::MUTED)),
+        );
+    };
+    form_row(ui, "", |ui| {
+        ui.checkbox(&mut s.resize, "Resize to Fit:");
+        ui.add_enabled_ui(s.resize, |ui| {
+            let shown = if later {
+                "Not available in this version"
+            } else {
+                s.fit.mode.label()
+            };
+            named_menu(
+                dropdown(ui, "export-fit-mode")
+                    .width(150.)
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        for mode in FitMode::ALL {
+                            if ui
+                                .add(egui::Button::selectable(
+                                    !later && s.fit.mode == mode,
+                                    mode.label(),
+                                ))
+                                .clicked()
+                            {
+                                s.fit.mode = mode;
+                                s.clear_later_fit();
+                            }
+                        }
+                    }),
+                "Resize to Fit",
+            );
+        });
+    });
+    let ppi = s.ppi;
+    form_row(ui, "", |ui| {
+        ui.add_enabled_ui(s.resize && !later, |ui| {
+            let fit = &mut s.fit;
+            let unit = fit.unit;
+            fn length(value: &mut f64, unit: SizeUnit, ppi: u32) -> egui::DragValue<'_> {
+                let max = f64::from(MAX_EDGE) / unit.pixels_per(ppi);
+                // Not clamped as drawn: a size that a higher Resolution takes past
+                // the limit stays as typed, and the row below says why it can't export.
+                let drag = egui::DragValue::new(value).clamp_existing_to_range(false);
+                if unit == SizeUnit::Pixels {
+                    drag.range(1.0..=max).speed(1.).fixed_decimals(0)
+                } else {
+                    drag.range(0.01..=max).speed(0.05).max_decimals(2)
+                }
+            }
+            let tone = palette.tone(if s.resize {
+                Tone::SECONDARY
+            } else {
+                Tone::MUTED
+            });
+            let small = |ui: &mut egui::Ui, text: &str| {
+                ui.label(egui::RichText::new(text).size(text::LABEL).color(tone));
+            };
+            match fit.mode {
+                FitMode::WidthHeight | FitMode::Dimensions => {
+                    small(ui, "W");
+                    named(ui.add(length(&mut fit.width, unit, ppi)), "Width");
+                    ui.add_space(space::S);
+                    small(ui, "H");
+                    named(ui.add(length(&mut fit.height, unit, ppi)), "Height");
+                }
+                FitMode::LongEdge => {
+                    named(ui.add(length(&mut fit.long_edge, unit, ppi)), "Long Edge");
+                }
+                FitMode::ShortEdge => {
+                    named(ui.add(length(&mut fit.short_edge, unit, ppi)), "Short Edge");
+                }
+                FitMode::Megapixels => {
+                    named(
+                        ui.add(
+                            egui::DragValue::new(&mut fit.megapixels)
+                                .range(MEGAPIXELS_MIN..=MEGAPIXELS_MAX)
+                                .clamp_existing_to_range(false)
+                                .speed(0.1)
+                                .max_decimals(2)
+                                .suffix(" megapixels"),
+                        ),
+                        "Megapixels",
+                    );
+                }
+                FitMode::Percentage => {
+                    named(
+                        ui.add(
+                            egui::DragValue::new(&mut fit.percent)
+                                .range(PERCENT_MIN..=PERCENT_MAX)
+                                .clamp_existing_to_range(false)
+                                .speed(1.)
+                                .fixed_decimals(0)
+                                .suffix(" %"),
+                        ),
+                        "Percentage",
+                    );
+                }
+            }
+            if fit.mode.uses_unit() {
+                named_menu(
+                    dropdown(ui, "export-fit-unit")
+                        .width(90.)
+                        .selected_text(unit.label())
+                        .show_ui(ui, |ui| {
+                            for u in SizeUnit::ALL {
+                                if ui.selectable_label(unit == u, u.label()).clicked() {
+                                    fit.set_unit(u, ppi);
+                                }
+                            }
+                        }),
+                    "Size Unit",
+                );
+            }
+        });
+    });
+    if s.resize {
+        match s.check_size() {
+            Err(e) => form_row(ui, "", |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(e.to_string())
+                            .size(text::LABEL)
+                            .color(Color32::from_rgb(230, 170, 100)),
+                    )
+                    .wrap(),
+                );
+            }),
+            Ok(()) => form_row(ui, "", |ui| {
+                muted(
+                    ui,
+                    "Never enlarged: a photo smaller than this is exported at its own size.",
+                );
+            }),
+        }
+    }
+    form_row(ui, "Resolution", |ui| {
+        let unit = s.resolution_unit;
+        // The exact value, rounded only as shown, and never clamped as drawn: only
+        // an edit writes pixels per inch back, so showing it per cm never changes it.
+        let mut value = unit.from_ppi(s.ppi);
+        let decimals = match unit {
+            ResolutionUnit::PerInch => 0,
+            ResolutionUnit::PerCentimeter => 1,
+        };
+        if named(
+            ui.add(
+                egui::DragValue::new(&mut value)
+                    .range(unit.from_ppi(1)..=unit.from_ppi(10_000))
+                    .clamp_existing_to_range(false)
+                    .speed(1.)
+                    .max_decimals(decimals),
+            ),
+            "Resolution",
+        )
+        .changed()
+        {
+            s.ppi = unit.to_ppi(value);
+        }
+        named_menu(
+            dropdown(ui, "export-resolution-unit")
+                .width(140.)
+                .selected_text(unit.label())
+                .show_ui(ui, |ui| {
+                    for u in ResolutionUnit::ALL {
+                        ui.selectable_value(&mut s.resolution_unit, u, u.label());
+                    }
+                }),
+            "Resolution Unit",
+        );
+    });
+    if s.fit != before {
+        s.clear_later_fit();
     }
 }
 

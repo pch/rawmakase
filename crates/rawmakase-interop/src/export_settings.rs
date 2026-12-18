@@ -78,6 +78,13 @@ macro_rules! require {
     };
 }
 
+// After the macros, which it uses.
+mod fit;
+pub use fit::{
+    Fit, FitMode, LaterFit, MAX_EDGE, MEGAPIXELS_MAX, MEGAPIXELS_MIN, PERCENT_MAX, PERCENT_MIN,
+    ResolutionUnit, SizeUnit,
+};
+
 impl ExportOptions {
     /// Whether the options are in range. A failure is
     /// [`rawmakase_model::error::Invalid`].
@@ -700,9 +707,25 @@ pub struct ExportSettings {
     /// The limit in K of 1000 bytes, so a file never exceeds a limit an upload form
     /// states in either kind of kilobyte.
     pub size_limit: u32,
+    /// Image Sizing's Resize to Fit: on, the photo is fit to `fit`.
     pub resize: bool,
-    pub long_edge: u32,
+    /// Resize to Fit's mode and sizes. Saved as `long_edge`, which every
+    /// release reads, and a `fit` object for the rest; see
+    /// [`ExportSettings::from_value`].
+    #[serde(skip)]
+    pub fit: Fit,
+    #[serde(skip)]
+    pub later_fit: LaterFit,
+    /// Resolution, always in pixels per inch, whichever unit it is shown in.
     pub ppi: u32,
+    /// The unit Resolution is shown in: per inch by default and in settings
+    /// saved before there was a choice, and omitted then.
+    #[serde(
+        default,
+        skip_serializing_if = "is_per_inch",
+        deserialize_with = "known_or_default"
+    )]
+    pub resolution_unit: ResolutionUnit,
     /// Post-resize output sharpening: off by default and in settings saved before
     /// it existed. Omitted when at its default so older releases do not see it;
     /// a choice only a later release knows is kept in [`LaterOutputSharpening`].
@@ -777,8 +800,10 @@ impl Default for ExportSettings {
             limit_size: false,
             size_limit: 500,
             resize: false,
-            long_edge: 2048,
+            fit: Fit::default(),
+            later_fit: LaterFit::default(),
             ppi: 240,
+            resolution_unit: ResolutionUnit::PerInch,
             output_sharpening: OutputSharpening::default(),
             later_output_sharpening: LaterOutputSharpening::default(),
             capture: true,
@@ -842,6 +867,10 @@ pub struct LaterNaming(Option<serde_json::Value>);
 pub struct LaterOutputSharpening {
     whole: Option<serde_json::Value>,
     extra: serde_json::Map<String, serde_json::Value>,
+}
+
+fn is_per_inch(unit: &ResolutionUnit) -> bool {
+    *unit == ResolutionUnit::PerInch
 }
 
 /// A custom template in `export.json`: `{"tokens": "{{image_name}}…",
@@ -1027,8 +1056,12 @@ impl ExportSettings {
             }
             _ => LaterOutputSharpening::default(),
         };
+        let mut saved = saved;
+        let (fit, later_fit) = fit::read(&mut saved);
         // The derive's reading of the fields (`remote = "Self"`), not the trait's.
         let mut settings = Self::deserialize(saved)?;
+        settings.fit = fit;
+        settings.later_fit = later_fit;
         settings.later_hdr = LaterHdr(later_hdr);
         settings.later_format = LaterFormat(later_format);
         settings.later_color_space = LaterColorSpace(later_color_space);
@@ -1042,6 +1075,7 @@ impl ExportSettings {
     pub fn to_value(&self) -> serde_json::Result<serde_json::Value> {
         // The derive's writing of the fields (`remote = "Self"`), not the trait's.
         let mut saved = Self::serialize(self, serde_json::value::Serializer)?;
+        fit::write(&mut saved, &self.fit, &self.later_fit, self.ppi)?;
         // Still the stand-ins they were read as: the later release's choices.
         if let LaterFormat(Some(later)) = &self.later_format
             && self.format == Format::default()
@@ -1200,21 +1234,71 @@ impl ExportSettings {
         }
         Ok(None)
     }
-    /// What every export checks before anything renders: an HDR export's encoding in
-    /// its format, else the SDR color space in its format ([`Self::output_space`]).
-    /// An HDR export never uses the SDR color space, so that is not checked then.
-    /// A failure, here and in the checks it makes, is
-    /// [`rawmakase_model::error::Invalid`].
+    /// What every export checks before anything renders: its encoding
+    /// ([`Self::check_encoding`]) and its size ([`Self::check_size`]). A failure,
+    /// here and in the checks it makes, is [`rawmakase_model::error::Invalid`].
     pub fn check_output(&self) -> Result<()> {
+        self.check_encoding()?;
+        self.check_size()
+    }
+    /// An HDR export's encoding in its format, else the SDR color space in its
+    /// format ([`Self::output_space`]). An HDR export never uses the SDR color
+    /// space, so that is not checked then.
+    pub fn check_encoding(&self) -> Result<()> {
         if self.hdr_output()?.is_none() {
             self.output_space()?;
         }
         Ok(())
     }
+    /// The long edge, in pixels, a photo whose render is `width` × `height`
+    /// (cropped, at full size) is exported at, or 0 for its own size: what the
+    /// engine's export renders take.
+    pub fn max_edge_for(&self, width: u32, height: u32) -> u32 {
+        if self.resize {
+            self.fit.max_edge(width, height, self.ppi)
+        } else {
+            0
+        }
+    }
+    /// The size such a photo is exported at.
+    pub fn size_for(&self, width: u32, height: u32) -> (u32, u32) {
+        if self.resize {
+            self.fit.size(width, height, self.ppi)
+        } else {
+            (width, height)
+        }
+    }
+    /// Whether Resize to Fit can be exported: its size in range, and a mode
+    /// or unit only a later release knows refused rather than exported at a
+    /// size that release didn't mean. A failure is
+    /// [`rawmakase_model::error::Invalid`].
+    pub fn check_size(&self) -> Result<()> {
+        if !self.resize {
+            return Ok(());
+        }
+        if self.later_fit.is_later() {
+            refuse!(
+                "This Resize to Fit is from a later version of RAWmakase; choose another size in the Export dialog"
+            );
+        }
+        self.fit.validate(self.ppi)
+    }
+    /// Resize to Fit as the user changes it, which replaces one from a later
+    /// release.
+    pub fn clear_later_fit(&mut self) {
+        self.later_fit.whole = None;
+    }
+    /// The options a render takes. `max_edge` is Long Edge's, the photo's
+    /// record as releases before the other modes kept it: an export is sized
+    /// by [`Self::max_edge_for`].
     pub fn options(&self) -> ExportOptions {
         ExportOptions {
             quality: self.quality.clamp(1, 100),
-            max_edge: if self.resize { self.long_edge } else { 0 },
+            max_edge: if self.resize && self.fit.mode == FitMode::LongEdge {
+                self.fit.long_edge_pixels(self.ppi)
+            } else {
+                0
+            },
             jxl_lossy: self.jxl_lossy,
             max_bytes: (self.limit_size && self.format == Format::Jpeg)
                 .then(|| u64::from(self.size_limit.clamp(1, SIZE_LIMIT_MAX)) * 1000),

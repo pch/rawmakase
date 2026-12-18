@@ -126,7 +126,7 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
         folder: Some(dir.path().join(folder)),
         format: Format::Tiff,
         resize: true,
-        long_edge: 160,
+        fit: crate::export_settings::Fit::long_edge(160),
         existing: Existing::Unique,
         ..Default::default()
     };

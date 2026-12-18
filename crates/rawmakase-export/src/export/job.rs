@@ -323,6 +323,10 @@ pub fn prepare_with_backend(
     let ai = ai_source(photo, &image, cancel)?;
     cancelled()?;
     let recipe = photo.recipe.checked()?;
+    // Resize to Fit as a long edge, from the photo's cropped size: the one size
+    // every render below takes.
+    let (width, height) = crate::develop::quality::rendered_size(&image, &photo.recipe, 0)?;
+    let max_edge = settings.max_edge_for(width, height);
     let mut hdr_peak = None;
     let mut filter_notices: Vec<_> = photo
         .filters
@@ -341,7 +345,7 @@ pub fn prepare_with_backend(
                     &image,
                     &recipe,
                     ai.as_ref(),
-                    options.max_edge,
+                    max_edge,
                     &photo.filters,
                     cancel,
                 )?;
@@ -360,7 +364,7 @@ pub fn prepare_with_backend(
                     &image,
                     &recipe,
                     ai.as_ref(),
-                    options.max_edge,
+                    max_edge,
                     &photo.filters,
                     cancel,
                 )?;
@@ -384,7 +388,7 @@ pub fn prepare_with_backend(
                 &image,
                 &recipe,
                 ai.as_ref(),
-                options.max_edge,
+                max_edge,
                 settings.output_space()?,
                 pixel_format,
                 &photo.filters,
