@@ -242,14 +242,20 @@ impl Editor {
     /// save, and waits for Auto Sync to write every step to the other photos;
     /// false if any could not be done, when nothing that waits on it may go on.
     pub(in crate::app) fn flush(&mut self) -> bool {
-        self.flush_inner(true)
+        self.flush_inner(true, true)
     }
     /// As [`Self::flush`], without flushing a deferred Library thumbnail (used
     /// inside Undo/Redo before History restores the target recipe).
     pub(in crate::app) fn flush_without_thumbnail(&mut self) -> bool {
-        self.flush_inner(false)
+        self.flush_inner(false, true)
     }
-    fn flush_inner(&mut self, flush_thumbnail: bool) -> bool {
+    /// Drains in-flight autosaves and saves the open photo without failing on
+    /// retained failures of other, departed photos: used by Folder Sync and
+    /// Relink, which are the operations that repair moved or missing files.
+    pub(in crate::app) fn flush_open_only(&mut self) -> bool {
+        self.flush_inner(true, false)
+    }
+    fn flush_inner(&mut self, flush_thumbnail: bool, retry_departed: bool) -> bool {
         // A Sync may be writing the open photo: nothing is saved over it until it is
         // done (see `autosave`).
         if self.core.activity.holds_catalog_writes() {
@@ -262,10 +268,6 @@ impl Editor {
         self.commit_snapshot_rename();
         self.core.drain_autosave_blocking();
         self.drain_settled_autosaves();
-        if !self.core.retry_failed_autosaves_sync() {
-            return false;
-        }
-        self.drain_settled_autosaves();
         // A slider or histogram drag still held when the photo is left (Left or
         // Right with the button down) is a step of its own, saved with the rest;
         // Auto Sync takes it too.
@@ -274,40 +276,58 @@ impl Editor {
         } else {
             self.finish_gesture_core();
         }
-        let job = match self.start_save() {
-            None => return self.settle_auto_sync(),
-            Some(Err(())) => return false,
-            Some(Ok(job)) => job,
-        };
-        let (to, edit) = (&job.to, &job.edit);
-        let Some(l) = &mut self.core.library else {
-            unreachable!("a save target is a photo of the open catalog")
-        };
-        let saved = l
-            .session
-            .save_edit(
-                to.photo,
-                crate::edits::Original {
-                    path: &to.raw,
-                    recorded: to.recorded.as_ref(),
-                },
-                &to.source,
-                &edit.recipe,
-                &job.export,
-                edit.history_update(),
-            )
-            .map(|()| l.session.catalog().location().clone())
-            .map_err(|e| e.to_string());
-        let result = saved.as_ref().map(|_| ()).map_err(Clone::clone);
-        self.core.document.edit.finish_save(edit.ticket, result);
-        match saved {
-            Ok(p) => self.saved_to(&p),
-            Err(e) => {
-                self.core
-                    .messages
-                    .fail_on(Topic::Save, format!("Edits not saved: {e}"));
-                return false;
+        // Save the open photo before retrying departed failures so an unrelated
+        // failed departed save never leaves the open photo unsaved.
+        let open_saved = match self.start_save() {
+            None => true,
+            Some(Err(())) => false,
+            Some(Ok(job)) => {
+                let (to, edit) = (&job.to, &job.edit);
+                let Some(l) = &mut self.core.library else {
+                    unreachable!("a save target is a photo of the open catalog")
+                };
+                let saved = l
+                    .session
+                    .save_edit(
+                        to.photo,
+                        crate::edits::Original {
+                            path: &to.raw,
+                            recorded: to.recorded.as_ref(),
+                        },
+                        &to.source,
+                        &edit.recipe,
+                        &job.export,
+                        edit.history_update(),
+                    )
+                    .map(|()| l.session.catalog().location().clone())
+                    .map_err(|e| e.to_string());
+                let result = saved.as_ref().map(|_| ()).map_err(Clone::clone);
+                self.core.document.edit.finish_save(edit.ticket, result);
+                match saved {
+                    Ok(p) => {
+                        if !self.core.autosave.has_failed() {
+                            self.saved_to(&p);
+                        }
+                        true
+                    }
+                    Err(e) => {
+                        self.core
+                            .messages
+                            .fail_on(Topic::Save, format!("Edits not saved: {e}"));
+                        false
+                    }
+                }
             }
+        };
+        let departed_saved = if retry_departed {
+            let ok = self.core.retry_failed_autosaves_sync();
+            self.drain_settled_autosaves();
+            ok
+        } else {
+            true
+        };
+        if !open_saved || !departed_saved {
+            return false;
         }
         self.settle_auto_sync()
     }

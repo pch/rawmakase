@@ -879,7 +879,7 @@ impl Editor {
             .path
             .as_ref()
             .is_some_and(|p| !p.exists());
-        if !self.flush() && !(file_gone && open_move.is_some()) {
+        if !self.flush_open_only() && !(file_gone && open_move.is_some()) {
             self.folder_sync.review = Some(review);
             return;
         }
@@ -956,6 +956,7 @@ impl Editor {
         for &id in removed {
             self.forget_preview_intent(id);
             self.core.undo_log.forget_photo(id);
+            self.core.take_failed_autosave_for(id);
         }
         self.forget_reference_photos(removed);
     }
@@ -1017,6 +1018,7 @@ impl Editor {
                     let moved = moved_files(library.session.photos(), &applied);
                     let catalog = library.session.catalog().location().clone();
                     self.move_preview_intents(&catalog, &moved);
+                    self.core.reconcile_autosave_with_catalog(true);
                     self.load_reference();
                     self.core.messages.fail(format!(
                         "Synchronized, but the catalog could not be opened again: {e}. It was read again."

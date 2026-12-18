@@ -2669,3 +2669,66 @@ fn a_window_opened_over_the_scope_closes_it() -> anyhow::Result<()> {
     assert!(!e.sync_scope.open);
     Ok(())
 }
+
+/// Auto Sync must wait for any queued background autosave on a target photo
+/// before reading and writing that target, so neither write overwrites the
+/// other.
+#[test]
+fn auto_sync_waits_for_queued_autosave_on_target_photo() -> anyhow::Result<()> {
+    let (_d, mut e, photos) = auto_syncing()?;
+    let ctx = e.context.clone();
+    let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    e.core.autosave = crate::app::develop::autosave::Autosave::gated(gate.clone());
+
+    // Edit photo 0's contrast with Auto Sync off, then move to photo 1 while
+    // photo 0's autosave is held at the gate.
+    e.core.session.auto_sync = false;
+    edit(&mut e, |r| r.contrast = 0.25);
+    open(&mut e, &photos[1]);
+    assert!(e.core.autosave.busy());
+
+    // Turn Auto Sync on (with photos 0, 1, 2 still selected) and edit photo 1's
+    // exposure: Auto Sync must hold its batch targeting photo 0 until photo 0's
+    // queued contrast autosave commits.
+    e.core.session.auto_sync = true;
+    edit(&mut e, |r| r.exposure = 0.7);
+    e.run_auto_sync();
+    assert!(
+        e.auto_sync.running.is_none(),
+        "Auto Sync must wait while target photo 0 has a queued autosave"
+    );
+
+    // Release the autosave gate and settle both autosave and Auto Sync.
+    {
+        let (lock, cvar) = &*gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while (e.core.autosave.busy() || e.auto_sync_busy()) && Instant::now() < deadline {
+        e.autosave(&ctx);
+        e.run_auto_sync();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!e.core.autosave.busy());
+    assert!(!e.auto_sync_busy());
+
+    let saved = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .load_edit(photos[0].0, &photos[0].1)?
+        .expect("photo 0 saved");
+    assert_eq!(
+        saved.recipe.contrast, 0.25,
+        "photo 0's own queued edit survived"
+    );
+    assert_eq!(
+        saved.recipe.exposure, 0.7,
+        "Auto Sync's exposure change survived"
+    );
+    Ok(())
+}

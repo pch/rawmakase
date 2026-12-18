@@ -361,6 +361,55 @@ impl Autosave {
             .min()
     }
 
+    /// Reconciles failed-retained saves for `catalog` after a catalog reload
+    /// (Relink or Folder Sync): drops entries whose photo was removed, and
+    /// updates `to.raw` (resetting retry backoff to `now`) for moved photos so
+    /// they save at their new path immediately.
+    pub(crate) fn reconcile_catalog(
+        &mut self,
+        catalog: &CatalogLocation,
+        mut path_of: impl FnMut(PhotoId) -> Option<PathBuf>,
+        now: Instant,
+    ) {
+        let keys: Vec<(CatalogLocation, PhotoId)> = self
+            .failed
+            .keys()
+            .filter(|(cat, _)| cat == catalog)
+            .cloned()
+            .collect();
+        for key in keys {
+            match path_of(key.1) {
+                None => {
+                    self.failed.remove(&key);
+                }
+                Some(new_path) => {
+                    if let Some(entry) = self.failed.get_mut(&key)
+                        && entry.job.to.raw != new_path
+                        && let Some(job) = Arc::get_mut(&mut entry.job)
+                    {
+                        job.to.raw = new_path;
+                        entry.retry_after = now;
+                        entry.attempts = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drops failed saves and abandons any still-in-flight saves belonging to
+    /// catalogs other than `keep`, returning how many failed saves were dropped.
+    pub(crate) fn drop_other_catalogs(&mut self, keep: &CatalogLocation) -> usize {
+        let before = self.failed.len();
+        self.failed.retain(|(cat, _), _| cat == keep);
+        let dropped = before - self.failed.len();
+        for entry in &mut self.in_flight {
+            if entry.job.to.catalog != *keep {
+                entry.abandoned = true;
+            }
+        }
+        dropped
+    }
+
     /// Drops the saver's channels at exit: it ends once the saves in flight,
     /// if any, are written, and is then waited for.
     pub fn close(&mut self) -> crate::app::task::lifecycle::Stopping {

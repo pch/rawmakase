@@ -290,7 +290,23 @@ impl Editor {
         );
     }
     pub(in crate::app) fn begin_catalog_dialog(&mut self, kind: &CatalogDialog) -> bool {
-        if !self.ready_for_catalog() {
+        let relinking = matches!(
+            kind,
+            CatalogDialog::Folder(FolderAction::RelinkRoot(_) | FolderAction::RelinkFolder(..))
+        );
+        let ready = if relinking {
+            if self.core.activity.is_importing() {
+                self.core
+                    .messages
+                    .warn("Wait for the import to finish, or stop it, first");
+                false
+            } else {
+                !self.core.activity.is_busy() && self.flush_open_only()
+            }
+        } else {
+            self.ready_for_catalog()
+        };
+        if !ready {
             return false;
         }
         match kind {

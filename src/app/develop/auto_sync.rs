@@ -322,6 +322,8 @@ impl Editor {
     /// Takes in a batch that finished and starts the next waiting one, once nothing
     /// else is writing the catalog's edits. Called every frame.
     pub(in crate::app) fn run_auto_sync(&mut self) {
+        self.core.poll_autosave_core();
+        self.drain_settled_autosaves();
         if let Some(running) = &self.auto_sync.running {
             match running.result.try_recv() {
                 Ok(result) => self.auto_synced(result),
@@ -362,13 +364,36 @@ impl Editor {
             _ => Vec::new(),
         }
     }
+    /// Whether the next waiting Auto Sync batch targets a photo that still has
+    /// a queued, running or failed background autosave: starting the batch now
+    /// would race with that autosave and clobber one of the two writes.
+    fn waiting_targets_unsaved_autosave(&self) -> bool {
+        let Some(catalog) = self
+            .core
+            .library
+            .as_ref()
+            .map(|l| l.session.catalog().location())
+        else {
+            return false;
+        };
+        self.auto_sync
+            .waiting
+            .iter()
+            .find(|w| w.catalog == *catalog)
+            .is_some_and(|w| {
+                w.targets
+                    .iter()
+                    .any(|t| self.core.has_unsaved_autosave_for(t.id))
+            })
+    }
     /// Whether something else writes the catalog's edits, or decides what they
     /// mean, so no batch starts: a Sync or file operation, profiles being
-    /// imported, Read Metadata from Files.
+    /// imported, Read Metadata from Files, or an unsaved autosave on a target.
     fn auto_sync_held(&self) -> bool {
         self.core.activity.holds_catalog_writes()
             || self.core.importing.is_some()
             || self.core.library.as_ref().is_none_or(|l| l.rereading())
+            || self.waiting_targets_unsaved_autosave()
     }
     /// Whether a batch has been writing for longer than [`SLOW`].
     pub(in crate::app) fn auto_sync_slow(&self) -> bool {
@@ -388,6 +413,8 @@ impl Editor {
     pub(in crate::app) fn settle_auto_sync(&mut self) -> bool {
         let until = Instant::now() + SETTLE_WAIT;
         loop {
+            self.core.poll_autosave_core();
+            self.drain_settled_autosaves();
             if let Some(running) = &self.auto_sync.running {
                 let left = until.saturating_duration_since(Instant::now());
                 match running.result.recv_timeout(left) {
@@ -397,6 +424,16 @@ impl Editor {
                 }
             } else if self.auto_sync.waiting.is_empty() {
                 return true;
+            } else if self.waiting_targets_unsaved_autosave()
+                && !self.core.activity.holds_catalog_writes()
+                && self.core.importing.is_none()
+                && !self.core.library.as_ref().is_some_and(|l| l.rereading())
+            {
+                if self.core.autosave.busy() && self.core.wait_autosave_until(until) {
+                    self.drain_settled_autosaves();
+                    continue;
+                }
+                break;
             } else if self.auto_sync_held() {
                 break;
             } else {

@@ -553,3 +553,207 @@ fn deferred_left_photo_refresh_runs_once_background_autosave_settles() -> anyhow
     );
     Ok(())
 }
+
+/// If a photo's queued save fails while that same photo is reloading (after
+/// `Document::open(Some(a))` set `catalog_photo = Some(a)` with `path = None`),
+/// the failure must still be retained so `header_ready` restores the edit.
+#[test]
+fn failed_save_landing_while_photo_reloads_is_kept_and_restored() -> anyhow::Result<()> {
+    let (_d, mut editor, ids) = crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF"])?;
+    let ctx = editor.context.clone();
+    let a = ids[0];
+    let b = ids[1];
+    let a_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(a)
+        .unwrap()
+        .path
+        .clone();
+    let original_bytes = std::fs::read(&a_path)?;
+    let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    editor.core.autosave = crate::app::develop::autosave::Autosave::gated(gate.clone());
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(a);
+    editor.core.document.opened_at(a_path.clone());
+
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 1.3;
+    editor.commit_edit(before, None);
+
+    // Move to B (A's save is held at the gate), then start reopening A so
+    // `document.catalog_photo == Some(a)` while `document.path` is still None.
+    editor.develop_catalog_photo(b);
+    editor.develop_catalog_photo(a);
+    assert_eq!(editor.core.document.catalog_photo, Some(a));
+    assert!(editor.core.document.path.is_none());
+
+    // Cause A's queued save to fail while A is mid-load, then release the gate.
+    std::fs::remove_file(&a_path)?;
+    {
+        let (lock, cvar) = &*gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.autosave.busy() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.autosave(&ctx);
+    }
+    assert!(
+        editor.core.autosave.has_failed(),
+        "failure landing while photo A reloads must be retained"
+    );
+
+    // Restore file and deliver `Event::Header` for A: its unsaved edit survives.
+    std::fs::write(&a_path, &original_bytes)?;
+    let load_id = editor.core.document.load_id();
+    editor
+        .core
+        .tx
+        .send(Event::Header(Box::new(worker::LoadedHeader {
+            id: load_id,
+            path: a_path.clone(),
+            from: worker::OpenedFrom::Original,
+            file: crate::storage::Identity::read(&a_path).ok(),
+            metadata: Default::default(),
+            recipe: Default::default(),
+            export: Default::default(),
+            status: "Original".into(),
+        })))
+        .unwrap();
+    editor.events(&ctx);
+    assert_eq!(editor.core.document.edit.recipe().exposure, 1.3);
+    assert!(editor.core.document.edit.save_state().needs_save());
+    assert!(!editor.core.autosave.has_failed());
+    assert!(editor.flush());
+    let catalog = editor.core.library.as_ref().unwrap().session.catalog();
+    assert_eq!(catalog.load_edit(a, &a_path)?.unwrap().recipe.exposure, 1.3);
+    Ok(())
+}
+
+/// An unrelated departed photo's failed save must not prevent `flush()` from
+/// saving the open photo; and reopening a replaced file drops its obsolete
+/// failed save with a warning so it no longer blocks `flush()`.
+#[test]
+fn flush_saves_open_photo_despite_departed_failure_and_replaced_reopen_clears_it()
+-> anyhow::Result<()> {
+    let (_d, mut editor, ids) = crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF"])?;
+    let ctx = editor.context.clone();
+    let (a, b) = (ids[0], ids[1]);
+    let a_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(a)
+        .unwrap()
+        .path
+        .clone();
+    let b_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(b)
+        .unwrap()
+        .path
+        .clone();
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(a);
+    editor.core.document.opened_at(a_path.clone());
+
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.6;
+    editor.commit_edit(before, None);
+    std::fs::write(&a_path, b"completely different file")?;
+    editor.develop_catalog_photo(b);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.autosave.busy() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.autosave(&ctx);
+    }
+    assert!(editor.core.autosave.has_failed());
+
+    // Edit photo B and call `flush()`: overall flush returns false because A
+    // still failed, but B's edit IS written to the catalog.
+    editor.core.document.opened_at(b_path.clone());
+    let before_b = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.9;
+    editor.commit_edit(before_b, None);
+    assert!(!editor.flush());
+    assert!(!editor.core.document.edit.save_state().needs_save());
+    let catalog = editor.core.library.as_ref().unwrap().session.catalog();
+    assert_eq!(catalog.load_edit(b, &b_path)?.unwrap().recipe.exposure, 0.9);
+
+    // Reopening A with the replaced file warns and drops the obsolete failure.
+    editor.develop_catalog_photo(a);
+    let load_id = editor.core.document.load_id();
+    editor
+        .core
+        .tx
+        .send(Event::Header(Box::new(worker::LoadedHeader {
+            id: load_id,
+            path: a_path.clone(),
+            from: worker::OpenedFrom::Original,
+            file: crate::storage::Identity::read(&a_path).ok(),
+            metadata: Default::default(),
+            recipe: Default::default(),
+            export: Default::default(),
+            status: "Original".into(),
+        })))
+        .unwrap();
+    editor.events(&ctx);
+    assert!(!editor.core.autosave.has_failed());
+    assert!(editor.flush());
+    Ok(())
+}
+
+/// Switching to another catalog reconciles autosave so failures or deferred
+/// preview entries from the previous catalog cannot wedge the new catalog.
+#[test]
+fn switching_catalogs_clears_old_catalog_autosave_failures_and_deferred_previews()
+-> anyhow::Result<()> {
+    let (_d1, mut editor, ids) = crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF"])?;
+    let ctx = editor.context.clone();
+    let (a, b) = (ids[0], ids[1]);
+    let a_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(a)
+        .unwrap()
+        .path
+        .clone();
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(a);
+    editor.core.document.opened_at(a_path.clone());
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.7;
+    editor.commit_edit(before, None);
+    std::fs::remove_file(&a_path)?;
+    editor.develop_catalog_photo(b);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.autosave.busy() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.autosave(&ctx);
+    }
+    assert!(editor.core.autosave.has_failed());
+
+    // Install a different catalog via `catalog_arrived`.
+    let d2 = tempfile::tempdir()?;
+    let photos2 = d2.path().join("photos");
+    std::fs::create_dir(&photos2)?;
+    std::fs::write(photos2.join("c.RAF"), b"other catalog raw")?;
+    let cat2 = d2.path().join("other.rawmakase");
+    crate::catalog::Catalog::create(&cat2)?.add_folder(&photos2)?;
+    let lib2 = crate::app::library::Library::load(&cat2, ctx.clone())?;
+    editor.catalog_arrived(Ok(lib2.core), None);
+    assert!(!editor.core.autosave.has_failed());
+    assert!(editor.deferred_left_photos.is_empty());
+    assert!(editor.flush());
+    Ok(())
+}

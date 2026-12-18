@@ -64,10 +64,13 @@ impl AppCore {
             old.session.catalog().location() == library.session.catalog().location()
         });
         if !reloaded {
+            let until = Instant::now() + crate::app::work_core::DEADLINE;
+            while self.autosave.busy() && self.wait_autosave_until(until) {}
             self.undo_log.clear();
         }
         self.library = Some(library);
         self.module = Module::Library;
+        self.reconcile_autosave_with_catalog(reloaded);
     }
 
     /// Starts saving the open edit to its catalog photo, or returns `None` when
@@ -93,14 +96,14 @@ impl AppCore {
     }
 
     /// Finishes save `ticket` as failed with `error` and reports it.
-    pub fn save_failed_core(&mut self, ticket: SaveTicket, error: String) {
+    pub(crate) fn save_failed_core(&mut self, ticket: SaveTicket, error: String) {
         self.messages
             .fail_on(Topic::Save, format!("Edits not saved: {error}"));
         self.document.edit.finish_save(ticket, Err(error));
     }
 
     /// Resolves the catalog target for the currently open Develop photo.
-    pub fn save_target_core(&self) -> Option<Result<Target, &'static str>> {
+    pub(crate) fn save_target_core(&self) -> Option<Result<Target, &'static str>> {
         let raw = self.document.path.clone()?;
         let (Some(library), Some(photo)) = (&self.library, self.document.catalog_photo) else {
             return None;
@@ -206,6 +209,52 @@ impl AppCore {
     pub fn drain_autosave_blocking(&mut self) {
         while let Some(finished) = self.autosave.wait() {
             self.background_saved_core(finished);
+        }
+    }
+
+    /// Waits up to `until` for the next in-flight autosave completion and
+    /// applies it. Returns `true` if a completion arrived before `until`.
+    pub fn wait_autosave_until(&mut self, until: Instant) -> bool {
+        let Some(finished) = self.autosave.wait_until(until) else {
+            return false;
+        };
+        self.background_saved_core(finished);
+        true
+    }
+
+    /// Reconciles retained autosave state with the currently installed catalog:
+    /// on a reload (Relink / Folder Sync), re-points moved photos and drops
+    /// removed ones; on a catalog switch, drops any leftover failed/stalled
+    /// saves from the previous catalog so they cannot wedge the new one.
+    pub fn reconcile_autosave_with_catalog(&mut self, reloaded: bool) {
+        let Some(location) = self
+            .library
+            .as_ref()
+            .map(|l| l.session.catalog().location().clone())
+        else {
+            return;
+        };
+        if reloaded {
+            let now = self.now();
+            let library = self.library.as_ref().expect("checked above");
+            self.autosave.reconcile_catalog(
+                &location,
+                |id| library.photo(id).map(|p| p.path.clone()),
+                now,
+            );
+            if let Some(due) = self.autosave.next_failed_due_in(&location, now) {
+                self.schedule_after(due + Duration::from_millis(10));
+            } else if self.autosave.has_failed() {
+                self.schedule_after(Duration::from_millis(10));
+            }
+        } else {
+            let dropped = self.autosave.drop_other_catalogs(&location);
+            if dropped > 0 {
+                self.messages.warn(format!(
+                    "{dropped} unsaved background {} from the previous catalog could not be saved before switching",
+                    if dropped == 1 { "edit" } else { "edits" }
+                ));
+            }
         }
     }
 
@@ -348,7 +397,12 @@ impl AppCore {
                     .fail_on(Topic::Save, format!("Edits not saved: {error}")),
             }
         } else {
+            // Only treat the open document as owning this photo once its edit
+            // has actually been installed (`document.path.is_some()`). While
+            // `Document::open(Some(photo))` is still loading, a failed save
+            // must be retained so `header_ready` can restore it.
             let is_open_photo = self.document.catalog_photo == Some(job.to.photo)
+                && self.document.path.is_some()
                 && self
                     .library
                     .as_ref()
