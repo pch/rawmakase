@@ -2224,8 +2224,9 @@ pub(in crate::app) fn paint_lens(
     paint_lens_with(ui, lens, sharp, fitted.map(|t| (t, whole)), size, None);
 }
 
-/// The camera's embedded preview standing in for the photo's 1:1 pixels in
-/// the lens, which the mark in its heel says, and its hover tip.
+/// The file's picture standing in for the photo's 1:1 pixels in the lens (a
+/// RAW's camera preview, or a JPEG, TIFF or PNG's own pixels), which the
+/// mark in its heel says, and its hover tip.
 pub(in crate::app) struct CameraMark {
     pub(in crate::app) id: egui::Id,
     pub(in crate::app) tip: String,
@@ -2245,6 +2246,15 @@ impl CameraMark {
             "Camera preview, not your edit".to_owned()
         };
         Self { id, tip }
+    }
+    /// The mark for a JPEG, TIFF or PNG's own pixels standing in for its
+    /// edit, which has no preview stored. The file is the photo's full
+    /// size, so the mark names no size.
+    pub(in crate::app) fn file(id: egui::Id) -> Self {
+        Self {
+            id,
+            tip: "Original file, not your edit".to_owned(),
+        }
     }
 }
 
@@ -3048,7 +3058,7 @@ impl Editor {
     /// chosen in one of them, so the next launch opens each view in its own.
     pub(in crate::app) fn remember_magnifier_mode(&mut self) {
         if std::mem::take(&mut self.view.magnifier.chosen) {
-            let _ = self.save_session();
+            self.save_session_deferred();
         }
     }
     /// The photo view the magnifier is in, whose own mode it shows.
@@ -6453,27 +6463,39 @@ mod tests {
     /// The parked loupe over a RAW's camera preview, standing in while its
     /// 1:1 preview is built: the camera mark in its heel, its tip shown, of a
     /// preview of the whole photo and of a reduced one; at rest beside the
-    /// level; and at the smallest size the grip allows, where the mark must
-    /// still clear the glass.
+    /// level; at the smallest size the grip allows, where the mark must
+    /// still clear the glass; and over an edited JPEG's own file.
     #[test]
     fn shots_magnifier_camera_preview() {
-        for (name, photo_size, diameter, hover) in [
-            ("magnifier_camera_preview", None, DIAMETER, true),
+        let id = egui::Id::new("shot-camera");
+        let camera = |photo| CameraMark::new(id, [600, 400], photo);
+        for (name, mark, diameter, hover) in [
+            ("magnifier_camera_preview", camera(None), DIAMETER, true),
             (
                 "magnifier_camera_preview_reduced",
-                Some([2424, 1616]),
+                camera(Some([2424, 1616])),
                 DIAMETER,
                 true,
             ),
-            ("magnifier_camera_preview_at_rest", None, DIAMETER, false),
+            (
+                "magnifier_camera_preview_at_rest",
+                camera(None),
+                DIAMETER,
+                false,
+            ),
             (
                 "magnifier_camera_preview_small",
-                None,
+                camera(None),
                 LEAST_DIAMETER,
                 false,
             ),
+            (
+                "magnifier_file_preview",
+                CameraMark::file(id),
+                DIAMETER,
+                true,
+            ),
         ] {
-            let mark = CameraMark::new(egui::Id::new("shot-camera"), [600, 400], photo_size);
             let label = mark.tip.clone();
             crate::app::ui::shots::shot_clicking(
                 name,

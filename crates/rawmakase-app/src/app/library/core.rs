@@ -9,7 +9,7 @@ use super::place::{self, Place};
 use super::previews::edits;
 use super::previews::source::{EditSource, PreviewAi, PreviewDefaults};
 use super::refusal::{
-    DevelopSource, Refusal, RenderedFrom, Unusable, availability_refusal, develop_refusal,
+    self, DevelopSource, Refusal, RenderedFrom, Unusable, availability_refusal, develop_refusal,
 };
 use super::requests::{DeleteKey, FileRequest};
 use super::screen::{self, ScreenSlot};
@@ -102,6 +102,11 @@ pub struct LibraryCore {
     /// catalog opened.
     pub missing_noted: bool,
     pub volumes: volumes::Volumes,
+    /// Last mount/root locality snapshot passed to `request_ahead` and its
+    /// monotonic version, so `ahead_scan` revisits previously filtered photos
+    /// whenever mount locality changes.
+    ahead_locality: volumes::AheadLocality,
+    ahead_locality_version: u64,
     /// The source and filter bar; `visible` is their result.
     pub filters: filter::Filters,
     /// The folders shown, as tree keys (none is All Photographs).
@@ -178,8 +183,14 @@ pub struct LibraryCore {
     /// The offline RAW in the Loupe and its stored preview's identity, as the
     /// editor works it out.
     pub loupe_stored: Option<(PhotoId, String)>,
-    /// The photo whose refusal the right panel last showed, and that refusal.
-    pub refusal_shown: Option<((PhotoId, PathBuf, bool), Option<Refusal>)>,
+    /// Background prober and bounded cache for Develop refusals (`raster::probe`
+    /// and offline editable-preview checks), keeping filesystem I/O off the UI thread.
+    refusal_probe: refusal::RefusalProbe,
+    /// Monotonic revision bumped whenever editable-preview records or catalog
+    /// photo lists change, discarding stale in-flight refusal probe results.
+    editable_previews_revision: u64,
+    /// Error reading editable-preview records during the last catalog refresh, if any.
+    editable_previews_error: Option<String>,
     /// The editable previews the catalog records, by master photo, as read when
     /// the Library last filtered or was told of a build, discard or change.
     pub editable_previews: HashMap<PhotoId, crate::catalog::EditablePreview>,
@@ -211,7 +222,31 @@ pub struct LibraryCore {
     /// Cached per-extension photo usage counts (`extension_id -> count`), invalidated
     /// whenever catalog edits or photo lists change.
     filter_usage_counts_cache: std::cell::RefCell<Option<HashMap<String, usize>>>,
+    /// Cached built-in + custom color labels, keyed by `session.query_revision()`.
+    labels_cache: std::cell::RefCell<Option<(u64, Vec<String>)>>,
+    /// The first volume survey answered while the initial availability scan was
+    /// still running: if any photo still lands offline when that scan ends,
+    /// recheck once rather than restarting the in-flight scan immediately.
+    pub(super) recheck_on_availability: bool,
+    /// A folder location was just relinked or cleared: report how many photos
+    /// are available once the asynchronous availability scan finishes.
+    pub(super) report_relink_availability: bool,
+    /// The user explicitly ran Find Missing Photos: report the full-catalog
+    /// missing count (and switch to Offline Photographs when any are missing)
+    /// once the scan finishes.
+    pub(super) report_missing_check: bool,
+    /// Whether the catalog's initial availability check has been started.
+    /// Deferred on app launch until session source restoration finishes so the
+    /// restored folder (not unfiltered All Photographs) is prioritized first.
+    initial_check_started: bool,
 }
+
+/// Maximum visible photos scanned for startup priority directories before the
+/// first Grid draw measures the viewport.
+const INITIAL_PRIORITY_PHOTOS: usize = 40;
+/// Maximum unique startup priority directories before the first Grid draw,
+/// preventing All Photographs from queueing hundreds of remote folders at launch.
+const INITIAL_PRIORITY_DIRS: usize = 16;
 
 impl LibraryCore {
     pub fn new_inner(
@@ -219,6 +254,16 @@ impl LibraryCore {
         waker: crate::app::shell::host::Wake,
         libraries: &crate::libraries::Libraries,
         prechecked_availability: Option<HashSet<PathBuf>>,
+    ) -> Self {
+        Self::new_with_check(opened, waker, libraries, prechecked_availability, true)
+    }
+
+    fn new_with_check(
+        opened: Opened,
+        waker: crate::app::shell::host::Wake,
+        libraries: &crate::libraries::Libraries,
+        prechecked_availability: Option<HashSet<PathBuf>>,
+        start_check: bool,
     ) -> Self {
         let Opened {
             mut session,
@@ -247,6 +292,8 @@ impl LibraryCore {
             scroll_to_active: false,
             missing_noted: false,
             volumes: Default::default(),
+            ahead_locality: Default::default(),
+            ahead_locality_version: 0,
             filters: Default::default(),
             selected_folders: Default::default(),
             subfolders_shown: true,
@@ -263,7 +310,7 @@ impl LibraryCore {
             shown_version: 0,
             visible: Vec::new(),
             availability: Default::default(),
-            wake: waker,
+            wake: waker.clone(),
             cache,
             offer_previous_import: false,
             import_bursts: None,
@@ -281,7 +328,9 @@ impl LibraryCore {
             messages: Default::default(),
             reads_suspended: false,
             loupe_stored: None,
-            refusal_shown: None,
+            refusal_probe: refusal::RefusalProbe::new(waker.clone()),
+            editable_previews_revision: 0,
+            editable_previews_error: None,
             editable_previews: HashMap::new(),
             reread: None,
             reread_finished: None,
@@ -293,13 +342,22 @@ impl LibraryCore {
             extension_filters_gen: 0,
             filter_badges_cache: std::cell::RefCell::new((0, HashMap::new())),
             filter_usage_counts_cache: std::cell::RefCell::new(None),
+            labels_cache: std::cell::RefCell::new(None),
+            recheck_on_availability: false,
+            report_relink_availability: false,
+            report_missing_check: false,
+            initial_check_started: false,
         };
         s.reloaded();
+        // Start with a selection, as Lightroom does, so the side panels are
+        // filled and the active photo's folder is prioritized when checking.
+        s.select(s.visible.first().map(|i| s.session.photos()[*i].id));
         if let Some(available) = prechecked_availability {
+            s.initial_check_started = true;
             s.availability.set_available(available);
             s.cache.retry_failed();
             s.availability_known();
-        } else {
+        } else if start_check {
             s.check_files();
         }
         if let Ok(pending) = s.session.pending_sidecar_count()
@@ -316,26 +374,75 @@ impl LibraryCore {
                 "The catalog couldn't be made smaller: {e}. It is tried again the next time                  the catalog opens."
             ));
         }
-        // Start with a selection, as Lightroom does, so the side panels are filled.
-        s.select(s.visible.first().map(|i| s.session.photos()[*i].id));
         s
     }
 
     /// Builds a headless `LibraryCore` from a catalog opened on a worker thread,
-    /// preserving any worker-produced status messages, flags and prechecked availability.
+    /// preserving any worker-produced status messages and flags, and starts its
+    /// initial availability check immediately.
     pub fn from_ready(
+        ready: crate::app::catalog::types::ReadyCatalog,
+        wake: crate::app::shell::host::Wake,
+        libraries: &crate::libraries::Libraries,
+    ) -> Self {
+        let mut s = Self::from_ready_deferred(ready, wake, libraries);
+        s.start_initial_availability();
+        s
+    }
+
+    /// Like [`Self::from_ready`], but defers the initial availability scan
+    /// until [`Self::start_initial_availability`] is called after session
+    /// source restoration or added-folder selection.
+    pub(crate) fn from_ready_deferred(
         mut ready: crate::app::catalog::types::ReadyCatalog,
         wake: crate::app::shell::host::Wake,
         libraries: &crate::libraries::Libraries,
     ) -> Self {
-        let prechecked = ready.prechecked_availability.take();
-        let mut s = Self::new_inner(ready.opened, wake, libraries, prechecked);
+        let mut s = Self::new_with_check(ready.opened, wake, libraries, None, false);
+        s.report_relink_availability = ready.relinked;
         s.messages.absorb(&mut ready.messages);
         s.offer_previous_import = ready.offer_previous_import;
         if ready.note_unsupported_smart {
             s.note_unsupported_smart();
         }
         s
+    }
+
+    /// Carries an in-flight manual Find Missing Photos request across a
+    /// same-catalog replacement (such as adding a folder or synchronizing) so
+    /// [`Self::start_initial_availability`] restarts the full check on the new
+    /// photo list.
+    pub fn carry_missing_check(&mut self, previous: &Self) {
+        if previous.report_missing_check {
+            self.report_missing_check = true;
+        }
+    }
+
+    /// Starts the catalog's initial availability check once, using the active
+    /// restored source and selection for priority directories. Relinked
+    /// catalogs and carried Find Missing Photos requests run a full scan;
+    /// ordinary launches run a lazy scan that skips unvisited remote folders.
+    pub fn start_initial_availability(&mut self) {
+        if self.initial_check_started {
+            return;
+        }
+        if self.report_relink_availability || self.report_missing_check {
+            self.initial_check_started = true;
+            self.recheck_on_availability = false;
+            let waker = self.wake();
+            let priority = self.priority_directories();
+            self.availability.start_full(
+                self.session.photos(),
+                &priority,
+                !self.report_missing_check,
+                &waker,
+            );
+            self.cache.retry_failed();
+            self.screen.retry_failed();
+            self.filter();
+        } else {
+            self.check_files();
+        }
     }
 
     pub fn view(&self) -> View {
@@ -373,9 +480,11 @@ impl LibraryCore {
     /// The offline photo the Loupe shows that a stored preview can stand in for:
     /// one it would develop (see [`Self::loupe_develops`]).
     pub fn loupe_offline_developed(&self) -> Option<PhotoId> {
+        if !self.loupe_open() {
+            return None;
+        }
         let photo = self.selection.active.and_then(|id| self.photo(id))?;
-        (self.loupe_open() && !self.is_available(&photo.path) && self.develops(photo))
-            .then_some(photo.id)
+        (!self.is_available(&photo.path) && self.develops(photo)).then_some(photo.id)
     }
     /// The identity of the stored preview the Loupe shows for an offline photo it
     /// would develop.
@@ -390,9 +499,11 @@ impl LibraryCore {
     /// one, which its defaults reproduce, and offline photos are shown by the
     /// Loupe's own, quicker preview instead.
     pub fn loupe_develops(&self) -> Option<PhotoId> {
+        if !self.loupe_open() {
+            return None;
+        }
         let photo = self.selection.active.and_then(|id| self.photo(id))?;
-        (self.loupe_open() && self.is_available(&photo.path) && self.develops(photo))
-            .then_some(photo.id)
+        (self.is_available(&photo.path) && self.develops(photo)).then_some(photo.id)
     }
     /// Whether `photo` is shown developed: a RAW always, a JPEG, TIFF or PNG once
     /// it has an edit of its own.
@@ -414,13 +525,103 @@ impl LibraryCore {
         self.check_files();
         Ok(())
     }
-    /// Checks which files are online again, after the catalog was read.
+    /// Unique parent directories of photos currently in view (with the active
+    /// photo's folder first and capped before the first Grid draw), scanned
+    /// first by [`availability::Availability`].
+    pub(super) fn priority_directories(&self) -> Vec<PathBuf> {
+        let photos = self.session.photos();
+        let mut seen = HashSet::new();
+        let mut dirs = Vec::new();
+        if let Some(active) = self.selection.active
+            && let Some(photo) = self.photo(active)
+            && let Some(parent) = photo.path.parent()
+            && seen.insert(parent)
+        {
+            dirs.push(parent.to_path_buf());
+        }
+        let unmeasured = self.grid_shown.end == usize::MAX;
+        let (start, end, dir_cap) = if unmeasured {
+            (
+                0,
+                self.visible.len().min(INITIAL_PRIORITY_PHOTOS),
+                Some(INITIAL_PRIORITY_DIRS),
+            )
+        } else {
+            let start = self.grid_shown.start.min(self.visible.len());
+            let end = self.grid_shown.end.min(self.visible.len());
+            (start, end, None)
+        };
+        for &idx in &self.visible[start..end] {
+            if dir_cap.is_some_and(|cap| dirs.len() >= cap) {
+                break;
+            }
+            if let Some(parent) = photos[idx].path.parent()
+                && seen.insert(parent)
+            {
+                dirs.push(parent.to_path_buf());
+            }
+        }
+        dirs
+    }
+    /// Checks which files are online again, after the catalog was read. Local
+    /// folders are scanned eagerly; unvisited folders on mounted network
+    /// volumes are deferred until visited or checked with
+    /// [`Self::find_missing_photos`]. Preserves a full scan while a relink
+    /// availability report or manual Find Missing Photos check is pending.
     pub fn check_files(&mut self) {
+        self.initial_check_started = true;
+        self.recheck_on_availability = false;
         let waker = self.wake();
-        self.availability.start(self.session.photos(), &waker);
+        let priority = self.priority_directories();
+        if self.report_relink_availability || self.report_missing_check {
+            self.availability.start_full(
+                self.session.photos(),
+                &priority,
+                !self.report_missing_check,
+                &waker,
+            );
+        } else {
+            self.availability
+                .start_prioritized(self.session.photos(), &priority, &waker);
+        }
         self.cache.retry_failed();
         self.screen.retry_failed();
         self.filter();
+    }
+    /// Starts an explicit full-catalog availability scan across every local and
+    /// network folder, reporting the result and showing Offline Photographs
+    /// when any photos are missing.
+    pub fn find_missing_photos(&mut self) {
+        if self.availability.is_full_check_running() {
+            return;
+        }
+        self.initial_check_started = true;
+        self.recheck_on_availability = false;
+        self.report_missing_check = true;
+        let waker = self.wake();
+        let priority = self.priority_directories();
+        self.availability
+            .start_full(self.session.photos(), &priority, false, &waker);
+    }
+    /// Lazily schedules an incremental availability check for any currently
+    /// visible directories that were skipped during a lazy remote scan. Waits
+    /// while any availability scan is already active so at most one scan thread
+    /// runs at a time and fast scrolling coalesces cleanly.
+    pub(crate) fn ensure_visible_checked(&mut self) {
+        if !self.initial_check_started
+            || self.availability.is_all_checked()
+            || self.availability.checking()
+        {
+            return;
+        }
+        let priority = self.priority_directories();
+        let unchecked = self.availability.unchecked_dirs(&priority);
+        if unchecked.is_empty() {
+            return;
+        }
+        let waker = self.wake();
+        self.availability
+            .start_incremental(self.session.photos(), &unchecked, false, &waker);
     }
     /// After a change made through another connection that could not be
     /// shown by opening the catalog again: forgets the previews of the
@@ -505,6 +706,8 @@ impl LibraryCore {
         // does anything else that reads the catalog again.
         self.ui_signals.copy_names_clear = true;
         self.ui_signals.fields_clear = true;
+        self.editable_previews_revision = self.editable_previews_revision.wrapping_add(1);
+        self.refusal_probe.clear(self.editable_previews_revision);
         self.people_photos_changed();
         self.filter();
     }
@@ -531,35 +734,91 @@ impl LibraryCore {
             .map(|(volume, _)| volume.clone())
             .collect();
         // The first answer may come during or after the online check (the
-        // sidebar starts the volume check), so that check is made again
-        // unless it finished with every photo online.
-        let returned = match &self.attached {
-            Some(before) => attached.iter().any(|volume| !before.contains(volume)),
+        // sidebar starts the volume check). Avoid discarding and restarting an
+        // in-flight scan (expensive over SMB); if any photo still lands offline
+        // when it finishes, `availability_known` runs one follow-up check.
+        let mut defer_recheck = false;
+        let (returned, detached) = match &self.attached {
+            Some(before) => (
+                attached.iter().any(|volume| !before.contains(volume)),
+                before.iter().any(|volume| !attached.contains(volume)),
+            ),
             None => {
-                self.availability.checking()
-                    || self
-                        .session
-                        .photos()
-                        .iter()
-                        .any(|p| !self.is_available(&p.path))
+                if self.availability.is_replace_running() {
+                    defer_recheck = true;
+                    self.recheck_on_availability = true;
+                    (false, false)
+                } else {
+                    (
+                        self.availability.last_check_failed()
+                            || self
+                                .session
+                                .photos()
+                                .iter()
+                                .any(|p| !self.is_available(&p.path)),
+                        false,
+                    )
+                }
             }
         };
         self.attached = Some(attached);
-        if returned {
+        if returned || detached {
+            self.recheck_on_availability = false;
             let waker = self.wake();
-            self.availability.start(self.session.photos(), &waker);
-            if self.session.sidecar_settings().auto_write {
-                self.sidecar_writer.retry_offline();
+            let priority = self.priority_directories();
+            if self.availability.is_full_check_running() {
+                self.availability.start_full(
+                    self.session.photos(),
+                    &priority,
+                    !self.report_missing_check,
+                    &waker,
+                );
+            } else {
+                self.availability
+                    .start_prioritized(self.session.photos(), &priority, &waker);
             }
+        }
+        // Retry deferred offline sidecar writes independently of whether
+        // another availability scan is needed, so a share that reconnected
+        // mid-scan still flushes pending automatic XMP writes.
+        if (returned || defer_recheck) && self.session.sidecar_settings().auto_write {
+            self.sidecar_writer.retry_offline();
         }
     }
     /// Checks again, in the background, which photos are online when one
     /// counted offline turns out to be there, e.g. restored in place on a
-    /// drive that stayed attached.
+    /// drive that stayed attached. Preserves any active full-catalog scan and
+    /// avoids wiping previously verified remote directories.
     pub fn found(&mut self, path: &std::path::Path) {
         if !self.is_available(path) {
+            self.availability.mark_available(path);
             let waker = self.wake();
-            self.availability.start(self.session.photos(), &waker);
+            if self.availability.is_full_check_running()
+                || self.report_missing_check
+                || self.report_relink_availability
+            {
+                let mut priority = self.priority_directories();
+                if let Some(parent) = path.parent() {
+                    priority.insert(0, parent.to_path_buf());
+                }
+                self.availability.start_full(
+                    self.session.photos(),
+                    &priority,
+                    !self.report_missing_check,
+                    &waker,
+                );
+            } else if let Some(parent) = path.parent() {
+                self.availability.start_incremental(
+                    self.session.photos(),
+                    &[parent.to_path_buf()],
+                    true,
+                    &waker,
+                );
+            } else {
+                let priority = self.priority_directories();
+                self.availability
+                    .start_prioritized(self.session.photos(), &priority, &waker);
+            }
         }
     }
     /// Asks for a repaint, for a background read with something to show.
@@ -584,20 +843,146 @@ impl LibraryCore {
     pub fn known_developable(&self, id: PhotoId) -> bool {
         self.photo(id).is_some_and(|p| self.is_available(&p.path))
     }
-    /// Why Develop cannot open `photo`, for the Library to show: as
-    /// [`develop_refusal`] finds, with a file's header read once while it stays
-    /// selected and online.
+    /// Why Develop cannot open `photo`, for the Library to show: computed
+    /// without blocking the UI thread on filesystem I/O. Online RAWs and
+    /// offline photos without a usable editable preview answer immediately;
+    /// non-RAW header probes (`raster::probe`) and offline editable-preview
+    /// checks run on the background `refusal-probe` worker and wake the UI
+    /// once complete.
     pub fn shown_refusal(&mut self, photo: &Photo) -> Option<Refusal> {
         let available = self.is_available(&photo.path);
-        let key = (photo.id, photo.path.clone(), available);
-        match &self.refusal_shown {
-            Some((shown, refusal)) if *shown == key => refusal.clone(),
-            _ => {
-                let refusal = self.develop_from(photo, available).err();
-                self.refusal_shown = Some((key, refusal.clone()));
-                refusal
+        let key = (
+            photo.id,
+            photo.path.clone(),
+            available,
+            self.editable_previews_revision,
+        );
+        if available {
+            if crate::storage::is_raw(&photo.path) {
+                return None;
             }
+            return self
+                .refusal_probe
+                .probe(key, refusal::ProbeInput::Raster(photo.path.clone()));
         }
+        if let Some(why) = &self.editable_previews_error {
+            return Some(Refusal::Copy(Unusable::Unreadable(why.clone())));
+        }
+        let Some(copy) = self.editable_preview(photo.id).cloned() else {
+            return Some(Refusal::Offline);
+        };
+        if copy.out_of_date {
+            return Some(Refusal::Copy(Unusable::OutOfDate));
+        }
+        let folder = self.session.catalog().editable_previews_folder();
+        let Some(copy_file) = copy.path_in(&folder) else {
+            return Some(Refusal::Copy(Unusable::OutOfDate));
+        };
+        self.refusal_probe.probe(
+            key,
+            refusal::ProbeInput::OfflineCopy {
+                original: photo.path.clone(),
+                copy_file,
+            },
+        )
+    }
+    /// Why Develop cannot open `photo` for the photo right-click menu, without
+    /// blocking the UI thread on filesystem I/O. When `refresh` is true (as the
+    /// menu opens), any cached probe for `photo` is invalidated so a replaced
+    /// file is re-checked off the UI thread.
+    pub fn menu_refusal(
+        &mut self,
+        photo: &Photo,
+        available: bool,
+        refresh: bool,
+    ) -> Option<Refusal> {
+        if refresh {
+            self.refusal_probe.invalidate_photo(photo.id);
+        }
+        if let Some(refusal) = availability_refusal(available) {
+            return Some(refusal);
+        }
+        if crate::storage::is_raw(&photo.path) {
+            return None;
+        }
+        let key = (
+            photo.id,
+            photo.path.clone(),
+            true,
+            self.editable_previews_revision,
+        );
+        self.refusal_probe
+            .probe(key, refusal::ProbeInput::Raster(photo.path.clone()))
+    }
+    /// Records a Develop refusal (or lack of one) discovered off the UI thread
+    /// (for example by the Develop loader), populating the refusal cache.
+    pub fn record_refusal(&mut self, photo: &Photo, available: bool, refusal: Option<Refusal>) {
+        let key = (
+            photo.id,
+            photo.path.clone(),
+            available,
+            self.editable_previews_revision,
+        );
+        self.refusal_probe.record(key, refusal);
+    }
+    /// Catalog offline/editable-preview fallback metadata for `id`, read from
+    /// the local catalog without touching the photo's original mount.
+    pub fn load_fallback(&self, id: PhotoId) -> crate::app::worker::LoadFallback {
+        use crate::app::worker::{EditablePreviewSource, LoadFallback, LoadFallbackKind};
+        let catalog = self.session.catalog();
+        let copy = match catalog.editable_preview(id) {
+            Ok(Some(copy)) => copy,
+            Ok(None) => return LoadFallback(LoadFallbackKind::OfflineRefusal),
+            Err(e) => {
+                return LoadFallback(LoadFallbackKind::UnusableCopy(Unusable::Unreadable(
+                    format!("{e:#}"),
+                )));
+            }
+        };
+        if copy.out_of_date {
+            return LoadFallback(LoadFallbackKind::UnusableCopy(Unusable::OutOfDate));
+        }
+        let folder = catalog.editable_previews_folder();
+        match copy.path_in(&folder) {
+            Some(file) => LoadFallback(LoadFallbackKind::EditablePreview(EditablePreviewSource {
+                file,
+                original: copy.original,
+            })),
+            None => LoadFallback(LoadFallbackKind::UnusableCopy(Unusable::OutOfDate)),
+        }
+    }
+    /// O(1) in-memory refusal check for stepping past known-uneditable photos
+    /// without touching the filesystem or SQLite, draining any completed
+    /// off-UI-thread refusal probe answers first.
+    pub fn cached_develop_refusal(&mut self, photo: &Photo) -> Option<Refusal> {
+        self.refusal_probe.drain();
+        let available = self.is_available(&photo.path);
+        let key = (
+            photo.id,
+            photo.path.clone(),
+            available,
+            self.editable_previews_revision,
+        );
+        if !available {
+            if let Some(why) = &self.editable_previews_error {
+                return Some(Refusal::Copy(Unusable::Unreadable(why.clone())));
+            }
+            let Some(copy) = self.editable_preview(photo.id) else {
+                return Some(Refusal::Offline);
+            };
+            if copy.out_of_date {
+                return Some(Refusal::Copy(Unusable::OutOfDate));
+            }
+            let folder = self.session.catalog().editable_previews_folder();
+            if copy.path_in(&folder).is_none() {
+                return Some(Refusal::Copy(Unusable::OutOfDate));
+            }
+            return self.refusal_probe.cached_ref(&key).and_then(Clone::clone);
+        }
+        if crate::storage::is_raw(&photo.path) {
+            return None;
+        }
+        self.refusal_probe.cached_ref(&key).and_then(Clone::clone)
     }
     /// What Develop opens `photo` from, given whether its file is `available`:
     /// its original, as [`develop_refusal`] allows; or, offline, its editable
@@ -651,16 +1036,19 @@ impl LibraryCore {
     /// discard or anything else that changed them; what the right panel says of
     /// the selected photo is worked out again.
     pub fn editable_previews_changed(&mut self) {
-        self.refusal_shown = None;
+        self.editable_previews_revision = self.editable_previews_revision.wrapping_add(1);
+        self.refusal_probe.clear(self.editable_previews_revision);
         // Unreadable, as none: opening such a photo says why.
-        self.editable_previews = self
-            .session
-            .catalog()
-            .editable_previews()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|copy| (copy.master, copy))
-            .collect();
+        match self.session.catalog().editable_previews() {
+            Ok(list) => {
+                self.editable_previews_error = None;
+                self.editable_previews = list.into_iter().map(|copy| (copy.master, copy)).collect();
+            }
+            Err(e) => {
+                self.editable_previews_error = Some(format!("{e:#}"));
+                self.editable_previews.clear();
+            }
+        }
         // Offline photos with an up-to-date copy: Develop's renders of them from
         // it are looked up under the copy's file. Its file isn't looked at here,
         // as this runs with every filter: the preview cache checks the stamp of
@@ -761,7 +1149,7 @@ impl LibraryCore {
         }
     }
     pub fn photo(&self, id: PhotoId) -> Option<&Photo> {
-        place::find_photo(self.session.photos(), id)
+        self.session.photo(id)
     }
     /// What photo `id` is developed from, as Develop would open it: its saved edit
     /// (checked as Develop checks it), else its Lightroom edit, else the defaults;
@@ -804,21 +1192,26 @@ impl LibraryCore {
         place::navigate_visible(self.session.photos(), &self.visible, id, delta)
     }
     pub fn labels(&self) -> Vec<String> {
+        let revision = self.session.query_revision();
+        let mut cache = self.labels_cache.borrow_mut();
+        if let Some((cached_rev, labels)) = cache.as_ref()
+            && *cached_rev == revision
+        {
+            return labels.clone();
+        }
         let mut labels: Vec<String> = super::undo_commands::LABELS
             .iter()
             .map(|s| (*s).into())
             .collect();
-        let mut custom: Vec<_> = self
-            .session
-            .photos()
-            .iter()
-            .map(|p| &p.label)
-            .filter(|s| !s.is_empty() && !labels.contains(s))
-            .cloned()
-            .collect();
-        custom.sort();
-        custom.dedup();
-        labels.extend(custom);
+        let mut custom = std::collections::BTreeSet::new();
+        for p in self.session.photos() {
+            let label = p.label.as_str();
+            if !label.is_empty() && !super::undo_commands::LABELS.contains(&label) {
+                custom.insert(label);
+            }
+        }
+        labels.extend(custom.into_iter().map(str::to_owned));
+        *cache = Some((revision, labels.clone()));
         labels
     }
     /// Waits for the drives check the Folders panel started.
@@ -1265,10 +1658,10 @@ impl LibraryCore {
     pub fn is_unfolded(&self, key: &str) -> bool {
         self.expanded.contains(key)
     }
-    /// Holds off the background reads while a file operation holds the
-    /// catalog: the readers stop, Read Metadata from Files with them, what
-    /// they read before is dropped when it comes back, and nothing starts
-    /// them again until [`Self::resume_background_reads`].
+    /// Holds off the background reads (including new preview reads) while a
+    /// file operation holds the catalog: the readers stop, Read Metadata from
+    /// Files with them, what they read before is dropped when it comes back,
+    /// and nothing starts them again until [`Self::resume_background_reads`].
     pub fn suspend_background_reads(&mut self) {
         self.reads_suspended = true;
         self.sidecar_writer.set_paused(true);
@@ -1689,6 +2082,7 @@ impl LibraryCore {
         if self.availability.poll(false, self.session.photos()) {
             self.availability_known();
         }
+        self.refusal_probe.drain();
         self.poll_smart();
         self.poll_capture_times();
         self.poll_photo_info();
@@ -1723,14 +2117,25 @@ impl LibraryCore {
         self.screen.clear_slot(slot);
     }
     /// At full pace, asks for the edited previews of photos just ahead of the
-    /// grid's visible range.
+    /// grid's visible range, skipping photos on known remote/network mounts.
     pub fn request_ahead(&mut self) {
+        if self.reads_suspended {
+            return;
+        }
+        let locality = self.volumes.ahead_locality();
+        if locality != self.ahead_locality {
+            self.ahead_locality = locality;
+            self.ahead_locality_version += 1;
+        }
         let catalog = self.session.catalog();
         let filters = &self.extension_filters;
-        self.cache.request_ahead(
+        let ahead_locality = &self.ahead_locality;
+        self.cache.request_ahead_with_filter(
             self.session.photos(),
             (self.shown_version, &self.visible),
             self.grid_shown.end,
+            self.ahead_locality_version,
+            |path| ahead_locality.allows_ahead(path),
             |id| edit_source_with_filters(catalog, id, Some(filters)),
         );
     }
@@ -1739,10 +2144,22 @@ impl LibraryCore {
     pub fn set_preview_pace(&mut self, pace: edits::Pace) {
         self.cache.set_pace(pace);
     }
+    /// Pauses or resumes remote directory availability scans based on whether
+    /// a foreground photo load (`loading`) or visible embedded thumbnails are
+    /// currently pending, and lazily schedules incremental checks for any
+    /// unchecked remote directories now in view.
+    pub fn sync_availability_pause(&mut self, loading: bool) {
+        let pause = loading || self.cache.has_pending_thumbnails();
+        self.availability.set_paused(pause);
+        self.ensure_visible_checked();
+    }
     /// Queues the previews a shown photo needs under consumer `slot`; its edit
     /// comes from the catalog, and without one, should its file have no
     /// embedded preview to show, it is developed with the defaults.
     pub fn request_previews_in(&mut self, slot: PreviewSlot, photo: &Photo) {
+        if self.reads_suspended {
+            return;
+        }
         let (catalog, defaults, filters) = (
             self.session.catalog(),
             &self.defaults,
@@ -1953,6 +2370,7 @@ impl LibraryCore {
             .map(|p| p.id)
             .collect();
         for id in ids {
+            self.refusal_probe.invalidate_photo(id);
             self.cache.ask_again(id);
             self.screen.forget(id);
         }
@@ -1999,7 +2417,7 @@ impl LibraryCore {
         self.cache.has_edited(id)
     }
     pub fn preview_progress_active(&self) -> bool {
-        self.cache.progress_active()
+        self.cache.progress_active() || self.availability.checking_progress().is_some()
     }
 }
 
@@ -2039,4 +2457,140 @@ pub fn edit_source_with_filters(
     filters: Option<&crate::app::extensions::filters::FilterHost>,
 ) -> Option<EditSource> {
     EditSource::of_with_filters(catalog.preview_edit(id).ok()?, filters)
+}
+
+#[cfg(test)]
+mod priority_tests {
+    use super::*;
+
+    #[test]
+    fn unmeasured_priority_directories_caps_initial_count_and_puts_active_folder_first()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        for i in 0..24 {
+            let folder = photos.join(format!("f{i:02}"));
+            std::fs::create_dir_all(&folder)?;
+            std::fs::write(folder.join("img.ARW"), b"raw")?;
+        }
+        let catalog_path = dir.path().join("catalog.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+        let opened = crate::catalog_session::CatalogSession::open(
+            &crate::catalog::CatalogLocation::File(catalog_path),
+        )?;
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let mut library = LibraryCore::from_ready_deferred(
+            ready,
+            crate::app::shell::host::noop_wake(),
+            &Default::default(),
+        );
+        // Pick the last folder's photo as active while `grid_shown` is still unmeasured.
+        let last_photo = library
+            .session
+            .photos()
+            .iter()
+            .find(|p| p.path.parent().is_some_and(|d| d.ends_with("f23")))
+            .expect("f23 photo")
+            .clone();
+        library.select(Some(last_photo.id));
+        let dirs = library.priority_directories();
+        assert_eq!(
+            dirs.len(),
+            INITIAL_PRIORITY_DIRS,
+            "unmeasured grid_shown must cap initial priority folders"
+        );
+        assert_eq!(
+            dirs.first().map(PathBuf::as_path),
+            last_photo.path.parent(),
+            "active photo's folder must lead priority directories"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_visible_checked_coalesces_while_checking_and_advances_after_completion()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos_dir = dir.path().join("photos");
+        let dir_a = photos_dir.join("a");
+        let dir_b = photos_dir.join("b");
+        std::fs::create_dir_all(&dir_a)?;
+        std::fs::create_dir_all(&dir_b)?;
+        std::fs::write(dir_a.join("a.ARW"), b"raw")?;
+        std::fs::write(dir_b.join("b.ARW"), b"raw")?;
+        let catalog_path = dir.path().join("catalog.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos_dir)?;
+        let opened = crate::catalog_session::CatalogSession::open(
+            &crate::catalog::CatalogLocation::File(catalog_path),
+        )?;
+        let mut library = LibraryCore::from_ready(
+            crate::app::catalog::types::ReadyCatalog::new(opened),
+            crate::app::shell::host::noop_wake(),
+            &Default::default(),
+        );
+        library.wait_for_availability();
+
+        let stored_a = library
+            .session
+            .photos()
+            .iter()
+            .find(|p| p.filename == "a.ARW")
+            .unwrap()
+            .path
+            .clone();
+        let stored_b = library
+            .session
+            .photos()
+            .iter()
+            .find(|p| p.filename == "b.ARW")
+            .unwrap()
+            .path
+            .clone();
+        let parent_a = stored_a.parent().unwrap().to_path_buf();
+        let parent_b = stored_b.parent().unwrap().to_path_buf();
+
+        // Simulate a partial lazy state where neither `a` nor `b` is checked yet.
+        library.availability = availability::Availability::default();
+        // Start an incremental scan for `a` only, paused so it stays in flight.
+        library.availability.set_paused(true);
+        let wake = library.wake();
+        library
+            .availability
+            .start_incremental(library.session.photos(), &[parent_a], false, &wake);
+        assert!(library.availability.checking());
+        assert!(!library.availability.is_replace_running());
+
+        // Scrolling/focusing `b` while `a` is scanning must NOT cancel `a` or
+        // spawn a second concurrent scan thread.
+        let root_id = library.session.roots()[0].0;
+        library.click_folder_for_tests(&format!("root:{root_id}/b"));
+        library.sync_availability_pause(false);
+        assert!(library.availability.checking());
+
+        // First volume survey arriving during an incremental scan must not
+        // latch `recheck_on_availability` onto an incremental scan.
+        let mut online = HashMap::new();
+        online.insert(
+            crate::platform::volume::Volume {
+                name: "NAS".into(),
+                mount: Some(PathBuf::from("/Volumes/NAS")),
+                id: None,
+            },
+            (true, None),
+        );
+        library.volumes_checked(&online);
+        assert!(!library.recheck_on_availability);
+
+        // Once the first incremental scan finishes, `availability_known()`
+        // automatically starts the sequential incremental scan for visible `b`.
+        library.wait_for_availability();
+        assert!(
+            library.availability.checking(),
+            "finishing one incremental scan must start the next unchecked visible folder"
+        );
+        library.wait_for_availability();
+        assert!(!library.availability.checking());
+        assert!(library.availability.unchecked_dirs(&[parent_b]).is_empty());
+        Ok(())
+    }
 }

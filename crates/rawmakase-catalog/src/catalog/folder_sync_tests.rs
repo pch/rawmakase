@@ -1,6 +1,6 @@
 use super::digest::{
     BACKGROUND_TABLES, FILLED_IN_ON_OPEN, PHOTO_TABLES, UNHASHED_PHOTO_TABLES, USER_COLUMNS,
-    every_family, family, placement, user_state,
+    family, placement, user_state,
 };
 use crate::catalog::Catalog;
 use anyhow::Result;
@@ -68,13 +68,6 @@ fn a_familys_digest_changes_with_any_of_its_rows() -> Result<()> {
     cat.set_note(&[copy], "A note")?;
     assert_ne!(digest(&cat, a), renamed);
     assert!(family(&cat.db, crate::catalog::PhotoId(9999))?.is_none());
-    // Read a table at a time, every family's is the same.
-    let every = every_family(&cat.db)?;
-    assert_eq!(every.len(), 2);
-    for id in [a, b] {
-        assert_eq!(every[&id], digest(&cat, id));
-    }
-    assert!(!every.contains_key(&copy));
     Ok(())
 }
 
@@ -1481,6 +1474,286 @@ mod scenarios {
         assert!(recovery.unfinished.is_empty(), "{:?}", recovery.unfinished);
         assert_eq!(f.path_of(a), f.root.join("Porto/IMG_1001.dng"));
         assert_eq!(f.path_of(b), b_to);
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_sync_digests_only_acted_on_families() -> Result<()> {
+        let mut f = fixture()?;
+        let lisbon = f.folder("Lisbon");
+        let porto = f.folder("Porto");
+        let a = f.id("IMG_1001.dng");
+        let b = f.id("IMG_1002.dng");
+
+        // An in-sync folder computes no family digests at all.
+        let _ = super::super::digest::take_family_digests();
+        let plan = f.plan(SyncScope::Folder(lisbon))?;
+        assert!(plan.moves.is_empty() && plan.missing.is_empty() && plan.additions.is_empty());
+        assert_eq!(super::super::digest::take_family_digests(), Vec::new());
+
+        // One missing photo in Lisbon digests only that photo, not the rest of the catalog.
+        std::fs::remove_file(f.root.join("Lisbon/IMG_1001.dng"))?;
+        let _ = super::super::digest::take_family_digests();
+        let plan = f.plan(SyncScope::Folder(lisbon))?;
+        assert_eq!(
+            plan.missing.iter().map(|m| m.photo).collect::<Vec<_>>(),
+            [a]
+        );
+        assert_eq!(super::super::digest::take_family_digests(), vec![a]);
+
+        // Moving a photo from Lisbon into Porto and syncing Porto digests only that moved photo.
+        let to = f.root.join("Porto/IMG_1002.dng");
+        std::fs::rename(f.root.join("Lisbon/IMG_1002.dng"), &to)?;
+        let _ = super::super::digest::take_family_digests();
+        let plan = f.plan(SyncScope::Folder(porto))?;
+        assert_eq!(plan.moves.iter().map(|m| m.photo).collect::<Vec<_>>(), [b]);
+        assert_eq!(super::super::digest::take_family_digests(), vec![b]);
+        let applied = f.apply(&plan, &plan.default_accepted())?;
+        assert_eq!(applied.moved, [b]);
+        assert_eq!(f.path_of(b), to);
+        Ok(())
+    }
+
+    #[test]
+    fn a_photo_changed_during_the_scan_is_skipped_with_clear_reason() -> Result<()> {
+        // Case 1: master row changes (virtual copy promoted) between sync_inputs and scan.
+        {
+            let mut f = fixture()?;
+            let a = f.id("IMG_1001.dng");
+            let copy = f.cat.create_virtual_copy(a)?;
+            let to = f.root.join("Porto/IMG_1001.dng");
+            std::fs::rename(f.root.join("Lisbon/IMG_1001.dng"), &to)?;
+            let inputs = f.cat.sync_inputs(SyncScope::All)?;
+            f.cat.set_copy_as_master(copy)?;
+            let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+            assert_eq!(plan.moves.len(), 1);
+            let applied = f.apply(&plan, &plan.default_accepted())?;
+            assert!(applied.moved.is_empty());
+            assert!(
+                applied
+                    .skipped
+                    .iter()
+                    .any(|s| s.reason == "changed in the catalog during the scan"),
+                "{:?}",
+                applied.skipped
+            );
+        }
+        // Case 2: checksum deleted between sync_inputs and scan.
+        {
+            let mut f = fixture()?;
+            let a = f.id("IMG_1001.dng");
+            let to = f.root.join("Porto/IMG_1001.dng");
+            std::fs::rename(f.root.join("Lisbon/IMG_1001.dng"), &to)?;
+            let inputs = f.cat.sync_inputs(SyncScope::All)?;
+            f.cat
+                .db_for_tests()
+                .execute("DELETE FROM photo_checksums WHERE photo=?", [a.0])?;
+            let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+            let applied = f.apply(&plan, &plan.default_accepted())?;
+            assert!(applied.moved.is_empty());
+            assert!(
+                applied
+                    .skipped
+                    .iter()
+                    .any(|s| s.reason == "changed in the catalog during the scan"),
+                "{:?}",
+                applied.skipped
+            );
+        }
+        // Case 3: folder relocated between sync_inputs and scan for a missing photo.
+        {
+            let mut f = fixture()?;
+            let a = f.id("IMG_1001.dng");
+            let lisbon = f.folder("Lisbon");
+            std::fs::remove_file(f.root.join("Lisbon/IMG_1001.dng"))?;
+            let inputs = f.cat.sync_inputs(SyncScope::Folder(lisbon))?;
+            let apart = f.root.with_file_name("Lisbon-relocated");
+            std::fs::create_dir_all(&apart)?;
+            f.cat.relink_folder(lisbon, &apart)?;
+            let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+            assert_eq!(plan.missing.len(), 1);
+            let applied = f.apply(
+                &plan,
+                &Accepted {
+                    removals: vec![a],
+                    ..Default::default()
+                },
+            )?;
+            assert!(applied.removed.is_empty());
+            assert!(
+                applied
+                    .skipped
+                    .iter()
+                    .any(|s| s.reason == "changed in the catalog during the scan"),
+                "{:?}",
+                applied.skipped
+            );
+        }
+        // Case 4: edit identity changes during the scan for a photo without a full checksum.
+        {
+            let mut f = fixture()?;
+            let a = f.id("IMG_1001.dng");
+            let _ = f.edit(a)?;
+            f.cat
+                .db_for_tests()
+                .execute("DELETE FROM photo_checksums WHERE photo=?", [a.0])?;
+            let to = f.root.join("Porto/IMG_1001.dng");
+            std::fs::rename(f.root.join("Lisbon/IMG_1001.dng"), &to)?;
+            let inputs = f.cat.sync_inputs(SyncScope::All)?;
+            f.cat
+                .db_for_tests()
+                .execute("UPDATE photos SET identity = NULL WHERE id = ?", [a.0])?;
+            let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+            assert_eq!(plan.moves.len(), 1);
+            let applied = f.apply(
+                &plan,
+                &Accepted {
+                    moves: vec![(a, to)],
+                    ..Default::default()
+                },
+            )?;
+            assert!(applied.moved.is_empty());
+            assert!(
+                applied
+                    .skipped
+                    .iter()
+                    .any(|s| s.reason == "changed in the catalog during the scan"),
+                "{:?}",
+                applied.skipped
+            );
+        }
+        // Case 5: older-release ID reuse during the scan (photo_uuids deleted/replaced
+        // while reusing the same row id, folder and filename, with no checksum or edit).
+        {
+            let mut f = fixture()?;
+            let a = f.id("IMG_1001.dng");
+            f.cat
+                .db_for_tests()
+                .execute("DELETE FROM photo_checksums WHERE photo=?", [a.0])?;
+            std::fs::remove_file(f.root.join("Lisbon/IMG_1001.dng"))?;
+            let inputs = f.cat.sync_inputs(SyncScope::All)?;
+            // Simulate an older release deleting the photo (cascading photo_uuids)
+            // and inserting a different photo reusing the same id, folder and filename.
+            f.cat
+                .db_for_tests()
+                .execute("DELETE FROM photo_uuids WHERE photo=?", [a.0])?;
+            let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+            assert_eq!(plan.missing.len(), 1);
+            let applied = f.apply(
+                &plan,
+                &Accepted {
+                    removals: vec![a],
+                    ..Default::default()
+                },
+            )?;
+            assert!(applied.removed.is_empty());
+            assert!(
+                applied
+                    .skipped
+                    .iter()
+                    .any(|s| s.reason == "changed in the catalog during the scan"),
+                "{:?}",
+                applied.skipped
+            );
+        }
+        // Case 6: photo added without a UUID before T0 and replaced at the same
+        // (id, folder, filename) with a different rating during T0..T1 (both
+        // UUIDs absent): the T0 fallback digest detects the replacement.
+        {
+            let mut f = fixture()?;
+            let a = f.id("IMG_1001.dng");
+            f.cat
+                .db_for_tests()
+                .execute("DELETE FROM photo_checksums WHERE photo=?", [a.0])?;
+            f.cat
+                .db_for_tests()
+                .execute("DELETE FROM photo_uuids WHERE photo=?", [a.0])?;
+            std::fs::remove_file(f.root.join("Lisbon/IMG_1001.dng"))?;
+            let inputs = f.cat.sync_inputs(SyncScope::All)?;
+            // Simulate replacement at the same row id with a different rating,
+            // still without a UUID.
+            f.cat.set_metadata_of(&[(a, 5, 0, String::new())])?;
+            let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+            assert_eq!(plan.missing.len(), 1);
+            let applied = f.apply(
+                &plan,
+                &Accepted {
+                    removals: vec![a],
+                    ..Default::default()
+                },
+            )?;
+            assert!(applied.removed.is_empty());
+            assert!(
+                applied
+                    .skipped
+                    .iter()
+                    .any(|s| s.reason == "changed in the catalog during the scan"),
+                "{:?}",
+                applied.skipped
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn nameless_lightroom_keyword_does_not_trigger_keywords_badge() -> Result<()> {
+        let f = fixture()?;
+        let a = f.id("IMG_1001.dng");
+        f.cat.db_for_tests().execute_batch(&format!(
+            "INSERT INTO keywords(id, name, parent) VALUES (900, '', NULL);
+             INSERT INTO photo_keywords(photo, keyword) VALUES ({}, 900);",
+            a.0
+        ))?;
+        std::fs::remove_file(f.root.join("Lisbon/IMG_1001.dng"))?;
+        let plan = f.plan(SyncScope::Folder(f.folder("Lisbon")))?;
+        let summary = plan.family_summary(a).expect("sealed summary");
+        assert!(!summary.keywords, "nameless keyword must not set badge");
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_family_changes_during_scan_appear_in_family_summary() -> Result<()> {
+        let mut f = fixture()?;
+        let a = f.id("IMG_1001.dng");
+        std::fs::remove_file(f.root.join("Lisbon/IMG_1001.dng"))?;
+        let inputs = f.cat.sync_inputs(SyncScope::Folder(f.folder("Lisbon")))?;
+        // External mutations during T0..T1: rating, keyword, note, collection, virtual copy, edit.
+        f.cat.set_metadata_of(&[(a, 5, 0, String::new())])?;
+        f.cat.add_keywords(&[a], &[vec!["Keep".into()]])?;
+        f.cat.set_note(&[a], "Do not lose")?;
+        let _ = f.cat.create_collection_of("Selects", None, &[a])?;
+        let _ = f.cat.create_virtual_copy(a)?;
+        f.cat.db_for_tests().execute(
+            "UPDATE photos SET edited_at='2026-01-01 00:00:00' WHERE id=?",
+            [a.0],
+        )?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        let summary = plan.family_summary(a).expect("sealed summary");
+        assert_eq!(summary.rating, 5);
+        assert!(summary.edited);
+        assert!(summary.keywords);
+        assert!(summary.note);
+        assert_eq!(summary.collections, 1);
+        assert_eq!(summary.copies, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn sync_reader_prepares_inputs_on_a_read_only_connection_and_respects_cancel() -> Result<()> {
+        let f = fixture()?;
+        let a = f.id("IMG_1001.dng");
+        let to = f.root.join("Porto/IMG_1001.dng");
+        std::fs::rename(f.root.join("Lisbon/IMG_1001.dng"), &to)?;
+        let reader = f.cat.sync_reader();
+        let stop = AtomicBool::new(true);
+        let stopped = reader
+            .sync_inputs(SyncScope::Folder(f.folder("Porto")), Cancel::new(&stop))
+            .err()
+            .expect("cancelled");
+        assert!(stopped.is::<rawmakase_cancel::Cancelled>(), "{stopped:#}");
+        let inputs = reader.sync_inputs(SyncScope::Folder(f.folder("Porto")), Cancel::NEVER)?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan.moves.iter().map(|m| m.photo).collect::<Vec<_>>(), [a]);
         Ok(())
     }
 }

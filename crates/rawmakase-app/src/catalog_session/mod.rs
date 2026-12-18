@@ -93,9 +93,19 @@ pub struct CatalogSession {
     catalog: Catalog,
     /// The catalog's photos, without macOS "._" metadata files.
     photos: Vec<Photo>,
+    /// Lazy `PhotoId -> index` lookup into `photos`, cleared whenever `photos`
+    /// changes length or order.
+    photo_index: std::cell::RefCell<Option<HashMap<PhotoId, usize>>>,
     /// Folders, each counting the photos in `photos` it holds.
     folders: Vec<Folder>,
     collections: Vec<Collection>,
+    /// Cached Lightroom target collection (`None` for the Quick Collection),
+    /// kept in step with the catalog so UI frames never query SQLite for it.
+    target_collection: Option<CollectionId>,
+    /// Target collection id last known to be persisted in `meta` before it was
+    /// removed, so restoring it recovers the cached target even if a post-commit
+    /// read fails.
+    deleted_target: Option<CollectionId>,
     /// Each collection's photos, limited to the ones in `photos`.
     collection_photos: HashMap<CollectionId, HashSet<PhotoId>>,
     roots: Vec<(RootId, String, Option<String>)>,
@@ -126,6 +136,8 @@ pub struct CatalogSession {
     generation: u64,
     /// See [`Self::query_revision`].
     query_revision: u64,
+    /// See [`Self::keywords_revision`].
+    keywords_revision: u64,
     /// Smart collections' members and the job working them out.
     smart: smart::Smart,
     /// Each smart collection's rules, by collection.
@@ -159,9 +171,49 @@ impl CatalogSession {
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
     }
+    /// The catalog for a UI-thread write: cancels and interrupts any in-flight
+    /// background smart-collection read first so SQLite's write lock does not
+    /// wait on its shared read lock.
+    pub(super) fn catalog_for_write(&mut self) -> &mut Catalog {
+        self.smart.cancel_running();
+        &mut self.catalog
+    }
     /// The catalog's photos, without macOS "._" metadata files.
     pub fn photos(&self) -> &[Photo] {
         &self.photos
+    }
+    /// Photo `id`, indexed on first lookup and invalidated whenever [`Self::photos`]
+    /// changes length or order.
+    pub(crate) fn photo(&self, id: PhotoId) -> Option<&Photo> {
+        let mut index = self.photo_index.borrow_mut();
+        let map = index.get_or_insert_with(|| {
+            self.photos
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.id, i))
+                .collect()
+        });
+        let &pos = map.get(&id)?;
+        self.photos.get(pos)
+    }
+    /// Mutable lookup of photo `id` through [`Self::photo_index`], preserving
+    /// the index when updating fields in place without changing length or order.
+    fn photo_mut(&mut self, id: PhotoId) -> Option<&mut Photo> {
+        let index = self.photo_index.get_mut();
+        let map = index.get_or_insert_with(|| {
+            self.photos
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.id, i))
+                .collect()
+        });
+        let &pos = map.get(&id)?;
+        self.photos.get_mut(pos)
+    }
+    /// Clears the cached `PhotoId -> index` table after `self.photos` changes
+    /// length or order.
+    pub(super) fn invalidate_photo_index(&mut self) {
+        *self.photo_index.get_mut() = None;
     }
     /// Every keyword of the catalog, Lightroom's hidden root left out.
     pub fn keywords(&self) -> &[crate::catalog::ListedKeyword] {
@@ -185,9 +237,13 @@ impl CatalogSession {
         let id = self.relabeled.get(name)?;
         self.keyword_labels.get(id).map(String::as_str)
     }
-    /// Keeps `keywords` as the catalog's, with their names, noting the
-    /// names that changed.
-    fn set_keywords(&mut self, keywords: Vec<crate::catalog::ListedKeyword>) {
+    /// Keeps `keywords` and `recent_keywords` as the catalog's, with their
+    /// names, noting the names that changed and advancing [`Self::keywords_revision`].
+    fn set_keywords(
+        &mut self,
+        keywords: Vec<crate::catalog::ListedKeyword>,
+        recent_keywords: Vec<i64>,
+    ) {
         let labels = crate::catalog::keyword_labels(&keywords);
         for (id, new) in &labels {
             if let Some(old) = self.keyword_labels.get(id)
@@ -197,7 +253,9 @@ impl CatalogSession {
             }
         }
         self.keywords = keywords;
+        self.recent_keywords = recent_keywords;
         self.keyword_labels = labels;
+        self.keywords_revision += 1;
     }
     /// Folders, each counting the photos in [`Self::photos`] it holds.
     pub fn folders(&self) -> &[Folder] {
@@ -205,6 +263,11 @@ impl CatalogSession {
     }
     pub fn collections(&self) -> &[Collection] {
         &self.collections
+    }
+    /// The target collection B adds photos to, cached from the catalog
+    /// (`None` for the Quick Collection).
+    pub(crate) fn target_collection(&self) -> Option<CollectionId> {
+        self.target_collection
     }
     /// Each collection's photos, limited to the ones in [`Self::photos`].
     pub fn collection_photos(&self) -> &HashMap<CollectionId, HashSet<PhotoId>> {
@@ -264,7 +327,7 @@ impl CatalogSession {
         id: PhotoId,
         now: &crate::storage::Identity,
     ) -> Result<Option<crate::catalog::EditablePreview>> {
-        self.catalog.note_original(id, now)
+        self.catalog_for_write().note_original(id, now)
     }
     /// Records master photo `id`'s editable preview of the file `original`
     /// names ([`Catalog::record_editable_preview`]), returning the file it
@@ -274,12 +337,13 @@ impl CatalogSession {
         id: PhotoId,
         original: &crate::storage::Identity,
     ) -> Result<Option<String>> {
-        self.catalog.record_editable_preview(id, original)
+        self.catalog_for_write()
+            .record_editable_preview(id, original)
     }
     /// Forgets the editable previews of `ids` ([`Catalog::discard_editable_previews`]),
     /// returning their files. Changes no list.
     pub fn discard_editable_previews(&mut self, ids: &[PhotoId]) -> Result<Vec<String>> {
-        self.catalog.discard_editable_previews(ids)
+        self.catalog_for_write().discard_editable_previews(ids)
     }
     /// Adds a snapshot of `photo` ([`Catalog::add_snapshot`]). Changes no list.
     pub fn add_snapshot(
@@ -288,7 +352,7 @@ impl CatalogSession {
         name: &str,
         recipe: &crate::model::recipe::Recipe,
     ) -> Result<i64> {
-        self.catalog.add_snapshot(photo, name, recipe)
+        self.catalog_for_write().add_snapshot(photo, name, recipe)
     }
     /// Changes no list.
     pub fn update_snapshot(
@@ -296,15 +360,15 @@ impl CatalogSession {
         id: i64,
         recipe: &crate::model::recipe::Recipe,
     ) -> Result<()> {
-        self.catalog.update_snapshot(id, recipe)
+        self.catalog_for_write().update_snapshot(id, recipe)
     }
     /// Changes no list.
     pub fn rename_snapshot(&mut self, id: i64, name: &str) -> Result<()> {
-        self.catalog.rename_snapshot(id, name)
+        self.catalog_for_write().rename_snapshot(id, name)
     }
     /// Changes no list.
     pub fn delete_snapshot(&mut self, id: i64) -> Result<()> {
-        self.catalog.delete_snapshot(id)
+        self.catalog_for_write().delete_snapshot(id)
     }
     /// Saves camera sequences read from the files ([`Catalog::save_sequences`]).
     /// Changes no list.
@@ -312,17 +376,18 @@ impl CatalogSession {
         &mut self,
         read: &[(PhotoId, crate::catalog::SavedSequence)],
     ) -> Result<()> {
-        self.catalog.save_sequences(read)
+        self.catalog_for_write().save_sequences(read)
     }
     /// Renames this computer for the folder locations
     /// ([`Catalog::rename_computer`]). Changes no list.
     pub fn rename_computer(&mut self, name: &str) -> Result<()> {
-        self.catalog.rename_computer(name)
+        self.catalog_for_write().rename_computer(name)
     }
     /// Orders the photos by capture time, then file name and id, as the
     /// catalog lists them, after capture times were filled in or read again.
     pub fn sort_photos_by_capture_time(&mut self) {
         self.photos.sort_by(crate::catalog::sort::capture_order);
+        self.invalidate_photo_index();
     }
     /// Forgets the photos, folders, roots, collection members and Previous
     /// Import when the catalog could not be read again after a change made
@@ -332,6 +397,7 @@ impl CatalogSession {
     pub fn forget_lists(&mut self) {
         self.changed();
         self.photos.clear();
+        self.invalidate_photo_index();
         self.folders.clear();
         self.roots.clear();
         self.collection_photos.clear();
@@ -345,6 +411,8 @@ impl CatalogSession {
     /// The photos as listed, for a test to set up flags or capture times.
     #[cfg(any(test, feature = "test-support"))]
     pub fn photos_mut_for_tests(&mut self) -> &mut Vec<Photo> {
+        self.changed();
+        self.invalidate_photo_index();
         &mut self.photos
     }
     pub fn open(location: &CatalogLocation) -> Result<Opened> {
@@ -370,8 +438,11 @@ impl CatalogSession {
         let mut session = Self {
             catalog,
             photos: Vec::new(),
+            photo_index: std::cell::RefCell::new(None),
             folders: Vec::new(),
             collections: Vec::new(),
+            target_collection: None,
+            deleted_target: None,
             collection_photos: HashMap::new(),
             roots: Vec::new(),
             overrides: HashMap::new(),
@@ -385,6 +456,7 @@ impl CatalogSession {
             wake: std::sync::Arc::new(|| {}),
             generation: 0,
             query_revision: 0,
+            keywords_revision: 0,
             smart: Default::default(),
             smart_rules: HashMap::new(),
             sidecar_settings: Default::default(),
@@ -419,6 +491,11 @@ impl CatalogSession {
     pub fn query_revision(&self) -> u64 {
         self.query_revision
     }
+    /// Changes whenever [`Self::keywords`] or [`Self::recent_keywords`] is
+    /// read again from the catalog (keyword edits, metadata reads, reloads).
+    pub fn keywords_revision(&self) -> u64 {
+        self.keywords_revision
+    }
     /// Edits of `ids` were written on another connection (autosave, Sync and
     /// its Undo, batch presets and Auto, extension proposals), whether or not
     /// they all were: what rules see may have changed.
@@ -429,6 +506,12 @@ impl CatalogSession {
     }
     fn changed(&mut self) {
         self.query_revision += 1;
+        self.smart.invalidate_full();
+    }
+    fn ratings_changed(&mut self, values: &[(PhotoId, i32, i32, String)]) {
+        self.query_revision += 1;
+        self.smart
+            .note_ratings_changed(values.iter().map(|(id, ..)| *id));
     }
     /// Calls `wake` whenever a background read has something to save, for
     /// whoever shows the catalog to poll it.
@@ -444,7 +527,7 @@ impl CatalogSession {
         &mut self,
         settings: crate::catalog::SidecarSettings,
     ) -> Result<()> {
-        self.catalog.set_sidecar_settings(settings)?;
+        self.catalog_for_write().set_sidecar_settings(settings)?;
         self.sidecar_settings = settings;
         if !settings.auto_write {
             self.sidecar_dirty = false;
@@ -468,11 +551,11 @@ impl CatalogSession {
     /// Sets rating, flag and label in the catalog, in one transaction, then
     /// in `photos`.
     pub fn set_ratings(&mut self, values: &[(PhotoId, i32, i32, String)]) -> Result<()> {
-        self.changed();
+        self.ratings_changed(values);
         self.catalog.set_metadata_of(values)?;
         self.note_sidecar_dirty();
         for (id, rating, flag, label) in values {
-            if let Some(p) = self.photos.iter_mut().find(|p| p.id == *id) {
+            if let Some(p) = self.photo_mut(*id) {
                 p.rating = *rating;
                 p.flag = *flag;
                 p.label = label.clone();
@@ -520,8 +603,7 @@ impl CatalogSession {
         }
         let keywords = self.catalog.keyword_list()?;
         let recent_keywords = self.catalog.recent_keywords()?;
-        self.set_keywords(keywords);
-        self.recent_keywords = recent_keywords;
+        self.set_keywords(keywords, recent_keywords);
         // Every photo's names, not only these photos': a keyword made,
         // renamed or deleted can change how another of its name is named.
         for p in &mut self.photos {
@@ -573,6 +655,7 @@ impl CatalogSession {
             folder.count = counts.get(&folder.id).copied().unwrap_or(0);
         }
         let collections = self.catalog.collections()?;
+        let target_collection = self.catalog.target_collection()?;
         let ids: HashSet<PhotoId> = photos.iter().map(|p| p.id).collect();
         let mut collection_photos = self.catalog.collection_photos()?;
         for members in collection_photos.values_mut() {
@@ -586,15 +669,26 @@ impl CatalogSession {
         let smart_rules = self.catalog.smart_rules()?;
         let sidecar_settings = self.catalog.sidecar_settings()?;
         self.photos = photos;
-        self.set_keywords(keywords);
-        self.recent_keywords = recent_keywords;
+        self.invalidate_photo_index();
+        self.set_keywords(keywords, recent_keywords);
         self.previous_import = previous_import;
         self.folders = folders;
         self.collections = collections;
+        self.target_collection = target_collection;
+        if target_collection.is_some() {
+            self.deleted_target = None;
+        }
         self.collection_photos = collection_photos;
         self.roots = roots;
         self.overrides = overrides;
         self.smart_rules = smart_rules;
+        if !self
+            .collections
+            .iter()
+            .any(|c| c.kind == crate::catalog::CollectionKind::Smart)
+        {
+            self.smart.clear();
+        }
         self.sidecar_settings = sidecar_settings;
         self.count_checksums();
         Ok(())
@@ -1483,6 +1577,50 @@ mod tests {
         session.remove_virtual_copy(a)?;
         assert_eq!(session.photos.len(), 1);
         assert_eq!(session.folders[0].count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn photo_index_stays_consistent_across_reorders_and_removals() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        for name in ["a.jpg", "b.jpg", "c.jpg"] {
+            image::RgbImage::new(8, 8).save(folder.join(name))?;
+        }
+        let path = directory.path().join("library.rawmakase");
+        Catalog::create(&path)?.add_folder(&folder)?;
+        let Opened { mut session, .. } = CatalogSession::open(&CatalogLocation::from(&path))?;
+        let ids: Vec<PhotoId> = session.photos().iter().map(|p| p.id).collect();
+        for &id in &ids {
+            assert_eq!(session.photo(id).map(|p| p.id), Some(id));
+        }
+        assert!(session.photo(PhotoId(999_999)).is_none());
+
+        // Capture-time re-sort changes indices in `photos`; populate the index
+        // immediately before sorting so stale entries would be caught.
+        session.photos_mut_for_tests()[0].captured = "2026-01-03T00:00:00".into();
+        session.photos_mut_for_tests()[1].captured = "2026-01-01T00:00:00".into();
+        session.photos_mut_for_tests()[2].captured = "2026-01-02T00:00:00".into();
+        assert_eq!(session.photo(ids[0]).map(|p| p.id), Some(ids[0]));
+        session.sort_photos_by_capture_time();
+        assert_eq!(session.photos()[0].id, ids[1]);
+        for &id in &ids {
+            assert_eq!(session.photo(id).map(|p| p.id), Some(id));
+        }
+
+        // Virtual copy creation + removal invalidates and keeps lookups accurate.
+        let copy = session.create_virtual_copy(ids[0], None)?.value;
+        assert_eq!(session.photo(copy).map(|p| p.id), Some(copy));
+        session.remove_virtual_copy(copy)?;
+        assert!(session.photo(copy).is_none());
+        for &id in &ids {
+            assert_eq!(session.photo(id).map(|p| p.id), Some(id));
+        }
+
+        // `forget_lists` clears the index too.
+        session.forget_lists();
+        assert!(session.photo(ids[0]).is_none());
         Ok(())
     }
 

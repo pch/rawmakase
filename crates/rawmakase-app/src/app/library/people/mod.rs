@@ -332,7 +332,7 @@ impl LibraryCore {
         if !self.finds_people() {
             return;
         }
-        if !folder_change {
+        if !folder_change && !self.session.smart_running() {
             self.poll_grouping();
             // Its answer found finding people turned off: grouping stops as when it is
             // turned off here, and none starts again.
@@ -497,6 +497,13 @@ impl LibraryCore {
         // Photos moved or removed since it started: what it read may be of others.
         if scan.generation != self.session.generation() {
             self.stop_people_scan();
+            return;
+        }
+        // Defer saving face scans while an active smart-collection scan is
+        // running so background housekeeping neither starves smart evaluation
+        // nor contends on SQLite's lock; the smart worker calls `wake()` when
+        // it finishes.
+        if self.session.smart_running() {
             return;
         }
         let (reads, done) = scan.poll();

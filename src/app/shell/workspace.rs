@@ -550,6 +550,7 @@ impl Editor {
         let faces_dir = self.core.faces_model.path();
         let onnx_runtime = self.core.onnx_runtime.clone();
         let changing = self.core.activity.is_changing_folder();
+        let loading = self.core.document.loading();
         let mut people_due = None;
         if let Some(mut library) = self.library_host() {
             // Over whatever is shown, an empty Library or Develop included:
@@ -561,6 +562,7 @@ impl Editor {
             library.set_map(map_source);
             library.begin_egui_demand_pass();
             library.poll_previews();
+            library.sync_availability_pause(loading);
             library.sync_textures(&ctx);
             let models = faces_dir
                 .as_deref()
@@ -752,8 +754,10 @@ impl Editor {
         self.core.set_look_thumbnails_shown(views.look_thumbnails);
         self.core.set_curve_histogram_shown(views.curve_histogram);
         self.core.sync_hdr_preview_slots(views.hdr_slots);
+        let loading = self.core.document.loading();
         if let Some(mut library) = self.library_host() {
             library.end_egui_demand_pass();
+            library.sync_availability_pause(loading);
         }
         // The Profile menu went with the adjustments, its preview showing.
         if !views.look_menu {
@@ -874,7 +878,7 @@ impl Editor {
             &mut self.core.session.expanded,
             &mut self.core.session.solo,
         ) {
-            let _ = self.save_session();
+            self.save_session_deferred();
         }
         self.remember_maximized(&ctx);
         self.sync_undo();
@@ -951,7 +955,7 @@ impl Editor {
             && maximized != self.core.session.maximized
         {
             self.core.session.maximized = maximized;
-            let _ = self.save_session();
+            self.save_session_deferred();
         }
     }
     /// Saves the session when the place in the catalog, or a settled layout, changed.
@@ -963,7 +967,7 @@ impl Editor {
             .session
             .remember_place(place, shown, layout == LayoutEdit::Changing)
         {
-            let _ = self.save_session();
+            self.save_session_deferred();
         }
     }
     /// Saves the session when the zoom level a click zooms to changed. Called
@@ -972,7 +976,7 @@ impl Editor {
         let level = self.view.zoom.saved_level();
         if self.core.session.zoom_level.unwrap_or(1.) != level {
             self.core.session.zoom_level = Some(level);
-            let _ = self.save_session();
+            self.save_session_deferred();
         }
     }
     fn workspace_shortcuts(&mut self, ctx: &egui::Context) {
@@ -1268,6 +1272,31 @@ impl Editor {
             );
             ui.close();
         }
+        let checking_all = self
+            .core
+            .library
+            .as_ref()
+            .is_some_and(|l| l.availability.is_full_check_running());
+        if menu_row(
+            ui,
+            Icon::Search,
+            if checking_all {
+                "Finding Missing Photos…"
+            } else {
+                "Find Missing Photos"
+            },
+            location.is_some() && !checking_all,
+        )
+        .on_hover_text(if checking_all {
+            "Checking every folder in the catalog for missing photos…"
+        } else {
+            "Check every folder in the catalog to find missing or offline photos"
+        })
+        .clicked()
+        {
+            self.find_missing_photos();
+            ui.close();
+        }
         if menu_row(
             ui,
             Icon::Rejected,
@@ -1327,6 +1356,14 @@ impl Editor {
             ui.close();
         }
         ui.add_space(space::XS);
+    }
+    /// Starts an explicit full-catalog availability scan across every local and
+    /// network folder, reporting the result and showing Offline Photographs
+    /// when any photos are missing.
+    pub(in crate::app) fn find_missing_photos(&mut self) {
+        if let Some(library) = &mut self.core.library {
+            library.find_missing_photos();
+        }
     }
     /// Whether the catalog's sidebar shows: in both modules, not the setup view.
     fn sidebar_shown(&self) -> bool {
@@ -2268,10 +2305,17 @@ impl Editor {
                     if toggle.changed() {
                         let _ = self.save_session();
                     }
-                    if let Some(library) = self.library_host_ref()
-                        && library.preview_progress_active()
-                    {
-                        library.preview_progress(ui);
+                    if let Some(library) = self.library_host_ref() {
+                        if library.preview_progress_active() {
+                            library.preview_progress(ui);
+                        }
+                        if library.availability.checking()
+                            && library.availability.checking_progress().is_none()
+                        {
+                            // Reveal folder-check progress once the scan passes the slow threshold.
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(250));
+                        }
                     }
                 });
             });
@@ -2731,12 +2775,17 @@ impl Editor {
     /// Library preview progress, right-aligned inside an existing status row
     /// so its appearance never changes the layout.
     fn preview_progress(&self, ui: &mut egui::Ui) {
-        if let Some(library) = self.library_host_ref()
-            && library.preview_progress_active()
-        {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                library.preview_progress(ui);
-            });
+        if let Some(library) = self.library_host_ref() {
+            if library.preview_progress_active() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    library.preview_progress(ui);
+                });
+            }
+            if library.availability.checking() && library.availability.checking_progress().is_none()
+            {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
+            }
         }
     }
     /// The Library's filmstrip, the same panel as in the Library, with the

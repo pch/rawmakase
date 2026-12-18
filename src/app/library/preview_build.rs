@@ -901,20 +901,20 @@ fn raw_defaults_may_frame(
 /// or turn it. None for a Lightroom edit or an applicable framing preset, whose
 /// framing isn't worked out here, since resolving it needs the RAW's metadata,
 /// nor for a saved edit that can't be read: the camera's preview doesn't stand
-/// in then. A photo that isn't a RAW has no camera preview to stand in, and is
-/// given the default.
+/// in then. A JPEG, TIFF or PNG's own file stands in the same way and is
+/// framed by its saved edit; the raw defaults never frame it.
 fn stand_in_framing(
     record: &crate::edits::EditRecord,
     path: &std::path::Path,
     defaults: &crate::raw_defaults::DevelopDefaults,
     camera: Option<&str>,
 ) -> Option<Framing> {
-    if !crate::storage::is_raw(path) {
-        return Some(Framing::default());
-    }
+    let raw = crate::storage::is_raw(path);
     match record.saved(path) {
         Ok(Some(saved)) => Some(Framing::of(&saved.recipe)),
-        Ok(None) if record.lightroom.is_none() && !raw_defaults_may_frame(defaults, camera) => {
+        Ok(None)
+            if record.lightroom.is_none() && !(raw && raw_defaults_may_frame(defaults, camera)) =>
+        {
             Some(Framing::default())
         }
         Ok(None) | Err(_) => None,

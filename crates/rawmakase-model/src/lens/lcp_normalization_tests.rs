@@ -159,7 +159,7 @@ fn zoom_interpolates_attenuation_before_inverting_to_gain() {
     let mut entries = parse(&profile(true, true)).unwrap();
     for e in &mut entries {
         if e.focal == 144. {
-            for k in &mut e.vignette.as_mut().unwrap().params {
+            for k in e.vignette.as_mut().unwrap().params.as_mut().unwrap() {
                 *k *= 0.5;
             }
         }
@@ -190,25 +190,48 @@ fn installed_zoom_profile_matches_its_calibration_samples() {
             lens_model: e.lens[0].clone(),
             focal: e.focal,
             aperture: e.aperture.map_or(0., |av| 2f32.powf(av / 2.)),
+            focus_distance: e.distance.unwrap_or(f32::INFINITY),
             width: 6000,
             height: 4000,
             ..Default::default()
         };
         let single = correction(std::slice::from_ref(e), &m).expect("valid calibration sample");
-        let polynomial = |p: RadialModel, r: f64| {
-            let fx = p
-                .focal_x
+        let model_r = |focal_x: Option<f32>, r: f64| {
+            let fx = focal_x
                 .map(f64::from)
                 .unwrap_or(e.focal as f64 * e.sensor_factor as f64 / 36.);
-            let r2 = r * r * 13. / (36. * fx * fx);
+            r * (13f64 / 36.).sqrt() / fx
+        };
+        let polynomial = |p: RadialModel, r: f64| {
+            let r2 = model_r(p.focal_x, r).powi(2);
             1. + p.params[0] as f64 * r2
                 + p.params[1] as f64 * r2.powi(2)
                 + p.params[2] as f64 * r2.powi(3)
         };
         for i in 0..=32 {
             let r = i as f64 / 32.;
-            if let Some(p) = e.vignette {
-                let expected = 1. / polynomial(p, r).max(0.2);
+            if let Some(v) = &e.vignette {
+                let mr = model_r(v.focal_x, r);
+                let atten = if !v.piecewise.is_empty() {
+                    let idx = v.piecewise.partition_point(|p| (p[0] as f64) < mr);
+                    if idx == 0 {
+                        v.piecewise[0][1] as f64
+                    } else if idx >= v.piecewise.len() {
+                        v.piecewise[v.piecewise.len() - 1][1] as f64
+                    } else {
+                        let (r0, v0) = (
+                            v.piecewise[idx - 1][0] as f64,
+                            v.piecewise[idx - 1][1] as f64,
+                        );
+                        let (r1, v1) = (v.piecewise[idx][0] as f64, v.piecewise[idx][1] as f64);
+                        v0 + (v1 - v0) * ((mr - r0) / (r1 - r0))
+                    }
+                } else {
+                    let k = v.params.unwrap_or([0.; 3]);
+                    let r2 = mr * mr;
+                    1. + k[0] as f64 * r2 + k[1] as f64 * r2.powi(2) + k[2] as f64 * r2.powi(3)
+                };
+                let expected = 1. / atten.max(0.2);
                 assert!((single.vignetting_gain(r as f32) as f64 - expected).abs() < 2e-5);
             }
             if let Some(p) = e.distortion {
@@ -220,7 +243,7 @@ fn installed_zoom_profile_matches_its_calibration_samples() {
             }
         }
         // The full zoom profile must select the same farthest-focus vignette at
-        // its exact focal/aperture, regardless of where that sample is in the file.
+        // its exact focal/aperture when queried at infinity, regardless of entry order.
         if e.vignette.is_some()
             && !entries.iter().any(|other| {
                 other.vignette.is_some()
@@ -228,7 +251,9 @@ fn installed_zoom_profile_matches_its_calibration_samples() {
                     && other.distance.unwrap_or(f32::INFINITY) > e.distance.unwrap_or(f32::INFINITY)
             })
         {
-            let full = correction(&entries, &m).expect("valid full zoom correction");
+            let mut at_inf = m;
+            at_inf.focus_distance = f32::INFINITY;
+            let full = correction(&entries, &at_inf).expect("valid full zoom correction");
             for i in 0..=32 {
                 let r = i as f32 / 32.;
                 assert!((full.vignetting_gain(r) - single.vignetting_gain(r)).abs() < 2e-5);

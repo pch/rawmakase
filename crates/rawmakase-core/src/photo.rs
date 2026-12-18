@@ -176,6 +176,28 @@ impl Photo {
         })
     }
 
+    /// Adobe Default for this photo — the baseline Lightroom and Camera Raw
+    /// sidecars are stored relative to: Adobe Default for a RAW, and rendered
+    /// defaults with HDR off for a rendered file (JPEG, PNG, TIFF), ignoring
+    /// any configured raw defaults.
+    ///
+    /// Use this rather than [`Photo::starting_recipe`] as the base for
+    /// [`Photo::apply_settings`] when reading a photo's own sidecar
+    /// ([`Context::load_photo_settings`](crate::Context::load_photo_settings)):
+    /// `starting_recipe` turns HDR on for a new HDR rendered photo, whereas a
+    /// Lightroom sidecar keeps HDR off unless it sets `HDREditMode`.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) when the resolved
+    /// recipe does not validate.
+    pub fn adobe_default(&self) -> Result<Recipe> {
+        let resolved = edits::Start::AdobeDefault
+            .resolve(&self.metadata, &self.profiles)
+            .map_err(Error::of)?;
+        let recipe = Recipe(resolved.recipe);
+        recipe.validate()?;
+        Ok(recipe)
+    }
+
     /// Decodes the photo's pixels. A long operation: seconds for a large RAW
     /// that is not in the cache.
     ///

@@ -57,10 +57,11 @@ pub enum Source {
     /// small photos reads it when no 1:1 preview is stored, so a photo
     /// edited far from the camera's picture still shows its edit.
     Standard(String),
-    /// A RAW's largest embedded preview ([`crate::thumbnail::whole`]),
-    /// turned as its edit turns the photo: the camera's picture, standing in
-    /// while the 1:1 preview of the edit is built. It is upright, but has
-    /// none of the edit's crop, straightening or transforms, and is often
+    /// A RAW's largest embedded preview, or a JPEG, TIFF or PNG's own
+    /// pixels ([`crate::thumbnail::whole`]), turned as its edit turns the
+    /// photo: the file's picture, standing in while no preview of the edit
+    /// is stored or the 1:1 preview is built. It is upright, but has none of
+    /// the edit's crop, straightening or transforms, and a RAW's is often
     /// smaller than the photo.
     Embedded(Turn),
 }

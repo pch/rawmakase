@@ -80,6 +80,7 @@ pub(super) fn photo_cell(
     texture: Option<&egui::TextureHandle>,
     shown: Shown,
     width: f32,
+    probe_refusal: impl FnMut(bool) -> Option<super::Refusal>,
 ) -> (egui::Response, Option<PhotoAction>, Option<egui::Rect>) {
     let palette = theme::palette(ui.ctx());
     let Shown {
@@ -321,6 +322,7 @@ pub(super) fn photo_cell(
             remove_from,
             editors: &editors,
         },
+        probe_refusal,
     );
     let action = action
         .or(badge_clicked.then_some(PhotoAction::StackBadge))
@@ -864,6 +866,7 @@ pub(in crate::app) struct Presence {
 /// shows stacks (`stacks`), or for a photo in none. Photo Merge › HDR… takes
 /// a selection, never a photo alone. Edit In lists the external `editors`,
 /// as Lightroom's menu starts with it.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn photo_menu(
     response: &egui::Response,
     photo: &Photo,
@@ -872,6 +875,7 @@ pub(in crate::app) fn photo_menu(
     module: super::Module,
     stacks: bool,
     collections: MenuCollections<'_>,
+    mut probe_refusal: impl FnMut(bool) -> Option<super::Refusal>,
 ) -> Option<PhotoAction> {
     let MenuCollections {
         tree: collections,
@@ -883,20 +887,14 @@ pub(in crate::app) fn photo_menu(
     use crate::app::ui::widgets::{menu_item, menu_separator, submenu};
     let Presence { available, copy } = presence;
     let mut action = None;
-    // Why Develop can't open the photo reads its file: once each time the menu opens.
-    let key = response.id.with(("develop-refusal", photo.id, available));
+    // Start/refresh the off-UI-thread refusal probe as soon as the menu opens.
     if crate::app::ui::widgets::context_clicked(response) {
-        response
-            .ctx
-            .data_mut(|d| d.remove::<Option<super::Refusal>>(key));
+        let _ = probe_refusal(true);
     }
     crate::app::ui::widgets::context_menu(response, |ui| {
         crate::app::ui::widgets::menu_width(ui, 210.);
         ui.spacing_mut().item_spacing.y = 0.;
-        let refusal = ui.ctx().data_mut(|d| {
-            d.get_temp_mut_or_insert_with(key, || super::develop_refusal(photo, available))
-                .clone()
-        });
+        let refusal = probe_refusal(false);
         if module == super::Module::Develop {
             if menu_item(ui, "Set as Reference Photo", "", refusal.is_none(), false) {
                 action = Some(PhotoAction::SetReference);

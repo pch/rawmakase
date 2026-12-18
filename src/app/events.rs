@@ -42,16 +42,15 @@ impl Editor {
                 Event::FoldersAdded { result, source } => {
                     let added = result.is_ok();
                     self.core.set_catalog_work(None);
-                    let result = result.map(|ready| self.install_ready_catalog(*ready));
-                    self.catalog_ready(result);
-                    if added && let Some(library) = &mut self.core.library {
-                        library.show_added_folders(&source);
+                    let result = result.map(|ready| self.install_ready_catalog_deferred(*ready));
+                    self.catalog_arrived_with(result, None, added.then_some(source.as_slice()));
+                    if added {
                         let _ = self.save_session();
                     }
                 }
                 Event::CatalogReady(result) => {
                     self.core.set_catalog_work(None);
-                    let result = result.map(|ready| self.install_ready_catalog(*ready));
+                    let result = result.map(|ready| self.install_ready_catalog_deferred(*ready));
                     self.catalog_ready(result);
                 }
                 Event::FolderSyncScanned(scanned) => self.folder_sync_scanned(*scanned),
@@ -427,6 +426,16 @@ impl Editor {
                         full.fast && !self.core.document.opened_from_copy();
                     self.core.document.set_image(full);
                     self.core.document.image_file = file;
+                    if self
+                        .open_rollback
+                        .as_ref()
+                        .is_some_and(|rb| rb.load_id == id)
+                    {
+                        self.open_rollback = None;
+                    }
+                    if self.pending_step.as_ref().is_some_and(|s| s.load_id == id) {
+                        self.pending_step = None;
+                    }
                     self.core.document.finish_load(id);
                     // An Upright mode chosen before the photo decoded still needs analysing.
                     self.ensure_analysis();
@@ -639,11 +648,24 @@ impl Editor {
                         }
                     }
                 }
+                Event::LoadRefused { id, refusal } if id == self.core.document.load_id() => {
+                    self.load_refused(id, refusal);
+                }
                 Event::Failed {
                     id,
                     task: TaskKind::Load,
                     error,
                 } if id == self.core.document.load_id() => {
+                    if self
+                        .open_rollback
+                        .as_ref()
+                        .is_some_and(|rb| rb.load_id == id)
+                    {
+                        self.open_rollback = None;
+                    }
+                    if self.pending_step.as_ref().is_some_and(|s| s.load_id == id) {
+                        self.pending_step = None;
+                    }
                     self.core.document.failed = Some(error.clone());
                     self.core.messages.fail_on(Topic::Load, error);
                     self.preview.refining_full = false;
@@ -747,11 +769,22 @@ impl Editor {
         }
     }
     /// Builds a `LibraryCore` on the UI thread from a catalog opened on a worker.
+    #[cfg(test)]
     pub(in crate::app) fn install_ready_catalog(
         &self,
         ready: crate::app::catalog::types::ReadyCatalog,
     ) -> Box<crate::app::library::LibraryCore> {
         self.core.install_ready_catalog(ready)
+    }
+    /// Builds a `LibraryCore` on the UI thread from a catalog opened on a
+    /// worker, deferring the initial availability scan until
+    /// [`Self::catalog_arrived_with`] restores the session source or newly
+    /// added folders.
+    pub(in crate::app) fn install_ready_catalog_deferred(
+        &self,
+        ready: crate::app::catalog::types::ReadyCatalog,
+    ) -> Box<crate::app::library::LibraryCore> {
+        self.core.install_ready_catalog_deferred(ready)
     }
     /// A catalog arrived (opened, or read again after adding or relinking a folder), or
     /// failed to.
@@ -759,7 +792,7 @@ impl Editor {
         &mut self,
         result: Result<Box<crate::app::library::LibraryCore>, String>,
     ) {
-        self.catalog_arrived(result, None);
+        self.catalog_arrived_with(result, None, None);
     }
     /// The catalog read again after a synchronization, `follow` naming the photo open in
     /// Develop and where its file was found moved: it stays open where the catalog still
@@ -768,6 +801,14 @@ impl Editor {
         &mut self,
         result: Result<Box<crate::app::library::LibraryCore>, String>,
         follow: Option<crate::app::catalog::Follow>,
+    ) {
+        self.catalog_arrived_with(result, follow, None);
+    }
+    fn catalog_arrived_with(
+        &mut self,
+        result: Result<Box<crate::app::library::LibraryCore>, String>,
+        follow: Option<crate::app::catalog::Follow>,
+        added_folders: Option<&[String]>,
     ) {
         self.core.activity.finish_dialog();
         self.save_computer_name();
@@ -805,11 +846,17 @@ impl Editor {
                         .messages
                         .warn("Save Metadata to Files was interrupted");
                 }
+                if let Some(old) = &self.core.library {
+                    l.carry_missing_check(old);
+                }
                 self.core.library = Some(l);
                 let layout = self.core.session.layout().clone();
                 if let (Some(mut library), Some(id)) = (self.library_host(), selected) {
                     library.apply_layout(&layout);
                     library.select(Some(id));
+                }
+                if let Some(library) = &mut self.core.library {
+                    library.start_initial_availability();
                 }
                 let _ = self.save_session();
             }
@@ -861,6 +908,9 @@ impl Editor {
                         .messages
                         .warn("Save Metadata to Files was interrupted");
                 }
+                if reloaded && let Some(old) = &self.core.library {
+                    l.carry_missing_check(old);
+                }
                 self.core.library = Some(l);
                 self.core.module = Module::Library;
                 // On launch, return to the folder, photo and module of last time.
@@ -875,6 +925,9 @@ impl Editor {
                     // another catalog starts with every photo shown.
                     if restore.is_some() || reloaded {
                         library.apply_layout(&layout);
+                    }
+                    if let Some(source) = added_folders {
+                        library.show_added_folders(source);
                     }
                     if restore.as_ref().is_some_and(|r| r.clear_selection) {
                         library.select(None);
@@ -891,6 +944,13 @@ impl Editor {
                     self.develop_catalog_photo(id);
                 }
                 self.open_pending_photo();
+                // Start the initial availability check only after the restored
+                // source, newly added folders, and any immediate Develop load
+                // are in place so priority directories match what is shown and
+                // remote scans start paused behind an active Develop load.
+                if let Some(library) = &mut self.core.library {
+                    library.start_initial_availability();
+                }
                 let _ = self.save_session();
             }
             Err(e) => {
@@ -903,7 +963,179 @@ impl Editor {
         }
     }
 
+    fn load_refused(&mut self, id: u64, refusal: crate::app::library::Refusal) {
+        let photo_id = self.core.document.catalog_photo;
+        let filename = photo_id
+            .and_then(|pid| self.core.library.as_ref()?.photo(pid))
+            .map(|p| p.filename.clone());
+        if let (Some(pid), Some(library)) = (photo_id, &mut self.core.library)
+            && let Some(photo) = library.photo(pid).cloned()
+        {
+            match &refusal {
+                crate::app::library::Refusal::Unsupported { .. } => {
+                    library.record_refusal(&photo, true, Some(refusal.clone()));
+                }
+                crate::app::library::Refusal::Copy(_) if !library.is_available(&photo.path) => {
+                    library.record_refusal(&photo, false, Some(refusal.clone()));
+                }
+                _ => {}
+            }
+        }
+        let (mut filename, mut refusal) = (filename, refusal);
+        if self.pending_step.as_ref().is_some_and(|s| s.load_id == id) {
+            let mut step = self.pending_step.take().unwrap();
+            // If the user already left Develop (e.g. pressed G for Library)
+            // while the step was in flight, do not yank them back to Develop.
+            if self.core.module == Module::Develop {
+                if step.first_refusal.is_none() {
+                    step.first_refusal =
+                        Some((filename.clone().unwrap_or_default(), refusal.clone()));
+                }
+                let next_candidate = self.core.library.as_mut().and_then(|library| {
+                    let mut at = library.navigate(step.current, step.direction)?;
+                    loop {
+                        if at == step.current
+                            || step.origin == crate::app::RollbackTarget::DevelopPhoto(at)
+                        {
+                            return None;
+                        }
+                        let photo = library.photo(at)?.clone();
+                        if library.cached_develop_refusal(&photo).is_none() {
+                            return Some(at);
+                        }
+                        match library.navigate(at, step.direction) {
+                            Some(next) if next != at => at = next,
+                            _ => return None,
+                        }
+                    }
+                });
+                if let Some(next) = next_candidate {
+                    let before_load = self.core.document.load_id();
+                    self.develop_catalog_photo(next);
+                    if self.core.document.load_id() != before_load
+                        && self.core.document.catalog_photo == Some(next)
+                        && self.core.document.loading()
+                    {
+                        self.open_rollback = None;
+                        self.pending_step = Some(crate::app::PendingStep {
+                            origin: step.origin,
+                            direction: step.direction,
+                            current: next,
+                            load_id: self.core.document.load_id(),
+                            first_refusal: step.first_refusal,
+                        });
+                        return;
+                    }
+                }
+                // No editable photos follow in this direction: restore the
+                // origin (Library or previous Develop photo) and report the
+                // first refused photo's reason.
+                match step.origin {
+                    crate::app::RollbackTarget::Library => {
+                        self.close_document();
+                        self.core.module = Module::Library;
+                        if let Some((first_name, first_refusal)) = step.first_refusal {
+                            let message = if first_name.is_empty() {
+                                first_refusal.detail()
+                            } else {
+                                format!("{first_name} can't be opened: {}", first_refusal.detail())
+                            };
+                            self.core.messages.warn(message);
+                        }
+                        return;
+                    }
+                    crate::app::RollbackTarget::DevelopPhoto(origin_id) => {
+                        let before_load = self.core.document.load_id();
+                        self.develop_catalog_photo(origin_id);
+                        self.open_rollback = None;
+                        if self.core.document.load_id() != before_load {
+                            if let Some((first_name, first_refusal)) = step.first_refusal {
+                                let message = if first_name.is_empty() {
+                                    first_refusal.detail()
+                                } else {
+                                    format!(
+                                        "{first_name} can't be opened: {}",
+                                        first_refusal.detail()
+                                    )
+                                };
+                                self.core.messages.warn(message);
+                            }
+                            return;
+                        }
+                        // Reopening `origin_id` did not start a new load (e.g., busy
+                        // activity, failed flush, or origin removed): fall through so
+                        // `document.finish_load(id)` clears the loading state.
+                        if let Some((first_name, first_refusal)) = step.first_refusal {
+                            filename = (!first_name.is_empty()).then_some(first_name);
+                            refusal = first_refusal;
+                        }
+                    }
+                }
+            } else if self.core.module == Module::Library {
+                self.close_document();
+                return;
+            }
+        }
+        if self
+            .open_rollback
+            .as_ref()
+            .is_some_and(|rb| rb.load_id == id)
+        {
+            let rollback = self.open_rollback.take().unwrap();
+            match rollback.target {
+                crate::app::RollbackTarget::Library => {
+                    self.close_document();
+                    self.core.module = Module::Library;
+                    let message = match filename {
+                        Some(name) => format!("{name} can't be opened: {}", refusal.detail()),
+                        None => refusal.detail(),
+                    };
+                    self.core.messages.warn(message);
+                    return;
+                }
+                crate::app::RollbackTarget::DevelopPhoto(prev) => {
+                    if self.core.module == Module::Library {
+                        self.close_document();
+                        return;
+                    }
+                    let before_load = self.core.document.load_id();
+                    self.develop_catalog_photo(prev);
+                    self.open_rollback = None;
+                    if self.core.document.load_id() != before_load {
+                        let message = match filename {
+                            Some(name) => format!("{name} can't be opened: {}", refusal.detail()),
+                            None => refusal.detail(),
+                        };
+                        self.core.messages.warn(message);
+                        return;
+                    }
+                }
+            }
+        }
+        let detail = refusal.detail();
+        self.core.document.failed = Some(detail.clone());
+        match filename {
+            Some(name) => self
+                .core
+                .messages
+                .warn(format!("{name} can't be opened: {detail}")),
+            None => self.core.messages.fail_on(Topic::Load, detail),
+        }
+        self.preview.refining_full = false;
+        self.core.document.film_dust_detect_after_install = None;
+        self.core.document.finish_load(id);
+        self.preview.stand_in = None;
+        if self.preview.embedded {
+            self.preview.texture = None;
+            self.preview.navigator = None;
+            self.preview.embedded = false;
+            self.preview.status.clear();
+        }
+    }
+
     fn header_ready(&mut self, header: LoadedHeader) {
+        self.open_rollback = None;
+        self.pending_step = None;
         let LoadedHeader {
             path: p,
             from,
@@ -915,15 +1147,21 @@ impl Editor {
             ..
         } = header;
         // Opened from its original, the Library learns which file it is now: a
-        // copy built from another file goes out of date.
+        // copy built from another file goes out of date, a file counted offline
+        // is re-checked back online, and the refusal cache learns it is editable.
         if from.editable_preview().is_none()
-            && let (Some(l), Some(photo), Some(now)) = (
-                &mut self.core.library,
-                self.core.document.catalog_photo,
-                &file,
-            )
+            && let (Some(l), Some(photo)) =
+                (&mut self.core.library, self.core.document.catalog_photo)
         {
-            l.note_original(photo, now);
+            if let Some(now) = &file {
+                l.note_original(photo, now);
+            }
+            if !l.is_available(&p) {
+                l.found(&p);
+            }
+            if let Some(entry) = l.photo(photo).cloned() {
+                l.record_refusal(&entry, true, None);
+            }
         }
         self.core.document.file = file;
         self.core.document.from = from;
@@ -943,18 +1181,25 @@ impl Editor {
             self.core.document.snapshots.list =
                 l.session.catalog().snapshots(photo).unwrap_or_default();
             // The edit as the catalog stores it, read once: the Lightroom settings
-            // applied below are the ones read with it.
+            // applied below are the ones read with it. Reuse `document.file`
+            // already read off the UI thread by the loader rather than reading
+            // the original file again on the UI thread.
             let start = l
                 .session
                 .catalog()
                 .edit_record(photo)
                 .map_err(|e| anyhow::anyhow!("{e:#}"))
-                .and_then(|r| {
-                    crate::edits::Start::capture(
+                .and_then(|r| match self.core.document.file.as_ref() {
+                    Some(identity) => crate::edits::Start::capture_for(
+                        &r,
+                        identity,
+                        self.core.raw_defaults().clone(),
+                    ),
+                    None => crate::edits::Start::capture(
                         &r,
                         self.core.document.original(&p),
                         self.core.raw_defaults().clone(),
-                    )
+                    ),
                 });
             match start {
                 Ok(crate::edits::Start::Saved(saved)) => {
@@ -1006,7 +1251,7 @@ impl Editor {
         ));
         self.preview.library_thumbnail = Some(self.core.document.edit.recipe().clone());
         self.core.document.path = Some(p);
-        let _ = self.save_session();
+        self.save_session_deferred();
     }
 }
 impl Editor {

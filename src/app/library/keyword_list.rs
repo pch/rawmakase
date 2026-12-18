@@ -33,7 +33,63 @@ pub(super) struct KeywordList {
     filter: String,
     /// The keywords whose children show.
     expanded: HashSet<i64>,
+    /// Incremented whenever `expanded` changes, to invalidate `rows_cache`.
+    expanded_version: u64,
+    /// Cached tree rows, rebuilt only when the catalog, expanded set, or filter
+    /// changes.
+    rows_cache: Option<RowsCache>,
     dialog: Option<ListDialog>,
+}
+
+/// One cached row pointing into `CatalogSession::keywords()`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CachedRow {
+    index: usize,
+    depth: usize,
+    has_children: bool,
+    expanded: bool,
+}
+
+struct RowsCache {
+    instance_id: u64,
+    query_revision: u64,
+    expanded_version: u64,
+    filter: String,
+    rows: Vec<CachedRow>,
+}
+
+impl KeywordList {
+    fn toggle_expanded(&mut self, id: i64) {
+        if !self.expanded.remove(&id) {
+            self.expanded.insert(id);
+        }
+        self.expanded_version += 1;
+    }
+
+    fn cached_rows(
+        &mut self,
+        instance_id: u64,
+        query_revision: u64,
+        keywords: &[ListedKeyword],
+    ) -> &[CachedRow] {
+        let valid = self.rows_cache.as_ref().is_some_and(|c| {
+            c.instance_id == instance_id
+                && c.query_revision == query_revision
+                && c.expanded_version == self.expanded_version
+                && c.filter == self.filter
+        });
+        if !valid {
+            let rows = row_indices(keywords, &self.expanded, &self.filter);
+            self.rows_cache = Some(RowsCache {
+                instance_id,
+                query_revision,
+                expanded_version: self.expanded_version,
+                filter: self.filter.clone(),
+                rows,
+            });
+        }
+        &self.rows_cache.as_ref().expect("rows cache populated").rows
+    }
 }
 
 /// A window of the panel's.
@@ -58,6 +114,7 @@ enum ListDialog {
 }
 
 /// One row of the tree as drawn.
+#[cfg(test)]
 #[derive(Debug, PartialEq)]
 pub(super) struct Row<'k> {
     pub keyword: &'k ListedKeyword,
@@ -69,20 +126,40 @@ pub(super) struct Row<'k> {
 /// The rows shown, in order: each keyword's children under it by name,
 /// those of keywords not expanded left out. With a filter, the keywords whose
 /// name contains it, ignoring case, and their parents, all expanded.
+#[cfg(test)]
 pub(super) fn rows<'k>(
     keywords: &'k [ListedKeyword],
     expanded: &HashSet<i64>,
     filter: &str,
 ) -> Vec<Row<'k>> {
-    let mut children: HashMap<Option<i64>, Vec<&ListedKeyword>> = HashMap::new();
-    for k in keywords {
-        children.entry(k.parent).or_default().push(k);
+    row_indices(keywords, expanded, filter)
+        .into_iter()
+        .map(|row| Row {
+            keyword: &keywords[row.index],
+            depth: row.depth,
+            has_children: row.has_children,
+            expanded: row.expanded,
+        })
+        .collect()
+}
+
+/// Builds the ordered tree rows as indices into `keywords`, computing each
+/// keyword's normalized sort key once rather than per comparison.
+fn row_indices(
+    keywords: &[ListedKeyword],
+    expanded: &HashSet<i64>,
+    filter: &str,
+) -> Vec<CachedRow> {
+    let keys: Vec<String> = keywords.iter().map(|k| keyword_key(&k.name)).collect();
+    let mut children: HashMap<Option<i64>, Vec<usize>> = HashMap::new();
+    for (index, k) in keywords.iter().enumerate() {
+        children.entry(k.parent).or_default().push(index);
     }
     for list in children.values_mut() {
-        list.sort_by(|a, b| {
-            keyword_key(&a.name)
-                .cmp(&keyword_key(&b.name))
-                .then(a.id.cmp(&b.id))
+        list.sort_by(|&a, &b| {
+            keys[a]
+                .cmp(&keys[b])
+                .then(keywords[a].id.cmp(&keywords[b].id))
         });
     }
     let filter = keyword_key(filter);
@@ -90,8 +167,8 @@ pub(super) fn rows<'k>(
     let shown: Option<HashSet<i64>> = (!filter.is_empty()).then(|| {
         let by_id: HashMap<i64, &ListedKeyword> = keywords.iter().map(|k| (k.id, k)).collect();
         let mut shown = HashSet::new();
-        for k in keywords {
-            if keyword_key(&k.name).contains(&filter) {
+        for (index, k) in keywords.iter().enumerate() {
+            if keys[index].contains(&filter) {
                 let mut next = Some(k.id);
                 while let Some(id) = next {
                     if !shown.insert(id) {
@@ -104,32 +181,33 @@ pub(super) fn rows<'k>(
         shown
     });
     let mut rows = Vec::new();
-    let mut stack: Vec<(&ListedKeyword, usize)> = children
+    let mut stack: Vec<(usize, usize)> = children
         .get(&None)
         .into_iter()
         .flatten()
         .rev()
-        .map(|k| (*k, 0))
+        .map(|&index| (index, 0))
         .collect();
-    while let Some((k, depth)) = stack.pop() {
+    while let Some((index, depth)) = stack.pop() {
+        let k = &keywords[index];
         if shown.as_ref().is_some_and(|s| !s.contains(&k.id)) {
             continue;
         }
         let kids = children.get(&Some(k.id));
         let has_children = kids.is_some_and(|kids| {
             kids.iter()
-                .any(|c| shown.as_ref().is_none_or(|s| s.contains(&c.id)))
+                .any(|&c| shown.as_ref().is_none_or(|s| s.contains(&keywords[c].id)))
         });
         let open = has_children && (shown.is_some() || expanded.contains(&k.id));
-        rows.push(Row {
-            keyword: k,
+        rows.push(CachedRow {
+            index,
             depth,
             has_children,
             expanded: open,
         });
         // A cycle in a damaged catalog would never end.
         if open && depth < 64 {
-            stack.extend(kids.into_iter().flatten().rev().map(|c| (*c, depth + 1)));
+            stack.extend(kids.into_iter().flatten().rev().map(|&c| (c, depth + 1)));
         }
     }
     rows
@@ -200,12 +278,13 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
             keyword_menu(ui, None, &mut clicked);
         });
         ui.add_space(space::XS);
-        let keywords = self.session.keywords();
-        let rows = rows(
-            keywords,
-            &self.ui.keyword_list.expanded,
-            &self.ui.keyword_list.filter,
-        );
+        let instance_id = self.core.instance_id;
+        let query_revision = self.core.session.query_revision();
+        let keywords = self.core.session.keywords();
+        let lib_ui = &mut *self.ui;
+        let rows = lib_ui
+            .keyword_list
+            .cached_rows(instance_id, query_revision, keywords);
         if rows.is_empty() {
             let (rect, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), egui::Sense::hover());
@@ -221,11 +300,11 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                 palette.tone(VALUE_GRAY),
             );
         }
-        for row in &rows {
+        for row in rows {
             let (rect, response) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), egui::Sense::click());
             let left = rect.left() + row.depth as f32 * INDENT;
-            let k = row.keyword;
+            let k = &keywords[row.index];
             response.context_menu(|ui| keyword_menu(ui, Some(k), &mut clicked));
             if row.has_children {
                 let triangle =
@@ -245,7 +324,7 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                 }
             }
             // Whether the photos edited have it: all, some or none.
-            let state = self.ui.fields.keyword_state(k.id);
+            let state = lib_ui.fields.keyword_state(k.id);
             let mut all = state == Some(true);
             let tick =
                 egui::Rect::from_min_size(egui::pos2(left + 14., rect.top()), Vec2::new(16., ROW));
@@ -308,9 +387,7 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         }
         match clicked {
             Some(Clicked::Toggle(id)) => {
-                if !self.ui.keyword_list.expanded.remove(&id) {
-                    self.ui.keyword_list.expanded.insert(id);
-                }
+                self.ui.keyword_list.toggle_expanded(id);
             }
             Some(Clicked::Tick { id, all }) => {
                 let edit = if all {
@@ -584,5 +661,46 @@ mod tests {
         let found = rows(&list, &HashSet::new(), "par");
         assert_eq!(names(&found), ["Party", "Places", "  Paris"]);
         assert!(rows(&list, &HashSet::new(), "zzz").is_empty());
+    }
+
+    #[test]
+    fn cached_rows_reuse_and_invalidate_on_state_changes() {
+        let mut list = vec![
+            keyword(1, "Places", None),
+            keyword(2, "Paris", Some(1)),
+            keyword(3, "animals", None),
+        ];
+        let mut panel = KeywordList::default();
+        let first = panel.cached_rows(1, 10, &list).to_vec();
+        assert_eq!(first.len(), 2);
+        // Same inputs reuse the cache without rebuilding.
+        assert_eq!(panel.cached_rows(1, 10, &list), first.as_slice());
+
+        // Expanding a parent invalidates and reveals its child.
+        panel.toggle_expanded(1);
+        let expanded = panel.cached_rows(1, 10, &list).to_vec();
+        assert_eq!(expanded.len(), 3);
+        assert_eq!(list[expanded[2].index].name, "Paris");
+
+        // Typing a filter invalidates and narrows the tree.
+        panel.filter = "par".into();
+        let filtered = panel.cached_rows(1, 10, &list).to_vec();
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(list[filtered[0].index].name, "Places");
+        assert_eq!(list[filtered[1].index].name, "Paris");
+
+        // Clearing the filter + bumping query revision reflects new keywords.
+        panel.filter.clear();
+        list.push(keyword(4, "Berlin", Some(1)));
+        let updated = panel.cached_rows(1, 11, &list).to_vec();
+        assert_eq!(updated.len(), 4);
+        assert_eq!(list[updated[2].index].name, "Berlin");
+        assert_eq!(list[updated[3].index].name, "Paris");
+
+        // Switching library instance invalidates even if revision matches.
+        let other = vec![keyword(9, "Solo", None)];
+        let switched = panel.cached_rows(2, 11, &other).to_vec();
+        assert_eq!(switched.len(), 1);
+        assert_eq!(other[switched[0].index].name, "Solo");
     }
 }

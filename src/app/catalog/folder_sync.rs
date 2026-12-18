@@ -58,6 +58,8 @@ struct Scan {
     catalog: CatalogLocation,
     /// The session's structural generation it started under.
     generation: u64,
+    /// True while reading scan inputs from the catalog before walking disk.
+    preparing: Arc<AtomicBool>,
     files: Arc<AtomicUsize>,
     cancel: Arc<AtomicBool>,
     /// Set once the thread has sent its result, so a thread that ended
@@ -105,15 +107,7 @@ impl Editor {
         let Some(library) = &self.core.library else {
             return;
         };
-        let inputs = match library.session.catalog().sync_inputs(scope) {
-            Ok(inputs) => inputs,
-            Err(e) => {
-                self.core
-                    .messages
-                    .fail(format!("Synchronize Folder failed: {e:#}"));
-                return;
-            }
-        };
+        let reader = library.session.catalog().sync_reader();
         let root = match scope {
             SyncScope::Folder(folder) => library
                 .session
@@ -131,7 +125,9 @@ impl Editor {
                 }),
             SyncScope::All => None,
         };
-        self.spawn_scan(name, root, false, move |stopped, progress| {
+        self.spawn_scan(name, root, false, move |stopped, ready, progress| {
+            let inputs = reader.sync_inputs(scope, stopped)?;
+            ready();
             scan(&inputs, &crate::volume_mounted, stopped, progress)
         });
     }
@@ -185,19 +181,15 @@ impl Editor {
         let Some(library) = &self.core.library else {
             return;
         };
-        let inputs = match library.session.catalog().find_inputs(photo, &file) {
-            Ok(inputs) => inputs,
-            Err(e) => {
-                self.core.messages.fail(format!("Find on Disk: {e:#}"));
-                return;
-            }
-        };
+        let reader = library.session.catalog().sync_reader();
         let name = library
             .photo(photo)
             .map(|p| p.filename.clone())
             .unwrap_or_default();
         let root = file.parent().map(PathBuf::from);
-        self.spawn_scan(name, root, true, move |stopped, progress| {
+        self.spawn_scan(name, root, true, move |stopped, ready, progress| {
+            let inputs = reader.find_inputs(photo, &file, stopped)?;
+            ready();
             find_on_disk(&inputs, &crate::volume_mounted, stopped, progress)
         });
     }
@@ -208,7 +200,9 @@ impl Editor {
         name: String,
         root: Option<PathBuf>,
         finding: bool,
-        work: impl FnOnce(Cancel<'_>, &dyn Fn(usize)) -> anyhow::Result<SyncPlan> + Send + 'static,
+        work: impl FnOnce(Cancel<'_>, &dyn Fn(), &dyn Fn(usize)) -> anyhow::Result<SyncPlan>
+        + Send
+        + 'static,
     ) {
         let Some(library) = &self.core.library else {
             return;
@@ -217,20 +211,30 @@ impl Editor {
         self.folder_sync.showing = false;
         self.folder_sync.started += 1;
         let id = self.folder_sync.started;
+        let preparing = Arc::new(AtomicBool::new(true));
         let files = Arc::new(AtomicUsize::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let sent = Arc::new(AtomicBool::new(false));
         let (tx, ctx) = (self.core.tx.clone(), self.context.clone());
-        let (counted, stopped, sending) = (files.clone(), cancel.clone(), sent.clone());
+        let (prep, counted, stopped, sending) = (
+            preparing.clone(),
+            files.clone(),
+            cancel.clone(),
+            sent.clone(),
+        );
         let thread = std::thread::Builder::new()
             .name("folder-sync-scan".into())
             .spawn(move || {
+                let ready = || {
+                    prep.store(false, Ordering::Release);
+                    ctx.request_repaint();
+                };
                 let progress = |n: usize| {
                     counted.store(n, Ordering::Relaxed);
                     ctx.request_repaint();
                 };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work(Cancel::new(&stopped), &progress)
+                    work(Cancel::new(&stopped), &ready, &progress)
                 }));
                 let result = match result {
                     Ok(Ok(plan)) => Ok(plan),
@@ -262,6 +266,7 @@ impl Editor {
             finding,
             catalog: library.session.catalog().location().clone(),
             generation: library.session.generation(),
+            preparing,
             files,
             cancel,
             sent,
@@ -273,15 +278,20 @@ impl Editor {
         let Some(scan) = self.folder_sync.scan.take_if(|s| s.id == scanned.id) else {
             return;
         };
+        if scan.cancel.load(Ordering::Relaxed) {
+            self.core.messages.note(if scan.finding {
+                "Find on Disk stopped"
+            } else {
+                "Synchronization stopped"
+            });
+            return;
+        }
         let current = self.core.library.as_ref().is_some_and(|l| {
             *l.session.catalog().location() == scan.catalog
                 && l.session.generation() == scan.generation
         });
         if scan.finding {
             match scanned.result {
-                Err(_) if scan.cancel.load(Ordering::Relaxed) => {
-                    self.core.messages.note("Find on Disk stopped");
-                }
                 Err(e) => self.core.messages.fail(format!("Find on Disk: {e}")),
                 Ok(_) if !current => {
                     self.core
@@ -293,10 +303,6 @@ impl Editor {
             return;
         }
         match scanned.result {
-            Err(e) if scan.cancel.load(Ordering::Relaxed) => {
-                let _ = e;
-                self.core.messages.note("Synchronization stopped");
-            }
             Err(e) => self
                 .core
                 .messages
@@ -526,7 +532,11 @@ impl Editor {
             painter.text(
                 rect.left_center() + egui::vec2(0., 8.),
                 egui::Align2::LEFT_CENTER,
-                format!("{} files looked at", thousands(files)),
+                if scan.preparing.load(Ordering::Acquire) {
+                    "Preparing\u{2026}".into()
+                } else {
+                    format!("{} files looked at", thousands(files))
+                },
                 egui::FontId::proportional(text::SMALL),
                 palette.tone(Tone::MUTED),
             );
@@ -581,15 +591,10 @@ impl Editor {
             }
         }
     }
-    /// What each photo of `plan` holds, for the review to show.
+    /// What each photo of `plan` held in the sealed snapshot, for the review
+    /// dialog and removal confirmation to show.
     fn badges(&self, plan: &SyncPlan) -> HashMap<PhotoId, Vec<String>> {
-        let Some(library) = &self.core.library else {
-            return HashMap::new();
-        };
-        let session = &library.session;
-        let edited = session.catalog().edit_times().unwrap_or_default();
-        let photos = plan
-            .moves
+        plan.moves
             .iter()
             .map(|m| m.photo)
             .chain(plan.missing.iter().map(|m| m.photo))
@@ -598,51 +603,35 @@ impl Editor {
                     .iter()
                     .flat_map(|c| c.options.iter().map(|m| m.photo)),
             )
-            .collect::<Vec<_>>();
-        // A note is in the catalog only: removing its photo loses it.
-        let notes = session.catalog().notes_of(&photos).unwrap_or_default();
-        photos
-            .into_iter()
             .map(|id| {
-                let copies = session
-                    .photos()
-                    .iter()
-                    .filter(|p| p.master == Some(id))
-                    .count();
-                let photo = session.photos().iter().find(|p| p.id == id);
-                let rating = photo.map_or(0, |p| p.rating);
-                let keywords = photo.is_some_and(|p| !p.keywords.is_empty());
-                let collections = session
-                    .collection_photos()
-                    .values()
-                    .filter(|members| members.contains(&id))
-                    .count();
                 let mut parts = Vec::new();
-                if rating > 0 {
-                    parts.push("\u{2605}".repeat(rating as usize));
-                }
-                if edited.contains_key(&id) {
-                    parts.push("Edited".into());
-                }
-                if keywords {
-                    parts.push("Keywords".into());
-                }
-                if notes.get(&id).is_some_and(|n| !n.is_empty()) {
-                    parts.push("Note".into());
-                }
-                if collections > 0 {
-                    parts.push(crate::app::ui::widgets::plural(
-                        collections,
-                        "collection",
-                        "collections",
-                    ));
-                }
-                if copies > 0 {
-                    parts.push(crate::app::ui::widgets::plural(
-                        copies,
-                        "virtual copy",
-                        "virtual copies",
-                    ));
+                if let Some(summary) = plan.family_summary(id) {
+                    if summary.rating > 0 {
+                        parts.push("\u{2605}".repeat(summary.rating as usize));
+                    }
+                    if summary.edited {
+                        parts.push("Edited".into());
+                    }
+                    if summary.keywords {
+                        parts.push("Keywords".into());
+                    }
+                    if summary.note {
+                        parts.push("Note".into());
+                    }
+                    if summary.collections > 0 {
+                        parts.push(crate::app::ui::widgets::plural(
+                            summary.collections,
+                            "collection",
+                            "collections",
+                        ));
+                    }
+                    if summary.copies > 0 {
+                        parts.push(crate::app::ui::widgets::plural(
+                            summary.copies,
+                            "virtual copy",
+                            "virtual copies",
+                        ));
+                    }
                 }
                 (id, parts)
             })
@@ -990,7 +979,7 @@ impl Editor {
             applied,
             relink,
         } = *synced;
-        let library = match catalog.map(|ready| self.install_ready_catalog(*ready)) {
+        let library = match catalog.map(|ready| self.install_ready_catalog_deferred(*ready)) {
             Ok(library) => library,
             Err(e) => {
                 // Applied, but not shown again: the open photo still
@@ -2416,6 +2405,7 @@ mod tests {
                 .location()
                 .clone(),
             generation: 0,
+            preparing: Default::default(),
             files: Default::default(),
             cancel: Default::default(),
             sent: Default::default(),
@@ -2777,7 +2767,7 @@ mod tests {
     fn a_stopped_panicked_or_lost_search_clears_the_top_bar() -> anyhow::Result<()> {
         let (_dir, mut e, _) = editor()?;
         // Panicked.
-        e.spawn_scan("a.dng".into(), None, true, |_, _| panic!("synthetic"));
+        e.spawn_scan("a.dng".into(), None, true, |_, _, _| panic!("synthetic"));
         scanned(&mut e);
         assert!(
             e.core.messages.line().contains("Stopped unexpectedly"),
@@ -2785,7 +2775,7 @@ mod tests {
             e.core.messages.line()
         );
         // Stopped.
-        e.spawn_scan("a.dng".into(), None, true, |stopped, _| {
+        e.spawn_scan("a.dng".into(), None, true, |stopped, _, _| {
             while !stopped.is_cancelled() {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -2819,6 +2809,7 @@ mod tests {
                 .location()
                 .clone(),
             generation: 0,
+            preparing: Default::default(),
             files: Default::default(),
             cancel: Default::default(),
             sent: Default::default(),
@@ -3110,5 +3101,297 @@ mod tests {
             "SidecarWriter should be unpaused after successful folder sync"
         );
         Ok(())
+    }
+
+    #[test]
+    fn start_folder_sync_and_find_on_disk_do_not_read_the_catalog_on_the_ui_thread()
+    -> anyhow::Result<()> {
+        let (_dir, mut e, trip) = editor()?;
+        let location = e
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .location()
+            .clone();
+
+        // Hold an exclusive SQLite lock on a second connection so any
+        // synchronous catalog read on the UI thread would block and fail.
+        let lock = crate::catalog::Catalog::open(&location)?;
+        lock.db_for_tests().execute_batch("BEGIN EXCLUSIVE;")?;
+
+        let started = Instant::now();
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "start_folder_sync blocked the UI thread for {:?}",
+            started.elapsed()
+        );
+        assert!(
+            e.folder_sync.is_scanning(),
+            "scan should be running in background: {}",
+            e.core.messages.line()
+        );
+        assert!(
+            e.folder_sync
+                .scan
+                .as_ref()
+                .unwrap()
+                .preparing
+                .load(Ordering::Acquire),
+            "scan should report preparing while waiting on catalog read"
+        );
+        lock.db_for_tests().execute_batch("ROLLBACK;")?;
+        scanned(&mut e);
+        assert!(
+            e.core.messages.line().contains("is in sync"),
+            "{}",
+            e.core.messages.line()
+        );
+
+        // Same check for Find on Disk.
+        let a = id(&e, "a.dng");
+        let to = move_out(&trip, "a.dng")?;
+        lock.db_for_tests().execute_batch("BEGIN EXCLUSIVE;")?;
+        let started = Instant::now();
+        e.start_find_on_disk(a, to.clone());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "start_find_on_disk blocked the UI thread for {:?}",
+            started.elapsed()
+        );
+        assert!(
+            e.folder_sync.is_scanning(),
+            "find should be running in background: {}",
+            e.core.messages.line()
+        );
+        assert!(
+            e.folder_sync
+                .scan
+                .as_ref()
+                .unwrap()
+                .preparing
+                .load(Ordering::Acquire),
+            "find should report preparing while waiting on catalog read"
+        );
+        lock.db_for_tests().execute_batch("ROLLBACK;")?;
+        scanned(&mut e);
+        applied(&mut e);
+        assert_eq!(e.core.library.as_ref().unwrap().photo(a).unwrap().path, to);
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_while_preparing_cancels_cleanly() -> anyhow::Result<()> {
+        let (_dir, mut e, trip) = editor()?;
+        std::fs::remove_file(trip.join("a.dng"))?;
+        let location = e
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .location()
+            .clone();
+        let lock = crate::catalog::Catalog::open(&location)?;
+        lock.db_for_tests().execute_batch("BEGIN EXCLUSIVE;")?;
+
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        assert!(e.folder_sync.is_scanning());
+        e.folder_sync
+            .scan
+            .as_ref()
+            .unwrap()
+            .cancel
+            .store(true, Ordering::Relaxed);
+        lock.db_for_tests().execute_batch("ROLLBACK;")?;
+        scanned(&mut e);
+        assert!(e.folder_sync.review.is_none());
+        assert_eq!(e.core.messages.line(), "Synchronization stopped");
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_folder_scope_fails_cleanly_in_background() -> anyhow::Result<()> {
+        let (_dir, mut e, _) = editor()?;
+        e.start_folder_sync(
+            SyncScope::Folder(crate::catalog::FolderId(9999)),
+            "gone".into(),
+        );
+        scanned(&mut e);
+        assert!(!e.folder_sync.is_scanning());
+        assert!(e.folder_sync.review.is_none());
+        assert!(
+            e.core
+                .messages
+                .line()
+                .contains("Synchronize Folder failed: Unknown folder"),
+            "{}",
+            e.core.messages.line()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_external_changes_during_scan_show_in_review_badges() -> anyhow::Result<()> {
+        let (_dir, mut e, trip) = editor()?;
+        let a = id(&e, "a.dng");
+        std::fs::remove_file(trip.join("a.dng"))?;
+        let location = e
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .location()
+            .clone();
+
+        // Another connection adds a rating and virtual copy without reloading
+        // this window's in-memory session; the review badges and removal
+        // confirmation still reflect the sealed catalog snapshot.
+        let mut other = crate::catalog::Catalog::open(&location)?;
+        other.set_metadata_of(&[(a, 4, 0, String::new())])?;
+        let _ = other.create_virtual_copy(a)?;
+
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        scanned(&mut e);
+        let review = e.folder_sync.review.as_mut().expect("a review");
+        review.removals.iter_mut().for_each(|r| *r = true);
+        let losses = review.removal_losses();
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        assert!(losses[0].contains("★★★★"), "{losses:?}");
+        assert!(losses[0].contains("1 virtual copy"), "{losses:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancelled_scan_that_finished_before_delivery_is_discarded() -> anyhow::Result<()> {
+        // Synchronize Folder: Stop pressed after the worker produced Ok(plan),
+        // before folder_sync_scanned handles it, must not open a review.
+        {
+            let (_dir, mut e, trip) = editor()?;
+            std::fs::remove_file(trip.join("a.dng"))?;
+            let plan = {
+                let library = e.core.library.as_ref().unwrap();
+                let inputs = library.session.catalog().sync_inputs(SyncScope::All)?;
+                scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?
+            };
+            assert!(!plan.missing.is_empty());
+            let cancel = Arc::new(AtomicBool::new(true));
+            e.folder_sync.scan = Some(Scan {
+                id: 7,
+                name: "trip".into(),
+                root: None,
+                finding: false,
+                catalog: e
+                    .core
+                    .library
+                    .as_ref()
+                    .unwrap()
+                    .session
+                    .catalog()
+                    .location()
+                    .clone(),
+                generation: e.core.library.as_ref().unwrap().session.generation(),
+                preparing: Arc::new(AtomicBool::new(false)),
+                files: Default::default(),
+                cancel,
+                sent: Arc::new(AtomicBool::new(true)),
+                thread: None,
+            });
+            e.folder_sync_scanned(Scanned {
+                id: 7,
+                result: Ok(plan),
+            });
+            assert!(e.folder_sync.review.is_none());
+            assert!(!e.folder_sync.showing);
+            assert_eq!(e.core.messages.line(), "Synchronization stopped");
+        }
+        // Find on Disk: Stop pressed after a lone verified match finished
+        // must not auto-apply the relink.
+        {
+            let (_dir, mut e, trip) = editor()?;
+            let a = id(&e, "a.dng");
+            let to = move_out(&trip, "a.dng")?;
+            let plan = {
+                let library = e.core.library.as_ref().unwrap();
+                let inputs = library.session.catalog().find_inputs(a, &to)?;
+                find_on_disk(&inputs, &|_| true, Cancel::NEVER, &|_| {})?
+            };
+            assert_eq!(plan.moves.len(), 1);
+            let cancel = Arc::new(AtomicBool::new(true));
+            e.folder_sync.scan = Some(Scan {
+                id: 8,
+                name: "a.dng".into(),
+                root: to.parent().map(PathBuf::from),
+                finding: true,
+                catalog: e
+                    .core
+                    .library
+                    .as_ref()
+                    .unwrap()
+                    .session
+                    .catalog()
+                    .location()
+                    .clone(),
+                generation: e.core.library.as_ref().unwrap().session.generation(),
+                preparing: Arc::new(AtomicBool::new(false)),
+                files: Default::default(),
+                cancel,
+                sent: Arc::new(AtomicBool::new(true)),
+                thread: None,
+            });
+            e.folder_sync_scanned(Scanned {
+                id: 8,
+                result: Ok(plan),
+            });
+            assert!(e.folder_sync.review.is_none());
+            assert!(!e.core.activity.is_busy());
+            assert_eq!(e.core.messages.line(), "Find on Disk stopped");
+            assert_eq!(
+                e.core.library.as_ref().unwrap().photo(a).unwrap().path,
+                trip.join("a.dng")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shots_of_folder_sync_progress_in_top_bar() {
+        let dummy_scan = |name: &str, finding: bool, preparing: bool, files: usize| Scan {
+            id: 1,
+            name: name.into(),
+            root: None,
+            finding,
+            catalog: CatalogLocation::File(PathBuf::from("synthetic.rawmakase")),
+            generation: 0,
+            preparing: Arc::new(AtomicBool::new(preparing)),
+            files: Arc::new(AtomicUsize::new(files)),
+            cancel: Arc::new(AtomicBool::new(false)),
+            sent: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        };
+        for (shot_name, name, finding, preparing, files) in [
+            ("folder-sync-preparing", "Portugal 2026", false, true, 0),
+            ("folder-sync-scanning", "Portugal 2026", false, false, 1420),
+            ("find-on-disk-preparing", "IMG_1001.RAF", true, true, 0),
+        ] {
+            crate::app::ui::shots::shot(
+                shot_name,
+                egui::vec2(300., 52.),
+                move |e, _| {
+                    e.folder_sync.scan = Some(dummy_scan(name, finding, preparing, files));
+                },
+                |e, ctx| {
+                    crate::app::ui::shots::panel(ctx, 276., |ui| {
+                        e.folder_sync_progress(ui);
+                    });
+                },
+            );
+        }
     }
 }

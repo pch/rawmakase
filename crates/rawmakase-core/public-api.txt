@@ -565,6 +565,14 @@ impl core::fmt::Debug for rawmakase_core::Opened
 pub fn rawmakase_core::Opened::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct rawmakase_core::Photo
 impl rawmakase_core::Photo
+pub fn rawmakase_core::Photo::adobe_default(&self) -> rawmakase_core::Result<rawmakase_core::Recipe>
+pub fn rawmakase_core::Photo::decode(&self, rawmakase_core::Decode, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Image>
+pub fn rawmakase_core::Photo::metadata(&self) -> &rawmakase_core::Metadata
+pub fn rawmakase_core::Photo::path(&self) -> &std::path::Path
+pub fn rawmakase_core::Photo::profile_errors(&self) -> &[alloc::string::String]
+pub fn rawmakase_core::Photo::profiles(&self) -> &[rawmakase_core::Profile]
+pub fn rawmakase_core::Photo::starting_recipe(&self, &rawmakase_core::Defaults) -> rawmakase_core::Result<rawmakase_core::Started>
+impl rawmakase_core::Photo
 pub fn rawmakase_core::Photo::apply_preset(&self, &rawmakase_core::Recipe, &rawmakase_core::Preset, core::option::Option<&rawmakase_core::Image>) -> rawmakase_core::Result<rawmakase_core::Applied>
 pub fn rawmakase_core::Photo::apply_settings(&self, &rawmakase_core::Recipe, &rawmakase_core::Preset, core::option::Option<&rawmakase_core::Image>) -> rawmakase_core::Result<rawmakase_core::Applied>
 pub fn rawmakase_core::Photo::auto_tone(&self, &rawmakase_core::Recipe, &rawmakase_core::Image, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Recipe>
@@ -575,13 +583,6 @@ pub fn rawmakase_core::Photo::save_as_preset(&self, &rawmakase_core::Recipe, imp
 pub fn rawmakase_core::Photo::set(&self, &mut rawmakase_core::Recipe, rawmakase_core::Parameter, f32) -> rawmakase_core::Result<()>
 pub fn rawmakase_core::Photo::set_profile(&self, &mut rawmakase_core::Recipe, &rawmakase_core::Profile) -> rawmakase_core::Result<()>
 pub fn rawmakase_core::Photo::value(&self, &rawmakase_core::Recipe, rawmakase_core::Parameter) -> f32
-impl rawmakase_core::Photo
-pub fn rawmakase_core::Photo::decode(&self, rawmakase_core::Decode, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Image>
-pub fn rawmakase_core::Photo::metadata(&self) -> &rawmakase_core::Metadata
-pub fn rawmakase_core::Photo::path(&self) -> &std::path::Path
-pub fn rawmakase_core::Photo::profile_errors(&self) -> &[alloc::string::String]
-pub fn rawmakase_core::Photo::profiles(&self) -> &[rawmakase_core::Profile]
-pub fn rawmakase_core::Photo::starting_recipe(&self, &rawmakase_core::Defaults) -> rawmakase_core::Result<rawmakase_core::Started>
 impl rawmakase_core::Photo
 pub fn rawmakase_core::Photo::export(&self, &rawmakase_core::Recipe, &rawmakase_core::ExportRequest, rawmakase_cancel::Cancel<'_>, impl core::ops::function::Fn(f32)) -> rawmakase_core::Result<rawmakase_core::Exported>
 impl core::fmt::Debug for rawmakase_core::Photo

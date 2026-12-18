@@ -101,11 +101,46 @@ pub(crate) struct Editor {
     /// before it passes its write gate, as `proposal_hook` does.
     #[cfg(test)]
     report_hook: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// Rollback target for a photo opened into Develop: if the loader refuses
+    /// it off the UI thread (offline, unusable copy, or unsupported raster
+    /// format), Develop either returns to the Library or restores the previous
+    /// open Develop photo with the refusal warning.
+    open_rollback: Option<OpenRollback>,
+    /// Active arrow-key step in Develop waiting on an off-UI-thread load check;
+    /// if the candidate is refused, stepping advances to the next photo or
+    /// restores the origin photo when no editable photos follow.
+    pending_step: Option<PendingStep>,
     /// A test editor's own empty models folder, kept for the editor's life and
     /// handed to `core.ai_denoise_model`, so a test neither sees nor changes this
     /// computer's installed model.
     #[cfg(test)]
     test_models: Option<tempfile::TempDir>,
+}
+/// Where to return if a photo being opened into Develop is refused off the UI
+/// thread before it finishes loading.
+pub(in crate::app) struct OpenRollback {
+    pub(in crate::app) load_id: u64,
+    pub(in crate::app) target: RollbackTarget,
+}
+/// Rollback destination for [`OpenRollback`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum RollbackTarget {
+    /// Opened from Library into Develop: close the refused document and return
+    /// to the Library.
+    Library,
+    /// Opened another photo while in Develop (for example from the filmstrip
+    /// or metadata auto-advance): reopen the previous Develop photo unless the
+    /// user already switched to the Library.
+    DevelopPhoto(crate::catalog::PhotoId),
+}
+/// State of an interactive Develop arrow-key step (`Editor::navigate`) whose
+/// candidate photo is being verified asynchronously by the loader worker.
+pub(in crate::app) struct PendingStep {
+    pub(in crate::app) origin: RollbackTarget,
+    pub(in crate::app) direction: i32,
+    pub(in crate::app) current: crate::catalog::PhotoId,
+    pub(in crate::app) load_id: u64,
+    pub(in crate::app) first_refusal: Option<(String, crate::app::library::Refusal)>,
 }
 /// Immediate-mode `egui` frame bookkeeping: records which Develop views and
 /// panels actually rendered during `Editor::draw` so hidden views trigger
@@ -596,6 +631,8 @@ impl Editor {
             pending_dialogs: Default::default(),
             library_ui: None,
             reference: Default::default(),
+            open_rollback: None,
+            pending_step: None,
             egui_views: Default::default(),
             preset_thumbnail_textures:
                 crate::app::presets::thumbnail_textures::ThumbnailTextures::new(
@@ -703,9 +740,8 @@ impl Editor {
         }
         app
     }
-    // A caller may disable preference persistence, e.g. in an isolated UI test.
-    fn save_session(&self) -> anyhow::Result<()> {
-        self.core.session.write(
+    fn session_snapshot(&self) -> (crate::app::preferences::session::Session, Option<PathBuf>) {
+        (
             crate::app::preferences::session::Session {
                 monitor: self.view.monitor.session_path(),
                 monitor_srgb: self.view.monitor.session_srgb(),
@@ -761,6 +797,18 @@ impl Editor {
             },
             self.session_path(),
         )
+    }
+    // A caller may disable preference persistence, e.g. in an isolated UI test.
+    fn save_session(&self) -> anyhow::Result<()> {
+        let (owned, path) = self.session_snapshot();
+        self.core.session.write(owned, path)
+    }
+    /// Schedules a debounced session write on the background session-writer
+    /// thread so draw-time updates never block the UI thread on file I/O or
+    /// fsync.
+    pub(in crate::app) fn save_session_deferred(&self) {
+        let (owned, path) = self.session_snapshot();
+        self.core.session.schedule_write(owned, path);
     }
     /// The Library folder, selected photo and module, as saved in the session.
     fn current_place(&self) -> CatalogPlace {

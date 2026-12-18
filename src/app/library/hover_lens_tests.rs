@@ -509,7 +509,7 @@ fn the_lens_follows_the_camera_s_thumbnail_until_the_edit_s_is_drawn() -> Result
 
 /// Over the photo as its file holds it, a stored 1:1 preview of the edit,
 /// cropped and turned, isn't read: a RAW's lens reads the camera's preview
-/// upright, marked, and a JPEG with an edit gets no lens. Once the edit's
+/// upright, marked, and a JPEG with an edit its own file so. Once the edit's
 /// thumbnail is drawn, both read the stored 1:1 preview.
 #[test]
 fn a_stored_one_to_one_preview_waits_for_the_edit_s_thumbnail() -> Result<()> {
@@ -568,8 +568,13 @@ fn a_stored_one_to_one_preview_waits_for_the_edit_s_thumbnail() -> Result<()> {
     frames.frame(&mut library, over_b);
     found(&mut library, Framing::default(), true);
     frames.settle(&mut library, over_b);
-    assert!(library.ui.hover_lens.shown.is_none());
-    assert!(library.ui.hover_lens.regions.photo != Some(ids[1]));
+    let regions = &library.ui.hover_lens.regions;
+    assert!(
+        regions.reads(ids[1], &b, &Source::Embedded(Turn::default())),
+        "{:?}",
+        regions.source()
+    );
+    assert!(library.ui.hover_lens.shown.as_ref().expect("a lens").camera);
 
     for id in &ids {
         library
@@ -600,27 +605,40 @@ fn a_stored_one_to_one_preview_waits_for_the_edit_s_thumbnail() -> Result<()> {
     Ok(())
 }
 
-/// A JPEG without an edit is magnified from its file, with no camera mark
-/// and nothing to look up; one with an edit and no 1:1 preview stored has
-/// no camera preview to stand in, and gets no lens.
+/// A JPEG without an edit is magnified from its file, with no mark and
+/// nothing to look up. One with an edit and neither a 1:1 nor a Standard
+/// preview stored is magnified from its file too, turned as its edit turns
+/// it, and marked as not the edit: its file's pixels say more than its
+/// thumbnail enlarged would.
 #[test]
-fn a_photo_that_is_not_a_raw_gets_no_camera_preview() -> Result<()> {
+fn an_edited_jpeg_without_a_preview_magnifies_its_file() -> Result<()> {
     let mut frames = Frames::new();
-    let (_directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg"], &frames.ctx)?;
+    let (_directory, mut library, _cache) = catalog(&["a.jpg", "b.jpg", "c.jpg"], &frames.ctx)?;
     let ids = ids(&library);
     let b = library.photo(ids[1]).unwrap().path.clone();
-    library.session.save_edit(
-        ids[1],
-        &b,
-        &crate::storage::Identity::read(&b)?,
-        &crate::model::recipe::Recipe {
-            exposure: 1.,
-            ..Default::default()
-        },
-        &Default::default(),
-        crate::catalog::HistoryUpdate::Keep,
-    )?;
+    for (id, rotation) in [(ids[1], 0), (ids[2], 1)] {
+        let path = library.photo(id).unwrap().path.clone();
+        library.session.save_edit(
+            id,
+            &path,
+            &crate::storage::Identity::read(&path)?,
+            &crate::model::recipe::Recipe {
+                exposure: 1.,
+                rotation,
+                ..Default::default()
+            },
+            &Default::default(),
+            crate::catalog::HistoryUpdate::Keep,
+        )?;
+    }
     frames.previews(&mut library);
+    // Their thumbnails are their edits'.
+    for id in &ids[1..] {
+        library
+            .cache
+            .insert_edited(*id, &image::RgbImage::new(300, 200));
+    }
+    library.sync_textures(&frames.ctx);
     let over_a = frames.cell(ids[0]).center();
     frames.settle(&mut library, over_a);
     assert_eq!(library.hover_lens_wants(), None);
@@ -639,8 +657,37 @@ fn a_photo_that_is_not_a_raw_gets_no_camera_preview() -> Result<()> {
     frames.frame(&mut library, over_b);
     found(&mut library, Framing::default(), false);
     frames.settle(&mut library, over_b);
-    assert!(library.ui.hover_lens.shown.is_none());
-    assert!(library.ui.hover_lens.regions.photo != Some(ids[1]));
+    let regions = &library.ui.hover_lens.regions;
+    assert!(
+        regions.reads(ids[1], &b, &Source::Embedded(Turn::default())),
+        "{:?}",
+        regions.source()
+    );
+    assert_eq!(regions.full, Some([3000, 2000]));
+    assert!(regions.lens.is_some());
+    let shown = library.ui.hover_lens.shown.as_ref().expect("a lens");
+    assert!(shown.camera);
+
+    // An edit that turns the photo a quarter turns the file with it.
+    let turned = Framing {
+        turn: Turn {
+            quarters: 1,
+            ..Turn::default()
+        },
+        ..Framing::default()
+    };
+    let c = library.photo(ids[2]).unwrap().path.clone();
+    let over_c = frames.cell(ids[2]).center();
+    frames.frame(&mut library, over_c);
+    found(&mut library, turned, false);
+    frames.settle(&mut library, over_c);
+    let regions = &library.ui.hover_lens.regions;
+    assert!(
+        regions.reads(ids[2], &c, &Source::Embedded(turned.turn)),
+        "{:?}",
+        regions.source()
+    );
+    assert_eq!(regions.full, Some([2000, 3000]));
     Ok(())
 }
 

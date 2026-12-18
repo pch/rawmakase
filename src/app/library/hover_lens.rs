@@ -42,7 +42,9 @@
 //! photo brightened by stops would be far darker. Without either, a RAW's
 //! lens shows the camera's largest embedded preview through the edit's crop
 //! and turn, marked as the camera's ([`CameraMark`]), and measured in its
-//! own pixels; a JPEG, TIFF or PNG with an edit gets no lens. Over the
+//! own pixels. A JPEG, TIFF or PNG with an edit shows its own file so, at
+//! its full size, marked as not the edit, rather than its thumbnail
+//! enlarged, which shows nothing worth magnifying. Over the
 //! filmstrip's thumbnail of the photo open in Develop, though, the lens that
 //! follows the pointer is Develop's, which renders the edit as it stands
 //! (`Editor::filmstrip_magnifier_ui`): no preview is stored of an edit
@@ -51,9 +53,9 @@
 //! All of that maps the pixels read onto the edit's thumbnail. Until that
 //! comes in, the views draw the photo as its file holds it ([`Drawn::File`]):
 //! for a RAW the camera's own thumbnail, which the edit hasn't cropped or
-//! turned. Over it, a developed RAW's lens reads the camera's preview
-//! upright, whatever is stored, with the thumbnail drawn as its frame, and
-//! marks it as the camera's; a JPEG, TIFF or PNG with an edit gets no lens.
+//! turned. Over it, a developed photo's lens reads the camera's preview, or
+//! a JPEG, TIFF or PNG's own file, upright, whatever is stored, with the
+//! thumbnail drawn as its frame, and marks it as not the edit.
 //!
 //! Memory: the three views share one reader, as the pointer is over one
 //! photo at a time, so the Library holds at most one photo's pixels for
@@ -910,28 +912,29 @@ impl<
                 .as_ref()
                 .filter(|(id, f)| *id == photo.id && f.stamp == stamp && f.path == photo.path)
                 .map(|(_, f)| f);
-            let raw = crate::storage::is_raw(&photo.path);
             match found {
-                // Over the camera's thumbnail, the camera's preview, as it
+                // Over the file's own thumbnail, the file's picture, as it
                 // is drawn: upright, and not cropped.
-                Some(f) if target.drawn == Drawn::File => raw.then(|| {
+                Some(f) if target.drawn == Drawn::File => {
                     let framing = Framing::default();
-                    (
+                    Some((
                         Source::Embedded(framing.turn),
                         Some((framing, f.dimensions)),
-                    )
-                }),
+                    ))
+                }
                 Some(f) if f.stored => Some((Source::Stored(f.identity.clone()), None)),
-                // The edit, smaller, rather than the camera's picture, which
+                // The edit, smaller, rather than the file's picture, which
                 // an edit can leave far from what the thumbnail shows.
                 Some(f) if f.standard => Some((Source::Standard(f.identity.clone()), None)),
-                Some(f) if raw => f.framing.map(|framing| {
+                // With no preview of the edit, the file's picture: a RAW's
+                // camera preview, or a JPEG's own pixels, which say more than
+                // its thumbnail enlarged.
+                Some(f) => f.framing.map(|framing| {
                     (
                         Source::Embedded(framing.turn),
                         Some((framing, f.dimensions)),
                     )
                 }),
-                Some(_) => None,
                 None => {
                     // The editor looks it up on the next frame, which may
                     // have no input to come.
@@ -1061,7 +1064,12 @@ impl<
             None => [0., 0., fw, fh],
         };
         let mark = stand_in.map(|(_, dimensions)| {
-            CameraMark::new(egui::Id::new("hover-lens-camera"), full, dimensions)
+            let id = egui::Id::new("hover-lens-camera");
+            if crate::storage::is_raw(&photo.path) {
+                CameraMark::new(id, full, dimensions)
+            } else {
+                CameraMark::file(id)
+            }
         });
         let fitted = Some((target.fitted, part));
         match table {

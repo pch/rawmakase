@@ -324,6 +324,12 @@ pub enum Event {
         task: TaskKind,
         error: String,
     },
+    /// Opening a photo was refused on the loader worker (offline, unusable
+    /// editable preview, or an unsupported raster format such as CMYK).
+    LoadRefused {
+        id: u64,
+        refusal: crate::app::library::refusal::Refusal,
+    },
     /// A photo of an export batch has its outcome, its file in place if it
     /// was exported; before its batch's `BatchExported`.
     PhotoExported {
@@ -349,6 +355,9 @@ pub struct LoadJob {
     /// What to open: the original, or its editable preview while the original
     /// is absent.
     pub from: OpenedFrom,
+    /// Catalog-level offline/editable-preview fallback evaluated on the loader
+    /// worker when opening `path` so the UI thread never blocks on `stat`.
+    pub fallback: LoadFallback,
     /// Opens an editable preview's file.
     pub copies: editable_preview::Copies,
     pub cancel: Arc<AtomicBool>,
@@ -356,6 +365,35 @@ pub struct LoadJob {
     pub defaults: Arc<crate::raw_defaults::DevelopDefaults>,
     /// The demosaic of the full-size decode and of its decode-cache key.
     pub demosaic: crate::camera_data::Demosaic,
+}
+/// Catalog fallback evaluated on the loader thread when `path` cannot be
+/// opened as its original, keeping all filesystem checks off the UI thread.
+#[derive(Default)]
+pub struct LoadFallback(pub(crate) LoadFallbackKind);
+
+impl LoadFallback {
+    /// Whether this fallback carries an up-to-date editable-preview candidate.
+    pub fn has_editable_preview(&self) -> bool {
+        matches!(self.0, LoadFallbackKind::EditablePreview(_))
+    }
+}
+
+#[derive(Default)]
+pub(crate) enum LoadFallbackKind {
+    /// Not a catalog photo: open `path` directly.
+    #[default]
+    None,
+    /// A catalog photo with no recorded editable preview: an absent original
+    /// reports [`Refusal::Offline`](crate::app::library::refusal::Refusal::Offline).
+    OfflineRefusal,
+    /// A catalog photo with an up-to-date editable preview recorded in the
+    /// catalog; opened on the loader thread only while the original is
+    /// genuinely absent and `source.file.is_file()`.
+    EditablePreview(EditablePreviewSource),
+    /// A catalog photo whose recorded editable preview cannot stand in (e.g.
+    /// out of date or unreadable catalog row), reported if the original is
+    /// absent.
+    UnusableCopy(crate::app::library::refusal::Unusable),
 }
 /// What a photo in Develop was opened from, which belongs to the document, not
 /// to its pixels: only the loader sets it, from what the Library chose

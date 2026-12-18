@@ -183,3 +183,203 @@ fn a_unit_test_catalog_does_not_flush_every_commit() -> Result<()> {
     assert_eq!(mode, 0);
     Ok(())
 }
+
+#[test]
+fn cancellable_read_only_aborts_on_cancel_and_interrupt() -> Result<()> {
+    let (_dir, path, mut writer) = catalog()?;
+    let location = CatalogLocation::File(path.clone());
+    // Insert enough rows for a scan to cross the row cancel check.
+    writer.write(|w| {
+        for i in 2..=2000i64 {
+            let name = format!("p{i}.dng");
+            let orig = format!("/photos/{name}");
+            w.execute(
+                sql!(
+                    "INSERT INTO photos(id, folder, filename, original_path, rating)
+                     VALUES (?, 1, ?, ?, 0)"
+                ),
+                &[&i, &name, &orig],
+            )?;
+        }
+        Ok(())
+    })?;
+
+    // Already cancelled before opening.
+    let pre_cancelled = Arc::new(AtomicBool::new(true));
+    let err = Db::open_read_only_cancellable(&location, pre_cancelled)
+        .err()
+        .expect("pre-cancelled open must fail");
+    assert!(err.is::<rawmakase_cancel::Cancelled>(), "{err:#}");
+
+    // Cancelled after opening: next read returns Cancelled without touching SQLite.
+    let flag = Arc::new(AtomicBool::new(false));
+    let (ro, interrupt) = Db::open_read_only_cancellable(&location, flag)?;
+    let count: i64 = ro.read_one(sql!("SELECT count(*) FROM photos"), &[])?;
+    assert_eq!(count, 2000);
+    interrupt.cancel();
+    let err = ro
+        .read::<i64>(sql!("SELECT id FROM photos"), &[])
+        .unwrap_err();
+    assert!(err.is::<rawmakase_cancel::Cancelled>(), "{err:#}");
+
+    // Unsupported future version is refused on read-only open.
+    Connection::open(&path)?.execute_batch(&format!("PRAGMA user_version={}", NEWEST + 1))?;
+    let err = Db::open_read_only_cancellable(&location, Arc::new(AtomicBool::new(false)))
+        .err()
+        .expect("future version must be refused");
+    assert!(
+        err.to_string()
+            .contains("Unsupported RAWmakase catalog version"),
+        "{err:#}"
+    );
+    Ok(())
+}
+
+#[test]
+fn interrupting_active_read_only_scan_unblocks_concurrent_writer() -> Result<()> {
+    let (_dir, path, mut writer) = catalog()?;
+    let location = CatalogLocation::File(path);
+    writer.write(|w| {
+        for i in 2..=1000i64 {
+            let name = format!("p{i}.dng");
+            let orig = format!("/photos/{name}");
+            w.execute(
+                sql!(
+                    "INSERT INTO photos(id, folder, filename, original_path, rating)
+                     VALUES (?, 1, ?, ?, 0)"
+                ),
+                &[&i, &name, &orig],
+            )?;
+        }
+        Ok(())
+    })?;
+
+    let (ro, interrupt) =
+        Db::open_read_only_cancellable(&location, Arc::new(AtomicBool::new(false)))?;
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let _ = started_tx.send(());
+        // 3-way cross-join scan (~10^9 tuples) that holds a shared read lock
+        // for many seconds unless interrupted.
+        ro.read::<i64>(
+            sql!("SELECT a.id FROM photos a, photos b, photos c WHERE a.id + b.id + c.id = -1"),
+            &[],
+        )
+    });
+    started_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+
+    let t0 = std::time::Instant::now();
+    interrupt.cancel();
+    writer.write(|w| w.execute(sql!("UPDATE photos SET rating=5 WHERE id=1"), &[]))?;
+    let write_elapsed = t0.elapsed();
+    let read_err = reader.join().unwrap().unwrap_err();
+    assert!(read_err.is::<rawmakase_cancel::Cancelled>(), "{read_err:#}");
+    assert!(
+        write_elapsed < Duration::from_secs(1),
+        "writer waited too long after interrupting reader: {write_elapsed:?}"
+    );
+    assert_eq!(rating(&writer)?, 5);
+    Ok(())
+}
+
+#[test]
+fn progress_handler_aborts_active_scan_even_without_sqlite3_interrupt() -> Result<()> {
+    let (_dir, path, mut writer) = catalog()?;
+    let location = CatalogLocation::File(path);
+    writer.write(|w| {
+        for i in 2..=1000i64 {
+            let name = format!("p{i}.dng");
+            let orig = format!("/photos/{name}");
+            w.execute(
+                sql!(
+                    "INSERT INTO photos(id, folder, filename, original_path, rating)
+                     VALUES (?, 1, ?, ?, 0)"
+                ),
+                &[&i, &name, &orig],
+            )?;
+        }
+        Ok(())
+    })?;
+
+    let flag = Arc::new(AtomicBool::new(false));
+    let (ro, _interrupt) = Db::open_read_only_cancellable(&location, Arc::clone(&flag))?;
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let _ = started_tx.send(());
+        // 3-way cross-join (~10^9 tuples) produces zero rows so only the
+        // progress handler can abort it once it has entered sqlite3_step.
+        ro.read::<i64>(
+            sql!("SELECT a.id FROM photos a, photos b, photos c WHERE a.id + b.id + c.id = -1"),
+            &[],
+        )
+    });
+    started_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+
+    let t0 = std::time::Instant::now();
+    // Flip only the atomic flag (simulating a lost one-shot sqlite3_interrupt).
+    flag.store(true, Ordering::Release);
+    writer.write(|w| w.execute(sql!("UPDATE photos SET rating=4 WHERE id=1"), &[]))?;
+    let write_elapsed = t0.elapsed();
+    let read_err = reader.join().unwrap().unwrap_err();
+    assert!(read_err.is::<rawmakase_cancel::Cancelled>(), "{read_err:#}");
+    assert!(
+        write_elapsed < Duration::from_secs(1),
+        "writer waited too long for progress handler to abort scan: {write_elapsed:?}"
+    );
+    assert_eq!(rating(&writer)?, 4);
+    Ok(())
+}
+
+#[test]
+fn read_only_open_waits_for_brief_exclusive_writer_via_busy_timeout() -> Result<()> {
+    let (_dir, path, _) = catalog()?;
+    let location = CatalogLocation::File(path.clone());
+    let holder = Connection::open(&path)?;
+    holder.execute_batch("BEGIN EXCLUSIVE")?;
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let opener = std::thread::spawn(move || {
+        let _ = ready_tx.send(());
+        Db::open_read_only_cancellable(&location, Arc::new(AtomicBool::new(false)))
+    });
+    ready_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    holder.execute_batch("ROLLBACK")?;
+    let (ro, _interrupt) = opener.join().unwrap()?;
+    assert_eq!(rating(&ro)?, 1);
+    Ok(())
+}
+
+#[test]
+fn cancelling_during_header_busy_wait_aborts_promptly() -> Result<()> {
+    let (_dir, path, _) = catalog()?;
+    let location = CatalogLocation::File(path.clone());
+    let holder = Connection::open(&path)?;
+    holder.execute_batch("BEGIN EXCLUSIVE")?;
+    let flag = Arc::new(AtomicBool::new(false));
+    let worker_flag = Arc::clone(&flag);
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let opener = std::thread::spawn(move || {
+        let _ = ready_tx.send(());
+        Db::open_read_only_cancellable(&location, worker_flag)
+    });
+    ready_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+
+    let t0 = std::time::Instant::now();
+    flag.store(true, Ordering::Release);
+    let err = opener
+        .join()
+        .unwrap()
+        .err()
+        .expect("cancelled open must return Err");
+    let elapsed = t0.elapsed();
+    holder.execute_batch("ROLLBACK")?;
+    assert!(err.is::<rawmakase_cancel::Cancelled>(), "{err:#}");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "cancelled open waited too long on busy handler: {elapsed:?}"
+    );
+    Ok(())
+}

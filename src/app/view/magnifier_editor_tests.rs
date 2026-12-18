@@ -364,6 +364,7 @@ fn each_views_magnifier_mode_is_kept_across_launches() -> anyhow::Result<()> {
     e.view.magnifier.choose_mode(Mode::Eyes);
     // As each frame does once the views have drawn.
     e.remember_magnifier_mode();
+    e.core.session.flush();
     let saved: crate::app::preferences::session::Session =
         serde_json::from_slice(&std::fs::read(&path)?)?;
     let modes: Vec<_> = saved
