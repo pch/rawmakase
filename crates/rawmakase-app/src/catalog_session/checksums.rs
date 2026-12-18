@@ -224,9 +224,9 @@ impl<'a> Batcher<'a> {
             true
         }
     }
-    /// Flushes buffered checksums once [`FLUSH_INTERVAL`] has passed, so brief
-    /// pauses while browsing do not cause extra commits while a longer pause
-    /// still persists progress.
+    /// Flushes buffered checksums once [`FLUSH_INTERVAL`] has elapsed since
+    /// the last flush, so buffered work is persisted during long reads,
+    /// failing reads, or pauses without waking on every file.
     fn flush_if_due(&mut self) -> bool {
         if !self.buf.is_empty() && self.last_flush.elapsed() >= FLUSH_INTERVAL {
             self.flush()
@@ -332,8 +332,12 @@ impl<'a> Pace<'a> {
         }
     }
     /// After `bytes` were read: waits as long as the rate or a pause asks,
-    /// calling `while_paused` on each pause poll, and says whether to go on.
-    fn go_on(&mut self, bytes: usize, mut while_paused: impl FnMut() -> bool) -> bool {
+    /// calling `tick` before continuing and while paused, and says whether
+    /// to go on.
+    fn go_on(&mut self, bytes: usize, mut tick: impl FnMut() -> bool) -> bool {
+        if self.control.cancel.load(Ordering::Relaxed) || !tick() {
+            return false;
+        }
         self.bytes += bytes as u64;
         let due = Duration::from_secs_f64(self.bytes as f64 / RATE as f64);
         let elapsed = self.since.elapsed();
@@ -346,7 +350,7 @@ impl<'a> Pace<'a> {
         }
         if self.control.paused.load(Ordering::Relaxed) {
             while self.control.paused.load(Ordering::Relaxed) {
-                if self.control.cancel.load(Ordering::Relaxed) || !while_paused() {
+                if self.control.cancel.load(Ordering::Relaxed) || !tick() {
                     return false;
                 }
                 std::thread::sleep(PAUSED_POLL);
@@ -630,12 +634,18 @@ mod tests {
         assert_eq!(wakes.load(Ordering::Relaxed), 2);
         assert_eq!(rx.try_recv()?.len(), 1);
 
-        // While paused, brief pauses stay buffered until FLUSH_INTERVAL elapses.
+        // While paused or between reads/chunks, buffered items flush once
+        // FLUSH_INTERVAL has elapsed.
+        let control = Control {
+            cancel: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+        };
+        let mut pace = Pace::new(&control);
         assert!(batcher.push(sample(1001)));
-        assert!(batcher.flush_if_due());
+        assert!(pace.go_on(0, || batcher.flush_if_due()));
         assert_eq!(wakes.load(Ordering::Relaxed), 2);
         batcher.last_flush -= FLUSH_INTERVAL;
-        assert!(batcher.flush_if_due());
+        assert!(pace.go_on(0, || batcher.flush_if_due()));
         assert_eq!(wakes.load(Ordering::Relaxed), 3);
         assert_eq!(rx.try_recv()?.len(), 1);
 
@@ -644,6 +654,24 @@ mod tests {
         assert!(batcher.push(sample(1002)));
         assert!(!batcher.flush());
         assert_eq!(wakes.load(Ordering::Relaxed), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn remove_folders_updates_checksum_count_when_reload_fails() -> Result<()> {
+        let (_dir, mut session) = session()?;
+        session.start_checksums(|_| true);
+        assert_eq!(read_all(&mut session), 4);
+        assert_eq!(session.checksum_count(), (2, 2));
+
+        let folder = session.folders[0].id;
+        session
+            .catalog
+            .db_for_tests()
+            .execute_batch("ALTER TABLE collections RENAME TO collections_gone")?;
+        let removed = session.remove_folders(&[folder], None)?;
+        assert!(removed.listed.is_err());
+        assert_eq!(session.checksum_count(), (0, 0));
         Ok(())
     }
 

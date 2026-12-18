@@ -380,6 +380,7 @@ impl CatalogSession {
             for members in self.collection_photos.values_mut() {
                 members.retain(|id| !removed.contains(id));
             }
+            self.count_checksums();
         }
         Ok(Committed {
             value: removed,
