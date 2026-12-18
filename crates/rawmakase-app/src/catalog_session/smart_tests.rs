@@ -904,64 +904,94 @@ fn change_collection_cancels_in_flight_smart_evaluation_immediately() -> Result<
     Ok(())
 }
 
+fn pending_job(
+    at: (u64, Clock),
+) -> (
+    std::sync::mpsc::Sender<Result<Outcome, String>>,
+    Arc<CancelSignal>,
+    Job,
+) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let signal = Arc::new(CancelSignal::new());
+    let cancel = signal.cancelled.clone();
+    let job = Job {
+        at,
+        rx,
+        signal: signal.clone(),
+        cancel,
+    };
+    (tx, signal, job)
+}
+
 /// Background checksum polling must defer while smart-collection evaluation is
 /// running so it never starves smart collections or blocks the UI thread on
 /// SQLite's lock, then flush buffered checksums once smart evaluation finishes.
 #[test]
 fn checksum_polling_defers_while_smart_evaluation_runs_without_starving_it() -> Result<()> {
     let (_d, mut session, ids) = session()?;
-    add_smart(
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+    session.wake_with(Arc::new(move || {
+        let _ = wake_tx.send(());
+    }));
+    let smart = add_smart(
         &mut session,
         "All",
         Some(&rule("rating", ">=", Some(Value::Number(0.)))),
     )?;
+    let now = clock();
+    let (smart_tx, signal, job) = pending_job((session.query_revision(), now));
+    session.smart.job = Some(job);
+
     session.start_checksums(|_| true);
+    // Wait until the checksum worker has queued at least one result so the
+    // deferral assertion deterministically exercises a non-empty queue.
+    wake_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("checksum worker should queue a result and wake");
+
+    assert_eq!(session.smart_status(&now), SmartStatus::Pending);
+    let deferred = session.poll_checksums();
+    assert!(
+        deferred.saved.is_empty(),
+        "checksums should defer while smart runs"
+    );
+    assert!(
+        !signal.is_cancelled(),
+        "poll_checksums must not cancel an in-flight smart scan"
+    );
+
+    // Complete the smart job; the next poll must flush every queued checksum.
+    let mut members = Members::new();
+    members.insert(smart, Ok(ids.iter().copied().collect()));
+    smart_tx.send(Ok(Outcome::Full(members))).unwrap();
+    drop(smart_tx);
+    match session.smart_status(&now) {
+        SmartStatus::Ready(ready) => {
+            assert_eq!(ready[&smart].as_ref().unwrap().len(), ids.len());
+        }
+        other => panic!("expected Ready, got {other:?}"),
+    }
+    assert!(!session.smart_running());
+
     let started = std::time::Instant::now();
-    let mut smart_done = false;
     let mut checksums_saved = 0usize;
-    while !smart_done || checksums_saved < ids.len() {
+    while checksums_saved < ids.len() {
         assert!(
             started.elapsed() < std::time::Duration::from_secs(10),
-            "timed out: smart_done={smart_done}, checksums_saved={checksums_saved}"
+            "timed out: checksums_saved={checksums_saved}"
         );
-        if !smart_done {
-            match session.smart_status(&clock()) {
-                SmartStatus::Ready(members) => {
-                    assert_eq!(
-                        members.values().next().unwrap().as_ref().unwrap().len(),
-                        ids.len()
-                    );
-                    smart_done = true;
-                }
-                SmartStatus::Pending => {
-                    // While a smart job is running, poll_checksums must not cancel it.
-                    let job_cancel = session.smart.job.as_ref().map(|j| j.cancel.clone());
-                    let saved = session.poll_checksums();
-                    assert!(
-                        saved.saved.is_empty(),
-                        "checksums should defer while smart runs"
-                    );
-                    if let Some(cancel) = job_cancel {
-                        assert!(
-                            !cancel.load(Ordering::Relaxed),
-                            "poll_checksums must not cancel an in-flight smart scan"
-                        );
-                    }
-                }
-                other => panic!("{other:?}"),
-            }
-        } else {
-            let saved = session.poll_checksums();
-            checksums_saved += saved.saved.len();
+        checksums_saved += session.poll_checksums().saved.len();
+        if checksums_saved < ids.len() {
+            let _ = wake_rx.recv_timeout(std::time::Duration::from_millis(50));
         }
-        std::thread::sleep(std::time::Duration::from_millis(2));
     }
     Ok(())
 }
 
 /// Deleting the last smart collection while a smart job is present must clear
 /// `smart_running()` immediately so background checksums/people polling never
-/// freeze permanently.
+/// freeze, while retaining the cancelled job receiver until its worker exits so
+/// a quick restore cannot spawn a second concurrent worker.
 #[test]
 fn removing_last_smart_collection_clears_smart_running_and_unblocks_checksums() -> Result<()> {
     let (_d, mut session, ids) = session()?;
@@ -970,12 +1000,20 @@ fn removing_last_smart_collection_clears_smart_running_and_unblocks_checksums() 
         "Five",
         Some(&rule("rating", ">=", Some(Value::Number(5.)))),
     )?;
-    assert_eq!(session.smart_status(&clock()), SmartStatus::Pending);
+    let now = clock();
+    let (smart_tx, signal, job) = pending_job((session.query_revision(), now));
+    session.smart.job = Some(job);
     assert!(session.smart_running());
-    session.remove_collections(&[smart])?;
-    assert!(!session.smart_running());
-    assert!(session.smart.job.is_none());
 
+    let removed = session.remove_collections(&[smart])?;
+    assert!(signal.is_cancelled());
+    assert!(!session.smart_running());
+    assert!(
+        session.smart.job.is_some(),
+        "cancelled worker stays tracked until its channel disconnects"
+    );
+
+    // Checksums are immediately unblocked even while the cancelled worker finishes.
     session.start_checksums(|_| true);
     let started = std::time::Instant::now();
     let mut saved = 0usize;
@@ -984,6 +1022,32 @@ fn removing_last_smart_collection_clears_smart_running_and_unblocks_checksums() 
         saved += session.poll_checksums().saved.len();
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
+
+    // Restoring the deleted smart collection before the cancelled worker exits
+    // must wait for it rather than spawning a second concurrent evaluation.
+    session.restore_collections(&removed)?;
+    assert_eq!(session.smart_status(&now), SmartStatus::Pending);
+    assert!(Arc::ptr_eq(
+        &session.smart.job.as_ref().unwrap().signal,
+        &signal
+    ));
+
+    // Once the cancelled worker exits, the slot is reaped and a single fresh
+    // evaluation settles cleanly.
+    drop(smart_tx);
+    let members = settled(&mut session, &now);
+    assert!(members[&smart].as_ref().unwrap().is_empty());
+
+    // When no smart collection is restored, `clear_smart` reaps the slot as
+    // soon as the cancelled worker exits.
+    let (smart_tx2, signal2, job2) = pending_job((session.query_revision(), now));
+    session.smart.job = Some(job2);
+    session.remove_collections(&[smart])?;
+    assert!(signal2.is_cancelled());
+    assert!(session.smart.job.is_some());
+    drop(smart_tx2);
+    session.clear_smart();
+    assert!(session.smart.job.is_none());
     Ok(())
 }
 

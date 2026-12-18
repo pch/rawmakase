@@ -113,13 +113,21 @@ impl Smart {
     }
 
     /// Cancels any running job and forgets cached state when no smart
-    /// collections exist.
+    /// collections exist. Keeps tracking a still-running cancelled job until
+    /// its worker finishes so a quick restore cannot start a second worker
+    /// beside it; [`Self::is_running`] already excludes cancelled jobs.
     pub(super) fn clear(&mut self) {
         self.cancel_running();
         self.at = None;
         self.result = None;
         self.incremental = None;
-        self.job = None;
+        if self
+            .job
+            .as_ref()
+            .is_some_and(|job| !matches!(job.rx.try_recv(), Err(TryRecvError::Empty)))
+        {
+            self.job = None;
+        }
     }
 }
 
@@ -225,8 +233,9 @@ impl CatalogSession {
     pub(crate) fn smart_running(&self) -> bool {
         self.smart.is_running()
     }
-    /// Cancels and drops any smart-collection job and cached state when the
-    /// catalog has no smart collections.
+    /// Cancels any smart-collection job, clears cached state, and reaps the
+    /// job slot once the worker has finished when the catalog has no smart
+    /// collections.
     pub(crate) fn clear_smart(&mut self) {
         self.smart.clear();
     }
