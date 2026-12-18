@@ -68,6 +68,8 @@ pub(super) struct Smart {
     /// catalog evaluation is required.
     incremental: Option<HashSet<PhotoId>>,
     job: Option<Job>,
+    /// No full evaluation starts ([`CatalogSession::hold_smart`]).
+    held: bool,
     #[cfg(test)]
     last_job_was_incremental: Option<bool>,
 }
@@ -96,8 +98,9 @@ impl Smart {
         self.incremental = None;
     }
 
-    /// Cancels any running job before a rating/flag/label write and records
-    /// `ids` for incremental re-evaluation when a baseline is already ready.
+    /// Cancels any running job before a rating/flag/label write, or photos
+    /// added, and records `ids` for incremental re-evaluation when a baseline
+    /// is already ready.
     pub(super) fn note_ratings_changed(&mut self, ids: impl IntoIterator<Item = PhotoId>) {
         self.cancel_running();
         let Some(dirty) = &mut self.incremental else {
@@ -239,6 +242,16 @@ impl CatalogSession {
     pub(crate) fn clear_smart(&mut self) {
         self.smart.clear();
     }
+    /// Holds off working smart collections out over the whole catalog, while
+    /// a file operation writes it on a connection of its own: that read would
+    /// hold up its writes, which can't stop it. Photos added meanwhile are
+    /// matched on their own ([`Self::add_photos`]).
+    pub(crate) fn hold_smart(&mut self, held: bool) {
+        self.smart.held = held;
+        if held {
+            self.smart.cancel_running();
+        }
+    }
     /// The members of the catalog's smart collections at this revision on
     /// `clock`'s day: ready, or pending while a job works them out (started
     /// here when none runs for them). Called again once the session's wake
@@ -322,7 +335,7 @@ impl CatalogSession {
             }
             // One worker at a time: a superseded one is waited for, never
             // left running beside its replacement.
-            if self.smart.job.is_none() {
+            if self.smart.job.is_none() && (can_incremental || !self.smart.held) {
                 let mode = if can_incremental {
                     let ids: Vec<PhotoId> = self
                         .smart

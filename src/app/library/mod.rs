@@ -339,20 +339,30 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         self.ui.sync(&mut self.core);
     }
 
-    /// [`LibraryCore::reread_after`] when photos were only added, by a photo
+    /// Reads the catalog again when photos were only added, as by a photo
     /// source's report: no id changed, so the metadata fields are read again
     /// rather than forgotten, and a keyword being typed (never saved until
     /// Enter) stays with the photos it is typed for. Callers save the other
-    /// drafts first ([`Self::commit_drafts`]).
+    /// drafts first ([`Self::commit_drafts`]); one that couldn't be saved stays
+    /// pending. When the catalog can't be read, everything stays as it was:
+    /// unlike after [`LibraryCore::reread_after`], every photo listed is still
+    /// there.
     pub(in crate::app) fn reread_after_added(&mut self) -> Result<()> {
+        let unsaved = self.has_unsaved_fields();
+        let copy_name = self.ui.copy_names.is_unsaved(self.core.session.photos());
+        self.core.reload_after_added()?;
+        self.core.check_files();
         let fields = std::mem::take(&mut self.ui.fields);
-        let reread = self.core.reread_after(&[], &[]);
+        let copy_names = std::mem::take(&mut self.ui.copy_names);
         self.sync_ui();
-        if reread.is_ok() {
-            self.ui.fields = fields;
+        self.ui.fields = fields;
+        if !unsaved {
             self.ui.fields.reload();
         }
-        reread
+        if copy_name {
+            self.ui.copy_names = copy_names;
+        }
+        Ok(())
     }
 
     /// Shows the Metadata panel's map from `source`, or none; the workspace

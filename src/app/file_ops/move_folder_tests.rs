@@ -155,9 +155,7 @@ fn load_settled(
     ctx: eframe::egui::Context,
 ) -> anyhow::Result<crate::app::library::Library> {
     let mut library = crate::app::library::Library::load(path, ctx)?;
-    library.reads_suspended = true;
-    library.wait_for_availability();
-    library.reads_suspended = false;
+    library.wait_for_availability_held();
     Ok(library)
 }
 

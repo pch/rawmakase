@@ -6,7 +6,7 @@
 use super::tests::frame;
 use crate::app::Editor;
 use crate::app::testing::editor_with_catalog;
-use crate::catalog::file_ops::{DateFolders, Organize};
+use crate::catalog::file_ops::{self, DateFolders, FileOp, ImportOutcome, Organize};
 use crate::export_settings::NameFields;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -216,9 +216,10 @@ fn photos_are_copied_into_date_folders_named_by_the_template() -> anyhow::Result
     let plan = e.file_ops.import_plan().expect("planned")?;
     assert!(plan.can_run(), "{plan:?}");
     e.press_import();
-    assert!(e.core.activity.is_busy(), "the run holds the catalog");
+    // Held until it copies: it may have to decide first what a crash left.
+    assert!(e.core.activity.is_changing_files());
     settle(&mut e);
-    assert!(!e.core.activity.is_busy());
+    assert!(!e.core.activity.is_importing());
     let dated = library.join("2026/2026-04-24");
     let mut copied: Vec<String> = std::fs::read_dir(&dated)?
         .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
@@ -292,6 +293,14 @@ fn a_failed_save_stops_the_import_and_copies_nothing() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// No import holds folders and files any more, and the background reads and
+/// sidecar writes it paused go on.
+fn let_go(e: &Editor) -> bool {
+    let library = e.core.library.as_ref().unwrap();
+    let reads = !library.reads_suspended && !library.background_held_for_tests();
+    reads && !e.core.activity.is_importing() && !e.core.activity.is_busy()
+}
+
 #[test]
 fn the_catalog_is_let_go_when_the_run_fails_panics_or_is_stopped() -> anyhow::Result<()> {
     // Stopped before its first photo: nothing is copied.
@@ -302,7 +311,7 @@ fn the_catalog_is_let_go_when_the_run_fails_panics_or_is_stopped() -> anyhow::Re
     e.file_ops.stop_first = true;
     e.press_import();
     settle(&mut e);
-    assert!(!e.core.activity.is_busy());
+    assert!(let_go(&e));
     assert!(!e.file_ops.import_open());
     assert!(
         e.core.messages.line().contains("2 photos not imported"),
@@ -316,7 +325,7 @@ fn the_catalog_is_let_go_when_the_run_fails_panics_or_is_stopped() -> anyhow::Re
     e.file_ops.import_panics = true;
     e.press_import();
     settle(&mut e);
-    assert!(!e.core.activity.is_busy());
+    assert!(let_go(&e));
     assert!(
         e.core.messages.line().contains("Stopped unexpectedly"),
         "{}",
@@ -329,7 +338,7 @@ fn the_catalog_is_let_go_when_the_run_fails_panics_or_is_stopped() -> anyhow::Re
     lock.lock()?;
     e.press_import();
     settle(&mut e);
-    assert!(!e.core.activity.is_busy());
+    assert!(let_go(&e));
     assert!(
         e.core.messages.line().contains("stopped"),
         "{}",
@@ -731,6 +740,39 @@ fn photos_and_thumbnails_are_shown_while_the_card_is_still_read() -> anyhow::Res
     Ok(())
 }
 
+/// Every photo is listed by name once the card is listed, however long the
+/// first takes to read, and is one the import can take only once it is read.
+#[test]
+fn photos_are_listed_by_name_before_any_is_read() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let root = d.path().canonicalize()?;
+    let names = ["A.RAF", "B.RAF", "C.RAF"];
+    let source = card(&root, &names)?;
+    // No read ends until the test lets it.
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    e.file_ops.import_reader = Some(Arc::new(move |_: &Path| {
+        let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        Ok(NameFields::default())
+    }));
+    e.request_import();
+    e.import_source(&source);
+    let listed = frames_until(&mut e, |e| e.file_ops.import_waiting() == names);
+    let rows = e.file_ops.import_rows();
+    release.send(())?;
+    let first = frames_until(&mut e, |e| {
+        e.file_ops.import_rows().len() == 1 && e.file_ops.import_waiting() == ["B.RAF", "C.RAF"]
+    });
+    drop(release);
+    assert!(listed, "the names weren't shown while the first was read");
+    assert!(rows.is_empty(), "a photo not read can't be imported");
+    assert!(first, "a photo read is still among those waiting");
+    settle(&mut e);
+    assert_eq!(e.file_ops.import_rows().len(), 3);
+    assert!(e.file_ops.import_waiting().is_empty());
+    Ok(())
+}
+
 /// The card's photos are read side by side, as Add Folder reads new
 /// photos, and still listed in their names' order: IMG_2, read last here,
 /// comes second. The first is read alone, before the others: its read loads
@@ -831,5 +873,623 @@ fn a_scan_that_fails_partway_withdraws_the_photos_it_showed() -> anyhow::Result<
     assert!(e.file_ops.import_rows().is_empty());
     assert!(e.file_ops.import_thumbnails().is_empty());
     assert!(e.file_ops.import_request().is_none());
+    Ok(())
+}
+
+/// Runs the import planned, held once `after` photos are decided until what
+/// is returned is dropped; the frames until then are drawn, so the photos it
+/// added are shown.
+fn hold_import(e: &mut Editor, after: usize) -> std::sync::mpsc::Sender<()> {
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    e.file_ops.import_hold = Some(Arc::new(move |decided| {
+        if decided == after {
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(20));
+        }
+    }));
+    let listed = e.core.library.as_ref().unwrap().session.photos().len();
+    e.press_import();
+    assert!(
+        frames_until(e, |e| {
+            let library = e.core.library.as_ref().unwrap();
+            library.session.photos().len() == listed + after
+        }),
+        "the photos copied weren't shown while the rest waits"
+    );
+    assert!(e.file_ops.import_running());
+    assert!(e.core.activity.is_importing() && !e.core.activity.is_busy());
+    // The photos copied are culled: their previews are read, and nothing else.
+    let library = e.core.library.as_ref().unwrap();
+    assert!(!library.reads_suspended && library.background_held_for_tests());
+    release
+}
+
+/// A photo whose read keeps the run waiting is named while it does and at the
+/// end, with that the card may be faulty; the import itself went well.
+#[test]
+fn an_import_held_up_by_its_card_says_so() -> anyhow::Result<()> {
+    let line = held_up(true)?;
+    let Some(line) = line else { return Ok(()) };
+    assert!(
+        line.starts_with("Imported 3 photos into library")
+            && line.contains("the card may be faulty: it didn't answer for")
+            && line.ends_with("s at IMG_2.RAF"),
+        "{line}"
+    );
+    Ok(())
+}
+
+/// What else a photo waits for (the catalog, the drive copied to) isn't the
+/// card's doing.
+#[test]
+fn an_import_held_up_by_something_else_doesnt_blame_the_card() -> anyhow::Result<()> {
+    let line = held_up(false)?;
+    let Some(line) = line else { return Ok(()) };
+    assert_eq!(line, "Imported 3 photos into library");
+    Ok(())
+}
+
+/// The message of an import of three photos from a card, the second held up
+/// for longer than a read may take: in its read (`reading`), or before it.
+fn held_up(reading: bool) -> anyhow::Result<Option<String>> {
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF", "IMG_4.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(None);
+    }
+    e.file_ops.import_from_card();
+    let long = Duration::from_millis(4600);
+    // Held until it was named, however slowly the frames come.
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    if reading {
+        let (once, wait) = (std::sync::Once::new(), Mutex::new(wait));
+        e.file_ops.import_reading = Some(Arc::new(move |file| {
+            if file.ends_with("IMG_2.RAF") {
+                once.call_once(|| {
+                    let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                });
+            }
+        }));
+    } else {
+        e.file_ops.import_hold = Some(Arc::new(move |decided| {
+            if decided == 1 {
+                std::thread::sleep(long);
+            }
+        }));
+    }
+    e.press_import();
+    let waiting = |e: &mut Editor| {
+        let said = e.import_progress();
+        said.is_some_and(|(text, _)| {
+            text.contains(" photos · waiting ") && text.ends_with(" s for IMG_2.RAF")
+        })
+    };
+    let named = frames_until(&mut e, |e| waiting(e) || !e.file_ops.import_running());
+    assert!(named);
+    assert_eq!(e.file_ops.import_running(), reading, "the photo waited for");
+    drop(release);
+    settle(&mut e);
+    Ok(Some(e.core.messages.line().to_string()))
+}
+
+fn photo_named(e: &Editor, name: &str) -> crate::catalog::Photo {
+    let library = e.core.library.as_ref().unwrap();
+    let mut photos = library.session.photos().iter();
+    photos.find(|p| p.filename == name).unwrap().clone()
+}
+
+/// Opens catalog photo `name` as Develop would and brightens it.
+fn edit_photo(e: &mut Editor, name: &str, exposure: f32) {
+    let photo = photo_named(e, name);
+    e.core.document.catalog_photo = Some(photo.id);
+    e.core.document.opened_at(photo.path);
+    let before = e.core.document.edit.recipe().clone();
+    e.core.document.edit.setup_mut().exposure = exposure;
+    e.commit_edit(before, None);
+}
+
+/// The exposure the catalog has for photo `name`.
+fn saved_exposure(e: &Editor, name: &str) -> Option<f32> {
+    let catalog = e.core.library.as_ref().unwrap().session.catalog();
+    let photo = photo_named(e, name);
+    let saved = catalog.load_edit(photo.id, &*photo.path).unwrap();
+    saved.map(|edit| edit.recipe.exposure)
+}
+
+#[test]
+fn photos_are_culled_and_edited_while_the_rest_is_copied() -> anyhow::Result<()> {
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF", "IMG_4.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    let release = hold_import(&mut e, 1);
+    assert_eq!(
+        e.import_progress(),
+        Some(("Importing 2 of 3 photos…".to_string(), true))
+    );
+    // Previous Import is shown, with the photo in it, its capture time known.
+    let first = photo_named(&e, "IMG_1.RAF");
+    assert!(!first.captured.is_empty());
+    let shown = e.core.library.as_mut().unwrap();
+    assert!(shown.filters.previous_import);
+    assert!(shown.is_available(&first.path));
+    let generation = shown.session.generation();
+    // It is rated; one there before is edited, and saved on leaving it.
+    shown.set_metadata(&[(first.id, 5, 1, "Red".into())])?;
+    shown.select(Some(first.id));
+    edit_photo(&mut e, "a.RAF", 1.5);
+    assert!(e.flush(), "{}", e.core.messages.line());
+    assert_eq!(saved_exposure(&e, "a.RAF"), Some(1.5));
+    // So is the photo just copied.
+    edit_photo(&mut e, "IMG_1.RAF", 0.5);
+    assert!(e.flush(), "{}", e.core.messages.line());
+    // The user goes elsewhere in the Library, and stays there.
+    let shown = e.core.library.as_mut().unwrap();
+    shown.filters.previous_import = false;
+    shown.filter();
+    drop(release);
+    settle(&mut e);
+
+    let shown = e.core.library.as_ref().unwrap();
+    assert_eq!(shown.session.photos().len(), 4);
+    assert_eq!(shown.session.previous_import().len(), 3);
+    assert!(!shown.filters.previous_import, "the view was changed");
+    assert_eq!(shown.selected(), Some(first.id));
+    assert_eq!(
+        shown.session.generation(),
+        generation,
+        "nothing listed before was read again"
+    );
+    let first = photo_named(&e, "IMG_1.RAF");
+    assert_eq!((first.rating, first.flag, &*first.label), (5, 1, "Red"));
+    assert_eq!(saved_exposure(&e, "IMG_1.RAF"), Some(0.5));
+    assert!(let_go(&e));
+    // What was shown piece by piece is what the catalog holds.
+    let listed: Vec<_> = shown_ids(&e);
+    e.core.library.as_mut().unwrap().session.reload()?;
+    assert_eq!(listed, shown_ids(&e));
+    Ok(())
+}
+
+/// The photos listed, in order, each with its folder's count.
+fn shown_ids(e: &Editor) -> Vec<(crate::catalog::PhotoId, String, usize)> {
+    let session = &e.core.library.as_ref().unwrap().session;
+    let count = |p: &crate::catalog::Photo| {
+        let mut folders = session.folders().iter();
+        folders.find(|f| f.id == p.folder).unwrap().count
+    };
+    (session.photos().iter())
+        .map(|p| (p.id, p.captured.clone(), count(p)))
+        .collect()
+}
+
+/// What would change the folders and files an import counts on waits for it,
+/// and says so.
+#[test]
+fn folders_files_and_other_catalogs_wait_for_an_import() -> anyhow::Result<()> {
+    let (d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    let generation = |e: &Editor| e.core.library.as_ref().unwrap().session.generation();
+    let before = generation(&e);
+    let release = hold_import(&mut e, 1);
+    assert_ne!(
+        generation(&e),
+        before,
+        "a folder scanned before it would offer the copies as new photos"
+    );
+    assert!(!e.core.activity.begin_folder_change());
+    assert!(!e.core.activity.begin_file_change());
+    let catalog = e.core.library.as_ref().unwrap().session.catalog();
+    let location = catalog.location().clone();
+    let another = d.path().join("another.rawmakase");
+    crate::catalog::Catalog::create(&another)?;
+    let ctx = e.context.clone();
+    e.load_catalog(another, &ctx);
+    let line = e.core.messages.line().to_string();
+    assert!(line.contains("Wait for the import"), "{line}");
+    e.request_import();
+    let line = e.core.messages.line().to_string();
+    assert!(line.contains("Finish what is running"), "{line}");
+    assert!(e.file_ops.import_running() && !e.file_ops.import_open());
+    let library = e.core.library.as_ref().unwrap();
+    assert_eq!(library.session.catalog().location(), &location);
+    drop(release);
+    settle(&mut e);
+    assert!(let_go(&e) && e.core.activity.begin_folder_change());
+    Ok(())
+}
+
+/// Closing stops the import after the photo under way and waits for it. Close
+/// anyway doesn't wait, and saves the open photo's edit, made meanwhile.
+#[test]
+fn closing_during_an_import_waits_and_closing_anyway_saves_the_edit() -> anyhow::Result<()> {
+    use crate::app::shell::close::{PendingModal, QuitDecision};
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF", "IMG_4.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    let release = hold_import(&mut e, 1);
+    edit_photo(&mut e, "a.RAF", 2.);
+    assert!(e.closing_waits_for().is_some());
+    let decision = e.on_close_requested(Instant::now());
+    assert!(
+        matches!(decision, QuitDecision::Defer(PendingModal::PendingWork)),
+        "{decision:?}"
+    );
+    assert_eq!(saved_exposure(&e, "a.RAF"), None, "not closed yet");
+    e.core.close.request_close_anyway();
+    let decision = e.on_close_requested(Instant::now());
+    assert!(!matches!(decision, QuitDecision::Defer(_)), "{decision:?}");
+    assert_eq!(saved_exposure(&e, "a.RAF"), Some(2.));
+    drop(release);
+    settle(&mut e);
+    // It stopped after the photo it was at when asked.
+    let session = &e.core.library.as_ref().unwrap().session;
+    assert_eq!(session.previous_import().len(), 1);
+    assert!(let_go(&e));
+    Ok(())
+}
+
+/// The whole window while an import runs: the count and Stop in the top bar,
+/// and the photos copied so far in Previous Import.
+#[test]
+fn shots_of_an_import_under_way() {
+    use crate::app::ui::shots;
+    use eframe::egui;
+    if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (source, library) = (root.join("card"), root.join("library"));
+    let from = source.clone();
+    // Never sent to: the run waits for it after its second photo.
+    let (_release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    shots::shot_after(
+        "import-under-way",
+        egui::Vec2::new(1440., 900.),
+        move |e, ctx| {
+            let photos = jpeg_card(&root, &["home.JPG"]).unwrap();
+            let catalog = root.join("photos.rawmakase");
+            crate::catalog::Catalog::create(&catalog)
+                .unwrap()
+                .add_folder(&photos)
+                .unwrap();
+            e.set_library(crate::app::library::Library::load(&catalog, ctx.clone()).unwrap());
+            e.onboarding.visible = false;
+            std::fs::create_dir(&source).unwrap();
+            std::fs::create_dir(&library).unwrap();
+            for i in 0..3 {
+                image::RgbImage::from_pixel(96, 64, image::Rgb([90 + 40 * i, 120, 150]))
+                    .save(source.join(format!("L105151{i}.jpg")))
+                    .unwrap();
+            }
+            e.file_ops.import_hold = Some(Arc::new(move |decided| {
+                if decided == 2 {
+                    let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                }
+            }));
+            e.request_import();
+            e.import_source(&from);
+            e.file_ops.import_destination(&library);
+        },
+        |e, ctx| {
+            let ctx = ctx.clone();
+            e.events(&ctx);
+            egui::Area::new(egui::Id::new("shot-window"))
+                .order(egui::Order::Background)
+                .fixed_pos(egui::Pos2::ZERO)
+                .show(&ctx, |ui| {
+                    ui.set_min_size(ctx.content_rect().size());
+                    e.draw(ui);
+                });
+        },
+        |harness| {
+            let until = Instant::now() + Duration::from_secs(15);
+            loop {
+                harness.run_steps(1);
+                let e = harness.state_mut().as_mut().unwrap();
+                if e.file_ops.import_open() && e.file_ops.import_plan().is_some() {
+                    e.press_import();
+                }
+                let library = e.core.library.as_ref().unwrap();
+                if library.session.photos().len() == 3 {
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "the import never began: {} photos, {:?}, open {}, {}",
+                    library.session.photos().len(),
+                    e.import_progress(),
+                    e.file_ops.import_open(),
+                    e.core.messages.line()
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // Their thumbnails.
+            for _ in 0..20 {
+                harness.run_steps(1);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        },
+    );
+}
+
+/// Behind other windows, where nothing is drawn, the foreground is let go as
+/// well once the import copies, so the open edit goes on being saved.
+#[test]
+fn an_import_lets_the_foreground_go_behind_other_windows() -> anyhow::Result<()> {
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    e.file_ops.import_hold = Some(Arc::new(move |decided| {
+        if decided == 1 {
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(20));
+        }
+    }));
+    e.press_import();
+    let until = Instant::now() + Duration::from_secs(10);
+    let ctx = e.context.clone();
+    while !e.core.activity.is_importing() && Instant::now() < until {
+        e.background(&ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(e.core.activity.is_importing() && !e.core.activity.is_busy());
+    drop(release);
+    settle(&mut e);
+    assert!(let_go(&e));
+    Ok(())
+}
+
+/// Undo in Previous Import goes back to the photo, with the photos that came
+/// since still there; and where the selected photo stood on screen is kept as
+/// earlier ones arrive.
+#[test]
+fn undo_during_an_import_keeps_the_photos_that_came_since() -> anyhow::Result<()> {
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    let release = hold_import(&mut e, 1);
+    let place = e.core.library.as_ref().unwrap().place();
+    assert_eq!(place.filters.members.len(), 1);
+    drop(release);
+    settle(&mut e);
+    let shown = e.core.library.as_mut().unwrap();
+    shown.go_to_place(&place);
+    assert_eq!(shown.filters.members.len(), 2);
+    Ok(())
+}
+
+/// An edit that can't be saved keeps the window open on Close anyway. Once it
+/// is saved after all the window closes; or it is given up. The import still
+/// runs either way.
+#[test]
+fn an_edit_not_saved_on_close_anyway_is_saved_later_or_given_up() -> anyhow::Result<()> {
+    close_anyway_unsaved(true)?;
+    close_anyway_unsaved(false)
+}
+
+fn close_anyway_unsaved(given_up: bool) -> anyhow::Result<()> {
+    use crate::app::shell::close::QuitDecision;
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    let release = hold_import(&mut e, 1);
+    edit_photo(&mut e, "a.RAF", 2.);
+    let catalog = e.core.library.as_ref().unwrap().session.catalog();
+    // Of the catalog, not of this connection: closing saves on another.
+    catalog.db_for_tests().execute_batch(
+        "CREATE TRIGGER fail_save BEFORE UPDATE OF recipe ON photos
+         BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
+    )?;
+    e.core.close.request_close_anyway();
+    let decision = e.on_close_requested(Instant::now());
+    assert!(matches!(decision, QuitDecision::Defer(_)), "{decision:?}");
+    assert_eq!(e.poll_quit_decision(), None, "not saved yet");
+    if given_up {
+        e.close_without_saving_from_pending_work();
+    } else {
+        let catalog = e.core.library.as_ref().unwrap().session.catalog();
+        catalog
+            .db_for_tests()
+            .execute_batch("DROP TRIGGER fail_save")?;
+        assert!(e.flush());
+        assert_eq!(e.poll_quit_decision(), Some(QuitDecision::ExitNow));
+    }
+    let decision = e.on_close_requested(Instant::now());
+    assert_eq!(decision, QuitDecision::Allow);
+    let saved = (!given_up).then_some(2.);
+    assert_eq!(saved_exposure(&e, "a.RAF"), saved);
+    assert!(e.file_ops.import_running());
+    drop(release);
+    Ok(())
+}
+
+/// Close anyway, its save failed, still closes the window when the import ends
+/// before the save has gone through.
+#[test]
+fn close_anyway_closes_once_the_edit_is_saved_also_after_the_import() -> anyhow::Result<()> {
+    use crate::app::shell::close::QuitDecision;
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    let release = hold_import(&mut e, 1);
+    let run = import_run(&e);
+    edit_photo(&mut e, "a.RAF", 2.);
+    let catalog = e.core.library.as_ref().unwrap().session.catalog();
+    let db = catalog.db_for_tests();
+    db.execute_batch(
+        "CREATE TRIGGER fail_save BEFORE UPDATE OF recipe ON photos
+         BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
+    )?;
+    e.core.close.request_close_anyway();
+    let decision = e.on_close_requested(Instant::now());
+    assert!(matches!(decision, QuitDecision::Defer(_)), "{decision:?}");
+    // No frame sees the save go through while the import still runs.
+    e.import_done(run, Err("the card is gone".into()));
+    assert!(let_go(&e));
+    let catalog = e.core.library.as_ref().unwrap().session.catalog();
+    catalog
+        .db_for_tests()
+        .execute_batch("DROP TRIGGER fail_save")?;
+    assert_eq!(e.poll_quit_decision(), Some(QuitDecision::ExitNow));
+    let decision = e.on_close_requested(Instant::now());
+    assert_eq!(decision, QuitDecision::Allow);
+    assert_eq!(saved_exposure(&e, "a.RAF"), Some(2.));
+    drop(release);
+    Ok(())
+}
+
+/// What is being typed stays when the catalog is read again whole after an
+/// import and it can't be saved just then, whether the catalog can be read or
+/// not.
+#[test]
+fn typing_that_cant_be_saved_outlasts_an_import_that_fails() -> anyhow::Result<()> {
+    typing_outlasts_a_failed_import(true)?;
+    typing_outlasts_a_failed_import(false)
+}
+
+fn typing_outlasts_a_failed_import(readable: bool) -> anyhow::Result<()> {
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    let release = hold_import(&mut e, 1);
+    let run = import_run(&e);
+    let photo = photo_named(&e, "a.RAF").id;
+    let mut shown = e.library_host().unwrap();
+    shown.filters.previous_import = false;
+    shown.filter();
+    shown.select(Some(photo));
+    let copy = shown.create_virtual_copy(photo)?.value;
+    shown.select(Some(photo));
+    shown.type_note_for_tests("Ask Anna");
+    shown.type_copy_name_for_tests(copy, "Warm");
+    let read_only = |e: &Editor, on: &str| {
+        let catalog = e.core.library.as_ref().unwrap().session.catalog();
+        let db = catalog.db_for_tests();
+        db.execute_batch(&format!("PRAGMA query_only={on}"))
+    };
+    let rename = |e: &Editor, from: &str, to: &str| {
+        let catalog = e.core.library.as_ref().unwrap().session.catalog();
+        let db = catalog.db_for_tests();
+        db.execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+    };
+    // The worker's connection is done with the catalog: only this one is left.
+    drop(release);
+    let done = Instant::now() + Duration::from_secs(10);
+    while e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .photos()?
+        .len()
+        < 4
+    {
+        assert!(Instant::now() < done, "the import never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !readable {
+        rename(&e, "photos", "photos_away")?;
+    }
+    read_only(&e, "ON")?;
+    e.import_done(run, Err("the card is gone".into()));
+    for _ in 0..3 {
+        frame(&mut e, Vec::new());
+    }
+    assert!(e.library_host_ref().unwrap().has_drafts());
+    read_only(&e, "OFF")?;
+    if !readable {
+        rename(&e, "photos_away", "photos")?;
+    }
+    assert!(e.commit_library_drafts());
+    let catalog = e.core.library.as_ref().unwrap().session.catalog();
+    assert_eq!(catalog.notes_of(&[photo])?[&photo], "Ask Anna");
+    let photos = catalog.photos()?;
+    let copy = photos.iter().find(|p| p.id == copy).unwrap();
+    assert_eq!(copy.copy_name, "Warm");
+    Ok(())
+}
+
+/// The user who left Previous Import during an import isn't taken back there
+/// when what it added can't be read.
+#[test]
+fn an_import_whose_result_cant_be_read_leaves_the_view() -> anyhow::Result<()> {
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    let release = hold_import(&mut e, 1);
+    let run = import_run(&e);
+    let mut shown = e.library_host().unwrap();
+    assert!(shown.filters.previous_import);
+    shown.filters.previous_import = false;
+    shown.filter();
+    // Any batch: its result is never read.
+    let photo = photo_named(&e, "a.RAF").id;
+    let catalog = e.core.library.as_ref().unwrap().session.catalog();
+    let plan = file_ops::plan(
+        catalog,
+        FileOp::RemoveFromCatalog {
+            photos: vec![photo],
+        },
+    )?;
+    let unread = ImportOutcome::Unread {
+        batch: plan.batch().clone(),
+        error: "disk I/O error".into(),
+    };
+    e.import_done(run, Ok(unread));
+    let shown = e.core.library.as_ref().unwrap();
+    assert!(!shown.filters.previous_import);
+    assert!(let_go(&e));
+    drop(release);
+    Ok(())
+}
+
+/// The run under way.
+fn import_run(e: &Editor) -> u64 {
+    e.file_ops.import_run().expect("no import runs")
+}
+
+/// The photos of an import cut short are listed once recovery finishes it.
+#[test]
+fn photos_recovery_imports_are_listed() -> anyhow::Result<()> {
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    // The worker dies once the first photo is in, the second journalled.
+    e.file_ops.import_hold = Some(Arc::new(|decided| assert_ne!(decided, 1, "cut short")));
+    e.press_import();
+    settle(&mut e);
+    assert!(let_go(&e));
+    let names = |e: &Editor| {
+        let photos = e.core.library.as_ref().unwrap().session.photos();
+        let mut names: Vec<_> = photos.iter().map(|p| p.filename.clone()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&e), ["IMG_1.RAF", "a.RAF"]);
+    let catalog = e.core.library.as_ref().unwrap().session.catalog();
+    let location = catalog.location().clone();
+    e.recover_files_later(location);
+    let both = ["IMG_1.RAF", "IMG_2.RAF", "a.RAF"];
+    assert!(
+        frames_until(&mut e, |e| names(e) == both),
+        "{:?}, {}",
+        names(&e),
+        e.core.messages.line()
+    );
     Ok(())
 }

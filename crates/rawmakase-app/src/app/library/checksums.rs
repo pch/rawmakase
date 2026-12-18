@@ -5,7 +5,7 @@ use super::core::LibraryCore;
 
 impl LibraryCore {
     pub fn start_checksums(&mut self) {
-        if self.reads_suspended {
+        if self.background_held {
             return;
         }
         let availability = &self.availability;

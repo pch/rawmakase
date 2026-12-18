@@ -98,6 +98,7 @@ impl LibraryCore {
     /// catalog now is after each one made. When one fails, says how many were
     /// made before it: those stay.
     fn make_copies(&mut self, photos: &[PhotoId]) -> Result<Vec<PhotoId>> {
+        let before = self.listed_paths();
         let mut copies = Vec::new();
         let mut failed = None;
         for photo in photos {
@@ -116,6 +117,7 @@ impl LibraryCore {
             }
         }
         if !copies.is_empty() {
+            self.mark_gained_available(&before);
             self.reloaded();
         }
         match failed {

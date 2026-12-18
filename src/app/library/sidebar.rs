@@ -32,7 +32,7 @@ struct Drive {
 /// generation, which every full read changes, and the sizes of the lists the
 /// edits made without one change (collection members, a removal whose read
 /// failed, the Quick Collection made).
-type ListsKey = (u64, usize, usize, usize, usize);
+type ListsKey = (u64, usize, usize, usize, usize, usize);
 
 /// Filter Folders' text field.
 pub(super) fn folder_filter_id() -> egui::Id {
@@ -85,6 +85,7 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
             .sum();
         (
             self.session.generation(),
+            self.session.photos().len(),
             self.session.folders().len(),
             self.session.roots().len(),
             self.session.collections().len(),

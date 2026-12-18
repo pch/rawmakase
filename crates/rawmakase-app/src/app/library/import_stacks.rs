@@ -24,7 +24,7 @@ impl LibraryCore {
         &mut self,
         read: fn(&std::path::Path) -> Option<crate::exif::Sequence>,
     ) {
-        if self.reads_suspended {
+        if self.background_held {
             return;
         }
         let availability = &self.availability;
@@ -48,7 +48,7 @@ impl LibraryCore {
     /// background reads are suspended; read under another structural
     /// generation, reads again.
     pub fn make_import_stacks(&mut self) {
-        if self.import_bursts.is_none() || self.reads_suspended || self.auto_stack_modal_open {
+        if self.import_bursts.is_none() || self.background_held || self.auto_stack_modal_open {
             return;
         }
         let Some(read) = self.import_bursts.take() else {

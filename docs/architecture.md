@@ -446,7 +446,9 @@ metadata field being typed ([shutdown](shutdown.md#where-the-code-stands)). One 
   generation and cancel flag reject stale results. Catalog dialogs, opening and
   import, folder changes, batch edits and file operations hold
   `app::activity::Activity`, which allows one foreground operation at a time and
-  keeps the busy state; how each of those checks that its result still applies is
+  keeps the busy state; Import Photos holds it until it begins to copy, then runs beside them, and while it does
+  `Activity` refuses folder changes and file operations, and
+  `Editor::ready_for_catalog` any change of catalog; how each of those checks that its result still applies is
   its own (a catalog location, the catalog session's structural generation).
 - **Latest-only workers** (`app::worker::Latest`): the Develop loader, its full-size
   stage and prefetch, the renderer (with lanes for the edit, Before and the reference), Reference

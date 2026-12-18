@@ -200,7 +200,7 @@ impl Editor {
                 .warn("Wait for Sync Settings to finish before updating");
             return;
         }
-        if self.core.activity.is_changing_files() {
+        if self.core.activity.is_changing_files() || self.core.activity.is_importing() {
             self.core
                 .messages
                 .warn("Wait for the file operation to finish before updating");

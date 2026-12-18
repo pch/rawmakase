@@ -119,15 +119,27 @@ pub fn create_file(path: &Path) -> Result<File, FsError> {
     Ok(OpenOptions::new().write(true).create_new(true).open(path)?)
 }
 
+/// What [`copy_into`] is at with a chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyStep {
+    /// It is about to be read.
+    Reading,
+    /// It was read, or the read ended or failed, and nothing is written yet.
+    Read,
+    /// It was written, this many bytes in all.
+    Written(u64),
+}
+
 /// Copies every byte of `from` into `to`, the handle [`create_file`] made
 /// a file through, which must still be empty: `COPY_CHUNK` bytes at a
-/// time, asking `go_on`, with how many bytes are written so far, after
-/// each chunk. Returns the SHA-256 of the bytes read from `from`. Neither
+/// time, telling `go_on` each [`CopyStep`]. Its answer counts once a chunk is
+/// written: whether to copy the next. The others are for telling a source
+/// that doesn't answer from a slow destination. Returns the SHA-256 of the bytes read from `from`. Neither
 /// syncs nor sets times; nothing is made, truncated or replaced here.
 pub fn copy_into(
     from: &Path,
     to: &mut File,
-    go_on: &mut dyn FnMut(u64) -> bool,
+    go_on: &mut dyn FnMut(CopyStep) -> bool,
 ) -> Result<ContentHash, CopyError> {
     let mut source = File::open(from)?;
     if to.metadata()?.len() != 0 {
@@ -137,7 +149,10 @@ pub fn copy_into(
     let mut buffer = vec![0u8; COPY_CHUNK];
     let mut written = 0u64;
     loop {
-        let read = match source.read(&mut buffer) {
+        go_on(CopyStep::Reading);
+        let read = source.read(&mut buffer);
+        go_on(CopyStep::Read);
+        let read = match read {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -146,7 +161,7 @@ pub fn copy_into(
         sha.update(&buffer[..read]);
         to.write_all(&buffer[..read])?;
         written += read as u64;
-        if !go_on(written) {
+        if !go_on(CopyStep::Written(written)) {
             return Err(CopyError::Stopped);
         }
     }

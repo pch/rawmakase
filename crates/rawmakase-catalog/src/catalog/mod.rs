@@ -225,7 +225,21 @@ impl Catalog {
         locations::prepare(&mut self.db, &self.opener.computer)?;
         photo_uuids::prepare(&mut self.db)
     }
+    /// Every photo, in capture order.
     pub fn photos(&self) -> Result<Vec<Photo>> {
+        self.photos_among(None)
+    }
+    /// Those of `ids` the catalog has, each once, as [`Self::photos`] gives
+    /// them, in no particular order: for a few photos just added, where reading every
+    /// photo of a large catalog again would hold up whoever shows it.
+    pub fn photos_of(&self, ids: &[PhotoId]) -> Result<Vec<Photo>> {
+        let mut asked = std::collections::HashSet::new();
+        let ids: Vec<PhotoId> = (ids.iter().copied())
+            .filter(|id| asked.insert(*id))
+            .collect();
+        self.photos_among(Some(&ids))
+    }
+    fn photos_among(&self, ids: Option<&[PhotoId]>) -> Result<Vec<Photo>> {
         row! {
             struct PhotoRow {
                 id: PhotoId,
@@ -247,27 +261,60 @@ impl Catalog {
                 keyword: i64,
             }
         }
+        let rows: Vec<PhotoRow> = match ids {
+            None => self.db.read(
+                sql!(
+                    "SELECT p.id,p.folder,p.filename,p.captured,p.rating,p.flag,p.label,p.format,p.copy_name,p.master_id,length(COALESCE(p.lightroom_develop,''))>0
+                     FROM photos p
+                     ORDER BY p.captured,p.filename,p.id"
+                ),
+                &[],
+            )?,
+            Some(ids) => {
+                let mut rows = Vec::with_capacity(ids.len());
+                for id in ids {
+                    rows.extend(self.db.read_optional::<PhotoRow>(
+                        sql!(
+                            "SELECT p.id,p.folder,p.filename,p.captured,p.rating,p.flag,p.label,p.format,p.copy_name,p.master_id,length(COALESCE(p.lightroom_develop,''))>0
+                             FROM photos p WHERE p.id=?"
+                        ),
+                        &[id],
+                    )?);
+                }
+                rows
+            }
+        };
+        // Read after the photos: an import adds photos, with their folders, on
+        // its own connection meanwhile, and one listed here has its folder
+        // there by now.
         let mappings = self.folders()?;
         let stacks = self.stack_places()?;
         let paths: std::collections::HashMap<_, _> =
             mappings.into_iter().map(|f| (f.id, f.path)).collect();
-        let rows: Vec<PhotoRow> = self.db.read(
-            sql!(
-                "SELECT p.id,p.folder,p.filename,p.captured,p.rating,p.flag,p.label,p.format,p.copy_name,p.master_id,length(COALESCE(p.lightroom_develop,''))>0
-                 FROM photos p
-                 ORDER BY p.captured,p.filename,p.id"
-            ),
-            &[],
-        )?;
         let mut keywords: std::collections::HashMap<PhotoId, Vec<i64>> =
             std::collections::HashMap::new();
-        let tags: Vec<KeywordRow> = self.db.read(
-            sql!(
-                "SELECT pk.photo, pk.keyword FROM photo_keywords pk JOIN keywords k ON k.id=pk.keyword
-                 WHERE k.name<>'' ORDER BY pk.photo, k.id"
-            ),
-            &[],
-        )?;
+        let tags: Vec<KeywordRow> = match ids {
+            None => self.db.read(
+                sql!(
+                    "SELECT pk.photo, pk.keyword FROM photo_keywords pk JOIN keywords k ON k.id=pk.keyword
+                     WHERE k.name<>'' ORDER BY pk.photo, k.id"
+                ),
+                &[],
+            )?,
+            Some(ids) => {
+                let mut tags = Vec::new();
+                for id in ids {
+                    tags.extend(self.db.read::<KeywordRow>(
+                        sql!(
+                            "SELECT pk.photo, pk.keyword FROM photo_keywords pk JOIN keywords k ON k.id=pk.keyword
+                             WHERE k.name<>'' AND pk.photo=? ORDER BY k.id"
+                        ),
+                        &[id],
+                    )?);
+                }
+                tags
+            }
+        };
         for k in tags {
             keywords.entry(k.photo).or_default().push(k.keyword);
         }

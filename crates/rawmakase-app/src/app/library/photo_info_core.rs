@@ -37,7 +37,7 @@ impl LibraryCore {
     }
     /// Reads the info of the photos that have none, unless already reading.
     pub fn start_photo_info(&mut self) {
-        if self.reads_suspended {
+        if self.background_held {
             return;
         }
         let availability = &self.availability;

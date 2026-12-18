@@ -967,7 +967,10 @@ fn side_by_side<T: Send, R: Send>(
 }
 
 /// [`Catalog::fill_capture_times`] in `w`'s transaction.
-fn fill_capture_times(w: &mut Write<'_>, times: &[(PhotoId, String)]) -> Result<()> {
+pub(in crate::catalog) fn fill_capture_times(
+    w: &mut Write<'_>,
+    times: &[(PhotoId, String)],
+) -> Result<()> {
     // Two statements, each on an index, rather than one OR that scans.
     for (id, captured) in times {
         w.execute(
@@ -1096,6 +1099,9 @@ pub(in crate::catalog) struct ImportFacts {
     /// The EXIF capture time once read (`Some(None)`: the file has none);
     /// `None` leaves it to the background read of capture times.
     pub(in crate::catalog) exif_captured: Option<Option<String>>,
+    /// The file is still to be read in the background, though its capture
+    /// time is known: for the camera's GPS, which that read gives too.
+    pub(in crate::catalog) read_again: bool,
 }
 impl ImportFacts {
     /// Those Add Folder and Synchronize know of the file at `file`: its
@@ -1109,13 +1115,14 @@ impl ImportFacts {
                 .into_owned(),
             size: std::fs::metadata(file).ok().map(|m| m.len()),
             exif_captured: None,
+            read_again: false,
         }
     }
     /// Records them for new photo `photo`, in `w`'s transaction.
     pub(in crate::catalog) fn insert(&self, w: &mut Write<'_>, photo: PhotoId) -> Result<()> {
         let size = self.size.map(|s| s as i64);
         let (read, captured) = match &self.exif_captured {
-            Some(captured) => (1i64, captured.as_deref()),
+            Some(captured) => (i64::from(!self.read_again), captured.as_deref()),
             None => (0, None),
         };
         w.execute(

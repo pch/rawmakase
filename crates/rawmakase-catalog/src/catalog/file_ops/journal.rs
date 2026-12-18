@@ -994,6 +994,30 @@ pub(super) fn of_batch(db: &impl Reads, batch: &str) -> Result<Vec<Item>> {
     rows.into_iter().map(|row| read(db, row)).collect()
 }
 
+/// The items of run `batch` of `kind`, in order.
+pub(super) fn of_batch_kind(db: &impl Reads, batch: &str, kind: Kind) -> Result<Vec<Item>> {
+    let rows: Vec<ItemRow> = db.read(
+        sql!(
+            "SELECT id, batch, computer, kind, state, preconditions, error FROM file_operations
+             WHERE batch=? AND kind=? ORDER BY id"
+        ),
+        &[&batch, &kind.as_str()],
+    )?;
+    rows.into_iter().map(|row| read(db, row)).collect()
+}
+
+/// The last item of run `batch` of `kind`.
+pub(super) fn of_batch_last(db: &impl Reads, batch: &str, kind: Kind) -> Result<Option<Item>> {
+    let row: Option<ItemRow> = db.read_optional(
+        sql!(
+            "SELECT id, batch, computer, kind, state, preconditions, error FROM file_operations
+             WHERE batch=? AND kind=? ORDER BY id DESC LIMIT 1"
+        ),
+        &[&batch, &kind.as_str()],
+    )?;
+    row.map(|row| read(db, row)).transpose()
+}
+
 /// Every item of `computer` still to be decided, oldest first.
 pub(super) fn unresolved(db: &impl Reads, computer: &str) -> Result<Vec<Item>> {
     let rows: Vec<ItemRow> = db.read(

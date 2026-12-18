@@ -177,9 +177,13 @@ pub struct LibraryCore {
     /// None before the first check.
     pub attached: Option<HashSet<crate::platform::volume::Volume>>,
     pub messages: crate::app::shell::messages_state::Messages,
-    /// Background reads are held off while a file operation holds the
-    /// catalog: nothing starts them until it lets go.
+    /// Preview reads, and those below, are held off while a file operation
+    /// holds the catalog: nothing starts them until it lets go.
     pub reads_suspended: bool,
+    /// The background reads, the sidecar writer and Read Metadata are held off
+    /// for as long, also once previews are read again
+    /// ([`Self::resume_preview_reads`]).
+    pub(crate) background_held: bool,
     /// The offline RAW in the Loupe and its stored preview's identity, as the
     /// editor works it out.
     pub loupe_stored: Option<(PhotoId, String)>,
@@ -333,6 +337,7 @@ impl LibraryCore {
             outbox: Default::default(),
             messages: Default::default(),
             reads_suspended: false,
+            background_held: false,
             loupe_stored: None,
             refusal_probe: refusal::RefusalProbe::new(waker.clone()),
             editable_previews_revision: 0,
@@ -650,7 +655,7 @@ impl LibraryCore {
         *self.filter_usage_counts_cache.borrow_mut() = None;
         self.ui_signals.gpu_prune_previews = true;
         self.ui_signals.gpu_prune_screen = true;
-        let reread = self.reload();
+        let reread = self.reload_after_added();
         match &reread {
             // Moved and added photos are looked for where they are now.
             Ok(()) => {
@@ -676,6 +681,35 @@ impl LibraryCore {
             }
         }
         reread
+    }
+    pub(super) fn listed_paths(&self) -> HashSet<PathBuf> {
+        self.session
+            .photos()
+            .iter()
+            .map(|p| p.path.clone())
+            .collect()
+    }
+    /// Marks every path the catalog gained since `before` as online, without
+    /// changing the availability of paths that were already listed (such as an
+    /// offline master when a virtual copy is made of it).
+    pub(super) fn mark_gained_available(&mut self, before: &HashSet<PathBuf>) {
+        let gained: Vec<PathBuf> = (self.session.photos().iter())
+            .filter(|p| !before.contains(&p.path))
+            .map(|p| p.path.clone())
+            .collect();
+        if !gained.is_empty() {
+            self.availability.added(gained);
+        }
+    }
+    /// [`Self::reload`] after a change that may have added photos: those the
+    /// catalog gained are online, as they were just added, while a check of
+    /// what is under way runs.
+    pub fn reload_after_added(&mut self) -> Result<()> {
+        let before = self.listed_paths();
+        self.session.reload()?;
+        self.mark_gained_available(&before);
+        self.reloaded();
+        Ok(())
     }
     /// Reads the catalog again into the lists shown.
     pub fn reload(&mut self) -> Result<()> {
@@ -718,6 +752,41 @@ impl LibraryCore {
         self.refusal_probe.clear(self.editable_previews_revision);
         self.people_photos_changed();
         self.filter();
+    }
+    /// Shows `added`, photos an import just added, beside those shown: what the
+    /// user is looking at, typing or has selected stays as it is, which
+    /// [`Self::reload`] doesn't see to.
+    pub fn photos_added(&mut self, added: &[PhotoId]) -> Result<()> {
+        let mut listed = Ok(());
+        self.resort_in_place(|library| listed = library.list_added(added));
+        listed
+    }
+    /// [`Self::photos_added`], before the view is filtered again.
+    fn list_added(&mut self, added: &[PhotoId]) -> Result<()> {
+        // Those listed already keep what the online check found of them.
+        let new: Vec<PhotoId> = (added.iter().copied())
+            .filter(|id| self.photo(*id).is_none())
+            .collect();
+        self.session.add_photos(added)?;
+        let paths = (new.iter())
+            .filter_map(|id| self.photo(*id).map(|p| p.path.clone()))
+            .collect();
+        self.availability.added(paths);
+        *self.filter_usage_counts_cache.borrow_mut() = None;
+        self.forget_facets();
+        self.sort_keys = None;
+        if self.filters.previous_import {
+            self.filters.members = self.session.previous_import().clone();
+        }
+        // A smart collection may take them in.
+        if let Some(id) = self.filters.collection {
+            self.filters.members = self.source_members(id);
+        }
+        if let Some(scope) = self.current_scope(&self.selected_folders) {
+            self.filters.folder_scope = Some(scope);
+        }
+        self.people_photos_changed();
+        Ok(())
     }
     /// Waits for the online check, for callers that report on it.
     #[cfg(any(test, feature = "test-support"))]
@@ -1337,6 +1406,10 @@ impl LibraryCore {
         if let Some(scope) = self.current_scope(&place.folders) {
             self.filters.folder_scope = Some(scope);
         }
+        // An import may have added photos since.
+        if self.filters.previous_import {
+            self.filters.members = self.session.previous_import().clone();
+        }
         if let Some(id) = self.filters.collection {
             // Deleted since: All Photographs, as when it is deleted.
             if self.session.collections().iter().any(|c| c.id == id) {
@@ -1704,6 +1777,8 @@ impl LibraryCore {
     /// and nothing starts them again until [`Self::resume_background_reads`].
     pub fn suspend_background_reads(&mut self) {
         self.reads_suspended = true;
+        self.background_held = true;
+        self.session.hold_smart(true);
         self.sidecar_writer.set_paused(true);
         self.cancel_reread();
         self.stop_background_reads();
@@ -1721,6 +1796,8 @@ impl LibraryCore {
     /// capture times, photo info and checksums, for what is still missing.
     pub fn resume_background_reads(&mut self) {
         self.reads_suspended = false;
+        self.background_held = false;
+        self.session.hold_smart(false);
         self.sidecar_writer.set_paused(false);
         if self.session.sidecar_settings().auto_write {
             self.sidecar_writer.nudge_auto();
@@ -1731,6 +1808,24 @@ impl LibraryCore {
         self.start_import_stacks();
         self.start_checksums();
     }
+    /// [`Self::wait_for_availability`] with every read held, so that the check
+    /// settling starts no background reader that a test's file changes race.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn wait_for_availability_held(&mut self) {
+        (self.reads_suspended, self.background_held) = (true, true);
+        self.wait_for_availability();
+        (self.reads_suspended, self.background_held) = (false, false);
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn background_held_for_tests(&self) -> bool {
+        self.background_held
+    }
+    /// Previews are read again while the rest stays held: an import that has
+    /// begun to copy only adds files, which no preview read can get in the way
+    /// of, and its photos are culled meanwhile.
+    pub fn resume_preview_reads(&mut self) {
+        self.reads_suspended = false;
+    }
     /// Shared pause gate for `file_ops` and Read Metadata from Files to wait
     /// off the UI thread for any in-flight sidecar write to finish.
     pub fn sidecar_pause_gate(&self) -> std::sync::Arc<sidecar_writer::PauseGate> {
@@ -1739,6 +1834,12 @@ impl LibraryCore {
     /// Manually writes all catalog-owned metadata of the masters among `ids` to
     /// their XMP sidecars (Cmd+S / Ctrl+S or thumbnail menu).
     pub fn save_metadata_to_files(&mut self, ids: &[PhotoId]) {
+        // The writer is paused for as long, and would show a save standing still.
+        if self.background_held {
+            self.messages
+                .warn("Metadata can be saved to files once the import has finished");
+            return;
+        }
         let wanted: HashSet<PhotoId> = ids.iter().copied().collect();
         let masters: Vec<PhotoId> = self
             .session
@@ -1876,10 +1977,11 @@ impl LibraryCore {
     /// Creates a virtual copy of `id` and selects it. Made while a
     /// collection is shown, the copy joins it, as in Lightroom.
     pub fn create_virtual_copy(&mut self, id: PhotoId) -> Result<Committed<PhotoId>> {
+        let before = self.listed_paths();
         let made = self
             .session
             .create_virtual_copy(id, self.filters.collection)?;
-        if self.listed_after(&made.listed, "Copy made") {
+        if self.listed_after(&made.listed, &before, "Copy made") {
             self.show(made.value);
             if let Some(p) = self.photo(made.value) {
                 self.messages
@@ -1892,6 +1994,7 @@ impl LibraryCore {
         // What the background reads read of the masters before is dropped; read
         // again after.
         self.stop_background_reads();
+        let before = self.listed_paths();
         let made = match self.session.set_copy_as_master(id) {
             Ok(made) => made,
             Err(e) => {
@@ -1900,7 +2003,7 @@ impl LibraryCore {
             }
         };
         self.people_master_changed();
-        if self.listed_after(&made.listed, "Master changed") {
+        if self.listed_after(&made.listed, &before, "Master changed") {
             self.show(id);
             if let Some(p) = self.photo(id) {
                 self.messages
@@ -1913,9 +2016,10 @@ impl LibraryCore {
     /// Brings what is shown in step after a change to the catalog, and says
     /// so when the catalog could not be read again after `done`. Returns
     /// whether it was.
-    fn listed_after(&mut self, listed: &Result<()>, done: &str) -> bool {
+    fn listed_after(&mut self, listed: &Result<()>, before: &HashSet<PathBuf>, done: &str) -> bool {
         match listed {
             Ok(()) => {
+                self.mark_gained_available(before);
                 self.reloaded();
                 true
             }
@@ -1930,6 +2034,7 @@ impl LibraryCore {
     /// Removes root `root`, named `name`, which has no folder left in the
     /// catalog; its folder stays on disk.
     pub fn remove_empty_root(&mut self, root: crate::catalog::RootId, name: &str) -> Result<()> {
+        let before = self.listed_paths();
         let removed = self.session.remove_empty_root(root)?;
         let key = format!("root:{root}");
         if self
@@ -1941,7 +2046,7 @@ impl LibraryCore {
             self.selected_folders.clear();
             self.filters.folder_scope = None;
         }
-        if self.listed_after(&removed.listed, "Root removed") {
+        if self.listed_after(&removed.listed, &before, "Root removed") {
             match removed.value {
                 true => self.messages.done(format!(
                     "Removed {name} from the catalog. Its folder is still on disk."
@@ -1990,6 +2095,7 @@ impl LibraryCore {
             .filter_map(|key| self.folder_ids(key, true))
             .flatten()
             .any(|f| folders.contains(&f));
+        let before = self.listed_paths();
         let ids: Vec<FolderId> = folders.iter().copied().collect();
         let removed = match self.session.remove_folders(&ids, exported) {
             Ok(removed) => removed,
@@ -2008,7 +2114,7 @@ impl LibraryCore {
             self.filter_badges_cache.borrow_mut().1.remove(id);
         }
         *self.filter_usage_counts_cache.borrow_mut() = None;
-        if self.listed_after(&removed.listed, "Folder removed") {
+        if self.listed_after(&removed.listed, &before, "Folder removed") {
             let n = removed.value.len();
             self.messages.done(format!(
                 "Removed {name} and its {n} photo{} from the catalog. The files are still on disk.",
@@ -2043,6 +2149,7 @@ impl LibraryCore {
         // What the background reads read before may hold the id: dropped, and read
         // again after.
         self.stop_background_reads();
+        let before = self.listed_paths();
         let removed = match self.session.remove_virtual_copy(id) {
             Ok(removed) => removed,
             Err(e) => {
@@ -2052,7 +2159,7 @@ impl LibraryCore {
         };
         self.selection.forget_photo(id);
         let master = photo.as_ref().and_then(|p| p.master);
-        if self.listed_after(&removed.listed, "Copy removed") {
+        if self.listed_after(&removed.listed, &before, "Copy removed") {
             if let Some(master) = master {
                 self.show(master);
             }

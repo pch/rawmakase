@@ -155,8 +155,20 @@ impl Editor {
             .join("Photos.rawmakase")
     }
     /// Whether no work in progress stops a catalog change and the open edit
-    /// is saved; it is saved only when nothing is in progress.
+    /// is saved; it is saved only when nothing is in progress. While photos are
+    /// imported none is possible, which this says.
     pub(in crate::app) fn ready_for_catalog(&mut self) -> bool {
+        if self.core.activity.is_importing() {
+            self.core
+                .messages
+                .warn("Wait for the import to finish, or stop it, first");
+            return false;
+        }
+        self.ready_to_leave_photo()
+    }
+    /// Whether no work in progress stops leaving the open photo and its edit is
+    /// saved; an import doesn't stop it.
+    fn ready_to_leave_photo(&mut self) -> bool {
         !self.core.activity.is_busy() && self.flush()
     }
     pub(in crate::app) fn load_catalog(&mut self, path: PathBuf, ctx: &egui::Context) {
@@ -676,6 +688,9 @@ impl Editor {
                 folders.push(folder);
             }
         }
+        if self.core.activity.is_importing() && !self.ready_for_catalog() {
+            return;
+        }
         self.core.module = Module::Library;
         let Some(current) = self
             .core
@@ -779,9 +794,13 @@ impl Editor {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        self.core.module = Module::Library;
         let is_folder = path.is_dir();
-        if !is_folder && let Some(id) = self.catalog_photo_at(&path) {
+        let listed = (!is_folder).then(|| self.catalog_photo_at(&path)).flatten();
+        if listed.is_none() && self.core.activity.is_importing() && !self.ready_for_catalog() {
+            return;
+        }
+        self.core.module = Module::Library;
+        if let Some(id) = listed {
             self.develop_catalog_photo(id);
             return;
         }
@@ -953,7 +972,7 @@ impl Editor {
             self.core.module = Module::Develop;
             return;
         }
-        if !self.ready_for_catalog() {
+        if !self.ready_to_leave_photo() {
             return;
         }
         let rollback_target = if self.core.module == Module::Library {
@@ -1387,7 +1406,7 @@ impl Editor {
     }
     /// Removes virtual copy `id` once confirmed.
     pub(in crate::app) fn remove_virtual_copy(&mut self, id: PhotoId) {
-        if !self.ready_for_catalog() {
+        if !self.ready_to_leave_photo() {
             return;
         }
         let Some(library) = &mut self.core.library else {

@@ -167,6 +167,8 @@ impl Db {
     pub(in crate::catalog) fn open(location: &CatalogLocation) -> Result<Self> {
         let CatalogLocation::File(path) = location;
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        // Before the first read, which another connection's commit can hold up.
+        db.busy_timeout(Duration::from_secs(5))?;
         ensure!(
             db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == APPLICATION_ID,
             "Not a RAWmakase catalog"
@@ -178,7 +180,6 @@ impl Db {
             ),
             "Unsupported RAWmakase catalog version; file left unchanged"
         );
-        db.busy_timeout(Duration::from_secs(5))?;
         // See `create`: tests skip the durability flush. Split so a shipping
         // open cannot compile the OFF pragma.
         #[cfg(any(test, feature = "unsynced-commits"))]
@@ -435,19 +436,21 @@ impl Db {
     }
 
     /// The only way to write: `f`'s writes are committed together, or none
-    /// of them when it fails or panics.
+    /// of them when it fails or panics. The write lock is taken first
+    /// (`BEGIN IMMEDIATE`), so a write that begins by reading waits for
+    /// another connection's (an import adds photos on its own while the
+    /// Library is used) instead of failing with `SQLITE_BUSY` at once, as a
+    /// deferred transaction that turns into a write does.
     pub(in crate::catalog) fn write<R>(
         &mut self,
         f: impl FnOnce(&mut Write<'_>) -> Result<R>,
     ) -> Result<R> {
-        self.write_with(TransactionBehavior::Deferred, f)
+        self.write_with(TransactionBehavior::Immediate, f)
     }
 
-    /// [`write`](Self::write), acquiring the SQLite write lock up front
-    /// (`BEGIN IMMEDIATE`): use for any write that reads preconditions or
-    /// allocates ids before modifying rows, so concurrent connections serialize
-    /// cleanly on `busy_timeout` instead of racing or failing a deferred
-    /// read-to-write lock upgrade with `SQLITE_BUSY`.
+    /// [`write`](Self::write), for a write that depends on having the lock
+    /// from its start: one that reads preconditions or allocates ids before
+    /// modifying rows.
     pub(in crate::catalog) fn write_immediate<R>(
         &mut self,
         f: impl FnOnce(&mut Write<'_>) -> Result<R>,

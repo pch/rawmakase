@@ -98,6 +98,13 @@ pub(crate) use super::types::{Scanned, Synced};
 impl Editor {
     /// Starts synchronizing `scope`, named `name`, in the background.
     pub(in crate::app) fn start_folder_sync(&mut self, scope: SyncScope, name: String) {
+        // Files being imported would be offered as new ones.
+        if self.core.activity.is_importing() {
+            self.core
+                .messages
+                .warn("Wait for the import to finish, or stop it, then synchronize.");
+            return;
+        }
         if self.folder_sync.scan.is_some() {
             self.core
                 .messages
@@ -149,7 +156,7 @@ impl Editor {
                 .warn("A synchronization is already running.");
             return;
         }
-        if !self.core.activity.begin_dialog() {
+        if self.core.activity.is_importing() || !self.core.activity.begin_dialog() {
             self.core
                 .messages
                 .warn("Find on Disk waits for the work in progress; try again once it is done.");
@@ -489,6 +496,7 @@ impl Editor {
                 .as_ref()
                 .is_some_and(|r| r.confirming)
             && self.modal.is_none()
+            && !self.core.activity.is_busy()
             && !self.command_modal()
             && self.folder_sync.review.as_ref().is_some_and(|r| !r.seen())
         {
@@ -853,7 +861,7 @@ impl Editor {
         // The open edit is saved first. Saving fails when its own file was
         // moved: then only a verified move of it lets synchronizing go on,
         // keeping the edit pending, saved on the new path afterwards.
-        if self.core.activity.is_busy() {
+        if self.core.activity.is_busy() || self.core.activity.is_importing() {
             self.core
                 .messages
                 .warn("Finish what is running first, then synchronize.");

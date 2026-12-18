@@ -660,6 +660,7 @@ impl Run<'_> {
             folders: self.folders,
             disk: self.disk,
             trash: self.trash,
+            reading: &|_| {},
         }
     }
 

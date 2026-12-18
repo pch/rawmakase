@@ -9,6 +9,7 @@ use rawmakase_raw::{RawInfo, SensorData};
 use rayon::prelude::*;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A developed image: width, height and pixels.
 pub(super) type Developed = (u32, u32, Vec<[f32; 3]>);
@@ -33,12 +34,31 @@ pub fn whole_file_reads() -> u64 {
     WHOLE_FILE_READS.get()
 }
 
+/// How many RAW files any thread began to read whole.
+static BEGUN: AtomicU64 = AtomicU64::new(0);
+/// How many of them it has read, or failed to.
+static ENDED: AtomicU64 = AtomicU64::new(0);
+
+/// The RAW files read whole so far by any thread: how many reads began, and how
+/// many of those ended. For Import Photos, which times a card by its short
+/// reads and must not count one that waited behind a whole file.
+#[doc(hidden)]
+pub fn whole_file_reads_anywhere() -> (u64, u64) {
+    // The ended ones first: read after the others, one that begins and ends in
+    // between would hide one still under way.
+    let ended = ENDED.load(Ordering::SeqCst);
+    (BEGUN.load(Ordering::SeqCst), ended)
+}
+
 /// The file at `path`, read whole, as [`std::fs::read`] reads it (its errors
 /// too: a file too large for memory is an error, not an abort), and kept in
 /// the buffer it was read into. Copied into an `Arc<[u8]>` instead, a 130 MB
 /// RAW took 260 MB while it opened.
-fn read_whole(path: &Path) -> std::io::Result<Arc<Vec<u8>>> {
-    let bytes = std::fs::read(path)?;
+pub(super) fn read_whole(path: &Path) -> std::io::Result<Arc<Vec<u8>>> {
+    BEGUN.fetch_add(1, Ordering::SeqCst);
+    let bytes = std::fs::read(path);
+    ENDED.fetch_add(1, Ordering::SeqCst);
+    let bytes = bytes?;
     WHOLE_FILE_READS.set(WHOLE_FILE_READS.get() + 1);
     Ok(Arc::new(bytes))
 }

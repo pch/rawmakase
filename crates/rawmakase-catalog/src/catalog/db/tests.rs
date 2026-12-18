@@ -70,6 +70,58 @@ fn a_snapshot_sees_one_state_while_another_connection_writes() -> Result<()> {
     Ok(())
 }
 
+/// A write that reads first waits for another connection's write to end, as
+/// one that writes first does: an import adds photos on its own connection
+/// while the Library changes others.
+#[test]
+fn a_write_that_begins_by_reading_waits_for_another_connection() -> Result<()> {
+    let (_dir, path, mut db) = catalog()?;
+    let mut other = Connection::open(&path)?;
+    let held = other.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    held.execute("UPDATE photos SET rating=4 WHERE id=1", [])?;
+    let (started, wait) = std::sync::mpsc::channel();
+    let seen = std::thread::scope(|s| {
+        let write = s.spawn(move || {
+            started.send(()).unwrap();
+            db.write(|w| {
+                let before = rating(w)?;
+                w.execute(sql!("UPDATE photos SET rating=5 WHERE id=1"), &[])?;
+                Ok(before)
+            })
+        });
+        wait.recv().unwrap();
+        // Long enough for the write to begin, and short of its timeout.
+        std::thread::sleep(Duration::from_millis(200));
+        held.commit().unwrap();
+        write.join().unwrap()
+    })?;
+    assert_eq!(seen, 4, "it read what the other connection wrote");
+    Ok(())
+}
+
+/// Opening the catalog waits for a commit under way on another connection.
+#[test]
+fn a_catalog_opens_while_another_connection_commits() -> Result<()> {
+    let (_dir, path, db) = catalog()?;
+    drop(db);
+    let mut other = Connection::open(&path)?;
+    // As a commit holds it: nobody reads meanwhile.
+    let held = other.transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)?;
+    let (started, wait) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        let open = s.spawn(move || {
+            started.send(()).unwrap();
+            let location = CatalogLocation::File(path);
+            Db::open_read_only(&location)?;
+            Db::open(&location).map(drop)
+        });
+        wait.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        held.commit().unwrap();
+        open.join().unwrap()
+    })
+}
+
 #[test]
 fn a_failed_write_leaves_nothing_and_a_failed_savepoint_only_its_own() -> Result<()> {
     let (_dir, _, mut db) = catalog()?;

@@ -353,8 +353,10 @@ fn a_copy_has_every_byte_and_the_hash_of_what_was_read() {
     fs::write(&a, &bytes).unwrap();
     let mut into = create_file(&b).unwrap();
     let mut seen = Vec::new();
-    let hash = copy_into(&a, &mut into, &mut |n| {
-        seen.push(n);
+    let hash = copy_into(&a, &mut into, &mut |step| {
+        if let CopyStep::Written(n) = step {
+            seen.push(n);
+        }
         true
     })
     .unwrap();
@@ -382,8 +384,8 @@ fn a_copy_stops_between_chunks_when_asked() {
     fs::write(&a, big()).unwrap();
     let mut into = create_file(&b).unwrap();
     let mut calls = 0;
-    let stopped = copy_into(&a, &mut into, &mut |_| {
-        calls += 1;
+    let stopped = copy_into(&a, &mut into, &mut |step| {
+        calls += usize::from(matches!(step, CopyStep::Written(_)));
         false
     });
     assert!(matches!(stopped, Err(CopyError::Stopped)));

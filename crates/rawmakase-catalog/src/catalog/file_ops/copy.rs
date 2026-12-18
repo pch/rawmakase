@@ -46,7 +46,7 @@ use super::plan::{self, Folders, occupied, shared};
 use super::proof::{self, Proof, Proofs};
 use super::recover::NOT_BACK;
 use super::{Trash, TrashError};
-use crate::fsops::{ContentHash, CopyError, EntryKind, FileId, FsError};
+use crate::fsops::{ContentHash, CopyError, CopyStep, EntryKind, FileId, FsError};
 use crate::storage::Identity;
 use anyhow::{Context, Result};
 use rawmakase_cancel::Cancel;
@@ -59,6 +59,9 @@ pub(super) struct Cx<'a> {
     pub folders: &'a Folders,
     pub disk: &'a dyn Disk,
     pub trash: &'a dyn Trash,
+    /// Told the file a chunk is read from as that read begins, and `None`
+    /// once it ends.
+    pub reading: &'a dyn Fn(Option<&Path>),
 }
 
 /// Why a move to another volume changed nothing.
@@ -333,7 +336,14 @@ pub(super) fn write(
     })?;
     // 2. Copied, durable, with the original's time.
     let content = disk
-        .copy_into(source, &temp, &mut into, &mut |_| !cancel.is_cancelled())
+        .copy_into(source, &temp, &mut into, &mut |step| {
+            match step {
+                CopyStep::Reading => (cx.reading)(Some(source)),
+                CopyStep::Read => (cx.reading)(None),
+                CopyStep::Written(_) => {}
+            }
+            !cancel.is_cancelled()
+        })
         .map_err(|e| match e {
             CopyError::Stopped => Problem::Stopped,
             CopyError::NotTheFile => Problem::Disk(e.to_string()),

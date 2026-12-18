@@ -466,17 +466,41 @@ pub fn plan_import(catalog: &Catalog, request: &ImportRequest) -> Result<ImportP
     Ok(plan_on(catalog, &Real, request, number)?.view)
 }
 
+/// How far a run is, told as it goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportStep {
+    /// File operations a crash left were decided first: these, which may have
+    /// moved, renamed or removed photos.
+    Recovered(super::Recovery),
+    /// The plan is the one confirmed, and the run is journalled. From here on
+    /// it only adds photos, so others can be changed meanwhile.
+    Began,
+    /// One photo item was decided.
+    Decided {
+        /// The photos it added, each whole in the catalog from now on.
+        added: Vec<PhotoId>,
+        /// The photos of the request it decided, those it didn't add included.
+        photos: usize,
+    },
+    /// A chunk of this file is being read to copy it; `None` once it was
+    /// read. Told for every chunk, so whoever times them sees a source that
+    /// stopped answering, whatever else a photo waits for.
+    Reading(Option<PathBuf>),
+}
+
 /// Runs `request` in `catalog`, as `confirmed` (from [`plan_import`])
-/// showed it, stopping after the file being copied once `cancel` is set.
-/// `trash` is what recovery of other operations it decides first needs.
+/// showed it, stopping after the file being copied once `cancel` is set and
+/// telling `step` how far it is. `trash` is what recovery of other
+/// operations it decides first needs.
 pub fn execute_import(
     catalog: &mut Catalog,
     request: &ImportRequest,
     confirmed: &ImportPlan,
     trash: &dyn Trash,
     cancel: Cancel<'_>,
+    step: &mut dyn FnMut(ImportStep),
 ) -> Result<ImportOutcome, FileOpError> {
-    execute_on(catalog, request, confirmed, trash, cancel, &Real)
+    execute_telling(catalog, request, confirmed, trash, cancel, &Real, step)
 }
 
 /// The Import # the next run takes.
@@ -1190,7 +1214,8 @@ pub(in crate::catalog) fn reserved(db: &impl Reads, computer: &str) -> Result<Ha
     Ok(paths)
 }
 
-/// [`execute_import`] on `disk`.
+/// [`execute_import`] on `disk`, telling nobody how far it is.
+#[cfg(test)]
 pub(super) fn execute_on(
     catalog: &mut Catalog,
     request: &ImportRequest,
@@ -1199,9 +1224,33 @@ pub(super) fn execute_on(
     cancel: Cancel<'_>,
     disk: &dyn Disk,
 ) -> Result<ImportOutcome, FileOpError> {
+    execute_telling(
+        catalog,
+        request,
+        confirmed,
+        trash,
+        cancel,
+        disk,
+        &mut |_| {},
+    )
+}
+
+/// [`execute_import`] on `disk`.
+pub(super) fn execute_telling(
+    catalog: &mut Catalog,
+    request: &ImportRequest,
+    confirmed: &ImportPlan,
+    trash: &dyn Trash,
+    cancel: Cancel<'_>,
+    disk: &dyn Disk,
+    step: &mut dyn FnMut(ImportStep),
+) -> Result<ImportOutcome, FileOpError> {
     let _lock = super::lock::acquire(catalog)?;
     super::recover::prune(catalog)?;
-    super::recover::run(catalog, disk, trash)?;
+    let recovery = super::recover::run(catalog, disk, trash)?;
+    if !recovery.finished.is_empty() {
+        step(ImportStep::Recovered(recovery));
+    }
     let number = next_number(&catalog.db)?;
     let planned = plan_on(catalog, disk, request, number)?;
     if planned.view.key() != confirmed.key() || !planned.view.can_run() {
@@ -1332,11 +1381,17 @@ pub(super) fn execute_on(
             });
         }
     };
+    step(ImportStep::Began);
+    let step = std::cell::RefCell::new(step);
+    let reading = |file: Option<&Path>| {
+        (step.borrow_mut())(ImportStep::Reading(file.map(Path::to_path_buf)));
+    };
     let cx = copy::Cx {
         computer: &computer,
         folders: &folders,
         disk,
         trash,
+        reading: &reading,
     };
     let mut stopped = None;
     let mut items = ids.iter().zip(&planned.items);
@@ -1349,7 +1404,7 @@ pub(super) fn execute_on(
             }
             break;
         }
-        let run = (|| -> Result<()> {
+        let run = (|| -> Result<Vec<PhotoId>> {
             let base = (root, base_logical.as_str());
             if let Some(why) = make_folders(
                 catalog,
@@ -1360,13 +1415,20 @@ pub(super) fn execute_on(
                 item,
                 cancel,
             )? {
-                return set(catalog, *id, ItemState::NoChange, &why);
+                set(catalog, *id, ItemState::NoChange, &why)?;
+                return Ok(Vec::new());
             }
             run_item(&cx, catalog, *id, false, cancel)
         })();
-        if let Err(e) = run {
-            stopped = Some(format!("{e:#}"));
-            break;
+        match run {
+            Ok(added) => (step.borrow_mut())(ImportStep::Decided {
+                added,
+                photos: item.photos.len(),
+            }),
+            Err(e) => {
+                stopped = Some(format!("{e:#}"));
+                break;
+            }
         }
     }
     // Those not begun: nothing of them is on disk. Left `planned` when the
@@ -1488,19 +1550,21 @@ fn make_folders(
 /// Copies journalled photo item `id`'s members not yet copied, then adds
 /// its photos. A member that fails leaves the item: `no_change` when
 /// nothing of it was written whole, else `needs_recovery`, its copies kept.
+/// Returns the photos added.
 fn run_item(
     cx: &copy::Cx<'_>,
     catalog: &mut Catalog,
     id: OperationId,
     recovering: bool,
     cancel: Cancel<'_>,
-) -> Result<()> {
+) -> Result<Vec<PhotoId>> {
     let item = journal::item(&catalog.db, id)?.context("the journalled item is gone")?;
     let Subject::Import(state) = &item.subject else {
         anyhow::bail!("not an import");
     };
     if let Some(why) = destination_moved(catalog, cx, &item)? {
-        return leave(cx, catalog, &item, &why);
+        leave(cx, catalog, &item, &why)?;
+        return Ok(Vec::new());
     }
     let item = journal::item(&catalog.db, id)?.context("the journalled item is gone")?;
     // The source as scanned, before anything is copied. What a crash left
@@ -1508,12 +1572,13 @@ fn run_item(
     if !item.members.iter().all(|m| {
         m.state != MemberState::Planned || source_proven(cx.disk, m, state.proofs.originals)
     }) {
-        return leave(
+        leave(
             cx,
             catalog,
             &item,
             "It changed since it was scanned, or the card is gone.",
-        );
+        )?;
+        return Ok(Vec::new());
     }
     for m in &item.members {
         if m.state == MemberState::Copied {
@@ -1521,7 +1586,8 @@ fn run_item(
         }
         if let Err(why) = copy_member(cx, catalog, &item, m, state.proofs, cancel) {
             let now = journal::item(&catalog.db, id)?.context("the journalled item is gone")?;
-            return leave(cx, catalog, &now, &why);
+            leave(cx, catalog, &now, &why)?;
+            return Ok(Vec::new());
         }
     }
     let now = journal::item(&catalog.db, id)?.context("the journalled item is gone")?;
@@ -1597,9 +1663,10 @@ fn destination_moved(
 /// The file object of folder `dir` as run `batch` made it, if it did.
 fn made_by(db: &impl Reads, batch: &str, dir: &Path) -> Result<Option<FileId>> {
     let key = caseless(dir.as_os_str());
-    Ok(journal::of_batch(db, batch)?
+    Ok(journal::of_batch_kind(db, batch, Kind::CreateFolder)?
         .iter()
-        .filter(|i| i.kind == Kind::CreateFolder)
+        // The last it made there, should one have been removed meanwhile.
+        .rev()
         .flat_map(|i| i.members.first())
         .find(|m| {
             m.destination
@@ -1805,7 +1872,12 @@ fn leave(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item, why: &str) -> Re
 /// adds one (with the run's defaults), its import facts, in the run's
 /// import batch (made with the first photo), and the item `done`. A photo
 /// of the catalog there already leaves it `needs_recovery`, kept as it is.
-fn commit(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item, recovering: bool) -> Result<()> {
+fn commit(
+    cx: &copy::Cx<'_>,
+    catalog: &mut Catalog,
+    item: &Item,
+    recovering: bool,
+) -> Result<Vec<PhotoId>> {
     let Subject::Import(state) = &item.subject else {
         anyhow::bail!("not an import");
     };
@@ -1820,11 +1892,13 @@ fn commit(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item, recovering: boo
         anyhow::bail!("not an import of photos");
     };
     if let Some(why) = destination_moved(catalog, cx, item)? {
-        return leave(cx, catalog, item, &why);
+        leave(cx, catalog, item, &why)?;
+        return Ok(Vec::new());
     }
     for m in &item.members {
         let (Some(at), Some(record)) = (m.destination.as_deref(), &m.copy) else {
-            return leave(cx, catalog, item, "It has no destination.");
+            leave(cx, catalog, item, "It has no destination.")?;
+            return Ok(Vec::new());
         };
         // Its bytes read back again where a crash came between: what was
         // copied may have been changed since. A run's own were just read.
@@ -1841,12 +1915,13 @@ fn commit(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item, recovering: boo
             Proof::Names => record.content.is_some_and(|c| proof::holds(cx.disk, at, c)),
         };
         if m.state != MemberState::Copied || !here {
-            return leave(
+            leave(
                 cx,
                 catalog,
                 item,
                 "Its copies aren't all where they were made.",
-            );
+            )?;
+            return Ok(Vec::new());
         }
     }
     // No file there now that a photo would read as its companion but those
@@ -1855,7 +1930,7 @@ fn commit(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item, recovering: boo
     match foreign {
         Ok(None) => {}
         Ok(Some(name)) => {
-            return leave(
+            leave(
                 cx,
                 catalog,
                 item,
@@ -1863,15 +1938,17 @@ fn commit(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item, recovering: boo
                     "{} there would be read as its sidecar; its files were left as they are.",
                     name.to_string_lossy()
                 ),
-            );
+            )?;
+            return Ok(Vec::new());
         }
         Err(e) => {
-            return leave(
+            leave(
                 cx,
                 catalog,
                 item,
                 &format!("Its folder can't be listed: {e}"),
-            );
+            )?;
+            return Ok(Vec::new());
         }
     }
     // What each photo's files hold, read before the transaction as Add
@@ -1888,6 +1965,7 @@ fn commit(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item, recovering: boo
             original_name: photo.place.original_name.clone(),
             size: Some(photo.place.size),
             exif_captured: Some(photo.place.exif_captured.clone()),
+            read_again: true,
         };
     }
     let computer = cx.computer.to_string();
@@ -1895,10 +1973,10 @@ fn commit(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item, recovering: boo
     let id = item.id;
     let (root, logical, dir) = (*root, logical.clone(), dir.clone());
     let state = state.clone();
-    let left = catalog.write_new_photos(|w, writer| {
+    let added = catalog.write_new_photos(|w, writer| {
         // Checked again inside, as Synchronize may have added a file since.
         if logical_location(w, &computer, root, &logical)?.as_deref() != Some(dir.as_path()) {
-            return Ok(Some(super::preconditions::RELOCATED.to_string()));
+            return Ok(Err(super::preconditions::RELOCATED.to_string()));
         }
         let arrival = super::preconditions::Arrival {
             root,
@@ -1908,11 +1986,11 @@ fn commit(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item, recovering: boo
         };
         let folder = match super::folder::arrive(w, &computer, &arrival, &dir)? {
             Ok((folder, _)) => folder,
-            Err(why) => return Ok(Some(why)),
+            Err(why) => return Ok(Err(why)),
         };
         for photo in &read {
             if super::super::ingest::known(w, root, &logical, &photo.file)? {
-                return Ok(Some(format!(
+                return Ok(Err(format!(
                     "A photo of the catalog is named {} there already; its file was left as it is.",
                     photo.file.file_name().unwrap_or_default().to_string_lossy()
                 )));
@@ -1921,7 +1999,13 @@ fn commit(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item, recovering: boo
         let batch = import_batch(w, &batch_of)?;
         let mut committed = Vec::new();
         for photo in read {
+            // Its capture time from the start, so that the photos stand in
+            // their order while the rest is copied.
+            let captured = photo.place.exif_captured.clone();
             let (photo, _) = writer.insert(w, photo, folder, batch)?;
+            if let Some(captured) = captured {
+                super::super::ingest::fill_capture_times(w, &[(photo, captured)])?;
+            }
             let apply = &state.apply;
             super::super::descriptive::apply_import(
                 w,
@@ -1932,14 +2016,20 @@ fn commit(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item, recovering: boo
             )?;
             committed.push(photo);
         }
-        let state = ImportState { committed, ..state };
+        let state = ImportState {
+            committed: committed.clone(),
+            ..state
+        };
         journal::set_import(w, id, &state)?;
         journal::set_done(w, id, None)?;
-        Ok(None)
+        Ok(Ok(committed))
     })?;
-    match left {
-        None => Ok(()),
-        Some(why) => set(catalog, id, ItemState::NeedsRecovery, &why),
+    match added {
+        Ok(added) => Ok(added),
+        Err(why) => {
+            set(catalog, id, ItemState::NeedsRecovery, &why)?;
+            Ok(Vec::new())
+        }
     }
 }
 
@@ -1993,9 +2083,8 @@ pub(super) fn foreign_companion(
 /// The import batch of run `batch`, as its finish item has it, made with
 /// the first photo added, in `w`'s transaction.
 fn import_batch(w: &mut Write<'_>, batch: &str) -> Result<i64> {
-    let finish = journal::of_batch(w, batch)?
-        .into_iter()
-        .find(|i| {
+    let finish = journal::of_batch_last(w, batch, Kind::ImportCopy)?
+        .filter(|i| {
             matches!(
                 &i.subject,
                 Subject::Import(ImportState {
@@ -2086,7 +2175,7 @@ pub(super) fn decide(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item) -> R
                 false => finish_run(catalog, item.id),
             }
         }
-        Role::Photos { .. } => run_item(cx, catalog, item.id, true, Cancel::NEVER),
+        Role::Photos { .. } => run_item(cx, catalog, item.id, true, Cancel::NEVER).map(drop),
     }
 }
 

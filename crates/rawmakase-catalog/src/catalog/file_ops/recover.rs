@@ -312,6 +312,7 @@ fn decide(
             folders,
             disk,
             trash,
+            reading: &|_| {},
         };
         return super::import::decide(&cx, catalog, item);
     }
@@ -322,6 +323,7 @@ fn decide(
             folders,
             disk,
             trash,
+            reading: &|_| {},
         };
         return match item.subject {
             Subject::Tree(_) => super::tree_copy::decide(&cx, catalog, item, put_back),

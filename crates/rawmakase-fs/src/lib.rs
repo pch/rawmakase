@@ -36,8 +36,8 @@ mod copy;
 #[cfg(any(test, feature = "test-support"))]
 pub use copy::set_extra;
 pub use copy::{
-    COPY_CHUNK, ContentHash, CopyError, copy_extras, copy_into, copy_times, create_file, extras,
-    hash_file, hash_prefix, remove_file, sync_file,
+    COPY_CHUNK, ContentHash, CopyError, CopyStep, copy_extras, copy_into, copy_times, create_file,
+    extras, hash_file, hash_prefix, remove_file, sync_file,
 };
 
 mod placeholder;
