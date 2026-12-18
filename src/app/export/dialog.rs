@@ -1353,52 +1353,45 @@ fn image_sizing_rows(
                 // Not clamped as drawn: a size that a higher Resolution takes past
                 // the limit stays as typed, and the row below says why it can't export.
                 let drag = egui::DragValue::new(&mut draft).clamp_existing_to_range(false);
+                let decimals = if unit == SizeUnit::Pixels {
+                    0
+                } else if *value < 0.05 {
+                    // Show extra precision for tiny print lengths (down to 1 px at
+                    // 10,000 ppi) without cluttering ordinary print sizes.
+                    4
+                } else {
+                    2
+                };
                 let drag = if unit == SizeUnit::Pixels {
                     drag.range(1.0..=max).speed(1.).fixed_decimals(0)
                 } else {
-                    // Show extra precision for tiny print lengths (down to 1 px at
-                    // 10,000 ppi) without cluttering ordinary print sizes.
-                    let decimals = if *value < 0.05 { 4 } else { 2 };
                     drag.range(min..=max).speed(0.05).max_decimals(decimals)
                 };
                 let response = named(ui.add(drag), name);
-                let edited_id = response.id.with("length-edited");
-                if response.gained_focus() {
-                    ui.data_mut(|d| d.insert_temp(edited_id, false));
-                }
-                let enter_commit = response.lost_focus()
+                // Leaving a focused DragValue without editing re-parses the rounded
+                // display text; ignore a blur whose parsed value matches the
+                // unchanged rounded display unless text was submitted in this frame
+                // via Enter (which surrenders focus without transferring it).
+                let formatted_value = format!("{:.decimals$}", *value)
+                    .parse::<f64>()
+                    .unwrap_or(*value)
+                    .clamp(min, max);
+                let same_frame_text_submit = response.lost_focus()
+                    && ui.memory(|m| m.focused().is_none())
                     && ui.input(|i| {
-                        i.key_pressed(egui::Key::Enter) && !i.key_pressed(egui::Key::Tab)
+                        !i.pointer.any_pressed()
+                            && i.events.iter().any(|e| {
+                                matches!(
+                                    e,
+                                    egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut
+                                )
+                            })
                     });
-                let had_text_edit = (response.has_focus() || enter_commit)
-                    && ui.input(|i| {
-                        i.events.iter().any(|e| {
-                            matches!(
-                                e,
-                                egui::Event::Text(_)
-                                    | egui::Event::Paste(_)
-                                    | egui::Event::Cut
-                                    | egui::Event::Key {
-                                        key: egui::Key::Backspace | egui::Key::Delete,
-                                        pressed: true,
-                                        ..
-                                    }
-                            )
-                        })
-                    });
-                if had_text_edit {
-                    ui.data_mut(|d| d.insert_temp(edited_id, true));
-                }
-                let edited = ui.data(|d| d.get_temp::<bool>(edited_id).unwrap_or(false));
-                // Leaving a focused DragValue without typing re-parses the rounded
-                // display text; only commit actual drags or typed edits so stored
-                // print lengths survive focus changes intact.
-                if response.dragged() || (response.changed() && (edited || !response.lost_focus()))
-                {
+                let unchanged_blur = response.lost_focus()
+                    && !same_frame_text_submit
+                    && (draft - formatted_value).abs() <= 1e-12;
+                if response.dragged() || (response.changed() && !unchanged_blur) {
                     *value = draft;
-                }
-                if response.lost_focus() {
-                    ui.data_mut(|d| d.remove::<bool>(edited_id));
                 }
             }
             let tone = palette.tone(if s.resize {
@@ -1875,6 +1868,107 @@ mod tests {
         assert_eq!(
             s.fit.width, 1.2345,
             "Tab+Text in one frame must not commit Width's rounded display value"
+        );
+
+        // Refocus Width, type a new value, and Tab out in the next frame: must commit.
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![egui::Event::Text("3.5".into())],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        assert!((s.fit.width - 3.5).abs() < 1e-9, "got {}", s.fit.width);
+
+        // Explicitly typing the rounded display value ("1.23") over 1.2345 and
+        // pressing Enter in the same frame must commit 1.23.
+        s.fit.width = 1.2345;
+        run(&ctx, &mut s, egui::RawInput::default(), &mut width_rect);
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![
+                    egui::Event::Text("1.23".into()),
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        assert!(
+            (s.fit.width - 1.23).abs() < 1e-9,
+            "explicit edit matching rounded display must commit, got {}",
+            s.fit.width
         );
     }
 }

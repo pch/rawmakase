@@ -76,12 +76,14 @@ impl SizeUnit {
             Self::Centimeters => "cm",
         }
     }
-    /// Pixels in one of this unit at `ppi` pixels per inch.
+    /// Pixels in one of this unit at `ppi` pixels per inch (clamped to the
+    /// exportable `1..=10_000` range, matching EXIF metadata encoding).
     pub fn pixels_per(self, ppi: u32) -> f64 {
+        let ppi = f64::from(ppi.clamp(1, 10_000));
         match self {
             Self::Pixels => 1.,
-            Self::Inches => f64::from(ppi),
-            Self::Centimeters => f64::from(ppi) / CM_PER_INCH,
+            Self::Inches => ppi,
+            Self::Centimeters => ppi / CM_PER_INCH,
         }
     }
 }
@@ -102,11 +104,12 @@ impl ResolutionUnit {
             Self::PerCentimeter => "pixels per cm",
         }
     }
-    /// `ppi` in this unit.
+    /// `ppi` in this unit (clamped to `1..=10_000`).
     pub fn from_ppi(self, ppi: u32) -> f64 {
+        let ppi = f64::from(ppi.clamp(1, 10_000));
         match self {
-            Self::PerInch => f64::from(ppi),
-            Self::PerCentimeter => f64::from(ppi) / CM_PER_INCH,
+            Self::PerInch => ppi,
+            Self::PerCentimeter => ppi / CM_PER_INCH,
         }
     }
     /// `value` in this unit as whole pixels per inch.
@@ -313,9 +316,10 @@ impl LaterFit {
 }
 
 /// The `fit` object's fields this release writes. `over` is the `long_edge` it
-/// was saved beside: when they differ, a release that knows only Long Edge
-/// changed the size since, and Long Edge at its value wins.
-const KNOWN: [&str; 9] = [
+/// was saved beside, and `over_ppi` is the `ppi` a physical-unit fit was saved
+/// beside: when either differs, an earlier release changed the size or
+/// resolution since, and Long Edge at its pixel value wins.
+const KNOWN: [&str; 10] = [
     "mode",
     "unit",
     "width",
@@ -325,6 +329,7 @@ const KNOWN: [&str; 9] = [
     "megapixels",
     "percent",
     "over",
+    "over_ppi",
 ];
 
 /// Takes `long_edge` and `fit` out of saved settings and reads Resize to Fit
@@ -346,7 +351,13 @@ pub(super) fn read(saved: &mut serde_json::Value) -> (Fit, LaterFit) {
     };
     // Changed since by a release that knows only Long Edge, which then wins,
     // whatever the object holds.
-    let changed = saved_fit.get("over").and_then(|v| v.as_u64()) != Some(u64::from(edge));
+    let over_ppi = saved_fit
+        .get("over_ppi")
+        .and_then(|v| v.as_u64())
+        .map(|v| v.clamp(1, 10_000) as u32);
+    let ppi_changed = over_ppi.is_some_and(|saved_ppi| saved_ppi != ppi);
+    let changed =
+        saved_fit.get("over").and_then(|v| v.as_u64()) != Some(u64::from(edge)) || ppi_changed;
     let extra: serde_json::Map<String, serde_json::Value> = saved_fit
         .as_object()
         .into_iter()
@@ -360,7 +371,7 @@ pub(super) fn read(saved: &mut serde_json::Value) -> (Fit, LaterFit) {
     };
     if changed {
         // In pixels, so the size that release saved is the size exported.
-        fit.set_unit(SizeUnit::Pixels, ppi);
+        fit.set_unit(SizeUnit::Pixels, over_ppi.unwrap_or(ppi));
         fit.mode = FitMode::LongEdge;
         fit.long_edge = f64::from(edge);
     }
@@ -390,6 +401,9 @@ pub(super) fn write(
         _ => serde_json::Map::new(),
     };
     object.insert("over".into(), edge.into());
+    if fit.mode.uses_unit() && fit.unit != SizeUnit::Pixels {
+        object.insert("over_ppi".into(), ppi.clamp(1, 10_000).into());
+    }
     for (k, v) in &later.extra {
         object.entry(k.clone()).or_insert_with(|| v.clone());
     }
@@ -793,5 +807,48 @@ mod saved_tests {
         let saved = s.to_value().unwrap();
         assert_eq!(saved["fit"]["mode"], "ShortEdge");
         assert_eq!(saved["fit"]["future_parameter"], 42);
+    }
+
+    #[test]
+    fn unclamped_ppi_is_bounded_in_unit_conversions() {
+        // Zero or oversized ppi from a hand-edited file must not produce inf/NaN
+        // when switching units or diverge from the 1..=10_000 EXIF clamp.
+        let mut f = Fit::long_edge(2048);
+        f.set_unit(SizeUnit::Inches, 0);
+        assert!(f.long_edge.is_finite() && f.width.is_finite());
+        assert_eq!(f.long_edge, 2048.);
+        f.set_unit(SizeUnit::Centimeters, 0);
+        assert!(f.long_edge.is_finite());
+
+        assert_eq!(SizeUnit::Inches.pixels_per(0), 1.);
+        assert_eq!(SizeUnit::Inches.pixels_per(50_000), 10_000.);
+        assert_eq!(ResolutionUnit::PerInch.from_ppi(0), 1.);
+        assert_eq!(ResolutionUnit::PerInch.from_ppi(50_000), 10_000.);
+    }
+
+    #[test]
+    fn a_ppi_change_in_an_earlier_release_falls_back_to_pixel_long_edge_for_print_units() {
+        let s = ExportSettings {
+            resize: true,
+            ppi: 240,
+            fit: Fit {
+                mode: FitMode::LongEdge,
+                unit: SizeUnit::Inches,
+                long_edge: 100.,
+                ..Fit::default()
+            },
+            ..ExportSettings::default()
+        };
+        let mut saved = s.to_value().unwrap();
+        assert_eq!(saved["long_edge"], 24_000);
+        assert_eq!(saved["fit"]["over_ppi"], 240);
+
+        // An earlier release changes only ppi to 400 while keeping long_edge at 24,000.
+        saved["ppi"] = 400.into();
+        let reloaded = read(saved);
+        assert_eq!(reloaded.fit.mode, FitMode::LongEdge);
+        assert_eq!(reloaded.fit.unit, SizeUnit::Pixels);
+        assert_eq!(reloaded.fit.long_edge, 24_000.);
+        assert!(reloaded.check_output().is_ok());
     }
 }
