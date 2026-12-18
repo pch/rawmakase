@@ -1260,7 +1260,9 @@ impl Editor {
                 .edit
                 .open_unsaved(&pending_job.edit, stored_history, failed_error.clone())
                 .unwrap_or_default();
-            if let Some(error) = failed_error {
+            if let Some(error) = failed_error
+                && !self.core.document.edit.save_state().is_protected()
+            {
                 self.core.discard_autosave_for(photo);
                 self.core
                     .messages

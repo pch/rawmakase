@@ -148,6 +148,7 @@ impl AppCore {
             Some(Ok(job)) => job,
         };
         let ticket = job.edit.ticket;
+        let photo = job.to.photo;
         // A saver lost since the last save is drained and started again by a
         // second submit.
         let submitted = self.autosave.submit(job, &self.wake).or_else(|job| {
@@ -157,6 +158,9 @@ impl AppCore {
         if submitted.is_err() {
             self.save_failed_core(ticket, "the autosave thread could not start".into());
             return false;
+        }
+        if let Some(library) = &mut self.library {
+            library.unsaved_edits.insert(photo);
         }
         true
     }
@@ -201,6 +205,9 @@ impl AppCore {
             .map(|l| l.session.catalog().location().clone())
         {
             let banner = self.autosave.discard_for(&catalog, photo);
+            if let Some(library) = &mut self.library {
+                library.unsaved_edits.remove(&photo);
+            }
             self.retire_save_banner(banner);
             if !self.document.edit.save_state().needs_save() {
                 self.settle_open_save_banners();
@@ -265,6 +272,12 @@ impl AppCore {
                 |id| library.photo(id).map(|p| p.path.clone()),
                 now,
             );
+            let autosave = &self.autosave;
+            if let Some(library) = &mut self.library {
+                library
+                    .unsaved_edits
+                    .retain(|&id| autosave.has_unsaved_for(&location, id));
+            }
             for banner in removed_banners {
                 self.retire_save_banner(Some(banner));
             }
@@ -305,6 +318,7 @@ impl AppCore {
         let failed = self.autosave.take_all_failed(&location);
         let now = self.now();
         let mut all_ok = true;
+        let mut retired_banners = Vec::new();
         for entry in failed {
             let (to, edit) = (&entry.job.to, &entry.job.edit);
             let saved = self
@@ -325,7 +339,12 @@ impl AppCore {
                 );
             match saved {
                 Ok(()) => {
-                    self.retire_save_banner(Some(entry.banner));
+                    if let Some(library) = &mut self.library
+                        && !self.autosave.has_unsaved_for(&location, to.photo)
+                    {
+                        library.unsaved_edits.remove(&to.photo);
+                    }
+                    retired_banners.push(entry.banner);
                     self.settled_autosaves.push((location.clone(), to.photo));
                 }
                 Err(error) => {
@@ -333,7 +352,7 @@ impl AppCore {
                     let name = file_label(&to.raw);
                     let banner = format!("Edits not saved for {name}: {error}");
                     if entry.banner != banner {
-                        self.retire_save_banner(Some(entry.banner));
+                        retired_banners.push(entry.banner);
                     }
                     self.messages.fail_on(Topic::Save, banner.clone());
                     self.autosave.record_failed(
@@ -347,6 +366,12 @@ impl AppCore {
                 }
             }
         }
+        // Retire banners only after every still-failing entry has been
+        // re-inserted into `autosave.failed`, preserving shared banner
+        // dismissals when another failing photo still owns the same text.
+        for banner in retired_banners {
+            self.retire_save_banner(Some(banner));
+        }
         if all_ok && !self.autosave.has_failed() {
             if !self.document.edit.save_state().needs_save() {
                 self.saved_to_core(&location);
@@ -358,30 +383,44 @@ impl AppCore {
     }
 
     /// Re-submits failed saves retained for departed photos in the open
-    /// catalog onto the background autosave worker, skipping photos already in
-    /// `already_retried` and recording each newly submitted photo there (used
-    /// by bounded close/exit flushes). Returns `(all_submitted_ok, submitted_any)`.
+    /// catalog onto the background autosave worker while time remains before
+    /// `until`, skipping photos already in `already_retried` and recording each
+    /// newly submitted photo there (used by bounded close/exit flushes).
+    /// Returns `(all_submitted_ok, submitted_any, timed_out)`.
     pub(crate) fn submit_failed_autosaves_except(
         &mut self,
         already_retried: &mut std::collections::HashSet<(CatalogLocation, PhotoId)>,
-    ) -> (bool, bool) {
+        until: Instant,
+    ) -> (bool, bool, bool) {
         if !self.autosave.has_failed() {
-            return (true, false);
+            return (true, false, false);
         }
         let Some(location) = self
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
         else {
-            return (false, false);
+            return (false, false, false);
         };
-        let failed = self.autosave.take_failed_matching(&location, |id| {
-            !already_retried.contains(&(location.clone(), id))
-        });
         let now = self.now();
         let mut all_submitted = true;
         let mut submitted_any = false;
-        for entry in failed {
+        let mut timed_out = false;
+        loop {
+            if !self.autosave.has_failed_matching(&location, |id| {
+                !already_retried.contains(&(location.clone(), id))
+            }) {
+                break;
+            }
+            if Instant::now() >= until {
+                timed_out = true;
+                break;
+            }
+            let Some(entry) = self.autosave.take_next_failed_matching(&location, |id| {
+                !already_retried.contains(&(location.clone(), id))
+            }) else {
+                break;
+            };
             let key = (location.clone(), entry.job.to.photo);
             let attempts = entry.attempts;
             let error = entry.error;
@@ -406,7 +445,7 @@ impl AppCore {
                 }
             }
         }
-        (all_submitted, submitted_any)
+        (all_submitted, submitted_any, timed_out)
     }
 
     /// Accepts a completed background autosave and updates catalog/edit state.
@@ -450,11 +489,13 @@ impl AppCore {
             }
         } else {
             // Only treat the open document as owning this photo once its edit
-            // has actually been installed (`document.path.is_some()`). While
-            // `Document::open(Some(photo))` is still loading, a failed save
-            // must be retained so `header_ready` can restore it.
+            // and file identity have actually been installed (`path` and `file`
+            // both `Some`). While `Document::open(Some(photo))` is still
+            // loading, or when reopening could not establish file identity, a
+            // failed save must be retained so it is never lost.
             let is_open_photo = self.document.catalog_photo == Some(job.to.photo)
                 && self.document.path.is_some()
+                && self.document.file.is_some()
                 && self
                     .library
                     .as_ref()
@@ -497,6 +538,12 @@ impl AppCore {
             }
         }
         if succeeded && !still_pending {
+            if let Some(library) = &mut self.library
+                && library.session.catalog().location() == &job.to.catalog
+                && !self.autosave.has_unsaved_for(&job.to.catalog, job.to.photo)
+            {
+                library.unsaved_edits.remove(&job.to.photo);
+            }
             self.settled_autosaves
                 .push((job.to.catalog.clone(), job.to.photo));
         }
@@ -575,9 +622,12 @@ impl AppCore {
                 && let Some(Ok(job)) = self.start_save_core()
             {
                 let ticket = job.edit.ticket;
+                let photo = job.to.photo;
                 if self.autosave.submit(job, &self.wake).is_err() {
                     self.save_failed_core(ticket, "the autosave thread could not start".into());
                     submit_failed = true;
+                } else if let Some(library) = &mut self.library {
+                    library.unsaved_edits.insert(photo);
                 }
             }
         }

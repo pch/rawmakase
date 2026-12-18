@@ -19,6 +19,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
     time::{Duration, Instant},
@@ -113,11 +114,14 @@ struct InFlight {
     attempts: u32,
     abandoned: bool,
     banner: Option<String>,
+    /// Shared with the worker thread: set when abandoned/discarded so queued
+    /// jobs not yet started are skipped without writing to the catalog.
+    cancelled: Arc<AtomicBool>,
 }
 
 /// The saver thread's two ends, held while it runs.
 struct Worker {
-    jobs: Sender<Arc<Job>>,
+    jobs: Sender<(Arc<Job>, Arc<AtomicBool>)>,
     completions: Receiver<Completion>,
     /// None in tests that stand in for a worker.
     thread: Option<std::thread::JoinHandle<()>>,
@@ -224,7 +228,12 @@ impl Autosave {
         let Saver::Running(worker) = &self.saver else {
             unreachable!("started above");
         };
-        if worker.jobs.send(Arc::clone(&job)).is_err() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        if worker
+            .jobs
+            .send((Arc::clone(&job), Arc::clone(&cancelled)))
+            .is_err()
+        {
             // If no earlier jobs still need their completions drained, mark the
             // saver stopped right away so a second submit starts a fresh one.
             if self.in_flight.is_empty() {
@@ -252,6 +261,7 @@ impl Autosave {
             attempts,
             abandoned: false,
             banner,
+            cancelled,
         });
         Ok(())
     }
@@ -275,6 +285,7 @@ impl Autosave {
         self.failed.clear();
         for entry in &mut self.in_flight {
             entry.abandoned = true;
+            entry.cancelled.store(true, Ordering::Release);
         }
     }
 
@@ -384,6 +395,7 @@ impl Autosave {
                     entry.banner = None;
                 }
                 entry.abandoned = true;
+                entry.cancelled.store(true, Ordering::Release);
             }
         }
         banner
@@ -414,6 +426,33 @@ impl Autosave {
     /// Takes every failed save retained for `catalog`, sorted by photo id.
     pub(crate) fn take_all_failed(&mut self, catalog: &CatalogLocation) -> Vec<FailedSave> {
         self.take_failed_matching(catalog, |_| true)
+    }
+
+    /// Whether `catalog` has any retained failed save matching `include`.
+    pub(crate) fn has_failed_matching(
+        &self,
+        catalog: &CatalogLocation,
+        mut include: impl FnMut(PhotoId) -> bool,
+    ) -> bool {
+        self.failed
+            .keys()
+            .any(|(cat, photo)| cat == catalog && include(*photo))
+    }
+
+    /// Takes the next (lowest `PhotoId`) failed save retained for `catalog`
+    /// whose photo matches `include`, leaving all other entries untouched.
+    pub(crate) fn take_next_failed_matching(
+        &mut self,
+        catalog: &CatalogLocation,
+        mut include: impl FnMut(PhotoId) -> bool,
+    ) -> Option<FailedSave> {
+        let key = self
+            .failed
+            .keys()
+            .filter(|(cat, photo)| cat == catalog && include(*photo))
+            .min_by_key(|(_, photo)| photo.0)
+            .cloned()?;
+        self.failed.remove(&key)
     }
 
     /// Takes failed saves retained for `catalog` whose photo matches `include`,
@@ -497,6 +536,7 @@ impl Autosave {
         for entry in &mut self.in_flight {
             if entry.job.to.catalog != *keep {
                 entry.abandoned = true;
+                entry.cancelled.store(true, Ordering::Release);
             }
         }
         dropped
@@ -567,20 +607,30 @@ impl Autosave {
     }
 }
 
-fn run(jobs: Receiver<Arc<Job>>, completions: Sender<Completion>, wake: Wake, write: Writer) {
+fn run(
+    jobs: Receiver<(Arc<Job>, Arc<AtomicBool>)>,
+    completions: Sender<Completion>,
+    wake: Wake,
+    write: Writer,
+) {
     let mut catalog = None;
-    for job in jobs {
-        let saved = panic::catch_unwind(AssertUnwindSafe(|| write.write(&mut catalog, &job)));
-        // Release the worker's `Arc<Job>` before notifying the UI thread so
-        // `Arc::get_mut` on a retained failed save never races with worker drop.
-        drop(job);
-        let completion = match saved {
-            Ok(Ok(path)) => Completion::Saved(path),
-            Ok(Err(e)) => Completion::Failed(e.to_string()),
-            Err(_) => {
-                // The connection may be mid-transaction; the next job reopens it.
-                catalog = None;
-                Completion::Failed("Saving stopped unexpectedly".into())
+    for (job, cancelled) in jobs {
+        let completion = if cancelled.load(Ordering::Acquire) {
+            drop(job);
+            Completion::Failed("cancelled".into())
+        } else {
+            let saved = panic::catch_unwind(AssertUnwindSafe(|| write.write(&mut catalog, &job)));
+            // Release the worker's `Arc<Job>` before notifying the UI thread so
+            // `Arc::get_mut` on a retained failed save never races with worker drop.
+            drop(job);
+            match saved {
+                Ok(Ok(path)) => Completion::Saved(path),
+                Ok(Err(e)) => Completion::Failed(e.to_string()),
+                Err(_) => {
+                    // The connection may be mid-transaction; the next job reopens it.
+                    catalog = None;
+                    Completion::Failed("Saving stopped unexpectedly".into())
+                }
             }
         };
         if completions.send(completion).is_err() {
@@ -795,12 +845,14 @@ mod tests {
                     attempts: 0,
                     abandoned: false,
                     banner: None,
+                    cancelled: Arc::new(AtomicBool::new(false)),
                 },
                 InFlight {
                     job: Arc::new(job(PhotoId(2))),
                     attempts: 0,
                     abandoned: false,
                     banner: None,
+                    cancelled: Arc::new(AtomicBool::new(false)),
                 },
             ]),
             failed: HashMap::new(),
@@ -843,6 +895,7 @@ mod tests {
                 attempts: 0,
                 abandoned: false,
                 banner: None,
+                cancelled: Arc::new(AtomicBool::new(false)),
             }]),
             failed: HashMap::new(),
             write: Writer::Live,
@@ -870,12 +923,14 @@ mod tests {
                     attempts: 0,
                     abandoned: false,
                     banner: None,
+                    cancelled: Arc::new(AtomicBool::new(false)),
                 },
                 InFlight {
                     job: Arc::new(job(PhotoId(2))),
                     attempts: 0,
                     abandoned: true,
                     banner: None,
+                    cancelled: Arc::new(AtomicBool::new(true)),
                 },
             ]),
             failed: HashMap::new(),
@@ -904,6 +959,43 @@ mod tests {
         let saved = finish(&mut autosave);
         assert_eq!(saved.job.to.photo, PhotoId(3));
         assert!(matches!(saved.completion, Completion::Saved(_)));
+    }
+
+    #[test]
+    fn abandoned_queued_job_is_skipped_by_worker_without_writing() {
+        let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let gate_w = gate.clone();
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let written_w = written.clone();
+        let mut autosave = Autosave::with_writer(move |_, job| {
+            if job.to.photo == PhotoId(1) {
+                let (lock, cvar) = &*gate_w;
+                let mut open = lock.lock().unwrap();
+                while !*open {
+                    open = cvar.wait(open).unwrap();
+                }
+            }
+            written_w.lock().unwrap().push(job.to.photo);
+            Ok(job.to.catalog.clone())
+        });
+        let ctx = crate::app::shell::host::noop_wake();
+        assert!(autosave.submit(job(PhotoId(1)), &ctx).is_ok());
+        assert!(autosave.submit(job(PhotoId(2)), &ctx).is_ok());
+        // Abandon while PhotoId(1) is blocked on the gate and PhotoId(2) is still queued.
+        autosave.abandon_unsaved();
+        {
+            let (lock, cvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        let first = finish(&mut autosave);
+        assert!(first.abandoned);
+        let second = finish(&mut autosave);
+        assert!(second.abandoned);
+        assert!(
+            !written.lock().unwrap().contains(&PhotoId(2)),
+            "queued abandoned job must be skipped without writing"
+        );
     }
 
     #[test]

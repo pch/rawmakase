@@ -2741,12 +2741,10 @@ impl Editor {
             .message()
             .filter(|err| {
                 let banner = format!("Edits not saved: {err}");
-                !self
-                    .core
+                self.core
                     .messages
-                    .entries()
-                    .iter()
-                    .any(|e| e.text == banner)
+                    .shown_entry()
+                    .is_none_or(|e| e.text != banner)
             })
     }
 

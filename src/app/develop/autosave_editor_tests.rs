@@ -1021,6 +1021,8 @@ fn discarding_one_same_named_photo_keeps_the_other_photos_save_banner() -> anyho
     let card2 = dir.path().join("card2");
     std::fs::create_dir_all(&card1)?;
     std::fs::create_dir_all(&card2)?;
+    let card1 = std::fs::canonicalize(&card1)?;
+    let card2 = std::fs::canonicalize(&card2)?;
     let p1 = card1.join("IMG_0001.RAF");
     let p2 = card2.join("IMG_0001.RAF");
     let p3 = card2.join("other.RAF");
@@ -1363,5 +1365,58 @@ fn quitting_would_cut_off_work_tracks_in_flight_and_failed_departed_autosaves() 
     // Once discarded, quitting is no longer blocked.
     editor.core.discard_autosave_for(a);
     assert!(!editor.quitting_would_cut_off_work());
+    Ok(())
+}
+
+/// After the first Develop edit to an online JPEG, switching to Library Loupe
+/// while its autosave is still in flight must immediately select Develop's
+/// viewport (`loupe_develops() == Some(id)`) without waiting for autosave.
+#[test]
+fn jpeg_first_edit_stays_developed_in_library_loupe_while_autosave_is_in_flight()
+-> anyhow::Result<()> {
+    let (_d, mut editor, ids) = crate::app::testing::editor_with_catalog(&["photo.jpg"])?;
+    let id = ids[0];
+    let path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(id)
+        .unwrap()
+        .path
+        .clone();
+    let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    editor.core.autosave = crate::app::develop::autosave::Autosave::gated(gate.clone());
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(id);
+    editor.core.document.opened_at(path);
+
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.6;
+    editor.commit_edit(before, None);
+
+    assert!(editor.flush_for_navigation());
+    assert!(editor.core.autosave.busy());
+    if let Some(mut library) = editor.library_host() {
+        library.reveal(id);
+        library.open_loupe();
+    }
+    editor.core.module = Module::Library;
+    assert_eq!(
+        editor.core.library.as_ref().unwrap().loupe_develops(),
+        Some(id),
+        "online JPEG with in-flight first edit must stay developed in Loupe"
+    );
+
+    {
+        let (lock, cvar) = &*gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    editor.core.drain_autosave_blocking();
+    assert_eq!(
+        editor.core.library.as_ref().unwrap().loupe_develops(),
+        Some(id)
+    );
     Ok(())
 }

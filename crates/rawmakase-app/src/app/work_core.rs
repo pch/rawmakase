@@ -419,6 +419,14 @@ impl AppCore {
         }
         self.finish_gesture_core();
         self.poll_autosave_core();
+        let open_needs_save =
+            self.save_target_core().is_some() && self.document.edit.save_state().needs_save();
+        if !open_needs_save && !self.autosave.busy() && !self.autosave.has_failed() {
+            return Flushed::Saved;
+        }
+        if Instant::now() >= until {
+            return Flushed::Late;
+        }
         // If an already-in-flight save fails for the first time while draining,
         // retry it once within the original `until` deadline (matching pre-queue
         // behavior), without retrying a job that already failed its retry here.
@@ -434,7 +442,11 @@ impl AppCore {
             return Flushed::Failed;
         }
         let mut retried_departed = std::collections::HashSet::new();
-        let (mut failed_submitted, _) = self.submit_failed_autosaves_except(&mut retried_departed);
+        let (mut failed_submitted, _, timed_out) =
+            self.submit_failed_autosaves_except(&mut retried_departed, until);
+        if timed_out {
+            return Flushed::Late;
+        }
         loop {
             while self.autosave.busy() {
                 match self.autosave.wait_until(until) {
@@ -454,7 +466,11 @@ impl AppCore {
                     resubmitted = true;
                 }
                 if self.autosave.has_failed() && failed_submitted {
-                    let (ok, any) = self.submit_failed_autosaves_except(&mut retried_departed);
+                    let (ok, any, timed_out) =
+                        self.submit_failed_autosaves_except(&mut retried_departed, until);
+                    if timed_out {
+                        return Flushed::Late;
+                    }
                     if !ok {
                         failed_submitted = false;
                     }

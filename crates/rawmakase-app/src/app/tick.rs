@@ -1918,6 +1918,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let photos = dir.path().join("photos");
         std::fs::create_dir(&photos)?;
+        let photos = std::fs::canonicalize(&photos)?;
         let a_path = photos.join("a.ARW");
         let b_path = photos.join("b.ARW");
         let c_path = photos.join("c.ARW");
@@ -2023,6 +2024,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let photos = dir.path().join("photos");
         std::fs::create_dir(&photos)?;
+        let photos = std::fs::canonicalize(&photos)?;
         let a_path = photos.join("a.ARW");
         let b_path = photos.join("b.ARW");
         let c_path = photos.join("c.ARW");
@@ -2142,6 +2144,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let photos = dir.path().join("photos");
         std::fs::create_dir(&photos)?;
+        let photos = std::fs::canonicalize(&photos)?;
         let a_path = photos.join("a.ARW");
         let b_path = photos.join("b.ARW");
         std::fs::write(&a_path, b"synthetic raw a")?;
