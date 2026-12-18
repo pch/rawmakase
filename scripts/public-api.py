@@ -44,10 +44,14 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # quiet Standard previews (`StandIns::{in_develop, check_away}`, `Item::asked`,
 # `Builder::take_standard_dropped`), and off-UI-thread Develop refusal/fallback
 # loading and remote scan pausing (`Event::LoadRefused`, `LoadFallback`,
-# `LoadJob::fallback`, `LibraryCore::{menu_refusal, record_refusal,
-# load_fallback, cached_develop_refusal, sync_availability_pause}`), which the
-# app reads across the crate boundary.
-APP_ITEM_BUDGET = 4308
+# `LibraryCore::{menu_refusal, record_refusal, load_fallback,
+# cached_develop_refusal, sync_availability_pause}`), and lazy remote
+# availability / Find Missing Photos (`Action::FindMissingPhotos`,
+# `Availability::is_full_check_running`,
+# `LibraryCore::{find_missing_photos, start_initial_availability,
+# carry_missing_check}`, `AppCore::install_ready_catalog_deferred`), which the app reads across the
+# crate boundary.
+APP_ITEM_BUDGET = 4313
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (

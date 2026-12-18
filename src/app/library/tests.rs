@@ -1205,6 +1205,290 @@ fn relink_reports_failure_when_availability_scan_disconnects() -> Result<()> {
     Ok(())
 }
 #[test]
+fn find_missing_photos_switches_to_offline_and_reports_results() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    let sub_a = photos.join("a");
+    let sub_b = photos.join("b");
+    std::fs::create_dir_all(&sub_a)?;
+    std::fs::create_dir_all(&sub_b)?;
+    let a = sub_a.join("a.ARW");
+    let b = sub_b.join("b.ARW");
+    std::fs::write(&a, b"raw")?;
+    std::fs::write(&b, b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+    let mut library = Library::load(&path, egui::Context::default())?;
+    library.wait_for_availability();
+
+    // Remove `b` while scoped to folder `a` and on People view: Find Missing
+    // Photos checks all folders, leaves People view for Grid, switches to
+    // Offline Photographs, and reports the missing count.
+    let root_id = library.session.roots()[0].0;
+    library.click_folder_for_tests(&format!("root:{root_id}/a"));
+    library.view = super::core::View::People;
+    std::fs::remove_file(&b)?;
+    library.find_missing_photos();
+    assert!(library.availability.is_full_check_running());
+    library.wait_for_availability();
+    assert!(!library.availability.is_full_check_running());
+    assert_eq!(library.view, super::core::View::Grid);
+    assert!(library.filters.only_missing);
+    assert!(library.filters.folder_scope.is_none());
+    assert_eq!(library.visible.len(), 1);
+    assert!(
+        library.messages.line().contains("1 missing photo found"),
+        "{}",
+        library.messages.line()
+    );
+
+    // Restoring `b` and running Find Missing Photos while still on Offline
+    // Photographs clears `only_missing` so the user is not stuck on an empty
+    // hidden view, and reports no missing photos.
+    std::fs::write(&b, b"raw")?;
+    library.find_missing_photos();
+    library.wait_for_availability();
+    assert!(!library.filters.only_missing);
+    assert_eq!(library.visible.len(), 2);
+    assert_eq!(library.messages.line(), "No missing photos found.");
+
+    // A disconnected Find Missing Photos scan warns instead of claiming 0 missing.
+    library.find_missing_photos();
+    library.availability.queue_disconnected_for_tests();
+    library.wait_for_availability();
+    assert!(
+        library.messages.line().contains("failed"),
+        "{}",
+        library.messages.line()
+    );
+    Ok(())
+}
+#[test]
+fn found_preserves_active_find_missing_full_scan_and_other_offline_folders() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    let sub_a = photos.join("a");
+    let sub_b = photos.join("b");
+    std::fs::create_dir_all(&sub_a)?;
+    std::fs::create_dir_all(&sub_b)?;
+    let a = sub_a.join("a.ARW");
+    let b = sub_b.join("b.ARW");
+    std::fs::write(&a, b"raw")?;
+    std::fs::write(&b, b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+    let mut library = Library::load(&path, egui::Context::default())?;
+    library.wait_for_availability();
+    let stored_a = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "a.ARW")
+        .unwrap()
+        .path
+        .clone();
+    let stored_b = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "b.ARW")
+        .unwrap()
+        .path
+        .clone();
+
+    // Mark both offline, then restore `a` while leaving `b` missing.
+    std::fs::remove_file(&a)?;
+    std::fs::remove_file(&b)?;
+    library.check_files();
+    library.wait_for_availability();
+    assert!(!library.is_available(&stored_a));
+    assert!(!library.is_available(&stored_b));
+
+    // Case 1: `found(&stored_a)` while idle must mark `a` online immediately
+    // and re-verify `a`'s folder incrementally without flickering `b` online.
+    std::fs::write(&a, b"raw")?;
+    library.found(&stored_a);
+    assert!(library.is_available(&stored_a));
+    assert!(
+        !library.is_available(&stored_b),
+        "found() on folder a must not flicker confirmed-offline folder b online"
+    );
+    library.wait_for_availability();
+    assert!(library.is_available(&stored_a));
+    assert!(!library.is_available(&stored_b));
+
+    // Case 2: `found(&stored_b)` during an active Find Missing Photos full scan
+    // must keep the scan Full (never downgrade to Lazy) and report 0 missing.
+    std::fs::write(&b, b"raw")?;
+    library.find_missing_photos();
+    assert!(library.availability.is_full_check_running());
+    library.found(&stored_b);
+    assert!(
+        library.availability.is_full_check_running(),
+        "found() during Find Missing Photos must preserve a Full scan"
+    );
+    library.wait_for_availability();
+    assert!(library.is_available(&stored_b));
+    assert_eq!(library.messages.line(), "No missing photos found.");
+    Ok(())
+}
+#[test]
+fn check_files_preserves_full_scan_while_relink_report_is_pending() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    std::fs::write(photos.join("a.ARW"), b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+
+    let opened =
+        crate::catalog_session::CatalogSession::open(&crate::catalog::CatalogLocation::File(path))?;
+    let mut ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+    ready.relinked = true;
+    let mut library = crate::app::library::LibraryCore::from_ready(
+        ready,
+        crate::app::shell::host::noop_wake(),
+        &Default::default(),
+    );
+    assert!(library.availability.is_full_check_running());
+    // A concurrent reload (`check_files`) while the relink report is still
+    // pending must keep running a Full scan rather than downgrading to Lazy.
+    library.check_files();
+    assert!(
+        library.availability.is_full_check_running(),
+        "check_files must keep a Full scan while report_relink_availability is pending"
+    );
+    library.wait_for_availability();
+    assert!(
+        library
+            .messages
+            .line()
+            .contains("1 of 1 photos are available")
+    );
+    Ok(())
+}
+#[test]
+fn check_files_and_same_catalog_reload_preserve_active_find_missing_photos() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let file = photos.join("a.ARW");
+    std::fs::write(&file, b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+
+    let ctx = egui::Context::default();
+    let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
+    let open = |editor: &crate::app::Editor| -> Result<Box<crate::app::library::LibraryCore>> {
+        let opened = crate::catalog_session::CatalogSession::open(
+            &crate::catalog::CatalogLocation::File(path.clone()),
+        )?;
+        Ok(editor
+            .install_ready_catalog_deferred(crate::app::catalog::types::ReadyCatalog::new(opened)))
+    };
+
+    let initial = open(&editor)?;
+    editor.catalog_ready(Ok(initial));
+    editor
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .wait_for_availability();
+
+    // Start Find Missing Photos, then trigger `check_files()` mid-scan: must
+    // preserve Full scan and still emit the missing-photo report.
+    std::fs::remove_file(&file)?;
+    editor.find_missing_photos();
+    {
+        let lib = editor.core.library.as_mut().unwrap();
+        assert!(lib.availability.is_full_check_running());
+        lib.check_files();
+        assert!(lib.availability.is_full_check_running());
+    }
+
+    // Same-catalog replacement while Find Missing Photos is still running must
+    // carry the pending manual check onto the replacement LibraryCore.
+    let replacement = open(&editor)?;
+    editor.catalog_ready(Ok(replacement));
+    let lib = editor.core.library.as_mut().unwrap();
+    assert!(lib.availability.is_full_check_running());
+    lib.wait_for_availability();
+    assert!(lib.filters.only_missing);
+    assert!(
+        lib.messages.line().contains("1 missing photo found"),
+        "{}",
+        lib.messages.line()
+    );
+    Ok(())
+}
+#[test]
+fn volumes_checked_rechecks_when_attached_volume_detaches() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    std::fs::write(photos.join("a.ARW"), b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+    let mut library = Library::load(&path, egui::Context::default())?;
+    library.wait_for_availability();
+
+    let nas = crate::platform::volume::Volume {
+        name: "NAS".into(),
+        mount: Some(PathBuf::from("/Volumes/NAS")),
+        id: None,
+    };
+    let mut online = HashMap::from([(nas.clone(), (true, None))]);
+    library.volumes_checked(&online);
+    assert!(!library.availability.checking());
+
+    // Volume detaches: must trigger one availability recheck.
+    online.insert(nas, (false, None));
+    library.volumes_checked(&online);
+    assert!(
+        library.availability.checking(),
+        "detaching a previously mounted volume must recheck availability"
+    );
+    library.wait_for_availability();
+    // Repeated poll while still detached must not loop.
+    library.volumes_checked(&online);
+    assert!(!library.availability.checking());
+    Ok(())
+}
+#[test]
+fn deferred_catalog_startup_waits_for_restore_source_and_caps_initial_priority() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    for i in 0..24 {
+        let folder = photos.join(format!("f{i:02}"));
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("img.ARW"), b"raw")?;
+    }
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+
+    let ctx = egui::Context::default();
+    let editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
+    let opened =
+        crate::catalog_session::CatalogSession::open(&crate::catalog::CatalogLocation::File(path))?;
+    let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+    let mut library = editor.install_ready_catalog_deferred(ready);
+    assert!(
+        !library.availability.checking(),
+        "deferred startup must not launch availability-scan before restore_source"
+    );
+    let root_id = library.session.roots()[0].0;
+    library.restore_source(&format!("root:{root_id}/f23"), None);
+    assert_eq!(library.visible.len(), 1);
+    assert!(!library.availability.checking());
+    library.start_initial_availability();
+    assert!(library.availability.checking());
+    library.wait_for_availability();
+    assert!(!library.availability.checking());
+    assert_eq!(library.available_count(), 24);
+    Ok(())
+}
+#[test]
 fn hierarchy_includes_unregistered_parents_and_descendant_counts() {
     let mut root = FolderNode::root(RootId(1), "Photos".into(), "/old".into());
     for (id, relative, count) in [(10, "2026/09/Trip/", 2), (11, "2026/10/", 3)] {

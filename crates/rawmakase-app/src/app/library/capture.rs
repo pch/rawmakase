@@ -2,6 +2,7 @@
 //! file names, so the dates are read from the files afterwards, in the
 //! background, a batch at a time. Photos imported from Lightroom already have
 //! theirs.
+use super::availability::FinishedKind;
 use super::core::LibraryCore;
 use crate::catalog::FolderId;
 use std::collections::HashMap;
@@ -10,6 +11,22 @@ impl LibraryCore {
     /// Once it is known which photos are online, filters again and reads the
     /// capture times still missing, including ones that were offline before.
     pub fn availability_known(&mut self) {
+        if let Some(FinishedKind::Incremental { restored }) = self.availability.take_finished_kind()
+        {
+            self.filter();
+            self.screen.retry_failed();
+            if restored {
+                self.cache.retry_failed();
+                self.session.retry_capture_times();
+                self.retry_people();
+                self.start_capture_times();
+                self.start_photo_info();
+                self.start_import_stacks();
+                self.start_checksums();
+            }
+            self.ensure_visible_checked();
+            return;
+        }
         // The first volume survey answered while the initial scan was running:
         // if the scan failed or any photo ended up offline, recheck once before
         // reporting or starting reads (catches a volume mounted mid-scan
@@ -24,16 +41,29 @@ impl LibraryCore {
         {
             let waker = self.wake();
             let priority = self.priority_directories();
-            self.availability
-                .start_prioritized(self.session.photos(), &priority, &waker);
+            if self.report_missing_check || self.report_relink_availability {
+                self.availability.start_full(
+                    self.session.photos(),
+                    &priority,
+                    !self.report_missing_check,
+                    &waker,
+                );
+            } else {
+                self.availability
+                    .start_prioritized(self.session.photos(), &priority, &waker);
+            }
             return;
         }
         self.filter();
         if std::mem::take(&mut self.report_relink_availability) {
             self.report_relink_result();
         }
+        if std::mem::take(&mut self.report_missing_check) {
+            self.report_missing_check_result();
+        }
         self.note_missing_folders();
         // An original back online renders where it failed before.
+        self.cache.retry_failed();
         self.screen.retry_failed();
         self.session.retry_capture_times();
         self.retry_people();
@@ -41,6 +71,37 @@ impl LibraryCore {
         self.start_photo_info();
         self.start_import_stacks();
         self.start_checksums();
+    }
+    /// Reports the result of an explicit Find Missing Photos full-catalog scan,
+    /// switching the Library to Offline Photographs when any photos are missing.
+    fn report_missing_check_result(&mut self) {
+        if self.availability.last_check_failed() {
+            self.messages.warn("Checking for missing photos failed.");
+            return;
+        }
+        let total = self.session.photos().len();
+        let available = self.availability.count(self.session.photos());
+        let missing = total.saturating_sub(available);
+        if missing == 0 {
+            if self.filters.only_missing {
+                self.filters.only_missing = false;
+                self.filter();
+            }
+            self.messages.done("No missing photos found.");
+        } else {
+            self.filters.folder_scope = None;
+            self.selected_folders.clear();
+            self.filters.collection = None;
+            self.filters.previous_import = false;
+            self.filters.only_missing = true;
+            self.filter();
+            self.show_grid_view();
+            self.messages.warn(format!(
+                "{} found. Locate their folders in Preferences › Catalog › \
+                 Folder locations, or right-click a folder.",
+                crate::app::formatting::plural(missing, "missing photo", "missing photos")
+            ));
+        }
     }
     /// Reports how many photos became available after relinking or clearing a
     /// folder location, once the asynchronous availability check finishes.

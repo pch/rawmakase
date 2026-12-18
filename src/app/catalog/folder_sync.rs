@@ -979,7 +979,7 @@ impl Editor {
             applied,
             relink,
         } = *synced;
-        let library = match catalog.map(|ready| self.install_ready_catalog(*ready)) {
+        let library = match catalog.map(|ready| self.install_ready_catalog_deferred(*ready)) {
             Ok(library) => library,
             Err(e) => {
                 // Applied, but not shown again: the open photo still

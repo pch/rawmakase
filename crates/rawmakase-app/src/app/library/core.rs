@@ -231,7 +231,22 @@ pub struct LibraryCore {
     /// A folder location was just relinked or cleared: report how many photos
     /// are available once the asynchronous availability scan finishes.
     pub(super) report_relink_availability: bool,
+    /// The user explicitly ran Find Missing Photos: report the full-catalog
+    /// missing count (and switch to Offline Photographs when any are missing)
+    /// once the scan finishes.
+    pub(super) report_missing_check: bool,
+    /// Whether the catalog's initial availability check has been started.
+    /// Deferred on app launch until session source restoration finishes so the
+    /// restored folder (not unfiltered All Photographs) is prioritized first.
+    initial_check_started: bool,
 }
+
+/// Maximum visible photos scanned for startup priority directories before the
+/// first Grid draw measures the viewport.
+const INITIAL_PRIORITY_PHOTOS: usize = 40;
+/// Maximum unique startup priority directories before the first Grid draw,
+/// preventing All Photographs from queueing hundreds of remote folders at launch.
+const INITIAL_PRIORITY_DIRS: usize = 16;
 
 impl LibraryCore {
     pub fn new_inner(
@@ -239,6 +254,16 @@ impl LibraryCore {
         waker: crate::app::shell::host::Wake,
         libraries: &crate::libraries::Libraries,
         prechecked_availability: Option<HashSet<PathBuf>>,
+    ) -> Self {
+        Self::new_with_check(opened, waker, libraries, prechecked_availability, true)
+    }
+
+    fn new_with_check(
+        opened: Opened,
+        waker: crate::app::shell::host::Wake,
+        libraries: &crate::libraries::Libraries,
+        prechecked_availability: Option<HashSet<PathBuf>>,
+        start_check: bool,
     ) -> Self {
         let Opened {
             mut session,
@@ -320,13 +345,19 @@ impl LibraryCore {
             labels_cache: std::cell::RefCell::new(None),
             recheck_on_availability: false,
             report_relink_availability: false,
+            report_missing_check: false,
+            initial_check_started: false,
         };
         s.reloaded();
+        // Start with a selection, as Lightroom does, so the side panels are
+        // filled and the active photo's folder is prioritized when checking.
+        s.select(s.visible.first().map(|i| s.session.photos()[*i].id));
         if let Some(available) = prechecked_availability {
+            s.initial_check_started = true;
             s.availability.set_available(available);
             s.cache.retry_failed();
             s.availability_known();
-        } else {
+        } else if start_check {
             s.check_files();
         }
         if let Ok(pending) = s.session.pending_sidecar_count()
@@ -343,19 +374,31 @@ impl LibraryCore {
                 "The catalog couldn't be made smaller: {e}. It is tried again the next time                  the catalog opens."
             ));
         }
-        // Start with a selection, as Lightroom does, so the side panels are filled.
-        s.select(s.visible.first().map(|i| s.session.photos()[*i].id));
         s
     }
 
     /// Builds a headless `LibraryCore` from a catalog opened on a worker thread,
-    /// preserving any worker-produced status messages and flags.
+    /// preserving any worker-produced status messages and flags, and starts its
+    /// initial availability check immediately.
     pub fn from_ready(
+        ready: crate::app::catalog::types::ReadyCatalog,
+        wake: crate::app::shell::host::Wake,
+        libraries: &crate::libraries::Libraries,
+    ) -> Self {
+        let mut s = Self::from_ready_deferred(ready, wake, libraries);
+        s.start_initial_availability();
+        s
+    }
+
+    /// Like [`Self::from_ready`], but defers the initial availability scan
+    /// until [`Self::start_initial_availability`] is called after session
+    /// source restoration or added-folder selection.
+    pub(crate) fn from_ready_deferred(
         mut ready: crate::app::catalog::types::ReadyCatalog,
         wake: crate::app::shell::host::Wake,
         libraries: &crate::libraries::Libraries,
     ) -> Self {
-        let mut s = Self::new_inner(ready.opened, wake, libraries, None);
+        let mut s = Self::new_with_check(ready.opened, wake, libraries, None, false);
         s.report_relink_availability = ready.relinked;
         s.messages.absorb(&mut ready.messages);
         s.offer_previous_import = ready.offer_previous_import;
@@ -363,6 +406,43 @@ impl LibraryCore {
             s.note_unsupported_smart();
         }
         s
+    }
+
+    /// Carries an in-flight manual Find Missing Photos request across a
+    /// same-catalog replacement (such as adding a folder or synchronizing) so
+    /// [`Self::start_initial_availability`] restarts the full check on the new
+    /// photo list.
+    pub fn carry_missing_check(&mut self, previous: &Self) {
+        if previous.report_missing_check {
+            self.report_missing_check = true;
+        }
+    }
+
+    /// Starts the catalog's initial availability check once, using the active
+    /// restored source and selection for priority directories. Relinked
+    /// catalogs and carried Find Missing Photos requests run a full scan;
+    /// ordinary launches run a lazy scan that skips unvisited remote folders.
+    pub fn start_initial_availability(&mut self) {
+        if self.initial_check_started {
+            return;
+        }
+        if self.report_relink_availability || self.report_missing_check {
+            self.initial_check_started = true;
+            self.recheck_on_availability = false;
+            let waker = self.wake();
+            let priority = self.priority_directories();
+            self.availability.start_full(
+                self.session.photos(),
+                &priority,
+                !self.report_missing_check,
+                &waker,
+            );
+            self.cache.retry_failed();
+            self.screen.retry_failed();
+            self.filter();
+        } else {
+            self.check_files();
+        }
     }
 
     pub fn view(&self) -> View {
@@ -445,15 +525,36 @@ impl LibraryCore {
         self.check_files();
         Ok(())
     }
-    /// Unique parent directories of photos currently in view (capped to avoid
-    /// scanning the whole list), scanned first by [`availability::Availability`].
+    /// Unique parent directories of photos currently in view (with the active
+    /// photo's folder first and capped before the first Grid draw), scanned
+    /// first by [`availability::Availability`].
     pub(super) fn priority_directories(&self) -> Vec<PathBuf> {
-        let start = self.grid_shown.start.min(self.visible.len());
-        let end = self.grid_shown.end.min(self.visible.len()).min(start + 200);
         let photos = self.session.photos();
         let mut seen = HashSet::new();
         let mut dirs = Vec::new();
+        if let Some(active) = self.selection.active
+            && let Some(photo) = self.photo(active)
+            && let Some(parent) = photo.path.parent()
+            && seen.insert(parent)
+        {
+            dirs.push(parent.to_path_buf());
+        }
+        let unmeasured = self.grid_shown.end == usize::MAX;
+        let (start, end, dir_cap) = if unmeasured {
+            (
+                0,
+                self.visible.len().min(INITIAL_PRIORITY_PHOTOS),
+                Some(INITIAL_PRIORITY_DIRS),
+            )
+        } else {
+            let start = self.grid_shown.start.min(self.visible.len());
+            let end = self.grid_shown.end.min(self.visible.len());
+            (start, end, None)
+        };
         for &idx in &self.visible[start..end] {
+            if dir_cap.is_some_and(|cap| dirs.len() >= cap) {
+                break;
+            }
             if let Some(parent) = photos[idx].path.parent()
                 && seen.insert(parent)
             {
@@ -462,16 +563,65 @@ impl LibraryCore {
         }
         dirs
     }
-    /// Checks which files are online again, after the catalog was read.
+    /// Checks which files are online again, after the catalog was read. Local
+    /// folders are scanned eagerly; unvisited folders on mounted network
+    /// volumes are deferred until visited or checked with
+    /// [`Self::find_missing_photos`]. Preserves a full scan while a relink
+    /// availability report or manual Find Missing Photos check is pending.
     pub fn check_files(&mut self) {
+        self.initial_check_started = true;
         self.recheck_on_availability = false;
         let waker = self.wake();
         let priority = self.priority_directories();
-        self.availability
-            .start_prioritized(self.session.photos(), &priority, &waker);
+        if self.report_relink_availability || self.report_missing_check {
+            self.availability.start_full(
+                self.session.photos(),
+                &priority,
+                !self.report_missing_check,
+                &waker,
+            );
+        } else {
+            self.availability
+                .start_prioritized(self.session.photos(), &priority, &waker);
+        }
         self.cache.retry_failed();
         self.screen.retry_failed();
         self.filter();
+    }
+    /// Starts an explicit full-catalog availability scan across every local and
+    /// network folder, reporting the result and showing Offline Photographs
+    /// when any photos are missing.
+    pub fn find_missing_photos(&mut self) {
+        if self.availability.is_full_check_running() {
+            return;
+        }
+        self.initial_check_started = true;
+        self.recheck_on_availability = false;
+        self.report_missing_check = true;
+        let waker = self.wake();
+        let priority = self.priority_directories();
+        self.availability
+            .start_full(self.session.photos(), &priority, false, &waker);
+    }
+    /// Lazily schedules an incremental availability check for any currently
+    /// visible directories that were skipped during a lazy remote scan. Waits
+    /// while any availability scan is already active so at most one scan thread
+    /// runs at a time and fast scrolling coalesces cleanly.
+    pub(crate) fn ensure_visible_checked(&mut self) {
+        if !self.initial_check_started
+            || self.availability.is_all_checked()
+            || self.availability.checking()
+        {
+            return;
+        }
+        let priority = self.priority_directories();
+        let unchecked = self.availability.unchecked_dirs(&priority);
+        if unchecked.is_empty() {
+            return;
+        }
+        let waker = self.wake();
+        self.availability
+            .start_incremental(self.session.photos(), &unchecked, false, &waker);
     }
     /// After a change made through another connection that could not be
     /// shown by opening the catalog again: forgets the previews of the
@@ -588,30 +738,45 @@ impl LibraryCore {
         // in-flight scan (expensive over SMB); if any photo still lands offline
         // when it finishes, `availability_known` runs one follow-up check.
         let mut defer_recheck = false;
-        let returned = match &self.attached {
-            Some(before) => attached.iter().any(|volume| !before.contains(volume)),
+        let (returned, detached) = match &self.attached {
+            Some(before) => (
+                attached.iter().any(|volume| !before.contains(volume)),
+                before.iter().any(|volume| !attached.contains(volume)),
+            ),
             None => {
-                if self.availability.checking() {
+                if self.availability.is_replace_running() {
                     defer_recheck = true;
                     self.recheck_on_availability = true;
-                    false
+                    (false, false)
                 } else {
-                    self.availability.last_check_failed()
-                        || self
-                            .session
-                            .photos()
-                            .iter()
-                            .any(|p| !self.is_available(&p.path))
+                    (
+                        self.availability.last_check_failed()
+                            || self
+                                .session
+                                .photos()
+                                .iter()
+                                .any(|p| !self.is_available(&p.path)),
+                        false,
+                    )
                 }
             }
         };
         self.attached = Some(attached);
-        if returned {
+        if returned || detached {
             self.recheck_on_availability = false;
             let waker = self.wake();
             let priority = self.priority_directories();
-            self.availability
-                .start_prioritized(self.session.photos(), &priority, &waker);
+            if self.availability.is_full_check_running() {
+                self.availability.start_full(
+                    self.session.photos(),
+                    &priority,
+                    !self.report_missing_check,
+                    &waker,
+                );
+            } else {
+                self.availability
+                    .start_prioritized(self.session.photos(), &priority, &waker);
+            }
         }
         // Retry deferred offline sidecar writes independently of whether
         // another availability scan is needed, so a share that reconnected
@@ -622,16 +787,38 @@ impl LibraryCore {
     }
     /// Checks again, in the background, which photos are online when one
     /// counted offline turns out to be there, e.g. restored in place on a
-    /// drive that stayed attached.
+    /// drive that stayed attached. Preserves any active full-catalog scan and
+    /// avoids wiping previously verified remote directories.
     pub fn found(&mut self, path: &std::path::Path) {
         if !self.is_available(path) {
+            self.availability.mark_available(path);
             let waker = self.wake();
-            let mut priority = self.priority_directories();
-            if let Some(parent) = path.parent() {
-                priority.insert(0, parent.to_path_buf());
+            if self.availability.is_full_check_running()
+                || self.report_missing_check
+                || self.report_relink_availability
+            {
+                let mut priority = self.priority_directories();
+                if let Some(parent) = path.parent() {
+                    priority.insert(0, parent.to_path_buf());
+                }
+                self.availability.start_full(
+                    self.session.photos(),
+                    &priority,
+                    !self.report_missing_check,
+                    &waker,
+                );
+            } else if let Some(parent) = path.parent() {
+                self.availability.start_incremental(
+                    self.session.photos(),
+                    &[parent.to_path_buf()],
+                    true,
+                    &waker,
+                );
+            } else {
+                let priority = self.priority_directories();
+                self.availability
+                    .start_prioritized(self.session.photos(), &priority, &waker);
             }
-            self.availability
-                .start_prioritized(self.session.photos(), &priority, &waker);
         }
     }
     /// Asks for a repaint, for a background read with something to show.
@@ -1957,12 +2144,14 @@ impl LibraryCore {
     pub fn set_preview_pace(&mut self, pace: edits::Pace) {
         self.cache.set_pace(pace);
     }
-    /// Pauses or resumes non-priority remote directory availability scans based
-    /// on whether a foreground photo load (`loading`) or visible embedded
-    /// thumbnails are currently pending.
+    /// Pauses or resumes remote directory availability scans based on whether
+    /// a foreground photo load (`loading`) or visible embedded thumbnails are
+    /// currently pending, and lazily schedules incremental checks for any
+    /// unchecked remote directories now in view.
     pub fn sync_availability_pause(&mut self, loading: bool) {
         let pause = loading || self.cache.has_pending_thumbnails();
         self.availability.set_paused(pause);
+        self.ensure_visible_checked();
     }
     /// Queues the previews a shown photo needs under consumer `slot`; its edit
     /// comes from the catalog, and without one, should its file have no
@@ -2268,4 +2457,140 @@ pub fn edit_source_with_filters(
     filters: Option<&crate::app::extensions::filters::FilterHost>,
 ) -> Option<EditSource> {
     EditSource::of_with_filters(catalog.preview_edit(id).ok()?, filters)
+}
+
+#[cfg(test)]
+mod priority_tests {
+    use super::*;
+
+    #[test]
+    fn unmeasured_priority_directories_caps_initial_count_and_puts_active_folder_first()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        for i in 0..24 {
+            let folder = photos.join(format!("f{i:02}"));
+            std::fs::create_dir_all(&folder)?;
+            std::fs::write(folder.join("img.ARW"), b"raw")?;
+        }
+        let catalog_path = dir.path().join("catalog.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+        let opened = crate::catalog_session::CatalogSession::open(
+            &crate::catalog::CatalogLocation::File(catalog_path),
+        )?;
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let mut library = LibraryCore::from_ready_deferred(
+            ready,
+            crate::app::shell::host::noop_wake(),
+            &Default::default(),
+        );
+        // Pick the last folder's photo as active while `grid_shown` is still unmeasured.
+        let last_photo = library
+            .session
+            .photos()
+            .iter()
+            .find(|p| p.path.parent().is_some_and(|d| d.ends_with("f23")))
+            .expect("f23 photo")
+            .clone();
+        library.select(Some(last_photo.id));
+        let dirs = library.priority_directories();
+        assert_eq!(
+            dirs.len(),
+            INITIAL_PRIORITY_DIRS,
+            "unmeasured grid_shown must cap initial priority folders"
+        );
+        assert_eq!(
+            dirs.first().map(PathBuf::as_path),
+            last_photo.path.parent(),
+            "active photo's folder must lead priority directories"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_visible_checked_coalesces_while_checking_and_advances_after_completion()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos_dir = dir.path().join("photos");
+        let dir_a = photos_dir.join("a");
+        let dir_b = photos_dir.join("b");
+        std::fs::create_dir_all(&dir_a)?;
+        std::fs::create_dir_all(&dir_b)?;
+        std::fs::write(dir_a.join("a.ARW"), b"raw")?;
+        std::fs::write(dir_b.join("b.ARW"), b"raw")?;
+        let catalog_path = dir.path().join("catalog.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos_dir)?;
+        let opened = crate::catalog_session::CatalogSession::open(
+            &crate::catalog::CatalogLocation::File(catalog_path),
+        )?;
+        let mut library = LibraryCore::from_ready(
+            crate::app::catalog::types::ReadyCatalog::new(opened),
+            crate::app::shell::host::noop_wake(),
+            &Default::default(),
+        );
+        library.wait_for_availability();
+
+        let stored_a = library
+            .session
+            .photos()
+            .iter()
+            .find(|p| p.filename == "a.ARW")
+            .unwrap()
+            .path
+            .clone();
+        let stored_b = library
+            .session
+            .photos()
+            .iter()
+            .find(|p| p.filename == "b.ARW")
+            .unwrap()
+            .path
+            .clone();
+        let parent_a = stored_a.parent().unwrap().to_path_buf();
+        let parent_b = stored_b.parent().unwrap().to_path_buf();
+
+        // Simulate a partial lazy state where neither `a` nor `b` is checked yet.
+        library.availability = availability::Availability::default();
+        // Start an incremental scan for `a` only, paused so it stays in flight.
+        library.availability.set_paused(true);
+        let wake = library.wake();
+        library
+            .availability
+            .start_incremental(library.session.photos(), &[parent_a], false, &wake);
+        assert!(library.availability.checking());
+        assert!(!library.availability.is_replace_running());
+
+        // Scrolling/focusing `b` while `a` is scanning must NOT cancel `a` or
+        // spawn a second concurrent scan thread.
+        let root_id = library.session.roots()[0].0;
+        library.click_folder_for_tests(&format!("root:{root_id}/b"));
+        library.sync_availability_pause(false);
+        assert!(library.availability.checking());
+
+        // First volume survey arriving during an incremental scan must not
+        // latch `recheck_on_availability` onto an incremental scan.
+        let mut online = HashMap::new();
+        online.insert(
+            crate::platform::volume::Volume {
+                name: "NAS".into(),
+                mount: Some(PathBuf::from("/Volumes/NAS")),
+                id: None,
+            },
+            (true, None),
+        );
+        library.volumes_checked(&online);
+        assert!(!library.recheck_on_availability);
+
+        // Once the first incremental scan finishes, `availability_known()`
+        // automatically starts the sequential incremental scan for visible `b`.
+        library.wait_for_availability();
+        assert!(
+            library.availability.checking(),
+            "finishing one incremental scan must start the next unchecked visible folder"
+        );
+        library.wait_for_availability();
+        assert!(!library.availability.checking());
+        assert!(library.availability.unchecked_dirs(&[parent_b]).is_empty());
+        Ok(())
+    }
 }
