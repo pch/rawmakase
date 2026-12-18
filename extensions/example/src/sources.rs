@@ -6,8 +6,9 @@
 //! - Each scope started or stopped is said in a notification: `started
 //!   <scope> <catalog>`, `stopped <scope>`.
 //! - A file `report.json` in its working folder, `{"folder": …, "files": [
-//!   …], "show": …}`, is taken (renamed) and reported in the scope running
-//!   then, or in `"scope"` when it names one (a scope that has stopped, say).
+//!   …], "show": …, "negative": …}`, is taken (renamed) and reported in the
+//!   scope running then, or in `"scope"` when it names one (a scope that has
+//!   stopped, say).
 //!   The reply, or `{"error": code}`, is written to `reported.json`, whole,
 //!   and the report is said in a notification, `reported`.
 use rawmakase_extension::protocol::method::{Level, SourceReport, SourceStarted};
@@ -87,6 +88,7 @@ fn watch(host: &Host, watcher: &Watcher) {
                 folder: asked["folder"].as_str().unwrap_or_default().into(),
                 files,
                 show: asked["show"].as_bool().unwrap_or(false),
+                negative: serde_json::from_value(asked["negative"].clone()).unwrap_or(None),
             };
             let reply = match host.report(report) {
                 Ok(reported) => serde_json::to_value(reported).expect("a reply is JSON"),

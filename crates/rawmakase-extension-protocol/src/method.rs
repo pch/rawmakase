@@ -1024,6 +1024,27 @@ pub struct SourceReport {
     /// already is never shown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show: bool,
+    /// Convert the photos this report adds as film negatives
+    /// ([`ReportedNegative`]); `None`, the default, adds them as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negative: Option<ReportedNegative>,
+}
+
+/// The film a [`SourceReport`]'s new photos are negatives of: each gets the
+/// Negative panel's Film choice and then its Auto, as an edit of the photo. A
+/// photo the catalog had already, one that came with an edit (a sidecar's
+/// settings) and one whose starting edit already converts a negative are
+/// left as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportedNegative {
+    /// B&W for a file that says it is monochrome (a monochrome DNG), Color
+    /// for any other. Nothing is guessed from the picture.
+    Auto,
+    /// A colour negative.
+    Color,
+    /// A black & white negative.
+    Bw,
 }
 impl SourceReport {
     /// Checks the shape the app relies on before it looks at a file: one
@@ -1056,6 +1077,14 @@ pub struct Reported {
     pub photos: Vec<ReportedPhoto>,
     /// The files not added, with why.
     pub refused: Vec<RefusedFile>,
+    /// How many photos the conversion the report asked for
+    /// ([`SourceReport::negative`]) was started on: the photos added, or 0
+    /// when it couldn't start. Present, 0 too, whenever the report asked. A
+    /// photo the conversion then leaves as it is (one that came with an
+    /// edit) is counted. An app that predates the field never sends it, so
+    /// its absence after asking says nothing was converted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub converting: Option<u32>,
 }
 
 /// A reported file that is in the catalog.
@@ -1801,7 +1830,37 @@ mod tests {
             panic!("a report");
         };
         assert!(!report.show);
+        assert_eq!(report.negative, None);
         report.validate().unwrap();
+        // A report as it was before `negative` is written as it was.
+        assert_eq!(
+            serde_json::to_value(&report).unwrap(),
+            json!({"source": "camera", "scope": 4, "folder": root, "files": [file]})
+        );
+        for (word, film) in [
+            ("auto", ReportedNegative::Auto),
+            ("color", ReportedNegative::Color),
+            ("bw", ReportedNegative::Bw),
+        ] {
+            let params = json!({"source": "camera", "scope": 4, "folder": root,
+                "files": [file], "negative": word});
+            let ProgramRequest::SourceReport(asked) =
+                ProgramRequest::parse("source.report", params.clone()).unwrap()
+            else {
+                panic!("a report");
+            };
+            assert_eq!(asked.negative, Some(film));
+            assert_eq!(serde_json::to_value(&asked).unwrap(), params);
+        }
+        // A film this version doesn't know is refused, not added unconverted.
+        assert!(
+            ProgramRequest::parse(
+                "source.report",
+                json!({"source": "camera", "scope": 4, "folder": root,
+                    "files": [file], "negative": "slide"}),
+            )
+            .is_err()
+        );
         let broken = |change: &dyn Fn(&mut SourceReport)| {
             let mut report = report.clone();
             change(&mut report);
@@ -1820,6 +1879,18 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(reported.refused[0].reason, FileRefusal::NotAPhoto);
+        assert_eq!(reported.converting, None);
+        assert!(
+            serde_json::to_value(&reported)
+                .unwrap()
+                .get("converting")
+                .is_none()
+        );
+        let converting = Reported {
+            converting: Some(0),
+            ..reported
+        };
+        assert_eq!(serde_json::to_value(&converting).unwrap()["converting"], 0);
     }
 
     #[test]
