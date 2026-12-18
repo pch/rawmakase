@@ -49,8 +49,9 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     # The MSRV is compiled in this job as well, which is a second full
-    # dependency build, so 45 minutes no longer covers it.
-    timeout-minutes: 60
+    # dependency build; cold builds after a lockfile or compiler bump take
+    # just over an hour.
+    timeout-minutes: 75
     steps:
       # rustup replaces Arch's rolling rust package: the lints a clippy release
       # adds would otherwise break the lint job on an ordinary day. rustup
@@ -218,7 +219,11 @@ jobs:
       - if: steps.source.outputs.windows == 'true'
         name: Temporary files on D:, outside Defender's scan
         run: |
-          Add-MpPreference -ExclusionPath "$env:RUNNER_TEMP", "$env:GITHUB_WORKSPACE"
+          try {
+            Add-MpPreference -ExclusionPath "$env:RUNNER_TEMP", "$env:GITHUB_WORKSPACE" -ErrorAction Stop
+          } catch {
+            Write-Warning "Could not add Defender exclusion: $_"
+          }
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       # Tests that need private RAW files, camera profiles or a GPU are #[ignore]d.
@@ -374,9 +379,9 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
+      # No rust-cache here: `cargo doc --no-deps` finishes well off the
+      # critical path, and skipping its ~540 MiB target cache keeps the
+      # repository below GitHub Actions' 10 GiB cache eviction limit.
       - run: cargo doc --workspace --all-features --no-deps --locked --document-private-items
         env:
           RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
@@ -399,8 +404,11 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup toolchain install "$(sed -n 's/^NIGHTLY = "\(.*\)"$/\1/p' scripts/public-api.py)" --profile minimal
+      # Cache only the installed `cargo-public-api` binary, not the ~500 MiB
+      # nightly target directory, to stay below GitHub's 10 GiB cache cap.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
       - run: cargo install cargo-public-api --version 0.52.0 --locked
       - run: python3 scripts/public-api.py
@@ -437,7 +445,7 @@ jobs:
     # a machine with no LibRaw or Little CMS installed, and so does the decoding
     # crate. The catalog's bundled SQLite is the one C library they build.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -500,12 +508,10 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: |
-            .
-            examples/embed
-          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
+      # No rust-cache here: this job finishes well ahead of the critical-path
+      # platform jobs even cold, and caching both `.` and `examples/embed`
+      # (~1.2 GiB) pushed the repository past GitHub's 10 GiB cache cap and
+      # evicted caches needed by `check` and `crates`.
       - name: The desktop's binary, which an export is compared with
         run: cargo build --locked --bin rawmakase
       - name: examples/embed
