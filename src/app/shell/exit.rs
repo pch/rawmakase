@@ -34,9 +34,25 @@ impl Editor {
         self.cancel_jobs();
         self.close_channels();
         let mut stopping = self.stop_workers(until);
+        // Commit any pending Library draft before capturing the final place: a
+        // Copy Name edit can filter out the active photo and change selection.
+        let drafts = if self.core.activity.holds_catalog_writes() {
+            Some(Flushed::Late)
+        } else if !self.commit_library_drafts() {
+            Some(Flushed::Failed)
+        } else {
+            None
+        };
+        // Capture and start flushing the final place and zoom level before the
+        // edit save so a stalled catalog cannot starve session persistence of
+        // the shared shutdown deadline.
+        self.remember_place(crate::app::shell::workspace::LayoutEdit::Settled);
+        // A level chosen by a drag the quit cut short.
+        self.remember_zoom_level();
+        stopping.push(self.core.session.close());
         // Nothing but the terminal is left to say so in: the edit stays as autosave
         // last saved it.
-        match self.flush_by(until) {
+        match drafts.unwrap_or_else(|| self.flush_by(until)) {
             Flushed::Saved => {}
             Flushed::Failed => eprintln!("{}", self.core.messages.line()),
             // Saved, with Auto Sync still writing: a save in flight is the other Late.
@@ -45,9 +61,6 @@ impl Editor {
             }
             Flushed::Late => eprintln!("Edits not saved: the catalog did not answer in time"),
         }
-        self.remember_place(crate::app::shell::workspace::LayoutEdit::Settled);
-        // A level chosen by a drag the quit cut short.
-        self.remember_zoom_level();
         // Only now: the save went through it.
         stopping.push(self.core.autosave.close());
         let waited = task::wait_for(stopping, until.saturating_duration_since(Instant::now()));

@@ -16,7 +16,9 @@ impl CatalogSession {
         add: &[PhotoId],
         remove: &[PhotoId],
     ) -> Result<MembershipChange> {
-        let change = self.catalog.change_collection(collection, add, remove)?;
+        let change = self
+            .catalog_for_write()
+            .change_collection(collection, add, remove)?;
         self.follow_members(collection, &change);
         Ok(change)
     }
@@ -30,7 +32,7 @@ impl CatalogSession {
         positions: &[Member],
     ) -> Result<MembershipChange> {
         let change = self
-            .catalog
+            .catalog_for_write()
             .put_back_members(collection, add, remove, positions)?;
         self.follow_members(collection, &change);
         Ok(change)
@@ -86,11 +88,15 @@ impl CatalogSession {
             "A collection set can't take photos"
         );
         let id = if kind == CollectionKind::Collection {
-            let (id, change) = self.catalog.create_collection_of(name, parent, photos)?;
+            let (id, change) = self
+                .catalog_for_write()
+                .create_collection_of(name, parent, photos)?;
             self.follow_members(id, &change);
             id
         } else {
-            let id = self.catalog.create_collection(kind, name, parent)?;
+            let id = self
+                .catalog_for_write()
+                .create_collection(kind, name, parent)?;
             self.changed();
             id
         };
@@ -105,7 +111,7 @@ impl CatalogSession {
     }
     /// Renames a collection or set, in the catalog and the lists.
     pub fn rename_collection(&mut self, id: CollectionId, name: &str) -> Result<()> {
-        self.catalog.rename_collection(id, name)?;
+        self.catalog_for_write().rename_collection(id, name)?;
         // What smart collections see (the Collection rule's names) changed.
         self.changed();
         if let Some(i) = self.collections.iter().position(|c| c.id == id) {
@@ -122,7 +128,7 @@ impl CatalogSession {
         id: CollectionId,
         parent: Option<CollectionId>,
     ) -> Result<()> {
-        self.catalog.move_collection(id, parent)?;
+        self.catalog_for_write().move_collection(id, parent)?;
         // What smart collections see (the Collection rule's names) changed.
         self.changed();
         if let Some(c) = self.collections.iter_mut().find(|c| c.id == id) {
@@ -133,20 +139,31 @@ impl CatalogSession {
     /// Deletes collections and sets with everything inside them, in the
     /// catalog and the lists.
     pub fn remove_collections(&mut self, ids: &[CollectionId]) -> Result<RemovedCollections> {
-        let removed = self.catalog.remove_collections(ids)?;
+        let removed = self.catalog_for_write().remove_collections(ids)?;
         // What smart collections see (the Collection rule's names) changed.
         self.changed();
         let gone: std::collections::HashSet<CollectionId> = removed.ids().collect();
         self.collections.retain(|c| !gone.contains(&c.id));
         self.smart_rules.retain(|id, _| !gone.contains(id));
         self.collection_photos.retain(|id, _| !gone.contains(id));
+        if self.target_collection.is_some_and(|id| gone.contains(&id)) {
+            self.deleted_target = self.target_collection.take();
+        }
+        if !self
+            .collections
+            .iter()
+            .any(|c| c.kind == CollectionKind::Smart)
+        {
+            self.smart.clear();
+        }
         Ok(removed)
     }
     /// Puts back what [`Self::remove_collections`] deleted, in the catalog
     /// and the lists; photos no longer in the catalog stay out.
     pub fn restore_collections(&mut self, removed: &RemovedCollections) -> Result<()> {
-        self.catalog.restore_collections(removed)?;
+        self.catalog_for_write().restore_collections(removed)?;
         self.list_restored(removed);
+        self.refresh_restored_target();
         Ok(())
     }
     /// The lists after `removed` was put back in the catalog.
@@ -180,7 +197,9 @@ impl CatalogSession {
         let quick = self
             .quick_collection()
             .ok_or_else(|| anyhow::anyhow!("There is no Quick Collection"))?;
-        let (id, cleared) = self.catalog.save_quick_collection(name, clear)?;
+        let (id, cleared) = self
+            .catalog_for_write()
+            .save_quick_collection(name, clear)?;
         let members = self
             .collection_photos
             .get(&quick)
@@ -205,7 +224,9 @@ impl CatalogSession {
         quick: CollectionId,
         cleared: &[Member],
     ) -> Result<RemovedCollections> {
-        let removed = self.catalog.unsave_quick_collection(id, quick, cleared)?;
+        let removed = self
+            .catalog_for_write()
+            .unsave_quick_collection(id, quick, cleared)?;
         let listed: std::collections::HashSet<PhotoId> = self.photos.iter().map(|p| p.id).collect();
         let back = MembershipChange {
             added: cleared
@@ -218,6 +239,9 @@ impl CatalogSession {
         self.follow_members(quick, &back);
         self.collections.retain(|c| c.id != id);
         self.collection_photos.remove(&id);
+        if self.target_collection == Some(id) {
+            self.deleted_target = self.target_collection.take();
+        }
         Ok(removed)
     }
     /// Redoes [`Self::save_quick_collection`], in the catalog and the lists,
@@ -229,10 +253,11 @@ impl CatalogSession {
         cleared: &[PhotoId],
     ) -> Result<()> {
         let change = self
-            .catalog
+            .catalog_for_write()
             .resave_quick_collection(removed, quick, cleared)?;
         self.list_restored(removed);
         self.follow_members(quick, &change);
+        self.refresh_restored_target();
         Ok(())
     }
     /// Adds `collection` to the list where the catalog lists it, by name and id.
@@ -244,7 +269,37 @@ impl CatalogSession {
     }
     /// Makes `id` Lightroom's target collection; `None` the Quick Collection.
     pub fn set_target_collection(&mut self, id: Option<CollectionId>) -> Result<()> {
-        self.catalog.set_target_collection(id)
+        self.catalog_for_write().set_target_collection(id)?;
+        self.target_collection = self
+            .catalog
+            .target_collection()
+            .unwrap_or_else(|_| id.filter(|id| Some(*id) != self.quick_collection()));
+        self.deleted_target = None;
+        Ok(())
+    }
+    /// Refreshes the cached target collection after restoring removed
+    /// collections. Falls back to the remembered deleted target id if the
+    /// post-commit catalog read fails so the cache never stays stuck at `None`.
+    fn refresh_restored_target(&mut self) {
+        match self.catalog.target_collection() {
+            Ok(target) => {
+                self.target_collection = target;
+                if target.is_some() {
+                    self.deleted_target = None;
+                }
+            }
+            Err(_) => {
+                if let Some(id) = self.deleted_target
+                    && self
+                        .collections
+                        .iter()
+                        .any(|c| c.id == id && c.kind == CollectionKind::Collection)
+                {
+                    self.target_collection = Some(id);
+                    self.deleted_target = None;
+                }
+            }
+        }
     }
     /// Custom Order's drag, in the catalog: see
     /// [`crate::catalog::Catalog::arrange_collection`]. Returns every
@@ -272,7 +327,7 @@ impl CatalogSession {
         id: CollectionId,
         options: &crate::catalog::CollectionOptions,
     ) -> Result<()> {
-        self.catalog.set_collection_options(id, options)
+        self.catalog_for_write().set_collection_options(id, options)
     }
     /// Makes the lists follow a change the catalog made: removals first, as
     /// the catalog makes them.
@@ -355,6 +410,10 @@ mod tests {
         let mut listed = session.collection_photos().clone();
         listed.retain(|_, m| !m.is_empty());
         assert_eq!(listed, members);
+        assert_eq!(
+            session.target_collection(),
+            session.catalog.target_collection()?
+        );
         Ok(())
     }
 
@@ -385,12 +444,56 @@ mod tests {
         );
 
         session.move_collection(japan, Some(trips))?;
+        session.set_target_collection(Some(japan))?;
+        assert_eq!(session.target_collection(), Some(japan));
+        assert_in_step(&session)?;
         let deleted = session.remove_collections(&[trips])?;
         assert_in_step(&session)?;
+        assert_eq!(session.target_collection(), None);
         assert!(!session.collections().iter().any(|c| c.id == japan));
         session.restore_collections(&deleted)?;
         assert_in_step(&session)?;
+        assert_eq!(session.target_collection(), Some(japan));
         assert_eq!(session.collection_photos()[&japan].len(), 2);
+
+        // Saving the Quick Collection, targeting it, then undoing and redoing
+        // keeps the cached target collection in step too.
+        let quick = session.ensure_quick_collection()?;
+        session.change_collection(quick, &ids[..1], &[])?;
+        let (saved, quick, cleared) = session.save_quick_collection("Saved Quick", true)?;
+        session.set_target_collection(Some(saved))?;
+        assert_eq!(session.target_collection(), Some(saved));
+        assert_in_step(&session)?;
+        let unsaved = session.unsave_quick_collection(saved, quick, &cleared.removed)?;
+        assert_eq!(session.target_collection(), None);
+        assert_in_step(&session)?;
+        session.resave_quick_collection(&unsaved, quick, &ids[..1])?;
+        assert_eq!(session.target_collection(), Some(saved));
+        assert_in_step(&session)?;
+
+        session.set_target_collection(Some(quick))?;
+        assert_eq!(session.target_collection(), None);
+        assert_in_step(&session)?;
+        Ok(())
+    }
+
+    #[test]
+    fn restoring_a_removed_target_recovers_cached_target_when_meta_read_fails() -> Result<()> {
+        let (_directory, mut session, _) = session()?;
+        let japan = session.create_collection(CollectionKind::Collection, "Japan", None, &[])?;
+        session.set_target_collection(Some(japan))?;
+        assert_eq!(session.target_collection(), Some(japan));
+        let removed = session.remove_collections(&[japan])?;
+        assert_eq!(session.target_collection(), None);
+
+        // `restore_collections` writes collections/members without touching
+        // `meta`, so hiding `meta` makes only the post-commit target read fail.
+        session
+            .catalog
+            .db_for_tests()
+            .execute_batch("ALTER TABLE meta RENAME TO meta_gone")?;
+        session.restore_collections(&removed)?;
+        assert_eq!(session.target_collection(), Some(japan));
         Ok(())
     }
 }

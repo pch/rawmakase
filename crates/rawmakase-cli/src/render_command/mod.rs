@@ -15,13 +15,14 @@
 //! `--fast`).
 //!
 //! The two commands start from different edits and stay distinct. [`render`] layers
-//! its edit sources: `--recipe`, else a legacy sidecar (not with `--catalog`), else the
-//! catalog's edit, else the raw defaults (printing the warnings of a Lightroom edit or
-//! the note of raw defaults that could not be used); then `--exposure`, `--profile`,
-//! the decoded photo's `--xmp` preset (with `--exposure` again over it), Auto white
-//! balance and Auto. [`render_batch`] develops one photo once and renders each job
-//! with its own XMP over the photo's Adobe Default, skipping jobs whose output
-//! exists.
+//! its edit sources: `--recipe`, else `--sidecar` (an XMP photo sidecar read under
+//! photo-settings rules over Adobe Default), else a legacy sidecar (not with
+//! `--catalog`), else the catalog's edit, else the raw defaults (printing the
+//! warnings of a Lightroom edit or the note of raw defaults that could not be
+//! used); then `--exposure`, `--profile`, the decoded photo's `--xmp` preset (with
+//! `--exposure` again over it), Auto white balance and Auto. [`render_batch`]
+//! develops one photo once and renders each job with its own `sidecar` and/or
+//! `xmp` over the photo's Adobe Default, skipping jobs whose output exists.
 use anyhow::{Context as _, Result, anyhow, ensure};
 use rawmakase_cancel::Cancel;
 use rawmakase_core::{
@@ -96,6 +97,11 @@ pub struct Render {
     // A camera profile to render with, at 100%.
     #[arg(long)]
     pub profile: Option<PathBuf>,
+    /// An XMP sidecar holding the photo's own Lightroom/Camera Raw develop
+    /// settings, read under photo-settings rules over Adobe Default wherever
+    /// the file is kept (ignoring Preferences raw defaults).
+    #[arg(long, conflicts_with = "recipe")]
+    pub sidecar: Option<PathBuf>,
     // An XMP preset applied over the edit, once the photo is decoded.
     #[arg(long)]
     pub xmp: Option<PathBuf>,
@@ -218,10 +224,15 @@ pub struct RenderBatch {
     pub gpu: bool,
 }
 
-/// One job of a `render-batch` list.
+/// One job of a `render-batch` list. Each job specifies `xmp`, `sidecar`, or
+/// both (`sidecar` is read under photo-settings rules first, then `xmp` is
+/// layered on top).
 #[derive(serde::Deserialize)]
 struct Job {
-    xmp: PathBuf,
+    #[serde(default)]
+    sidecar: Option<PathBuf>,
+    #[serde(default)]
+    xmp: Option<PathBuf>,
     output: PathBuf,
     #[serde(default)]
     max_edge: u32,
@@ -453,13 +464,32 @@ pub fn render(
     if o.tap.is_none() && !o.hdr && o.hdr_export.is_none() {
         check_output(output, o.color_space)?;
     }
+    ensure!(
+        o.sidecar.is_none() || (o.recipe.is_none() && o.catalog.is_none()),
+        "--sidecar cannot be combined with --recipe or --catalog"
+    );
+    let sidecar = o
+        .sidecar
+        .as_deref()
+        .map(|path| ctx.load_photo_settings(path))
+        .transpose()?;
     let t = Instant::now();
     let opened_identity = storage::Identity::read(input);
     let photo = ctx.open(input, cancel)?;
     let opened_identity = opened_identity.with_context(|| input.display().to_string())?;
-    let mut edit = match &o.recipe {
-        Some(path) => ctx.recipe_from_preset(path)?,
-        None => match stored_edit(o, desktop, cancel, console.err)? {
+    let explicit_profile = o
+        .profile
+        .as_deref()
+        .map(|path| photo.load_profile(path))
+        .transpose()?;
+    let mut edit = match (&o.recipe, sidecar.is_some()) {
+        (Some(path), _) => ctx.recipe_from_preset(path)?,
+        // A photo's own Lightroom/Camera Raw sidecar is stored relative to
+        // Adobe Default (and rendered defaults with HDR off for rendered
+        // files), so Preferences raw defaults and legacy sidecars do not apply
+        // beneath it.
+        (None, true) => photo.adobe_default()?,
+        (None, false) => match stored_edit(o, desktop, cancel, console.err)? {
             Some(edit) => edit,
             None => {
                 let started =
@@ -471,19 +501,10 @@ pub fn render(
             }
         },
     };
-    if let Some(e) = o.exposure {
-        photo.set(&mut edit, Parameter::Exposure, e)?;
-    }
-    if let Some(path) = &o.profile {
-        // A chosen profile starts at 100%, as in the app.
-        let profile = photo.load_profile(path)?;
-        photo.set_profile(&mut edit, &profile)?;
-    }
-    edit.validate()?;
     let decode = if o.fast { Decode::Half } else { Decode::Full };
-    // Decoded once it is needed: by an XMP or Auto, which measure it, and by
-    // the export, which uses it. A developer's output decodes on the engine,
-    // or reads the desktop's full decode from the cache when it has one.
+    // Decoded once it is needed: by a sidecar, XMP or Auto, which measure it,
+    // and by the export, which uses it. A developer's output decodes on the
+    // engine, or reads the desktop's full decode from the cache when it has one.
     let decoded = std::cell::OnceCell::new();
     let image = || -> Result<&library::Image> {
         if decoded.get().is_none() {
@@ -491,8 +512,30 @@ pub fn render(
         }
         Ok(decoded.get().expect("decoded"))
     };
+    if let Some(preset) = sidecar {
+        let measured = if preset.measures_photo() {
+            Some(image()?)
+        } else {
+            None
+        };
+        let applied = photo.apply_settings(&edit, &preset, measured)?;
+        if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {
+            writeln!(console.err, "{}: {why}", output.display())?;
+        }
+        edit = applied.recipe;
+    }
+    if let Some(e) = o.exposure {
+        photo.set(&mut edit, Parameter::Exposure, e)?;
+    }
+    if let Some(profile) = &explicit_profile {
+        // A chosen profile starts at 100%, as in the app.
+        photo.set_profile(&mut edit, profile)?;
+    }
+    edit.validate()?;
     if let Some(path) = &o.xmp {
-        let preset = if rawmakase_interop::xmp::is_sidecar_for_photo(path, &o.input) {
+        let preset = if o.sidecar.is_none()
+            && rawmakase_interop::xmp::is_sidecar_for_photo(path, &o.input)
+        {
             ctx.load_photo_settings(path)?
         } else {
             ctx.load_preset(path)?
@@ -1084,12 +1127,19 @@ pub fn render_batch(
     let ctx = &(desktop.context)(o.gpu)?;
     let input = &o.input;
     let jobs: Vec<Job> = serde_json::from_str(&std::fs::read_to_string(&o.jobs)?)?;
+    for job in &jobs {
+        ensure!(
+            job.sidecar.is_some() || job.xmp.is_some(),
+            "Each render-batch job must specify `xmp` or `sidecar`"
+        );
+    }
     let photo = ctx.open(input, cancel)?;
     // Held while the jobs render: each export uses this decode.
     let image = photo.decode(Decode::Full, cancel)?;
-    let base = photo
+    let default_base = photo
         .starting_recipe(&ctx.raw_defaults(&RawDefaults::default()))?
         .recipe;
+    let adobe_base = photo.adobe_default()?;
     let mut ai: Option<AiDenoise> = None;
     for job in jobs.iter().filter(|j| !j.output.exists()) {
         // What the job had to say, in the desktop's words.
@@ -1099,18 +1149,36 @@ pub fn render_batch(
                 None => o.color_space,
             };
             check_output(&job.output, space)?;
-            let preset = if rawmakase_interop::xmp::is_sidecar_for_photo(&job.xmp, &o.input) {
-                ctx.load_photo_settings(&job.xmp)?
+            let mut edit = if job.sidecar.is_some() {
+                adobe_base.clone()
             } else {
-                ctx.load_preset(&job.xmp)?
+                default_base.clone()
             };
-            let applied = photo.apply_settings(&base, &preset, Some(&image))?;
-            // As `render` says it: guides that corrected nothing are noted by
-            // the export, which measures them again.
-            let partly = applied
-                .upright
-                .filter(|why| matches!(why, GuidedUpright::Partial(_)));
-            let edit = applied.recipe;
+            let mut partly = Vec::new();
+            if let Some(sidecar) = &job.sidecar {
+                let preset = ctx.load_photo_settings(sidecar)?;
+                let applied = photo.apply_settings(&edit, &preset, Some(&image))?;
+                if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {
+                    partly.push(why);
+                }
+                edit = applied.recipe;
+            }
+            if let Some(xmp) = &job.xmp {
+                let preset = if job.sidecar.is_none()
+                    && rawmakase_interop::xmp::is_sidecar_for_photo(xmp, &o.input)
+                {
+                    ctx.load_photo_settings(xmp)?
+                } else {
+                    ctx.load_preset(xmp)?
+                };
+                let applied = photo.apply_settings(&edit, &preset, Some(&image))?;
+                // As `render` says it: guides that corrected nothing are noted by
+                // the export, which measures them again.
+                if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {
+                    partly.push(why);
+                }
+                edit = applied.recipe;
+            }
             if edit.uses_ai_denoise() && ai.is_none() {
                 ai = Some(ctx.ai_denoise());
             }

@@ -424,6 +424,259 @@ fn sidecar_xmp_beside_relative_source_changes_digest_from_preset_xmp() {
 }
 
 #[test]
+fn explicit_sidecar_reads_photo_settings_from_path_or_inline_over_adobe_default() {
+    let mut s = Setup::new();
+    // Configure non-Adobe server raw defaults (+1.5 EV preset) to verify
+    // `sidecar` starts from Adobe Default rather than leaking server defaults.
+    let default_preset = s.dir.path().join("in/server_default.xmp");
+    std::fs::write(
+        &default_preset,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:PresetType="Normal" crs:Version="15.4" crs:Exposure2012="+1.50"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+    )
+    .unwrap();
+    let custom_defaults = RawDefaults {
+        master: rawmakase_interop::raw_defaults::DefaultChoice::Preset {
+            id: default_preset.to_string_lossy().into_owned(),
+            name: "BrightDefault".into(),
+        },
+        ..Default::default()
+    };
+    s.assets = Arc::new(AssetSnapshot::capture(&[], custom_defaults));
+
+    let sidecar_xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="15.4" crs:ProcessVersion="15.4"
+    crs:CameraProfile="Adobe Standard"
+    crs:WhiteBalance="Auto" crs:Temperature="6350" crs:Tint="+10"
+    crs:HasSettings="True">
+    <crs:Preset><rdf:Description crs:Name="Provenance"/></crs:Preset>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    std::fs::create_dir_all(s.dir.path().join("in/settings")).unwrap();
+    std::fs::write(s.dir.path().join("in/settings/photo.xmp"), sidecar_xml).unwrap();
+
+    // 1. Explicit `sidecar` by path in another folder.
+    let mut path_req = request("from_path.png", None);
+    path_req["sidecar"] = serde_json::json!({ "path": "settings/photo.xmp" });
+    let path_job = s.capture(path_req).unwrap();
+    assert!(
+        path_job
+            .edit
+            .sidecar
+            .as_ref()
+            .unwrap()
+            .preset
+            .photo_settings
+    );
+
+    // 2. Explicit `sidecar` inline: identical content -> identical render_digest.
+    let mut inline_req = request("from_inline.png", None);
+    inline_req["sidecar"] = serde_json::json!({ "inline": sidecar_xml });
+    let inline_job = s.capture(inline_req).unwrap();
+    assert!(
+        inline_job
+            .edit
+            .sidecar
+            .as_ref()
+            .unwrap()
+            .preset
+            .photo_settings
+    );
+    assert_eq!(path_job.render_digest, inline_job.render_digest);
+    assert_ne!(path_job.job_digest, inline_job.job_digest);
+
+    // 3. Same bytes via `xmp` in another folder differs in digest (and has photo_settings=false).
+    let mut xmp_req = request("from_xmp.png", None);
+    xmp_req["xmp"] = serde_json::json!({ "path": "settings/photo.xmp" });
+    let xmp_job = s.capture(xmp_req).unwrap();
+    assert!(!xmp_job.edit.xmp.as_ref().unwrap().preset.photo_settings);
+    assert_ne!(path_job.render_digest, xmp_job.render_digest);
+
+    // 4. Execute `sidecar` job and compare with an Adobe-Default server: pixels must match
+    //    (proving server raw_defaults +1.5 EV did not leak beneath `sidecar`).
+    let report = execute_job(&path_job, &s.env(), Cancel::NEVER);
+    assert_eq!(report.status, JobStatus::Completed, "{report:?}");
+
+    let mut clean = Setup::new();
+    clean.assets = Arc::new(AssetSnapshot::empty());
+    let mut clean_req = request("clean.png", None);
+    clean_req["sidecar"] = serde_json::json!({ "inline": sidecar_xml });
+    let clean_job = clean.capture(clean_req).unwrap();
+    let clean_report = execute_job(&clean_job, &clean.env(), Cancel::NEVER);
+    assert_eq!(
+        clean_report.status,
+        JobStatus::Completed,
+        "{clean_report:?}"
+    );
+    assert_eq!(
+        std::fs::read(s.dir.path().join("out/from_path.png")).unwrap(),
+        std::fs::read(clean.dir.path().join("out/clean.png")).unwrap(),
+        "sidecar must render over Adobe Default regardless of server raw_defaults"
+    );
+
+    // 5. `sidecar` + `recipe` is refused at capture time.
+    let mut conflict = request("conflict.png", None);
+    conflict["sidecar"] = serde_json::json!({ "inline": sidecar_xml });
+    conflict["recipe"] = serde_json::json!({ "inline": "{}" });
+    let err = s.capture(conflict).unwrap_err();
+    assert_eq!(err.code(), "invalid_request");
+}
+
+#[test]
+fn explicit_sidecar_predicts_ai_denoise_and_respects_xmp_detail_switch() {
+    let s = Setup::new();
+    // Real Camera Raw 18.7 Enhance Denoise table at Amount 50.
+    let table = "n5000pY/cquVcVffup(T[k}as/H+T2Yttj4-p(NGE{9TVjT]|osF/bt%r%UblZt.U[G3wO:M|ePG#z7'`-7|/`1y`goF:3ufXr8G$ROCv|ed]3z2@V@b`/Moy`c#m3O)kVyC[IqrR'ir=AdrQSzz.LrD%L6ag4+^t79$R*a{37VKHvDy%-(t6I:Or@=@hV*TGSApKx!2U(%jJfygtB{{m89ZVNNr(Uuxv:GeD*:SD|bLsTYMlJKVluiW2tRyNX^^ij=SzPFks8D`jc^HG-pa{K`S{E+`Sl7umBWxkvl-W%X}ozm1)V]bRIq.O$T.CC{}peAZWo'wIY+K0FW(*{$|vhfB(:(RtHMv}@`Ogj36gKA0c5vA/G+0";
+    let denoise_sidecar = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="15.4" crs:ProcessVersion="15.4"
+    crs:HasSettings="True" crs:Table_TEST01="{table}">
+    <crs:FilterList><crs:Filters><rdf:Seq><rdf:li>
+      <rdf:Description crs:FilterID="1" crs:CompressedSettings="TEST01"/>
+    </rdf:li></rdf:Seq></crs:Filters></crs:FilterList>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#
+    );
+
+    // Without a model dir, `sidecar` carrying AI Denoise fails with MissingModel
+    // (proving it was parsed as photo settings and predicted before queueing).
+    let mut req = request("denoise.png", None);
+    req["sidecar"] = serde_json::json!({ "inline": denoise_sidecar });
+    let err = s.capture(req).unwrap_err();
+    assert_eq!(err.code(), "missing_model", "{err:?}");
+
+    // Layering an `xmp` preset that turns off the Detail panel suppresses AI Denoise.
+    let detail_off = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:PresetType="Normal" crs:Version="15.4" crs:EnableDetail="False"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let mut req_off = request("denoise_off.png", None);
+    req_off["sidecar"] = serde_json::json!({ "inline": denoise_sidecar });
+    req_off["xmp"] = serde_json::json!({ "inline": detail_off });
+    let job = s.capture(req_off).unwrap();
+    assert!(job.ai_denoise.is_none());
+}
+
+#[test]
+fn explicit_sidecar_keeps_hdr_off_on_hdr_rendered_photo_and_layered_xmp_as_preset() {
+    let s = Setup::new();
+
+    // First render an HDR PQ TIFF into the input root so we can open it as an
+    // HDR rendered photo.
+    let mut hdr_recipe = Recipe::default();
+    hdr_recipe.hdr.enabled = true;
+    let hdr_tif_rel = "hdr-input.tif";
+    let mut make_hdr = request("hdr-out.tif", None);
+    make_hdr["recipe"] = serde_json::json!({
+        "inline": rawmakase_model::model::saved_format::to_text(&hdr_recipe)
+    });
+    make_hdr["hdr_export"] = serde_json::json!("pq");
+    let make_job = s.capture(make_hdr).unwrap();
+    let make_out = execute_job(&make_job, &s.env(), Cancel::NEVER);
+    assert_eq!(make_out.status, JobStatus::Completed, "{make_out:?}");
+    std::fs::copy(
+        s.dir.path().join("out/hdr-out.tif"),
+        s.dir.path().join("in").join(hdr_tif_rel),
+    )
+    .unwrap();
+
+    // SDR sidecar omitting `crs:HDREditMode` and carrying dormant `SDRBrightness`.
+    let sidecar_dormant = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="15.4" crs:ProcessVersion="15.4"
+    crs:HasSettings="True" crs:Exposure2012="+0.25"
+    crs:SDRBrightness="+50"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let sidecar_clean = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="15.4" crs:ProcessVersion="15.4"
+    crs:HasSettings="True" crs:Exposure2012="+0.25"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+
+    let mut req_hdr = serde_json::json!({
+        "source": { "kind": "local", "path": hdr_tif_rel },
+        "destination": { "kind": "local", "path": "hdr-refused.tif" },
+        "sidecar": { "inline": sidecar_dormant },
+        "hdr_export": "pq",
+        "max_edge": 64
+    });
+    let job_hdr = s.capture(req_hdr.clone()).unwrap();
+    let out_hdr = execute_job(&job_hdr, &s.env(), Cancel::NEVER);
+    assert_eq!(out_hdr.status, JobStatus::RenderFailed, "{out_hdr:?}");
+    assert!(
+        out_hdr
+            .error
+            .as_ref()
+            .is_some_and(|e| e.contains("HDR off")),
+        "SDR sidecar on HDR rendered photo must fail HDR export: {out_hdr:?}"
+    );
+
+    req_hdr.as_object_mut().unwrap().remove("hdr_export");
+    req_hdr["destination"] = serde_json::json!({ "kind": "local", "path": "sdr-dormant.tif" });
+    let out_dormant = execute_job(&s.capture(req_hdr).unwrap(), &s.env(), Cancel::NEVER);
+    assert_eq!(out_dormant.status, JobStatus::Completed, "{out_dormant:?}");
+
+    let req_clean = serde_json::json!({
+        "source": { "kind": "local", "path": hdr_tif_rel },
+        "destination": { "kind": "local", "path": "sdr-clean.tif" },
+        "sidecar": { "inline": sidecar_clean },
+        "max_edge": 64
+    });
+    let out_clean = execute_job(&s.capture(req_clean).unwrap(), &s.env(), Cancel::NEVER);
+    assert_eq!(out_clean.status, JobStatus::Completed, "{out_clean:?}");
+    assert_eq!(
+        std::fs::read(s.dir.path().join("out/sdr-dormant.tif")).unwrap(),
+        std::fs::read(s.dir.path().join("out/sdr-clean.tif")).unwrap(),
+        "dormant crs:SDRBrightness must not alter SDR pixels when sidecar omits HDREditMode"
+    );
+
+    // When `sidecar` is already provided, a layered `xmp` sitting beside the
+    // photo with matching filename must parse as a preset, not photo settings.
+    let sidecars_dir = s.dir.path().join("in/sidecars");
+    std::fs::create_dir_all(&sidecars_dir).unwrap();
+    std::fs::write(sidecars_dir.join("chart.xmp"), sidecar_clean).unwrap();
+    let preset_xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:PresetType="Normal" crs:Version="15.4"
+    crs:WhiteBalance="As Shot" crs:Temperature="9000"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    std::fs::write(s.dir.path().join("in/chart.xmp"), preset_xml).unwrap();
+    let mut layered = request("layered-beside.tif", None);
+    layered["sidecar"] = serde_json::json!({ "path": "sidecars/chart.xmp" });
+    layered["xmp"] = serde_json::json!({ "path": "chart.xmp" });
+    let job_layered = s.capture(layered).unwrap();
+    assert!(
+        !job_layered.edit.xmp.as_ref().unwrap().preset.photo_settings,
+        "layered xmp beside photo must stay a preset when sidecar is set"
+    );
+}
+
+#[test]
 fn capture_refuses_uncarried_film_dust_map() {
     use rawmakase_model::model::film_dust::{FilmDust, FilmDustAsset};
     let recipe = Recipe {

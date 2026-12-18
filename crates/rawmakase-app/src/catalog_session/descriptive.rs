@@ -178,13 +178,15 @@ impl CatalogSession {
     ) -> Result<Committed<crate::catalog::KeywordChange>> {
         let change = match edit {
             KeywordListEdit::Create { name, parent } => {
-                self.catalog.create_keyword(&name, parent)?.1
+                self.catalog_for_write().create_keyword(&name, parent)?.1
             }
-            KeywordListEdit::Rename { id, name } => self.catalog.rename_keyword(id, &name)?,
-            KeywordListEdit::Delete(ids) => self.catalog.delete_keywords(&ids)?,
+            KeywordListEdit::Rename { id, name } => {
+                self.catalog_for_write().rename_keyword(id, &name)?
+            }
+            KeywordListEdit::Delete(ids) => self.catalog_for_write().delete_keywords(&ids)?,
             KeywordListEdit::PurgeUnused => {
                 let unused = self.catalog.unused_keywords()?;
-                self.catalog.delete_keywords(&unused)?
+                self.catalog_for_write().delete_keywords(&unused)?
             }
         };
         self.note_sidecar_dirty();
@@ -201,7 +203,7 @@ impl CatalogSession {
         rows: &crate::catalog::KeywordRows,
         other: &crate::catalog::KeywordRows,
     ) -> Result<()> {
-        self.catalog.restore_keywords(rows)?;
+        self.catalog_for_write().restore_keywords(rows)?;
         self.note_sidecar_dirty();
         self.relist_keywords(rows, other)
     }
@@ -337,6 +339,7 @@ impl CatalogSession {
             // photo.
             if let Some(i) = self.photos.iter().position(|p| p.id == id) {
                 let copy = self.photos.remove(i);
+                self.invalidate_photo_index();
                 if let Some(folder) = self.folders.iter_mut().find(|f| f.id == copy.folder) {
                     folder.count = folder.count.saturating_sub(1);
                 }
@@ -370,6 +373,7 @@ impl CatalogSession {
             // The lists as they were, less what is gone from the catalog: the
             // removed ids may be given to new photos.
             self.photos.retain(|p| !removed.contains(&p.id));
+            self.invalidate_photo_index();
             self.folders.retain(|f| !folders.contains(&f.id));
             let roots: std::collections::HashSet<_> = self.folders.iter().map(|f| f.root).collect();
             self.roots.retain(|(root, ..)| roots.contains(root));

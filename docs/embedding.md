@@ -783,3 +783,7 @@ change to the listing comes with a line here.
 - **Photo sidecar XMP without `SidecarForExtension`** (#1563):
   `Context::load_photo_settings` reads an XMP sidecar under photo-settings rules
   even when its writer omitted `photoshop:SidecarForExtension`.
+- **Adobe Default baseline for photo sidecars** (#1618):
+  `Photo::adobe_default` resolves Adobe Default for a RAW and rendered defaults
+  with HDR off for a rendered photo, matching the baseline Lightroom and Camera
+  Raw sidecars are stored relative to.

@@ -26,7 +26,7 @@ anyhow.workspace = true
 flate2.workspace = true
 getrandom.workspace = true
 image.workspace = true
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "hooks"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
 sha2.workspace = true

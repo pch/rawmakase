@@ -155,3 +155,31 @@ pub(super) fn stored(db: &impl Reads) -> Result<HashMap<PhotoId, FileChecksum>> 
         })
         .collect())
 }
+
+/// The current-version checksum on record for `photo`, read in `db`.
+pub(super) fn stored_of(db: &impl Reads, photo: PhotoId) -> Result<Option<FileChecksum>> {
+    row! {
+        struct Stored {
+            size: i64,
+            quick: String,
+            full: Option<String>,
+            identity: String,
+        }
+    }
+    let row: Option<Stored> = db.read_optional(
+        sql!(
+            "SELECT size, quick_hash, full_hash, identity
+             FROM photo_checksums
+             WHERE photo = ? AND version = ?"
+        ),
+        &[&photo, &CHECKSUM_VERSION],
+    )?;
+    Ok(row.and_then(|r| {
+        Some(FileChecksum {
+            size: u64::try_from(r.size).ok()?,
+            quick: r.quick,
+            full: r.full,
+            identity: serde_json::from_str(&r.identity).ok()?,
+        })
+    }))
+}

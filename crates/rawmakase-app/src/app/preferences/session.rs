@@ -6,7 +6,210 @@ pub use crate::session::{
     CropGuideLayout, DECODED_CACHE_SIZE_RANGE, LibraryLayout, Session, THUMBNAIL_CACHE_SIZES,
     Unknown, VectorscopeLayout, load_session,
 };
-use std::path::PathBuf;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+/// How long deferred session saves wait to coalesce rapid UI updates (such as
+/// stepping through photos or settling layout changes) before writing to disk.
+const SESSION_DEBOUNCE: Duration = Duration::from_millis(400);
+
+type WriteFn = Arc<dyn Fn(&Path, &Session) -> anyhow::Result<()> + Send + Sync>;
+
+struct PendingWrite {
+    file: PathBuf,
+    session: Box<Session>,
+    due: Instant,
+}
+
+struct SyncWrite {
+    file: PathBuf,
+    session: Box<Session>,
+    reply: mpsc::Sender<anyhow::Result<()>>,
+}
+
+#[derive(Default)]
+struct WriterShared {
+    /// Latest debounced snapshot waiting to be written; newer snapshots replace
+    /// older ones.
+    pending: Option<PendingWrite>,
+    /// Immediate synchronous writes that must run ahead of debouncing and
+    /// return their result to the caller.
+    immediate: VecDeque<SyncWrite>,
+    /// Flush any pending debounced snapshot immediately (ignoring its debounce
+    /// deadline) for deterministic tests.
+    flush_now: bool,
+    /// True while the background thread is inside `write_fn`.
+    writing: bool,
+    /// Set by [`SessionState::close`]: flush any pending debounced snapshot
+    /// immediately and then exit.
+    closing: bool,
+    /// Set by [`Drop`]: exit without writing unstarted debounced snapshots.
+    dropped: bool,
+    /// Set once the worker thread exits.
+    exited: bool,
+}
+
+enum WriterTask {
+    Debounced(PendingWrite),
+    Sync(SyncWrite),
+}
+
+struct SessionWriter {
+    shared: Arc<(Mutex<WriterShared>, Condvar)>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SessionWriter {
+    fn spawn(write_fn: WriteFn) -> std::io::Result<Self> {
+        let shared = Arc::new((Mutex::new(WriterShared::default()), Condvar::new()));
+        let worker_shared = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("session-save".into())
+            .spawn(move || run_writer(worker_shared, write_fn))?;
+        Ok(Self {
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    fn is_exited(&self) -> bool {
+        self.shared
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .exited
+    }
+}
+
+impl Drop for SessionWriter {
+    fn drop(&mut self) {
+        // Never join in Drop (docs/shutdown.md): signal exit and let the
+        // thread finish any write already in flight. When `close()` already
+        // set `closing`, leave `dropped` false so the final pending write still
+        // flushes.
+        let (lock, cv) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.closing {
+            state.dropped = true;
+            cv.notify_all();
+        }
+    }
+}
+
+struct WriterSlot {
+    worker: Option<SessionWriter>,
+    /// Latest deferred snapshot retained when spawning the background writer
+    /// thread fails, retried on a later spawn or during [`SessionState::close`].
+    unspooled: Option<(PathBuf, Box<Session>)>,
+    closed: bool,
+    debounce: Duration,
+    write_fn: WriteFn,
+    #[cfg(test)]
+    fail_spawn: bool,
+}
+
+impl WriterSlot {
+    fn new() -> Self {
+        Self {
+            worker: None,
+            unspooled: None,
+            closed: false,
+            debounce: SESSION_DEBOUNCE,
+            write_fn: Arc::new(crate::storage::atomic_json),
+            #[cfg(test)]
+            fail_spawn: false,
+        }
+    }
+
+    fn spawn_worker(&self) -> std::io::Result<SessionWriter> {
+        #[cfg(test)]
+        if self.fail_spawn {
+            return Err(std::io::Error::other("simulated thread spawn failure"));
+        }
+        SessionWriter::spawn(Arc::clone(&self.write_fn))
+    }
+}
+
+fn run_writer(shared: Arc<(Mutex<WriterShared>, Condvar)>, write_fn: WriteFn) {
+    struct ExitMark(Arc<(Mutex<WriterShared>, Condvar)>);
+    impl Drop for ExitMark {
+        fn drop(&mut self) {
+            let (lock, cv) = &*self.0;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.writing = false;
+            state.exited = true;
+            // Any queued synchronous callers wake with RecvError when their
+            // senders drop here.
+            state.immediate.clear();
+            cv.notify_all();
+        }
+    }
+    let _mark = ExitMark(Arc::clone(&shared));
+    let (lock, cv) = &*shared;
+    loop {
+        let task = {
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(sync) = state.immediate.pop_front() {
+                    state.writing = true;
+                    break WriterTask::Sync(sync);
+                }
+                if state.dropped {
+                    return;
+                }
+                if let Some(pending) = &state.pending {
+                    let now = Instant::now();
+                    if state.closing || state.flush_now || now >= pending.due {
+                        let pending = state.pending.take().unwrap();
+                        state.writing = true;
+                        break WriterTask::Debounced(pending);
+                    }
+                    let wait = pending.due.saturating_duration_since(now);
+                    let (guard, _) = cv
+                        .wait_timeout(state, wait)
+                        .unwrap_or_else(|e| e.into_inner());
+                    state = guard;
+                    continue;
+                }
+                if state.flush_now {
+                    state.flush_now = false;
+                    cv.notify_all();
+                }
+                if state.closing {
+                    return;
+                }
+                state = cv.wait(state).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        match task {
+            WriterTask::Debounced(pending) => {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = write_fn(&pending.file, &pending.session);
+                }));
+            }
+            WriterTask::Sync(sync) => {
+                let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    write_fn(&sync.file, &sync.session)
+                })) {
+                    Ok(res) => res,
+                    Err(panic) => Err(anyhow::anyhow!(
+                        "session writer panicked: {}",
+                        crate::app::worker::latest::panic_message(&*panic)
+                    )),
+                };
+                let _ = sync.reply.send(result);
+            }
+        }
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.writing = false;
+        if state.pending.is_none() && state.immediate.is_empty() {
+            state.flush_now = false;
+            cv.notify_all();
+        }
+    }
+}
 
 /// Written to the lock file while an instance owns the session guard; cleared
 /// to empty only on a clean shutdown.
@@ -169,6 +372,9 @@ pub struct SessionState {
     pub first_conversion: FirstConversion,
     /// The zoom level, as last saved; see [`Session::zoom_level`].
     pub zoom_level: Option<f32>,
+    /// Lazy single-thread writer that serializes and debounces `session.json`
+    /// writes off the UI thread.
+    writer: Mutex<WriterSlot>,
 }
 
 impl SessionState {
@@ -218,6 +424,7 @@ impl SessionState {
                 FirstConversion::AutoMix
             },
             zoom_level: session.zoom_level,
+            writer: Mutex::new(WriterSlot::new()),
         }
     }
     /// Records that this launch exited cleanly and releases the launch guard.
@@ -253,63 +460,202 @@ impl SessionState {
         }
         true
     }
-    /// Writes the session: `owned`, what the other owners keep, with this state's
-    /// fields, the unknown ones, and `path` (the catalog or photo open) or else the path
-    /// the session opened with. Nothing without a file.
+    fn assemble(&self, owned: Session, path: Option<PathBuf>) -> Session {
+        Session {
+            last_path: path.or_else(|| self.fallback_path.clone()),
+            maximized: self.maximized,
+            masks_floating: self.masks_floating,
+            collapsed: self.collapsed.clone(),
+            expanded: self.expanded.clone(),
+            solo: self.solo.clone(),
+            onboarding_done: self.onboarding_done,
+            library_source: self.place.source.clone(),
+            selected_photo: self.place.photo,
+            develop: self.place.module == crate::session::Module::Develop,
+            demosaic: self.demosaic,
+            auto_advance: self.auto_advance,
+            no_auto_black_white_mix: self.first_conversion == FirstConversion::KeepMix,
+            pause_checksums: self.checksums_paused,
+            library_layout: self.layout.clone(),
+            copy_groups: Some(self.copy_groups.clone()),
+            sync_groups: self.sync_groups.clone(),
+            auto_sync: self.auto_sync,
+            copy_ai_denoise: Some(
+                self.copy_groups
+                    .contains(crate::model::settings_groups::SettingGroup::AiDenoise),
+            ),
+            copy_hdr: Some(
+                self.copy_groups
+                    .contains(crate::model::settings_groups::SettingGroup::HighDynamicRange),
+            ),
+            copy_negative: Some(
+                self.copy_groups
+                    .contains(crate::model::settings_groups::SettingGroup::NegativeConversion),
+            ),
+            copy_infrared_dust: Some(
+                self.copy_groups
+                    .contains(crate::model::settings_groups::SettingGroup::InfraredDustRemoval),
+            ),
+            copy_extension_filters: Some(
+                self.copy_groups
+                    .contains(crate::model::settings_groups::SettingGroup::ExtensionFilters),
+            ),
+            zoom_level: self.zoom_level,
+            unknown: self.unknown.clone(),
+            ..owned
+        }
+    }
+    /// Schedules a debounced background write of the session, keeping only the
+    /// latest snapshot so rapid UI updates never block drawing on file I/O or
+    /// fsync. Nothing without a file.
+    pub fn schedule_write(&self, owned: Session, path: Option<PathBuf>) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        let session = self.assemble(owned, path);
+        let mut slot = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.closed {
+            return;
+        }
+        if slot.worker.as_ref().is_none_or(SessionWriter::is_exited) {
+            let Ok(worker) = slot.spawn_worker() else {
+                slot.unspooled = Some((file.clone(), Box::new(session)));
+                return;
+            };
+            slot.worker = Some(worker);
+        }
+        slot.unspooled = None;
+        let due = Instant::now() + slot.debounce;
+        if let Some(worker) = &slot.worker {
+            let (lock, cv) = &*worker.shared;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.closing && !state.dropped {
+                state.pending = Some(PendingWrite {
+                    file: file.clone(),
+                    session: Box::new(session),
+                    due,
+                });
+                cv.notify_all();
+            }
+        }
+    }
+    /// Writes the session synchronously: `owned`, what the other owners keep,
+    /// with this state's fields, the unknown ones, and `path` (the catalog or
+    /// photo open) or else the path the session opened with. Supersedes any
+    /// pending debounced write and serializes behind any background write in
+    /// flight so older snapshots cannot overwrite newer state. Nothing without
+    /// a file.
     pub fn write(&self, owned: Session, path: Option<PathBuf>) -> anyhow::Result<()> {
         let Some(file) = &self.file else {
             return Ok(());
         };
-        crate::storage::atomic_json(
-            file,
-            &Session {
-                last_path: path.or_else(|| self.fallback_path.clone()),
-                maximized: self.maximized,
-                masks_floating: self.masks_floating,
-                collapsed: self.collapsed.clone(),
-                expanded: self.expanded.clone(),
-                solo: self.solo.clone(),
-                onboarding_done: self.onboarding_done,
-                library_source: self.place.source.clone(),
-                selected_photo: self.place.photo,
-                develop: self.place.module == crate::session::Module::Develop,
-                demosaic: self.demosaic,
-                auto_advance: self.auto_advance,
-                no_auto_black_white_mix: self.first_conversion == FirstConversion::KeepMix,
-                pause_checksums: self.checksums_paused,
-                library_layout: self.layout.clone(),
-                copy_groups: Some(self.copy_groups.clone()),
-                sync_groups: self.sync_groups.clone(),
-                auto_sync: self.auto_sync,
-                copy_ai_denoise: Some(
-                    self.copy_groups
-                        .contains(crate::model::settings_groups::SettingGroup::AiDenoise),
-                ),
-                copy_hdr: Some(
-                    self.copy_groups
-                        .contains(crate::model::settings_groups::SettingGroup::HighDynamicRange),
-                ),
-                copy_negative: Some(
-                    self.copy_groups
-                        .contains(crate::model::settings_groups::SettingGroup::NegativeConversion),
-                ),
-                copy_infrared_dust: Some(
-                    self.copy_groups
-                        .contains(crate::model::settings_groups::SettingGroup::InfraredDustRemoval),
-                ),
-                copy_extension_filters: Some(
-                    self.copy_groups
-                        .contains(crate::model::settings_groups::SettingGroup::ExtensionFilters),
-                ),
-                zoom_level: self.zoom_level,
-                unknown: self.unknown.clone(),
-                ..owned
-            },
-        )
+        let session = self.assemble(owned, path);
+        let (active, write_fn) = {
+            let mut slot = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.closed {
+                return Err(anyhow::anyhow!("session writer is closed"));
+            }
+            slot.unspooled = None;
+            let active = slot
+                .worker
+                .as_ref()
+                .filter(|w| !w.is_exited())
+                .map(|w| Arc::clone(&w.shared));
+            (active, Arc::clone(&slot.write_fn))
+        };
+        let Some(shared) = active else {
+            return write_fn(file, &session);
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        {
+            let (lock, cv) = &*shared;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if state.exited || state.dropped {
+                drop(state);
+                return write_fn(file, &session);
+            }
+            // Supersede any queued debounced snapshot so it cannot overwrite
+            // this newer synchronous write.
+            state.pending = None;
+            state.immediate.push_back(SyncWrite {
+                file: file.clone(),
+                session: Box::new(session),
+                reply: reply_tx,
+            });
+            cv.notify_all();
+        }
+        match reply_rx.recv() {
+            Ok(result) => result,
+            Err(_) => Err(anyhow::anyhow!("session writer thread stopped")),
+        }
+    }
+    /// Flushes any pending debounced session write immediately and stops the
+    /// background writer, returning a handle for the exit sequence to join
+    /// under its shared deadline.
+    pub fn close(&mut self) -> crate::app::task::lifecycle::Stopping {
+        let mut slot = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        slot.closed = true;
+        let unspooled = slot.unspooled.take();
+        let Some(mut worker) = slot.worker.take() else {
+            let Some((file, session)) = unspooled else {
+                return crate::app::task::lifecycle::Stopping::new(None);
+            };
+            let write_fn = Arc::clone(&slot.write_fn);
+            drop(slot);
+            if let Ok(thread) = std::thread::Builder::new()
+                .name("session-save".into())
+                .spawn(move || {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let _ = write_fn(&file, &session);
+                    }));
+                })
+            {
+                return crate::app::task::lifecycle::Stopping::new(Some(thread));
+            }
+            return crate::app::task::lifecycle::Stopping::new(None);
+        };
+        let (lock, cv) = &*worker.shared;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.closing = true;
+        cv.notify_all();
+        drop(state);
+        let thread = worker.thread.take();
+        crate::app::task::lifecycle::Stopping::new(thread)
+    }
+    /// Waits for any pending or in-flight deferred session write to finish,
+    /// skipping its debounce delay.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn flush(&self) {
+        let shared = {
+            let slot = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+            slot.worker.as_ref().map(|w| Arc::clone(&w.shared))
+        };
+        let Some(shared) = shared else {
+            return;
+        };
+        let (lock, cv) = &*shared;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if state.pending.is_none() && !state.writing && state.immediate.is_empty() {
+            return;
+        }
+        state.flush_now = true;
+        cv.notify_all();
+        while !state.exited
+            && !state.dropped
+            && (state.writing || state.pending.is_some() || !state.immediate.is_empty())
+        {
+            state = cv.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_file(&mut self, file: Option<PathBuf>) {
         self.file = file;
+        let mut slot = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        slot.unspooled = None;
+        if let Some(worker) = &slot.worker {
+            let (lock, _) = &*worker.shared;
+            lock.lock().unwrap_or_else(|e| e.into_inner()).pending = None;
+        }
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_fallback_path(&mut self, path: Option<PathBuf>) {
@@ -425,5 +771,306 @@ mod launch_guard_tests {
         assert!(unclean2, "duplicated fd must not block the next launch");
         guard2.unwrap().mark_clean();
         drop(inherited);
+    }
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn test_state(
+        file: PathBuf,
+        debounce: Duration,
+        write_fn: impl Fn(&Path, &Session) -> anyhow::Result<()> + Send + Sync + 'static,
+    ) -> SessionState {
+        let state = SessionState::new(
+            &Session::default(),
+            Some(file),
+            None,
+            CatalogPlace::default(),
+            true,
+            Default::default(),
+            false,
+        );
+        {
+            let mut slot = state.writer.lock().unwrap();
+            slot.debounce = debounce;
+            slot.write_fn = Arc::new(write_fn);
+        }
+        state
+    }
+
+    #[test]
+    fn rapid_deferred_writes_coalesce_to_latest_snapshot() {
+        let written = Arc::new(Mutex::new(Vec::<Option<i64>>::new()));
+        let seen = Arc::clone(&written);
+        let (done_tx, done_rx) = mpsc::channel();
+        let mut state = test_state(
+            PathBuf::from("session.json"),
+            Duration::from_millis(80),
+            move |_path, session| {
+                seen.lock()
+                    .unwrap()
+                    .push(session.selected_photo.map(|id| id.0));
+                let _ = done_tx.send(());
+                Ok(())
+            },
+        );
+
+        for id in 1..=5 {
+            state.place.photo = Some(crate::catalog::PhotoId(id));
+            state.schedule_write(Session::default(), None);
+        }
+        assert!(
+            written.lock().unwrap().is_empty(),
+            "debounced writes must not run synchronously on the caller's thread"
+        );
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("coalesced write completes after debounce");
+        assert_eq!(*written.lock().unwrap(), vec![Some(5)]);
+
+        let stopping = state.close();
+        let waited = crate::app::task::lifecycle::wait_for(vec![stopping], Duration::from_secs(2));
+        assert_eq!(waited.detached, 0);
+    }
+
+    #[test]
+    fn deferred_write_returns_immediately_while_a_slow_write_is_in_flight() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen_calls = Arc::clone(&calls);
+        let written = Arc::new(Mutex::new(Vec::<Option<i64>>::new()));
+        let seen = Arc::clone(&written);
+
+        let mut state = test_state(
+            PathBuf::from("session.json"),
+            Duration::from_millis(10),
+            move |_path, session| {
+                let n = seen_calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.lock().unwrap().recv();
+                }
+                seen.lock()
+                    .unwrap()
+                    .push(session.selected_photo.map(|id| id.0));
+                Ok(())
+            },
+        );
+
+        state.place.photo = Some(crate::catalog::PhotoId(1));
+        state.schedule_write(Session::default(), None);
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("first write entered");
+
+        // Rapid updates while the first write is stalled must never block the caller.
+        let started = Instant::now();
+        for id in 2..=4 {
+            state.place.photo = Some(crate::catalog::PhotoId(id));
+            state.schedule_write(Session::default(), None);
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "schedule_write blocked while background write was in flight"
+        );
+
+        drop(release_tx);
+        state.flush();
+        assert_eq!(*written.lock().unwrap(), vec![Some(1), Some(4)]);
+        let stopping = state.close();
+        let waited = crate::app::task::lifecycle::wait_for(vec![stopping], Duration::from_secs(2));
+        assert_eq!(waited.detached, 0);
+    }
+
+    #[test]
+    fn sync_write_supersedes_pending_debounced_snapshot_and_runs_after_in_flight() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen_calls = Arc::clone(&calls);
+        let written = Arc::new(Mutex::new(Vec::<Option<i64>>::new()));
+        let seen = Arc::clone(&written);
+
+        let mut state = test_state(
+            PathBuf::from("session.json"),
+            Duration::from_secs(60),
+            move |_path, session| {
+                let n = seen_calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.lock().unwrap().recv();
+                }
+                seen.lock()
+                    .unwrap()
+                    .push(session.selected_photo.map(|id| id.0));
+                Ok(())
+            },
+        );
+
+        // Kick off one in-flight background write (photo 1).
+        state.place.photo = Some(crate::catalog::PhotoId(1));
+        state.schedule_write(Session::default(), None);
+        // Trigger immediate flush of photo 1 without blocking on it yet by using
+        // a helper thread that unblocks once photo 1 starts.
+        {
+            let slot = state.writer.lock().unwrap();
+            let (lock, cv) = &*slot.worker.as_ref().unwrap().shared;
+            lock.lock().unwrap().flush_now = true;
+            cv.notify_all();
+        }
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("in-flight write entered");
+
+        // Queue a debounced write (photo 2), then call synchronous write (photo 3).
+        state.place.photo = Some(crate::catalog::PhotoId(2));
+        state.schedule_write(Session::default(), None);
+        state.place.photo = Some(crate::catalog::PhotoId(3));
+
+        // Release photo 1 from another thread so sync write (photo 3) finishes strictly after it.
+        let unblocker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(release_tx);
+        });
+        state.write(Session::default(), None).unwrap();
+        unblocker.join().unwrap();
+
+        // Photo 2 was superseded; photo 3 ran strictly after photo 1.
+        assert_eq!(*written.lock().unwrap(), vec![Some(1), Some(3)]);
+        let stopping = state.close();
+        let waited = crate::app::task::lifecycle::wait_for(vec![stopping], Duration::from_secs(2));
+        assert_eq!(waited.detached, 0);
+    }
+
+    #[test]
+    fn close_flushes_pending_write_without_waiting_for_debounce_and_ignores_later_writes() {
+        let written = Arc::new(Mutex::new(Vec::<Option<i64>>::new()));
+        let seen = Arc::clone(&written);
+        let mut state = test_state(
+            PathBuf::from("session.json"),
+            Duration::from_secs(60),
+            move |_path, session| {
+                seen.lock()
+                    .unwrap()
+                    .push(session.selected_photo.map(|id| id.0));
+                Ok(())
+            },
+        );
+
+        state.place.photo = Some(crate::catalog::PhotoId(42));
+        state.schedule_write(Session::default(), None);
+        assert!(written.lock().unwrap().is_empty());
+
+        let started = Instant::now();
+        let stopping = state.close();
+        let waited = crate::app::task::lifecycle::wait_for(vec![stopping], Duration::from_secs(2));
+        assert_eq!(waited.detached, 0);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "close must skip the 60s debounce"
+        );
+        assert_eq!(*written.lock().unwrap(), vec![Some(42)]);
+
+        // Post-close deferred writes do not respawn a worker, and post-close
+        // synchronous writes return an error instead of racing a closing worker.
+        state.place.photo = Some(crate::catalog::PhotoId(99));
+        state.schedule_write(Session::default(), None);
+        assert!(state.write(Session::default(), None).is_err());
+        assert_eq!(*written.lock().unwrap(), vec![Some(42)]);
+    }
+
+    #[test]
+    fn drop_does_not_block_while_a_write_is_stalled() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let mut state = test_state(
+            PathBuf::from("session.json"),
+            Duration::from_millis(1),
+            move |_path, _session| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.lock().unwrap().recv();
+                Ok(())
+            },
+        );
+        state.place.photo = Some(crate::catalog::PhotoId(1));
+        state.schedule_write(Session::default(), None);
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("stalled write entered");
+
+        let started = Instant::now();
+        drop(state);
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "Drop must never join the session writer thread"
+        );
+        drop(release_tx);
+    }
+
+    #[test]
+    fn a_panic_in_write_fn_does_not_kill_the_worker() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen_calls = Arc::clone(&calls);
+        let mut state = test_state(
+            PathBuf::from("session.json"),
+            Duration::from_millis(1),
+            move |_path, session| {
+                let n = seen_calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    panic!("simulated writer panic");
+                }
+                assert_eq!(session.selected_photo, Some(crate::catalog::PhotoId(2)));
+                Ok(())
+            },
+        );
+        // Spawn worker with a deferred write that panics, then verify sync write recovers.
+        state.place.photo = Some(crate::catalog::PhotoId(1));
+        state.schedule_write(Session::default(), None);
+        state.flush();
+
+        state.place.photo = Some(crate::catalog::PhotoId(2));
+        state.write(Session::default(), None).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let stopping = state.close();
+        let waited = crate::app::task::lifecycle::wait_for(vec![stopping], Duration::from_secs(2));
+        assert_eq!(waited.detached, 0);
+    }
+
+    #[test]
+    fn spawn_failure_retains_latest_snapshot_for_close() {
+        let written = Arc::new(Mutex::new(Vec::<Option<i64>>::new()));
+        let seen = Arc::clone(&written);
+        let mut state = test_state(
+            PathBuf::from("session.json"),
+            Duration::from_secs(60),
+            move |_path, session| {
+                seen.lock()
+                    .unwrap()
+                    .push(session.selected_photo.map(|id| id.0));
+                Ok(())
+            },
+        );
+        state.writer.lock().unwrap().fail_spawn = true;
+
+        state.place.photo = Some(crate::catalog::PhotoId(1));
+        state.schedule_write(Session::default(), None);
+        state.place.photo = Some(crate::catalog::PhotoId(2));
+        state.schedule_write(Session::default(), None);
+        assert!(
+            written.lock().unwrap().is_empty(),
+            "spawn failure must never fall back to synchronous I/O on the draw path"
+        );
+
+        let stopping = state.close();
+        let waited = crate::app::task::lifecycle::wait_for(vec![stopping], Duration::from_secs(2));
+        assert_eq!(waited.detached, 0);
+        assert_eq!(*written.lock().unwrap(), vec![Some(2)]);
     }
 }

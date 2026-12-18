@@ -1531,6 +1531,7 @@ mod tests {
             id: 1,
             path: chart,
             from: Default::default(),
+            fallback: Default::default(),
             copies: crate::app::worker::editable_preview::decoder(Default::default()),
             cancel: Default::default(),
             defaults: defaults.clone(),

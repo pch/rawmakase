@@ -1365,18 +1365,38 @@ fn shots_of_the_preview_status_line() {
         progress.not_developed(Path::new("/photos/scan.dng"));
         progress
     };
-    let states: [(&str, Progress, usize, usize); 4] = [
-        ("preview-status-developing", Progress::default(), 0, 1),
+    let preparing = || Progress {
+        total: 420,
+        completed: 120,
+        ..Default::default()
+    };
+    let states = [
+        ("preview-status-developing", Progress::default(), 0, 1, None),
         (
             "preview-status-developing-and-edited",
             Progress::default(),
             2,
             3,
+            None,
         ),
-        ("preview-status-developed", Progress::default(), 0, 0),
-        ("preview-status-unavailable", unavailable(), 0, 0),
+        ("preview-status-developed", Progress::default(), 0, 0, None),
+        ("preview-status-unavailable", unavailable(), 0, 0, None),
+        (
+            "preview-status-checking-folders",
+            Progress::default(),
+            0,
+            0,
+            Some((87, 420)),
+        ),
+        (
+            "preview-status-checking-and-preparing",
+            preparing(),
+            0,
+            0,
+            Some((87, 420)),
+        ),
     ];
-    for (name, progress, edits, developing) in states {
+    for (name, progress, edits, developing, checking) in states {
         crate::app::ui::shots::shot(
             name,
             egui::Vec2::new(560., 28.),
@@ -1384,8 +1404,10 @@ fn shots_of_the_preview_status_line() {
             |_, ctx| {
                 crate::app::ui::shots::panel(ctx, 540., |ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if progress.active() || edits > 0 || developing > 0 {
-                            super::progress_ui::show(&progress, ui, edits, false, developing);
+                        if progress.active() || edits > 0 || developing > 0 || checking.is_some() {
+                            super::progress_ui::show(
+                                &progress, ui, edits, false, developing, checking,
+                            );
                         }
                     });
                 });

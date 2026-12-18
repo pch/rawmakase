@@ -603,7 +603,26 @@ impl<
             .as_ref()
             .filter(|(id, _)| !available && *id == photo.id)
             .map(|(_, identity)| identity.clone());
-        if let Some(identity) = stored.clone() {
+        if self.reads_suspended {
+            // Drop any other photo's preview and full-size geometry if
+            // selection changed while reads are suspended, without starting a
+            // new read.
+            if self
+                .ui
+                .loupe
+                .requested
+                .as_ref()
+                .is_some_and(|r| r.0 != photo.id)
+                || self
+                    .ui
+                    .loupe
+                    .shown
+                    .as_ref()
+                    .is_some_and(|s| s.0 != photo.id)
+            {
+                self.ui.loupe.reset();
+            }
+        } else if let Some(identity) = stored.clone() {
             self.ui
                 .loupe
                 .request(ui.ctx(), &photo, view, Some(identity));
@@ -635,10 +654,11 @@ impl<
         self.commit_preview_slot(super::PreviewSlot::Loupe, 0);
         self.sync_textures(ui.ctx());
         let inset = rect.shrink(crate::app::shell::workspace::PHOTO_MARGIN);
-        // Until its own preview is in, the grid's stands in, enlarged. An
-        // offline RAW's stored preview read for an earlier size stays, even if
-        // reading it again for this one failed.
-        let own = available || stored.is_some() && self.ui.loupe.holds(photo.id);
+        // Until its own preview is in, the grid's stands in, enlarged. Check
+        // `holds(photo.id)` for available photos too so stepping between photos
+        // while `reads_suspended` skips `request()` never paints the previous
+        // photo's texture under the new selection.
+        let own = (available || stored.is_some()) && self.ui.loupe.holds(photo.id);
         let texture = self
             .ui
             .loupe
@@ -726,6 +746,7 @@ impl<
             }
             _ => None,
         };
+        let reads_suspended = self.core.reads_suspended;
         let lib_ui = &mut *self.ui;
         let read_failed = matches!(lib_ui.loupe.state, State::Failed(_));
         let regions = &mut lib_ui.loupe.regions;
@@ -733,7 +754,7 @@ impl<
         let own_region = regions.photo == Some(photo.id);
         let full = zoomed_size(
             regions.full.filter(|_| own_region),
-            lib_ui.loupe.full,
+            lib_ui.loupe.full.filter(|_| own),
             available,
         )
         .filter(|_| zoom.on && zoomable);
@@ -760,7 +781,7 @@ impl<
             }
             None => fit,
         };
-        if zoom.on && zoomable {
+        if zoom.on && zoomable && !reads_suspended {
             // The image pixels that fill the view at this level.
             let size =
                 [rect.width(), rect.height()].map(|side| (side * ppp / zoom.level).ceil() as u32);
@@ -813,7 +834,7 @@ impl<
             let size = regions
                 .full
                 .filter(|_| regions.reads(photo.id, &photo.path, &source))
-                .or(lib_ui.loupe.full.map(|(w, h)| [w, h]));
+                .or(lib_ui.loupe.full.filter(|_| own).map(|(w, h)| [w, h]));
             // The wheel over the lens sets its level, at any zoom: the Loupe pans
             // by drag alone. Until the photo shows and its size is known, the
             // parked loupe stays where it was, and only its glass waits.
@@ -847,14 +868,16 @@ impl<
                             (y as f32 + h as f32 / 2.) / size[1] as f32,
                         ];
                         let largest = ui.ctx().input(|i| i.max_texture_side);
-                        regions.request_lens(
-                            photo.id,
-                            &photo.path,
-                            &source,
-                            centre,
-                            [w, h],
-                            largest,
-                        );
+                        if !reads_suspended {
+                            regions.request_lens(
+                                photo.id,
+                                &photo.path,
+                                &source,
+                                centre,
+                                [w, h],
+                                largest,
+                            );
+                        }
                         gpu.prune_zoom(regions);
                         let [fw, fh] = size.map(|v| v as f32);
                         let reads = regions.reads(photo.id, &photo.path, &source);
@@ -946,6 +969,11 @@ impl<
 impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target = super::LibraryUi>>
     super::LibraryHost<C, U>
 {
+    /// Number of Loupe preview jobs requested so far, for tests.
+    #[cfg(test)]
+    pub(in crate::app) fn loupe_tickets_for_tests(&self) -> u64 {
+        self.ui.loupe.tickets()
+    }
     /// The size of the Loupe's own preview, for a test.
     #[cfg(test)]
     pub(in crate::app) fn loupe_texture_size_for_tests(&self) -> Option<[usize; 2]> {
@@ -954,6 +982,10 @@ impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target 
     /// The zoom level at which the photo in the Loupe's own view fits, for
     /// stepping through the levels from it.
     pub(in crate::app) fn loupe_fit(&self) -> Option<f32> {
+        let active = self.selection.active?;
+        if !self.ui.loupe.holds(active) {
+            return None;
+        }
         let (w, h) = self.ui.loupe.full?;
         let view = self.ui.loupe.view;
         Some((view.x / w as f32).min(view.y / h as f32))

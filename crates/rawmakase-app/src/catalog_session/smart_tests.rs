@@ -559,3 +559,553 @@ fn notes_are_searched_except_by_rules_imported_from_lightroom() -> Result<()> {
     );
     Ok(())
 }
+
+/// Issue #1651: writing ratings through the session must cancel any in-flight
+/// smart-collection evaluation before acquiring SQLite's write lock, rather
+/// than waiting for the background read to finish and only cancelling on the
+/// next frame's `smart_status` poll.
+#[test]
+fn set_ratings_cancels_in_flight_smart_evaluation_immediately() -> Result<()> {
+    let (_d, mut session, ids) = session()?;
+    add_smart(
+        &mut session,
+        "Five",
+        Some(&rule("rating", ">=", Some(Value::Number(5.)))),
+    )?;
+    assert_eq!(session.smart_status(&clock()), SmartStatus::Pending);
+    let cancel = session.smart.job.as_ref().unwrap().cancel.clone();
+    session.set_ratings(&[(ids[0], 5, 0, String::new())])?;
+    assert!(
+        cancel.load(Ordering::Relaxed),
+        "set_ratings must cancel the running smart-collection job before writing"
+    );
+    let members = settled(&mut session, &clock());
+    assert_eq!(
+        members.values().next().unwrap().as_ref().unwrap(),
+        &HashSet::from([ids[0]])
+    );
+    Ok(())
+}
+
+/// Issue #1651: once smart collections have settled for the current day,
+/// rating/flag/label updates re-evaluate only the changed photos incrementally
+/// and match a fresh full evaluation across every rule kind (keywords with
+/// ancestors & synonyms, static collections excluding Quick Collection,
+/// folders, descriptive text, Lightroom vs native notes, GPS, photo info,
+/// edit facts, virtual copies, and unsupported rules), while non-rating
+/// mutations and day changes fall back to full evaluation.
+#[test]
+fn incremental_rating_updates_match_full_evaluation_across_all_rule_types() -> Result<()> {
+    let (_d, mut session, ids) = session()?;
+    let copy = session.create_virtual_copy(ids[0], None)?.value;
+    // Keywords with hierarchy + synonym.
+    session.edit_descriptive(
+        &[ids[0]],
+        DescriptiveEdit::AddKeywords(vec![vec!["Places".into(), "Japan".into()]]),
+    )?;
+    session.catalog_mut_for_tests().db_for_tests().execute(
+        "INSERT INTO keyword_synonyms(keyword, name) SELECT id, 'Nippon' FROM keywords WHERE name='Japan'",
+        [],
+    )?;
+    // Descriptive text, creators, note, GPS.
+    session.edit_descriptive(
+        &[ids[0]],
+        DescriptiveEdit::Text(TextField::Title, "Temple".into()),
+    )?;
+    session.edit_descriptive(&[ids[0]], DescriptiveEdit::Creators(vec!["Ann Lee".into()]))?;
+    session.edit_descriptive(&[ids[0]], DescriptiveEdit::Note("Print soon".into()))?;
+    session.catalog_mut_for_tests().db_for_tests().execute(
+        "INSERT INTO photo_location(photo, lat, lon) VALUES (?, 35.0, 135.7)",
+        [ids[0].0],
+    )?;
+    // Photo info on master (inherited by virtual copy).
+    session.catalog_mut_for_tests().db_for_tests().execute(
+        "INSERT INTO photo_info(photo, camera, lens, focal, aperture, exposure, iso, width, height)
+         VALUES (?, 'X-T5', 'XF23mm', 23, 2.8, 0.004, 400, 6000, 4000)",
+        [ids[0].0],
+    )?;
+    // Static collection + Quick Collection.
+    let quick = session.ensure_quick_collection()?;
+    session.change_collection(quick, &[ids[0], ids[1]], &[])?;
+    let fav =
+        session.create_collection(CollectionKind::Collection, "Favorites", None, &[ids[0]])?;
+    assert_ne!(fav, quick);
+    // Edit facts on ids[0].
+    let photo0 = session
+        .photos()
+        .iter()
+        .find(|p| p.id == ids[0])
+        .unwrap()
+        .clone();
+    let mut recipe = crate::model::recipe::Recipe {
+        crop: [0.1, 0.1, 0.9, 0.9],
+        ..Default::default()
+    };
+    recipe.effects.monochrome = true;
+    session.save_edit(
+        photo0.id,
+        &photo0.path,
+        &crate::storage::Identity::read(&photo0.path)?,
+        &recipe,
+        &Default::default(),
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+
+    let combined =
+        |a: Rule, b: Rule| Group::new(Combine::Intersect, vec![Item::Rule(a), Item::Rule(b)]);
+    let c_kw = add_smart(
+        &mut session,
+        "Rated Nippon",
+        Some(&combined(
+            Rule::new("rating", ">=", Some(Value::Number(4.))),
+            Rule::new("keywords", "any", text("nippon")),
+        )),
+    )?;
+    let c_coll = add_smart(
+        &mut session,
+        "Rated Favorites",
+        Some(&combined(
+            Rule::new("rating", ">=", Some(Value::Number(4.))),
+            Rule::new("collection", "any", text("favorites")),
+        )),
+    )?;
+    let c_quick = add_smart(
+        &mut session,
+        "Quick Ignored",
+        Some(&combined(
+            Rule::new("rating", ">=", Some(Value::Number(1.))),
+            Rule::new("collection", "any", text("quick")),
+        )),
+    )?;
+    let mut recent_edit = Rule::new("touchTime", "inLast", Some(Value::Number(2.)));
+    recent_edit.units = Some("days".into());
+    let c_meta = add_smart(
+        &mut session,
+        "Rated Temple Camera Cropped",
+        Some(&Group::new(
+            Combine::Intersect,
+            vec![
+                Item::Rule(Rule::new("rating", ">=", Some(Value::Number(4.)))),
+                Item::Rule(Rule::new("folder", "words", text("trips"))),
+                Item::Rule(Rule::new("title", "words", text("temple"))),
+                Item::Rule(Rule::new("creator", "==", text("ann lee"))),
+                Item::Rule(Rule::new("hasGPSData", "==", Some(Value::Bool(true)))),
+                Item::Rule(Rule::new("camera", "==", text("X-T5"))),
+                Item::Rule(Rule::new("cropped", "isTrue", Some(Value::Bool(true)))),
+                Item::Rule(Rule::new("treatment", "==", text("grayscale"))),
+                Item::Rule(recent_edit),
+                Item::Rule(Rule::new("all", "any", text("print"))),
+            ],
+        )),
+    )?;
+    // Lightroom-imported rule searching "print" must exclude notes incrementally too.
+    let c_lr_note = {
+        let catalog = session.catalog_mut_for_tests();
+        let id: i64 = catalog.db_for_tests().query_row(
+            "INSERT INTO collections(name, parent, kind)
+             VALUES ('LR Print', NULL, 'com.adobe.ag.library.smart_collection') RETURNING id",
+            [],
+            |r| r.get(0),
+        )?;
+        let id = CollectionId(id);
+        let lr = "s = {\n\t{\n\t\tcriteria = \"rating\",\n\t\toperation = \">=\",\n\t\tvalue = 4,\n\t},\n\t{\n\t\tcriteria = \"all\",\n\t\toperation = \"any\",\n\t\tvalue = \"print\",\n\t},\n\tcombine = \"intersect\",\n}\n";
+        catalog.set_smart_rules(id, &crate::catalog::SmartRules::from_lightroom(lr))?;
+        session.reload()?;
+        id
+    };
+    let c_copy_cam = add_smart(
+        &mut session,
+        "Picked X-T5",
+        Some(&combined(
+            Rule::new("pick", "==", Some(Value::Number(1.))),
+            Rule::new("camera", "==", text("X-T5")),
+        )),
+    )?;
+    let c_broken = add_smart(&mut session, "Broken", None)?;
+
+    let today = Clock {
+        today: crate::platform::clock::clock().today,
+        week_start: 0,
+    };
+
+    // Initial evaluation must be full.
+    let initial = settled(&mut session, &today);
+    assert_eq!(session.smart.last_job_was_incremental, Some(false));
+    assert!(initial[&c_kw].as_ref().unwrap().is_empty());
+    assert!(initial[&c_broken].is_err());
+
+    // Helper comparing settled members against a fresh full evaluation.
+    let full_eval = |session: &CatalogSession, clock: &Clock| -> Result<Members> {
+        let synonyms = session.catalog().keyword_synonyms()?;
+        evaluate(
+            session.catalog(),
+            &session.smart_rules_listed(),
+            &session.smart_rules_from_lightroom(),
+            clock,
+            &synonyms,
+            &AtomicBool::new(false),
+        )
+    };
+
+    // Rate master & pick copy incrementally.
+    session.set_ratings(&[(ids[0], 5, 0, "Red".into())])?;
+    assert_eq!(session.smart_status(&today), SmartStatus::Pending);
+    assert_eq!(session.smart.last_job_was_incremental, Some(true));
+    // Rapid second rating before the first settles coalesces both into incremental evaluation.
+    session.set_ratings(&[(copy, 0, 1, String::new())])?;
+    let after_rate = settled(&mut session, &today);
+    assert_eq!(session.smart.last_job_was_incremental, Some(true));
+    assert_eq!(after_rate, full_eval(&session, &today)?);
+    assert_eq!(
+        after_rate[&c_kw].as_ref().unwrap(),
+        &HashSet::from([ids[0]])
+    );
+    assert_eq!(
+        after_rate[&c_coll].as_ref().unwrap(),
+        &HashSet::from([ids[0]])
+    );
+    assert!(after_rate[&c_quick].as_ref().unwrap().is_empty());
+    assert_eq!(
+        after_rate[&c_meta].as_ref().unwrap(),
+        &HashSet::from([ids[0]])
+    );
+    assert!(after_rate[&c_lr_note].as_ref().unwrap().is_empty());
+    assert_eq!(
+        after_rate[&c_copy_cam].as_ref().unwrap(),
+        &HashSet::from([copy])
+    );
+    assert!(after_rate[&c_broken].is_err());
+
+    // Lowering rating removes photo incrementally.
+    session.set_ratings(&[(ids[0], 2, 0, String::new())])?;
+    let after_unrate = settled(&mut session, &today);
+    assert_eq!(session.smart.last_job_was_incremental, Some(true));
+    assert_eq!(after_unrate, full_eval(&session, &today)?);
+    assert!(after_unrate[&c_kw].as_ref().unwrap().is_empty());
+    assert!(after_unrate[&c_meta].as_ref().unwrap().is_empty());
+
+    // Non-rating mutation invalidates incremental baseline and runs full scan.
+    session.edit_descriptive(
+        &[ids[1]],
+        DescriptiveEdit::Text(TextField::Title, "Fox".into()),
+    )?;
+    let after_desc = settled(&mut session, &today);
+    assert_eq!(session.smart.last_job_was_incremental, Some(false));
+    assert_eq!(after_desc, full_eval(&session, &today)?);
+
+    // Day change invalidates incremental baseline and runs full scan.
+    let tomorrow = Clock {
+        today: Date(today.today.0 + 1),
+        ..today
+    };
+    let after_day = settled(&mut session, &tomorrow);
+    assert_eq!(session.smart.last_job_was_incremental, Some(false));
+    assert_eq!(after_day, full_eval(&session, &tomorrow)?);
+    Ok(())
+}
+
+/// Rating more photos than `INCREMENTAL_LIMIT` falls back to a full scan cleanly.
+#[test]
+fn batch_rating_above_incremental_limit_falls_back_to_full_scan() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("many.rawmakase");
+    let catalog = Catalog::create(&path)?;
+    {
+        let db = catalog.db_for_tests();
+        db.execute_batch(
+            "BEGIN;
+             INSERT INTO roots(id, original_path) VALUES (1, '/photos');
+             INSERT INTO folders(id, root, relative_path) VALUES (1, 1, 'trip');",
+        )?;
+        let mut stmt = db.prepare(
+            "INSERT INTO photos(id, folder, filename, original_path, rating) VALUES (?, 1, ?, ?, 0)",
+        )?;
+        for id in 1..=(INCREMENTAL_LIMIT as i64 + 10) {
+            let name = format!("p{id:04}.jpg");
+            stmt.execute(rusqlite::params![id, name, format!("/photos/trip/{name}")])?;
+        }
+        db.execute_batch("COMMIT;")?;
+    }
+    drop(catalog);
+    let mut session = CatalogSession::open(&CatalogLocation::from(&path))?.session;
+    let smart = add_smart(
+        &mut session,
+        "Five",
+        Some(&rule("rating", ">=", Some(Value::Number(5.)))),
+    )?;
+    settled(&mut session, &clock());
+    assert_eq!(session.smart.last_job_was_incremental, Some(false));
+
+    let updates: Vec<_> = session
+        .photos()
+        .iter()
+        .map(|p| (p.id, 5, 0, String::new()))
+        .collect();
+    session.set_ratings(&updates)?;
+    let members = settled(&mut session, &clock());
+    assert_eq!(session.smart.last_job_was_incremental, Some(false));
+    assert_eq!(members[&smart].as_ref().unwrap().len(), updates.len());
+    Ok(())
+}
+
+/// Issue #1651: a failed incremental evaluation clears the baseline and reports
+/// `SmartStatus::Failed` until the revision changes again.
+#[cfg(unix)]
+#[test]
+fn failed_incremental_evaluation_clears_baseline_and_reports_error() -> Result<()> {
+    let (directory, mut session, ids) = session()?;
+    add_smart(
+        &mut session,
+        "Five",
+        Some(&rule("rating", ">=", Some(Value::Number(5.)))),
+    )?;
+    settled(&mut session, &clock());
+    session.set_ratings(&[(ids[0], 5, 0, String::new())])?;
+    // Catalog disappears before the incremental worker opens it.
+    std::fs::remove_file(directory.path().join("library.rawmakase"))?;
+    let started = std::time::Instant::now();
+    let error = loop {
+        match session.smart_status(&clock()) {
+            SmartStatus::Pending => {}
+            SmartStatus::Failed(error) => break error.to_string(),
+            other => panic!("{other:?}"),
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    assert!(
+        error.starts_with("Smart collections could not be read"),
+        "{error}"
+    );
+    assert!(session.smart.incremental.is_none());
+    Ok(())
+}
+
+/// Non-rating CatalogSession writes (such as Quick Collection / collection
+/// membership edits) must also cancel an in-flight smart-collection scan before
+/// acquiring SQLite's write lock.
+#[test]
+fn change_collection_cancels_in_flight_smart_evaluation_immediately() -> Result<()> {
+    let (_d, mut session, ids) = session()?;
+    let quick = session.ensure_quick_collection()?;
+    add_smart(
+        &mut session,
+        "Five",
+        Some(&rule("rating", ">=", Some(Value::Number(5.)))),
+    )?;
+    assert_eq!(session.smart_status(&clock()), SmartStatus::Pending);
+    let cancel = session.smart.job.as_ref().unwrap().cancel.clone();
+    session.change_collection(quick, &[ids[0]], &[])?;
+    assert!(
+        cancel.load(Ordering::Relaxed),
+        "change_collection must cancel any running smart-collection scan before writing"
+    );
+    let _ = settled(&mut session, &clock());
+    Ok(())
+}
+
+fn pending_job(
+    at: (u64, Clock),
+) -> (
+    std::sync::mpsc::Sender<Result<Outcome, String>>,
+    Arc<CancelSignal>,
+    Job,
+) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let signal = Arc::new(CancelSignal::new());
+    let cancel = signal.cancelled.clone();
+    let job = Job {
+        at,
+        rx,
+        signal: signal.clone(),
+        cancel,
+    };
+    (tx, signal, job)
+}
+
+/// Background checksum polling must defer while smart-collection evaluation is
+/// running so it never starves smart collections or blocks the UI thread on
+/// SQLite's lock, then flush buffered checksums once smart evaluation finishes.
+#[test]
+fn checksum_polling_defers_while_smart_evaluation_runs_without_starving_it() -> Result<()> {
+    let (_d, mut session, ids) = session()?;
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+    session.wake_with(Arc::new(move || {
+        let _ = wake_tx.send(());
+    }));
+    let smart = add_smart(
+        &mut session,
+        "All",
+        Some(&rule("rating", ">=", Some(Value::Number(0.)))),
+    )?;
+    let now = clock();
+    let (smart_tx, signal, job) = pending_job((session.query_revision(), now));
+    session.smart.job = Some(job);
+
+    session.start_checksums(|_| true);
+    // Wait until the checksum worker has queued at least one result so the
+    // deferral assertion deterministically exercises a non-empty queue.
+    wake_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("checksum worker should queue a result and wake");
+
+    assert_eq!(session.smart_status(&now), SmartStatus::Pending);
+    let deferred = session.poll_checksums();
+    assert!(
+        deferred.saved.is_empty(),
+        "checksums should defer while smart runs"
+    );
+    assert!(
+        !signal.is_cancelled(),
+        "poll_checksums must not cancel an in-flight smart scan"
+    );
+
+    // Complete the smart job; the next poll must flush every queued checksum.
+    let mut members = Members::new();
+    members.insert(smart, Ok(ids.iter().copied().collect()));
+    smart_tx.send(Ok(Outcome::Full(members))).unwrap();
+    drop(smart_tx);
+    match session.smart_status(&now) {
+        SmartStatus::Ready(ready) => {
+            assert_eq!(ready[&smart].as_ref().unwrap().len(), ids.len());
+        }
+        other => panic!("expected Ready, got {other:?}"),
+    }
+    assert!(!session.smart_running());
+
+    let started = std::time::Instant::now();
+    let mut checksums_saved = 0usize;
+    while checksums_saved < ids.len() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "timed out: checksums_saved={checksums_saved}"
+        );
+        checksums_saved += session.poll_checksums().saved.len();
+        if checksums_saved < ids.len() {
+            let _ = wake_rx.recv_timeout(std::time::Duration::from_millis(50));
+        }
+    }
+    Ok(())
+}
+
+/// Deleting the last smart collection while a smart job is present must clear
+/// `smart_running()` immediately so background checksums/people polling never
+/// freeze, while retaining the cancelled job receiver until its worker exits so
+/// a quick restore cannot spawn a second concurrent worker.
+#[test]
+fn removing_last_smart_collection_clears_smart_running_and_unblocks_checksums() -> Result<()> {
+    let (_d, mut session, ids) = session()?;
+    let smart = add_smart(
+        &mut session,
+        "Five",
+        Some(&rule("rating", ">=", Some(Value::Number(5.)))),
+    )?;
+    let now = clock();
+    let (smart_tx, signal, job) = pending_job((session.query_revision(), now));
+    session.smart.job = Some(job);
+    assert!(session.smart_running());
+
+    let removed = session.remove_collections(&[smart])?;
+    assert!(signal.is_cancelled());
+    assert!(!session.smart_running());
+    assert!(
+        session.smart.job.is_some(),
+        "cancelled worker stays tracked until its channel disconnects"
+    );
+
+    // Checksums are immediately unblocked even while the cancelled worker finishes.
+    session.start_checksums(|_| true);
+    let started = std::time::Instant::now();
+    let mut saved = 0usize;
+    while saved < ids.len() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        saved += session.poll_checksums().saved.len();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+
+    // Restoring the deleted smart collection before the cancelled worker exits
+    // must wait for it rather than spawning a second concurrent evaluation.
+    session.restore_collections(&removed)?;
+    assert_eq!(session.smart_status(&now), SmartStatus::Pending);
+    assert!(Arc::ptr_eq(
+        &session.smart.job.as_ref().unwrap().signal,
+        &signal
+    ));
+
+    // Once the cancelled worker exits, the slot is reaped and a single fresh
+    // evaluation settles cleanly.
+    drop(smart_tx);
+    let members = settled(&mut session, &now);
+    assert!(members[&smart].as_ref().unwrap().is_empty());
+
+    // When no smart collection is restored, `clear_smart` reaps the slot as
+    // soon as the cancelled worker exits.
+    let (smart_tx2, signal2, job2) = pending_job((session.query_revision(), now));
+    session.smart.job = Some(job2);
+    session.remove_collections(&[smart])?;
+    assert!(signal2.is_cancelled());
+    assert!(session.smart.job.is_some());
+    drop(smart_tx2);
+    session.clear_smart();
+    assert!(session.smart.job.is_none());
+    Ok(())
+}
+
+/// An already-cancelled smart job must not count as running, so background
+/// housekeeping (checksums/people) is not deferred across backfill batches that
+/// already cancelled the smart scan.
+#[test]
+fn smart_running_is_false_for_cancelled_job() -> Result<()> {
+    let (_d, mut session, ids) = session()?;
+    add_smart(
+        &mut session,
+        "Five",
+        Some(&rule("rating", ">=", Some(Value::Number(5.)))),
+    )?;
+    assert_eq!(session.smart_status(&clock()), SmartStatus::Pending);
+    assert!(session.smart_running());
+    session.set_ratings(&[(ids[0], 5, 0, String::new())])?;
+    assert!(!session.smart_running());
+    let _ = settled(&mut session, &clock());
+    Ok(())
+}
+
+/// Changing `Clock::week_start` on the same calendar day must invalidate any
+/// incremental baseline and re-evaluate `thisWeek` rules with a full scan.
+#[test]
+fn week_start_change_invalidates_incremental_baseline() -> Result<()> {
+    let (_d, mut session, ids) = session()?;
+    // Sunday Dec 6, 2026: in "thisWeek" on Monday Dec 7 when week starts Sunday (0),
+    // but not when week starts Monday (1).
+    session.catalog_mut_for_tests().db_for_tests().execute(
+        "UPDATE photos SET captured = '2026-12-06T12:00:00' WHERE id = ?",
+        [ids[0].0],
+    )?;
+    session.reload()?;
+    let this_week = add_smart(
+        &mut session,
+        "This Week",
+        Some(&rule("captureTime", "thisWeek", None)),
+    )?;
+    let sunday_start = Clock {
+        today: Date::from_ymd(2026, 12, 7),
+        week_start: 0,
+    };
+    let monday_start = Clock {
+        today: Date::from_ymd(2026, 12, 7),
+        week_start: 1,
+    };
+    let before = settled(&mut session, &sunday_start);
+    assert_eq!(
+        before[&this_week].as_ref().unwrap(),
+        &HashSet::from([ids[0]])
+    );
+
+    // Rate a different photo, then poll under the new week_start: must run a
+    // full scan and drop ids[0] from This Week.
+    session.set_ratings(&[(ids[1], 5, 0, String::new())])?;
+    let after = settled(&mut session, &monday_start);
+    assert_eq!(session.smart.last_job_was_incremental, Some(false));
+    assert!(after[&this_week].as_ref().unwrap().is_empty());
+    Ok(())
+}

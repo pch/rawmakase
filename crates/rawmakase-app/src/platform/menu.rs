@@ -8,6 +8,8 @@ pub enum Action {
     AddFolder,
     /// File › Import Photos…
     ImportPhotos,
+    /// File › Find Missing Photos
+    FindMissingPhotos,
     Export,
     Close,
     Undo,
@@ -55,12 +57,13 @@ pub struct KeyEquivalent {
 
 impl Action {
     /// Every item, in the menus' order.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Preferences,
         Self::NewCatalog,
         Self::OpenCatalog,
         Self::AddFolder,
         Self::ImportPhotos,
+        Self::FindMissingPhotos,
         Self::Export,
         Self::Close,
         Self::Undo,
@@ -144,6 +147,7 @@ impl Action {
                 | Self::NewCatalog
                 | Self::OpenCatalog
                 | Self::AddFolder
+                | Self::FindMissingPhotos
                 | Self::MergeHdr
                 | Self::MergePano
                 | Self::AutoStack

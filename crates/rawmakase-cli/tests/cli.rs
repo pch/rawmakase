@@ -120,6 +120,123 @@ fn render_and_render_batch_develop_files_and_refuse_catalog() -> Result<()> {
     Ok(())
 }
 
+/// `--sidecar` on `render`, `"sidecar"` on `render-batch`, and `"sidecar"` on
+/// `worker` all read an XMP kept in another folder under photo-settings rules
+/// even without `photoshop:SidecarForExtension`.
+#[test]
+fn sidecar_in_another_folder_works_across_render_batch_and_worker() -> Result<()> {
+    use std::io::Write;
+    let temp = tempfile::tempdir()?;
+    let data = temp.path().join("data");
+    let cache = temp.path().join("cache");
+    let local = temp.path().join("local");
+    let photos = temp.path().join("photos");
+    let settings = temp.path().join("settings");
+    let out_dir = temp.path().join("out");
+    std::fs::create_dir_all(&photos)?;
+    std::fs::create_dir_all(&settings)?;
+    std::fs::create_dir_all(&out_dir)?;
+
+    let photo = photos.join("DSC_0001.dng");
+    std::fs::copy(chart_path(), &photo)?;
+
+    // Photo sidecar without `photoshop:SidecarForExtension`, with `Adobe Standard`
+    // (must fall back to RAWmakase Standard under photo-settings rules) and
+    // resolved `WhiteBalance="Auto"` Temperature/Tint (must be preserved).
+    let sidecar_body = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                crs:Version="15.4" crs:ProcessVersion="15.4"
+                crs:CameraProfile="Adobe Standard"
+                crs:WhiteBalance="Auto" crs:Temperature="6350" crs:Tint="+10"
+                crs:Exposure2012="+0.50" crs:HasSettings="True">
+                <crs:Preset><rdf:Description crs:Name="Provenance"/></crs:Preset>
+            </rdf:Description>
+        </rdf:RDF>
+    </x:xmpmeta>"#;
+    let sidecar = settings.join("DSC_0001.xmp");
+    std::fs::write(&sidecar, sidecar_body)?;
+
+    // 1. `rawmakase-cli render --sidecar`
+    let render_out = out_dir.join("render.tif");
+    let recipe_out = out_dir.join("render.recipe.json");
+    let out = cli(&data, &cache, &local)
+        .args([
+            "render",
+            photo.to_str().unwrap(),
+            render_out.to_str().unwrap(),
+            "--sidecar",
+            sidecar.to_str().unwrap(),
+            "--save-recipe",
+            recipe_out.to_str().unwrap(),
+            "--max-edge",
+            "64",
+        ])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "render --sidecar failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&recipe_out)?)?;
+    assert_eq!(saved["recipe"]["temperature"], 6350.0);
+    assert_eq!(saved["recipe"]["tint"], 10.0);
+
+    // 2. `rawmakase-cli render-batch` with `"sidecar"`
+    let batch_out = out_dir.join("batch.tif");
+    let jobs = temp.path().join("sidecar_jobs.json");
+    std::fs::write(
+        &jobs,
+        serde_json::to_string(&serde_json::json!([{
+            "sidecar": sidecar,
+            "output": batch_out,
+            "max_edge": 64
+        }]))?,
+    )?;
+    let out = cli(&data, &cache, &local)
+        .args([
+            "render-batch",
+            photo.to_str().unwrap(),
+            jobs.to_str().unwrap(),
+        ])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "render-batch sidecar failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(batch_out.is_file());
+
+    // 3. `rawmakase-cli worker` with `"sidecar"`
+    let mut child = cli(&data, &cache, &local)
+        .arg("worker")
+        .arg("--allow-root")
+        .arg(temp.path())
+        .arg("--allow-output-root")
+        .arg(&out_dir)
+        .arg("--staging-dir")
+        .arg(temp.path().join("staging"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let job = serde_json::json!({
+        "id": "sidecar-job",
+        "source": {"kind": "local", "path": "photos/DSC_0001.dng"},
+        "destination": {"kind": "local", "path": "worker.tif"},
+        "sidecar": {"path": "settings/DSC_0001.xmp"},
+        "max_edge": 64,
+    });
+    writeln!(child.stdin.take().expect("stdin"), "{job}")?;
+    let out = child.wait_with_output()?;
+    assert!(out.status.success(), "{out:?}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(report["status"], "completed", "{report}");
+    assert!(out_dir.join("worker.tif").is_file());
+    Ok(())
+}
+
 #[test]
 fn inspect_prints_decoder_version_and_json_metadata() -> Result<()> {
     let temp = tempfile::tempdir()?;

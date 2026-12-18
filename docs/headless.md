@@ -17,9 +17,9 @@ rawmakase-cli render photo.ARW out.jpg --xmp preset.xmp --max-edge 2400 --qualit
 
 Commands in `rawmakase-cli`:
 
-- `render` and `render-batch` — develop one photo (or a JSON batch of XMP jobs
-  over one photo) from files only (`--recipe`, `--xmp`, or raw defaults; no
-  `--catalog`).
+- `render` and `render-batch` — develop one photo (or a JSON batch of XMP
+  sidecar/preset jobs over one photo) from files only (`--recipe`, `--sidecar`,
+  `--xmp`, or raw defaults; no `--catalog`).
 - `import-profiles` and `import-lens-profiles` — import DCPs, look XMPs,
   `.cube`/HaldCLUT LUTs, and Adobe `.lcp` lens profiles.
 - `lensfun` (`status`, `install`, `update`, `remove`) — manage Lensfun's
@@ -69,8 +69,8 @@ option, and [XMP presets](xmp-presets.md) for what a preset carries.
 Set `RAWMAKASE_DATA_DIR` and `RAWMAKASE_CACHE_DIR` explicitly in a container,
 and make the cache folder writable. A render that starts from no saved edit
 uses the raw defaults chosen in Preferences; with no preferences in the data
-folder, the defaults a fresh install has. Pass `--recipe` for a render that
-depends on nothing saved.
+folder, the defaults a fresh install has. Pass `--recipe` or `--sidecar` for a
+render that depends on nothing saved.
 
 ## Camera profiles
 
@@ -152,22 +152,25 @@ A job names a source, an edit and a destination:
   `{"kind": "s3", "profile": "originals", "key": "2026/IMG_0412.CR3"}`, plus an
   optional `"etag"` on a source to verify before queueing); endpoints and
   credentials never appear in a job.
-- **The edit.** `recipe` (a RAWmakase recipe or preset as JSON), `xmp` (a
-  develop preset) and `profile` (a `.dcp` or look `.xmp`) are given inline or
-  by a path under an allowed root, then `exposure`, `auto_wb` and `auto`, as
-  `render` layers them. Without a recipe a photo starts from the raw defaults
-  in the server's configuration, never from a desktop's preferences. A recipe
-  with an AI mask (Select Subject, Sky) or a generated retouch patch is refused
-  before it is queued: a job carries no mask pixels.
+- **The edit.** `recipe` (a RAWmakase recipe or preset as JSON), `sidecar` (a
+  photo's own Lightroom/Camera Raw XMP sidecar, read under photo-settings rules
+  over Adobe Default regardless of path or `photoshop:SidecarForExtension`;
+  conflicts with `recipe`), `xmp` (a develop preset layered on top) and
+  `profile` (a `.dcp` or look `.xmp`) are given inline or by a path under an
+  allowed root, then `exposure`, `auto_wb` and `auto`, as `render` layers them.
+  Without `recipe` or `sidecar` a photo starts from the raw defaults in the
+  server's configuration, never from a desktop's preferences. A recipe with an
+  AI mask (Select Subject, Sky) or a generated retouch patch is refused before
+  it is queued: a job carries no mask pixels.
 - **The output.** `max_edge`, `color_space`, `quality`, `jxl_quality`,
   `size_limit`, `hdr_export` (`pq`, `hlg`, `linear` or `gain-map`) and
   `hdr_gamut`; the format follows the destination's extension. An existing
   output is never replaced unless the job says `"overwrite": true`.
 
 Every request is captured once, before it is queued: the local file is
-opened and copied, an S3 source's ETag is read, the recipe, XMP and profile
-are read by content, and the camera profiles, lens profiles, Lensfun and raw
-defaults are those the server read when it started. The job renders from
+opened and copied, an S3 source's ETag is read, the recipe, sidecar, XMP and
+profile are read by content, and the camera profiles, lens profiles, Lensfun
+and raw defaults are those the server read when it started. The job renders from
 that and nothing else, so a file or profile changed later never changes a
 queued job. The job's `render_digest` names everything that decides its
 pixels (and `job_digest` adds the destination), for a cache or deduplication

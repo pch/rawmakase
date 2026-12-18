@@ -8,17 +8,29 @@ use eframe::egui;
 /// `ahead`: edited previews of photos not shown yet are being rendered.
 /// `developing`: photos without an edit being developed in place of an
 /// embedded preview their files can't give.
+/// `checking_folders`: `(done, total)` folders checked during a slow background
+/// availability scan.
 pub(in crate::app::library) fn show(
     progress: &Progress,
     ui: &mut egui::Ui,
     edits_pending: usize,
     ahead: bool,
     developing: usize,
+    checking_folders: Option<(usize, usize)>,
 ) {
-    let building =
-        progress.completed < progress.total || edits_pending > 0 || ahead || developing > 0;
+    let building = progress.completed < progress.total
+        || edits_pending > 0
+        || ahead
+        || developing > 0
+        || checking_folders.is_some();
     if building {
         crate::app::ui::widgets::spinner(ui, 11.);
+    }
+    if let Some((done, total)) = checking_folders {
+        ui.small(format!("Checking folders {done} / {total}"))
+            .on_hover_text(
+                "Checking which cataloged folders are currently online in the background.",
+            );
     }
     if edits_pending > 0 {
         ui.small(format!(

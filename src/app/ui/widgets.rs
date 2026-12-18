@@ -4380,7 +4380,11 @@ pub(in crate::app) fn paint_spinner(ui: &egui::Ui, rect: Rect, color: Option<Col
     if !ui.is_rect_visible(rect) {
         return;
     }
-    ui.ctx().request_repaint();
+    // egui subtracts its predicted frame time (~16.7 ms at 60 Hz) from
+    // `request_repaint_after`, so 50 ms lands near ~30 fps on 60 Hz displays
+    // instead of repainting every frame while background work runs.
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(50));
     let radius = rect.width().min(rect.height()) / 2. - 1.;
     let time = ui.input(|i| i.time);
     // egui's sweep: a turn a second, the arc growing and shrinking.
@@ -4710,6 +4714,31 @@ mod dropdown_layout_tests {
             let button = node(Role::Button, after);
             assert!(near(height(button), plain), "{after}: {button:?}");
         }
+    }
+
+    #[test]
+    fn paint_spinner_requests_throttled_repaint() {
+        let ctx = egui::Context::default();
+        let mut delay = std::time::Duration::ZERO;
+        // Run past egui's initial startup frames before sampling `repaint_delay`.
+        for time in [0., 0.05, 0.1, 0.15, 0.2] {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    super::spinner(ui, 14.);
+                });
+            });
+            output.textures_delta.clear();
+            delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        }
+        assert!(
+            delay >= std::time::Duration::from_millis(25)
+                && delay <= std::time::Duration::from_millis(50),
+            "expected throttled spinner repaint in [25ms, 50ms], got {delay:?}"
+        );
     }
 }
 
