@@ -1008,7 +1008,21 @@ fn needed_features_respects_reuse_left_out_frame_shape_and_room() {
     let full: Vec<MaskGroup> = (0..MAX_GROUPS)
         .map(|i| mask(&format!("M{i}"), vec![radial(0.5)], 0.))
         .collect();
-    assert!(needed_features(&[bg], &full, masking().masks(), same).is_empty());
+    assert!(needed_features(&[bg.clone()], &full, masking().masks(), same).is_empty());
+
+    // With one slot left, two tentative model masks both stay eligible so a
+    // failed first detection still lets the second take the slot; a concrete
+    // non-model mask before them consumes the slot immediately.
+    let almost_full: Vec<MaskGroup> = (0..MAX_GROUPS - 1)
+        .map(|i| mask(&format!("M{i}"), vec![radial(0.5)], 0.))
+        .collect();
+    let sky2 = mask("Sky", vec![raster('b', Some(FEATURE_SKY))], 0.2);
+    assert_eq!(
+        needed_features(&[bg.clone(), sky2], &almost_full, masking().masks(), same),
+        vec![FEATURE_SKY, FEATURE_SUBJECT]
+    );
+    let grad = mask("Radial Gradient", vec![radial(0.2)], 0.1);
+    assert!(needed_features(&[grad, bg], &almost_full, masking().masks(), same).is_empty());
 }
 
 /// Supplied generated rasters populate Ready masks, report NothingFound on

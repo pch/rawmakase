@@ -47,7 +47,14 @@ struct BatchMaskCall {
 pub struct BatchMaskHost {
     rx: mpsc::Receiver<BatchMaskCall>,
     progress: Arc<BatchProgress>,
-    in_flight: Option<(String, u64, mpsc::SyncSender<BatchMaskReply>)>,
+    in_flight: Option<InFlight>,
+}
+
+struct InFlight {
+    extension: String,
+    ticket: u64,
+    lifecycle: Option<u64>,
+    reply: mpsc::SyncSender<BatchMaskReply>,
 }
 
 impl BatchMaskHost {
@@ -99,13 +106,31 @@ impl BatchMaskHost {
             while self.rx.try_recv().is_ok() {}
             return;
         }
+        // Unblock the worker if the extension reloaded, stopped or dropped the
+        // ticket without emitting an Outcome::Mask (e.g. developer folder reload).
+        if let Some(flight) = &self.in_flight
+            && (host.mask_lifecycle(&flight.extension) != flight.lifecycle
+                || !host.mask_in_flight(&flight.extension, flight.ticket))
+            && let Some(flight) = self.in_flight.take()
+        {
+            let _ = flight.reply.send(Err(RemoteError {
+                code: ErrorCode::Cancelled,
+                message: "the mask extension stopped".into(),
+            }));
+        }
         while self.in_flight.is_none() {
             let Ok(call) = self.rx.try_recv() else {
                 break;
             };
             match host.generate_mask(&call.offer, call.params, call.buffers) {
                 Ok(ticket) => {
-                    self.in_flight = Some((call.offer.extension, ticket, call.reply));
+                    let lifecycle = host.mask_lifecycle(&call.offer.extension);
+                    self.in_flight = Some(InFlight {
+                        extension: call.offer.extension,
+                        ticket,
+                        lifecycle,
+                        reply: call.reply,
+                    });
                 }
                 Err(why) => {
                     let _ = call.reply.send(Err(RemoteError {
@@ -130,11 +155,11 @@ impl BatchMaskHost {
         let matches = self
             .in_flight
             .as_ref()
-            .is_some_and(|(ext, t, _)| ext == extension && *t == ticket);
+            .is_some_and(|f| f.extension == extension && f.ticket == ticket);
         if !matches {
             return Some((result, buffers));
         }
-        if let Some((_, _, reply)) = self.in_flight.take() {
+        if let Some(flight) = self.in_flight.take() {
             let parsed = result.and_then(|value| {
                 let answer: MaskGenerated =
                     serde_json::from_value(value).map_err(|e| RemoteError {
@@ -151,16 +176,16 @@ impl BatchMaskHost {
                 })?;
                 Ok((answer, buffers))
             });
-            let _ = reply.send(parsed);
+            let _ = flight.reply.send(parsed);
         }
         None
     }
 
     /// Cancels any in-flight mask request on `host` and unblocks the worker.
     pub fn cancel(&mut self, host: &mut ExtensionsHost) {
-        if let Some((ext, ticket, reply)) = self.in_flight.take() {
-            host.cancel_mask(&ext, ticket);
-            drop(reply);
+        if let Some(flight) = self.in_flight.take() {
+            host.cancel_mask(&flight.extension, flight.ticket);
+            drop(flight.reply);
         }
     }
 }
@@ -511,5 +536,34 @@ impl HostClient {
             }),
             None,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// If an extension reloads or drops an in-flight ticket without emitting
+    /// `Outcome::Mask`, `BatchMaskHost::poll` unblocks the waiting worker
+    /// immediately rather than hanging until cancel.
+    #[test]
+    fn poll_unblocks_worker_when_extension_drops_ticket() {
+        let mut ext_host = ExtensionsHost::inert();
+        let progress = Arc::new(BatchProgress::new("Sync Settings", 1));
+        let (mut mask_host, _client) = BatchMaskHost::new(&ext_host, Arc::new(|| {}), progress);
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        mask_host.in_flight = Some(InFlight {
+            extension: "rawmakase.ai-masks".into(),
+            ticket: 42,
+            lifecycle: Some(1),
+            reply: reply_tx,
+        });
+        mask_host.poll(&mut ext_host);
+        assert!(mask_host.in_flight.is_none());
+        let err = reply_rx
+            .try_recv()
+            .expect("worker must be unblocked")
+            .expect_err("expected cancelled error");
+        assert_eq!(err.code, ErrorCode::Cancelled);
     }
 }
