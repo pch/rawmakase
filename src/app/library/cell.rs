@@ -70,6 +70,8 @@ pub(super) struct Shown {
     pub editors: std::sync::Arc<[String]>,
     /// Extension filter status badge (warning or disabled-extension info), if any.
     pub filter_badge: Option<crate::develop::filters::FilterNotice>,
+    /// Its thumbnail doesn't show its edit yet (see [`SyncMark::Updating`]).
+    pub pending: bool,
 }
 /// Draws a grid cell for `photo` with its preview `texture`, `width` points
 /// wide. Returns its response, a choice from its menu or badges, and where
@@ -98,6 +100,7 @@ pub(super) fn photo_cell(
         remove_from,
         editors,
         filter_badge,
+        pending,
     } = shown;
     let stack = photo.stack.filter(|_| stacks);
     use crate::app::library::photo_metadata::label_color;
@@ -243,6 +246,9 @@ pub(super) fn photo_cell(
             .on_hover_text(&notice.message);
         }
     }
+    // A thumbnail not drawn yet has nothing to be out of date.
+    let updating = (pending && drawn.is_some()).then_some(SyncMark::Updating);
+    sync_mark(ui, &palette, cell, fill, photo.id, updating);
     // Lightroom's stack badge, on the photo's upper left corner: a click
     // collapses or expands the stack.
     let mut badge_clicked = false;
@@ -536,6 +542,104 @@ pub(in crate::app) fn stack_badge(
         palette.tone(Tone::STRONG),
     );
     badge
+}
+/// What a card's sync line says about its photo. Every state is the same short
+/// line along the card's bottom edge, below its flag and stars, told apart by
+/// tone and length: the interface stays neutral beside the photos, so the
+/// line never draws the eye from the photo being edited. The lines that stay
+/// for as long as Auto Sync is on are grey; the accent, which elsewhere means
+/// something is on, marks only a write under way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum SyncMark {
+    /// The open photo, whose edits Auto Sync writes to the linked photos: the
+    /// longest line, a lighter grey, in the accent while `writing` to them.
+    Source { writing: bool },
+    /// A photo Auto Sync would write the open photo's next edit to, and whose
+    /// thumbnail shows its edit: a shorter grey line.
+    Linked,
+    /// A photo whose thumbnail doesn't show its edit yet, because the edit is
+    /// still being written or its new preview is on its way: the shorter line
+    /// in the accent. Past [`UPDATING_PULSE_AFTER`] it pulses slowly, so a
+    /// write that takes a while still reads as under way, and a quick one
+    /// doesn't flicker.
+    Updating,
+}
+/// How long a thumbnail stays out of date before its line starts to pulse.
+const UPDATING_PULSE_AFTER: f64 = 0.6;
+/// One pulse of an updating line, in seconds. Every line pulses on the same
+/// clock, so a row of them reads as one sync and not as separate jobs.
+const UPDATING_PULSE_PERIOD: f64 = 1.6;
+/// Paints `mark` under `card`, the rectangle of photo `id`'s card, filled
+/// with `fill`. Called for every card every frame, with None for a card that
+/// has no line, so an updating photo's pulse starts again from its delay the
+/// next time.
+pub(in crate::app) fn sync_mark(
+    ui: &egui::Ui,
+    palette: &theme::Palette,
+    card: egui::Rect,
+    fill: Color32,
+    id: crate::catalog::PhotoId,
+    mark: Option<SyncMark>,
+) {
+    let since = egui::Id::new(("sync-mark-updating-since", id));
+    if mark != Some(SyncMark::Updating) {
+        ui.ctx().data_mut(|d| d.remove_temp::<f64>(since));
+    }
+    let Some(mark) = mark else {
+        return;
+    };
+    // A grey `step` of the way from the card's own towards a contrasting
+    // one, darker on a light card and lighter on a dark one: the cards of the
+    // grid and the strip, selected or not, range from near black to light
+    // grey.
+    let [r, g, b, _] = fill.to_array();
+    let light = 0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32 > 100.;
+    let grey = |step: f32| {
+        if light {
+            fill.lerp_to_gamma(palette.tone(Tone::DEEP), step)
+        } else {
+            fill.lerp_to_gamma(palette.tone(Tone::TEXT), step)
+        }
+    };
+    // The accent is a mid-tone, as dark as a selected card in the strip and
+    // darker than one in the grid, so it too is moved away from the card.
+    let accent = if light {
+        palette
+            .accent()
+            .lerp_to_gamma(palette.tone(Tone::DEEP), 0.35)
+    } else {
+        palette
+            .accent_hover()
+            .lerp_to_gamma(palette.tone(Tone::TEXT), 0.3)
+    };
+    let (length, color) = match mark {
+        SyncMark::Source { writing: true } => (0.6, accent),
+        SyncMark::Source { writing: false } => (0.6, grey(0.5)),
+        SyncMark::Linked => (0.4, grey(0.3)),
+        SyncMark::Updating => {
+            let now = ui.input(|i| i.time);
+            let since = ui.ctx().data_mut(|d| *d.get_temp_mut_or(since, now));
+            let waited = now - since;
+            let strength = if waited < UPDATING_PULSE_AFTER {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(
+                        UPDATING_PULSE_AFTER - waited,
+                    ));
+                1.
+            } else {
+                ui.ctx().request_repaint();
+                let phase = now / UPDATING_PULSE_PERIOD * std::f64::consts::TAU;
+                // From full strength down to 40% and back, starting at full.
+                0.7 + 0.3 * phase.cos() as f32
+            };
+            (0.4, fill.lerp_to_gamma(accent, strength))
+        }
+    };
+    let line = egui::Rect::from_center_size(
+        egui::pos2(card.center().x, card.bottom() - 3.),
+        Vec2::new(card.width() * length, 2.),
+    );
+    ui.painter().rect_filled(line, 1., color);
 }
 /// Extension filter status badge at a thumbnail's upper-right corner:
 /// amber warning badge for missing/incompatible/HDR/failed filters, or a

@@ -22,13 +22,21 @@
 //! be saved, the catalog isn't read again, so the text stays, and the new
 //! photos show with the next read. The program is then answered with the
 //! photos its files are.
+//!
+//! A report that says its photos are negatives (`negative`) is the one
+//! that does touch the open edit: once answered, the photos it added are
+//! converted by a Library batch, Convert Negatives
+//! (`Editor::convert_new_negatives`), which, as any batch, saves the open
+//! edit first (ending a gesture under way), shows its progress window, holds
+//! the catalog until it ends and is one command of Undo.
 use super::Answer;
 pub(crate) use super::types::ReportDone;
 pub(in crate::app) use super::types::{OpenCatalog, WriteGate};
 use crate::app::Editor;
 use crate::catalog::FileRefusal as Refusal;
+use crate::model::negative::FilmType;
 use rawmakase_extensions::protocol::method::{
-    FileRefusal, RefusedFile, Reported, ReportedPhoto, SourceReport,
+    FileRefusal, RefusedFile, Reported, ReportedNegative, ReportedPhoto, SourceReport,
 };
 use rawmakase_extensions::protocol::{ErrorCode, RemoteError};
 use std::sync::Arc;
@@ -66,6 +74,7 @@ impl Editor {
         let failed_title = title.clone();
         let failed_catalog = location.clone();
         let show = report.show;
+        let negative = report.negative;
         #[cfg(test)]
         let hook = self.report_hook.clone();
         crate::app::task::spawn(
@@ -107,6 +116,7 @@ impl Editor {
                         title,
                         catalog: location,
                         show,
+                        negative,
                         result,
                     })),
                 )));
@@ -118,6 +128,7 @@ impl Editor {
                         title: failed_title,
                         catalog: failed_catalog,
                         show: false,
+                        negative: None,
                         result: Err(RemoteError::new(ErrorCode::Other("not_added".into()), why)),
                     })),
                 )));
@@ -134,6 +145,7 @@ impl Editor {
             title,
             catalog,
             show,
+            negative,
             result,
         } = done;
         self.core.activity.finish_dialog();
@@ -186,15 +198,18 @@ impl Editor {
                     reason: refusal(why),
                 })
                 .collect(),
+            converting: None,
         };
         // The last photo this report added, in the order reported: a file
         // the catalog had already is listed, but not shown.
         let mut last_added = None;
+        let mut new_photos = Vec::new();
         if same {
             for (path, file) in added.placed {
                 if let Some(photo) = self.catalog_photo_at(&file) {
                     if added.added.contains(&file) {
                         last_added = Some(photo);
+                        new_photos.push(photo);
                     }
                     reported.photos.push(ReportedPhoto {
                         path,
@@ -212,6 +227,29 @@ impl Editor {
         }
         if show && let Some(last) = last_added {
             self.show_reported(last);
+        }
+        // The photos added are converted as a batch of their own, after they
+        // are shown and without the reply waiting for it: the import is done
+        // whatever becomes of the conversion. The reply says how many photos
+        // the batch began with.
+        if let Some(film) = negative {
+            let film = match film {
+                ReportedNegative::Auto => None,
+                ReportedNegative::Color => Some(FilmType::Colour),
+                ReportedNegative::Bw => Some(FilmType::BlackWhite),
+            };
+            let began = self.convert_new_negatives(film, &new_photos);
+            // Counted by the photos added, not those found in the Library:
+            // when it couldn't be read again it shows none of them, and
+            // nothing was converted all the same. Another catalog's photos
+            // are never converted, as they are never shown.
+            if same && began < added.added.len() {
+                self.core.messages.warn(format!(
+                    "{title}: the conversion of the photos added couldn't start; \
+                     convert them in the Negative panel"
+                ));
+            }
+            reported.converting = Some(u32::try_from(began).unwrap_or(u32::MAX));
         }
         let value = serde_json::to_value(&reported).expect("a reply is JSON");
         self.core.extensions.finish_report(ticket, Ok(value));

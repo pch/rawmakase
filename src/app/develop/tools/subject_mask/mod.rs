@@ -2269,8 +2269,13 @@ impl Editor {
                     Target::NewMask => {
                         let mut component = MaskComponent::new(shape);
                         component.invert = invert;
+                        // Numbered as a new brush or gradient is ("Sky 2"), so
+                        // a second selection doesn't share the first's name.
                         let group = MaskGroup {
-                            name: name.clone(),
+                            name: crate::model::masks::fit_name(&crate::model::masks::new_name(
+                                &r.masks, &name,
+                            ))
+                            .to_owned(),
                             components: vec![component],
                             ..Default::default()
                         };

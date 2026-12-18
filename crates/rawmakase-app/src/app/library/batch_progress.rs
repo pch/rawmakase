@@ -1,5 +1,6 @@
 //! Window-free progress and cancellation state shared by batch-edit workers
 //! (`library::sync`) and [`crate::app::activity::Activity`].
+use crate::catalog::PhotoId;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
@@ -31,6 +32,9 @@ pub struct BatchProgress {
     /// Set with a cancel, for decodes and Auto to stop mid-photo.
     pub stop: AtomicBool,
     started: std::time::Instant,
+    /// The photos the batch writes, which the grid and filmstrip mark while it
+    /// runs ([`Self::with_photos`]).
+    photos: Vec<PhotoId>,
     /// Cancels once this many photos are prepared, for tests to cancel at a known
     /// point.
     #[cfg(any(test, feature = "test-support"))]
@@ -47,6 +51,7 @@ impl BatchProgress {
             state: AtomicU8::new(RUNNING),
             stop: AtomicBool::new(false),
             started: std::time::Instant::now(),
+            photos: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             cancel_after: None,
         }
@@ -55,6 +60,16 @@ impl BatchProgress {
     pub fn cancelling_after(mut self, prepared: usize) -> Self {
         self.cancel_after = Some(prepared);
         self
+    }
+    /// The batch writes `photos`: the grid and filmstrip mark them until it
+    /// ends and their new thumbnails are in.
+    pub fn with_photos(mut self, photos: Vec<PhotoId>) -> Self {
+        self.photos = photos;
+        self
+    }
+    /// The photos the batch writes, as [`Self::with_photos`] gave them.
+    pub fn photos(&self) -> &[PhotoId] {
+        &self.photos
     }
     pub fn name(&self) -> &str {
         &self.name

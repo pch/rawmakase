@@ -427,6 +427,7 @@ fn render_batch_writes_its_jpegs_at_the_quality_asked_for() {
             color_space: OutputSpace::Srgb,
             quality,
             gpu: false,
+            preview_edge: 0,
         };
         let run = run(|console| {
             render_batch(
@@ -489,6 +490,7 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -513,6 +515,77 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
         "a preset applied in part is not rendered"
     );
     assert!(out("new.tif").is_file());
+}
+
+#[test]
+fn render_batch_preview_edge_reduces_decode_and_matches_full_res_dimensions() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let xmp = exposure_xmp(dir.path(), "look.xmp", "+0.50");
+    let render_with = |label: &str, preview_edge: u32| {
+        let folder = dir.path().join(label);
+        std::fs::create_dir_all(&folder).unwrap();
+        let output = folder.join("out.png");
+        let jobs = serde_json::json!([
+            {"xmp": xmp, "output": output, "max_edge": 64},
+        ]);
+        let listing = folder.join("jobs.json");
+        std::fs::write(&listing, jobs.to_string()).unwrap();
+        let batch = run(|console| {
+            render_batch(
+                &RenderBatch {
+                    input: photo.clone(),
+                    jobs: listing,
+                    color_space: OutputSpace::Srgb,
+                    quality: None,
+                    gpu: false,
+                    preview_edge,
+                },
+                &Desktop {
+                    context: &context_for,
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
+                    filter_resolver: None,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        });
+        assert!(batch.result.is_ok(), "{:?}", batch.result);
+        assert!(batch.err.is_empty(), "{}", batch.err);
+        image::open(&output).unwrap().to_rgb8()
+    };
+
+    let full = render_with("full", 0);
+    let preview = render_with("preview", 512);
+    assert_eq!(full.dimensions(), preview.dimensions());
+    let channel_means = |img: &image::RgbImage| -> [f32; 3] {
+        let mut sums = [0.0f64; 3];
+        for p in img.pixels() {
+            for c in 0..3 {
+                sums[c] += p.0[c] as f64;
+            }
+        }
+        let n = (img.width() * img.height()) as f64;
+        [
+            (sums[0] / n) as f32,
+            (sums[1] / n) as f32,
+            (sums[2] / n) as f32,
+        ]
+    };
+    let full_mean = channel_means(&full);
+    let preview_mean = channel_means(&preview);
+    for c in 0..3 {
+        let diff = (full_mean[c] - preview_mean[c]).abs();
+        assert!(
+            diff < 4.0,
+            "preview-edge channel {c} mean diverged from full-res: full={} preview={}",
+            full_mean[c],
+            preview_mean[c]
+        );
+    }
 }
 
 fn tap() -> rendered::Rendered {
@@ -663,6 +736,7 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
             color_space: OutputSpace::Srgb,
             quality: None,
             gpu,
+            preview_edge: 0,
         };
         let res = run(|console| {
             render_batch(
@@ -1452,6 +1526,347 @@ fn render_accepts_lightroom_sidecar_bookkeeping_and_refuses_active_extended_curv
     assert!(err.contains("ExtendedToneCurvePV2012"), "{err}");
 }
 
+/// A synthetic scan of a negative in `dir`: a 16-bit PNG whose film is thin
+/// (bright) at the left and dense (dark) at the right, one grey sample a pixel,
+/// or RGB with an orange mask's cast when `orange`.
+fn negative_scan(dir: &Path, name: &str, orange: bool) -> PathBuf {
+    let path = dir.join(name);
+    let sample = |x: u32, y: u32, cast: f32| {
+        let t = 0.8 * x as f32 / 95. + 0.2 * y as f32 / 63.;
+        let v = 0.85 * 10f32.powf(-(0.2 + 1.2 * t));
+        (65535. * (v * cast).powf(1. / 2.2)) as u16
+    };
+    if orange {
+        image::ImageBuffer::<image::Rgb<u16>, _>::from_fn(96, 64, |x, y| {
+            image::Rgb([1., 0.7, 0.45].map(|cast| sample(x, y, cast)))
+        })
+        .save(&path)
+    } else {
+        image::ImageBuffer::<image::Luma<u16>, _>::from_fn(96, 64, |x, y| {
+            image::Luma([sample(x, y, 1.)])
+        })
+        .save(&path)
+    }
+    .unwrap();
+    path
+}
+
+/// What a `render` of a scan made: how it ended and what it printed, the
+/// recipe it rendered with, and the mean of the output's left and right
+/// quarters, 0 to 1.
+struct Converted {
+    run: Run,
+    recipe: Option<Recipe>,
+    /// Where that recipe was saved, as a preset `--recipe` takes.
+    preset: PathBuf,
+    sides: Option<[f32; 2]>,
+}
+
+/// `render` of `scan` to a small TIFF, saving the recipe it used.
+fn converted(scan: &Path, change: impl FnOnce(&mut Render)) -> Converted {
+    static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = scan.parent().unwrap();
+    let n = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let recipe = dir.join(format!("negative-{n}.json"));
+    let mut options = Render {
+        input: scan.to_path_buf(),
+        output: dir.join(format!("positive-{n}.tif")),
+        save_recipe: Some(recipe.clone()),
+        ..Default::default()
+    };
+    change(&mut options);
+    let run = run(|console| {
+        render(
+            &options,
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    let sides = run.result.is_ok().then(|| {
+        let out = image::open(&options.output).unwrap().into_luma16();
+        let mean = |from: u32, to: u32| {
+            let sum: f64 = (from..to)
+                .flat_map(|x| (0..out.height()).map(move |y| (x, y)))
+                .map(|(x, y)| f64::from(out.get_pixel(x, y).0[0]))
+                .sum();
+            (sum / f64::from((to - from) * out.height()) / 65535.) as f32
+        };
+        let w = out.width();
+        [mean(0, w / 4), mean(w - w / 4, w)]
+    });
+    Converted {
+        recipe: presets::load_preset(&recipe).ok().map(|p| p.recipe),
+        preset: recipe,
+        run,
+        sides,
+    }
+}
+
+/// Without `--negative` and `--auto-levels` a scan renders as the file it is, no
+/// conversion in its edit. `--negative` converts it, as the Negative panel's Film
+/// choice does, with the levels not measured; `--auto-levels` then measures them as
+/// the panel's Auto does, and the scan's dense film renders bright.
+#[test]
+fn negative_and_auto_levels_convert_a_scan() {
+    use rawmakase_model::model::negative::FilmType;
+    let dir = tempfile::tempdir().unwrap();
+    let scan = negative_scan(dir.path(), "scan.png", false);
+    let plain = converted(&scan, |_| {});
+    assert!(plain.run.result.is_ok(), "{}", plain.run.err);
+    assert_eq!(plain.recipe.unwrap().negative, None);
+    let [thin, dense] = plain.sides.unwrap();
+    assert!(thin > dense, "the scan as it is: {thin} {dense}");
+    assert!(!plain.run.err.contains("Negative"), "{}", plain.run.err);
+
+    let chosen = converted(&scan, |o| o.negative = Some(NegativeArg::Bw));
+    assert!(chosen.run.result.is_ok(), "{}", chosen.run.err);
+    let unmeasured = chosen.recipe.unwrap().negative.expect("a conversion");
+    assert_eq!(unmeasured.film, FilmType::BlackWhite);
+    assert!(
+        chosen.run.err.contains("Negative: bw"),
+        "{}",
+        chosen.run.err
+    );
+    assert!(!chosen.run.err.contains("levels"), "{}", chosen.run.err);
+
+    let levelled = converted(&scan, |o| {
+        o.negative = Some(NegativeArg::Bw);
+        o.auto_levels = true;
+    });
+    assert!(levelled.run.result.is_ok(), "{}", levelled.run.err);
+    let measured = levelled.recipe.unwrap().negative.expect("a conversion");
+    assert_eq!(measured.film, FilmType::BlackWhite);
+    assert_ne!(
+        (measured.dmin, measured.dmax),
+        (unmeasured.dmin, unmeasured.dmax),
+        "levels not measured"
+    );
+    assert_eq!(measured.base, unmeasured.base);
+    let [thin, dense] = levelled.sides.unwrap();
+    assert!(dense > thin + 0.2, "not a positive: {thin} {dense}");
+    assert!(
+        levelled.run.err.contains("Auto negative levels"),
+        "{}",
+        levelled.run.err
+    );
+}
+
+/// `--negative auto` takes the film from the file: black & white for one of one
+/// grey sample a pixel, colour for any other, a grey picture stored as RGB among
+/// them: nothing is guessed from the picture. `color` and `bw` say it whatever
+/// the file.
+#[test]
+fn negative_auto_takes_the_film_from_the_file() {
+    use rawmakase_model::model::negative::FilmType;
+    let dir = tempfile::tempdir().unwrap();
+    let grey = negative_scan(dir.path(), "grey.png", false);
+    let orange = negative_scan(dir.path(), "orange.png", true);
+    let film = |scan: &Path, asked: NegativeArg| {
+        let made = converted(scan, |o| o.negative = Some(asked));
+        assert!(made.run.result.is_ok(), "{}", made.run.err);
+        made.recipe.unwrap().negative.expect("a conversion").film
+    };
+    assert_eq!(film(&grey, NegativeArg::Auto), FilmType::BlackWhite);
+    assert_eq!(film(&orange, NegativeArg::Auto), FilmType::Colour);
+    assert_eq!(film(&grey, NegativeArg::Color), FilmType::Colour);
+    assert_eq!(film(&orange, NegativeArg::Bw), FilmType::BlackWhite);
+    let as_rgb = dir.path().join("grey-as-rgb.png");
+    image::DynamicImage::from(image::open(&grey).unwrap().into_rgb16())
+        .save(&as_rgb)
+        .unwrap();
+    assert_eq!(film(&as_rgb, NegativeArg::Auto), FilmType::Colour);
+    // A camera's RAW is a colour file.
+    let raw = chart(dir.path(), "chart.dng");
+    assert_eq!(film(&raw, NegativeArg::Auto), FilmType::Colour);
+}
+
+/// A profile chosen with `--profile` is kept by the conversion, a look named as
+/// the default one over the same base too; without `--profile` the default look
+/// gives way to RAWmakase Standard, as in the panel.
+#[test]
+fn a_profile_given_is_kept_by_a_colour_conversion() {
+    use rawmakase_model::camera_profiles::{self, open};
+    let dir = tempfile::tempdir().unwrap();
+    let raw = chart(dir.path(), "chart.dng");
+    let cube = dir.path().join(format!("{}.cube", open::COLOR));
+    std::fs::write(
+        &cube,
+        "LUT_3D_SIZE 2\n0 0 0\n.9 0 0\n0 .9 0\n.9 .9 0\n0 0 .8\n.9 0 .8\n0 .9 .8\n.9 .9 .8\n",
+    )
+    .unwrap();
+    let made =
+        camera_profiles::import_into_dir(&[cube], &dir.path().join("looks"), Default::default())
+            .unwrap();
+    let look = made[0].path.clone();
+    // The import names it apart from the built-in look; a file can say the same.
+    let text = std::fs::read_to_string(&look)
+        .unwrap()
+        .replace(&made[0].cube.as_ref().unwrap().name, open::COLOR);
+    let based = text.replacen(
+        "crs:PresetType=\"Look\"",
+        &format!(
+            "crs:PresetType=\"Look\" crs:CameraProfile=\"{}\"",
+            open::STANDARD
+        ),
+        1,
+    );
+    assert_ne!(based, text);
+    std::fs::write(&look, based).unwrap();
+
+    let given = |negative: Option<NegativeArg>| {
+        let made = converted(&raw, |o| {
+            o.profile = Some(look.clone());
+            o.negative = negative;
+        });
+        assert!(made.run.result.is_ok(), "{}", made.run.err);
+        (made.recipe.unwrap(), made.preset)
+    };
+    let (plain, preset) = given(None);
+    let profile = plain.profile.as_deref().unwrap();
+    // The look the conversion would replace, were it the default.
+    assert!(open::standard_of(profile).is_some(), "{}", profile.name);
+    for asked in [NegativeArg::Color, NegativeArg::Auto] {
+        let (kept, _) = given(Some(asked));
+        assert!(kept.negative.is_some());
+        assert_eq!(kept.profile, plain.profile);
+        assert_eq!(
+            (kept.temperature, kept.tint),
+            (plain.temperature, plain.tint)
+        );
+    }
+
+    // A profile that isn't `--profile`'s any more, as after an XMP set another,
+    // is converted as any edit's is.
+    let photo = context_for(false)
+        .unwrap()
+        .open(&raw, Cancel::NEVER)
+        .unwrap();
+    let chosen = photo.adobe_default().unwrap();
+    let mut edit = chosen.clone();
+    let named = photo.load_profile(&look).unwrap();
+    photo.set_profile(&mut edit, &named).unwrap();
+    let name = |chosen: &rawmakase_core::Recipe| {
+        let made = photo.convert_negative(&edit, Film::Color);
+        let made = keeping_profile(made, &edit, chosen).unwrap();
+        let saved = model::saved_format::from_text(&made.to_json()).unwrap();
+        saved.profile.unwrap().name.clone()
+    };
+    assert_eq!(name(&chosen), open::STANDARD);
+    assert_eq!(name(&edit), open::COLOR);
+
+    // The same look from the starting edit, which `--profile` didn't name.
+    let default = converted(&raw, |o| {
+        o.recipe = Some(preset.clone());
+        o.negative = Some(NegativeArg::Color);
+    });
+    assert!(default.run.result.is_ok(), "{}", default.run.err);
+    let profile = default.recipe.unwrap().profile.unwrap();
+    assert_eq!(profile.name, open::STANDARD);
+}
+
+/// A conversion the edit starts with is kept: `--negative auto` leaves a
+/// recipe's film, base and levels as they are, on a file it would have called
+/// colour. `--auto-levels` alone measures that conversion's levels and keeps
+/// its film, and `--negative color` changes its film alone.
+#[test]
+fn a_recipes_conversion_is_kept() {
+    use rawmakase_model::model::negative::FilmType;
+    let dir = tempfile::tempdir().unwrap();
+    let orange = negative_scan(dir.path(), "orange.png", true);
+    let first = converted(&orange, |o| {
+        o.negative = Some(NegativeArg::Bw);
+        o.auto_levels = true;
+    });
+    assert!(first.run.result.is_ok(), "{}", first.run.err);
+    let saved = first.recipe.unwrap().negative.expect("a conversion");
+    let preset = first.preset;
+
+    let kept = converted(&orange, |o| {
+        o.recipe = Some(preset.clone());
+        o.negative = Some(NegativeArg::Auto);
+    });
+    assert!(kept.run.result.is_ok(), "{}", kept.run.err);
+    assert_eq!(kept.recipe.unwrap().negative, Some(saved.clone()));
+    assert!(kept.run.err.contains("Negative: bw"), "{}", kept.run.err);
+
+    let other = negative_scan(dir.path(), "other.png", false);
+    let levelled = converted(&other, |o| {
+        o.recipe = Some(preset.clone());
+        o.auto_levels = true;
+    });
+    assert!(levelled.run.result.is_ok(), "{}", levelled.run.err);
+    let again = levelled.recipe.unwrap().negative.expect("a conversion");
+    assert_eq!(again.film, FilmType::BlackWhite);
+    assert_ne!((again.dmin, again.dmax), (saved.dmin, saved.dmax));
+
+    let recoloured = converted(&orange, |o| {
+        o.recipe = Some(preset.clone());
+        o.negative = Some(NegativeArg::Color);
+    });
+    assert!(recoloured.run.result.is_ok(), "{}", recoloured.run.err);
+    let changed = recoloured.recipe.unwrap().negative.expect("a conversion");
+    assert_eq!(changed.film, FilmType::Colour);
+    assert_eq!((changed.dmin, changed.dmax), (saved.dmin, saved.dmax));
+}
+
+/// `--auto-levels` on an edit without a conversion is refused before anything is
+/// written, and so is a frame Auto can't level; `--auto`, the Basic panel's, is
+/// another thing and runs after it, on the positive.
+#[test]
+fn auto_levels_needs_a_conversion_and_runs_before_auto() {
+    let dir = tempfile::tempdir().unwrap();
+    let scan = negative_scan(dir.path(), "scan.png", false);
+    let refused = converted(&scan, |o| o.auto_levels = true);
+    let why = format!("{:#}", refused.run.result.unwrap_err());
+    assert!(why.contains("--negative"), "{why}");
+    assert!(refused.sides.is_none() && refused.recipe.is_none());
+
+    let flat = dir.path().join("flat.png");
+    image::ImageBuffer::<image::Rgb<u16>, _>::from_pixel(96, 64, image::Rgb([30000; 3]))
+        .save(&flat)
+        .unwrap();
+    let unlevelled = converted(&flat, |o| {
+        o.negative = Some(NegativeArg::Bw);
+        o.auto_levels = true;
+    });
+    assert!(unlevelled.run.result.is_err());
+    assert!(unlevelled.recipe.is_none());
+
+    let both = converted(&scan, |o| {
+        o.negative = Some(NegativeArg::Auto);
+        o.auto_levels = true;
+        o.auto_wb = true;
+        o.auto = true;
+    });
+    assert!(both.run.result.is_ok(), "{}", both.run.err);
+    let at = |what: &str| {
+        both.run
+            .err
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {}", both.run.err))
+    };
+    assert!(at("Negative: bw") < at("Auto negative levels"));
+    assert!(at("Auto negative levels") < at("Auto white balance"));
+    assert!(at("Auto white balance") < at("Auto ("));
+    let levelled = converted(&scan, |o| {
+        o.negative = Some(NegativeArg::Auto);
+        o.auto_levels = true;
+    });
+    assert_eq!(
+        both.recipe.unwrap().negative,
+        levelled.recipe.unwrap().negative,
+        "Auto tone changed the conversion"
+    );
+}
+
 /// `--sidecar` reads an XMP kept in another folder under photo-settings rules
 /// even without `photoshop:SidecarForExtension`: preserving resolved
 /// `WhiteBalance="Auto"` and `"As Shot"` Temperature/Tint, substituting missing
@@ -1759,6 +2174,7 @@ fn render_batch_supports_sidecar_and_layered_xmp() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -1803,6 +2219,7 @@ fn render_batch_supports_sidecar_and_layered_xmp() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -1976,6 +2393,7 @@ fn render_sidecar_keeps_hdr_off_on_hdr_rendered_photo() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -2096,6 +2514,7 @@ fn render_sidecar_keeps_layered_xmp_beside_photo_as_preset() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -2114,5 +2533,160 @@ fn render_sidecar_keeps_layered_xmp_beside_photo_as_preset() {
         std::fs::read(&batch_beside).unwrap(),
         std::fs::read(&batch_elsewhere).unwrap(),
         "when render-batch job has sidecar, xmp beside photo must parse as a preset"
+    );
+}
+
+#[test]
+fn render_batch_preview_edge_uses_full_image_for_ai_denoise_jobs() {
+    use rawmakase_core::CacheLimits;
+    use rawmakase_decode::ai::cache::{AiCache, AiEntry};
+    use rawmakase_inference::Provider;
+
+    let dir = tempfile::tempdir().unwrap();
+    let photo_path = chart(dir.path(), "chart.dng");
+    let local = dir.path().join("local");
+    let cache_dir = dir.path().join("cache");
+    let build = "render-batch-ai-test";
+
+    // Place a stand-in AI Denoise model pack with a valid receipt so the
+    // service sees the pack as installed without downloading weights.
+    let pack = rawmakase_denoise::pack::dir(&local);
+    std::fs::create_dir_all(&pack).unwrap();
+    for file in rawmakase_denoise::pack::files() {
+        std::fs::File::create(pack.join(file.name))
+            .unwrap()
+            .set_len(file.size_bytes)
+            .unwrap();
+    }
+    std::fs::write(
+        pack.join(rawmakase_pack::RECEIPT),
+        rawmakase_pack::receipt(&rawmakase_denoise::pack::files()),
+    )
+    .unwrap();
+
+    // Seed the AI Denoise disk cache with a valid entry matching the full RAW
+    // mosaic layout so AI Denoise resolves from cache without loading ONNX.
+    let raw = rawmakase_decode::photo::open(&photo_path, &Default::default()).unwrap();
+    let packed = raw.packed_bayer(Cancel::NEVER).unwrap();
+    let identity = storage::Identity::read(&photo_path).unwrap();
+    let ai_cache = AiCache::under(&cache_dir, CacheLimits::default().ai_denoise, build);
+    let entry = AiEntry {
+        layout: packed.layout,
+        gain: 1.,
+        rgb: vec![0.25; 3 * packed.layout.output_pixels()],
+        clipped: packed.clipped,
+    };
+    for provider in [
+        Provider::Cpu,
+        Provider::Cuda,
+        Provider::CoreML,
+        Provider::NeuralEngine,
+    ] {
+        ai_cache
+            .store(
+                &rawmakase_denoise::key(&ai_cache, &identity, provider),
+                &entry,
+            )
+            .unwrap();
+    }
+
+    // Camera Raw Enhance (Denoise 50) photo sidecar.
+    const TABLE: &str = "n5000pY/cquVcVffup(T[k}as/H+T2Yttj4-p(NGE{9TVjT]|osF/bt%r%UblZt.U[G3wO:M|ePG#z7'`-7|/`1y`goF:3ufXr8G$ROCv|ed]3z2@V@b`/Moy`c#m3O)kVyC[IqrR'ir=AdrQSzz.LrD%L6ag4+^t79$R*a{37VKHvDy%-(t6I:Or@=@hV*TGSApKx!2U(%jJfygtB{{m89ZVNNr(Uuxv:GeD*:SD|bLsTYMlJKVluiW2tRyNX^^ij=SzPFks8D`jc^HG-pa{K`S{E+`Sl7umBWxkvl-W%X}ozm1)V]bRIq.O$T.CC{}peAZWo'wIY+K0FW(*{$|vhfB(:(RtHMv}@`Ogj36gKA0c5vA/G+0";
+    let denoise_sidecar = dir.path().join("denoise.xmp");
+    std::fs::write(
+        &denoise_sidecar,
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   photoshop:SidecarForExtension="DNG"
+   crs:Version="18.7"
+   crs:ProcessVersion="15.4"
+   crs:LuminanceSmoothing="0"
+   crs:ColorNoiseReduction="0"
+   crs:CompatibleVersion="285212672"
+   crs:AllowFilters="1"
+   crs:Table_BACB028467919733C28B990B0C544192="{TABLE}">
+   <crs:FilterList rdf:parseType="Resource">
+    <crs:Filters>
+     <rdf:Seq>
+      <rdf:li>
+       <rdf:Description
+        crs:Name="Enhance"
+        crs:Title="$$$/CRaw/Filter/Title/Denoise=Denoise"
+        crs:FilterID="1"
+        crs:CompressedSettings="BACB028467919733C28B990B0C544192"/>
+      </rdf:li>
+     </rdf:Seq>
+    </crs:Filters>
+   </crs:FilterList>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#
+        ),
+    )
+    .unwrap();
+    let plain_xmp = exposure_xmp(dir.path(), "plain.xmp", "+0.25");
+
+    let ctx_factory = |_gpu: bool| -> Result<Context> {
+        Ok(Context::builder()
+            .gpu(rawmakase_core::Gpu::Off)
+            .local_data_dir(&local)
+            .cache(&cache_dir, CacheLimits::default(), build)
+            .onnx_runtimes([dir.path().join("libonnxruntime.so")])
+            .build()?)
+    };
+
+    let render_pair = |label: &str, preview_edge: u32| {
+        let folder = dir.path().join(label);
+        std::fs::create_dir_all(&folder).unwrap();
+        let out_ai = folder.join("ai.png");
+        let out_plain = folder.join("plain.png");
+        let jobs = folder.join("jobs.json");
+        std::fs::write(
+            &jobs,
+            serde_json::json!([
+                { "sidecar": denoise_sidecar, "output": out_ai, "max_edge": 64 },
+                { "xmp": plain_xmp, "output": out_plain, "max_edge": 64 },
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let res = run(|console| {
+            render_batch(
+                &RenderBatch {
+                    input: photo_path.clone(),
+                    jobs,
+                    color_space: OutputSpace::Srgb,
+                    quality: None,
+                    gpu: false,
+                    preview_edge,
+                },
+                &Desktop {
+                    context: &ctx_factory,
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
+                    filter_resolver: None,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        });
+        assert!(res.result.is_ok(), "{:?}: {}", res.result, res.err);
+        assert!(res.err.is_empty(), "unexpected job error: {}", res.err);
+        assert!(out_ai.is_file());
+        assert!(out_plain.is_file());
+        (std::fs::read(&out_ai).unwrap(), out_plain)
+    };
+
+    let (ai_full, _) = render_pair("full", 0);
+    let (ai_with_preview, _) = render_pair("preview", 256);
+    assert_eq!(
+        ai_full, ai_with_preview,
+        "AI Denoise jobs under --preview-edge must render identically to full-res"
     );
 }

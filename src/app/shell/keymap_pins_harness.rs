@@ -829,6 +829,7 @@ impl Fixture {
                 e.core.document.auto.is_running()
             ),
         );
+        put("auto sync", e.core.session.auto_sync.to_string());
         put("message", e.core.messages.line().to_string());
         put("messages", e.core.messages.entry_count().to_string());
         if self.surround == Surround::Typing {
@@ -855,6 +856,9 @@ impl Fixture {
             Some(Modal::CopySettings(d)) => open.push(format!("{:?}", d.purpose)),
             Some(modal) => open.push(format!("{:?}", std::mem::discriminant(modal))),
             None => {}
+        }
+        if e.sync_scope.open {
+            open.push("Sync".into());
         }
         if e.report_issue.is_open() {
             open.push("Report Issue".into());

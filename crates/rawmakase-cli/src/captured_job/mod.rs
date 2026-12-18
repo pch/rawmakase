@@ -950,7 +950,7 @@ fn capture_output(
         settings.size_limit = limit;
     }
     if let Some(edge) = request.max_edge {
-        settings.long_edge = edge;
+        settings.fit = rawmakase_interop::export_settings::Fit::long_edge(edge);
     }
     settings.choose_format(format);
     settings.choose_color_space(color_space);
@@ -1926,11 +1926,7 @@ fn render_to_staged_file(
             width,
             height,
             is_raw,
-            long_edge: job
-                .output
-                .settings
-                .resize
-                .then_some(job.output.settings.long_edge),
+            long_edge: Some(job.output.settings.max_edge_for(width, height)).filter(|&e| e > 0),
             format: job.output.format,
             hdr: job.output.settings.hdr,
             ai_denoise: job.ai_denoise.is_some(),
@@ -2012,15 +2008,15 @@ fn render_to_staged_file(
             width: metadata.width.max(metadata.raw_width),
             height: metadata.height.max(metadata.raw_height),
             is_raw: true,
-            long_edge: job
-                .output
-                .settings
-                .resize
-                .then_some(job.output.settings.long_edge),
+            long_edge: Some(job.output.settings.max_edge_for(
+                metadata.width.max(metadata.raw_width),
+                metadata.height.max(metadata.raw_height),
+            ))
+            .filter(|&e| e > 0),
             format: job.output.format,
             hdr: job.output.settings.hdr,
             ai_denoise: true,
-            infrared_dust: false,
+            infrared_dust: heals_infrared_dust(job.edit.base_recipe.as_deref()),
         });
         reservation.adjust(exact, cancel).map_err(|e| match e {
             ReserveError::Cancelled => RenderPhaseError::Cancelled,

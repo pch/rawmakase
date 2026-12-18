@@ -198,6 +198,13 @@ impl LibraryCore {
             self.selection.anchor = next;
         }
     }
+    /// Selects the shown photos from `anchor` to `id`, `id` active, where the
+    /// next Shift range starts from `anchor` again.
+    pub fn select_range(&mut self, anchor: PhotoId, id: PhotoId) {
+        self.selection.selected = self.range(anchor, id).into_iter().collect();
+        self.selection.anchor = Some(anchor);
+        self.selection.active = Some(id);
+    }
     /// Moves the active photo; with `extend` (Shift) the selection grows from
     /// the anchor, otherwise the new photo is selected alone.
     pub fn step(&mut self, step: Step, extend: bool) {
@@ -226,9 +233,7 @@ impl LibraryCore {
             self.loupe_direction = if delta < 0 { -1 } else { 1 };
         }
         if extend && let Some(anchor) = self.selection.anchor.or(self.selection.active) {
-            self.selection.selected = self.range(anchor, id).into_iter().collect();
-            self.selection.anchor = Some(anchor);
-            self.selection.active = Some(id);
+            self.select_range(anchor, id);
         } else {
             self.select(Some(id));
         }

@@ -140,16 +140,8 @@ impl Editor {
                             }
                             let sync = format!("{cmd}{shift}S");
                             let targets = self.sync_targets().len();
-                            if menu_item(
-                                ui,
-                                "Sync Settings…",
-                                &sync,
-                                targets > 0 && !self.core.activity.is_busy(),
-                                false,
-                            ) {
-                                self.open_copy_dialog(
-                                    crate::app::develop::settings_transfer::Transfer::Sync,
-                                );
+                            if menu_item(ui, "Sync Scope…", &sync, true, false) {
+                                self.open_sync_scope();
                                 ui.close();
                             }
                             let auto_sync = format!(

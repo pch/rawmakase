@@ -350,6 +350,9 @@ pub struct SyncResult {
     pub synced: Vec<Synced>,
     pub failed: Vec<SyncFailure>,
     pub notes: Vec<SyncNote>,
+    /// What became of the masks it sent, over the photos it wrote and those
+    /// it left as they were.
+    pub masks: crate::model::settings_groups::MaskTally,
     /// Cancelled before it saved anything: nothing changed.
     pub cancelled: bool,
 }
@@ -367,6 +370,10 @@ pub struct SyncCommand {
 pub enum BatchChange {
     /// Sync Settings: the open photo's settings in these groups.
     Settings(GroupSelection),
+    /// Paste Settings on the selected photos: the copied settings in these
+    /// groups, the ones Copy chose. Applied as [`BatchChange::Settings`] is,
+    /// with the clipboard as its source.
+    Paste(GroupSelection),
     /// Lightroom's Match Total Exposures: each photo's Exposure set so that its
     /// aperture, shutter speed and ISO end up as bright as the open photo.
     #[default]
@@ -378,6 +385,13 @@ pub enum BatchChange {
     /// on that photo through its own conversion and crop; a photo without one is
     /// left as it is.
     NegativeLevels,
+    /// A photo source's new negatives: the Negative panel's Film choice and then
+    /// its Auto on each photo that has no edit of its own and no conversion; any
+    /// other is left as it is. The film, or `None` for the file's own: black &
+    /// white for a file that says it is monochrome
+    /// ([`Metadata::monochrome`](crate::camera_data::Metadata::monochrome)),
+    /// colour for any other. Nothing is guessed from the picture.
+    ConvertNegative(Option<crate::model::negative::FilmType>),
     /// Auto Sync's: one or more steps of the open photo.
     AutoSync(Box<AutoSyncChange>),
     /// A Develop preset at 100%, as a click in Develop's Presets panel applies it.
@@ -426,9 +440,11 @@ impl BatchChange {
     pub fn name(&self) -> String {
         match self {
             BatchChange::Settings(_) => "Synchronize Settings".into(),
+            BatchChange::Paste(_) => "Paste Settings".into(),
             BatchChange::MatchTotalExposures => "Match Total Exposures".into(),
             BatchChange::AutoSettings => "Auto Settings".into(),
             BatchChange::NegativeLevels => "Auto Negative Levels".into(),
+            BatchChange::ConvertNegative(_) => "Convert Negatives".into(),
             BatchChange::AutoSync(c) => match c.measure {
                 None => "Synchronize Settings".into(),
                 Some(AutoKind::Settings) => "Auto Settings".into(),
@@ -452,6 +468,7 @@ impl BatchChange {
                 Step::new("White Balance", "Auto")
             }
             BatchChange::NegativeLevels => Step::new("Negative", "Auto"),
+            BatchChange::ConvertNegative(_) => Step::new("Negative", "Convert"),
             BatchChange::AutoSync(c) if c.measure == Some(AutoKind::Negative) => {
                 Step::new("Negative", "Auto")
             }
@@ -464,7 +481,10 @@ impl BatchChange {
     pub fn has_source(&self) -> bool {
         matches!(
             self,
-            BatchChange::Settings(_) | BatchChange::MatchTotalExposures | BatchChange::AutoSync(_)
+            BatchChange::Settings(_)
+                | BatchChange::Paste(_)
+                | BatchChange::MatchTotalExposures
+                | BatchChange::AutoSync(_)
         )
     }
     /// Whether preparing each target may decode its full-size pixels to measure
@@ -472,7 +492,9 @@ impl BatchChange {
     /// full-size decode at a time.
     pub(super) fn measures_photo(&self) -> bool {
         match self {
-            BatchChange::AutoSettings | BatchChange::NegativeLevels => true,
+            BatchChange::AutoSettings
+            | BatchChange::NegativeLevels
+            | BatchChange::ConvertNegative(_) => true,
             BatchChange::AutoSync(c) => c.measure.is_some(),
             BatchChange::Preset(p) => p.preset.measures_photo(),
             _ => false,

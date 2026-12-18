@@ -65,6 +65,32 @@ pub fn render_export_with_filters(
 )> {
     crate::develop::quality::render_export_with_filters(im, r, ai, max_edge, space, filters, cancel)
 }
+/// [`render_export_with_filters`] with optional post-resize output sharpening.
+#[allow(clippy::too_many_arguments)]
+pub fn render_export_with_sharpening(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    space: crate::color::OutputSpace,
+    filters: &crate::develop::filters::ResolvedFilters,
+    output_sharpening: Option<crate::model::output_sharpening::OutputSharpenParams>,
+    cancel: Cancel<'_>,
+) -> Result<(
+    crate::develop::ExportImage,
+    Vec<crate::develop::filters::FilterNotice>,
+)> {
+    crate::develop::quality::render_export_with_sharpening(
+        im,
+        r,
+        ai,
+        max_edge,
+        space,
+        filters,
+        output_sharpening,
+        cancel,
+    )
+}
 pub fn render_region(im: &CameraImage, r: &ValidRecipe, region: [u32; 4]) -> Result<Rendered> {
     crate::develop::quality::render(im, r, 0, Some(region), Cancel::NEVER)
 }

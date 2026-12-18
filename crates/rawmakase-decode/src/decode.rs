@@ -59,7 +59,13 @@ impl FullSize {
     }
     /// The cache's copy, with its recovered highlights; `metadata` is the opened
     /// photo's.
+    ///
+    /// A scan with an infrared plane has none: an entry holds the pixels alone, and
+    /// its copy would open without the plane.
     pub fn cached(&self, metadata: &Metadata) -> Option<CameraImage> {
+        if metadata.has_infrared {
+            return None;
+        }
         self.key
             .as_ref()
             .and_then(|key| self.cache.load(key, metadata))
@@ -92,9 +98,11 @@ impl FullSize {
     }
     /// Keeps `image`, decoded by [`decode`](Self::decode), for next time. Develop
     /// stores after showing the image, so writing it never delays the photo; a
-    /// cancelled decode, or a cache that cannot be written, stores nothing.
+    /// cancelled decode, a scan with an infrared plane ([`cached`](Self::cached)),
+    /// or a cache that cannot be written, stores nothing.
     pub fn store(&self, image: &CameraImage, cancel: Cancel<'_>) {
         if !cancel.is_cancelled()
+            && !image.metadata.has_infrared
             && let Some(key) = &self.key
         {
             let _ = self.cache.store(key, image);
@@ -128,6 +136,11 @@ impl FullSize {
             return Ok(None);
         }
         let raw = open()?;
+        // Nothing keeps a scan with an infrared plane, so decoding it ahead of
+        // time would be thrown away.
+        if policy == DecodePolicy::Prefetch && raw.metadata.has_infrared {
+            return Ok(None);
+        }
         if policy != DecodePolicy::Prefetch
             && let Some(image) = self.cached(&raw.metadata)
         {

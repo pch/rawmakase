@@ -1,17 +1,21 @@
-//! The settings Copy, Paste and Sync transfer between photos, grouped as Lightroom's
-//! Copy Settings dialog lists them.
+//! The settings Copy, Paste and Sync transfer between photos, in groups, listed
+//! by the inspector panel that edits them.
 //!
 //! Every recipe setting is one of three kinds. Most belong to a group and transfer as
 //! the user set them. Some are worked out for the photo they apply to (white balance
 //! gains, the camera's exposure baseline, Upright's analysis, which camera profile
 //! file a profile name means). The rest are the photo's own and never transfer: its
 //! orientation, the preset it came from, and settings from a newer release.
-use crate::model::masks::MaskGroup;
 use crate::model::panels::Panel;
 use crate::model::recipe::Recipe;
 use crate::{camera_data::Metadata, camera_profiles::CameraProfile};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::Arc};
+
+mod mask_transfer;
+pub use mask_transfer::{
+    Frames, LeftOff, MaskChange, MaskChoice, MaskOutcome, MaskReport, MaskTally, travels,
+};
 
 /// A setting group, the smallest unit Copy Settings can choose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -64,11 +68,49 @@ pub enum SettingGroup {
     ExtensionFilters,
 }
 
-/// A heading in Copy Settings, with the groups under it.
+/// A section of the list Sync Scope, Copy Settings and New Develop Preset
+/// show: a panel of Develop's inspector, two adjacent panels people take
+/// together, or the tools. Sections follow the inspector's order, so a
+/// setting is found where it is edited; their runs group what is usually
+/// carried or left out together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Section {
+pub struct InspectorSection {
+    /// The section's name: the panel's, as its header in the inspector shows
+    /// it, or what the panels it spans have in common.
     pub title: &'static str,
+    /// The groups, in the inspector's order, in runs.
+    pub runs: &'static [Run],
+}
+
+/// Groups of an [`InspectorSection`] listed together. A run with a title is
+/// one the list can check or clear as a whole, as the inspector's subheading
+/// of that name parts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub title: Option<&'static str>,
     pub groups: &'static [SettingGroup],
+}
+
+impl Run {
+    const fn of(groups: &'static [SettingGroup]) -> Self {
+        Self {
+            title: None,
+            groups,
+        }
+    }
+    const fn titled(title: &'static str, groups: &'static [SettingGroup]) -> Self {
+        Self {
+            title: Some(title),
+            groups,
+        }
+    }
+}
+
+impl InspectorSection {
+    /// Every group of the section, in order.
+    pub fn groups(&self) -> impl Iterator<Item = SettingGroup> + '_ {
+        self.runs.iter().flat_map(|run| run.groups.iter().copied())
+    }
 }
 
 impl SettingGroup {
@@ -135,81 +177,98 @@ impl SettingGroup {
                 | ExtensionFilters
         )
     }
-    /// Copy Settings' sections: Negative Conversion, which Lightroom lacks and which
-    /// renders before everything else, then Lightroom's, in its order.
-    pub const SECTIONS: [Section; 16] = {
+    /// The inspector's panels, in the order it draws them, with each group under
+    /// the panel that edits it. With [`SettingGroup::TOOLS`] and
+    /// [`SettingGroup::MASKING`] they hold every group once. Process Version,
+    /// which the inspector doesn't show, is under Calibration, as Lightroom
+    /// Classic shows Process there.
+    ///
+    /// Basic's Tone and Presence, and White Balance on its own, are what is
+    /// most often left out of a Sync, so each can be checked apart, as in
+    /// Lightroom's Copy Settings. Color takes in the Color Mixer and Color
+    /// Grading panels, which sit together in the inspector, so a photo's
+    /// color can be carried or left out in one click, as in Lightroom.
+    pub const PANELS: [InspectorSection; 10] = {
         use SettingGroup::*;
         [
-            Section {
-                title: "Negative Conversion",
-                groups: &[NegativeConversion],
+            InspectorSection {
+                title: "Basic",
+                runs: &[
+                    Run::of(&[TreatmentAndProfile, HighDynamicRange, WhiteBalance]),
+                    Run::titled(
+                        "Tone",
+                        &[Exposure, Contrast, Highlights, Shadows, Whites, Blacks],
+                    ),
+                    Run::titled(
+                        "Presence",
+                        &[Texture, Clarity, Dehaze, Vibrance, Saturation],
+                    ),
+                ],
             },
-            Section {
-                title: "White Balance",
-                groups: &[WhiteBalance],
-            },
-            Section {
-                title: "Basic Tone",
-                groups: &[Exposure, Contrast, Highlights, Shadows, Whites, Blacks],
-            },
-            Section {
-                title: "High Dynamic Range",
-                groups: &[HighDynamicRange],
-            },
-            Section {
-                title: "Presence",
-                groups: &[Texture, Clarity, Dehaze, Vibrance, Saturation],
-            },
-            Section {
-                title: "Treatment & Profile",
-                groups: &[TreatmentAndProfile],
-            },
-            Section {
+            InspectorSection {
                 title: "Tone Curve",
-                groups: &[ToneCurve],
+                runs: &[Run::of(&[ToneCurve])],
             },
-            Section {
+            InspectorSection {
                 title: "Color",
-                groups: &[ColorAdjustments, BlackWhiteMix, ColorGrading],
+                runs: &[Run::of(&[ColorAdjustments, BlackWhiteMix, ColorGrading])],
             },
-            Section {
+            InspectorSection {
                 title: "Detail",
-                groups: &[
+                runs: &[Run::of(&[
                     Sharpening,
                     LuminanceNoiseReduction,
                     ColorNoiseReduction,
                     AiDenoise,
-                ],
+                ])],
             },
-            Section {
+            InspectorSection {
                 title: "Lens Corrections",
-                groups: &[LensProfileCorrections, ChromaticAberration, LensVignetting],
+                runs: &[Run::of(&[
+                    LensProfileCorrections,
+                    ChromaticAberration,
+                    LensVignetting,
+                ])],
             },
-            Section {
+            InspectorSection {
                 title: "Transform",
-                groups: &[UprightMode, UprightTransforms, TransformAdjustments],
+                runs: &[Run::of(&[
+                    UprightMode,
+                    UprightTransforms,
+                    TransformAdjustments,
+                ])],
             },
-            Section {
+            InspectorSection {
                 title: "Effects",
-                groups: &[PostCropVignetting, Grain],
+                runs: &[Run::of(&[PostCropVignetting, Grain])],
             },
-            Section {
+            InspectorSection {
+                title: "Calibration",
+                runs: &[Run::of(&[ProcessVersion, Calibration])],
+            },
+            InspectorSection {
                 title: "Filters",
-                groups: &[ExtensionFilters],
+                runs: &[Run::of(&[ExtensionFilters])],
             },
-            Section {
-                title: "Process & Calibration",
-                groups: &[ProcessVersion, Calibration],
-            },
-            Section {
-                title: "Crop",
-                groups: &[Crop],
-            },
-            Section {
-                title: "Spot Removal & Masking",
-                groups: &[SpotRemoval, InfraredDustRemoval, Masking],
+            InspectorSection {
+                title: "Negative",
+                runs: &[Run::of(&[NegativeConversion])],
             },
         ]
+    };
+    /// What the tool rail edits rather than a panel.
+    pub const TOOLS: InspectorSection = {
+        use SettingGroup::*;
+        InspectorSection {
+            title: "Tools",
+            runs: &[Run::of(&[Crop, SpotRemoval, InfraredDustRemoval])],
+        }
+    };
+    /// Masking, a section of its own: it is chosen mask by mask, so its list
+    /// is the photo's masks, not settings, and it is headed by what it lists.
+    pub const MASKING: InspectorSection = InspectorSection {
+        title: "Masks",
+        runs: &[Run::of(&[SettingGroup::Masking])],
     };
     /// The checkbox label, as in Lightroom.
     pub fn label(self) -> &'static str {
@@ -435,10 +494,19 @@ impl SettingGroup {
     }
 }
 
-/// Which groups a Copy, Paste or Sync transfers.
+/// Which groups a Copy, Paste or Sync transfers, and of Masking, which masks
+/// ([`MaskChoice`]).
+///
+/// Saved as the list of its groups alone, as every release has saved it: the
+/// masks left out are saved beside it by whatever keeps it (Sync Scope's in
+/// the session), so a release that reads the list still reads it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct GroupSelection(BTreeSet<SettingGroup>);
+pub struct GroupSelection {
+    groups: BTreeSet<SettingGroup>,
+    #[serde(skip)]
+    masks: MaskChoice,
+}
 
 impl Default for GroupSelection {
     /// As Lightroom's Paste Settings: everything but spot removal and masks, which
@@ -446,44 +514,62 @@ impl Default for GroupSelection {
     /// correction made for that photo rather than analysing this one.
     /// Infrared Dust Removal, which Lightroom lacks, is chosen by hand.
     fn default() -> Self {
-        Self(
-            SettingGroup::ALL
-                .into_iter()
-                .filter(|g| {
-                    !matches!(
-                        g,
-                        SettingGroup::SpotRemoval
-                            | SettingGroup::Masking
-                            | SettingGroup::UprightTransforms
-                            | SettingGroup::InfraredDustRemoval
-                    )
-                })
-                .collect(),
-        )
+        Self::of(SettingGroup::ALL.into_iter().filter(|g| {
+            !matches!(
+                g,
+                SettingGroup::SpotRemoval
+                    | SettingGroup::Masking
+                    | SettingGroup::UprightTransforms
+                    | SettingGroup::InfraredDustRemoval
+            )
+        }))
     }
 }
 
 impl GroupSelection {
+    /// What Sync and Auto Sync start with, until the scope is changed: Paste's
+    /// default without Crop, so every setting that belongs to one photo's
+    /// frame (its crop, spot removal and masks) stays with it. Lightroom
+    /// Classic's own Synchronize default has not been checked against this.
+    pub fn sync_default() -> Self {
+        let mut groups = Self::default();
+        groups.set(SettingGroup::Crop, GroupInclusion::Excluded);
+        groups
+    }
+    /// `groups`, with every mask.
+    fn of(groups: impl IntoIterator<Item = SettingGroup>) -> Self {
+        Self {
+            groups: groups.into_iter().collect(),
+            masks: MaskChoice::default(),
+        }
+    }
     pub fn all() -> Self {
-        Self(SettingGroup::ALL.into_iter().collect())
+        Self::of(SettingGroup::ALL)
     }
     pub fn none() -> Self {
-        Self(BTreeSet::new())
+        Self::of([])
     }
     pub fn contains(&self, group: SettingGroup) -> bool {
-        self.0.contains(&group)
+        self.groups.contains(&group)
     }
     pub fn set(&mut self, group: SettingGroup, included: GroupInclusion) {
         match included {
-            GroupInclusion::Included => self.0.insert(group),
-            GroupInclusion::Excluded => self.0.remove(&group),
+            GroupInclusion::Included => self.groups.insert(group),
+            GroupInclusion::Excluded => self.groups.remove(&group),
         };
     }
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.groups.is_empty()
     }
     pub fn groups(&self) -> impl Iterator<Item = SettingGroup> + '_ {
-        self.0.iter().copied()
+        self.groups.iter().copied()
+    }
+    /// Which masks Masking takes.
+    pub fn masks(&self) -> &MaskChoice {
+        &self.masks
+    }
+    pub fn masks_mut(&mut self) -> &mut MaskChoice {
+        &mut self.masks
     }
     /// The groups of this selection whose own settings `after` changed from `before`:
     /// what Auto Sync takes from one History step. Each side is copied onto the same
@@ -491,6 +577,9 @@ impl GroupSelection {
     /// settings (the order it gives spots, the Treatment a profile implies) is no
     /// change. A panel's switch belongs to no one group of the panel, so turning it
     /// on or off changes none of them (see [`Self::switches_changed`]).
+    ///
+    /// Of Masking, only the masks the step changed go, and only as much of
+    /// each as changed ([`MaskChoice::changed`]).
     pub fn changed(&self, before: &Recipe, after: &Recipe) -> Self {
         let copied = |group: SettingGroup, from: &Recipe| {
             let mut to = Recipe::default();
@@ -498,11 +587,18 @@ impl GroupSelection {
             to.panels = Default::default();
             to
         };
-        Self(
-            self.groups()
-                .filter(|group| copied(*group, before) != copied(*group, after))
-                .collect(),
-        )
+        let masks = self
+            .contains(SettingGroup::Masking)
+            .then(|| self.masks.changed(&before.masks, &after.masks))
+            .flatten();
+        let mut changed = Self::of(self.groups().filter(|group| {
+            *group != SettingGroup::Masking && copied(*group, before) != copied(*group, after)
+        }));
+        if let Some(masks) = masks {
+            changed.set(SettingGroup::Masking, GroupInclusion::Included);
+            changed.masks = masks;
+        }
+        changed
     }
     /// The panels of this selection's groups whose switch `after` turned on or off
     /// from `before`.
@@ -514,11 +610,10 @@ impl GroupSelection {
     }
     /// Every group but this selection's.
     pub fn complement(&self) -> Self {
-        Self(
+        Self::of(
             SettingGroup::ALL
                 .into_iter()
-                .filter(|group| !self.contains(*group))
-                .collect(),
+                .filter(|group| !self.contains(*group)),
         )
     }
     /// Copies this selection's settings from `from` into `to` as the user set them,
@@ -529,9 +624,18 @@ impl GroupSelection {
             group.copy(from, to);
         }
     }
-    /// Adds `other`'s groups to this selection.
+    /// Adds `other`'s groups to this selection: the selection of a step,
+    /// joined with the next step's ([`Self::changed`]), so both go as one.
     pub fn add(&mut self, other: &Self) {
-        self.0.extend(other.groups());
+        match (
+            self.contains(SettingGroup::Masking),
+            other.contains(SettingGroup::Masking),
+        ) {
+            (true, true) => self.masks.add(&other.masks),
+            (false, true) => self.masks = other.masks.clone(),
+            _ => {}
+        }
+        self.groups.extend(other.groups());
     }
     /// Whether [`transfer`] reads the target photo's [`Metadata`].
     pub fn needs_target_metadata(&self) -> bool {
@@ -542,6 +646,8 @@ impl GroupSelection {
             || self.contains(SettingGroup::NegativeConversion)
             || self.contains(SettingGroup::TransformAdjustments)
             || self.contains(SettingGroup::ProcessVersion)
+            // A brush goes only to a frame of its photo's shape.
+            || self.contains(SettingGroup::Masking)
     }
     /// Whether [`transfer`] reads the target photo's installed camera profiles.
     pub fn needs_target_profiles(&self) -> bool {
@@ -565,10 +671,13 @@ pub struct Target<'a> {
 }
 
 /// The target's new recipe, and what could not transfer as it was.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Transferred {
     pub recipe: Recipe,
     pub notes: Vec<String>,
+    /// What became of each mask sent, for a batch to sum up over its photos
+    /// ([`MaskTally`]).
+    pub masks: Vec<MaskReport>,
 }
 
 /// The photo settings come from: its recipe and its camera.
@@ -576,6 +685,22 @@ pub struct Transferred {
 pub struct Source<'a> {
     pub recipe: &'a Recipe,
     pub metadata: &'a Metadata,
+}
+
+/// The shape of a photo's frame as displayed, width over height, which a brush
+/// stroke needs to land where it was drawn: `None` when the photo's size isn't
+/// known.
+fn frame_shape(r: &Recipe, m: &Metadata) -> Option<f32> {
+    if m.width == 0 || m.height == 0 {
+        return None;
+    }
+    let aspect = crate::model::image_frame::ImageFrame::for_metadata(m).aspect();
+    // Turned a quarter by the user, the displayed frame is the other way up.
+    Some(if r.rotation % 2 == 1 {
+        1. / aspect
+    } else {
+        aspect
+    })
 }
 
 /// How a photo is turned and flipped for display (see [`crate::model::transform::display_axes`]).
@@ -647,30 +772,16 @@ pub fn transfer(
                 .map(|n| n.transferred(source.metadata, m));
         }
     }
-    // Masks made from a selection are rasters of the photo they were made on: the
-    // source's do not come along, and the target keeps its own.
+    // Mask by mask, matched by name, over the target's own (`mask_transfer`).
+    // Copying the group above set its panel's switch; its masks are set here.
+    let mut masks = Vec::new();
     if selection.contains(SettingGroup::Masking) {
-        // Assign fresh filter instance IDs on transferred masks (keeping `seed`),
-        // so copied masks never collide with target masks kept below.
-        for mask in &mut recipe.masks {
-            for f in &mut mask.filters {
-                f.instance_id = crate::model::filters::FilterInstance::new_instance_id();
-            }
-        }
-        let kept: Vec<MaskGroup> = to
-            .masks
-            .iter()
-            .filter(|g| g.has_raster())
-            .cloned()
-            .collect();
-        if !kept.is_empty() || from.masks.iter().any(MaskGroup::has_raster) {
-            recipe.masks.retain(|g| !g.has_raster());
-            recipe
-                .masks
-                .truncate(crate::model::masks::MAX_GROUPS - kept.len());
-            recipe.masks.extend(kept);
-            notes.push("Masks made from a selection stay on their photo".into());
-        }
+        let frames = Frames {
+            source: frame_shape(from, source.metadata),
+            target: frame_shape(&recipe, m),
+        };
+        (recipe.masks, masks) =
+            mask_transfer::merge(&from.masks, &to.masks, &selection.masks, frames);
     }
     if selection.contains(SettingGroup::TransformAdjustments) {
         // The sliders as shown on the source photo, along the target's displayed axes.
@@ -796,7 +907,11 @@ pub fn transfer(
         upright.mode = crate::model::transform::UprightMode::Off;
         notes.push("Guided Upright needs guides drawn on this photo; left Off".into());
     }
-    Transferred { recipe, notes }
+    Transferred {
+        recipe,
+        notes,
+        masks,
+    }
 }
 
 /// Every recipe setting's kind, for the coverage test. Taken apart without `..`, so

@@ -143,6 +143,41 @@ impl Own {
             .collect();
         rawmakase_model::camera_data::Coverage::new(w as u32, h as u32, values)
     }
+    /// Whether the file is a film scan with an infrared page
+    /// ([`rawmakase_raw::has_infrared`]), from its header alone.
+    pub(super) fn has_infrared(&self) -> bool {
+        rawmakase_raw::has_infrared(&self.info)
+    }
+    /// The scan's infrared plane over the visible area development reads (see
+    /// [`rawmakase_raw::infrared`]); `None` for a file without one, or whose
+    /// page can't be read, which then develops as before. Stops with an error
+    /// once `cancel` is set.
+    pub(super) fn infrared(
+        &self,
+        cancel: Cancel<'_>,
+    ) -> Result<Option<rawmakase_model::camera_data::InfraredPlane>> {
+        let stored = rawmakase_raw::infrared(&self.info, &self.bytes, cancel);
+        cancel.check("Development cancelled")?;
+        let Some(stored) = stored.ok().flatten() else {
+            return Ok(None);
+        };
+        let [left, top] = self.info.margins.map(|v| v as usize);
+        let (w, h) = (self.info.width as usize, self.info.height as usize);
+        let stride = self.info.raw_width as usize;
+        let samples = match (left, top, w == stride, stored.len() == stride * h) {
+            // The whole page, as a scan without an active area keeps it.
+            (0, 0, true, true) => stored,
+            _ => stored
+                .chunks(stride.max(1))
+                .skip(top)
+                .take(h)
+                .flat_map(|row| row.get(left..left + w).unwrap_or_default().iter().copied())
+                .collect(),
+        };
+        Ok(rawmakase_model::camera_data::InfraredPlane::new(
+            w as u32, h as u32, samples,
+        ))
+    }
     pub(super) fn thumbnail(&self) -> Result<Vec<u8>> {
         Ok(rawmakase_raw::preview(&self.info, &self.bytes)?.to_vec())
     }

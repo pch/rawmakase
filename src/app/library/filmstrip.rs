@@ -31,8 +31,11 @@ pub(crate) struct Outcome {
     pub pick: Option<Pick>,
     /// A rating, flag or label was changed from the strip.
     pub metadata_changed: bool,
-    /// Develop's Copy, Paste or Sync button was clicked.
+    /// Develop's Copy, Paste or Auto Sync button was clicked.
     pub transfer: Option<TransferClick>,
+    /// Where Auto Sync's split button is, for the Sync Scope popover to open
+    /// above it; None while the bar has no room for it.
+    pub scope_anchor: Option<egui::Rect>,
 }
 
 /// The strip's own state, beyond the scroll offset egui keeps.
@@ -196,6 +199,7 @@ impl<
         let mut target = None;
         let mut changed = false;
         let mut transfer = None;
+        let mut scope_anchor = None;
         let library = module == Module::Library;
         if self.filmstrip_behind() {
             self.ui.strip.drawn = (self.selection.clone(), self.shown_version);
@@ -280,7 +284,7 @@ impl<
                             captions,
                         );
                         if let (Some(buttons), Some(size)) = (buttons, size) {
-                            ui.scope(|ui| transfer = buttons.show(ui, size));
+                            ui.scope(|ui| (transfer, scope_anchor) = buttons.show(ui, size));
                             ui.add_space(space::L);
                         }
                         if show_captions {
@@ -389,6 +393,7 @@ impl<
             pick: target,
             metadata_changed: changed,
             transfer,
+            scope_anchor,
         }
     }
     /// One photo in the strip, with its menu. Returns a photo chosen and
@@ -412,7 +417,7 @@ impl<
         self.request_previews_in(super::PreviewSlot::Filmstrip, photo);
         // One palette read per cell, shared by everything the cell paints.
         let palette = theme::palette(ui.ctx());
-        let image = paint_cell(
+        let (image, fill) = paint_cell(
             ui.painter(),
             &palette,
             rect,
@@ -421,6 +426,24 @@ impl<
             mark,
             response.hovered(),
         );
+        // In Develop the open photo's own thumbnail lags its edit as any
+        // other does, but the viewport already shows the edit, so its card
+        // marks it as Auto Sync's source, or not at all.
+        let open = module == Module::Develop && mark == Mark::Active;
+        let sync = if open {
+            self.core
+                .edits_linked_any()
+                .then(|| cell::SyncMark::Source {
+                    writing: self.core.linked_updating(),
+                })
+        } else if self.core.edit_pending(photo.id) && self.texture(photo).is_some() {
+            Some(cell::SyncMark::Updating)
+        } else if self.core.edit_linked(photo.id) {
+            Some(cell::SyncMark::Linked)
+        } else {
+            None
+        };
+        cell::sync_mark(ui, &palette, rect.shrink(CARD_INSET), fill, photo.id, sync);
         let drawn = self.drawn_texture(photo).map(|(t, drawn)| (t.id(), drawn));
         if response.hovered()
             && let Some(texture) = drawn
@@ -589,7 +612,7 @@ fn paint_cell(
     texture: Option<&egui::TextureHandle>,
     mark: Mark,
     hovered: bool,
-) -> egui::Rect {
+) -> (egui::Rect, Color32) {
     let active = mark == Mark::Active;
     let cell = rect.shrink(CARD_INSET);
     let base = palette.tone(match mark {
@@ -645,7 +668,7 @@ fn paint_cell(
             palette.tone(if active { Tone::CARD } else { Tone::SOFT }),
         );
     }
-    drawn
+    (drawn, fill)
 }
 
 impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target = super::LibraryUi>>

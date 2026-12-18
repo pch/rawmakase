@@ -64,6 +64,55 @@ Each action (the film type, a picked or cleared base, Auto, Reset) is one Histor
 step, named "Negative". Color's step includes the profile it sets, so Undo takes
 back both.
 
+### Converting a scanner's photos as they arrive
+
+A photo source (an extension that adds a scanner's files to the catalog) may say its
+files are negatives and of which film. Each photo it adds then gets the Film choice
+and Auto of the steps above as its edit, in a batch named **Convert Negatives** that
+one Undo takes back. A photo that came with an edit or a conversion, or that the
+catalog had already, is left as it is, and nothing is converted unless the source
+asks ([`source.report`](extensions/protocol.md#sourcereport-request)).
+
+### From the command line
+
+`rawmakase render` (and `rawmakase-cli render`) converts a scan with two options, both
+off unless given, so a render without them is what it always was:
+
+```sh
+rawmakase render scan.dng positive.jpg --negative auto --auto-levels
+```
+
+- `--negative color` and `--negative bw` set the film, as the panel's **Film** choice
+  does: a conversion the edit already has keeps its base and takes the new film, its
+  levels carried over as the panel carries them (B&W has one density for all three
+  channels); a new one has no levels measured yet. Color on the default look also takes
+  RAWmakase Standard as the profile, as in the panel; a profile given with `--profile`
+  is kept, RAWmakase Color too, unless `--xmp` sets another.
+- `--negative auto` keeps a conversion the edit already has exactly as it is (a
+  `--recipe`'s, or the catalog's edit with `--catalog`). Without one it takes the film
+  from the file: B&W for one that stores a single grey sample a pixel, a monochrome DNG
+  or a grayscale TIFF, PNG or JPEG; Color for any other. Nothing is guessed from the
+  picture, so black & white film scanned in colour, or saved as RGB, needs
+  `--negative bw`; so does an AVIF or HEIF, which is always read as colour.
+- `--auto-levels` measures the conversion's levels on this frame, inside the edit's
+  crop, as the panel's **Auto** does: only the levels change, and a picked film base
+  is kept. The edit needs a conversion, its own or `--negative`'s; without one, and for
+  a frame Auto can't level (blank, flat, or with too little unclipped film), the
+  command fails and writes nothing. Given with an edit that already has levels, it
+  measures them again. An Upright or Straighten Auto the starting edit hasn't measured
+  yet is measured only when the photo is written, as for `--auto`, so the levels are
+  then measured in the uncorrected frame. With `--fast` on a RAW it isn't measured at
+  all: the half-size output keeps the angle and corrections the edit has.
+
+It is not `--auto`, the Basic panel's Auto tone. The order is fixed, whatever the
+order on the command line: the starting edit (`--recipe` or `--sidecar`, else the
+catalog's or the raw defaults), `--exposure` and `--profile`, `--xmp` (with `--exposure`
+again over it, so it wins over the XMP's), then `--negative`, `--auto-levels`,
+`--auto-wb` and `--auto`. The two Autos of the Basic panel so measure the positive, as
+they do in the app. With `--fast` the levels are measured on the half-size decode. The
+film chosen and each step are printed, and `--save-recipe` saves the edit with the
+conversion, to render the rest of a roll with `--recipe`.
+
 ### Levelling a roll
 
 A roll's frames share their film and base, not their levels: each frame needs Auto
@@ -80,7 +129,8 @@ only while you set up the conversion, before the open frame is levelled.
 
 1. Give the roll the conversion, as in step 5. In the Library, select the frames
    with the converted frame as the active photo, which Sync takes its settings
-   from, and click **Sync Settings…** with **Negative Conversion** checked.
+   from, click **Sync Settings…**, check **Negative** in the Sync Scope
+   that opens, and click **Sync Now**.
 2. Select the frames to level in the grid.
 3. In the right panel, under **Quick Develop**, click **Auto Negative Levels**.
 
@@ -95,10 +145,10 @@ read is left as it was and named in the status line; the other frames are saved.
 
 1. Open a frame of the roll that Auto hasn't levelled yet, and select the other
    frames with it in the filmstrip (Shift-click or Cmd/Ctrl-click).
-2. Turn on **Auto Sync** with the switch at the left of the filmstrip's bar. Each
-   change to the open frame then goes to the selected frames too, in the groups
-   Synchronize Settings applied last time; **Negative Conversion** is one of them
-   unless you unchecked it.
+2. Turn on **Auto Sync** with its button at the left of the filmstrip's bar. Each
+   change to the open frame then goes to the selected frames too, in the settings
+   of the sync scope (the arrow beside the button opens it); **Negative
+   Conversion** is one of them unless you unchecked it.
 3. Set **Film** on the open frame, and pick its base if you want one. With Auto
    Sync on, these go to the selected frames as well.
 4. Press **Auto** on the Negative panel's Levels row. The open frame gets its levels,

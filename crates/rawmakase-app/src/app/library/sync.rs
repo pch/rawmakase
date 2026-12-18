@@ -16,6 +16,7 @@ use crate::edit_session::history::History;
 use crate::model::recipe::Recipe;
 #[cfg(test)]
 use crate::model::settings_groups::GroupSelection;
+use crate::model::settings_groups::MaskReport;
 use crate::{
     catalog::{
         Catalog, CatalogLocation, EditChange, EditToSave, HistoryUpdate, PhotoId, SavedHistory,
@@ -44,7 +45,8 @@ pub struct SyncTarget {
 /// Where a Sync's settings come from.
 #[derive(Clone, Debug)]
 pub enum SyncSource {
-    /// The open photo's settings, as Develop shows them.
+    /// Settings in hand: the open photo's as Develop shows them, or those Copy
+    /// took, for Paste.
     Open(Box<Settings>),
     /// A photo not open in Develop: its edit as Develop would open it with, worked
     /// out with the targets'.
@@ -93,7 +95,8 @@ pub enum SyncSide {
 
 /// The new edits of `targets`, prepared photo by photo and saved in one transaction.
 /// A photo that cannot be prepared (offline, changed since its edit was saved) is
-/// reported and left out; if saving fails, nothing is saved. A source whose settings
+/// reported and left out; if saving fails, nothing is saved (a source's new negatives
+/// are saved apart from this rule, by [`save_unedited`]). A source whose settings
 /// can't be read changes nothing, nor does a batch cancelled before it saves.
 /// `source` is the photo a change that has one ([`BatchChange::has_source`]) takes
 /// its settings from.
@@ -112,6 +115,7 @@ pub fn synchronize(
         synced: Vec::new(),
         failed: Vec::new(),
         notes: Vec::new(),
+        masks: Default::default(),
         cancelled: false,
     };
     let read;
@@ -161,17 +165,28 @@ pub fn synchronize(
         result.cancelled = true;
         result.failed.clear();
         result.notes.clear();
+        result.masks = Default::default();
         result
     };
     if progress.cancelled() {
         return cancelled(result);
     }
     let cancel = Cancel::new(&progress.stop);
+    // The edits a source's negatives were found without, to save over nothing
+    // newer (see `save_unedited`).
+    let mut unedited = std::collections::HashMap::new();
     let raw_outcomes: Vec<Option<Result<PreparedWithoutHistory>>> = {
         let records: Vec<Result<edits::EditRecord>> = targets
             .iter()
             .map(|target| catalog.edit_record(target.id))
             .collect();
+        if matches!(change, BatchChange::ConvertNegative(_)) {
+            for (target, record) in targets.iter().zip(&records) {
+                if let Ok(record) = record {
+                    unedited.insert(target.id, record.clone());
+                }
+            }
+        }
         if targets.len() <= 1 || progress.serial() || change.measures_photo() {
             let mut out = Vec::with_capacity(targets.len());
             for (target, record) in targets.iter().zip(records) {
@@ -255,7 +270,11 @@ pub fn synchronize(
                     name: target.name.clone(),
                     note: note.clone(),
                 }));
-                prepared.extend(p.edit);
+                // A photo the batch writes is counted once written, below.
+                match p.edit {
+                    Some(edit) => prepared.push(edit),
+                    None => result.masks.add(&p.masks),
+                }
             }
             Err(e) => result.failed.push(SyncFailure {
                 name: target.name.clone(),
@@ -278,25 +297,105 @@ pub fn synchronize(
     if !progress.begin_saving() {
         return cancelled(result);
     }
-    let edits: Vec<EditToSave> = prepared
-        .iter()
-        .map(|p| EditToSave {
-            id: p.synced.id,
-            original: (&p.synced.path).into(),
-            source: &p.synced.identity,
-            recipe: &p.synced.after,
-            export: &p.export,
-            history: HistoryUpdate::Replace(&p.synced.history),
-        })
-        .collect();
+    if matches!(change, BatchChange::ConvertNegative(_)) {
+        save_unedited(catalog, prepared, &unedited, &mut result);
+        return result;
+    }
+    let edits: Vec<EditToSave> = prepared.iter().map(PreparedEdit::to_save).collect();
     match catalog.save_edits(&edits) {
-        Ok(()) => result.synced = prepared.into_iter().map(|p| p.synced).collect(),
+        Ok(()) => {
+            for p in &prepared {
+                result.masks.add(&p.masks);
+            }
+            result.synced = prepared.into_iter().map(|p| p.synced).collect();
+        }
         Err(e) => result.failed.extend(prepared.iter().map(|p| SyncFailure {
             name: p.name.clone(),
             reason: format!("{e:#}"),
         })),
     }
     result
+}
+
+/// Saves `prepared`, the conversions of a source's new negatives, on the photos
+/// whose edit is still the one in `read`, which they were worked out from: the
+/// user didn't ask for this change, so an edit another window saved meanwhile
+/// stays, and the photo is reported. Each write is conditional on the photo's
+/// fingerprint ([`Catalog::change_edits_if`]). That covers its metadata too, which
+/// the Library may still be reading for a new photo, so a photo that moved is
+/// looked at again.
+fn save_unedited(
+    catalog: &mut Catalog,
+    prepared: Vec<PreparedEdit>,
+    read: &std::collections::HashMap<PhotoId, edits::EditRecord>,
+    result: &mut SyncResult,
+) {
+    const TRIES: usize = 5;
+    let failure = |p: &PreparedEdit, reason: String| SyncFailure {
+        name: p.name.clone(),
+        reason,
+    };
+    let mut left = prepared;
+    for _ in 0..TRIES {
+        let mut still = Vec::new();
+        for p in left {
+            let id = p.synced.id;
+            // The fingerprint first: an edit saved after it is seen by the write.
+            let now = catalog.photo_fingerprint(id).and_then(|print| {
+                // None once the photo is gone, and its record with it.
+                print
+                    .map(|print| Ok((print, catalog.edit_record(id)?)))
+                    .transpose()
+            });
+            match now {
+                Ok(Some((print, now))) if read.get(&id).is_some_and(|was| same_edit(was, &now)) => {
+                    still.push((print, p));
+                }
+                Ok(_) => result.failed.push(failure(
+                    &p,
+                    "it was edited or removed during the conversion".into(),
+                )),
+                Err(e) => result.failed.push(failure(&p, format!("{e:#}"))),
+            }
+        }
+        if still.is_empty() {
+            return;
+        }
+        let saves: Vec<EditToSave> = still.iter().map(|(_, p)| p.to_save()).collect();
+        let changes: Vec<(&str, EditChange)> = still
+            .iter()
+            .zip(&saves)
+            .map(|((print, _), save)| (print.as_str(), EditChange::Save(save)))
+            .collect();
+        let written = catalog.change_edits_if(&changes, &|| true);
+        drop(changes);
+        drop(saves);
+        left = Vec::new();
+        match written {
+            Ok(written) => {
+                for ((_, p), written) in still.into_iter().zip(written.unwrap_or_default()) {
+                    match written {
+                        crate::catalog::Conditional::Written => result.synced.push(p.synced),
+                        crate::catalog::Conditional::Moved => left.push(p),
+                    }
+                }
+            }
+            Err(e) => {
+                let failed = still.iter().map(|(_, p)| failure(p, format!("{e:#}")));
+                result.failed.extend(failed);
+            }
+        }
+    }
+    let failed = left
+        .iter()
+        .map(|p| failure(p, "it kept changing during the conversion".into()));
+    result.failed.extend(failed);
+}
+
+/// Whether two reads of a photo's record hold the same edit, its own or
+/// Lightroom's.
+fn same_edit(was: &edits::EditRecord, now: &edits::EditRecord) -> bool {
+    (&was.recipe, &was.local, &was.lightroom) == (&now.recipe, &now.local, &now.lightroom)
 }
 
 /// One photo of an extension's proposal, as the worker applies it: the
@@ -408,17 +507,7 @@ pub fn apply_proposal(
             return refused();
         }
     } else {
-        let saves: Vec<EditToSave> = prepared
-            .iter()
-            .map(|(_, _, p)| EditToSave {
-                id: p.synced.id,
-                original: (&p.synced.path).into(),
-                source: &p.synced.identity,
-                recipe: &p.synced.after,
-                export: &p.export,
-                history: HistoryUpdate::Replace(&p.synced.history),
-            })
-            .collect();
+        let saves: Vec<EditToSave> = prepared.iter().map(|(_, _, p)| p.to_save()).collect();
         let changes: Vec<(&str, EditChange)> = prepared
             .iter()
             .zip(&saves)
@@ -461,6 +550,20 @@ struct PreparedEdit {
     synced: Synced,
     name: String,
     export: ExportOptions,
+    /// What became of the masks sent to it.
+    masks: Vec<MaskReport>,
+}
+impl PreparedEdit {
+    fn to_save(&self) -> EditToSave<'_> {
+        EditToSave {
+            id: self.synced.id,
+            original: (&self.synced.path).into(),
+            source: &self.synced.identity,
+            recipe: &self.synced.after,
+            export: &self.export,
+            history: HistoryUpdate::Replace(&self.synced.history),
+        }
+    }
 }
 
 /// A target's new edit (`None` when the Sync changes nothing on it), and what could
@@ -468,6 +571,9 @@ struct PreparedEdit {
 struct Prepared {
     edit: Option<PreparedEdit>,
     notes: Vec<String>,
+    /// What became of the masks sent, when it changes nothing; otherwise the
+    /// edit's.
+    masks: Vec<MaskReport>,
 }
 
 /// A target as it was opened, decoded in full the first time a setting measures it.
@@ -531,6 +637,7 @@ struct PreparedEditWithoutHistory {
 struct PreparedWithoutHistory {
     edit: Option<PreparedEditWithoutHistory>,
     notes: Vec<String>,
+    masks: Vec<MaskReport>,
 }
 
 fn prepare(
@@ -558,6 +665,7 @@ fn finish_prepared(
         return Ok(Prepared {
             edit: None,
             notes: prepared.notes,
+            masks: prepared.masks,
         });
     };
     let before_recipe = edit.before.recipe().clone();
@@ -587,8 +695,10 @@ fn finish_prepared(
             },
             name: edit.name,
             export: edit.export,
+            masks: prepared.masks,
         }),
         notes: prepared.notes,
+        masks: Vec::new(),
     })
 }
 
@@ -611,7 +721,7 @@ fn prepare_record(
     let saved_edit = record.saved_for(&identity)?;
     let (needs_metadata, needs_profiles) = match (&saved_edit, change) {
         (None, _) => (true, true),
-        (Some(_), BatchChange::Settings(groups)) => (
+        (Some(_), BatchChange::Settings(groups) | BatchChange::Paste(groups)) => (
             groups.needs_target_metadata(),
             groups.needs_target_profiles(),
         ),
@@ -624,6 +734,7 @@ fn prepare_record(
             BatchChange::AutoSync(_)
             | BatchChange::AutoSettings
             | BatchChange::NegativeLevels
+            | BatchChange::ConvertNegative(_)
             | BatchChange::Turn(_),
         ) => (false, false),
         (Some(_), BatchChange::MatchTotalExposures | BatchChange::Proposed(_)) => (true, false),
@@ -635,6 +746,7 @@ fn prepare_record(
     let sets_only = match change {
         BatchChange::Proposed(_)
         | BatchChange::Settings(_)
+        | BatchChange::Paste(_)
         | BatchChange::Turn(_)
         | BatchChange::MatchTotalExposures => true,
         BatchChange::AutoSync(c) => c.measure.is_none(),
@@ -695,6 +807,9 @@ fn prepare_record(
     } else {
         Vec::new()
     };
+    // Whether the photo starts from the defaults alone: it has no saved edit, and
+    // no sidecar brought it Lightroom's settings.
+    let mut from_defaults = false;
     let (before, export, starting_warnings) = match saved_edit {
         Some(saved) => (
             EditBefore::Saved(Box::new(saved.recipe)),
@@ -703,6 +818,7 @@ fn prepare_record(
         ),
         None => {
             let resolved = edits::resolve(record, &target.path, &metadata, &profiles, defaults)?;
+            from_defaults = resolved.origin == Origin::Defaults;
             let warnings = starting_warnings(resolved.origin, resolved.warnings);
             let before = match resolved.origin {
                 Origin::Saved => EditBefore::Saved(Box::new(resolved.recipe)),
@@ -719,6 +835,19 @@ fn prepare_record(
         return Ok(PreparedWithoutHistory {
             edit: None,
             notes: Vec::new(),
+            masks: Vec::new(),
+        });
+    }
+    // A source's new negative is converted only while nothing has edited it: an
+    // edit it came with (a saved one, a sidecar's) or defaults that already convert
+    // it are someone's choice, and stay. Such a photo's pixels are not decoded.
+    if matches!(change, BatchChange::ConvertNegative(_))
+        && (!from_defaults || before.recipe().negative.is_some())
+    {
+        return Ok(PreparedWithoutHistory {
+            edit: None,
+            notes: Vec::new(),
+            masks: Vec::new(),
         });
     }
     let source = || source.context("there is no photo to take settings from");
@@ -731,7 +860,7 @@ fn prepare_record(
         crate::develop::upright::complete(&mut start, photo.image(decoding, cancel)?);
     }
     let transferred = match change {
-        BatchChange::Settings(groups) => {
+        BatchChange::Settings(groups) | BatchChange::Paste(groups) => {
             let source = source()?;
             settings_groups::transfer(
                 Source {
@@ -755,11 +884,13 @@ fn prepare_record(
                 ..before.recipe().clone()
             },
             notes: Vec::new(),
+            masks: Vec::new(),
         },
         // Develop's Auto: the same estimate on the same image.
         BatchChange::AutoSettings => settings_groups::Transferred {
             recipe: crate::develop::auto_tone(photo.image(decoding, cancel)?, &start, cancel)?,
             notes: Vec::new(),
+            masks: Vec::new(),
         },
         // The Negative panel's Auto: only the levels change. A frame it can't level
         // (blank or flat inside the crop) fails whole.
@@ -769,6 +900,30 @@ fn prepare_record(
             settings_groups::Transferred {
                 recipe,
                 notes: Vec::new(),
+                masks: Vec::new(),
+            }
+        }
+        // The Negative panel's Film choice, then its Auto. A frame Auto can't level
+        // (blank or flat inside the crop) keeps the conversion with its levels not
+        // measured, as choosing the film alone leaves it, and says why.
+        BatchChange::ConvertNegative(film) => {
+            use crate::model::negative::FilmType;
+            let film = film.unwrap_or(match metadata.monochrome {
+                true => FilmType::BlackWhite,
+                false => FilmType::Colour,
+            });
+            let mut recipe = start.clone();
+            recipe.set_negative_film(Some(film));
+            let mut notes = Vec::new();
+            let image = photo.image(decoding, cancel)?;
+            if let Err(e) = level_negative(image, &mut recipe, cancel) {
+                cancel.check("Batch cancelled")?;
+                notes.push(format!("levels not measured: {e:#}"));
+            }
+            settings_groups::Transferred {
+                recipe,
+                notes,
+                masks: Vec::new(),
             }
         }
         BatchChange::AutoSync(c) => {
@@ -830,6 +985,7 @@ fn prepare_record(
                     settings_groups::Transferred {
                         recipe,
                         notes: Vec::new(),
+                        masks: Vec::new(),
                     }
                 }
             }
@@ -861,6 +1017,7 @@ fn prepare_record(
             settings_groups::Transferred {
                 recipe: applied.recipe,
                 notes,
+                masks: Vec::new(),
             }
         }
         BatchChange::Turn(turn) => {
@@ -869,6 +1026,7 @@ fn prepare_record(
             settings_groups::Transferred {
                 recipe,
                 notes: Vec::new(),
+                masks: Vec::new(),
             }
         }
         // As `set` changes the open photo's settings (see `command_parameter`).
@@ -900,12 +1058,14 @@ fn prepare_record(
             settings_groups::Transferred {
                 recipe,
                 notes: Vec::new(),
+                masks: Vec::new(),
             }
         }
     };
     // What its starting edit could not bring along is said, as when it is opened.
     let mut notes = starting_warnings;
     notes.extend(transferred.notes);
+    let masks = transferred.masks;
     let mut after = transferred.recipe;
     // As the same change made in Develop: one that only edits a switched-off panel
     // turns it on. The change is from the photo as analysed: an analysis landing is
@@ -928,7 +1088,11 @@ fn prepare_record(
         }
     }
     if after == *before.recipe() {
-        return Ok(PreparedWithoutHistory { edit: None, notes });
+        return Ok(PreparedWithoutHistory {
+            edit: None,
+            notes,
+            masks,
+        });
     }
     Ok(PreparedWithoutHistory {
         edit: Some(PreparedEditWithoutHistory {
@@ -941,6 +1105,7 @@ fn prepare_record(
             export,
         }),
         notes,
+        masks,
     })
 }
 
@@ -1183,6 +1348,7 @@ pub fn finished(
             change: change.clone(),
             catalog: catalog.clone(),
             notes: Vec::new(),
+            masks: Default::default(),
             synced: Vec::new(),
             failed: vec![SyncFailure {
                 name: "Catalog".into(),
@@ -2150,6 +2316,88 @@ mod tests {
                 t.name
             );
         }
+        Ok(())
+    }
+
+    /// A source's new negative that another window edits while it is converted
+    /// keeps that edit and is reported, as is one it removes; one whose metadata alone changed, as the
+    /// Library reads a new photo's, is converted.
+    #[test]
+    fn a_negative_edited_during_its_conversion_keeps_the_edit() -> Result<()> {
+        let mut f = catalog()?;
+        let folder = f.photos[0].1.parent().unwrap().to_path_buf();
+        let paths = ["edited.png", "rated.png"].map(|name| folder.join(name));
+        for path in &paths {
+            negative_scan_png(path, 0.2, 1.4)?;
+        }
+        f.catalog.add_folder(&folder)?;
+        let photos = f.catalog.photos()?;
+        let [edited, rated] = paths
+            .each_ref()
+            .map(|path| target(photos.iter().find(|p| p.path == *path).unwrap().id, path));
+        // The third is a virtual copy, which a catalog can remove by itself.
+        let mut removed = target(f.catalog.create_virtual_copy(rated.id)?, &rated.path);
+        removed.name = "removed".into();
+        let change = BatchChange::ConvertNegative(None);
+        let mut read = std::collections::HashMap::new();
+        let mut prepared = Vec::new();
+        for t in [&edited, &rated, &removed] {
+            read.insert(t.id, f.catalog.edit_record(t.id)?);
+            let made = prepare(
+                &f.catalog,
+                None,
+                &change,
+                t,
+                &DevelopDefaults::default(),
+                &Decoding::default(),
+                Cancel::NEVER,
+            )?;
+            prepared.extend(made.edit);
+        }
+        assert_eq!(prepared.len(), 3);
+
+        // The other window's: an edit of one photo, a rating of another, and the third
+        // removed.
+        let mut other = f.catalog.opener().open(f.catalog.location().clone())?;
+        let mut theirs = prepared[0].synced.before.recipe().clone();
+        theirs.exposure = 0.5;
+        other.save_edit(
+            edited.id,
+            &edited.path,
+            &prepared[0].synced.identity,
+            &theirs,
+            &ExportOptions::default(),
+            HistoryUpdate::Keep,
+        )?;
+        let print = f.catalog.photo_fingerprint(rated.id)?;
+        other.set_metadata(rated.id, 3, 0, "")?;
+        assert_ne!(f.catalog.photo_fingerprint(rated.id)?, print);
+
+        other.remove_virtual_copy(removed.id)?;
+
+        let mut result = SyncResult {
+            change,
+            catalog: f.catalog.location().clone(),
+            synced: Vec::new(),
+            failed: Vec::new(),
+            notes: Vec::new(),
+            masks: Default::default(),
+            cancelled: false,
+        };
+        save_unedited(&mut f.catalog, prepared, &read, &mut result);
+        let synced: Vec<_> = result.synced.iter().map(|s| s.id).collect();
+        assert_eq!(synced, [rated.id]);
+        let failed: Vec<_> = result.failed.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(failed, ["edited.png", "removed"]);
+        for f in &result.failed {
+            assert!(f.reason.contains("edited or removed"), "{}", f.reason);
+        }
+        let saved = |t: &SyncTarget| -> Result<Recipe> {
+            Ok(f.catalog.load_edit(t.id, &t.path)?.unwrap().recipe)
+        };
+        assert_eq!(saved(&edited)?.exposure, 0.5);
+        assert!(saved(&edited)?.negative.is_none());
+        assert!(saved(&rated)?.negative.is_some());
         Ok(())
     }
 

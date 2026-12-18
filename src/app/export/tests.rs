@@ -44,7 +44,7 @@ fn settings(folder: &std::path::Path) -> ExportSettings {
         folder: Some(folder.to_path_buf()),
         format: Format::Tiff,
         resize: true,
-        long_edge: 96,
+        fit: crate::export_settings::Fit::long_edge(96),
         ..Default::default()
     }
 }
@@ -1397,7 +1397,7 @@ fn shots_of_export() {
     }
     crate::app::ui::shots::shot(
         "export-sections",
-        egui::vec2(700., 1190.),
+        egui::vec2(700., 1280.),
         |e, _| draft(e),
         |e, ctx| {
             crate::app::ui::shots::panel(ctx, 668., |ui| {
@@ -1501,6 +1501,416 @@ fn shots_of_export() {
             },
         );
     }
+}
+
+#[test]
+fn shots_of_output_sharpening() {
+    use crate::export_settings::{OutputSharpening, SharpenAmount, SharpenMedia};
+    let cases: [(&str, ExportSettings); 5] = [
+        ("export-sharpen-off", ExportSettings::default()),
+        (
+            "export-sharpen-screen",
+            ExportSettings {
+                resize: true,
+                fit: crate::export_settings::Fit::long_edge(2048),
+                output_sharpening: OutputSharpening {
+                    enabled: true,
+                    media: SharpenMedia::Screen,
+                    amount: SharpenAmount::Standard,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        (
+            "export-sharpen-print",
+            ExportSettings {
+                ppi: 300,
+                output_sharpening: OutputSharpening {
+                    enabled: true,
+                    media: SharpenMedia::MattePaper,
+                    amount: SharpenAmount::High,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        (
+            "export-sharpen-custom",
+            ExportSettings {
+                resize: true,
+                fit: crate::export_settings::Fit::long_edge(2048),
+                output_sharpening: OutputSharpening {
+                    enabled: true,
+                    media: SharpenMedia::Custom,
+                    custom_amount: 60.0,
+                    custom_radius: 0.6,
+                    custom_threshold: 2.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        (
+            "export-sharpen-hdr",
+            ExportSettings {
+                format: Format::Tiff,
+                hdr: Some(Default::default()),
+                output_sharpening: OutputSharpening {
+                    enabled: true,
+                    media: SharpenMedia::Screen,
+                    amount: SharpenAmount::Standard,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+    ];
+    for (name, settings) in cases {
+        crate::app::ui::shots::shot(
+            name,
+            egui::vec2(612., 1280.),
+            move |e, _| {
+                e.exports.draft = settings;
+            },
+            |e, ctx| {
+                // Match the real Export dialog's settings-pane width (~580 px inside
+                // the 880 px modal after the 220 px presets rail and scrollbar).
+                crate::app::ui::shots::panel(ctx, 580., |ui| {
+                    let fields = Default::default();
+                    let at = NameContext {
+                        index: 0,
+                        total: 1,
+                        fields: &fields,
+                    };
+                    e.export_sections(ui, std::path::Path::new(""), &at, None);
+                });
+            },
+        );
+    }
+}
+
+#[test]
+fn output_sharpening_controls_share_row_alignment() {
+    use crate::export_settings::{OutputSharpening, SharpenMedia};
+    // Use the real Export dialog's settings-pane width (~580 px) so any
+    // horizontal overflow is caught deterministically.
+    const PANE_WIDTH: f32 = 580.;
+    let bounds_for = |settings: ExportSettings, label: &str| {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut editor = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        editor.exports.draft = settings;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(PANE_WIDTH, 1280.),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let fields = Default::default();
+                let at = NameContext {
+                    index: 0,
+                    total: 1,
+                    fields: &fields,
+                };
+                editor.export_sections(ui, std::path::Path::new(""), &at, None);
+            });
+        });
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("accesskit");
+        update
+            .nodes
+            .into_iter()
+            .find_map(|(_, node)| {
+                (node.label() == Some(label))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("node {label:?} not found"))
+    };
+
+    // Screen mode: media and amount dropdowns share one horizontal row.
+    let screen = ExportSettings {
+        output_sharpening: OutputSharpening {
+            enabled: true,
+            media: SharpenMedia::Screen,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let media = bounds_for(screen.clone(), "Sharpen For");
+    let amount = bounds_for(screen, "Sharpening Amount");
+    let media_mid = (media.y0 + media.y1) * 0.5;
+    let amount_mid = (amount.y0 + amount.y1) * 0.5;
+    assert!(
+        (media_mid - amount_mid).abs() < 2.0,
+        "media ({media_mid}) and amount ({amount_mid}) should align on one row"
+    );
+    assert!(
+        media.x1 < amount.x0,
+        "amount should sit to the right of media"
+    );
+    assert!(
+        amount.x1 <= PANE_WIDTH as f64,
+        "amount right edge ({}) must fit inside the {PANE_WIDTH}px settings pane",
+        amount.x1
+    );
+
+    // Custom mode: Amount, Radius, and Threshold share one horizontal row in order.
+    let custom = ExportSettings {
+        output_sharpening: OutputSharpening {
+            enabled: true,
+            media: SharpenMedia::Custom,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let c_amt = bounds_for(custom.clone(), "Custom Sharpening Amount");
+    let c_rad = bounds_for(custom.clone(), "Custom Sharpening Radius");
+    let c_thr = bounds_for(custom, "Custom Sharpening Threshold");
+    let mid = |b: egui::accesskit::Rect| (b.y0 + b.y1) * 0.5;
+    assert!((mid(c_amt) - mid(c_rad)).abs() < 2.0);
+    assert!((mid(c_rad) - mid(c_thr)).abs() < 2.0);
+    assert!(c_amt.x1 < c_rad.x0 && c_rad.x1 < c_thr.x0);
+    assert!(
+        c_thr.x1 <= PANE_WIDTH as f64,
+        "threshold right edge ({}) must fit inside the {PANE_WIDTH}px settings pane",
+        c_thr.x1
+    );
+}
+
+/// Image Sizing in each state people meet, at the real settings-pane width.
+#[test]
+fn shots_of_image_sizing() {
+    use crate::export_settings::{Fit, FitMode, ResolutionUnit, SizeUnit};
+    let with = |fit: Fit| ExportSettings {
+        resize: true,
+        fit,
+        ..Default::default()
+    };
+    let later = ExportSettings::from_value(serde_json::json!({
+        "resize": true, "long_edge": 2048, "fit": {"mode": "Fill", "over": 2048}
+    }))
+    .unwrap();
+    let cases: [(&str, ExportSettings); 8] = [
+        ("export-size-off", ExportSettings::default()),
+        ("export-size-long-edge", with(Fit::long_edge(2048))),
+        (
+            "export-size-dimensions",
+            with(Fit {
+                mode: FitMode::Dimensions,
+                width: 1080.,
+                height: 1350.,
+                ..Fit::default()
+            }),
+        ),
+        (
+            "export-size-print-cm",
+            ExportSettings {
+                ppi: 300,
+                resolution_unit: ResolutionUnit::PerCentimeter,
+                ..with(Fit {
+                    mode: FitMode::WidthHeight,
+                    unit: SizeUnit::Centimeters,
+                    width: 29.7,
+                    height: 21.,
+                    ..Fit::default()
+                })
+            },
+        ),
+        (
+            "export-size-megapixels",
+            with(Fit {
+                mode: FitMode::Megapixels,
+                megapixels: 12.,
+                ..Fit::default()
+            }),
+        ),
+        (
+            "export-size-percentage",
+            with(Fit {
+                mode: FitMode::Percentage,
+                percent: 50.,
+                ..Fit::default()
+            }),
+        ),
+        (
+            "export-size-too-big",
+            ExportSettings {
+                ppi: 600,
+                ..with(Fit {
+                    mode: FitMode::LongEdge,
+                    unit: SizeUnit::Inches,
+                    long_edge: 60.,
+                    ..Fit::default()
+                })
+            },
+        ),
+        ("export-size-later", later),
+    ];
+    for (name, settings) in cases {
+        crate::app::ui::shots::shot(
+            name,
+            egui::vec2(612., 900.),
+            move |e, _| {
+                e.exports.draft = settings;
+            },
+            |e, ctx| {
+                crate::app::ui::shots::panel(ctx, 580., |ui| {
+                    let fields = Default::default();
+                    let at = NameContext {
+                        index: 0,
+                        total: 1,
+                        fields: &fields,
+                    };
+                    e.export_sections(ui, std::path::Path::new(""), &at, None);
+                });
+            },
+        );
+    }
+}
+
+/// Bounds of the AccessKit node labelled `label` in the Export dialog's
+/// settings, drawn `width` wide with `settings`.
+fn export_node_bounds(settings: ExportSettings, width: f32, label: &str) -> egui::accesskit::Rect {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    editor.exports.draft = settings;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 1280.),
+        )),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let fields = Default::default();
+            let at = NameContext {
+                index: 0,
+                total: 1,
+                fields: &fields,
+            };
+            editor.export_sections(ui, std::path::Path::new(""), &at, None);
+        });
+    });
+    out.textures_delta.clear();
+    let update = out.platform_output.accesskit_update.expect("accesskit");
+    update
+        .nodes
+        .into_iter()
+        .find_map(|(_, node)| {
+            (node.label() == Some(label))
+                .then(|| node.bounds())
+                .flatten()
+        })
+        .unwrap_or_else(|| panic!("node {label:?} not found"))
+}
+
+/// Drawing Image Sizing never changes what it shows: round 3 of review found
+/// 1 ppi shown per cm as 0, clamped to 1 and written back as 3 ppi.
+#[test]
+fn drawing_resolution_in_another_unit_keeps_the_resolution() {
+    use crate::export_settings::{Fit, ResolutionUnit, SizeUnit};
+    for (ppi, unit) in [
+        (1, ResolutionUnit::PerCentimeter),
+        (2, ResolutionUnit::PerCentimeter),
+        (240, ResolutionUnit::PerCentimeter),
+        (10_000, ResolutionUnit::PerCentimeter),
+        (1, ResolutionUnit::PerInch),
+    ] {
+        let settings = ExportSettings {
+            resize: true,
+            ppi,
+            resolution_unit: unit,
+            fit: Fit {
+                unit: SizeUnit::Inches,
+                long_edge: 10.,
+                ..Fit::default()
+            },
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut editor = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        editor.exports.draft = settings.clone();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let fields = Default::default();
+                    let at = NameContext {
+                        index: 0,
+                        total: 1,
+                        fields: &fields,
+                    };
+                    editor.export_sections(ui, std::path::Path::new(""), &at, None);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(editor.exports.draft.ppi, ppi, "{unit:?}");
+        assert_eq!(editor.exports.draft.fit, settings.fit, "{unit:?}");
+    }
+}
+
+#[test]
+fn image_sizing_controls_share_rows_and_fit_the_pane() {
+    use crate::export_settings::{Fit, FitMode, SizeUnit};
+    const PANE_WIDTH: f32 = 580.;
+    let mid = |b: egui::accesskit::Rect| (b.y0 + b.y1) * 0.5;
+    let dimensions = ExportSettings {
+        resize: true,
+        fit: Fit {
+            mode: FitMode::Dimensions,
+            unit: SizeUnit::Centimeters,
+            width: 29.7,
+            height: 21.,
+            ..Fit::default()
+        },
+        ..Default::default()
+    };
+    let at = |label| export_node_bounds(dimensions.clone(), PANE_WIDTH, label);
+    let (mode, w, h, unit) = (
+        at("Resize to Fit"),
+        at("Width"),
+        at("Height"),
+        at("Size Unit"),
+    );
+    // The size sits on its own row under the mode, its fields and unit in order.
+    assert!(mid(w) > mode.y1, "size row below the mode");
+    assert!((mid(w) - mid(h)).abs() < 2. && (mid(h) - mid(unit)).abs() < 2.);
+    assert!(w.x1 < h.x0 && h.x1 < unit.x0);
+    assert!(unit.x1 <= PANE_WIDTH as f64, "unit ends at {}", unit.x1);
+    let (res, res_unit) = (at("Resolution"), at("Resolution Unit"));
+    // The size row starts at the form's column, only its "W" before the field.
+    assert!(
+        w.x0 > res.x0 && w.x0 - res.x0 < 40.,
+        "{} vs {}",
+        w.x0,
+        res.x0
+    );
+    assert!((mid(res) - mid(res_unit)).abs() < 2.);
+    assert!(res_unit.x1 <= PANE_WIDTH as f64);
+    // Fields as tall as the menus beside them.
+    assert!(((w.y1 - w.y0) - (unit.y1 - unit.y0)).abs() < 2.);
 }
 
 /// The Send To row with a web gallery's options under it, as the Export

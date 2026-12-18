@@ -12,7 +12,7 @@ use std::sync::Arc;
 impl Editor {
     /// The photo Sync takes its settings from: in Develop the open photo, in the
     /// Library the active one of the selection.
-    fn sync_source_id(&self) -> Option<PhotoId> {
+    pub(in crate::app) fn sync_source_id(&self) -> Option<PhotoId> {
         match self.core.module {
             crate::app::Module::Develop => self.core.document.catalog_photo,
             crate::app::Module::Library => self.core.library.as_ref()?.selected(),
@@ -111,7 +111,7 @@ impl Editor {
         let Some(source) = self.sync_source() else {
             return;
         };
-        self.run_batch(change, Some(source), targets);
+        let _ = self.run_batch(change, Some(source), targets);
     }
     /// Whether a batch can change the selected photos now. The open photo's settings
     /// are not final until its Lightroom edit is in, or while an Auto estimate or an
@@ -173,7 +173,7 @@ impl Editor {
         if targets.is_empty() || self.core.activity.is_busy() || !self.flush() {
             return;
         }
-        self.run_batch(change, None, targets);
+        let _ = self.run_batch(change, None, targets);
     }
     /// Auto Negative Levels on the selected photos that have a negative conversion,
     /// as [`Editor::start_batch`] starts a batch. Only a saved edit holds a
@@ -212,19 +212,126 @@ impl Editor {
                  the others"
                     .into(),
             ),
-            Ok(converted) => self.run_batch(BatchChange::NegativeLevels, None, converted),
+            Ok(converted) => {
+                let _ = self.run_batch(BatchChange::NegativeLevels, None, converted);
+            }
+        }
+    }
+    /// Converts `photos`, which a photo source just added, as negatives of `film`
+    /// (`None` for each file's own; [`BatchChange::ConvertNegative`]), as
+    /// [`Editor::start_batch`] starts a batch: one command for Undo, the open photo
+    /// saved first. How many photos the batch began with: 0 when there are none,
+    /// while other work holds the catalog, while a batch can't run
+    /// (profiles being imported, the Library reading metadata) or when the open
+    /// edit can't be saved.
+    pub(in crate::app) fn convert_new_negatives(
+        &mut self,
+        film: Option<crate::model::negative::FilmType>,
+        photos: &[PhotoId],
+    ) -> usize {
+        let Some(library) = &self.core.library else {
+            return 0;
+        };
+        // As `batch_ready`, without its rule about the selection: these photos
+        // are new, and none of them is the open one being measured.
+        if self.core.importing.is_some() || library.rereading() {
+            return 0;
+        }
+        let wanted: std::collections::HashSet<PhotoId> = photos.iter().copied().collect();
+        let targets: Vec<SyncTarget> = library
+            .session
+            .photos()
+            .iter()
+            .filter(|p| wanted.contains(&p.id))
+            .map(sync_target)
+            .collect();
+        let began = targets.len();
+        if targets.is_empty() || self.core.activity.is_busy() || !self.flush() {
+            return 0;
+        }
+        match self.run_batch(BatchChange::ConvertNegative(film), None, targets) {
+            true => began,
+            false => 0,
+        }
+    }
+    /// The photos selected besides the one open in Develop, which Paste writes
+    /// as a batch.
+    pub(in crate::app) fn paste_others(&self) -> Vec<SyncTarget> {
+        match self.core.document.catalog_photo {
+            Some(open) => self.selected_besides(open),
+            None => Vec::new(),
+        }
+    }
+    /// How many photos Paste would write, for a control drawn every frame: in
+    /// Develop the open photo and the others selected with it, in the Library
+    /// the selection.
+    pub(in crate::app) fn paste_target_count(&self) -> usize {
+        let Some(library) = &self.core.library else {
+            return usize::from(self.core.document.catalog_photo.is_some());
+        };
+        let selected = library.selected_photos();
+        match (self.core.module, self.core.document.catalog_photo) {
+            (crate::app::Module::Library, _) => selected.len(),
+            (crate::app::Module::Develop, Some(open)) => {
+                selected.len() - usize::from(selected.contains(&open)) + 1
+            }
+            (crate::app::Module::Develop, None) => 0,
+        }
+    }
+    /// Pastes `settings` in `groups` to the selected photos as one batch, the
+    /// open photo first as a History step when `with_open`, which the batch
+    /// joins in one Undo. Refused, with a note, while a batch runs or the
+    /// selection can't be written yet, rather than pasting to some of it.
+    pub(in crate::app) fn start_paste(
+        &mut self,
+        settings: crate::app::develop::settings_transfer::Settings,
+        groups: crate::model::settings_groups::GroupSelection,
+        with_open: bool,
+    ) {
+        let targets = if with_open {
+            self.paste_others()
+        } else {
+            self.batch_targets()
+        };
+        if targets.is_empty() {
+            if !with_open {
+                self.core.messages.note("Select the photos to paste to");
+            }
+            return;
+        }
+        if self.core.activity.is_busy() || !self.batch_ready() {
+            self.core
+                .messages
+                .note("Paste waits for the current work to finish: try again in a moment");
+            return;
+        }
+        if !self.flush() {
+            return;
+        }
+        if with_open {
+            // Steps made before go to Auto Sync as usual; the Paste's own step
+            // goes to the others with the batch.
+            self.sync_undo();
+            self.apply_settings(&settings, &groups, "Paste Settings");
+            self.batch_joins = self.record_unsynced_steps();
+        }
+        let change = BatchChange::Paste(groups);
+        self.run_batch(change, Some(SyncSource::Open(Box::new(settings))), targets);
+        if !self.core.activity.is_syncing() {
+            self.batch_joins.clear();
         }
     }
     /// Starts `change` on `targets` on a worker, with everything it reads captured
     /// now: a later change to the raw defaults, demosaic or presets does not reach it.
+    /// False when it didn't start: no catalog is open, or other work holds it.
     fn run_batch(
         &mut self,
         change: BatchChange,
         source: Option<SyncSource>,
         targets: Vec<SyncTarget>,
-    ) {
+    ) -> bool {
         let Some(library) = &self.core.library else {
-            return;
+            return false;
         };
         let catalog = library.session.catalog().location().clone();
         let (tx, wake) = (self.core.tx.clone(), self.core.wake.clone());
@@ -234,11 +341,14 @@ impl Editor {
             cache: Some(self.core.libraries.decoded.clone()),
             libraries: self.core.libraries.clone(),
         };
-        let progress = Arc::new(BatchProgress::new(change.name(), targets.len()));
+        let progress = Arc::new(
+            BatchProgress::new(change.name(), targets.len())
+                .with_photos(targets.iter().map(|t| t.id).collect()),
+        );
         // Moving to another photo or catalog waits, so neither can see an edit change
         // underneath it.
         if !self.core.activity.begin_sync(progress.clone()) {
-            return;
+            return false;
         }
         self.core.messages.note(format!(
             "{} on {}…",
@@ -269,6 +379,26 @@ impl Editor {
             let _ = tx.send(Event::Synced(Box::new(result)));
             wake();
         });
+        true
+    }
+    /// Gives the Library the photos about to be written, for the grid and
+    /// filmstrip to mark: those of the batch running (a Sync, a preset or
+    /// Auto Settings on the selection, an extension's proposal) and those
+    /// Auto Sync is still to write. Called every frame; a batch's marks go
+    /// when it ends, however it ends, and those it wrote stay marked until
+    /// their new thumbnails are in (`LibraryCore::edit_pending`). Also the
+    /// photos linked to the open one, which Auto Sync, on in Develop, would
+    /// write its next edit to.
+    pub(in crate::app) fn mark_edits_coming(&mut self) {
+        let mut coming: std::collections::HashSet<PhotoId> = self.auto_sync_coming().collect();
+        if let Some(batch) = self.core.activity.batch() {
+            coming.extend(batch.photos());
+        }
+        let linked = self.auto_sync_linked();
+        if let Some(library) = &mut self.core.library {
+            library.set_edits_coming(coming);
+            library.set_edits_linked(linked);
+        }
     }
     /// The open photo, when a Sync or its Undo wrote `ids`' edits, opens again with
     /// what was written, so nothing stale is saved over it.
@@ -284,6 +414,7 @@ impl Editor {
     /// A finished Sync: one command for Undo, and the top bar naming what failed.
     pub(in crate::app) fn synced(&mut self, result: SyncResult) {
         self.core.activity.finish_sync();
+        let joins = std::mem::take(&mut self.batch_joins);
         // A result for a catalog no longer open must not reach this one's undo log.
         if self
             .core
@@ -295,10 +426,15 @@ impl Editor {
             return;
         }
         if result.cancelled {
-            self.core.messages.note(format!(
-                "{} cancelled: no photo changed",
-                result.change.name()
-            ));
+            // A Paste's own step on the open photo stays, as an Undo of its own.
+            let changed = if joins.is_empty() {
+                "no photo changed"
+            } else {
+                "only the open photo changed"
+            };
+            self.core
+                .messages
+                .note(format!("{} cancelled: {changed}", result.change.name()));
             return;
         }
         let done = result.synced.len();
@@ -312,15 +448,22 @@ impl Editor {
         // The reference photo may be among them.
         self.load_reference();
         if done > 0 {
-            self.core
-                .undo_log
-                .push(crate::app::shell::undo::Command::Sync(Box::new(
-                    SyncCommand {
-                        sequence: crate::app::shell::undo::sequence(),
-                        change: result.change.clone(),
-                        edits: result.synced,
-                    },
-                )));
+            let command = Box::new(SyncCommand {
+                sequence: crate::app::shell::undo::sequence(),
+                change: result.change.clone(),
+                edits: result.synced,
+            });
+            // A Paste's step on the open photo and what the batch wrote are
+            // one Undo.
+            let command = match joins.is_empty() {
+                true => Err(command),
+                false => self.core.undo_log.attach_synced(&joins, command),
+            };
+            if let Err(command) = command {
+                self.core
+                    .undo_log
+                    .push(crate::app::shell::undo::Command::Sync(command));
+            }
         }
         let mut status = format!(
             "{}: {} changed",
@@ -333,12 +476,18 @@ impl Editor {
                 failure.name, failure.reason
             ));
         }
+        for sentence in result.masks.sentences(true) {
+            status.push_str(&format!(" · {sentence}"));
+        }
         for note in &result.notes {
             status.push_str(&format!(" · {}: {}", note.name, note.note));
         }
         if !result.failed.is_empty() && done == 0 {
             self.core.messages.fail(status);
-        } else if !result.failed.is_empty() || !result.notes.is_empty() {
+        } else if !result.failed.is_empty()
+            || !result.notes.is_empty()
+            || result.masks.any_left_off()
+        {
             self.core.messages.warn(status);
         } else {
             self.core.messages.done(status);

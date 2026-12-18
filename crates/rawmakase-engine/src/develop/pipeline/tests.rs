@@ -4617,3 +4617,39 @@ fn the_gpu_port_renders_a_converted_negative_as_a_print() {
     assert_eq!(*black, crate::develop::scene_tone::print::PAPER_BLACK);
     assert!(*curvature > 0., "{curvature}");
 }
+
+#[test]
+fn preview_clamps_extreme_aspect_ratios_to_at_least_one_pixel() {
+    assert_eq!(sampling::measurement_size(1000, 4000, 1), (1, 1));
+    assert_eq!(sampling::measurement_size(4000, 1000, 1), (1, 1));
+    assert_eq!(sampling::measurement_size(6000, 4000, 512), (512, 341));
+    assert_eq!(sampling::measurement_size(6000, 4000, 0), (6000, 4000));
+
+    let make = |width: u32, height: u32| CameraImage {
+        recovered: Default::default(),
+        width,
+        height,
+        pixels: vec![[0.2, 0.3, 0.4]; (width * height) as usize].into(),
+        metadata: Metadata {
+            width,
+            height,
+            wb: [1.; 3],
+            daylight_wb: [1.; 3],
+            matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            ..Default::default()
+        },
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+
+    let portrait = preview(&make(10, 40), 1);
+    assert_eq!((portrait.width, portrait.height), (1, 1));
+    assert_eq!(portrait.pixels.len(), 1);
+
+    let landscape = preview(&make(40, 10), 1);
+    assert_eq!((landscape.width, landscape.height), (1, 1));
+    assert_eq!(landscape.pixels.len(), 1);
+}

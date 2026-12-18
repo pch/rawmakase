@@ -121,14 +121,16 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
     /// as in Develop.
     fn loupe_keys(&mut self, keys: &FrameKeys, presses: &[Press]) {
         for press in presses {
+            // Shift extends the selection, as in the grid.
+            let shift = press.mods.contains(Mods::SHIFT);
             if keys.is(press, &b::LOUPE_PREVIOUS) {
-                self.step(Step::By(-1), false)
+                self.step(Step::By(-1), shift)
             } else if keys.is(press, &b::LOUPE_NEXT) {
-                self.step(Step::By(1), false)
+                self.step(Step::By(1), shift)
             } else if keys.is(press, &b::LOUPE_FIRST) {
-                self.step(Step::Home, false)
+                self.step(Step::Home, shift)
             } else if keys.is(press, &b::LOUPE_LAST) {
-                self.step(Step::End, false)
+                self.step(Step::End, shift)
             } else if keys.is(press, &b::LOUPE_CLOSE) {
                 self.close_loupe()
             } else if let Some(command) = delete_command(keys, press, &DELETE_LOUPE) {

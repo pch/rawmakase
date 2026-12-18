@@ -651,7 +651,7 @@ itself.
 | `adapter.operate` | `{"adapter":id,"device":id,"epoch":n,"ops":[…]}` | `{"applied":n}` |
 | `notify` | `{"level":"info"\|"warning"\|"error","text":"…"}` | `null` |
 | `status` | `{"text":"…"}` or `{"text":null}` | `null` |
-| `source.report` | `{"source":id,"scope":n,"folder":"…","files":["…"],"show":bool}` | `{"added":n,"photos":[{"path":"…","photo":id}],"refused":[{"path":"…","reason":r}]}`, once the files are added |
+| `source.report` | `{"source":id,"scope":n,"folder":"…","files":["…"],"show":bool,"negative":film}` | `{"added":n,"photos":[{"path":"…","photo":id}],"refused":[{"path":"…","reason":r}],"converting":n}`, once the files are added |
 
 Event: `panel-update` `{"panel":id,"controls":[…]}` replaces an open panel's
 controls unasked.
@@ -739,6 +739,20 @@ its scope ([Photo sources](overview.md#photo-sources)):
   Develop when Develop shows a photo, as a click opens it. A file the
   catalog had already is never shown, and a report that adds nothing shows
   nothing.
+- `negative` (absent by default) says the files are film negatives, for a
+  film scanner's source: `"color"`, `"bw"`, or `"auto"`, which is `"bw"` for
+  a file that says it is monochrome (a one-sample DNG) and `"color"` for any
+  other; nothing is guessed from the picture. Each photo the report **added**
+  then gets, as its edit, what the Negative panel's **Film** choice and then
+  its **Auto** give it ([Negative conversion](../negative-conversion.md)):
+  one History step, "Negative", and the file is never changed. Three kinds
+  of photo are left exactly as they are: one the catalog had already, one
+  that came with an edit (a saved one, or a sidecar's settings), and one
+  whose starting edit already converts a negative. One that another window
+  edits while it is being converted keeps that edit, and the batch's summary
+  names it. Without `negative` nothing
+  is converted, as before. Any other value is refused `invalid_request`, and
+  nothing is added.
 
 While other work holds the catalog (a folder being added or synchronized, a
 batch edit, a file operation, another report), the request is answered
@@ -764,6 +778,36 @@ photos added are missing from `photos` and show with the next read. `refused` li
 on this computer) or `ambiguous` (more than one catalog folder could be its
 folder; Add Folder… asks which). A report of files the catalog has already
 starts no import batch.
+
+A report that asked for `negative` is answered with `converting` too: how
+many photos its conversion was started on, which is every photo it added (one
+the conversion then leaves as it is, as above, is counted), or 0 when it
+added none or the conversion couldn't start: the open edit couldn't be saved,
+profiles were being imported, or the Library was reading metadata or
+couldn't be read again. The status line then says so, and the photos stay as
+added, to be converted in the Negative panel.
+
+The conversion is a Library batch of its own, **Convert Negatives**, started
+once the photos are added and shown; the reply doesn't wait for it, and the
+import stands whatever becomes of it. It is a batch as the user's own are,
+so asking for it is asking for these, which a report without `negative`
+never does:
+
+- the open edit is saved first, which ends a slider drag or a snapshot name
+  being typed;
+- a progress window with Cancel shows over the app once the batch has run
+  for a moment, each frame being decoded at full size to be measured, and
+  cancelling leaves the frames unconverted;
+- it holds the catalog until it ends, so a report sent meanwhile is answered
+  `busy` (the SDK's `Host::report` waits up to a minute; a report of many
+  files can convert for longer, and the program then reports again);
+- it is one command of Undo, taking back that report's conversions, and as
+  any new command it clears Redo.
+
+A frame Auto can't level (blank, or flat inside its crop) keeps the film
+choice with its levels not measured, and the batch's summary says why. An
+app that predates `negative` ignores it and never sends `converting`: its
+absence after asking says nothing was converted.
 
 Until the worker begins writing, once it has read the files, the report is
 withdrawn when its scope stops (`not_admitted`), when the program cancels it

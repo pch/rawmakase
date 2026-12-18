@@ -293,6 +293,7 @@ fn watch(host: &Host, scope: &AtomicU64, folder: &Path) {
                     folder: folder.into(),
                     files: chunk.to_vec(),
                     show: false,
+                    negative: None,
                 };
                 match host.report(report) {
                     Ok(reported) => {

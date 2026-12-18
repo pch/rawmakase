@@ -477,7 +477,10 @@ impl Raw {
             hdr_source: None,
             // A RAW is never one: the rule is a rendered file's (`raster`).
             linear_scan: false,
-            has_infrared: false,
+            grey_file: false,
+            // A scan RAWmakase Scanner wrote with an infrared page, known from
+            // the header: the plane itself is read when the scan is developed.
+            has_infrared: own.has_infrared(),
             lens_profiles: Default::default(),
             lateral_ca: Default::default(),
             embedded_dcp: None,
@@ -581,6 +584,16 @@ impl Raw {
         let beyond = (decode == Decode::Half).then_some(beyond);
         if let Some((width, height, pixels)) = self.own.rgb(self.metadata.wb, beyond, cancel)? {
             cancel.check("Development cancelled")?;
+            // A scan's infrared plane lies on the image sample for sample, so
+            // only a development at full size has it, and only then is the page
+            // read: a halved one, or one whose page doesn't read, is the photo
+            // without a plane.
+            let full = (width, height) == (self.metadata.width, self.metadata.height);
+            let infrared = match self.metadata.has_infrared && full {
+                true => self.own.infrared(cancel)?,
+                false => None,
+            };
+            self.metadata.has_infrared = infrared.is_some();
             return Ok(CameraImage {
                 recovered: Default::default(),
                 width,
@@ -593,7 +606,11 @@ impl Raw {
                 scale_factor: 1.,
                 scale_clipped: 0,
                 hdr: Default::default(),
-                infrared: Default::default(),
+                infrared: infrared
+                    .map(|plane| {
+                        rawmakase_model::camera_data::InfraredSlot::new(std::sync::Arc::new(plane))
+                    })
+                    .unwrap_or_default(),
             });
         }
         let cfa = self.own.cfa(cancel)?;

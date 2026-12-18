@@ -93,17 +93,28 @@ impl Editor {
     /// a JPEG, TIFF or PNG nothing. The worker skips a fresh one at the cost
     /// of a lookup. Any other photo left with another edit, by the Loupe or
     /// with its edit reset, has only its previews asked for follow it: the
-    /// Loupe browsing edited photos builds nothing nobody asked for.
+    /// Loupe browsing edited photos builds nothing nobody asked for. The
+    /// photos Auto Sync wrote while it was open are built as one Develop
+    /// leaves, whichever left it: they were edited in Develop.
     pub(in crate::app) fn left_photo(&mut self, photo: PhotoId, develop: bool) {
         let changed = self.take_left_edited(photo);
-        let quietly = develop
-            && self.edit_identity(photo).is_some_and(|(_, record, _)| {
-                crate::app::library::preview_build::has_edit(&record)
-            });
+        let edited = |e: &Self, id: PhotoId| {
+            e.edit_identity(id)
+                .is_some_and(|(_, record, _)| crate::app::library::preview_build::has_edit(&record))
+        };
+        let quietly = develop && edited(self, photo);
+        let mut built: Vec<PhotoId> = self
+            .take_auto_synced()
+            .into_iter()
+            .filter(|id| *id != photo && edited(self, *id))
+            .collect();
         if quietly {
-            self.refresh_left_previews(&[photo]);
+            built.push(photo);
         } else if changed {
             self.refresh_previews(&[photo]);
+        }
+        if !built.is_empty() {
+            self.refresh_left_previews(&built);
         }
     }
     /// A stored preview read: shown when it is for the load under way and no live

@@ -224,6 +224,19 @@ uniform! {
         /// Non-zero when `hdr_finish_master` decodes sRGB-curve values back to linear.
         hdr_decode: u32,
         pad2: u32,
+        /// Expanded output band height including post-resize output-sharpening halo.
+        out_comp_height: u32,
+        /// First valid output row inside the expanded output band (`oy0 - oy_comp0`).
+        out_crop_y: u32,
+        /// Offset into `weights` for post-resize output sharpening Gaussian taps.
+        out_sharp_offset: u32,
+        /// Gaussian radius (in output pixels) of post-resize output sharpening.
+        out_sharp_radius: u32,
+        /// Post-resize output sharpening parameters (`OutputSharpenParams`).
+        out_sharp_amount: f32,
+        out_sharp_threshold: f32,
+        out_sharp_halo: f32,
+        out_sharp_dark: f32,
     }
 }
 

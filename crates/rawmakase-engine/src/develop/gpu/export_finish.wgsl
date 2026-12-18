@@ -32,6 +32,9 @@ struct Params {
     grain_seed: u32, vignette: f32, vignette_style: u32, vignette_highlights: f32,
     vignette_scale_x: f32, vignette_scale_y: f32, vignette_power: f32, vignette_midpoint: f32,
     vignette_feather: f32, hdr_peak: f32, hdr_decode: u32, pad2: u32,
+    // Post-resize output sharpening (`OutputSharpenParams`) over expanded output rows.
+    out_comp_height: u32, out_crop_y: u32, out_sharp_offset: u32, out_sharp_radius: u32,
+    out_sharp_amount: f32, out_sharp_threshold: f32, out_sharp_halo: f32, out_sharp_dark: f32,
 };
 
 @group(0) @binding(0) var<storage, read_write> pixels: array<f32>;
@@ -311,7 +314,7 @@ fn spatial_effects(@builtin(global_invocation_id) id: vec3<u32>) {
 
 @compute @workgroup_size(16, 16)
 fn resize_vertical(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= p.width || id.y >= p.out_height { return; }
+    if id.x >= p.width || id.y >= p.out_comp_height { return; }
     let oy = p.out_y0 + id.y;
     let offset = p.y_offset + oy * p.y_stride;
     let start = u32(weights[offset]);
@@ -329,7 +332,7 @@ fn resize_vertical(@builtin(global_invocation_id) id: vec3<u32>) {
 
 @compute @workgroup_size(16, 16)
 fn resize_horizontal(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= p.out_width || id.y >= p.out_height { return; }
+    if id.x >= p.out_width || id.y >= p.out_comp_height { return; }
     let offset = p.x_offset + id.x * p.x_stride;
     let start = u32(weights[offset]);
     let count = u32(weights[offset + 1u]);
@@ -345,9 +348,55 @@ fn resize_horizontal(@builtin(global_invocation_id) id: vec3<u32>) {
     output[i + 2u] = result.b;
 }
 
+fn out_rgb(x: u32, y: u32) -> vec3<f32> {
+    if p.resize != 0u {
+        let i = 3u * (y * p.out_width + x);
+        return vec3(output[i], output[i + 1u], output[i + 2u]);
+    }
+    let i = 3u * ((p.crop_y + y) * p.width + x);
+    return vec3(pixels[i], pixels[i + 1u], pixels[i + 2u]);
+}
+
+@compute @workgroup_size(16, 16)
+fn output_blur_horizontal(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= p.out_width || id.y >= p.out_comp_height { return; }
+    var value = 0.0;
+    for (var k = 0u; k <= 2u * p.out_sharp_radius; k++) {
+        let x = u32(clamp(i32(id.x) + i32(k) - i32(p.out_sharp_radius), 0, i32(p.out_width) - 1));
+        value += luminance(out_rgb(x, id.y)) * weights[p.out_sharp_offset + k];
+    }
+    scratch[id.y * p.out_width + id.x] = value;
+}
+
+@compute @workgroup_size(16, 16)
+fn output_sharpen(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= p.out_width || id.y >= p.out_height { return; }
+    let y_local = p.out_crop_y + id.y;
+    var blur = 0.0;
+    for (var k = 0u; k <= 2u * p.out_sharp_radius; k++) {
+        let y = u32(clamp(i32(y_local) + i32(k) - i32(p.out_sharp_radius), 0, i32(p.out_comp_height) - 1));
+        blur += scratch[y * p.out_width + id.x] * weights[p.out_sharp_offset + k];
+    }
+    let color = out_rgb(id.x, y_local);
+    let d = luminance(color) - blur;
+    let delta = sharpen_delta(d, p.out_sharp_amount, p.out_sharp_threshold, p.out_sharp_halo, p.out_sharp_dark);
+    let result = clamp(color + vec3(delta), vec3(0.0), vec3(1.0));
+    if p.resize != 0u {
+        let i = 3u * (y_local * p.out_width + id.x);
+        output[i] = result.r;
+        output[i + 1u] = result.g;
+        output[i + 2u] = result.b;
+    } else {
+        let i = 3u * ((p.crop_y + y_local) * p.width + id.x);
+        pixels[i] = result.r;
+        pixels[i + 1u] = result.g;
+        pixels[i + 2u] = result.b;
+    }
+}
+
 fn pack_sample(idx: u32) -> f32 {
     if p.resize != 0u {
-        return output[idx];
+        return output[p.pack_src_offset + idx];
     }
     return pixels[p.pack_src_offset + idx];
 }

@@ -50,6 +50,12 @@ impl Recipe {
         self.0.profile.as_deref().map(|p| p.name.as_str())
     }
 
+    /// The film the edit converts a negative of, when it converts one (the
+    /// Negative panel's Film choice).
+    pub fn negative(&self) -> Option<crate::Film> {
+        self.0.negative.as_ref().map(|n| crate::Film::of(n.film))
+    }
+
     /// Whether the edit is in HDR, as the desktop's HDR switch in the Basic
     /// panel turns it on. An HDR export needs it.
     pub fn hdr(&self) -> bool {

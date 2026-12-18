@@ -195,7 +195,7 @@ fn in_masking_the_selected_masks_slider_moves() {
     assert!(close(recipe.contrast, 0.));
     assert_eq!(
         steps(&e).last(),
-        Some(&("Mask 1 Contrast".to_string(), "+5".to_string()))
+        Some(&("Mask Contrast".to_string(), "+5".to_string()))
     );
     // A mask the user named goes by its name, over the photo and in History.
     e.core
@@ -418,7 +418,7 @@ fn another_mask_or_leaving_masking_mid_hold_is_a_step_of_its_own() {
     let names: Vec<String> = steps(&e).into_iter().map(|s| s.0).collect();
     assert_eq!(
         names[names.len() - 3..],
-        ["Mask 1 Exposure", "Mask 2 Exposure", "Exposure"]
+        ["Mask Exposure", "Mask 2 Exposure", "Exposure"]
     );
     let recipe = e.core.document.edit.recipe();
     assert!(close(recipe.masks[0].adjust.exposure, 0.1));
@@ -1325,7 +1325,7 @@ fn on_a_monochrome_photo_a_masks_temp_and_tint_move_and_the_photos_do_not() {
         .change(None, |r| r.masks.push(Default::default()));
     e.view.set_tool(Tool::Mask);
     e.select_mask(Some(0), None);
-    for (k, label) in [(Key::T, "Mask 1 Temp  +5"), (Key::G, "Mask 1 Tint  +5")] {
+    for (k, label) in [(Key::T, "Mask Temp  +5"), (Key::G, "Mask Tint  +5")] {
         frame(&mut e, vec![press(k, Modifiers::NONE)]);
         let texts = frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
         assert!(drawn(&texts, label), "{texts:?}");

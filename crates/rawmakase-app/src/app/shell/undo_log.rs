@@ -187,7 +187,11 @@ impl UndoLog {
     /// first of them to the last, in that History, are joined into the last, so one
     /// Undo takes back the open photo's edit and the other photos' together. Gives
     /// `sync` back when none of the steps is in the log any more.
-    pub fn attach_synced(&mut self, steps: &[u64], sync: SyncCommand) -> Result<(), SyncCommand> {
+    pub fn attach_synced(
+        &mut self,
+        steps: &[u64],
+        sync: Box<SyncCommand>,
+    ) -> Result<(), Box<SyncCommand>> {
         let covered = |c: &Command| {
             matches!(c, Command::Develop { change, synced: None, .. }
                 if steps.contains(&change.sequence))
@@ -219,7 +223,7 @@ impl UndoLog {
         if let Command::Develop { change, synced, .. } = &mut self.undo[last] {
             change.before = before;
             change.at_before = at_before;
-            *synced = Some(Box::new(sync));
+            *synced = Some(sync);
         }
         // The joined steps go; anything else made between them stays.
         let mut index = 0;

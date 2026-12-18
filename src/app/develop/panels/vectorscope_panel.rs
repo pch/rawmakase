@@ -1383,10 +1383,11 @@ impl Editor {
         mask: usize,
         (centre, reach): (Pos2, f32),
     ) {
-        let Some(group) = self.core.document.edit.recipe().masks.get(mask) else {
+        let masks = &self.core.document.edit.recipe().masks;
+        if mask >= masks.len() {
             return;
-        };
-        let name = group.display_name(mask);
+        }
+        let name = crate::model::masks::display_name(masks, mask);
         let pinned = self.scope_pin() == Some(mask);
         let palette = theme::palette(ui.ctx());
         let pad = Vec2::new(2. * space::XS, space::XXS);

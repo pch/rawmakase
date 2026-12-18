@@ -49,6 +49,12 @@ pub(crate) struct Editor {
     tablet: Option<crate::window_platform::tablet::Tablet>,
     /// Auto Sync's steps waiting to go to the other selected photos, and its batch.
     auto_sync: crate::app::develop::auto_sync::AutoSync,
+    /// The Sync Scope popover.
+    sync_scope: crate::app::develop::sync_scope::SyncScope,
+    /// The open photo's History steps the running batch joins into one Undo
+    /// with what it writes: a Paste's step, made before the batch pastes the
+    /// other selected photos.
+    batch_joins: Vec<u64>,
     /// The Point Curve menu's saved curves and its Save window.
     curves: crate::app::develop::panels::curve_menu::CurveMenu,
     /// Manage Profiles, while it is open.
@@ -141,6 +147,21 @@ pub(in crate::app) struct PendingStep {
     pub(in crate::app) current: crate::catalog::PhotoId,
     pub(in crate::app) load_id: u64,
     pub(in crate::app) first_refusal: Option<(String, crate::app::library::Refusal)>,
+    /// A Shift step's change to the selection, followed to the photo the step
+    /// settles on.
+    pub(in crate::app) shift: Option<ShiftStep>,
+}
+/// What a Shift step in Develop did to the selection, so that a refused photo
+/// moves the range on, or the step going back puts the selection back.
+#[derive(Clone)]
+pub(in crate::app) struct ShiftStep {
+    /// Where the range starts.
+    pub(in crate::app) anchor: crate::catalog::PhotoId,
+    /// The selection before the step.
+    pub(in crate::app) before: rawmakase_app::app::library::selection_state::Selection,
+    /// The selection the step made: while it is still the selection, nothing
+    /// else has chosen the photos since.
+    pub(in crate::app) after: rawmakase_app::app::library::selection_state::Selection,
 }
 /// Immediate-mode `egui` frame bookkeeping: records which Develop views and
 /// panels actually rendered during `Editor::draw` so hidden views trigger
@@ -650,6 +671,8 @@ impl Editor {
             #[cfg(target_os = "linux")]
             tablet: None,
             auto_sync: Default::default(),
+            sync_scope: Default::default(),
+            batch_joins: Vec::new(),
             curves: Default::default(),
             profile_manager: None,
             restoring_maximized: if session.maximized {
@@ -856,6 +879,9 @@ enum Modal {
     ManagePresets(crate::app::presets::manager::PresetManager),
     /// The virtual copy waiting for the user to confirm its removal.
     RemoveCopy(PhotoId),
+    /// A mask Auto Sync carries, waiting for the user to say whether the
+    /// other photos delete it too.
+    DeleteSyncedMask(crate::app::develop::tools::mask_tool::SyncedMaskDeletion),
     /// The folder waiting for the user to confirm its removal from the catalog.
     RemoveFolder(library::FolderRemoval),
     /// What Export as Catalog wrote, and what it could not carry.
