@@ -174,6 +174,9 @@ fn develop(
             return Err(e);
         }
     };
+    if job.cancel.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let edit = resolve_edit(job);
     let raw = match opened {
         Opened::Raw(raw) => raw,

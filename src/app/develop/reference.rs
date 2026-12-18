@@ -206,8 +206,8 @@ impl Editor {
             return;
         }
         // Keep a pending rollback's `open` state aligned with the user's
-        // explicit close so a later refused `set_reference` does not reopen
-        // the panel.
+        // explicit close so a later refused [`Self::set_reference`] does not
+        // reopen the panel (symmetric with [`Self::open_reference_view`]).
         if let Some(rb) = &mut self.reference.rollback {
             rb.open = false;
         }
@@ -302,25 +302,26 @@ impl Editor {
             return;
         };
         if self.core.document.catalog_photo == Some(id) {
-            // If `id` is an unverified `set_reference` candidate and Develop is
-            // still loading it off the UI thread, keep the reference check
-            // running so an offline or unsupported candidate still rolls back.
-            if self
+            let unverified = self
                 .reference
                 .rollback
                 .as_ref()
-                .is_some_and(|rb| rb.candidate == id)
-                && self.core.document.full().is_none()
-                && self.core.document.loading()
-            {
+                .is_some_and(|rb| rb.candidate == id);
+            let live_original = !self.core.document.opened_from_copy()
+                && (self.core.document.full().is_some()
+                    || (!self.core.document.loading() && self.core.document.failed.is_none()));
+            if !unverified || live_original {
+                // Shown live from its original: open, so whatever kept it from
+                // loading is past, and a load still running for it can only
+                // bring back a stale error.
+                self.reference.error = None;
+                self.reference.rollback = None;
+                self.reference.cancel_load();
                 return;
             }
-            // Shown live: open, so whatever kept it from loading is past, and a
-            // load still running for it can only bring back a stale error.
-            self.reference.error = None;
-            self.reference.rollback = None;
-            self.reference.cancel_load();
-            return;
+            // Unverified candidate whose original is not live in Develop (still
+            // loading, failed, or opened from an offline editable preview):
+            // fall through so the reference worker checks the original.
         }
         let Some(source) = self
             .core
@@ -563,8 +564,8 @@ impl Editor {
         self.clear_reference_magnifier(false);
     }
     /// Drops any reference state naming a photo in `removed` (either the
-    /// current reference or a pending `set_reference` rollback target), whose
-    /// catalog id a newly added photo or virtual copy may reuse.
+    /// current reference or a pending [`Self::set_reference`] rollback target),
+    /// whose catalog id a newly added photo or virtual copy may reuse.
     pub(in crate::app) fn forget_reference_photos(&mut self, removed: &[PhotoId]) {
         if self.reference.photo.is_some_and(|id| removed.contains(&id)) {
             self.clear_reference();
@@ -1569,20 +1570,13 @@ mod tests {
         editor.set_reference(cmyk1);
         editor.close_reference_view();
         editor.remove_virtual_copy(copy);
-        let reused = editor
-            .core
-            .library
-            .as_mut()
-            .unwrap()
-            .create_virtual_copy(open)?
-            .value;
+        assert_eq!(
+            editor.reference.rollback.as_ref().and_then(|rb| rb.photo),
+            None,
+            "removing a rollback target must forget its id immediately"
+        );
         editor.open_reference_view();
         wait_for_reference(&mut editor);
-        assert_ne!(
-            editor.reference.photo,
-            Some(reused),
-            "a removed rollback target's reused id must never be restored"
-        );
         assert_eq!(editor.reference.photo, None);
 
         // Clicking an unverified candidate in Develop while its reference check
@@ -1605,6 +1599,57 @@ mod tests {
         assert_eq!(editor.reference.photo, Some(good));
         assert!(editor.reference_side().is_some());
         assert_eq!(editor.core.document.catalog_photo, Some(open));
+
+        // Reverse order: starting a Develop load for `cmyk1` FIRST and then
+        // calling `set_reference(cmyk1)` while Develop is loading must still
+        // submit a reference check and roll back to `good`.
+        editor.develop_catalog_photo(cmyk1);
+        editor.set_reference(cmyk1);
+        assert!(
+            editor.reference.loading(),
+            "set_reference on an actively loading candidate must submit a reference check"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while (editor.reference.loading() || editor.core.document.loading())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            editor.events(&ctx);
+        }
+        assert_eq!(editor.reference.photo, Some(good));
+        assert!(editor.reference_side().is_some());
+
+        // Calling `set_reference` on an active document whose load failed must
+        // still verify the original and roll back to `good`.
+        editor.core.document.reset(Some(cmyk1));
+        editor.core.document.failed = Some("failed".into());
+        editor.set_reference(cmyk1);
+        assert!(editor.reference.loading());
+        wait_for_reference(&mut editor);
+        assert_eq!(editor.reference.photo, Some(good));
+        assert!(editor.reference_side().is_some());
+
+        // Calling `set_reference` on an active offline photo displayed from an
+        // editable preview must verify its original and roll back to `good`.
+        let copy_preview = editor.reference_side().unwrap().image;
+        std::fs::remove_file(photos.join("cmyk2.jpg"))?;
+        editor.core.document.reset(Some(cmyk2));
+        editor.core.document.from = crate::app::worker::OpenedFrom::EditablePreview(
+            crate::app::worker::EditablePreviewSource {
+                file: photos.join("preview.dng"),
+                original: crate::storage::Identity {
+                    size: 1,
+                    modified_ns: 1,
+                    prefix_hash: "0".into(),
+                },
+            },
+        );
+        editor.core.document.set_image(copy_preview);
+        editor.set_reference(cmyk2);
+        assert!(editor.reference.loading());
+        wait_for_reference(&mut editor);
+        assert_eq!(editor.reference.photo, Some(good));
+        assert!(editor.reference_side().is_some());
         Ok(())
     }
 
