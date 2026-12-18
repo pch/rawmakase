@@ -482,6 +482,24 @@ fn b_adds_to_the_target_collection_and_falls_back_to_quick() -> Result<()> {
     Ok(())
 }
 
+/// Reading the target collection during UI drawing must use the session cache
+/// rather than executing SQLite queries on every frame (#1649).
+#[test]
+fn target_collection_is_served_from_session_cache_without_querying_sqlite() -> Result<()> {
+    let (_d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let picks = library(&mut e).create_collection(false, "Picks", None, &[], false)?;
+    library(&mut e).collection_row_action(RowAction::SetTarget(Some(picks)));
+    assert_eq!(library(&mut e).target(), Some(picks));
+
+    // If `target()` touches SQLite, querying the renamed tables fails and falls
+    // back to `None`.
+    library(&mut e).session.catalog().db_for_tests().execute_batch(
+        "ALTER TABLE meta RENAME TO meta_gone; ALTER TABLE collections RENAME TO collections_gone;",
+    )?;
+    assert_eq!(library(&mut e).target(), Some(picks));
+    Ok(())
+}
+
 #[test]
 fn save_quick_collection_makes_a_collection_and_clears_it_in_one_step() -> Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;

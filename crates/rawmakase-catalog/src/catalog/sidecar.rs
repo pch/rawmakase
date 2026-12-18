@@ -416,7 +416,20 @@ pub struct FileMetadata {
     pub descriptive: Read,
     /// Raw XMP packet holding unapplied `crs:*` develop settings, when present.
     pub develop: Option<String>,
+    /// Read from a sidecar alone, the photo's own file missing: the face
+    /// regions that file may hold are unknown, so the catalog's are kept
+    /// unless the sidecar has named faces.
+    pub sidecar_only: bool,
 }
+/// Whether `read` has a face People keeps, as `people::import_regions` keeps
+/// one: named.
+pub fn names_a_face(read: &Read) -> bool {
+    read.faces.as_ref().is_some_and(|f| {
+        f.iter()
+            .any(|r| !crate::metadata::keyword_name(&r.name).is_empty())
+    })
+}
+
 impl FileMetadata {
     /// Each descriptive field and the develop packet from `self`, else from
     /// `fallback` (a sidecar wins over embedded XMP).
@@ -424,6 +437,7 @@ impl FileMetadata {
         Self {
             descriptive: self.descriptive.or(fallback.descriptive),
             develop: self.develop.or(fallback.develop),
+            sidecar_only: self.sidecar_only || fallback.sidecar_only,
         }
     }
 }
@@ -432,6 +446,7 @@ impl From<Read> for FileMetadata {
         Self {
             descriptive,
             develop: None,
+            sidecar_only: false,
         }
     }
 }
@@ -533,6 +548,7 @@ pub(in crate::catalog) fn read_file_listed(
             Some(FileMetadata {
                 descriptive: s_desc.or(i_desc),
                 develop,
+                sidecar_only: false,
             })
         }
         (Some((descriptive, dev)), None) => Some(FileMetadata {
@@ -541,6 +557,7 @@ pub(in crate::catalog) fn read_file_listed(
                 DevelopXmp::Present(xmp) => Some(xmp),
                 DevelopXmp::Absent | DevelopXmp::Suppressed => None,
             },
+            sidecar_only: false,
         }),
         (None, Some((descriptive, dev))) => Some(FileMetadata {
             descriptive,
@@ -552,6 +569,7 @@ pub(in crate::catalog) fn read_file_listed(
                     DevelopXmp::Absent | DevelopXmp::Suppressed => None,
                 }
             },
+            sidecar_only: false,
         }),
         (None, None) => None,
     };
@@ -577,6 +595,8 @@ pub(super) fn apply(
     merge: Merge,
     regions: bool,
 ) -> Result<()> {
+    let faces = names_a_face(&read.descriptive);
+    let regions = regions && (faces || !read.sidecar_only);
     apply_descriptive(w, id, &read.descriptive, merge, regions)?;
     if let Some(develop) = &read.develop {
         super::edit_rows::write_sidecar_develop(w, id, develop, merge == Merge::Overwrite)?;

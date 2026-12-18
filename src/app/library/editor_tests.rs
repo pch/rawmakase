@@ -64,6 +64,7 @@ fn the_place_is_remembered_at_once_and_a_layout_alone_once_it_settles() -> anyho
     e.core.session.set_file(Some(session.clone()));
     e.core.library.as_mut().unwrap().select(Some(ids[0]));
     e.remember_place(LayoutEdit::Settled);
+    e.core.session.flush();
     assert_eq!(saved_session(&session).selected_photo, Some(ids[0]));
 
     // A new place while the layout changes: both are kept, the layout as shown.
@@ -71,6 +72,7 @@ fn the_place_is_remembered_at_once_and_a_layout_alone_once_it_settles() -> anyho
     library.set_view(View::Loupe);
     library.select(Some(ids[1]));
     e.remember_place(LayoutEdit::Changing);
+    e.core.session.flush();
     let saved = saved_session(&session);
     assert_eq!(saved.selected_photo, Some(ids[1]));
     assert_eq!(saved.library_layout.view, "loupe");
@@ -78,14 +80,17 @@ fn the_place_is_remembered_at_once_and_a_layout_alone_once_it_settles() -> anyho
     // The layout alone: not while it changes, then once it settles.
     e.library_host().unwrap().set_view(View::Grid);
     e.remember_place(LayoutEdit::Changing);
+    e.core.session.flush();
     assert_eq!(saved_session(&session).library_layout.view, "loupe");
     e.remember_place(LayoutEdit::Settled);
+    e.core.session.flush();
     assert_eq!(saved_session(&session).library_layout.view, "grid");
 
     // Without a Library, what was remembered stays.
     std::fs::remove_file(&session)?;
     e.core.library = None;
     e.remember_place(LayoutEdit::Settled);
+    e.core.session.flush();
     assert!(!session.exists());
     Ok(())
 }

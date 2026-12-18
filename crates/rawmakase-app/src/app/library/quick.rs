@@ -68,7 +68,7 @@ impl LibraryCore {
     /// Lightroom's target collection, which B adds to: `None` is the
     /// Quick Collection, also when the one set is gone.
     pub fn target(&self) -> Option<crate::catalog::CollectionId> {
-        self.session.catalog().target_collection().ok().flatten()
+        self.session.target_collection()
     }
     /// Set as Target Collection: `None` makes it the Quick Collection.
     pub fn set_target(&mut self, id: Option<crate::catalog::CollectionId>) {

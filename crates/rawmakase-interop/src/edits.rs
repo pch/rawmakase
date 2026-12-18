@@ -265,6 +265,22 @@ impl Start {
             None => Self::Defaults(defaults),
         })
     }
+    /// Like [`Self::capture`], checking a saved edit against `file` (already
+    /// read off the UI thread when the photo opened) instead of reading the
+    /// photo's file again on the caller's thread.
+    pub fn capture_for(
+        record: &EditRecord,
+        file: &Identity,
+        defaults: Arc<DevelopDefaults>,
+    ) -> Result<Self> {
+        if let Some(saved) = record.saved_for(file)? {
+            return Ok(Self::Saved(Box::new(saved)));
+        }
+        Ok(match record.lightroom() {
+            Some(text) => Self::Lightroom(text.to_owned()),
+            None => Self::Defaults(defaults),
+        })
+    }
     /// The edit this source gives a photo with metadata `m` and camera profiles
     /// `profiles`, with what it could not bring along. An error only for a
     /// Lightroom edit or a recipe that can't be read.

@@ -147,6 +147,20 @@ fn a_folder_with_no_catalog_folder_of_its_own_moves_with_those_below() -> anyhow
     Ok(())
 }
 
+/// Loads a test library and settles its initial availability scan with
+/// background file readers suspended so later filesystem mutations on Windows
+/// do not race with open directory or file handles.
+fn load_settled(
+    path: &std::path::Path,
+    ctx: eframe::egui::Context,
+) -> anyhow::Result<crate::app::library::Library> {
+    let mut library = crate::app::library::Library::load(path, ctx)?;
+    library.reads_suspended = true;
+    library.wait_for_availability();
+    library.reads_suspended = false;
+    Ok(library)
+}
+
 /// An editor over `photos/` holding `names` and a second root `elsewhere/`
 /// beside it holding `others`, with both roots' ids.
 pub(super) fn editor_with_two_roots(
@@ -185,7 +199,7 @@ pub(super) fn editor_with_two_roots(
         crate::app::preferences::session::Session::default(),
         None,
     );
-    e.set_library(crate::app::library::Library::load(&path, ctx)?);
+    e.set_library(load_settled(&path, ctx)?);
     e.core.module = Module::Library;
     Ok((d, e, mine, other))
 }
@@ -242,7 +256,7 @@ fn move_folder_says_where_each_row_is_even_one_located_on_its_own() -> anyhow::R
     let day = folder(&e, "trips/day").unwrap();
     crate::catalog::Catalog::open(&path)?.relink_folder(day, &away.join("day"))?;
     let ctx = eframe::egui::Context::default();
-    e.set_library(crate::app::library::Library::load(&path, ctx)?);
+    e.set_library(load_settled(&path, ctx)?);
     e.choose_parent_for(mine, "2024/day1".into());
     let same = |p: Option<std::path::PathBuf>, want: std::path::PathBuf| {
         p.and_then(|p| p.canonicalize().ok()) == want.canonicalize().ok()
@@ -360,7 +374,7 @@ fn a_root_located_again_under_a_new_name_is_followed_by_that_name() -> anyhow::R
     let path = d.path().join("test.rawmakase");
     crate::catalog::Catalog::open(&path)?.relink_root(mine, &d.path().join("renamed"))?;
     let ctx = eframe::egui::Context::default();
-    e.set_library(crate::app::library::Library::load(&path, ctx)?);
+    e.set_library(load_settled(&path, ctx)?);
     e.core
         .library
         .as_mut()
@@ -383,5 +397,56 @@ fn a_root_located_again_under_a_new_name_is_followed_by_that_name() -> anyhow::R
         format!("root:{other}/trips/renamed/2024/day1")
     );
     assert_eq!(e.core.messages.line(), "Moved folder renamed into trips");
+    Ok(())
+}
+
+#[test]
+fn suspended_background_reads_do_not_queue_preview_reads() -> anyhow::Result<()> {
+    // Use unedited raster photos so Loupe takes its own preview path rather
+    // than handing off to Develop's RAW loader.
+    let (_d, mut e, _mine, _other) = editor_with_two_roots(&["2024/day1/a.jpg"], &["trips/c.jpg"])?;
+    e.core.library.as_mut().unwrap().suspend_background_reads();
+    for label in ["grid", "compare", "loupe"] {
+        match label {
+            "grid" => e.library_host().unwrap().show_grid(),
+            "compare" => e.library_host().unwrap().open_compare(),
+            "loupe" => e.library_host().unwrap().open_loupe(),
+            _ => unreachable!(),
+        }
+        // Snapshot after the view switch (closing Loupe calls `reset()`, which
+        // advances its invalidation ticket without spawning a read).
+        let tickets_before = e.library_host().unwrap().loupe_tickets_for_tests();
+        super::tests::frame(&mut e, Vec::new());
+        let library = e.core.library.as_ref().unwrap();
+        assert!(
+            library.cache.pending.is_empty(),
+            "preview worker should not open source files in {label} while suspended: {:?}",
+            library.cache.pending
+        );
+        assert!(
+            !library.screen.has_pending(),
+            "screen preview worker should not open source files in {label} while suspended"
+        );
+        assert_eq!(
+            e.library_host().unwrap().loupe_tickets_for_tests(),
+            tickets_before,
+            "loupe worker should not open source files in {label} while suspended"
+        );
+    }
+    let tickets_before_resume = e.library_host().unwrap().loupe_tickets_for_tests();
+    e.core.library.as_mut().unwrap().resume_background_reads();
+    // Loupe resumes requesting its own preview once reads are no longer suspended.
+    super::tests::frame(&mut e, Vec::new());
+    assert!(
+        e.library_host().unwrap().loupe_tickets_for_tests() > tickets_before_resume,
+        "loupe preview reads should resume once background reads are resumed"
+    );
+    e.library_host().unwrap().show_grid();
+    super::tests::frame(&mut e, Vec::new());
+    let library = e.core.library.as_ref().unwrap();
+    assert!(
+        !library.cache.pending.is_empty() || !library.cache.failed.is_empty(),
+        "grid preview reads should resume once background reads are resumed"
+    );
     Ok(())
 }

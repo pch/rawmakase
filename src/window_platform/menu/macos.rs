@@ -72,6 +72,7 @@ impl Menu {
                     (Action::OpenCatalog, "Open Catalog…"),
                     (Action::AddFolder, "Add Folder…"),
                     (Action::ImportPhotos, "Import Photos…"),
+                    (Action::FindMissingPhotos, "Find Missing Photos"),
                     (Action::Export, "Export…"),
                     (Action::Close, "Close Window"),
                 ],

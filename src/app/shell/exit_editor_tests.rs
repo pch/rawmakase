@@ -995,3 +995,28 @@ fn host_quit_api_close_anyway_and_restart_to_update() {
     assert_eq!(e2.poll_quit_decision(), None);
     assert_eq!(e2.on_close_requested(now), QuitDecision::Allow);
 }
+
+#[test]
+fn quitting_with_a_pending_copy_name_draft_saves_the_post_filter_selection() -> anyhow::Result<()> {
+    let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
+    let session = d.path().join("session.json");
+    e.core.session.set_file(Some(session.clone()));
+    e.core.module = Module::Library;
+    let copy_a = e.library_host().unwrap().create_virtual_copy(ids[0])?.value;
+    let copy_b = e.library_host().unwrap().create_virtual_copy(ids[0])?.value;
+    {
+        let mut library = e.library_host().unwrap();
+        library.session.rename_copy(copy_a, "keep alpha")?;
+        library.session.rename_copy(copy_b, "keep beta")?;
+        library.filters.query = "keep".into();
+        library.filter();
+        library.select(Some(copy_a));
+        library.select_all();
+        library.type_copy_name_for_tests(copy_a, "other");
+    }
+    e.exit_within(std::time::Duration::from_secs(5));
+    let saved: crate::app::preferences::session::Session =
+        serde_json::from_slice(&std::fs::read(&session)?)?;
+    assert_eq!(saved.selected_photo, Some(copy_b));
+    Ok(())
+}

@@ -41,6 +41,7 @@ fn open_menu(cell: Rect, remove_from: Option<&'static str>) -> Vec<Texts> {
                         remove_from,
                         ..Default::default()
                     },
+                    |_| None,
                 );
             },
         );
@@ -212,6 +213,7 @@ fn shoot_photo_menu(name: &str, editors: &[String], submenu: Option<&str>) {
                     editors,
                     ..Default::default()
                 },
+                |_| None,
             );
         });
     harness.run_steps(2);

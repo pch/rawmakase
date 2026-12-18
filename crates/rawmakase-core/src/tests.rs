@@ -1432,6 +1432,43 @@ mod export {
     }
 
     #[test]
+    fn adobe_default_keeps_hdr_off_on_hdr_rendered_photo() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context();
+        let raw = ctx.open(chart(), Cancel::NEVER).unwrap();
+        let mut hdr_recipe = raw.starting_recipe(&adobe()).unwrap().recipe;
+        hdr_recipe.set_hdr(true);
+        let settings = ExportSettings {
+            hdr: Some(HdrOutput::default()),
+            ..ExportSettings::default()
+        };
+        let hdr_tif = dir.path().join("hdr.tif");
+        raw.export(
+            &hdr_recipe,
+            &request(&hdr_tif, &settings, true),
+            Cancel::NEVER,
+            |_| {},
+        )
+        .unwrap();
+
+        let rendered = ctx.open(&hdr_tif, Cancel::NEVER).unwrap();
+        let started = rendered.starting_recipe(&adobe()).unwrap().recipe;
+        let baseline = rendered.adobe_default().unwrap();
+        assert!(
+            started.hdr(),
+            "new HDR rendered photo starts with HDR on under starting_recipe"
+        );
+        assert!(
+            !baseline.hdr(),
+            "adobe_default must keep HDR off for rendered files"
+        );
+        assert_eq!(
+            baseline.0.hdr.limit,
+            rawmakase_model::model::hdr::DEFAULT_LIMIT
+        );
+    }
+
+    #[test]
     fn exports_refuse_what_they_cannot_write() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = context();

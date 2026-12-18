@@ -458,7 +458,7 @@ pub fn scan(
     // Deepest first, so a parent left empty by its child goes too.
     plan.gone_folders
         .sort_by_key(|id| std::cmp::Reverse(super::depth(&inputs.folders[id].logical)));
-    // Each family acted on, as the snapshot had it.
+    // Each family acted on, sealed once the scan knows which photos it acts on.
     let acted = plan
         .moves
         .iter()
@@ -469,11 +469,9 @@ pub fn scan(
                 .flat_map(|c| c.options.iter().map(|m| m.photo)),
         )
         .chain(plan.missing.iter().map(|m| m.photo));
-    for id in acted {
-        if let (Some(master), Some(digest)) = (inputs.masters.get(&id), inputs.digests.get(&id)) {
-            plan.scanned.insert(id, (master.clone(), *digest));
-        }
-    }
+    let sealed = super::seal_acted(inputs, acted, cancel, stopped)?;
+    plan.scanned = sealed.scanned;
+    plan.families = sealed.families;
     Ok(plan)
 }
 

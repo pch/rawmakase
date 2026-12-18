@@ -25,7 +25,7 @@ pub(super) struct IndexAt {
 /// Bumped when the file's layout changes, or what [`parse`] makes an
 /// [`Identity`] of: a program embedding the library may pass the same build
 /// for every release.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct Index {

@@ -398,6 +398,7 @@ mod tests {
         // The level chosen is kept with the session, fitted or not: the next
         // launch opens at Fit, and a click on the photo zooms to it.
         editor.remember_zoom_level();
+        editor.core.session.flush();
         let saved: crate::app::preferences::session::Session =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(saved.zoom_level, Some(0.0625));
@@ -418,6 +419,7 @@ mod tests {
             let mut editor = Editor::with_context(&ctx, None, session, Some(file.clone()));
             assert_eq!(editor.view.zoom.level, read, "{saved:?}");
             editor.remember_zoom_level();
+            editor.core.session.flush();
             assert!(!file.exists(), "{saved:?} written again unchanged");
         }
     }

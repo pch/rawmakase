@@ -324,6 +324,7 @@ impl<C: Deref<Target = LibraryCore>, U: Deref<Target = LibraryUi>> LibraryHost<C
             self.core.cache.edits_pending,
             !self.core.cache.ahead.is_empty(),
             self.core.cache.stand_ins.len(),
+            self.core.availability.checking_progress(),
         );
     }
 

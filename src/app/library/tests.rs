@@ -277,6 +277,16 @@ fn a_folder_added_with_something_skipped_is_a_warning() -> Result<()> {
     Ok(())
 }
 
+fn settle_develop_load(editor: &mut crate::app::Editor) {
+    let ctx = editor.context.clone();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.document.loading() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.events(&ctx);
+    }
+    assert!(!editor.core.document.loading(), "the photo never settled");
+}
+
 #[test]
 fn develop_says_why_it_cannot_open_a_photo() -> Result<()> {
     let directory = tempfile::tempdir()?;
@@ -299,10 +309,15 @@ fn develop_says_why_it_cannot_open_a_photo() -> Result<()> {
     assert!(editor.core.module == Module::Develop);
     assert!(!editor.core.messages.has_entry_with("can't be opened"));
     assert_eq!(editor.core.document.catalog_photo, Some(photo.id));
-    // Back in the Library, the file goes offline.
+    settle_develop_load(&mut editor);
+    // Back in the Library, the file goes offline (even before availability
+    // rescans, opening an un-opened photo verifies off the UI thread and
+    // returns to the Library with the refusal).
+    editor.close_document();
     editor.core.module = Module::Library;
     std::fs::remove_file(folder.join("a.jpg"))?;
     editor.develop_catalog_photo(photo.id);
+    settle_develop_load(&mut editor);
     assert!(editor.core.module == Module::Library);
     assert!(
         editor
@@ -339,11 +354,12 @@ fn an_unsupported_jpeg_says_why_in_develop() -> Result<()> {
             .err()
             .expect("a CMYK file can't be opened");
     assert_eq!(Refusal::opening(&file, &error), Some(refusal));
-    // Develop says so in its dialog, and stays in the Library.
+    // Develop checks off the UI thread, reports the refusal, and stays in the Library.
     let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
     editor.set_library(library);
     editor.core.module = Module::Library;
     editor.develop_catalog_photo(photo.id);
+    settle_develop_load(&mut editor);
     assert!(editor.core.module == Module::Library);
     assert!(!editor.core.document.loading());
     assert!(
@@ -351,6 +367,49 @@ fn an_unsupported_jpeg_says_why_in_develop() -> Result<()> {
             .core
             .messages
             .has_entry("print.jpg can't be opened: RAWmakase can't edit CMYK images")
+    );
+    Ok(())
+}
+
+/// Selecting a non-RAW photo in Quick Develop must not run `raster::probe`
+/// synchronously on the UI thread: the first call returns `None` immediately
+/// and the background probe delivers the refusal and wakes the UI.
+#[test]
+fn shown_refusal_probes_non_raw_off_ui_thread() -> Result<()> {
+    use image::ImageEncoder;
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    let file = folder.join("print.jpg");
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(&file)?);
+    encoder.set_icc_profile(crate::app::worker::cmyk_profile())?;
+    encoder.write_image(&[10; 8 * 8 * 3], 8, 8, image::ExtendedColorType::Rgb8)?;
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx)?;
+    library.wait_for_availability();
+    let photo = library.session.photos()[0].clone();
+    assert_eq!(
+        library.shown_refusal(&photo),
+        None,
+        "shown_refusal must not synchronously probe a non-RAW on the UI thread"
+    );
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut refusal = None;
+    while std::time::Instant::now() < until {
+        if let Some(found) = library.shown_refusal(&photo) {
+            refusal = Some(found);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(
+        refusal,
+        Some(Refusal::Unsupported {
+            format: "JPG".into(),
+            reason: "CMYK".into(),
+        })
     );
     Ok(())
 }
@@ -468,11 +527,14 @@ fn develop_steps_past_a_photo_it_cannot_edit() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let (mut editor, [a, _, c]) = editor_with_a_cmyk_jpeg_between(directory.path())?;
     editor.develop_catalog_photo(a);
+    settle_develop_load(&mut editor);
     assert_eq!(editor.core.document.catalog_photo, Some(a));
     editor.navigate(1);
+    settle_develop_load(&mut editor);
     assert!(editor.core.module == Module::Develop);
     assert_eq!(editor.core.document.catalog_photo, Some(c));
     assert!(!editor.core.messages.has_entry_with("can't be opened"));
+    // Now that the CMYK photo's refusal is cached, stepping back skips it immediately.
     editor.navigate(-1);
     assert_eq!(editor.core.document.catalog_photo, Some(a));
     assert!(!editor.core.messages.has_entry_with("can't be opened"));
@@ -487,7 +549,9 @@ fn develop_says_why_when_only_photos_it_cannot_edit_follow() -> Result<()> {
     let (mut editor, [a, b, c]) = editor_with_a_cmyk_jpeg_between(directory.path())?;
     std::fs::remove_file(directory.path().join("photos/c.jpg"))?;
     editor.develop_catalog_photo(a);
+    settle_develop_load(&mut editor);
     editor.navigate(1);
+    settle_develop_load(&mut editor);
     assert_eq!(editor.core.document.catalog_photo, Some(a));
     assert!(
         editor
@@ -605,7 +669,7 @@ fn photo_cells_preserve_texture_proportions_at_different_grid_widths() {
                     editors: std::sync::Arc::from(Vec::new()),
                     filter_badge: None,
                 };
-                let _ = photo_cell(ui, &photo, Some(&texture), shown, width);
+                let _ = photo_cell(ui, &photo, Some(&texture), shown, width, |_| None);
             });
             let mesh = output
                 .shapes
@@ -652,6 +716,8 @@ fn metadata_edits_persist_toggle_and_advance_through_filtered_photos() -> Result
     assert_eq!(library.photo(ids[0]).unwrap().label, "Client approved");
     assert!(library.labels().contains(&"Client approved".into()));
     library.edit_metadata(ids[0], Edit::ToggleLabel("Red".into()), false)?;
+    // Cached labels drop the custom label once no photo carries it.
+    assert!(!library.labels().contains(&"Client approved".into()));
     library.edit_metadata(ids[0], Edit::ToggleLabel("Red".into()), false)?;
     assert_eq!(library.photo(ids[0]).unwrap().label, "");
     library.filters.flags = [0].into();
@@ -1018,6 +1084,408 @@ fn batched_availability_distinguishes_files_directories_and_missing_paths() -> R
         thumbnails::available_paths(&rows),
         HashSet::from([photos.join("present.ARW").canonicalize()?])
     );
+    Ok(())
+}
+#[test]
+fn volumes_checked_mid_initial_scan_defers_recheck_unless_photos_land_offline() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let present = photos.join("a.ARW");
+    std::fs::write(&present, b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    let mut catalog = Catalog::create(&path)?;
+    catalog.add_folder(&photos)?;
+    drop(catalog);
+
+    let mut library = Library::load(&path, egui::Context::default())?;
+    let photo_path = library.session.photos()[0].path.clone();
+
+    // Case 1: initial scan is still running when the first volume survey answers,
+    // and all photos finish online -> no redundant second scan starts.
+    library
+        .availability
+        .queue_result_for_tests(HashSet::from([photo_path.clone()]));
+    let mut online = HashMap::new();
+    online.insert(
+        crate::platform::volume::Volume {
+            name: "NAS".into(),
+            mount: Some(PathBuf::from("/Volumes/NAS")),
+            id: None,
+        },
+        (true, None),
+    );
+    library.volumes_checked(&online);
+    assert!(library.availability.checking());
+    library.wait_for_availability();
+    assert!(
+        !library.availability.checking(),
+        "when all photos finished online, volumes_checked must not start a duplicate scan"
+    );
+    assert!(library.is_available(&photo_path));
+
+    // Case 2: initial scan misses a photo (as when a drive mounted mid-scan) ->
+    // `availability_known` triggers one follow-up scan that finds it online.
+    library.attached = None;
+    library.availability.queue_result_for_tests(HashSet::new());
+    library.volumes_checked(&online);
+    library.wait_for_availability();
+    assert!(
+        library.availability.checking(),
+        "an offline photo after a mid-scan volume answer must trigger one recheck"
+    );
+    library.wait_for_availability();
+    assert!(!library.availability.checking());
+    assert!(library.is_available(&photo_path));
+
+    // Case 3: initial scan disconnects without a result -> `availability_known`
+    // triggers one follow-up scan rather than treating the optimistic fallback
+    // as a verified all-online result.
+    library.attached = None;
+    library.availability.queue_disconnected_for_tests();
+    library.volumes_checked(&online);
+    library.wait_for_availability();
+    assert!(
+        library.availability.checking(),
+        "a disconnected scan after a mid-scan volume answer must trigger one recheck"
+    );
+    library.wait_for_availability();
+    assert!(!library.availability.checking());
+    assert!(library.is_available(&photo_path));
+
+    // Case 4: initial scan disconnects *before* the first volume survey answers ->
+    // `volumes_checked` still triggers one follow-up scan instead of trusting
+    // the optimistic fallback.
+    library.attached = None;
+    library.availability.queue_disconnected_for_tests();
+    library.wait_for_availability();
+    assert!(!library.availability.checking());
+    library.volumes_checked(&online);
+    assert!(
+        library.availability.checking(),
+        "first volume survey after a disconnected scan must trigger one recheck"
+    );
+    library.wait_for_availability();
+    assert!(!library.availability.checking());
+    assert!(library.is_available(&photo_path));
+    Ok(())
+}
+#[test]
+fn relink_reports_failure_when_availability_scan_disconnects() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let present = photos.join("a.ARW");
+    std::fs::write(&present, b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    let mut catalog = Catalog::create(&path)?;
+    catalog.add_folder(&photos)?;
+    drop(catalog);
+
+    let opened =
+        crate::catalog_session::CatalogSession::open(&crate::catalog::CatalogLocation::File(path))?;
+    let mut ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+    ready.relinked = true;
+    let mut library = crate::app::library::LibraryCore::from_ready(
+        ready,
+        crate::app::shell::host::noop_wake(),
+        &Default::default(),
+    );
+    library.availability.queue_disconnected_for_tests();
+    library.wait_for_availability();
+    let line = library.messages.line();
+    assert!(
+        line.contains("failed"),
+        "relink must report scan failure rather than optimistic fallback count: {line}"
+    );
+    assert!(
+        !line.contains("1 of 1"),
+        "optimistic fallback must not be presented as a verified relink count: {line}"
+    );
+    Ok(())
+}
+#[test]
+fn find_missing_photos_switches_to_offline_and_reports_results() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    let sub_a = photos.join("a");
+    let sub_b = photos.join("b");
+    std::fs::create_dir_all(&sub_a)?;
+    std::fs::create_dir_all(&sub_b)?;
+    let a = sub_a.join("a.ARW");
+    let b = sub_b.join("b.ARW");
+    std::fs::write(&a, b"raw")?;
+    std::fs::write(&b, b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+    let mut library = Library::load(&path, egui::Context::default())?;
+    library.wait_for_availability();
+
+    // Remove `b` while scoped to folder `a` and on People view: Find Missing
+    // Photos checks all folders, leaves People view for Grid, switches to
+    // Offline Photographs, and reports the missing count.
+    let root_id = library.session.roots()[0].0;
+    library.click_folder_for_tests(&format!("root:{root_id}/a"));
+    library.view = super::core::View::People;
+    std::fs::remove_file(&b)?;
+    library.find_missing_photos();
+    assert!(library.availability.is_full_check_running());
+    library.wait_for_availability();
+    assert!(!library.availability.is_full_check_running());
+    assert_eq!(library.view, super::core::View::Grid);
+    assert!(library.filters.only_missing);
+    assert!(library.filters.folder_scope.is_none());
+    assert_eq!(library.visible.len(), 1);
+    assert!(
+        library.messages.line().contains("1 missing photo found"),
+        "{}",
+        library.messages.line()
+    );
+
+    // Restoring `b` and running Find Missing Photos while still on Offline
+    // Photographs clears `only_missing` so the user is not stuck on an empty
+    // hidden view, and reports no missing photos.
+    std::fs::write(&b, b"raw")?;
+    library.find_missing_photos();
+    library.wait_for_availability();
+    assert!(!library.filters.only_missing);
+    assert_eq!(library.visible.len(), 2);
+    assert_eq!(library.messages.line(), "No missing photos found.");
+
+    // A disconnected Find Missing Photos scan warns instead of claiming 0 missing.
+    library.find_missing_photos();
+    library.availability.queue_disconnected_for_tests();
+    library.wait_for_availability();
+    assert!(
+        library.messages.line().contains("failed"),
+        "{}",
+        library.messages.line()
+    );
+    Ok(())
+}
+#[test]
+fn found_preserves_active_find_missing_full_scan_and_other_offline_folders() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    let sub_a = photos.join("a");
+    let sub_b = photos.join("b");
+    std::fs::create_dir_all(&sub_a)?;
+    std::fs::create_dir_all(&sub_b)?;
+    let a = sub_a.join("a.ARW");
+    let b = sub_b.join("b.ARW");
+    std::fs::write(&a, b"raw")?;
+    std::fs::write(&b, b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+    let mut library = Library::load(&path, egui::Context::default())?;
+    library.wait_for_availability();
+    let stored_a = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "a.ARW")
+        .unwrap()
+        .path
+        .clone();
+    let stored_b = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "b.ARW")
+        .unwrap()
+        .path
+        .clone();
+
+    // Mark both offline, then restore `a` while leaving `b` missing.
+    std::fs::remove_file(&a)?;
+    std::fs::remove_file(&b)?;
+    library.check_files();
+    library.wait_for_availability();
+    assert!(!library.is_available(&stored_a));
+    assert!(!library.is_available(&stored_b));
+
+    // Case 1: `found(&stored_a)` while idle must mark `a` online immediately
+    // and re-verify `a`'s folder incrementally without flickering `b` online.
+    std::fs::write(&a, b"raw")?;
+    library.found(&stored_a);
+    assert!(library.is_available(&stored_a));
+    assert!(
+        !library.is_available(&stored_b),
+        "found() on folder a must not flicker confirmed-offline folder b online"
+    );
+    library.wait_for_availability();
+    assert!(library.is_available(&stored_a));
+    assert!(!library.is_available(&stored_b));
+
+    // Case 2: `found(&stored_b)` during an active Find Missing Photos full scan
+    // must keep the scan Full (never downgrade to Lazy) and report 0 missing.
+    std::fs::write(&b, b"raw")?;
+    library.find_missing_photos();
+    assert!(library.availability.is_full_check_running());
+    library.found(&stored_b);
+    assert!(
+        library.availability.is_full_check_running(),
+        "found() during Find Missing Photos must preserve a Full scan"
+    );
+    library.wait_for_availability();
+    assert!(library.is_available(&stored_b));
+    assert_eq!(library.messages.line(), "No missing photos found.");
+    Ok(())
+}
+#[test]
+fn check_files_preserves_full_scan_while_relink_report_is_pending() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    std::fs::write(photos.join("a.ARW"), b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+
+    let opened =
+        crate::catalog_session::CatalogSession::open(&crate::catalog::CatalogLocation::File(path))?;
+    let mut ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+    ready.relinked = true;
+    let mut library = crate::app::library::LibraryCore::from_ready(
+        ready,
+        crate::app::shell::host::noop_wake(),
+        &Default::default(),
+    );
+    assert!(library.availability.is_full_check_running());
+    // A concurrent reload (`check_files`) while the relink report is still
+    // pending must keep running a Full scan rather than downgrading to Lazy.
+    library.check_files();
+    assert!(
+        library.availability.is_full_check_running(),
+        "check_files must keep a Full scan while report_relink_availability is pending"
+    );
+    library.wait_for_availability();
+    assert!(
+        library
+            .messages
+            .line()
+            .contains("1 of 1 photos are available")
+    );
+    Ok(())
+}
+#[test]
+fn check_files_and_same_catalog_reload_preserve_active_find_missing_photos() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let file = photos.join("a.ARW");
+    std::fs::write(&file, b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+
+    let ctx = egui::Context::default();
+    let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
+    let open = |editor: &crate::app::Editor| -> Result<Box<crate::app::library::LibraryCore>> {
+        let opened = crate::catalog_session::CatalogSession::open(
+            &crate::catalog::CatalogLocation::File(path.clone()),
+        )?;
+        Ok(editor
+            .install_ready_catalog_deferred(crate::app::catalog::types::ReadyCatalog::new(opened)))
+    };
+
+    let initial = open(&editor)?;
+    editor.catalog_ready(Ok(initial));
+    editor
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .wait_for_availability();
+
+    // Start Find Missing Photos, then trigger `check_files()` mid-scan: must
+    // preserve Full scan and still emit the missing-photo report.
+    std::fs::remove_file(&file)?;
+    editor.find_missing_photos();
+    {
+        let lib = editor.core.library.as_mut().unwrap();
+        assert!(lib.availability.is_full_check_running());
+        lib.check_files();
+        assert!(lib.availability.is_full_check_running());
+    }
+
+    // Same-catalog replacement while Find Missing Photos is still running must
+    // carry the pending manual check onto the replacement LibraryCore.
+    let replacement = open(&editor)?;
+    editor.catalog_ready(Ok(replacement));
+    let lib = editor.core.library.as_mut().unwrap();
+    assert!(lib.availability.is_full_check_running());
+    lib.wait_for_availability();
+    assert!(lib.filters.only_missing);
+    assert!(
+        lib.messages.line().contains("1 missing photo found"),
+        "{}",
+        lib.messages.line()
+    );
+    Ok(())
+}
+#[test]
+fn volumes_checked_rechecks_when_attached_volume_detaches() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    std::fs::write(photos.join("a.ARW"), b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+    let mut library = Library::load(&path, egui::Context::default())?;
+    library.wait_for_availability();
+
+    let nas = crate::platform::volume::Volume {
+        name: "NAS".into(),
+        mount: Some(PathBuf::from("/Volumes/NAS")),
+        id: None,
+    };
+    let mut online = HashMap::from([(nas.clone(), (true, None))]);
+    library.volumes_checked(&online);
+    assert!(!library.availability.checking());
+
+    // Volume detaches: must trigger one availability recheck.
+    online.insert(nas, (false, None));
+    library.volumes_checked(&online);
+    assert!(
+        library.availability.checking(),
+        "detaching a previously mounted volume must recheck availability"
+    );
+    library.wait_for_availability();
+    // Repeated poll while still detached must not loop.
+    library.volumes_checked(&online);
+    assert!(!library.availability.checking());
+    Ok(())
+}
+#[test]
+fn deferred_catalog_startup_waits_for_restore_source_and_caps_initial_priority() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    for i in 0..24 {
+        let folder = photos.join(format!("f{i:02}"));
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("img.ARW"), b"raw")?;
+    }
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+
+    let ctx = egui::Context::default();
+    let editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
+    let opened =
+        crate::catalog_session::CatalogSession::open(&crate::catalog::CatalogLocation::File(path))?;
+    let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+    let mut library = editor.install_ready_catalog_deferred(ready);
+    assert!(
+        !library.availability.checking(),
+        "deferred startup must not launch availability-scan before restore_source"
+    );
+    let root_id = library.session.roots()[0].0;
+    library.restore_source(&format!("root:{root_id}/f23"), None);
+    assert_eq!(library.visible.len(), 1);
+    assert!(!library.availability.checking());
+    library.start_initial_availability();
+    assert!(library.availability.checking());
+    library.wait_for_availability();
+    assert!(!library.availability.checking());
+    assert_eq!(library.available_count(), 24);
     Ok(())
 }
 #[test]

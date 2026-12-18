@@ -1,121 +1,93 @@
 //! A photo family's digest: what the catalog holds for a master and its
 //! virtual copies, of their faces only what the user decided. Synchronize
-//! takes it in the snapshot its scan works from and checks it again as it
-//! applies, so a family changed meanwhile (by another computer or an older
-//! release, which bump no generation) is left alone. File operations split it
-//! in two: where the family is ([`placement`]) and what the user made of it
-//! ([`user_state`]).
+//! seals each acted-on family's digest once the scan knows which photos it
+//! acts on, and checks it again as it applies, so a family changed meanwhile
+//! (by another computer or an older release, which bump no generation) is
+//! left alone. File operations split it in two: where the family is
+//! ([`placement`]) and what the user made of it ([`user_state`]).
 use super::super::PhotoId;
 use super::super::db::{Reads, Row, Sql, sql};
 use super::super::value::{FromRow, ValueRef};
 use anyhow::Result;
 use sha2::{Digest as _, Sha256};
-use std::collections::HashMap;
 
-/// Every table holding rows of a photo, with the statements that read one
-/// photo's rows and every row keyed by its photo, written out whole so the
-/// portable-SQL check reads them.
+/// Every table holding rows of a photo, with the statement that reads one
+/// photo's rows, written out whole so the portable-SQL check reads it.
 /// `family_tables_cover_the_schema` checks it against `schema.sql`.
-pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 23] = [
+pub(super) const PHOTO_TABLES: [(&str, Sql); 23] = [
     (
         "photo_keywords",
         sql!("SELECT * FROM photo_keywords WHERE photo=?"),
-        sql!("SELECT photo, * FROM photo_keywords"),
     ),
     (
         "collection_photos",
         sql!("SELECT * FROM collection_photos WHERE photo=?"),
-        sql!("SELECT photo, * FROM collection_photos"),
     ),
     (
         "lightroom_history",
         sql!("SELECT * FROM lightroom_history WHERE photo=?"),
-        sql!("SELECT photo, * FROM lightroom_history"),
     ),
     (
         "local_edits",
         sql!("SELECT * FROM local_edits WHERE photo=?"),
-        sql!("SELECT photo, * FROM local_edits"),
     ),
     (
         "develop_history",
         sql!("SELECT * FROM develop_history WHERE photo=?"),
-        sql!("SELECT photo, * FROM develop_history"),
     ),
     (
         "develop_snapshots",
         sql!("SELECT * FROM develop_snapshots WHERE photo=?"),
-        sql!("SELECT photo, * FROM develop_snapshots"),
     ),
-    (
-        "photo_info",
-        sql!("SELECT * FROM photo_info WHERE photo=?"),
-        sql!("SELECT photo, * FROM photo_info"),
-    ),
+    ("photo_info", sql!("SELECT * FROM photo_info WHERE photo=?")),
     (
         "photo_checksums",
         sql!("SELECT * FROM photo_checksums WHERE photo=?"),
-        sql!("SELECT photo, * FROM photo_checksums"),
     ),
     (
         "editable_previews",
         sql!("SELECT * FROM editable_previews WHERE photo=?"),
-        sql!("SELECT photo, * FROM editable_previews"),
     ),
     (
         "photo_sequences",
         sql!("SELECT * FROM photo_sequences WHERE photo=?"),
-        sql!("SELECT photo, * FROM photo_sequences"),
     ),
     (
         "photo_import_facts",
         sql!("SELECT * FROM photo_import_facts WHERE photo=?"),
-        sql!("SELECT photo, * FROM photo_import_facts"),
     ),
     (
         "photo_fields",
         sql!("SELECT * FROM photo_fields WHERE photo=?"),
-        sql!("SELECT photo, * FROM photo_fields"),
     ),
-    (
-        "photo_text",
-        sql!("SELECT * FROM photo_text WHERE photo=?"),
-        sql!("SELECT photo, * FROM photo_text"),
-    ),
+    ("photo_text", sql!("SELECT * FROM photo_text WHERE photo=?")),
     (
         "photo_creators",
         sql!("SELECT * FROM photo_creators WHERE photo=?"),
-        sql!("SELECT photo, * FROM photo_creators"),
     ),
     (
         "photo_capture",
         sql!("SELECT * FROM photo_capture WHERE photo=?"),
-        sql!("SELECT photo, * FROM photo_capture"),
     ),
     (
         "photo_location",
         sql!("SELECT * FROM photo_location WHERE photo=?"),
-        sql!("SELECT photo, * FROM photo_location"),
     ),
     (
         "photo_imports",
         sql!("SELECT * FROM photo_imports WHERE photo=?"),
-        sql!("SELECT photo, * FROM photo_imports"),
     ),
     (
         "stack_photos",
         sql!("SELECT * FROM stack_photos WHERE photo=?"),
-        sql!("SELECT photo, * FROM stack_photos"),
     ),
     (
         "photo_uuids",
         sql!("SELECT * FROM photo_uuids WHERE photo=?"),
-        sql!("SELECT photo, * FROM photo_uuids"),
     ),
     (
         "photo_notes",
         sql!("SELECT * FROM photo_notes WHERE photo=?"),
-        sql!("SELECT photo, * FROM photo_notes"),
     ),
     // Only what the user decided about the photo's faces: a face confirmed as
     // someone, a region's name dismissed (an empty name) and each person a face
@@ -142,23 +114,11 @@ pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 23] = [
              LEFT JOIN face_rejections r ON r.face=f.id
              WHERE f.photo=? AND (f.state='confirmed' OR f.name='' OR r.face IS NOT NULL)"
         ),
-        sql!(
-            "SELECT f.photo, CASE WHEN f.state='confirmed' THEN f.person END,
-                    CASE WHEN f.state='confirmed' THEN 1 ELSE 0 END, f.name, r.person
-             FROM faces f
-             LEFT JOIN face_rejections r ON r.face=f.id
-             WHERE f.state='confirmed' OR f.name='' OR r.face IS NOT NULL"
-        ),
     ),
-    (
-        "face_scans",
-        sql!("SELECT * FROM face_scans WHERE photo=?"),
-        sql!("SELECT photo, * FROM face_scans"),
-    ),
+    ("face_scans", sql!("SELECT * FROM face_scans WHERE photo=?")),
     (
         "face_keywords",
         sql!("SELECT * FROM face_keywords WHERE photo=?"),
-        sql!("SELECT photo, * FROM face_keywords"),
     ),
 ];
 
@@ -210,20 +170,6 @@ struct Encoded(Vec<u8>);
 impl FromRow for Encoded {
     fn from_row(row: &Row<'_>) -> Result<Self> {
         Ok(Self(encode(row, 0)?))
-    }
-}
-/// A row after its photo, which leads it.
-struct Keyed(PhotoId, Vec<u8>);
-impl FromRow for Keyed {
-    fn from_row(row: &Row<'_>) -> Result<Self> {
-        Ok(Self(row.get(0)?, encode(row, 1)?))
-    }
-}
-/// A photo's row after its id and master.
-struct PhotoRow(PhotoId, Option<PhotoId>, Vec<u8>);
-impl FromRow for PhotoRow {
-    fn from_row(row: &Row<'_>) -> Result<Self> {
-        Ok(Self(row.get(0)?, row.get(1)?, encode(row, 2)?))
     }
 }
 
@@ -322,7 +268,7 @@ pub(in crate::catalog) fn has_user_rows(
     id: PhotoId,
     except: &[&str],
 ) -> Result<bool> {
-    for (name, one, _) in &PHOTO_TABLES {
+    for (name, one) in &PHOTO_TABLES {
         if BACKGROUND_TABLES.contains(name) || *name == FILLED_IN_ON_OPEN || except.contains(name) {
             continue;
         }
@@ -419,7 +365,7 @@ pub(in crate::catalog) fn user_state(
             photo: photo.into_iter().flat_map(|r| r.0).collect(),
             tables: Vec::new(),
         };
-        for (name, one, _) in &PHOTO_TABLES {
+        for (name, one) in &PHOTO_TABLES {
             if BACKGROUND_TABLES.contains(name) || *name == FILLED_IN_ON_OPEN {
                 rows.tables.push(Vec::new());
                 continue;
@@ -430,6 +376,22 @@ pub(in crate::catalog) fn user_state(
         hashes.push((id, rows.hash()));
     }
     Ok(Some(combine(hashes)))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Every master photo whose family digest was computed on this thread,
+    /// so tests can verify scans digest only acted-on families.
+    static FAMILY_DIGESTS: std::cell::RefCell<Vec<PhotoId>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
+/// Takes the master photos whose family digests were computed on this thread
+/// since the last call.
+#[cfg(test)]
+pub(super) fn take_family_digests() -> Vec<PhotoId> {
+    FAMILY_DIGESTS.with(|digests| std::mem::take(&mut *digests.borrow_mut()))
 }
 
 /// The digest of the family of `master` as `db` has it now: its photos (the
@@ -445,6 +407,8 @@ pub(in crate::catalog) fn family(db: &impl Reads, master: PhotoId) -> Result<Opt
     if !members.contains(&master) {
         return Ok(None);
     }
+    #[cfg(test)]
+    FAMILY_DIGESTS.with(|digests| digests.borrow_mut().push(master));
     let mut hashes = Vec::new();
     for id in members {
         let photo: Vec<Encoded> = db.read(sql!("SELECT * FROM photos WHERE id=?"), &[&id])?;
@@ -452,7 +416,7 @@ pub(in crate::catalog) fn family(db: &impl Reads, master: PhotoId) -> Result<Opt
             photo: photo.into_iter().flat_map(|r| r.0).collect(),
             tables: Vec::new(),
         };
-        for (name, one, _) in &PHOTO_TABLES {
+        for (name, one) in &PHOTO_TABLES {
             if *name == SCAN_BOOKKEEPING {
                 rows.tables.push(Vec::new());
                 continue;
@@ -463,46 +427,4 @@ pub(in crate::catalog) fn family(db: &impl Reads, master: PhotoId) -> Result<Opt
         hashes.push((id, rows.hash()));
     }
     Ok(Some(combine(hashes)))
-}
-
-/// Every family's digest, by master, as `db` has them: what [`family`]
-/// gives each, read a table at a time.
-pub(super) fn every_family(db: &impl Reads) -> Result<HashMap<PhotoId, FamilyDigest>> {
-    let photos: Vec<PhotoRow> = db.read(sql!("SELECT id, master_id, * FROM photos"), &[])?;
-    let mut rows: HashMap<PhotoId, PhotoRows> = HashMap::new();
-    let mut master_of: HashMap<PhotoId, PhotoId> = HashMap::new();
-    for PhotoRow(id, master, photo) in photos {
-        master_of.insert(id, master.unwrap_or(id));
-        rows.insert(
-            id,
-            PhotoRows {
-                photo,
-                tables: vec![Vec::new(); PHOTO_TABLES.len()],
-            },
-        );
-    }
-    for (i, (name, _, all)) in PHOTO_TABLES.iter().enumerate() {
-        if *name == SCAN_BOOKKEEPING {
-            continue;
-        }
-        let found: Vec<Keyed> = db.read(*all, &[])?;
-        for Keyed(photo, row) in found {
-            if let Some(r) = rows.get_mut(&photo) {
-                r.tables[i].push(row);
-            }
-        }
-    }
-    let mut families: HashMap<PhotoId, Vec<(PhotoId, [u8; 32])>> = HashMap::new();
-    for (id, photo) in rows {
-        families
-            .entry(master_of[&id])
-            .or_default()
-            .push((id, photo.hash()));
-    }
-    Ok(families
-        .into_iter()
-        // A copy whose master is gone has no family of its own.
-        .filter(|(master, members)| members.iter().any(|(id, _)| id == master))
-        .map(|(master, members)| (master, combine(members)))
-        .collect())
 }

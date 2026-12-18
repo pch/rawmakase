@@ -10,13 +10,14 @@ use crate::catalog::preview_cache::{PreviewCache, Previews, Stamp, StoreOutcome}
 use rawmakase_cancel::Cancel;
 use rawmakase_decode::ai::cache::AiCache;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
+    time::Duration,
 };
 
 pub enum EditJob {
@@ -117,20 +118,44 @@ type Fingerprint = fn(&crate::camera_profiles::ProfileLibrary) -> String;
 /// closes the worker, as [`EditQueue::close`] does.
 pub struct EditQueue(Arc<Shared>);
 /// The queue's state, which the UI, the worker and its renders share.
+///
+/// Lock order: always acquire `state` before `wanted`.
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
+    wanted: Wanted,
 }
 #[derive(Default)]
 struct State {
     /// Jobs not started, oldest first.
     jobs: Vec<Queued>,
     pace: Pace,
+    /// Embedded thumbnails are still queued on the thumbnail workers: hold off
+    /// starting Library edited-preview renders (still serving cache hits) so
+    /// the grid fills with embedded previews first.
+    thumbs_pending: bool,
+    /// When visible embedded thumbnails last showed progress (or started
+    /// pending); if no thumbnail finishes for [`THUMB_STALL_TIMEOUT`] (e.g.
+    /// every thumbnail worker is blocked on a stalled share), visible edited
+    /// renders resume instead of waiting indefinitely.
+    thumbs_pending_since: Option<std::time::Instant>,
     closed: bool,
     /// Renders under way.
     running: Vec<Running>,
     next_slot: u64,
+    /// Epoch incremented whenever mount hints are refreshed so stale per-job
+    /// locality and in-flight probes from an earlier epoch are ignored.
+    locality_gen: u64,
+    /// Mount/prefix locality results cached for `locality_gen`, populated by
+    /// detached `edit-locality` probe threads.
+    locality_known: HashMap<PathBuf, bool>,
+    /// Active probe generations per mount/prefix key on detached
+    /// `edit-locality` threads (bounded per key by [`MAX_PROBES_PER_KEY`]).
+    probing_locality: HashMap<PathBuf, Vec<u64>>,
+    /// Total detached `edit-locality` probe threads currently outstanding
+    /// across all generations, bounded by [`MAX_LOCALITY_PROBES`].
+    active_probes: usize,
     /// Where AI Denoise's results are, which an edit with it renders from once
     /// finished; none until the app sets it.
     ai: Option<AiCache>,
@@ -145,11 +170,21 @@ struct Queued {
     /// Asked ahead for a list no longer shown: answered without a render
     /// unless its photo is shown.
     dropped: bool,
+    /// Per-job mount locality tagged with the `locality_gen` it was recorded
+    /// under (`None` until classified or once `locality_gen` advances).
+    local: Option<(u64, bool)>,
 }
 struct Running {
     slot: u64,
+    id: PhotoId,
     /// On the full pace's threads, so given up when the pace drops.
     full: bool,
+    /// Requested as an `ahead` job; cancelled when visible embedded thumbnails
+    /// are pending and `id` is currently off-screen.
+    ahead: bool,
+    /// Rendering from a non-local (network/FUSE) volume, counted against
+    /// [`REMOTE_RENDERS`].
+    remote: bool,
     cancel: Arc<AtomicBool>,
     /// The file rendered: another render of it waits for this one.
     path: PathBuf,
@@ -187,9 +222,54 @@ impl EditQueue {
             job,
             missed: false,
             dropped: false,
+            local: None,
         });
         self.0.changed.notify_all();
         Ok(())
+    }
+    fn cancel_offscreen_ahead_locked(state: &State, wanted: &Wanted) {
+        let wanted = wanted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for running in state
+            .running
+            .iter()
+            .filter(|r| r.ahead && !wanted.contains(&r.id))
+        {
+            running.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+    /// Tells the worker whether embedded thumbnails are pending for visible
+    /// photos. While `pending` (and making progress within
+    /// [`THUMB_STALL_TIMEOUT`]), new Library edited-preview renders wait while
+    /// cache hits and Develop's own edits still run. Ahead-render cancellation
+    /// is triggered separately via [`Self::cancel_offscreen_ahead`] once a
+    /// viewport pass commits complete visibility.
+    pub(crate) fn set_thumbnails_pending(&self, pending: bool) {
+        let mut state = self.0.lock();
+        if state.thumbs_pending == pending {
+            return;
+        }
+        state.thumbs_pending = pending;
+        state.thumbs_pending_since = pending.then(std::time::Instant::now);
+        self.0.changed.notify_all();
+    }
+    /// Records that a thumbnail worker delivered a result so the stall timer
+    /// resets while embedded thumbnails are actively draining.
+    pub(crate) fn note_thumbnail_progress(&self) {
+        let mut state = self.0.lock();
+        if state.thumbs_pending {
+            state.thumbs_pending_since = Some(std::time::Instant::now());
+        }
+    }
+    /// Rechecks in-flight `ahead` renders after committed visibility changes so
+    /// an ahead render that scrolled off-screen while thumbnail pressure is
+    /// active is cancelled promptly.
+    pub(crate) fn cancel_offscreen_ahead(&self) {
+        let state = self.0.lock();
+        if state.thumbs_pending {
+            Self::cancel_offscreen_ahead_locked(&state, &self.0.wanted);
+        }
     }
     /// From now on renders at `pace`; dropping to [`Pace::Background`] gives up
     /// the renders under way at full pace (answered `Skipped`) and the photos
@@ -291,6 +371,27 @@ pub fn full_threads() -> usize {
 /// data and a half-size image, so a computer with many cores spends the rest
 /// on each render's parallel stages rather than on more renders at once.
 const FULL_RENDERS: usize = 4;
+/// The most edited-preview renders running at once for files on a non-local
+/// (network/FUSE) mount. Running one at a time on the two-thread background
+/// pool avoids saturating CPU and SMB connections while visible thumbnails and
+/// directory scans run alongside.
+const REMOTE_RENDERS: usize = 1;
+/// Maximum detached `edit-locality` probe threads allowed in flight across all
+/// generations so stalled mounts cannot accumulate unbounded OS threads.
+const MAX_LOCALITY_PROBES: usize = 16;
+/// Maximum concurrent detached probes for the same mount key across refreshes:
+/// allows one retry in a new epoch (e.g. if a stalled share was replaced at the
+/// same path) without letting a single hung mount exhaust [`MAX_LOCALITY_PROBES`].
+const MAX_PROBES_PER_KEY: usize = 2;
+/// Maximum time visible Library edited-preview renders wait while embedded
+/// thumbnails make zero progress (e.g. every thumbnail worker is blocked on a
+/// stalled share from an earlier folder). Active thumbnail deliveries reset
+/// this window so draining thumbnails keep full priority.
+const THUMB_STALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// How often the long-lived edited-preview worker refreshes its mount-locality
+/// cache so shares mounted or unmounted mid-session are picked up without
+/// probing on every photo.
+const LOCALITY_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 /// Memory per render side by side at full pace. With 46-102 MP RAWs, four at
 /// once peaked at 4.7-5.25 GB, against 2.9 GB for the largest alone and 3.2-3.7
 /// GB for one at a time: an 8 GB computer renders two at once, 16 GB or more
@@ -321,6 +422,21 @@ enum Step {
     /// Answer without rendering: the photo is out of view, or was asked for
     /// ahead and the pace dropped.
     Skip(PhotoId, u64),
+    /// Off-screen ahead job on a non-local mount: skipped without touching the
+    /// network, to be rendered once shown.
+    Kept(PhotoId, u64),
+    /// Reload mount hints outside the queue lock once
+    /// [`LOCALITY_REFRESH_INTERVAL`] has elapsed, bumping `locality_gen` so
+    /// cached mount and per-job locality expire.
+    RefreshLocality,
+    /// Probe the mount locality of `dir` off the edit scheduler thread on a
+    /// detached `edit-locality` thread, so a stalled share never blocks cache
+    /// lookups, conversions, stores, or local renders.
+    ProbeLocality {
+        dir: PathBuf,
+        target: crate::platform::volume::LocalityTarget,
+        generation: u64,
+    },
     /// Ask the cache, then render on a miss when `render` (a free slot).
     Look(usize, bool),
     Render(usize),
@@ -374,7 +490,48 @@ pub fn spawn_edited_with_profiles(
     render_ai: RenderWithAi,
     profiles: Fingerprint,
 ) -> Worker<EditQueue, EditResult> {
-    let shared = Arc::<Shared>::default();
+    spawn_edited_with_locality(
+        previews,
+        wanted,
+        wake,
+        render,
+        render_ai,
+        profiles,
+        |locality, dir| locality.target(dir),
+        |target, dir| target.probe(dir),
+        LOCALITY_REFRESH_INTERVAL,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn spawn_edited_with_locality<T, P>(
+    previews: Previews,
+    wanted: Wanted,
+    wake: Wake,
+    render: RenderEdited,
+    render_ai: RenderWithAi,
+    profiles: Fingerprint,
+    target_of: T,
+    probe: P,
+    refresh_interval: Duration,
+) -> Worker<EditQueue, EditResult>
+where
+    T: Fn(
+            &crate::platform::volume::LocalityCache,
+            &Path,
+        ) -> crate::platform::volume::LocalityTarget
+        + Send
+        + 'static,
+    P: Fn(&crate::platform::volume::LocalityTarget, &Path) -> (bool, bool)
+        + Send
+        + Sync
+        + Clone
+        + 'static,
+{
+    let shared = Arc::new(Shared {
+        state: Mutex::default(),
+        changed: Condvar::new(),
+        wanted: wanted.clone(),
+    });
     let (tx, result_rx) = mpsc::channel();
     let results = Results {
         tx,
@@ -394,11 +551,28 @@ pub fn spawn_edited_with_profiles(
             render,
             render_ai,
             profiles,
+            thumb_stall_timeout: THUMB_STALL_TIMEOUT,
         };
+        let mut locality = crate::platform::volume::LocalityCache::load();
         loop {
-            match next_step(&renders.results.shared, &renders.wanted, full_renders) {
+            match next_step(
+                &renders.results.shared,
+                &renders.wanted,
+                full_renders,
+                || locality.remaining_until_stale(refresh_interval),
+                |dir| target_of(&locality, dir),
+                |state, key| state.locality_known.get(key).copied(),
+                renders.thumb_stall_timeout,
+            ) {
                 Step::Exit => break,
                 Step::Skip(id, ticket) => renders.results.send(EditResult::Skipped(id, ticket)),
+                Step::Kept(id, ticket) => renders.results.send(EditResult::Kept(id, ticket)),
+                Step::RefreshLocality => renders.refresh_locality(&mut locality),
+                Step::ProbeLocality {
+                    dir,
+                    target,
+                    generation,
+                } => renders.probe_locality(dir, target, generation, probe.clone()),
                 Step::Store(path, family, tag, stamp, image) => {
                     renders.store(&path, &family, &tag, &stamp, &image)
                 }
@@ -440,6 +614,7 @@ struct Renders {
     render: RenderEdited,
     render_ai: RenderWithAi,
     profiles: Fingerprint,
+    thumb_stall_timeout: Duration,
 }
 /// The preview cache, held while it is read or written.
 fn cache(cache: &Mutex<Option<PreviewCache>>) -> std::sync::MutexGuard<'_, Option<PreviewCache>> {
@@ -469,6 +644,109 @@ impl Renders {
             Ok(Some(error)) => self.results.send(EditResult::CacheError(error)),
             Ok(None) => {}
             Err(_) => reopen(&self.cache, &self.previews),
+        }
+    }
+    /// Reloads mount hints outside `Shared::state` and advances `locality_gen`,
+    /// expiring cached mount locality and per-job locality without discarding
+    /// completed preview-cache misses.
+    fn refresh_locality(&self, locality: &mut crate::platform::volume::LocalityCache) {
+        *locality = crate::platform::volume::LocalityCache::load();
+        let mut state = self.results.shared.lock();
+        state.locality_gen = state.locality_gen.wrapping_add(1);
+        state.locality_known.clear();
+    }
+    /// Probes mount locality for `dir` on a detached `edit-locality` thread so
+    /// a stalled network `statfs` never stalls the edit scheduler or exit
+    /// shutdown. Holds only a `Weak<Shared>` across the filesystem call so a
+    /// stalled probe never retains a closed catalog's queue.
+    fn probe_locality<P>(
+        &self,
+        dir: PathBuf,
+        target: crate::platform::volume::LocalityTarget,
+        generation: u64,
+        probe: P,
+    ) where
+        P: Fn(&crate::platform::volume::LocalityTarget, &Path) -> (bool, bool) + Send + 'static,
+    {
+        let shared = Arc::downgrade(&self.results.shared);
+        let key_on_err = target.key.clone();
+        let dir_on_err = dir.clone();
+        // Detached: a stalled network mount can hang `statfs` indefinitely, so
+        // shutdown never joins this thread; it upgrades `Weak<Shared>` only
+        // after probing and ignores results if closed or superseded.
+        let spawned = std::thread::Builder::new()
+            .name("edit-locality".into())
+            .spawn(move || {
+                struct ProbeFinished {
+                    shared: std::sync::Weak<Shared>,
+                    key: PathBuf,
+                    generation: u64,
+                }
+                impl Drop for ProbeFinished {
+                    fn drop(&mut self) {
+                        if let Some(shared) = self.shared.upgrade() {
+                            let mut state = shared.lock();
+                            state.active_probes = state.active_probes.saturating_sub(1);
+                            if let Some(gens) = state.probing_locality.get_mut(&self.key) {
+                                if let Some(pos) = gens.iter().position(|&g| g == self.generation) {
+                                    gens.remove(pos);
+                                }
+                                if gens.is_empty() {
+                                    state.probing_locality.remove(&self.key);
+                                }
+                            }
+                            shared.changed.notify_all();
+                        }
+                    }
+                }
+                let _done = ProbeFinished {
+                    shared: shared.clone(),
+                    key: target.key.clone(),
+                    generation,
+                };
+                let (local, cacheable) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| probe(&target, &dir)))
+                        .unwrap_or((true, false));
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                let mut state = shared.lock();
+                if state.closed || state.locality_gen != generation {
+                    return;
+                }
+                if cacheable {
+                    state.locality_known.insert(target.key, local);
+                } else {
+                    for q in &mut state.jobs {
+                        if let EditJob::Render { path, .. } = &q.job
+                            && path.parent().unwrap_or(path) == dir
+                        {
+                            q.local = Some((generation, local));
+                        }
+                    }
+                }
+            });
+        if spawned.is_err() {
+            let mut state = self.results.shared.lock();
+            state.active_probes = state.active_probes.saturating_sub(1);
+            if let Some(gens) = state.probing_locality.get_mut(&key_on_err) {
+                if let Some(pos) = gens.iter().position(|&g| g == generation) {
+                    gens.remove(pos);
+                }
+                if gens.is_empty() {
+                    state.probing_locality.remove(&key_on_err);
+                }
+            }
+            if state.locality_gen == generation {
+                for q in &mut state.jobs {
+                    if let EditJob::Render { path, .. } = &q.job
+                        && path.parent().unwrap_or(path) == dir_on_err
+                    {
+                        q.local = Some((generation, true));
+                    }
+                }
+            }
+            self.results.shared.changed.notify_all();
         }
     }
     /// Answers the job at `index` from the cache, else renders it when
@@ -546,6 +824,26 @@ impl Renders {
         if state.closed {
             return;
         }
+        // Embedded thumbnails became pending while this job was looked up: keep
+        // it queued as a miss until thumbnails drain (or stall past
+        // `thumb_stall_timeout`). Develop's own renders never wait on Library
+        // thumbnails.
+        let thumbs_blocking = state.thumbs_pending
+            && state
+                .thumbs_pending_since
+                .is_none_or(|since| since.elapsed() < self.thumb_stall_timeout);
+        if matches!(
+            state.jobs[index].job,
+            EditJob::Render { develop: false, .. }
+        ) && thumbs_blocking
+        {
+            state.jobs[index].missed = true;
+            return;
+        }
+        let local = state.jobs[index]
+            .local
+            .filter(|(job_gen, _)| *job_gen == state.locality_gen)
+            .is_none_or(|(_, local)| local);
         let queued = state.jobs.remove(index);
         let EditJob::Render {
             id,
@@ -559,11 +857,14 @@ impl Renders {
         else {
             unreachable!("stores and conversions are not rendered")
         };
-        if ahead && !shown(&self.wanted, id) {
+        let ahead_only = ahead && !shown(&self.wanted, id);
+        if ahead_only {
             let answer = if queued.dropped || state.pace == Pace::Background {
                 Some(EditResult::Skipped(id, ticket))
+            } else if !local || no_cache {
+                Some(EditResult::Kept(id, ticket))
             } else {
-                no_cache.then_some(EditResult::Kept(id, ticket))
+                None
             };
             if let Some(answer) = answer {
                 drop(state);
@@ -571,7 +872,8 @@ impl Renders {
                 return;
             }
         }
-        let full = state.pace == Pace::Full;
+        let remote = !local;
+        let full = state.pace == Pace::Full && !remote;
         let ai = state.ai.clone();
         let libraries = state.libraries.clone();
         let slot = state.next_slot;
@@ -579,7 +881,10 @@ impl Renders {
         let cancel = Arc::<AtomicBool>::default();
         state.running.push(Running {
             slot,
+            id,
             full,
+            ahead,
+            remote,
             cancel: cancel.clone(),
             path: path.clone(),
         });
@@ -722,7 +1027,15 @@ fn replaced(jobs: &[Queued], index: usize) -> bool {
         matches!(&later.job, EditJob::Render { id: other, ahead: false, .. } if other == id)
     })
 }
-fn next_step(shared: &Shared, wanted: &Wanted, full_renders: usize) -> Step {
+fn next_step(
+    shared: &Shared,
+    wanted: &Wanted,
+    full_renders: usize,
+    locality_refresh_in: impl Fn() -> Duration,
+    target_of: impl Fn(&Path) -> crate::platform::volume::LocalityTarget,
+    cached_local: impl Fn(&State, &Path) -> Option<bool>,
+    thumb_stall_timeout: Duration,
+) -> Step {
     let mut state = shared.lock();
     loop {
         if state.closed {
@@ -795,40 +1108,213 @@ fn next_step(shared: &Shared, wanted: &Wanted, full_renders: usize) -> Step {
             };
             return Step::Skip(id, ticket);
         }
-        // Every job left is a render, of a photo shown or asked ahead.
-        let visible =
-            |q: &Queued| matches!(&q.job, EditJob::Render { id, .. } if shown.contains(id));
+        if state.jobs.is_empty() {
+            state = shared
+                .changed
+                .wait(state)
+                .unwrap_or_else(|e| e.into_inner());
+            continue;
+        }
+        // Refresh expired mount hints after waking from idle and before any
+        // locality-dependent admission decision (runs outside `Shared::state`).
+        let refresh_in = locality_refresh_in();
+        if refresh_in.is_zero() {
+            return Step::RefreshLocality;
+        }
+        // Every job left is a render: of a photo shown, a Develop edit, or
+        // asked ahead.
+        let generation = state.locality_gen;
+        let is_develop = |q: &Queued| matches!(&q.job, EditJob::Render { develop: true, .. });
+        let urgent = |q: &Queued| matches!(&q.job, EditJob::Render { id, develop, .. } if *develop || shown.contains(id));
+        fn dir_of(q: &Queued) -> Option<&Path> {
+            match &q.job {
+                EditJob::Render { path, .. } => Some(path.parent().unwrap_or(path)),
+                EditJob::Store { .. } | EditJob::Convert { .. } => None,
+            }
+        }
+        let locality_of = |state: &State, q: &Queued| -> Option<bool> {
+            if let Some((job_gen, local)) = q.local
+                && job_gen == generation
+            {
+                return Some(local);
+            }
+            let dir = dir_of(q)?;
+            let target = target_of(dir);
+            if let Some(local) = cached_local(state, &target.key) {
+                return Some(local);
+            }
+            // If every probe slot is already occupied by stalled mounts, fall
+            // back conservatively to remote (`false`) for unprobed keys (not
+            // already hung in `probing_locality`) so visible renders and
+            // Develop edits still make progress without granting unconfirmed
+            // mounts full-pace or speculative ahead privileges.
+            (state.active_probes >= MAX_LOCALITY_PROBES
+                && !state.probing_locality.contains_key(&target.key))
+            .then_some(false)
+        };
         let free = state.running.len() < renders_at(state.pace, full_renders);
+        let remote_free = state.running.iter().filter(|r| r.remote).count() < REMOTE_RENDERS;
         // One render of a file at a time, so its virtual copies share one Camera
         // Look fit (`camera_look::default_profile`): renders on the pool don't
         // wait for each other's fits, as that could deadlock, but fit a file
         // themselves. A second waits here instead, outside the pool.
-        let rendering = |q: &Queued| match &q.job {
+        let rendering = |state: &State, q: &Queued| match &q.job {
             EditJob::Render { path, .. } => state.running.iter().any(|r| &r.path == path),
             EditJob::Store { .. } | EditJob::Convert { .. } => false,
         };
-        // Photos shown, the latest first: from the cache whether or not a
-        // render could start, rendered when one can.
-        if let Some(index) = state.jobs.iter().rposition(|q| visible(q) && !q.missed) {
-            return Step::Look(index, free && !rendering(&state.jobs[index]));
+        let thumbs_blocking = state.thumbs_pending
+            && state
+                .thumbs_pending_since
+                .is_none_or(|since| since.elapsed() < thumb_stall_timeout);
+        let pace_allows = |q: &Queued| is_develop(q) || !thumbs_blocking;
+        // Photos shown (and Develop's own edits), the latest first: always
+        // check the local preview cache before waiting on any mount-locality
+        // probe. On a miss, render immediately only when locality is already
+        // known and allows starting a render now.
+        if let Some(index) = state.jobs.iter().rposition(|q| urgent(q) && !q.missed) {
+            let can_render_now = {
+                let q = &state.jobs[index];
+                if free && pace_allows(q) && !rendering(&state, q) {
+                    locality_of(&state, q)
+                } else {
+                    None
+                }
+            };
+            if let Some(local) = can_render_now {
+                state.jobs[index].local = Some((generation, local));
+                return Step::Look(index, local || remote_free);
+            }
+            return Step::Look(index, false);
         }
         if free {
-            if let Some(index) = state.jobs.iter().rposition(|q| visible(q) && !rendering(q)) {
+            // Start any urgent miss whose locality is already known and
+            // permitted so a pending probe on another mount never blocks it.
+            if let Some((index, local)) =
+                state.jobs.iter().enumerate().rev().find_map(|(index, q)| {
+                    if !(urgent(q) && pace_allows(q) && !rendering(&state, q)) {
+                        return None;
+                    }
+                    let local = locality_of(&state, q)?;
+                    (local || remote_free).then_some((index, local))
+                })
+            {
+                state.jobs[index].local = Some((generation, local));
                 return Step::Render(index);
             }
-            // Then the ones asked ahead, in the order asked.
-            if let Some(index) = state.jobs.iter().position(|q| !visible(q) && !rendering(q)) {
-                return if state.jobs[index].missed {
-                    Step::Render(index)
-                } else {
-                    Step::Look(index, true)
+            // Start an off-thread locality probe for an urgent miss on an
+            // unclassified mount (at most one active probe per mount key per
+            // epoch, capped per key by `MAX_PROBES_PER_KEY` and globally by
+            // `MAX_LOCALITY_PROBES`).
+            let can_probe = |state: &State, key: &Path| {
+                state.active_probes < MAX_LOCALITY_PROBES
+                    && state.probing_locality.get(key).is_none_or(|gens| {
+                        gens.len() < MAX_PROBES_PER_KEY && !gens.contains(&generation)
+                    })
+            };
+            let reserve_probe = |state: &mut State, key: PathBuf| {
+                state
+                    .probing_locality
+                    .entry(key)
+                    .or_default()
+                    .push(generation);
+                state.active_probes += 1;
+            };
+            if let Some((dir, target)) = state.jobs.iter().rev().find_map(|q| {
+                if !(urgent(q) && pace_allows(q) && !rendering(&state, q)) {
+                    return None;
+                }
+                if locality_of(&state, q).is_some() {
+                    return None;
+                }
+                let dir = dir_of(q)?;
+                let target = target_of(dir);
+                can_probe(&state, &target.key).then(|| (dir.to_path_buf(), target))
+            }) {
+                reserve_probe(&mut state, target.key.clone());
+                return Step::ProbeLocality {
+                    dir,
+                    target,
+                    generation,
                 };
             }
+            // Then the ones asked ahead, in the order asked, once embedded
+            // thumbnails have drained. Off-screen ahead jobs on non-local
+            // mounts answer `Kept` without touching the network. Keep the last
+            // render slot free while an eligible visible miss is being
+            // classified so speculative work does not block it.
+            if !state.thumbs_pending {
+                let urgent_probing = state.jobs.iter().any(|q| {
+                    urgent(q)
+                        && pace_allows(q)
+                        && !rendering(&state, q)
+                        && locality_of(&state, q).is_none()
+                });
+                let spare_for_ahead =
+                    state.running.len() + 1 < renders_at(state.pace, full_renders);
+                if let Some((index, local)) =
+                    state.jobs.iter().enumerate().find_map(|(index, q)| {
+                        if urgent(q) || rendering(&state, q) {
+                            return None;
+                        }
+                        let local = locality_of(&state, q)?;
+                        if local && urgent_probing && !spare_for_ahead {
+                            return None;
+                        }
+                        Some((index, local))
+                    })
+                {
+                    state.jobs[index].local = Some((generation, local));
+                    if !local {
+                        let EditJob::Render { id, ticket, .. } = state.jobs.remove(index).job
+                        else {
+                            unreachable!()
+                        };
+                        return Step::Kept(id, ticket);
+                    }
+                    return if state.jobs[index].missed {
+                        Step::Render(index)
+                    } else {
+                        Step::Look(index, true)
+                    };
+                }
+                if let Some((dir, target)) = state.jobs.iter().find_map(|q| {
+                    if urgent(q) || rendering(&state, q) || locality_of(&state, q).is_some() {
+                        return None;
+                    }
+                    let dir = dir_of(q)?;
+                    let target = target_of(dir);
+                    can_probe(&state, &target.key).then(|| (dir.to_path_buf(), target))
+                }) {
+                    reserve_probe(&mut state, target.key.clone());
+                    return Step::ProbeLocality {
+                        dir,
+                        target,
+                        generation,
+                    };
+                }
+            }
         }
-        state = shared
-            .changed
-            .wait(state)
-            .unwrap_or_else(|e| e.into_inner());
+        let mut timeout: Option<Duration> = None;
+        if thumbs_blocking && let Some(since) = state.thumbs_pending_since {
+            let rem = thumb_stall_timeout.saturating_sub(since.elapsed());
+            timeout = Some(timeout.map_or(rem, |cur| cur.min(rem)));
+        }
+        if !state.probing_locality.is_empty() {
+            timeout = Some(timeout.map_or(refresh_in, |cur| cur.min(refresh_in)));
+        }
+        state = match timeout {
+            Some(wait_for) => {
+                shared
+                    .changed
+                    .wait_timeout(state, wait_for.max(Duration::from_millis(1)))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            }
+            None => shared
+                .changed
+                .wait(state)
+                .unwrap_or_else(|e| e.into_inner()),
+        };
     }
 }
 

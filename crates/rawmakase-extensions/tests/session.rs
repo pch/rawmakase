@@ -1137,12 +1137,13 @@ fn leases_end_with_the_program_s_reply() {
     assert!(session.is_admitted(again));
 
     // The stop ends the program at its deadline and every lease with it.
+    // `Unit::end` marks the unit ended before dropping kept leases outside
+    // its lock, so wait until both `ended` and `in_use == 0` settle.
     let ledger = session.ledger().clone();
     let stopping = session.stop(later(600)).unwrap();
     let killer = stopping.killer();
     stopping.join();
-    assert!(wait_ended(&killer));
-    assert_eq!(ledger.in_use(), 0);
+    leases_outlive_the_program(&ledger, &killer);
     // The killer holds the job object on Windows.
     drop(killer);
     settles(baseline);

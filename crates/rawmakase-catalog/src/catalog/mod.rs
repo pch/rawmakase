@@ -74,7 +74,7 @@ pub use checksums::ReadChecksum;
 pub use collections::{
     CollectionOptions, Member, MembershipChange, Position, RemovedCollections, SmartRules,
 };
-pub use db::assert_shape as assert_sql_shape;
+pub use db::{ReadInterrupt, assert_shape as assert_sql_shape};
 pub use defaults::{CameraExifReader, ImportOptions, MetadataDefaults, NewPhotoDefaults};
 pub use descriptive::MetadataSnapshot;
 pub use develop_history::{
@@ -108,9 +108,9 @@ pub use people::{
     GroupingInput, NamedFaces, PEOPLE_KEYWORD, PeopleChange, PeopleRows, Person, PersonId,
     Restored, SavedScans, StoredFace,
 };
-pub use rule_inputs::{KeywordNode, RuleTexts};
+pub use rule_inputs::{KeywordNode, RulePhoto, RuleTexts};
 pub use sequences::SavedSequence;
-pub use sidecar::{FileMetadata, FilesWritten};
+pub use sidecar::{FileMetadata, FilesWritten, names_a_face};
 pub use sidecar::{
     RawXmpReader, SidecarAcquire, SidecarGuard, SidecarNaming, SidecarReport, SidecarSettings,
     SidecarSnapshot, WriteOutcome as SidecarWriteOutcome, WriteTarget as SidecarWriteTarget,
@@ -157,6 +157,23 @@ impl Catalog {
         catalog.upgrade_on_open(progress)?;
         catalog.prepare()?;
         Ok(catalog)
+    }
+    /// [`Opener::open_read_only`].
+    fn open_read_only_with(
+        location: CatalogLocation,
+        opener: std::sync::Arc<Opener>,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<(Self, ReadInterrupt)> {
+        let (db, interrupt) = Db::open_read_only_cancellable(&location, cancel)?;
+        let catalog = Self {
+            db,
+            assets: recipe_assets::shared_source(&location),
+            location,
+            opener,
+            file: None,
+            upgraded: None,
+        };
+        Ok((catalog, interrupt))
     }
     /// A new catalog at `path`, opened as tests open one
     /// ([`Opener::for_tests`]).
@@ -326,6 +343,44 @@ impl Catalog {
                 }
             })
             .collect())
+    }
+    /// Each folder's resolved path on this computer, without photo counts or
+    /// sorting, for smart-collection evaluation.
+    pub fn folder_paths(&self) -> Result<std::collections::HashMap<FolderId, std::path::PathBuf>> {
+        row! {
+            struct FolderPathRow {
+                id: FolderId,
+                root: RootId,
+                original: String,
+                relative: String,
+                logical: Option<String>,
+            }
+        }
+        let rows = self.location_rows()?;
+        let folders: Vec<FolderPathRow> = self.db.read(
+            sql!(
+                "SELECT f.id, f.root, r.original_path, f.relative_path, p.path
+                 FROM folders f JOIN roots r ON r.id = f.root LEFT JOIN folder_paths p ON p.folder = f.id"
+            ),
+            &[],
+        )?;
+        Ok(folders
+            .into_iter()
+            .map(|f| {
+                let relative = f
+                    .logical
+                    .unwrap_or_else(|| locations::logical_from_legacy(&f.original, &f.relative));
+                let own = rows.get(&f.root).map_or(&[][..], |r| &r[..]);
+                let path = locations::resolve_in(&f.original, own, &relative, cfg!(windows))
+                    .unwrap_or_default();
+                (f.id, path)
+            })
+            .collect())
+    }
+    /// Resolved path of `folder` on this computer, or `None` if unknown or
+    /// unavailable here.
+    pub fn folder_path(&self, folder: FolderId) -> Result<Option<std::path::PathBuf>> {
+        locations::folder_path(&self.db, &self.opener.computer.id, folder)
     }
     /// Every root: where it was added and this computer's location of it.
     pub fn roots(&self) -> Result<Vec<(RootId, String, Option<String>)>> {

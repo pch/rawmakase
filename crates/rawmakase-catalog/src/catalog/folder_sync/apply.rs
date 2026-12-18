@@ -126,7 +126,13 @@ impl Catalog {
         let matcher = crate::catalog::ingest::Matcher::new(self)?;
         let mut ready: Vec<&Move> = Vec::new();
         for m in moves {
-            if Identity::read(&m.to).ok().as_ref() != Some(&m.identity) {
+            if !plan.scanned.contains_key(&m.photo) {
+                skip(
+                    &mut applied,
+                    &m.from,
+                    "changed in the catalog during the scan",
+                );
+            } else if Identity::read(&m.to).ok().as_ref() != Some(&m.identity) {
                 skip(&mut applied, &m.to, "changed since the scan");
             } else if !still_absent(m) {
                 skip(&mut applied, &m.from, "no longer missing");
@@ -145,7 +151,13 @@ impl Catalog {
             let Some(missing) = plan.missing.iter().find(|m| m.photo == *id) else {
                 anyhow::bail!("Not a missing photo of this synchronization");
             };
-            if open == Some(*id) {
+            if !plan.scanned.contains_key(id) {
+                skip(
+                    &mut applied,
+                    &missing.path,
+                    "changed in the catalog during the scan",
+                );
+            } else if open == Some(*id) {
                 skip(&mut applied, &missing.path, "open in Develop");
             } else if !still_missing(*id, &missing.path) {
                 skip(&mut applied, &missing.path, "no longer missing");
