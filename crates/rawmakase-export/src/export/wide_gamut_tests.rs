@@ -184,12 +184,12 @@ fn wide_gamut_greens_and_a_watermark_survive_the_whole_export() -> Result<()> {
     let mut extended = 0;
     for space in [OutputSpace::AdobeRgb, OutputSpace::ProPhoto] {
         let mut s = settings(Format::Tiff, space);
-        (s.resize, s.long_edge) = (true, 72);
+        (s.resize, s.fit) = (true, crate::export_settings::Fit::long_edge(72));
         let srgb = pixels(&export(
             &photo,
             &ExportSettings {
                 resize: true,
-                long_edge: 72,
+                fit: crate::export_settings::Fit::long_edge(72),
                 ..settings(Format::Tiff, OutputSpace::Srgb)
             },
             dir.path(),

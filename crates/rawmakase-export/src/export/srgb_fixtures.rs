@@ -337,7 +337,7 @@ pub(super) fn fingerprints(
             let mut settings = settings.clone();
             settings.choose_format(format);
             settings.resize = edge > 0;
-            settings.long_edge = edge.max(1);
+            settings.fit = crate::export_settings::Fit::long_edge(edge.max(1));
             let target = dir.join(format!("{name}.{}", format.extension()));
             job::run(
                 photo.clone(),
@@ -366,7 +366,7 @@ pub(super) fn fingerprints(
         let mut settings = settings.clone();
         settings.choose_format(format);
         settings.resize = true;
-        settings.long_edge = 200;
+        settings.fit = crate::export_settings::Fit::long_edge(200);
         let target = dir.join(format!("chart.{}", format.extension()));
         job::run(
             chart_photo.clone(),

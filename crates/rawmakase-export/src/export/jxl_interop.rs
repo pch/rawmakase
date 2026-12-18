@@ -132,7 +132,7 @@ fn jxl_interop_exports() -> Result<()> {
             s.jxl_lossy = lossy;
             s.hdr = output;
             s.resize = long_edge > 0;
-            s.long_edge = long_edge;
+            s.fit = crate::export_settings::Fit::long_edge(long_edge);
             let target = out.join(format!("{stem}.{name}.jxl"));
             job::run(
                 photo.clone(),

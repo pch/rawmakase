@@ -587,7 +587,30 @@ impl ExportBackend {
         filters: &ResolvedFilters,
         cancel: Cancel<'_>,
     ) -> Result<(ExportImage, Vec<FilterNotice>)> {
+        self.render_export_with_sharpening(
+            image, recipe, ai, max_edge, space, format, filters, None, cancel,
+        )
+    }
+
+    /// [`Self::render_export_with_filters`] with optional post-resize output
+    /// sharpening applied to the final pixels in `space`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_export_with_sharpening(
+        &self,
+        image: &CameraImage,
+        recipe: &ValidRecipe,
+        ai: Option<&AiSource>,
+        max_edge: u32,
+        space: OutputSpace,
+        format: ExportFormat,
+        filters: &ResolvedFilters,
+        output_sharpening: Option<crate::model::output_sharpening::OutputSharpenParams>,
+        cancel: Cancel<'_>,
+    ) -> Result<(ExportImage, Vec<FilterNotice>)> {
         cancel.check("Render superseded")?;
+        if let Some(params) = &output_sharpening {
+            params.validate()?;
+        }
 
         // Strip Point Color's Visualize Range before both GPU and CPU paths.
         let (stripped, checked);
@@ -616,8 +639,15 @@ impl ExportBackend {
             })
         };
         if let Some(kind) = session_disabled {
-            let (out, notices) = crate::develop::render_export_with_filters(
-                image, recipe, ai, max_edge, space, filters, cancel,
+            let (out, notices) = crate::develop::render_export_with_sharpening(
+                image,
+                recipe,
+                ai,
+                max_edge,
+                space,
+                filters,
+                output_sharpening,
+                cancel,
             )?;
             let mut meta = self.lock_meta();
             meta.cpu_renders += 1;
@@ -629,8 +659,15 @@ impl ExportBackend {
         // so unsupported recipes go straight to the CPU reference with zero wasted work.
         let resolved = quality::resolve(image, recipe);
         if let Some(_reason) = unsupported_recipe_reason(resolved.recipe.as_ref(), filters) {
-            let (out, notices) = crate::develop::render_export_with_filters(
-                image, recipe, ai, max_edge, space, filters, cancel,
+            let (out, notices) = crate::develop::render_export_with_sharpening(
+                image,
+                recipe,
+                ai,
+                max_edge,
+                space,
+                filters,
+                output_sharpening,
+                cancel,
             )?;
             let mut meta = self.lock_meta();
             meta.cpu_renders += 1;
@@ -686,6 +723,7 @@ impl ExportBackend {
             space,
             format,
             filters,
+            output_sharpening,
         };
 
         // Acquire the serialized GPU execution lock (`meta` remains free for `status()`).
@@ -720,8 +758,15 @@ impl ExportBackend {
             }
             Err(GpuFailure::Hard(err)) => Err(err),
             Err(GpuFailure::PerPhoto(kind, _reason)) => {
-                let (out, notices) = crate::develop::render_export_with_filters(
-                    image, recipe, ai, max_edge, space, filters, cancel,
+                let (out, notices) = crate::develop::render_export_with_sharpening(
+                    image,
+                    recipe,
+                    ai,
+                    max_edge,
+                    space,
+                    filters,
+                    output_sharpening,
+                    cancel,
                 )?;
                 let mut meta = self.lock_meta();
                 meta.cpu_renders += 1;
@@ -729,8 +774,15 @@ impl ExportBackend {
                 Ok((out.into_format(format), notices))
             }
             Err(GpuFailure::OutOfMemory(_reason)) => {
-                let (out, notices) = crate::develop::render_export_with_filters(
-                    image, recipe, ai, max_edge, space, filters, cancel,
+                let (out, notices) = crate::develop::render_export_with_sharpening(
+                    image,
+                    recipe,
+                    ai,
+                    max_edge,
+                    space,
+                    filters,
+                    output_sharpening,
+                    cancel,
                 )?;
                 let mut meta = self.lock_meta();
                 meta.cpu_renders += 1;
@@ -738,8 +790,15 @@ impl ExportBackend {
                 Ok((out.into_format(format), notices))
             }
             Err(GpuFailure::Session(kind, _reason)) => {
-                let (out, notices) = crate::develop::render_export_with_filters(
-                    image, recipe, ai, max_edge, space, filters, cancel,
+                let (out, notices) = crate::develop::render_export_with_sharpening(
+                    image,
+                    recipe,
+                    ai,
+                    max_edge,
+                    space,
+                    filters,
+                    output_sharpening,
+                    cancel,
                 )?;
                 let mut meta = self.lock_meta();
                 meta.cpu_renders += 1;
@@ -1064,6 +1123,7 @@ impl ExportBackend {
             space: OutputSpace::Srgb,
             format: ExportFormat::F32,
             filters,
+            output_sharpening: None,
         };
 
         let (gpu_outcome, retired) = {
@@ -1240,6 +1300,7 @@ struct PreparedExport<'a> {
     space: OutputSpace,
     format: ExportFormat,
     filters: &'a ResolvedFilters,
+    output_sharpening: Option<crate::model::output_sharpening::OutputSharpenParams>,
 }
 
 struct PreparedHdrExport<'a> {
@@ -1261,6 +1322,7 @@ enum ExportTarget {
     Sdr {
         space: OutputSpace,
         format: ExportFormat,
+        output_sharpening: Option<crate::model::output_sharpening::OutputSharpenParams>,
     },
     Hdr {
         peak: f32,
@@ -1549,6 +1611,9 @@ pub(crate) struct Band {
     /// Output rows `[oy0 .. oy1)` in the target image (`0..out_h`).
     pub(crate) oy0: u32,
     pub(crate) oy1: u32,
+    /// Expanded output rows `[oy_comp0 .. oy_comp1)` including post-resize output-sharpening halo.
+    pub(crate) oy_comp0: u32,
+    pub(crate) oy_comp1: u32,
     /// Required full-resolution post-spatial rows `[sy_min .. sy_max)` in `0..full_h`.
     pub(crate) sy_min: u32,
     pub(crate) sy_max: u32,
@@ -1560,6 +1625,12 @@ pub(crate) struct Band {
 impl Band {
     fn out_h(self) -> u32 {
         self.oy1 - self.oy0
+    }
+    fn out_comp_h(self) -> u32 {
+        self.oy_comp1 - self.oy_comp0
+    }
+    fn out_crop_y(self) -> u32 {
+        self.oy0 - self.oy_comp0
     }
     fn sy_h(self) -> u32 {
         self.sy_max - self.sy_min
@@ -1582,21 +1653,27 @@ fn default_band_out_height(full_w: u32, full_h: u32, out_h: u32, target_band_pix
     raw.clamp(min_h, u64::from(out_h.max(1))) as u32
 }
 
-/// Computes the [`Band`] covering output rows `[oy0 .. oy1)` with exact vertical Lanczos3,
-/// sharpening, and extension-filter halo overlap, phase-locked to `align`.
+/// Computes the [`Band`] covering output rows `[oy0 .. oy1)` with exact vertical
+/// output-sharpening, Lanczos3, pre-resize sharpening, and extension-filter halo
+/// overlap, phase-locked to `align`.
+#[allow(clippy::too_many_arguments)]
 fn band_for_rows(
     oy0: u32,
     oy1: u32,
+    out_h: u32,
+    out_halo_y: u32,
     full_h: u32,
     halo_y: u32,
     align: u32,
     y_lanczos: Option<(u32, &[f32])>,
 ) -> Band {
+    let oy_comp0 = oy0.saturating_sub(out_halo_y);
+    let oy_comp1 = oy1.saturating_add(out_halo_y).min(out_h);
     let (sy_min, sy_max) = match y_lanczos {
         Some((stride, weights)) => {
             let mut lo = full_h;
             let mut hi = 0u32;
-            for oy in oy0..oy1 {
+            for oy in oy_comp0..oy_comp1 {
                 let off = (oy * stride) as usize;
                 let start = weights[off] as u32;
                 let count = weights[off + 1] as u32;
@@ -1605,12 +1682,14 @@ fn band_for_rows(
             }
             (lo.min(full_h.saturating_sub(1)), hi.min(full_h).max(1))
         }
-        None => (oy0, oy1),
+        None => (oy_comp0, oy_comp1),
     };
     let (y_comp0, y_comp1) = quality::expand_band(sy_min, sy_max, full_h, halo_y, align);
     Band {
         oy0,
         oy1,
+        oy_comp0,
+        oy_comp1,
         sy_min,
         sy_max,
         y_comp0,
@@ -1634,6 +1713,7 @@ pub(crate) fn plan_bands(
         full_w,
         full_h,
         out_h,
+        0,
         h_sharp,
         1,
         y_lanczos,
@@ -1647,6 +1727,7 @@ fn plan_bands_aligned(
     full_w: u32,
     full_h: u32,
     out_h: u32,
+    out_halo_y: u32,
     halo_y: u32,
     align: u32,
     y_lanczos: Option<(u32, &[f32])>,
@@ -1661,7 +1742,9 @@ fn plan_bands_aligned(
     let mut oy0 = 0;
     while oy0 < out_h {
         let oy1 = (oy0 + band_out_h).min(out_h);
-        bands.push(band_for_rows(oy0, oy1, full_h, halo_y, align, y_lanczos));
+        bands.push(band_for_rows(
+            oy0, oy1, out_h, out_halo_y, full_h, halo_y, align, y_lanczos,
+        ));
         oy0 = oy1;
     }
     bands
@@ -1773,8 +1856,9 @@ struct GpuExportContext {
     finish_layout: wgpu::BindGroupLayout,
     /// `blur_horizontal`, `sharpen`, `spatial_effects`, `resize_vertical`,
     /// `resize_horizontal`, `pack_rgb8`, `pack_rgb16`, `hdr_srgb_encode`,
-    /// `hdr_sharpen`, `hdr_resize_horizontal`, `hdr_finish_master`.
-    finish_pipelines: [wgpu::ComputePipeline; 11],
+    /// `hdr_sharpen`, `hdr_resize_horizontal`, `hdr_finish_master`,
+    /// `output_blur_horizontal`, `output_sharpen`.
+    finish_pipelines: [wgpu::ComputePipeline; 13],
     no_kept: wgpu::Buffer,
     filters: Option<GpuFilterRunner>,
     buffers: ExportBuffers,
@@ -1823,6 +1907,8 @@ const FINISH_HDR_ENCODE: usize = 7;
 const FINISH_HDR_SHARPEN: usize = 8;
 const FINISH_HDR_RESIZE_H: usize = 9;
 const FINISH_HDR_FINISH: usize = 10;
+const FINISH_OUT_BLUR_H: usize = 11;
+const FINISH_OUT_SHARPEN: usize = 12;
 
 impl GpuExportContext {
     fn new(options: &super::Options) -> std::result::Result<Self, (ExportFallbackKind, String)> {
@@ -2071,6 +2157,7 @@ impl GpuExportContext {
         let target = ExportTarget::Sdr {
             space: job.space,
             format: job.format,
+            output_sharpening: job.output_sharpening,
         };
         let plan = build_pass_plan(
             source_img,
@@ -2249,6 +2336,7 @@ impl GpuExportContext {
             ExportTarget::Sdr {
                 space: sdr.space,
                 format: sdr.format,
+                output_sharpening: sdr.output_sharpening,
             },
             sdr.filters,
             !use_full_photo,
@@ -2340,6 +2428,9 @@ struct PassPlan<'a> {
     sharpen: bool,
     sharpener: Sharpener,
     radius: u32,
+    out_sharpen: Option<crate::model::output_sharpening::OutputSharpenParams>,
+    out_sharp_offset: u32,
+    out_sharp_radius: u32,
     finish_weights: Vec<f32>,
     x_offset: u32,
     x_stride: u32,
@@ -2411,6 +2502,20 @@ fn build_pass_plan<'a>(
     } else {
         (0, 0, x_offset, None)
     };
+    let out_sharpen = match target {
+        ExportTarget::Sdr {
+            output_sharpening, ..
+        } => output_sharpening.filter(|p| p.amount > 0.),
+        ExportTarget::Hdr { .. } => None,
+    };
+    let (out_sharp_offset, out_sharp_radius) = if let Some(os) = out_sharpen {
+        let offset = finish_weights.len() as u32;
+        let (r, w) = quality::gaussian(os.sigma);
+        finish_weights.extend(w);
+        (offset, r as u32)
+    } else {
+        (0u32, 0u32)
+    };
     if (finish_weights.len() as u64 * 4) > effective_max_binding {
         return Err(GpuFailure::PerPhoto(
             ExportFallbackKind::ExceedsLimits,
@@ -2456,6 +2561,7 @@ fn build_pass_plan<'a>(
             full_w,
             full_h,
             out_h,
+            out_sharp_radius,
             halo_y,
             align,
             y_slice,
@@ -2467,11 +2573,18 @@ fn build_pass_plan<'a>(
         for b in &candidate {
             let comp_n = u64::from(full_w) * u64::from(b.comp_h());
             let out_n = u64::from(out_w) * u64::from(b.out_h());
-            let scratch_bytes = (comp_n * 4).max(if resize {
-                u64::from(full_w) * u64::from(b.out_h()) * 12
-            } else {
-                0
-            });
+            let out_comp_n = u64::from(out_w) * u64::from(b.out_comp_h());
+            let scratch_bytes = (comp_n * 4)
+                .max(if resize {
+                    u64::from(full_w) * u64::from(b.out_comp_h()) * 12
+                } else {
+                    0
+                })
+                .max(if out_sharpen.is_some() {
+                    out_comp_n * 4
+                } else {
+                    0
+                });
             let readback_bytes = match format {
                 ExportFormat::F32 => out_n * 12,
                 ExportFormat::Rgb8 => (out_n * 3).next_multiple_of(4),
@@ -2491,10 +2604,10 @@ fn build_pass_plan<'a>(
             if !filter_fits
                 || comp_n * 12 > effective_max_binding
                 || scratch_bytes > effective_max_binding
-                || out_n * 12 > effective_max_binding
+                || out_comp_n * 12 > effective_max_binding
                 || readback_bytes > effective_max_binding
                 || b.comp_h().div_ceil(16) > max_wg
-                || b.out_h().div_ceil(16) > max_wg
+                || b.out_comp_h().div_ceil(16) > max_wg
             {
                 fits = false;
                 break;
@@ -2506,8 +2619,16 @@ fn build_pass_plan<'a>(
                     // Check whether even a single-row band at `b.oy0` exceeds limits; if so,
                     // no smaller band height can fit, so bail out without further halving.
                     if b.out_h() > 1 {
-                        let single =
-                            band_for_rows(b.oy0, b.oy0 + 1, full_h, halo_y, align, y_slice);
+                        let single = band_for_rows(
+                            b.oy0,
+                            b.oy0 + 1,
+                            out_h,
+                            out_sharp_radius,
+                            full_h,
+                            halo_y,
+                            align,
+                            y_slice,
+                        );
                         let (r0, r1) = source_strip_bounds(
                             source_img,
                             &base_no_tex,
@@ -2564,6 +2685,9 @@ fn build_pass_plan<'a>(
         sharpen,
         sharpener,
         radius,
+        out_sharpen,
+        out_sharp_offset,
+        out_sharp_radius,
         finish_weights,
         x_offset,
         x_stride,
@@ -3293,12 +3417,20 @@ fn run_banded_pass(
         .max()
         .unwrap_or(1);
     let max_out_h = plan.bands.iter().map(|b| b.out_h()).max().unwrap_or(1);
+    let max_out_comp_h = plan.bands.iter().map(|b| b.out_comp_h()).max().unwrap_or(1);
     let max_out_n = u64::from(out_w) * u64::from(max_out_h);
-    let max_scratch_bytes = (max_comp_n * 4).max(if resize {
-        u64::from(full_w) * u64::from(max_out_h) * 12
-    } else {
-        0
-    });
+    let max_out_comp_n = u64::from(out_w) * u64::from(max_out_comp_h);
+    let max_scratch_bytes = (max_comp_n * 4)
+        .max(if resize {
+            u64::from(full_w) * u64::from(max_out_comp_h) * 12
+        } else {
+            0
+        })
+        .max(if plan.out_sharpen.is_some() {
+            max_out_comp_n * 4
+        } else {
+            0
+        });
     let (max_pack_words, max_readback_bytes) = match format {
         ExportFormat::F32 => (0u64, max_out_n * 12),
         ExportFormat::Rgb8 => {
@@ -3343,7 +3475,7 @@ fn run_banded_pass(
         &ctx.device,
         &mut ctx.buffers.output,
         "Export band resized output",
-        if resize { max_out_n * 12 } else { 16 },
+        if resize { max_out_comp_n * 12 } else { 16 },
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
     );
     let packed_out_buf = GpuExportContext::ensure_buffer(
@@ -3456,6 +3588,8 @@ fn run_banded_pass(
         let comp_h = band.comp_h();
         let comp_n = u64::from(full_w) * u64::from(comp_h);
         let band_out_h = band.out_h();
+        let band_out_comp_h = band.out_comp_h();
+        let out_crop_y = band.out_crop_y();
         let band_out_n = u64::from(out_w) * u64::from(band_out_h);
         let crop_y = band.sy_min - band.y_comp0;
         let crop_h = band.sy_h();
@@ -3595,6 +3729,7 @@ fn run_banded_pass(
         } else {
             (1, 1)
         };
+        let out_s = plan.out_sharpen;
         let finish_uniform = ExportFinishParams {
             width: full_w,
             height: comp_h,
@@ -3602,7 +3737,7 @@ fn run_banded_pass(
             crop_h,
             out_width: out_w,
             out_height: band_out_h,
-            out_y0: band.oy0,
+            out_y0: band.oy_comp0,
             origin_y: band.y_comp0,
             full_w,
             full_h,
@@ -3617,7 +3752,11 @@ fn run_banded_pass(
             x_stride: plan.x_stride,
             y_offset: plan.y_offset,
             y_stride: plan.y_stride,
-            pack_src_offset: if resize { 0 } else { crop_y * full_w * 3 },
+            pack_src_offset: if resize {
+                out_crop_y * out_w * 3
+            } else {
+                (crop_y + out_crop_y) * full_w * 3
+            },
             pack_groups_x: gx_pack,
             scale: plan.scale,
             grain: plan.grain.amount,
@@ -3636,6 +3775,14 @@ fn run_banded_pass(
             hdr_peak,
             hdr_decode: u32::from(hdr_decode_post),
             pad2: 0,
+            out_comp_height: band_out_comp_h,
+            out_crop_y,
+            out_sharp_offset: plan.out_sharp_offset,
+            out_sharp_radius: plan.out_sharp_radius,
+            out_sharp_amount: out_s.map_or(0., |s| s.amount),
+            out_sharp_threshold: out_s.map_or(0., |s| s.threshold),
+            out_sharp_halo: out_s.map_or(1., |s| s.halo),
+            out_sharp_dark: out_s.map_or(1., |s| s.dark),
         };
         let finish_uniform_buf = ctx
             .device
@@ -3855,7 +4002,7 @@ fn run_banded_pass(
         };
 
         match plan.target {
-            ExportTarget::Sdr { space, format } => {
+            ExportTarget::Sdr { space, format, .. } => {
                 // 3. Sharpening (full resolution over expanded band rows)
                 if plan.sharpen {
                     dispatch_finish(
@@ -3940,12 +4087,29 @@ fn run_banded_pass(
                         &finish_group,
                         FINISH_RESIZE_V,
                         full_w.div_ceil(16),
-                        band_out_h.div_ceil(16),
+                        band_out_comp_h.div_ceil(16),
                     );
                     dispatch_finish(
                         &mut encoder,
                         &finish_group,
                         FINISH_RESIZE_H,
+                        out_w.div_ceil(16),
+                        band_out_comp_h.div_ceil(16),
+                    );
+                }
+                // 5b. Post-resize output sharpening (over expanded output rows)
+                if plan.out_sharpen.is_some() {
+                    dispatch_finish(
+                        &mut encoder,
+                        &finish_group,
+                        FINISH_OUT_BLUR_H,
+                        out_w.div_ceil(16),
+                        band_out_comp_h.div_ceil(16),
+                    );
+                    dispatch_finish(
+                        &mut encoder,
+                        &finish_group,
+                        FINISH_OUT_SHARPEN,
                         out_w.div_ceil(16),
                         band_out_h.div_ceil(16),
                     );
@@ -3954,9 +4118,12 @@ fn run_banded_pass(
                 match format {
                     ExportFormat::F32 => {
                         let (src, offset) = if resize {
-                            (&output_buf, 0u64)
+                            (&output_buf, u64::from(out_crop_y) * u64::from(out_w) * 12)
                         } else {
-                            (&pixels_buf, u64::from(crop_y) * u64::from(full_w) * 12)
+                            (
+                                &pixels_buf,
+                                u64::from(crop_y + out_crop_y) * u64::from(full_w) * 12,
+                            )
                         };
                         encoder.copy_buffer_to_buffer(src, offset, &staging_buf, 0, readback_bytes);
                     }
@@ -4174,7 +4341,7 @@ fn run_banded_pass(
 
 fn create_export_finish_pipelines(
     device: &wgpu::Device,
-) -> (wgpu::BindGroupLayout, [wgpu::ComputePipeline; 11]) {
+) -> (wgpu::BindGroupLayout, [wgpu::ComputePipeline; 13]) {
     let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -4227,6 +4394,8 @@ fn create_export_finish_pipelines(
         "hdr_sharpen",
         "hdr_resize_horizontal",
         "hdr_finish_master",
+        "output_blur_horizontal",
+        "output_sharpen",
     ]
     .map(|entry| {
         device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

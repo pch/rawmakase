@@ -64,7 +64,7 @@ impl Default for ExportSettings {
             quality: d.quality,
             jxl_lossy: d.jxl_lossy,
             size_limit: d.limit_size.then_some(d.size_limit),
-            long_edge: d.resize.then_some(d.long_edge),
+            long_edge: d.resize.then(|| d.fit.long_edge_pixels(d.ppi)),
             ppi: d.ppi,
             include: d.include,
             capture: d.capture,
@@ -120,7 +120,7 @@ impl ExportSettings {
             s.size_limit = limit;
         }
         if let Some(edge) = self.long_edge {
-            s.long_edge = edge;
+            s.fit = rawmakase_interop::export_settings::Fit::long_edge(edge);
         }
         s.choose_format(format);
         s.choose_color_space(self.color_space);

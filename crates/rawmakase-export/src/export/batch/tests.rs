@@ -26,7 +26,7 @@ fn settings(folder: &Path) -> ExportSettings {
         folder: Some(folder.to_path_buf()),
         format: Format::Tiff,
         resize: true,
-        long_edge: 96,
+        fit: crate::export_settings::Fit::long_edge(96),
         ..Default::default()
     }
 }
@@ -1671,7 +1671,7 @@ fn batch_with_backend_matches_cpu_across_formats_and_watermarks() -> Result<()> 
         let mut s_cpu = settings(&f.out().join(format!("{label}-cpu")));
         s_cpu.format = format;
         s_cpu.resize = resize;
-        s_cpu.long_edge = 96;
+        s_cpu.fit = crate::export_settings::Fit::long_edge(96);
         let mut s_gpu = s_cpu.clone();
         s_gpu.folder = Some(f.out().join(format!("{label}-gpu")));
 
@@ -1829,4 +1829,117 @@ fn profile_cache_matches_installed_and_separates_distinct_cameras() {
         cache.installed(&library, &rendered),
         library.installed(&rendered).0
     );
+}
+
+/// Every Resize to Fit mode reaches the render as the size the settings name
+/// for the photo: a short edge or a box's binding edge exact, never enlarged.
+#[test]
+fn each_resize_mode_exports_at_the_size_it_names() -> Result<()> {
+    use crate::export_settings::{Fit, FitMode, SizeUnit};
+    let mut f = fixture(&["a.dng"])?;
+    // Cropped to a narrower frame: the modes size the crop, not the sensor.
+    let (id, path) = f.photos[0].clone();
+    let m = crate::photo::open(&path, &crate::photo::LensProfiles::none())?.metadata;
+    let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&m);
+    let mut cropped = Recipe::with_profiles(&m, &profiles);
+    cropped.crop = [0.1, 0., 0.6, 1.];
+    f.catalog.save_edit(
+        id,
+        &path,
+        &crate::storage::Identity::read(&path)?,
+        &cropped,
+        &Default::default(),
+        HistoryUpdate::Keep,
+    )?;
+    let full = {
+        let mut s = settings(&f.out().join("full"));
+        s.resize = false;
+        let outcomes = run_all(&f.batch(f.batch_photos()?, s));
+        let Outcome::Exported { size, .. } = &outcomes[0] else {
+            panic!("{:?}", outcomes[0]);
+        };
+        *size
+    };
+    let (long, short) = (full.0.max(full.1), full.0.min(full.1));
+    assert!(short > 60, "the fixture is big enough to reduce: {full:?}");
+    let sensor = (m.width.max(m.height), m.width.min(m.height));
+    assert_ne!((long, short), sensor, "the crop changes the shape");
+    /// What the exported size must show for its mode.
+    type Holds = Box<dyn Fn((u32, u32)) -> bool>;
+    let modes: [(&str, Fit, Holds); 5] = [
+        (
+            "short",
+            Fit {
+                mode: FitMode::ShortEdge,
+                short_edge: 41.,
+                ..Fit::default()
+            },
+            Box::new(|(w, h)| w.min(h) == 41),
+        ),
+        (
+            "box",
+            Fit {
+                mode: FitMode::WidthHeight,
+                width: 1000.,
+                height: 37.,
+                ..Fit::default()
+            },
+            Box::new(|(_, h)| h == 37),
+        ),
+        (
+            "dimensions",
+            Fit {
+                mode: FitMode::Dimensions,
+                width: 33.,
+                height: 1000.,
+                ..Fit::default()
+            },
+            Box::new(|(w, h)| w.min(h) == 33),
+        ),
+        (
+            "percent",
+            Fit {
+                mode: FitMode::Percentage,
+                percent: 50.,
+                ..Fit::default()
+            },
+            Box::new(move |(w, h)| w.max(h) == (long as f64 * 0.5).round() as u32),
+        ),
+        (
+            "inches",
+            Fit {
+                mode: FitMode::LongEdge,
+                unit: SizeUnit::Inches,
+                long_edge: 0.5,
+                ..Fit::default()
+            },
+            // Half an inch at 240 ppi.
+            Box::new(|(w, h)| w.max(h) == 120),
+        ),
+    ];
+    for (label, fit, holds) in modes {
+        let mut s = settings(&f.out().join(label));
+        s.fit = fit;
+        let expected = s.size_for(full.0, full.1);
+        let outcomes = run_all(&f.batch(f.batch_photos()?, s));
+        let Outcome::Exported { path, size, .. } = &outcomes[0] else {
+            panic!("{label}: {:?}", outcomes[0]);
+        };
+        assert_eq!(*size, expected, "{label}");
+        assert_eq!(*size, image::image_dimensions(path)?, "{label}");
+        assert!(holds(*size), "{label}: {size:?} of {full:?}");
+    }
+    // Never enlarged: a short edge beyond the photo's exports its own size.
+    let mut s = settings(&f.out().join("own"));
+    s.fit = Fit {
+        mode: FitMode::ShortEdge,
+        short_edge: f64::from(short + 500),
+        ..Fit::default()
+    };
+    let outcomes = run_all(&f.batch(f.batch_photos()?, s));
+    let Outcome::Exported { size, .. } = &outcomes[0] else {
+        panic!("{:?}", outcomes[0]);
+    };
+    assert_eq!(*size, full);
+    Ok(())
 }

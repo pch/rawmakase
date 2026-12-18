@@ -736,7 +736,7 @@ impl Editor {
         }
         // Why the choice can't be exported as it is: ProPhoto RGB in JPEG or PNG,
         // or a space from a later release.
-        if let Err(e) = s.check_output() {
+        if let Err(e) = s.check_encoding() {
             form_row(ui, "", |ui| {
                 ui.label(
                     egui::RichText::new(e.to_string())
@@ -747,28 +747,10 @@ impl Editor {
         }
 
         section(ui, "Image Sizing");
-        form_row(ui, "", |ui| {
-            ui.checkbox(&mut s.resize, "Resize to Fit: Long Edge");
-            crate::app::ui::widgets::named(
-                ui.add_enabled(
-                    s.resize,
-                    egui::DragValue::new(&mut s.long_edge)
-                        .range(100..=30_000)
-                        .suffix(" px"),
-                ),
-                "Long Edge",
-            );
-        });
-        form_row(ui, "Resolution", |ui| {
-            crate::app::ui::widgets::named(
-                ui.add(
-                    egui::DragValue::new(&mut s.ppi)
-                        .range(1..=10_000)
-                        .suffix(" pixels per inch"),
-                ),
-                "Resolution",
-            );
-        });
+        image_sizing_rows(ui, s, &palette);
+
+        section(ui, "Output Sharpening");
+        output_sharpening_rows(ui, s, &palette);
 
         section(ui, "Watermarking");
         let presets = self.exports.watermarks.clone();
@@ -1299,5 +1281,764 @@ fn hdr_rows(ui: &mut egui::Ui, s: &mut crate::export_settings::ExportSettings) {
     });
     if s.hdr != Some(output) {
         s.choose_hdr(Some(output));
+    }
+}
+
+/// Image Sizing: Resize to Fit's mode, the size it takes in its unit, and the
+/// Resolution that turns inches and centimetres into pixels.
+fn image_sizing_rows(
+    ui: &mut egui::Ui,
+    s: &mut crate::export_settings::ExportSettings,
+    palette: &theme::Palette,
+) {
+    use crate::app::ui::widgets::{dropdown, named, named_menu};
+    use crate::export_settings::{
+        FitMode, MAX_EDGE, MEGAPIXELS_MAX, MEGAPIXELS_MIN, PERCENT_MAX, PERCENT_MIN,
+        ResolutionUnit, SizeUnit,
+    };
+    let before = s.fit;
+    let later = s.later_fit.is_later();
+    let muted = |ui: &mut egui::Ui, text: &str| {
+        ui.label(
+            egui::RichText::new(text)
+                .size(text::LABEL)
+                .color(palette.tone(Tone::MUTED)),
+        );
+    };
+    form_row(ui, "", |ui| {
+        ui.checkbox(&mut s.resize, "Resize to Fit:");
+        ui.add_enabled_ui(s.resize, |ui| {
+            let shown = if later {
+                "Not available in this version"
+            } else {
+                s.fit.mode.label()
+            };
+            named_menu(
+                dropdown(ui, "export-fit-mode")
+                    .width(150.)
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        for mode in FitMode::ALL {
+                            if ui
+                                .add(egui::Button::selectable(
+                                    !later && s.fit.mode == mode,
+                                    mode.label(),
+                                ))
+                                .clicked()
+                            {
+                                s.fit.mode = mode;
+                                s.clear_later_fit();
+                            }
+                        }
+                    }),
+                "Resize to Fit",
+            );
+        });
+    });
+    let ppi = s.ppi;
+    form_row(ui, "", |ui| {
+        ui.add_enabled_ui(s.resize && !later, |ui| {
+            let fit = &mut s.fit;
+            let unit = fit.unit;
+            fn add_length(
+                ui: &mut egui::Ui,
+                value: &mut f64,
+                unit: SizeUnit,
+                ppi: u32,
+                name: &str,
+            ) {
+                let mut draft = *value;
+                let min = 1.0 / unit.pixels_per(ppi);
+                let max = f64::from(MAX_EDGE) / unit.pixels_per(ppi);
+                // Not clamped as drawn: a size that a higher Resolution takes past
+                // the limit stays as typed, and the row below says why it can't export.
+                let drag = egui::DragValue::new(&mut draft).clamp_existing_to_range(false);
+                let decimals = if unit == SizeUnit::Pixels {
+                    0
+                } else if *value < 0.05 {
+                    // Show extra precision for tiny print lengths (down to 1 px at
+                    // 10,000 ppi) without cluttering ordinary print sizes.
+                    4
+                } else {
+                    2
+                };
+                let drag = if unit == SizeUnit::Pixels {
+                    drag.range(1.0..=max).speed(1.).fixed_decimals(0)
+                } else {
+                    drag.range(min..=max).speed(0.05).max_decimals(decimals)
+                };
+                let response = named(ui.add(drag), name);
+                let edited_id = response.id.with("length-edited");
+                if response.gained_focus() {
+                    ui.data_mut(|d| d.insert_temp(edited_id, false));
+                }
+                let has_text_event = ui.input(|i| {
+                    i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut
+                        )
+                    })
+                });
+                if response.has_focus() && has_text_event {
+                    ui.data_mut(|d| d.insert_temp(edited_id, true));
+                }
+                // Leaving a focused DragValue without editing re-parses the rounded
+                // display text; ignore a blur whose parsed value matches the
+                // unchanged rounded display unless text was edited during this focus
+                // session (including same-frame Enter submission, which surrenders
+                // focus without transferring it).
+                let formatted_value = format!("{:.decimals$}", *value)
+                    .parse::<f64>()
+                    .unwrap_or(*value)
+                    .clamp(min, max);
+                let same_frame_text_submit = response.lost_focus()
+                    && ui.memory(|m| m.focused().is_none())
+                    && ui.input(|i| !i.pointer.any_pressed())
+                    && has_text_event;
+                let edited = ui.data(|d| d.get_temp::<bool>(edited_id).unwrap_or(false))
+                    || same_frame_text_submit;
+                let unchanged_blur =
+                    response.lost_focus() && !edited && (draft - formatted_value).abs() <= 1e-12;
+                if response.dragged() || (response.changed() && !unchanged_blur) {
+                    *value = draft;
+                }
+                if response.lost_focus() {
+                    ui.data_mut(|d| d.remove::<bool>(edited_id));
+                }
+            }
+            let tone = palette.tone(if s.resize {
+                Tone::SECONDARY
+            } else {
+                Tone::MUTED
+            });
+            let small = |ui: &mut egui::Ui, text: &str| {
+                ui.label(egui::RichText::new(text).size(text::LABEL).color(tone));
+            };
+            match fit.mode {
+                FitMode::WidthHeight | FitMode::Dimensions => {
+                    small(ui, "W");
+                    add_length(ui, &mut fit.width, unit, ppi, "Width");
+                    ui.add_space(space::S);
+                    small(ui, "H");
+                    add_length(ui, &mut fit.height, unit, ppi, "Height");
+                }
+                FitMode::LongEdge => {
+                    add_length(ui, &mut fit.long_edge, unit, ppi, "Long Edge");
+                }
+                FitMode::ShortEdge => {
+                    add_length(ui, &mut fit.short_edge, unit, ppi, "Short Edge");
+                }
+                FitMode::Megapixels => {
+                    named(
+                        ui.add(
+                            egui::DragValue::new(&mut fit.megapixels)
+                                .range(MEGAPIXELS_MIN..=MEGAPIXELS_MAX)
+                                .clamp_existing_to_range(false)
+                                .speed(0.1)
+                                .max_decimals(2)
+                                .suffix(" megapixels"),
+                        ),
+                        "Megapixels",
+                    );
+                }
+                FitMode::Percentage => {
+                    named(
+                        ui.add(
+                            egui::DragValue::new(&mut fit.percent)
+                                .range(PERCENT_MIN..=PERCENT_MAX)
+                                .clamp_existing_to_range(false)
+                                .speed(1.)
+                                .fixed_decimals(0)
+                                .suffix(" %"),
+                        ),
+                        "Percentage",
+                    );
+                }
+            }
+            if fit.mode.uses_unit() {
+                named_menu(
+                    dropdown(ui, "export-fit-unit")
+                        .width(90.)
+                        .selected_text(unit.label())
+                        .show_ui(ui, |ui| {
+                            for u in SizeUnit::ALL {
+                                if ui.selectable_label(unit == u, u.label()).clicked() {
+                                    fit.set_unit(u, ppi);
+                                }
+                            }
+                        }),
+                    "Size Unit",
+                );
+            }
+        });
+    });
+    if s.resize {
+        match s.check_size() {
+            Err(e) => form_row(ui, "", |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(e.to_string())
+                            .size(text::LABEL)
+                            .color(Color32::from_rgb(230, 170, 100)),
+                    )
+                    .wrap(),
+                );
+            }),
+            Ok(()) => form_row(ui, "", |ui| {
+                muted(
+                    ui,
+                    "Never enlarged: a photo smaller than this is exported at its own size.",
+                );
+            }),
+        }
+    }
+    form_row(ui, "Resolution", |ui| {
+        let unit = s.resolution_unit;
+        // The exact value, rounded only as shown, and never clamped as drawn: only
+        // an edit writes pixels per inch back, so showing it per cm never changes it.
+        let mut value = unit.from_ppi(s.ppi);
+        let decimals = match unit {
+            ResolutionUnit::PerInch => 0,
+            ResolutionUnit::PerCentimeter => 1,
+        };
+        if named(
+            ui.add(
+                egui::DragValue::new(&mut value)
+                    .range(unit.from_ppi(1)..=unit.from_ppi(10_000))
+                    .clamp_existing_to_range(false)
+                    .speed(1.)
+                    .max_decimals(decimals),
+            ),
+            "Resolution",
+        )
+        .changed()
+        {
+            s.ppi = unit.to_ppi(value);
+        }
+        named_menu(
+            dropdown(ui, "export-resolution-unit")
+                .width(140.)
+                .selected_text(unit.label())
+                .show_ui(ui, |ui| {
+                    for u in ResolutionUnit::ALL {
+                        ui.selectable_value(&mut s.resolution_unit, u, u.label());
+                    }
+                }),
+            "Resolution Unit",
+        );
+    });
+    if s.fit != before {
+        s.clear_later_fit();
+    }
+}
+
+fn output_sharpening_rows(
+    ui: &mut egui::Ui,
+    s: &mut crate::export_settings::ExportSettings,
+    palette: &theme::Palette,
+) {
+    use crate::export_settings::{
+        CUSTOM_AMOUNT_MAX, CUSTOM_AMOUNT_MIN, CUSTOM_RADIUS_MAX, CUSTOM_RADIUS_MIN,
+        CUSTOM_THRESHOLD_MAX, CUSTOM_THRESHOLD_MIN, SharpenAmount, SharpenMedia,
+    };
+
+    if s.hdr.is_some() {
+        form_row(ui, "", |ui| {
+            let mut off = false;
+            ui.add_enabled(false, egui::Checkbox::new(&mut off, "Sharpen For:"));
+            ui.label(
+                egui::RichText::new("Not applied to HDR exports yet")
+                    .size(text::LABEL)
+                    .color(palette.tone(Tone::MUTED)),
+            );
+        });
+        return;
+    }
+
+    let before = s.output_sharpening;
+    let enabled = s.output_sharpening.enabled;
+    let media = s.output_sharpening.media;
+
+    form_row(ui, "", |ui| {
+        ui.checkbox(&mut s.output_sharpening.enabled, "Sharpen For:");
+        ui.add_enabled_ui(s.output_sharpening.enabled, |ui| {
+            crate::app::ui::widgets::named_menu(
+                crate::app::ui::widgets::dropdown(ui, "export-sharpen-media")
+                    .width(124.)
+                    .selected_text(s.output_sharpening.media.label())
+                    .show_ui(ui, |ui| {
+                        for m in SharpenMedia::ALL {
+                            ui.selectable_value(&mut s.output_sharpening.media, m, m.label());
+                        }
+                    }),
+                "Sharpen For",
+            );
+            if s.output_sharpening.media != SharpenMedia::Custom {
+                ui.add_space(space::S);
+                ui.label(
+                    egui::RichText::new("Amount")
+                        .size(text::LABEL)
+                        .color(palette.tone(if s.output_sharpening.enabled {
+                            Tone::SECONDARY
+                        } else {
+                            Tone::MUTED
+                        })),
+                );
+                crate::app::ui::widgets::named_menu(
+                    crate::app::ui::widgets::dropdown(ui, "export-sharpen-amount")
+                        .width(96.)
+                        .selected_text(s.output_sharpening.amount.label())
+                        .show_ui(ui, |ui| {
+                            for a in SharpenAmount::ALL {
+                                ui.selectable_value(&mut s.output_sharpening.amount, a, a.label());
+                            }
+                        }),
+                    "Sharpening Amount",
+                );
+            }
+        });
+    });
+
+    if enabled && media == SharpenMedia::Custom {
+        form_row(ui, "", |ui| {
+            ui.label(
+                egui::RichText::new("Amount")
+                    .size(text::LABEL)
+                    .color(palette.tone(Tone::SECONDARY)),
+            );
+            crate::app::ui::widgets::named(
+                ui.add(
+                    egui::DragValue::new(&mut s.output_sharpening.custom_amount)
+                        .range(CUSTOM_AMOUNT_MIN..=CUSTOM_AMOUNT_MAX)
+                        .speed(1.0)
+                        .fixed_decimals(0),
+                ),
+                "Custom Sharpening Amount",
+            );
+            ui.add_space(space::M);
+            ui.label(
+                egui::RichText::new("Radius")
+                    .size(text::LABEL)
+                    .color(palette.tone(Tone::SECONDARY)),
+            );
+            crate::app::ui::widgets::named(
+                ui.add(
+                    egui::DragValue::new(&mut s.output_sharpening.custom_radius)
+                        .range(CUSTOM_RADIUS_MIN..=CUSTOM_RADIUS_MAX)
+                        .speed(0.05)
+                        .fixed_decimals(1)
+                        .suffix(" px"),
+                ),
+                "Custom Sharpening Radius",
+            );
+            ui.add_space(space::M);
+            ui.label(
+                egui::RichText::new("Threshold")
+                    .size(text::LABEL)
+                    .color(palette.tone(Tone::SECONDARY)),
+            );
+            crate::app::ui::widgets::named(
+                ui.add(
+                    egui::DragValue::new(&mut s.output_sharpening.custom_threshold)
+                        .range(CUSTOM_THRESHOLD_MIN..=CUSTOM_THRESHOLD_MAX)
+                        .speed(0.1)
+                        .fixed_decimals(1),
+                ),
+                "Custom Sharpening Threshold",
+            );
+        });
+    } else if enabled && media.uses_ppi() {
+        form_row(ui, "", |ui| {
+            ui.label(
+                egui::RichText::new(format!("Radius scales with Resolution ({} ppi)", s.ppi))
+                    .size(text::LABEL)
+                    .color(palette.tone(Tone::MUTED)),
+            );
+        });
+    }
+
+    if s.output_sharpening != before {
+        s.clear_later_output_sharpening();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export_settings::{ExportSettings, Fit, FitMode, SizeUnit};
+
+    #[test]
+    fn print_length_field_preserves_small_value_on_unmodified_focus_loss() {
+        let ctx = egui::Context::default();
+        let palette = theme::palette(&ctx);
+        let mut s = ExportSettings {
+            resize: true,
+            ppi: 300,
+            fit: Fit::long_edge(1),
+            ..ExportSettings::default()
+        };
+        s.fit.mode = FitMode::LongEdge;
+        s.fit.set_unit(SizeUnit::Inches, 300);
+        let original = s.fit.long_edge;
+
+        let mut field_rect = egui::Rect::NOTHING;
+        let run = |ctx: &egui::Context,
+                   s: &mut ExportSettings,
+                   input: egui::RawInput,
+                   rect: &mut egui::Rect| {
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    image_sizing_rows(ui, s, &palette);
+                });
+            });
+            out.textures_delta.clear();
+            // Locate the Long Edge DragValue via its AccessKit node label if not yet found.
+            if *rect == egui::Rect::NOTHING {
+                ctx.enable_accesskit();
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        image_sizing_rows(ui, s, &palette);
+                    });
+                });
+                out.textures_delta.clear();
+                if let Some(update) = out.platform_output.accesskit_update {
+                    for (_, node) in update.nodes {
+                        if node.label() == Some("Long Edge")
+                            && let Some(b) = node.bounds()
+                        {
+                            *rect = egui::Rect::from_min_max(
+                                egui::pos2(b.x0 as f32, b.y0 as f32),
+                                egui::pos2(b.x1 as f32, b.y1 as f32),
+                            );
+                        }
+                    }
+                }
+            }
+        };
+
+        run(&ctx, &mut s, egui::RawInput::default(), &mut field_rect);
+        assert_ne!(field_rect, egui::Rect::NOTHING, "Long Edge field not found");
+
+        // Click into the field to focus it in text-edit mode.
+        let click_at = |pos: egui::Pos2| egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        run(&ctx, &mut s, click_at(field_rect.center()), &mut field_rect);
+        // Click outside without typing to blur the field.
+        run(
+            &ctx,
+            &mut s,
+            click_at(egui::pos2(
+                field_rect.right() + 200.,
+                field_rect.bottom() + 200.,
+            )),
+            &mut field_rect,
+        );
+        assert_eq!(
+            s.fit.long_edge, original,
+            "leaving a print length field without editing must keep 1/300 in intact"
+        );
+        assert_eq!(s.fit.long_edge_pixels(300), 1);
+
+        // Now focus, type a new length, and press Enter: the edit must commit.
+        run(&ctx, &mut s, click_at(field_rect.center()), &mut field_rect);
+        let type_and_enter = egui::RawInput {
+            events: vec![
+                egui::Event::Text("2.5".into()),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        run(&ctx, &mut s, type_and_enter, &mut field_rect);
+        assert!(
+            (s.fit.long_edge - 2.5).abs() < 1e-9,
+            "got {}",
+            s.fit.long_edge
+        );
+    }
+
+    #[test]
+    fn print_length_field_ignores_text_delivered_with_tab_blur() {
+        let ctx = egui::Context::default();
+        let palette = theme::palette(&ctx);
+        let mut s = ExportSettings {
+            resize: true,
+            ppi: 300,
+            fit: Fit {
+                mode: FitMode::WidthHeight,
+                unit: SizeUnit::Inches,
+                width: 1.2345,
+                height: 2.0,
+                ..Fit::default()
+            },
+            ..ExportSettings::default()
+        };
+
+        let mut width_rect = egui::Rect::NOTHING;
+        let run = |ctx: &egui::Context,
+                   s: &mut ExportSettings,
+                   input: egui::RawInput,
+                   rect: &mut egui::Rect| {
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    image_sizing_rows(ui, s, &palette);
+                });
+            });
+            out.textures_delta.clear();
+            if *rect == egui::Rect::NOTHING {
+                ctx.enable_accesskit();
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        image_sizing_rows(ui, s, &palette);
+                    });
+                });
+                out.textures_delta.clear();
+                if let Some(update) = out.platform_output.accesskit_update {
+                    for (_, node) in update.nodes {
+                        if node.label() == Some("Width")
+                            && let Some(b) = node.bounds()
+                        {
+                            *rect = egui::Rect::from_min_max(
+                                egui::pos2(b.x0 as f32, b.y0 as f32),
+                                egui::pos2(b.x1 as f32, b.y1 as f32),
+                            );
+                        }
+                    }
+                }
+            }
+        };
+
+        run(&ctx, &mut s, egui::RawInput::default(), &mut width_rect);
+        assert_ne!(width_rect, egui::Rect::NOTHING, "Width field not found");
+
+        // Focus Width without editing.
+        let pos = width_rect.center();
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+
+        // Deliver Tab and text for the next field in the same frame: Width must stay 1.2345.
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![
+                    egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::Text("5".into()),
+                ],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        assert_eq!(
+            s.fit.width, 1.2345,
+            "Tab+Text in one frame must not commit Width's rounded display value"
+        );
+
+        // Refocus Width, type a new value, and Tab out in the next frame: must commit.
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![egui::Event::Text("3.5".into())],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        assert!((s.fit.width - 3.5).abs() < 1e-9, "got {}", s.fit.width);
+
+        // Explicitly typing the rounded display value ("1.23") over 1.2345 and
+        // pressing Enter in the same frame must commit 1.23.
+        s.fit.width = 1.2345;
+        run(&ctx, &mut s, egui::RawInput::default(), &mut width_rect);
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![
+                    egui::Event::Text("1.23".into()),
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        assert!(
+            (s.fit.width - 1.23).abs() < 1e-9,
+            "explicit edit matching rounded display must commit, got {}",
+            s.fit.width
+        );
+
+        // Typing the rounded display value ("1.23") over 1.2345 on one frame and
+        // tabbing out on a later frame must also commit 1.23.
+        s.fit.width = 1.2345;
+        run(&ctx, &mut s, egui::RawInput::default(), &mut width_rect);
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![egui::Event::Text("1.23".into())],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        assert!(
+            (s.fit.width - 1.23).abs() < 1e-9,
+            "separate-frame rounded edit followed by Tab must commit, got {}",
+            s.fit.width
+        );
     }
 }

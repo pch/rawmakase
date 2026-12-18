@@ -3006,6 +3006,7 @@ fn build_pass_plan_bails_early_on_rotated_unfit_strip() {
         ExportTarget::Sdr {
             space: OutputSpace::Srgb,
             format: ExportFormat::Rgb8,
+            output_sharpening: None,
         },
         &empty_filters,
         true,
@@ -3161,5 +3162,159 @@ fn gpu_export_with_ai_denoise_matches_cpu_contrast_pivot() -> Result<()> {
         strip_max8 <= 1 && strip_exact >= 0.995,
         "AI Denoise strip-mode GPU export drifted from CPU: max8={strip_max8}, exact={strip_exact:.5}"
     );
+    Ok(())
+}
+
+#[test]
+fn output_sharpening_cpu_gpu_and_banded_parity() -> Result<()> {
+    use crate::model::output_sharpening::{OutputSharpening, SharpenAmount, SharpenMedia};
+    let im = synthetic_photo(128, 96);
+    let recipe = Recipe {
+        sharpening: 0.25,
+        ..Default::default()
+    };
+    let valid = recipe.checked()?;
+    let empty = crate::develop::filters::ResolvedFilters::none();
+
+    let cases = [
+        (
+            "screen-standard-resized",
+            OutputSharpening {
+                enabled: true,
+                media: SharpenMedia::Screen,
+                amount: SharpenAmount::Standard,
+                ..Default::default()
+            }
+            .resolve(240),
+            64u32,
+            OutputSpace::Srgb,
+        ),
+        (
+            "matte-high-unresized",
+            OutputSharpening {
+                enabled: true,
+                media: SharpenMedia::MattePaper,
+                amount: SharpenAmount::High,
+                ..Default::default()
+            }
+            .resolve(300),
+            0u32,
+            OutputSpace::AdobeRgb,
+        ),
+        (
+            "custom-resized",
+            OutputSharpening {
+                enabled: true,
+                media: SharpenMedia::Custom,
+                custom_amount: 120.0,
+                custom_radius: 1.1,
+                custom_threshold: 1.5,
+                ..Default::default()
+            }
+            .resolve(240),
+            80u32,
+            OutputSpace::Srgb,
+        ),
+    ];
+
+    let backend = ExportBackend::auto();
+
+    for (label, params, max_edge, space) in cases {
+        let (unsharp, _) = crate::develop::render_export_with_sharpening(
+            &im,
+            &valid,
+            None,
+            max_edge,
+            space,
+            &empty,
+            None,
+            Cancel::NEVER,
+        )?;
+        let (cpu, _) = crate::develop::render_export_with_sharpening(
+            &im,
+            &valid,
+            None,
+            max_edge,
+            space,
+            &empty,
+            params,
+            Cancel::NEVER,
+        )?;
+        let (unsharp_diff, _) = max_u8_diff(&unsharp.rgb8(), &cpu.rgb8());
+        assert!(
+            unsharp_diff >= 4,
+            "{label}: output sharpening should visibly change edge pixels (max diff={unsharp_diff})"
+        );
+
+        // Single-band GPU vs CPU (F32, Rgb8, Rgb16) and multi-band GPU (16-row bands)
+        // to exercise output-sharpening vertical halo overlap across band seams.
+        for (band_cap, cap_label) in [(None, "single"), (Some(16), "banded-16")] {
+            backend.set_band_height_override(band_cap);
+            backend.reset_stats();
+            let (gpu_f32, _) = backend.render_export_with_sharpening(
+                &im,
+                &valid,
+                None,
+                max_edge,
+                space,
+                ExportFormat::F32,
+                &empty,
+                params,
+                Cancel::NEVER,
+            )?;
+            let status = backend.status();
+            if !status.gpu_active {
+                backend.set_band_height_override(None);
+                assert!(
+                    matches!(
+                        status.fallback_kind,
+                        Some(
+                            ExportFallbackKind::NoHardwareAdapter
+                                | ExportFallbackKind::ConfiguredCpu
+                        )
+                    ),
+                    "{label} ({cap_label}): GPU export failed unexpectedly: {status:?}"
+                );
+                eprintln!(
+                    "skipping GPU parity for {label}: {:?}",
+                    status.fallback_kind
+                );
+                break;
+            }
+            let (gpu_8, _) = backend.render_export_with_sharpening(
+                &im,
+                &valid,
+                None,
+                max_edge,
+                space,
+                ExportFormat::Rgb8,
+                &empty,
+                params,
+                Cancel::NEVER,
+            )?;
+            let (gpu_16, _) = backend.render_export_with_sharpening(
+                &im,
+                &valid,
+                None,
+                max_edge,
+                space,
+                ExportFormat::Rgb16,
+                &empty,
+                params,
+                Cancel::NEVER,
+            )?;
+            backend.set_band_height_override(None);
+            assert_eq!(backend.status().gpu_renders, 3);
+            assert_eq!(backend.status().cpu_renders, 0);
+
+            let (max8_f32, _) = max_u8_diff(&gpu_f32.rgb8(), &cpu.rgb8());
+            let (max8, _) = max_u8_diff(gpu_8.as_rgb8().unwrap(), &cpu.rgb8());
+            let max16 = max_u16_diff(gpu_16.as_rgb16().unwrap(), &cpu.rgb16());
+            assert!(
+                max8_f32 <= 1 && max8 <= 1 && max16 <= 257,
+                "{label} ({cap_label}): GPU output sharpening drifted from CPU: max8_f32={max8_f32}, max8={max8}, max16={max16}"
+            );
+        }
+    }
     Ok(())
 }

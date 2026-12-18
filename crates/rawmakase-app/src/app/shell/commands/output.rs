@@ -169,7 +169,7 @@ impl Outputs {
         let mut settings = ExportSettings {
             format,
             resize: edge > 0,
-            long_edge: edge.max(1),
+            fit: crate::export_settings::Fit::long_edge(edge.max(1)),
             ..Default::default()
         };
         settings.choose_color_space(space);

@@ -119,6 +119,56 @@ fn sharpen_in(
     });
     check_cancel(cancel)
 }
+/// Post-resize output sharpening on the final encoded pixels in `space`.
+///
+/// Applies a separable Gaussian luminance unsharp mask with cubic halo shaping
+/// (parameterized by [`crate::model::output_sharpening::OutputSharpenParams`])
+/// and clamps every channel to `[0, 1]`.
+pub(crate) fn output_sharpen(
+    im: &mut Rendered,
+    params: &crate::model::output_sharpening::OutputSharpenParams,
+    space: crate::color::OutputSpace,
+    cancel: Cancel<'_>,
+) -> Result<()> {
+    check_cancel(cancel)?;
+    if params.amount <= 0. || im.width == 0 || im.height == 0 {
+        return Ok(());
+    }
+    let (radius, weights) = gaussian(params.sigma);
+    let lum: Vec<f32> = im.pixels.par_iter().map(|p| space.luminance(*p)).collect();
+    let w = im.width as usize;
+    let h = im.height as usize;
+    let mut horizontal = vec![0.; lum.len()];
+    horizontal.par_iter_mut().enumerate().for_each(|(i, p)| {
+        if cancel.is_cancelled() {
+            return;
+        }
+        let x = i % w;
+        let y = i / w;
+        for (k, weight) in weights.iter().enumerate() {
+            let xx = (x as i32 + k as i32 - radius).clamp(0, w as i32 - 1) as usize;
+            *p += lum[y * w + xx] * weight;
+        }
+    });
+    im.pixels.par_iter_mut().enumerate().for_each(|(i, p)| {
+        if cancel.is_cancelled() {
+            return;
+        }
+        let x = i % w;
+        let y = i / w;
+        let mut blur = 0.;
+        for (k, weight) in weights.iter().enumerate() {
+            let yy = (y as i32 + k as i32 - radius).clamp(0, h as i32 - 1) as usize;
+            blur += horizontal[yy * w + x] * weight;
+        }
+        let d = lum[i] - blur;
+        let delta = params.delta(d);
+        for v in p {
+            *v = (*v + delta).clamp(0., 1.);
+        }
+    });
+    check_cancel(cancel)
+}
 /// Masks' Noise: an edge-aware 5×5 average blended in by the pixel's amount (0–1).
 /// Negative values have no effect. Edges are told by luminance with the primaries of
 /// `space`, the one `im` is encoded in.

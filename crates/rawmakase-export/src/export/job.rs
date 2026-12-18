@@ -392,6 +392,10 @@ fn prepare_inner(
     let ai = ai_source(photo, &image, cancel)?;
     cancelled()?;
     let recipe = photo.recipe.checked()?;
+    // Resize to Fit as a long edge, from the photo's cropped size: the one size
+    // every render below takes.
+    let (width, height) = crate::develop::quality::rendered_size(&image, &photo.recipe, 0)?;
+    let max_edge = settings.checked_max_edge_for(width, height)?;
     let mut hdr_peak = None;
     let mut filter_notices: Vec<_> = photo
         .filters
@@ -410,7 +414,7 @@ fn prepare_inner(
                     &image,
                     &recipe,
                     ai.as_ref(),
-                    options.max_edge,
+                    max_edge,
                     &photo.filters,
                     cancel,
                 )?;
@@ -429,7 +433,7 @@ fn prepare_inner(
                     &image,
                     &recipe,
                     ai.as_ref(),
-                    options.max_edge,
+                    max_edge,
                     &photo.filters,
                     cancel,
                 )?;
@@ -449,14 +453,15 @@ fn prepare_inner(
                 Some(fmt) => pixel_format_for(fmt, watermark.is_some()),
                 None => crate::develop::ExportFormat::F32,
             };
-            let (mut rendered, rt_notices) = backend.render_export_with_filters(
+            let (mut rendered, rt_notices) = backend.render_export_with_sharpening(
                 &image,
                 &recipe,
                 ai.as_ref(),
-                options.max_edge,
+                max_edge,
                 settings.output_space()?,
                 pixel_format,
                 &photo.filters,
+                options.output_sharpening,
                 cancel,
             )?;
             filter_notices.extend(rt_notices);

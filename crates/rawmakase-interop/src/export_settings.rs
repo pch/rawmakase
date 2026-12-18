@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 mod rename;
 mod saved;
 mod tokens;
+pub use rawmakase_model::model::output_sharpening::{
+    CUSTOM_AMOUNT_MAX, CUSTOM_AMOUNT_MIN, CUSTOM_RADIUS_MAX, CUSTOM_RADIUS_MIN,
+    CUSTOM_THRESHOLD_MAX, CUSTOM_THRESHOLD_MIN, OutputSharpenParams, OutputSharpening,
+    SharpenAmount, SharpenMedia,
+};
 pub use rename::RenameSettings;
 pub use saved::{SavedTemplate, SavedTemplates};
 pub use tokens::{
@@ -41,6 +46,10 @@ pub struct ExportOptions {
     /// as [`Self::jxl_lossy`] isn't.
     #[serde(skip)]
     pub max_bytes: Option<u64>,
+    /// Resolved post-resize output sharpening parameters for SDR exports.
+    /// Never saved with an edit or written to XMP.
+    #[serde(skip)]
+    pub output_sharpening: Option<OutputSharpenParams>,
 }
 impl Default for ExportOptions {
     fn default() -> Self {
@@ -49,6 +58,7 @@ impl Default for ExportOptions {
             max_edge: 0,
             jxl_lossy: false,
             max_bytes: None,
+            output_sharpening: None,
         }
     }
 }
@@ -68,6 +78,13 @@ macro_rules! require {
     };
 }
 
+// After the macros, which it uses.
+mod fit;
+pub use fit::{
+    Fit, FitMode, LaterFit, MAX_EDGE, MEGAPIXELS_MAX, MEGAPIXELS_MIN, PERCENT_MAX, PERCENT_MIN,
+    ResolutionUnit, SizeUnit,
+};
+
 impl ExportOptions {
     /// Whether the options are in range. A failure is
     /// [`rawmakase_model::error::Invalid`].
@@ -84,6 +101,9 @@ impl ExportOptions {
             self.max_bytes != Some(0),
             "A file size limit must be above 0 K"
         );
+        if let Some(sharpening) = &self.output_sharpening {
+            sharpening.validate()?;
+        }
         Ok(())
     }
 }
@@ -687,9 +707,36 @@ pub struct ExportSettings {
     /// The limit in K of 1000 bytes, so a file never exceeds a limit an upload form
     /// states in either kind of kilobyte.
     pub size_limit: u32,
+    /// Image Sizing's Resize to Fit: on, the photo is fit to `fit`.
     pub resize: bool,
-    pub long_edge: u32,
+    /// Resize to Fit's mode and sizes. Saved as `long_edge`, which every
+    /// release reads, and a `fit` object for the rest; see
+    /// [`ExportSettings::from_value`].
+    #[serde(skip)]
+    pub fit: Fit,
+    #[serde(skip)]
+    pub later_fit: LaterFit,
+    /// Resolution, always in pixels per inch, whichever unit it is shown in.
     pub ppi: u32,
+    /// The unit Resolution is shown in: per inch by default and in settings
+    /// saved before there was a choice, and omitted then.
+    #[serde(
+        default,
+        skip_serializing_if = "is_per_inch",
+        deserialize_with = "known_or_default"
+    )]
+    pub resolution_unit: ResolutionUnit,
+    /// Post-resize output sharpening: off by default and in settings saved before
+    /// it existed. Omitted when at its default so older releases do not see it;
+    /// a choice only a later release knows is kept in [`LaterOutputSharpening`].
+    #[serde(
+        default,
+        skip_serializing_if = "OutputSharpening::is_default",
+        deserialize_with = "known_or_default"
+    )]
+    pub output_sharpening: OutputSharpening,
+    #[serde(skip)]
+    pub later_output_sharpening: LaterOutputSharpening,
     /// Camera, capture settings, lens and dates (EXIF).
     pub capture: bool,
     pub location: bool,
@@ -753,8 +800,12 @@ impl Default for ExportSettings {
             limit_size: false,
             size_limit: 500,
             resize: false,
-            long_edge: 2048,
+            fit: Fit::default(),
+            later_fit: LaterFit::default(),
             ppi: 240,
+            resolution_unit: ResolutionUnit::PerInch,
+            output_sharpening: OutputSharpening::default(),
+            later_output_sharpening: LaterOutputSharpening::default(),
             capture: true,
             location: true,
             develop: true,
@@ -808,6 +859,19 @@ pub struct LaterHdr(Option<serde_json::Value>);
 /// [`LaterFormat`] is for the format.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LaterNaming(Option<serde_json::Value>);
+
+/// The saved output sharpening when only a later release knows its media,
+/// strength, or extra nested fields. Kept and saved back so a later release's
+/// choices survive round-trips through this release.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LaterOutputSharpening {
+    whole: Option<serde_json::Value>,
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+fn is_per_inch(unit: &ResolutionUnit) -> bool {
+    *unit == ResolutionUnit::PerInch
+}
 
 /// A custom template in `export.json`: `{"tokens": "{{image_name}}…",
 /// "over": "Filename", …}`. Earlier releases don't know it, keep it among
@@ -871,6 +935,12 @@ impl ExportSettings {
     pub fn choose_hdr(&mut self, hdr: Option<crate::color::hdr_output::HdrOutput>) {
         self.hdr = hdr;
         self.later_hdr = LaterHdr::default();
+    }
+    /// Clears any preserved future-release output sharpening value once the user
+    /// edits output sharpening in this release, while keeping any unknown nested
+    /// fields intact.
+    pub fn clear_later_output_sharpening(&mut self) {
+        self.later_output_sharpening.whole = None;
     }
     /// The color space the user picks, which replaces one from a later release.
     pub fn choose_color_space(&mut self, space: OutputSpace) {
@@ -963,12 +1033,39 @@ impl ExportSettings {
             .get("hdr")
             .filter(|hdr| Option::<crate::color::hdr_output::HdrOutput>::deserialize(*hdr).is_err())
             .cloned();
+        let later_output_sharpening = match saved.get("output_sharpening") {
+            Some(v) => {
+                const KNOWN: [&str; 6] = [
+                    "enabled",
+                    "media",
+                    "amount",
+                    "custom_amount",
+                    "custom_radius",
+                    "custom_threshold",
+                ];
+                let extra = v
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let whole = OutputSharpening::deserialize(v).is_err().then(|| v.clone());
+                LaterOutputSharpening { whole, extra }
+            }
+            None => LaterOutputSharpening::default(),
+        };
+        let mut saved = saved;
+        let (fit, later_fit) = fit::read(&mut saved);
         // The derive's reading of the fields (`remote = "Self"`), not the trait's.
         let mut settings = Self::deserialize(saved)?;
+        settings.fit = fit;
+        settings.later_fit = later_fit;
         settings.later_hdr = LaterHdr(later_hdr);
         settings.later_format = LaterFormat(later_format);
         settings.later_color_space = LaterColorSpace(later_color_space);
         settings.later_naming = LaterNaming(later_naming);
+        settings.later_output_sharpening = later_output_sharpening;
         Ok(settings)
     }
     /// The settings as they are saved, a later release's choices written back
@@ -977,6 +1074,7 @@ impl ExportSettings {
     pub fn to_value(&self) -> serde_json::Result<serde_json::Value> {
         // The derive's writing of the fields (`remote = "Self"`), not the trait's.
         let mut saved = Self::serialize(self, serde_json::value::Serializer)?;
+        fit::write(&mut saved, &self.fit, &self.later_fit, self.ppi)?;
         // Still the stand-ins they were read as: the later release's choices.
         if let LaterFormat(Some(later)) = &self.later_format
             && self.format == Format::default()
@@ -997,6 +1095,26 @@ impl ExportSettings {
             && self.hdr.is_none()
         {
             saved["hdr"] = later.clone();
+        }
+        if let Some(later) = &self.later_output_sharpening.whole
+            && self.output_sharpening.is_default()
+        {
+            saved["output_sharpening"] = later.clone();
+        } else if !self.later_output_sharpening.extra.is_empty() {
+            let mut obj = match saved
+                .as_object_mut()
+                .and_then(|m| m.remove("output_sharpening"))
+            {
+                Some(serde_json::Value::Object(map)) => map,
+                _ => match serde_json::to_value(self.output_sharpening)? {
+                    serde_json::Value::Object(map) => map,
+                    _ => serde_json::Map::new(),
+                },
+            };
+            for (k, v) in &self.later_output_sharpening.extra {
+                obj.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            saved["output_sharpening"] = serde_json::Value::Object(obj);
         }
         Ok(saved)
     }
@@ -1115,24 +1233,91 @@ impl ExportSettings {
         }
         Ok(None)
     }
-    /// What every export checks before anything renders: an HDR export's encoding in
-    /// its format, else the SDR color space in its format ([`Self::output_space`]).
-    /// An HDR export never uses the SDR color space, so that is not checked then.
-    /// A failure, here and in the checks it makes, is
-    /// [`rawmakase_model::error::Invalid`].
+    /// What every export checks before anything renders: its encoding
+    /// ([`Self::check_encoding`]) and its size ([`Self::check_size`]). A failure,
+    /// here and in the checks it makes, is [`rawmakase_model::error::Invalid`].
     pub fn check_output(&self) -> Result<()> {
+        self.check_encoding()?;
+        self.check_size()
+    }
+    /// An HDR export's encoding in its format, else the SDR color space in its
+    /// format ([`Self::output_space`]). An HDR export never uses the SDR color
+    /// space, so that is not checked then.
+    pub fn check_encoding(&self) -> Result<()> {
         if self.hdr_output()?.is_none() {
             self.output_space()?;
         }
         Ok(())
     }
+    /// The long edge, in pixels, a photo whose render is `width` × `height`
+    /// (cropped, at full size) is exported at, or 0 for its own size: what the
+    /// engine's export renders take.
+    pub fn max_edge_for(&self, width: u32, height: u32) -> u32 {
+        if self.resize {
+            self.fit.max_edge(width, height, self.ppi)
+        } else {
+            0
+        }
+    }
+    /// Like [`Self::max_edge_for`], refusing a derived resize edge above
+    /// [`MAX_EDGE`] (such as Short Edge or Percentage on an oversized
+    /// panorama) while keeping `0` for original-size output. A failure is
+    /// [`rawmakase_model::error::Invalid`].
+    pub fn checked_max_edge_for(&self, width: u32, height: u32) -> Result<u32> {
+        let edge = self.max_edge_for(width, height);
+        require!(
+            edge <= MAX_EDGE,
+            "Export edge ({edge} pixels) must not exceed {MAX_EDGE} pixels"
+        );
+        Ok(edge)
+    }
+    /// The size such a photo is exported at.
+    pub fn size_for(&self, width: u32, height: u32) -> (u32, u32) {
+        if self.resize {
+            self.fit.size(width, height, self.ppi)
+        } else {
+            (width, height)
+        }
+    }
+    /// Whether Resize to Fit can be exported: its size in range, and a mode
+    /// or unit only a later release knows refused rather than exported at a
+    /// size that release didn't mean. A failure is
+    /// [`rawmakase_model::error::Invalid`].
+    pub fn check_size(&self) -> Result<()> {
+        if !self.resize {
+            return Ok(());
+        }
+        if self.later_fit.is_later() {
+            refuse!(
+                "This Resize to Fit is from a later version of RAWmakase; choose another size in the Export dialog"
+            );
+        }
+        self.fit.validate(self.ppi)
+    }
+    /// Resize to Fit as the user changes it, which replaces one from a later
+    /// release.
+    pub fn clear_later_fit(&mut self) {
+        self.later_fit.whole = None;
+    }
+    /// The options a render takes. `max_edge` is Long Edge's, the photo's
+    /// record as releases before the other modes kept it: an export is sized
+    /// by [`Self::max_edge_for`].
     pub fn options(&self) -> ExportOptions {
         ExportOptions {
             quality: self.quality.clamp(1, 100),
-            max_edge: if self.resize { self.long_edge } else { 0 },
+            max_edge: if self.resize && self.fit.mode == FitMode::LongEdge {
+                self.fit.long_edge_pixels(self.ppi)
+            } else {
+                0
+            },
             jxl_lossy: self.jxl_lossy,
             max_bytes: (self.limit_size && self.format == Format::Jpeg)
                 .then(|| u64::from(self.size_limit.clamp(1, SIZE_LIMIT_MAX)) * 1000),
+            output_sharpening: if self.hdr.is_some() {
+                None
+            } else {
+                self.output_sharpening.resolve(self.ppi)
+            },
         }
     }
     pub fn mime_type(&self) -> &'static str {
@@ -1826,6 +2011,105 @@ mod tests {
         std::fs::write(&path, b"")?;
         std::fs::write(dir.path().join("a-2.jpg"), b"")?;
         assert_eq!(unique(&path), dir.path().join("a-3.jpg"));
+        Ok(())
+    }
+    #[test]
+    fn output_sharpening_defaults_omitted_and_roundtrips() -> anyhow::Result<()> {
+        let default = ExportSettings::default();
+        let val = default.to_value()?;
+        assert!(val.get("output_sharpening").is_none());
+
+        let old: ExportSettings = serde_json::from_str(r#"{"quality": 85}"#)?;
+        assert!(!old.output_sharpening.enabled);
+        assert_eq!(old.options().output_sharpening, None);
+
+        let custom = ExportSettings {
+            output_sharpening: OutputSharpening {
+                enabled: true,
+                media: SharpenMedia::MattePaper,
+                amount: SharpenAmount::High,
+                custom_amount: 85.0,
+                custom_radius: 0.9,
+                custom_threshold: 3.0,
+            },
+            ..Default::default()
+        };
+        let encoded = custom.to_value()?;
+        let decoded = ExportSettings::from_value(encoded)?;
+        assert_eq!(decoded.output_sharpening, custom.output_sharpening);
+        assert!(decoded.options().output_sharpening.is_some());
+        Ok(())
+    }
+    #[test]
+    fn output_sharpening_disabled_for_hdr_and_never_serialized_in_options() -> anyhow::Result<()> {
+        let mut s = ExportSettings::default();
+        s.output_sharpening.enabled = true;
+        assert!(s.options().output_sharpening.is_some());
+
+        // ExportOptions must never serialize output_sharpening into edit recipes.
+        let opts_json = serde_json::to_value(s.options())?;
+        assert!(opts_json.get("output_sharpening").is_none());
+
+        // Disabled for both HDR pixels and gain-map exports.
+        s.format = Format::Tiff;
+        s.hdr = Some(crate::color::hdr_output::HdrOutput::default());
+        assert_eq!(s.options().output_sharpening, None);
+
+        s.format = Format::Jpeg;
+        s.hdr = Some(crate::color::hdr_output::HdrOutput {
+            gain_map: true,
+            ..Default::default()
+        });
+        assert_eq!(s.options().output_sharpening, None);
+        Ok(())
+    }
+    #[test]
+    fn later_output_sharpening_is_preserved_until_edited() -> anyhow::Result<()> {
+        let future = serde_json::json!({
+            "quality": 90,
+            "output_sharpening": { "enabled": true, "media": "HolographicPaper", "amount": "Ultra" }
+        });
+        let mut loaded = ExportSettings::from_value(future.clone())?;
+        assert!(loaded.output_sharpening.is_default());
+        let saved = loaded.to_value()?;
+        assert_eq!(saved["output_sharpening"], future["output_sharpening"]);
+
+        loaded.output_sharpening.enabled = true;
+        loaded.clear_later_output_sharpening();
+        let saved_after = loaded.to_value()?;
+        assert_eq!(saved_after["output_sharpening"]["media"], "Screen");
+
+        // Unknown nested fields inside a recognized output_sharpening object survive round-trips.
+        let nested = serde_json::json!({
+            "quality": 90,
+            "output_sharpening": {
+                "enabled": true,
+                "media": "Screen",
+                "amount": "Standard",
+                "future_parameter": 42
+            }
+        });
+        let loaded_nested = ExportSettings::from_value(nested)?;
+        assert!(loaded_nested.output_sharpening.enabled);
+        let saved_nested = loaded_nested.to_value()?;
+        assert_eq!(saved_nested["output_sharpening"]["future_parameter"], 42);
+        // Unknown nested fields inside an unrecognized output_sharpening object
+        // survive even after the user replaces the unknown medium.
+        let future_with_extra = serde_json::json!({
+            "quality": 90,
+            "output_sharpening": {
+                "enabled": true,
+                "media": "HolographicPaper",
+                "amount": "Ultra",
+                "future_parameter": 42
+            }
+        });
+        let mut loaded_future = ExportSettings::from_value(future_with_extra)?;
+        loaded_future.output_sharpening.enabled = true;
+        loaded_future.clear_later_output_sharpening();
+        let saved_future = loaded_future.to_value()?;
+        assert_eq!(saved_future["output_sharpening"]["media"], "Screen");
+        assert_eq!(saved_future["output_sharpening"]["future_parameter"], 42);
         Ok(())
     }
 }
