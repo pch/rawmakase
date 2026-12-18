@@ -73,9 +73,12 @@ pub(super) struct Smart {
 }
 
 impl Smart {
-    /// Whether a background smart-collection evaluation is currently running.
+    /// Whether an active (uncancelled) background smart-collection evaluation
+    /// is currently running.
     pub(super) fn is_running(&self) -> bool {
-        self.job.is_some()
+        self.job
+            .as_ref()
+            .is_some_and(|job| !job.signal.is_cancelled())
     }
 
     /// Cancels and interrupts any background smart-collection read currently
@@ -111,7 +114,7 @@ impl Smart {
 
     /// Cancels any running job and forgets cached state when no smart
     /// collections exist.
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.cancel_running();
         self.at = None;
         self.result = None;
@@ -217,9 +220,15 @@ fn apply_delta(baseline: &mut Members, delta: Delta) -> bool {
 }
 
 impl CatalogSession {
-    /// Whether a background smart-collection evaluation is currently running.
+    /// Whether an active (uncancelled) background smart-collection evaluation
+    /// is currently running.
     pub(crate) fn smart_running(&self) -> bool {
         self.smart.is_running()
+    }
+    /// Cancels and drops any smart-collection job and cached state when the
+    /// catalog has no smart collections.
+    pub(crate) fn clear_smart(&mut self) {
+        self.smart.clear();
     }
     /// The members of the catalog's smart collections at this revision on
     /// `clock`'s day: ready, or pending while a job works them out (started

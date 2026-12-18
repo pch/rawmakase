@@ -958,3 +958,50 @@ fn checksum_polling_defers_while_smart_evaluation_runs_without_starving_it() -> 
     }
     Ok(())
 }
+
+/// Deleting the last smart collection while a smart job is present must clear
+/// `smart_running()` immediately so background checksums/people polling never
+/// freeze permanently.
+#[test]
+fn removing_last_smart_collection_clears_smart_running_and_unblocks_checksums() -> Result<()> {
+    let (_d, mut session, ids) = session()?;
+    let smart = add_smart(
+        &mut session,
+        "Five",
+        Some(&rule("rating", ">=", Some(Value::Number(5.)))),
+    )?;
+    assert_eq!(session.smart_status(&clock()), SmartStatus::Pending);
+    assert!(session.smart_running());
+    session.remove_collections(&[smart])?;
+    assert!(!session.smart_running());
+    assert!(session.smart.job.is_none());
+
+    session.start_checksums(|_| true);
+    let started = std::time::Instant::now();
+    let mut saved = 0usize;
+    while saved < ids.len() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        saved += session.poll_checksums().saved.len();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    Ok(())
+}
+
+/// An already-cancelled smart job must not count as running, so background
+/// housekeeping (checksums/people) is not deferred across backfill batches that
+/// already cancelled the smart scan.
+#[test]
+fn smart_running_is_false_for_cancelled_job() -> Result<()> {
+    let (_d, mut session, ids) = session()?;
+    add_smart(
+        &mut session,
+        "Five",
+        Some(&rule("rating", ">=", Some(Value::Number(5.)))),
+    )?;
+    assert_eq!(session.smart_status(&clock()), SmartStatus::Pending);
+    assert!(session.smart_running());
+    session.set_ratings(&[(ids[0], 5, 0, String::new())])?;
+    assert!(!session.smart_running());
+    let _ = settled(&mut session, &clock());
+    Ok(())
+}

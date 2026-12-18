@@ -82,6 +82,7 @@ impl LibraryCore {
             .map(|c| c.id)
             .collect();
         if smart.is_empty() {
+            self.session.clear_smart();
             if self.smart.taken.is_some() || !self.smart.counts.is_empty() {
                 self.smart = Smart::default();
             }

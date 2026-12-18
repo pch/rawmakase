@@ -682,6 +682,13 @@ impl CatalogSession {
         self.roots = roots;
         self.overrides = overrides;
         self.smart_rules = smart_rules;
+        if !self
+            .collections
+            .iter()
+            .any(|c| c.kind == crate::catalog::CollectionKind::Smart)
+        {
+            self.smart.clear();
+        }
         self.sidecar_settings = sidecar_settings;
         self.count_checksums();
         Ok(())

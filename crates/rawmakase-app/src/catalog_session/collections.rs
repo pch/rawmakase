@@ -149,6 +149,13 @@ impl CatalogSession {
         if self.target_collection.is_some_and(|id| gone.contains(&id)) {
             self.deleted_target = self.target_collection.take();
         }
+        if !self
+            .collections
+            .iter()
+            .any(|c| c.kind == CollectionKind::Smart)
+        {
+            self.smart.clear();
+        }
         Ok(removed)
     }
     /// Puts back what [`Self::remove_collections`] deleted, in the catalog
