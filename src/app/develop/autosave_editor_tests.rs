@@ -1101,3 +1101,151 @@ fn discarding_one_same_named_photo_keeps_the_other_photos_save_banner() -> anyho
     );
     Ok(())
 }
+
+/// Opening another photo while a third photo still has a departed failure must
+/// clear the previous open photo's unnamed `"Edits not saved: …"` banner, and
+/// a synchronous flush saving the open photo must likewise retire its own
+/// banner while keeping the departed photo's failure banner visible.
+#[test]
+fn opening_or_flushing_clears_open_photo_save_banner_while_departed_photo_fails()
+-> anyhow::Result<()> {
+    let (_d, mut editor, ids) =
+        crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
+    let ctx = editor.context.clone();
+    let (a, b, c) = (ids[0], ids[1], ids[2]);
+    let a_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(a)
+        .unwrap()
+        .path
+        .clone();
+    let b_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(b)
+        .unwrap()
+        .path
+        .clone();
+    let c_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(c)
+        .unwrap()
+        .path
+        .clone();
+
+    // 1. Fail C as a departed photo so its named banner stays retained.
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(c);
+    editor.core.document.opened_at(c_path.clone());
+    let before_c = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.2;
+    editor.commit_edit(before_c, None);
+    std::fs::remove_file(&c_path)?;
+    editor.develop_catalog_photo(a);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.autosave.busy() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.autosave(&ctx);
+    }
+    assert!(
+        editor
+            .core
+            .messages
+            .has_entry_with("Edits not saved for c.RAF:")
+    );
+
+    // 2. Fail open photo A's save transiently (unnamed `"Edits not saved: …"`),
+    //    then restore A's file and navigate to B.
+    editor.core.document.opened_at(a_path.clone());
+    let before_a = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.7;
+    editor.commit_edit(before_a, None);
+    let a_backup = a_path.with_extension("bak");
+    std::fs::rename(&a_path, &a_backup)?;
+    assert!(!editor.flush_open_only());
+    assert!(editor.core.messages.has_entry_with("Edits not saved: "));
+
+    // Dismiss A's banner while C's banner remains: status line must still show A's error.
+    let open_id = editor
+        .core
+        .messages
+        .entries()
+        .iter()
+        .find(|e| e.text.starts_with("Edits not saved: "))
+        .unwrap()
+        .id;
+    editor.core.messages.dismiss(|e| e.id == open_id);
+    assert!(
+        editor.status_save_error().is_some(),
+        "dismissed open-photo failure must stay visible in the status line even while a departed banner is up"
+    );
+
+    // Re-post A's open failure via synchronous flush, then restore A's file and
+    // verify synchronous `flush_open_only` clears A's unnamed banner while keeping C's.
+    assert!(!editor.flush_open_only());
+    std::fs::rename(&a_backup, &a_path)?;
+    assert!(editor.flush_open_only());
+    assert!(!editor.core.messages.has_entry_with("Edits not saved: "));
+    assert!(
+        editor
+            .core
+            .messages
+            .has_entry_with("Edits not saved for c.RAF:")
+    );
+
+    // 3. Fail A again while open, restore A, navigate to B, and deliver B's header:
+    //    B opening must clear A's unnamed banner while keeping C's named banner.
+    let before_a2 = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.9;
+    editor.commit_edit(before_a2, None);
+    std::fs::rename(&a_path, &a_backup)?;
+    assert!(!editor.flush_open_only());
+    assert!(editor.core.messages.has_entry_with("Edits not saved: "));
+    std::fs::rename(&a_backup, &a_path)?;
+
+    editor.develop_catalog_photo(b);
+    let load_id = editor.core.document.load_id();
+    editor
+        .core
+        .tx
+        .send(Event::Header(Box::new(worker::LoadedHeader {
+            id: load_id,
+            path: b_path.clone(),
+            from: worker::OpenedFrom::Original,
+            file: crate::storage::Identity::read(&b_path).ok(),
+            metadata: Default::default(),
+            recipe: Default::default(),
+            export: Default::default(),
+            status: "Original".into(),
+        })))
+        .unwrap();
+    editor.events(&ctx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.autosave.busy() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.autosave(&ctx);
+    }
+
+    assert!(
+        !editor.core.messages.has_entry_with("Edits not saved: "),
+        "previous open photo's unnamed banner must clear when B opens"
+    );
+    assert!(
+        editor
+            .core
+            .messages
+            .has_entry_with("Edits not saved for c.RAF:"),
+        "departed photo C's banner must remain visible"
+    );
+    let catalog = editor.core.library.as_ref().unwrap().session.catalog();
+    assert_eq!(catalog.load_edit(a, &a_path)?.unwrap().recipe.exposure, 0.9);
+    Ok(())
+}

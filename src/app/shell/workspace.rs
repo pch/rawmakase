@@ -8,7 +8,6 @@ use crate::app::shell::commands::registry::bindings;
 use crate::app::shell::dialogs::{CatalogDialog, FolderAction};
 use crate::app::shell::frame_keys::FrameKeys;
 use crate::app::shell::lights::Lights;
-use crate::app::shell::messages::Topic;
 use crate::app::shell::panels::WorkspacePanel;
 use crate::app::ui::design::{self, Tone, inset, radius, size, space, text};
 use crate::app::ui::theme;
@@ -2731,6 +2730,26 @@ impl Editor {
         }
     }
 
+    /// Open-photo save failure to show in the status line once its own banner
+    /// is not currently shown in the top bar (ignoring unrelated departed-photo
+    /// failure banners on `Topic::Save`).
+    pub(in crate::app) fn status_save_error(&self) -> Option<&str> {
+        self.core
+            .document
+            .edit
+            .save_state()
+            .message()
+            .filter(|err| {
+                let banner = format!("Edits not saved: {err}");
+                !self
+                    .core
+                    .messages
+                    .entries()
+                    .iter()
+                    .any(|e| e.text == banner)
+            })
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("status")
             .exact_size(STATUS_HEIGHT)
@@ -2745,13 +2764,7 @@ impl Editor {
                         )
                     );
                     // A save's failure stays said here once dismissed from the bar.
-                    let save_error = self
-                        .core
-                        .document
-                        .edit
-                        .save_state()
-                        .message()
-                        .filter(|_| !self.core.messages.says(Topic::Save));
+                    let save_error = self.status_save_error();
                     status_text(
                         ui,
                         save_error.unwrap_or(self.core.messages.quiet_line()),

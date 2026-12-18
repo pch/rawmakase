@@ -35,7 +35,9 @@ impl AppCore {
     /// Closes the open Develop document's core state (messages, gestures,
     /// edit session, load generation, preset/look document caches).
     pub fn close_document_core(&mut self) {
-        self.messages.document_closed();
+        self.settle_open_save_banners();
+        self.messages.settle(Topic::Load);
+        self.messages.settle(Topic::Render);
         self.clear_gesture_holds();
         self.document.close();
         self.filter_notices.clear();
@@ -498,13 +500,20 @@ impl AppCore {
         }
     }
 
+    /// Retires any Save failure banners not owned by a retained departed-photo
+    /// failure or live retry (such as the open photo's own `"Edits not saved: …"`
+    /// banner).
+    pub fn settle_open_save_banners(&mut self) {
+        let autosave = &self.autosave;
+        self.messages
+            .settle_matching(Topic::Save, |text| !autosave.has_failed_banner(text));
+    }
+
     /// Retires any Save failure banners no longer owned by a retained failure
     /// or live retry, and posts the confirmation note when no departed photo
     /// still has a retained failed save.
     pub fn saved_to_core(&mut self, location: &CatalogLocation) {
-        let autosave = &self.autosave;
-        self.messages
-            .settle_matching(Topic::Save, |text| !autosave.has_failed_banner(text));
+        self.settle_open_save_banners();
         if !self.autosave.has_failed() {
             let CatalogLocation::File(path) = location;
             self.messages.note(format!(

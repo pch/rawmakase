@@ -1203,9 +1203,7 @@ impl Editor {
         self.core.document.file = file;
         self.core.document.from = from;
         self.core.document.metadata = Some(m);
-        if !self.core.autosave.has_failed() {
-            self.core.messages.settle(Topic::Save);
-        }
+        self.core.settle_open_save_banners();
         self.core.messages.note(status);
         self.core.document.export = ex;
         // If this photo still has a queued, in-flight or failed-retained
