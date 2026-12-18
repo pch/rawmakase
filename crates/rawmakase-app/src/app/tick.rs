@@ -2017,4 +2017,122 @@ mod tests {
         assert!(!core.has_unsaved_autosave_for(b));
         Ok(())
     }
+
+    #[test]
+    fn retry_banner_is_retired_when_newer_save_for_same_photo_succeeds() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let a_path = photos.join("a.ARW");
+        let b_path = photos.join("b.ARW");
+        let c_path = photos.join("c.ARW");
+        std::fs::write(&a_path, b"synthetic raw a")?;
+        std::fs::write(&b_path, b"synthetic raw b")?;
+        std::fs::write(&c_path, b"synthetic raw c")?;
+        let catalog_path = dir.path().join("retry_banner.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+
+        let start = Instant::now();
+        let (mut core, _wakes) = headless_core(start);
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let lib = core.install_ready_catalog(ready);
+        core.replace_library_core(lib);
+        let (a, b, c) = {
+            let lib = core.library.as_ref().unwrap();
+            let a = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == a_path)
+                .unwrap()
+                .id;
+            let b = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == b_path)
+                .unwrap()
+                .id;
+            let c = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == c_path)
+                .unwrap()
+                .id;
+            (a, b, c)
+        };
+
+        // A fails on its first call, then blocks on `gate` for its retry and
+        // succeeds on call 2 and call 3; B always fails.
+        let gate = Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new()));
+        let gate_w = gate.clone();
+        let a_calls = Arc::new(AtomicUsize::new(0));
+        let a_calls_w = a_calls.clone();
+        core.autosave = crate::app::develop::autosave::Autosave::with_writer(move |_cat, job| {
+            if job.to.photo == b {
+                anyhow::bail!("permanent failure on b");
+            }
+            if job.to.photo == a {
+                let n = a_calls_w.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    anyhow::bail!("transient failure on a");
+                }
+                let (lock, cvar) = &*gate_w;
+                let mut open = lock.lock().unwrap();
+                while !*open {
+                    open = cvar.wait(open).unwrap();
+                }
+            }
+            Ok(job.to.catalog.clone())
+        });
+
+        // 1. Fail A and B so both banners are shown and retained.
+        core.document.catalog_photo = Some(a);
+        core.document.opened_at(a_path.clone());
+        core.document.edit.setup_mut().exposure = 0.2;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+
+        core.document.open(Some(b));
+        core.document.opened_at(b_path);
+        core.document.edit.setup_mut().exposure = 0.3;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+        core.document.open(Some(c));
+        core.drain_autosave_blocking();
+        assert!(core.messages.has_entry_with("Edits not saved for a.ARW:"));
+        assert!(core.messages.has_entry_with("Edits not saved for b.ARW:"));
+
+        // 2. Close gate and trigger A's background retry so it stays in flight.
+        *gate.0.lock().unwrap() = false;
+        core.autosave_core_at(Instant::now() + Duration::from_secs(60));
+        assert!(core.autosave.busy());
+
+        // 3. While A's retry is in flight, edit A again and queue a newer save
+        //    behind the retry, then release the gate and drain both.
+        core.document.open(Some(a));
+        core.document.opened_at(a_path);
+        core.document.edit.setup_mut().exposure = 0.8;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+        core.document.open(Some(c));
+        {
+            let (lock, cvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        core.drain_autosave_blocking();
+
+        assert_eq!(a_calls.load(Ordering::SeqCst), 3);
+        assert!(!core.has_unsaved_autosave_for(a));
+        assert!(core.has_unsaved_autosave_for(b));
+        assert!(
+            !core.messages.has_entry_with("Edits not saved for a.ARW:"),
+            "stale banner for fully saved photo A must be retired"
+        );
+        assert!(core.messages.has_entry_with("Edits not saved for b.ARW:"));
+        Ok(())
+    }
 }

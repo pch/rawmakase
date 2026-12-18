@@ -232,15 +232,26 @@ impl Autosave {
             }
             return Err(job);
         }
-        let prior_banner = self
+        let failed_banner = self
             .failed
             .remove(&(job.to.catalog.clone(), job.to.photo))
             .map(|failed| failed.banner);
+        let banner = banner.or(failed_banner).or_else(|| {
+            self.in_flight
+                .iter_mut()
+                .rev()
+                .find(|entry| {
+                    !entry.abandoned
+                        && entry.job.to.catalog == job.to.catalog
+                        && entry.job.to.photo == job.to.photo
+                })
+                .and_then(|entry| entry.banner.take())
+        });
         self.in_flight.push_back(InFlight {
             job,
             attempts,
             abandoned: false,
-            banner: banner.or(prior_banner),
+            banner,
         });
         Ok(())
     }
