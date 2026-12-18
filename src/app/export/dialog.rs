@@ -770,6 +770,9 @@ impl Editor {
             );
         });
 
+        section(ui, "Output Sharpening");
+        output_sharpening_rows(ui, s, &palette);
+
         section(ui, "Watermarking");
         let presets = self.exports.watermarks.clone();
         let marks = self.core.watermarks();
@@ -1299,5 +1302,135 @@ fn hdr_rows(ui: &mut egui::Ui, s: &mut crate::export_settings::ExportSettings) {
     });
     if s.hdr != Some(output) {
         s.choose_hdr(Some(output));
+    }
+}
+
+fn output_sharpening_rows(
+    ui: &mut egui::Ui,
+    s: &mut crate::export_settings::ExportSettings,
+    palette: &theme::Palette,
+) {
+    use crate::export_settings::{
+        CUSTOM_AMOUNT_MAX, CUSTOM_AMOUNT_MIN, CUSTOM_RADIUS_MAX, CUSTOM_RADIUS_MIN,
+        CUSTOM_THRESHOLD_MAX, CUSTOM_THRESHOLD_MIN, SharpenAmount, SharpenMedia,
+    };
+
+    if s.hdr.is_some() {
+        form_row(ui, "", |ui| {
+            let mut off = false;
+            ui.add_enabled(false, egui::Checkbox::new(&mut off, "Sharpen For:"));
+            ui.label(
+                egui::RichText::new("Not applied to HDR exports yet")
+                    .size(text::LABEL)
+                    .color(palette.tone(Tone::MUTED)),
+            );
+        });
+        return;
+    }
+
+    let before = s.output_sharpening;
+    let enabled = s.output_sharpening.enabled;
+    let media = s.output_sharpening.media;
+
+    form_row(ui, "", |ui| {
+        ui.checkbox(&mut s.output_sharpening.enabled, "Sharpen For:");
+        ui.add_enabled_ui(s.output_sharpening.enabled, |ui| {
+            crate::app::ui::widgets::named_menu(
+                crate::app::ui::widgets::dropdown(ui, "export-sharpen-media")
+                    .width(124.)
+                    .selected_text(s.output_sharpening.media.label())
+                    .show_ui(ui, |ui| {
+                        for m in SharpenMedia::ALL {
+                            ui.selectable_value(&mut s.output_sharpening.media, m, m.label());
+                        }
+                    }),
+                "Sharpen For",
+            );
+            if s.output_sharpening.media != SharpenMedia::Custom {
+                ui.add_space(space::S);
+                ui.label(
+                    egui::RichText::new("Amount")
+                        .size(text::LABEL)
+                        .color(palette.tone(if s.output_sharpening.enabled {
+                            Tone::SECONDARY
+                        } else {
+                            Tone::MUTED
+                        })),
+                );
+                crate::app::ui::widgets::named_menu(
+                    crate::app::ui::widgets::dropdown(ui, "export-sharpen-amount")
+                        .width(96.)
+                        .selected_text(s.output_sharpening.amount.label())
+                        .show_ui(ui, |ui| {
+                            for a in SharpenAmount::ALL {
+                                ui.selectable_value(&mut s.output_sharpening.amount, a, a.label());
+                            }
+                        }),
+                    "Sharpening Amount",
+                );
+            }
+        });
+    });
+
+    if enabled && media == SharpenMedia::Custom {
+        form_row(ui, "", |ui| {
+            ui.label(
+                egui::RichText::new("Amount")
+                    .size(text::LABEL)
+                    .color(palette.tone(Tone::SECONDARY)),
+            );
+            crate::app::ui::widgets::named(
+                ui.add(
+                    egui::DragValue::new(&mut s.output_sharpening.custom_amount)
+                        .range(CUSTOM_AMOUNT_MIN..=CUSTOM_AMOUNT_MAX)
+                        .speed(1.0)
+                        .fixed_decimals(0),
+                ),
+                "Custom Sharpening Amount",
+            );
+            ui.add_space(space::M);
+            ui.label(
+                egui::RichText::new("Radius")
+                    .size(text::LABEL)
+                    .color(palette.tone(Tone::SECONDARY)),
+            );
+            crate::app::ui::widgets::named(
+                ui.add(
+                    egui::DragValue::new(&mut s.output_sharpening.custom_radius)
+                        .range(CUSTOM_RADIUS_MIN..=CUSTOM_RADIUS_MAX)
+                        .speed(0.05)
+                        .fixed_decimals(1)
+                        .suffix(" px"),
+                ),
+                "Custom Sharpening Radius",
+            );
+            ui.add_space(space::M);
+            ui.label(
+                egui::RichText::new("Threshold")
+                    .size(text::LABEL)
+                    .color(palette.tone(Tone::SECONDARY)),
+            );
+            crate::app::ui::widgets::named(
+                ui.add(
+                    egui::DragValue::new(&mut s.output_sharpening.custom_threshold)
+                        .range(CUSTOM_THRESHOLD_MIN..=CUSTOM_THRESHOLD_MAX)
+                        .speed(0.1)
+                        .fixed_decimals(1),
+                ),
+                "Custom Sharpening Threshold",
+            );
+        });
+    } else if enabled && media.uses_ppi() {
+        form_row(ui, "", |ui| {
+            ui.label(
+                egui::RichText::new(format!("Radius scales with Resolution ({} ppi)", s.ppi))
+                    .size(text::LABEL)
+                    .color(palette.tone(Tone::MUTED)),
+            );
+        });
+    }
+
+    if s.output_sharpening != before {
+        s.clear_later_output_sharpening();
     }
 }

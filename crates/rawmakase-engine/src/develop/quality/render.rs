@@ -840,6 +840,27 @@ pub fn render_export_with_filters(
     crate::develop::ExportImage,
     Vec<crate::develop::filters::FilterNotice>,
 )> {
+    render_export_with_sharpening(im, r, ai, max_edge, space, filters, None, cancel)
+}
+/// [`render_export_with_filters`] with optional post-resize output sharpening
+/// applied to the final pixels in `space`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_export_with_sharpening(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    space: crate::color::OutputSpace,
+    filters: &crate::develop::filters::ResolvedFilters,
+    output_sharpening: Option<crate::model::output_sharpening::OutputSharpenParams>,
+    cancel: Cancel<'_>,
+) -> Result<(
+    crate::develop::ExportImage,
+    Vec<crate::develop::filters::FilterNotice>,
+)> {
+    if let Some(params) = &output_sharpening {
+        params.validate()?;
+    }
     use crate::model::point_color::{SwatchView, without_visualization};
     let (stripped, checked);
     let r = if r.point_colors.iter().any(|p| p.view != SwatchView::Adjust) {
@@ -864,8 +885,12 @@ pub fn render_export_with_filters(
         cancel,
         None,
     )?;
+    let mut pixels = out.into_pixels()?;
+    if let Some(params) = &output_sharpening {
+        output_sharpen(&mut pixels, params, space, cancel)?;
+    }
     Ok((
-        crate::develop::ExportImage::rendered_in(out.into_pixels()?, space),
+        crate::develop::ExportImage::rendered_in(pixels, space),
         notices,
     ))
 }

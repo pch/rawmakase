@@ -14,6 +14,7 @@ pub mod measures;
 pub mod negative;
 pub mod operators;
 pub mod orientation;
+pub mod output_sharpening;
 pub mod panels;
 pub mod params;
 pub mod point_color;

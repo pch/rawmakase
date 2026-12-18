@@ -1397,7 +1397,7 @@ fn shots_of_export() {
     }
     crate::app::ui::shots::shot(
         "export-sections",
-        egui::vec2(700., 1190.),
+        egui::vec2(700., 1280.),
         |e, _| draft(e),
         |e, ctx| {
             crate::app::ui::shots::panel(ctx, 668., |ui| {
@@ -1501,6 +1501,190 @@ fn shots_of_export() {
             },
         );
     }
+}
+
+#[test]
+fn shots_of_output_sharpening() {
+    use crate::export_settings::{OutputSharpening, SharpenAmount, SharpenMedia};
+    let cases: [(&str, ExportSettings); 5] = [
+        ("export-sharpen-off", ExportSettings::default()),
+        (
+            "export-sharpen-screen",
+            ExportSettings {
+                resize: true,
+                long_edge: 2048,
+                output_sharpening: OutputSharpening {
+                    enabled: true,
+                    media: SharpenMedia::Screen,
+                    amount: SharpenAmount::Standard,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        (
+            "export-sharpen-print",
+            ExportSettings {
+                ppi: 300,
+                output_sharpening: OutputSharpening {
+                    enabled: true,
+                    media: SharpenMedia::MattePaper,
+                    amount: SharpenAmount::High,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        (
+            "export-sharpen-custom",
+            ExportSettings {
+                resize: true,
+                long_edge: 2048,
+                output_sharpening: OutputSharpening {
+                    enabled: true,
+                    media: SharpenMedia::Custom,
+                    custom_amount: 60.0,
+                    custom_radius: 0.6,
+                    custom_threshold: 2.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        (
+            "export-sharpen-hdr",
+            ExportSettings {
+                format: Format::Tiff,
+                hdr: Some(Default::default()),
+                output_sharpening: OutputSharpening {
+                    enabled: true,
+                    media: SharpenMedia::Screen,
+                    amount: SharpenAmount::Standard,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+    ];
+    for (name, settings) in cases {
+        crate::app::ui::shots::shot(
+            name,
+            egui::vec2(612., 1280.),
+            move |e, _| {
+                e.exports.draft = settings;
+            },
+            |e, ctx| {
+                // Match the real Export dialog's settings-pane width (~580 px inside
+                // the 880 px modal after the 220 px presets rail and scrollbar).
+                crate::app::ui::shots::panel(ctx, 580., |ui| {
+                    let fields = Default::default();
+                    let at = NameContext {
+                        index: 0,
+                        total: 1,
+                        fields: &fields,
+                    };
+                    e.export_sections(ui, std::path::Path::new(""), &at, None);
+                });
+            },
+        );
+    }
+}
+
+#[test]
+fn output_sharpening_controls_share_row_alignment() {
+    use crate::export_settings::{OutputSharpening, SharpenMedia};
+    // Use the real Export dialog's settings-pane width (~580 px) so any
+    // horizontal overflow is caught deterministically.
+    const PANE_WIDTH: f32 = 580.;
+    let bounds_for = |settings: ExportSettings, label: &str| {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut editor = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        editor.exports.draft = settings;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(PANE_WIDTH, 1280.),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let fields = Default::default();
+                let at = NameContext {
+                    index: 0,
+                    total: 1,
+                    fields: &fields,
+                };
+                editor.export_sections(ui, std::path::Path::new(""), &at, None);
+            });
+        });
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("accesskit");
+        update
+            .nodes
+            .into_iter()
+            .find_map(|(_, node)| {
+                (node.label() == Some(label))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("node {label:?} not found"))
+    };
+
+    // Screen mode: media and amount dropdowns share one horizontal row.
+    let screen = ExportSettings {
+        output_sharpening: OutputSharpening {
+            enabled: true,
+            media: SharpenMedia::Screen,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let media = bounds_for(screen.clone(), "Sharpen For");
+    let amount = bounds_for(screen, "Sharpening Amount");
+    let media_mid = (media.y0 + media.y1) * 0.5;
+    let amount_mid = (amount.y0 + amount.y1) * 0.5;
+    assert!(
+        (media_mid - amount_mid).abs() < 2.0,
+        "media ({media_mid}) and amount ({amount_mid}) should align on one row"
+    );
+    assert!(
+        media.x1 < amount.x0,
+        "amount should sit to the right of media"
+    );
+    assert!(
+        amount.x1 <= PANE_WIDTH as f64,
+        "amount right edge ({}) must fit inside the {PANE_WIDTH}px settings pane",
+        amount.x1
+    );
+
+    // Custom mode: Amount, Radius, and Threshold share one horizontal row in order.
+    let custom = ExportSettings {
+        output_sharpening: OutputSharpening {
+            enabled: true,
+            media: SharpenMedia::Custom,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let c_amt = bounds_for(custom.clone(), "Custom Sharpening Amount");
+    let c_rad = bounds_for(custom.clone(), "Custom Sharpening Radius");
+    let c_thr = bounds_for(custom, "Custom Sharpening Threshold");
+    let mid = |b: egui::accesskit::Rect| (b.y0 + b.y1) * 0.5;
+    assert!((mid(c_amt) - mid(c_rad)).abs() < 2.0);
+    assert!((mid(c_rad) - mid(c_thr)).abs() < 2.0);
+    assert!(c_amt.x1 < c_rad.x0 && c_rad.x1 < c_thr.x0);
+    assert!(
+        c_thr.x1 <= PANE_WIDTH as f64,
+        "threshold right edge ({}) must fit inside the {PANE_WIDTH}px settings pane",
+        c_thr.x1
+    );
 }
 
 /// The Send To row with a web gallery's options under it, as the Export

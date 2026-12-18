@@ -380,7 +380,7 @@ pub fn prepare_with_backend(
                 Some(fmt) => pixel_format_for(fmt, watermark.is_some()),
                 None => crate::develop::ExportFormat::F32,
             };
-            let (mut rendered, rt_notices) = backend.render_export_with_filters(
+            let (mut rendered, rt_notices) = backend.render_export_with_sharpening(
                 &image,
                 &recipe,
                 ai.as_ref(),
@@ -388,6 +388,7 @@ pub fn prepare_with_backend(
                 settings.output_space()?,
                 pixel_format,
                 &photo.filters,
+                options.output_sharpening,
                 cancel,
             )?;
             filter_notices.extend(rt_notices);
