@@ -100,6 +100,8 @@ fn export_acts_on_the_selection_and_reports_what_it_left_out() -> anyhow::Result
     // The second RAW goes offline; the JPEG is exported like the first.
     let offline = library.photo(ids[1]).unwrap().path.clone();
     std::fs::remove_file(&offline)?;
+    library.check_files();
+    library.wait_for_availability();
     let scope = e.export_scope().expect("photos to export");
     assert_eq!(
         scope
@@ -131,6 +133,61 @@ fn export_acts_on_the_selection_and_reports_what_it_left_out() -> anyhow::Result
     assert_eq!(listing(&out), ["a-2.tif", "a.tif", "c-2.tif", "c.tif"]);
     // A later export never hides an earlier failure: it stays until dismissed.
     assert!(e.core.messages.has_entry(failed));
+    Ok(())
+}
+
+/// Choosing what to export uses the Library's known availability instead of
+/// calling `stat` (`path.is_file()`) synchronously on the UI thread for each
+/// selected photo; a file that disappeared since the last availability scan
+/// fails off the UI thread during export rather than freezing the UI.
+#[test]
+fn export_scope_uses_known_availability_without_stat_on_ui_thread() -> anyhow::Result<()> {
+    let (dir, mut e, ids, ctx) = editor()?;
+    let library = e.core.library.as_mut().unwrap();
+    library.wait_for_availability();
+    library.select(Some(ids[0]));
+    library.select_range_to(ids[2]);
+    let missing = library.photo(ids[1]).unwrap().path.clone();
+    // Remove the file on disk without refreshing availability: a synchronous
+    // UI-thread `is_file()` would notice immediately, whereas using cached
+    // availability performs zero filesystem syscalls on the UI thread.
+    std::fs::remove_file(&missing)?;
+    let scope = e.export_scope().expect("photos to export");
+    assert_eq!(
+        scope
+            .photos
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["a.dng", "b.dng", "c.jpg"],
+        "export_scope must not call synchronous path.is_file() on the UI thread"
+    );
+    assert!(scope.left_out.is_empty(), "{:?}", scope.left_out);
+    // Exporting that scope fails only the missing photo on the export worker.
+    let out = dir.path().join("out");
+    export(&mut e, scope, settings(&out))?;
+    wait(&mut e, &ctx);
+    assert_eq!(listing(&out), ["a.tif", "c.tif"]);
+    let failed = "Exported 2 of 3 · 1 not exported";
+    assert_eq!(e.core.messages.line(), failed);
+    let detail = e.core.messages.entry_detail(failed).expect("the failure");
+    assert!(detail.contains("b.dng: "), "{detail}");
+    assert!(detail.contains("can't be read"), "{detail}");
+    // Once background availability discovers it is offline, export_scope leaves
+    // it out up front without touching the filesystem on the UI thread.
+    let library = e.core.library.as_mut().unwrap();
+    library.check_files();
+    library.wait_for_availability();
+    let scope = e.export_scope().expect("online photos to export");
+    assert_eq!(
+        scope
+            .photos
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["a.dng", "c.jpg"]
+    );
+    assert_eq!(scope.left_out, vec![("b.dng".into(), "Offline".into())]);
     Ok(())
 }
 
@@ -191,9 +248,12 @@ fn an_open_photo_whose_edit_isnt_final_holds_back_only_its_own_export() -> anyho
     assert!(scope.photos[0].open);
     let batch = e.batch_photos(&scope, true, true)?;
     assert!(matches!(&batch[0].edit, Edit::Shown { unsaved: true, .. }));
-    // Its file gone offline since it was opened: said before the dialog, as it is
-    // decoded again from the file.
+    // Its file gone offline since it was opened: said before the dialog once
+    // availability knows, as it is decoded again from the file.
     std::fs::remove_file(e.core.document.path.clone().unwrap())?;
+    let library = e.core.library.as_mut().unwrap();
+    library.check_files();
+    library.wait_for_availability();
     assert!(e.export_scope().is_none());
     assert!(
         e.core.messages.line().contains("can't be exported"),

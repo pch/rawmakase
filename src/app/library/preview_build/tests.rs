@@ -195,6 +195,9 @@ fn only_stale_raws_and_edited_files_of_the_selection_are_built() {
     settle(&mut e);
     assert!(fresh(&cache, &e, a));
     std::fs::remove_file(path_of(&e, d)).unwrap();
+    let library = e.core.library.as_mut().unwrap();
+    library.check_files();
+    library.wait_for_availability();
     save_edit(&mut e, edited, 1.);
     let queued = e
         .build_previews(&[a, b, c, d, edited], PreviewKind::Standard)
@@ -218,6 +221,41 @@ fn only_stale_raws_and_edited_files_of_the_selection_are_built() {
     let progress = e.core.preview_builds.progress().unwrap();
     assert_eq!((progress.done, progress.total), (3, 3));
     assert!(progress.failed.is_empty());
+}
+
+#[test]
+fn build_previews_uses_known_availability_without_stat_on_ui_thread() {
+    let (_dir, mut e, ids, cache) = editor(&["a.ARW", "b.ARW"]);
+    e.core.library.as_mut().unwrap().wait_for_availability();
+    // Remove the file without refreshing availability: build_previews must not
+    // call synchronous `stat` (`path.is_file()`) on the UI thread; the worker
+    // reports the missing file as that photo's failure instead.
+    std::fs::remove_file(path_of(&e, ids[1])).unwrap();
+    let queued = e.build_previews(&ids, PreviewKind::Standard).unwrap();
+    assert_eq!(
+        queued,
+        Queued {
+            queued: 2,
+            skipped: 0
+        }
+    );
+    settle(&mut e);
+    assert!(fresh(&cache, &e, ids[0]));
+    let progress = e.core.preview_builds.progress().unwrap();
+    assert_eq!(progress.failed.len(), 1);
+    assert_eq!(progress.failed[0].0, "b.ARW");
+    // Once background availability notices it is offline, build_previews skips it.
+    let library = e.core.library.as_mut().unwrap();
+    library.check_files();
+    library.wait_for_availability();
+    let queued = e.build_previews(&ids, PreviewKind::Standard).unwrap();
+    assert_eq!(
+        queued,
+        Queued {
+            queued: 1,
+            skipped: 1
+        }
+    );
 }
 
 #[test]

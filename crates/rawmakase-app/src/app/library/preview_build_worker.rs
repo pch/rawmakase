@@ -1026,17 +1026,6 @@ impl PreviewBuilds {
     }
 }
 
-/// How a request finds out which photos are online.
-#[derive(Clone, Copy)]
-pub enum Files {
-    /// Asks the file system, as a request the user made does.
-    Check,
-    /// Goes by what the Library last found, as work done on the way to another
-    /// photo does: a stalled share must not hold up navigation. The worker reads
-    /// each file's stamp anyway.
-    Known,
-}
-
 /// What a build request did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Queued {

@@ -837,13 +837,13 @@ impl LibraryCore {
         self.availability.is_available(path)
     }
     /// Why photo `id` can't be exported or built, if it can't, for work over many
-    /// photos: [`availability_refusal`], as no file is read for it. A file Develop
-    /// can't edit fails as that photo's export or build, with the reason.
-    /// The file is looked at directly: the availability scan counts every photo
-    /// as there until it has checked.
+    /// photos: [`availability_refusal`] from what the Library's background
+    /// availability scan already knows, without touching the file system on the
+    /// UI thread. A file that turns out to be missing or uneditable on disk fails
+    /// as that photo's export or build, with the reason.
     pub fn export_refusal(&self, id: PhotoId) -> Option<Refusal> {
         let photo = self.photo(id)?;
-        availability_refusal(photo.path.is_file())
+        availability_refusal(self.is_available(&photo.path))
     }
     /// Whether Develop could open photo `id`, by what the Library last found
     /// online rather than by asking the file system: a file Develop can't read

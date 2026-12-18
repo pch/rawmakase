@@ -147,6 +147,42 @@ fn a_build_records_each_masters_copy_once() {
     assert!(e.core.editable_builds.progress().unwrap().failed.is_empty());
 }
 
+#[test]
+fn build_editable_previews_uses_known_availability_without_stat_on_ui_thread() {
+    let (_dir, mut e, ids) = editor(&["a.ARW", "b.ARW"], StandIn::copies());
+    e.core.library.as_mut().unwrap().wait_for_availability();
+    // Remove the file without refreshing availability: build_editable_previews
+    // must not call synchronous `stat` (`path.is_file()`) on the UI thread; the
+    // worker reports the missing file as that photo's failure instead.
+    std::fs::remove_file(path_of(&e, ids[1])).unwrap();
+    let queued = e.build_editable_previews(&ids).unwrap();
+    assert_eq!(
+        queued,
+        Queued {
+            queued: 2,
+            skipped: 0
+        }
+    );
+    settle(&mut e);
+    assert!(recorded(&e, ids[0]).is_some());
+    assert!(recorded(&e, ids[1]).is_none());
+    let progress = e.core.editable_builds.progress().unwrap();
+    assert_eq!(progress.failed.len(), 1);
+    assert_eq!(progress.failed[0].0, "b.ARW");
+    // Once background availability notices it is offline, it is skipped up front.
+    let library = e.core.library.as_mut().unwrap();
+    library.check_files();
+    library.wait_for_availability();
+    let queued = e.build_editable_previews(&ids).unwrap();
+    assert_eq!(
+        queued,
+        Queued {
+            queued: 1,
+            skipped: 1
+        }
+    );
+}
+
 /// A photo built again after its original changed gets a new copy, and the
 /// one it replaces is deleted once the new one is recorded.
 #[test]
