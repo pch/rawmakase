@@ -787,3 +787,11 @@ change to the listing comes with a line here.
   `Photo::adobe_default` resolves Adobe Default for a RAW and rendered defaults
   with HDR off for a rendered photo, matching the baseline Lightroom and Camera
   Raw sidecars are stored relative to.
+- **Reduced preview export** (#1642):
+  `Image::preview` builds a highlight-recovered, reduced-resolution `Image`
+  that preserves `photo_scale()` (setting `DecodeStats::reduced` to `true` when
+  shrunk), `Image::can_export` reports whether a recipe can export directly from
+  an `Image` without full-resolution-only stages (AI Denoise, AI Film Dust
+  Removal, or Infrared Dust Removal), and `Photo::export_image` exports directly
+  from a pre-decoded `Image` of the same photo without re-decoding at full
+  sensor resolution.

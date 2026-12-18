@@ -427,6 +427,7 @@ fn render_batch_writes_its_jpegs_at_the_quality_asked_for() {
             color_space: OutputSpace::Srgb,
             quality,
             gpu: false,
+            preview_edge: 0,
         };
         let run = run(|console| {
             render_batch(
@@ -489,6 +490,7 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -513,6 +515,77 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
         "a preset applied in part is not rendered"
     );
     assert!(out("new.tif").is_file());
+}
+
+#[test]
+fn render_batch_preview_edge_reduces_decode_and_matches_full_res_dimensions() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let xmp = exposure_xmp(dir.path(), "look.xmp", "+0.50");
+    let render_with = |label: &str, preview_edge: u32| {
+        let folder = dir.path().join(label);
+        std::fs::create_dir_all(&folder).unwrap();
+        let output = folder.join("out.png");
+        let jobs = serde_json::json!([
+            {"xmp": xmp, "output": output, "max_edge": 64},
+        ]);
+        let listing = folder.join("jobs.json");
+        std::fs::write(&listing, jobs.to_string()).unwrap();
+        let batch = run(|console| {
+            render_batch(
+                &RenderBatch {
+                    input: photo.clone(),
+                    jobs: listing,
+                    color_space: OutputSpace::Srgb,
+                    quality: None,
+                    gpu: false,
+                    preview_edge,
+                },
+                &Desktop {
+                    context: &context_for,
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
+                    filter_resolver: None,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        });
+        assert!(batch.result.is_ok(), "{:?}", batch.result);
+        assert!(batch.err.is_empty(), "{}", batch.err);
+        image::open(&output).unwrap().to_rgb8()
+    };
+
+    let full = render_with("full", 0);
+    let preview = render_with("preview", 512);
+    assert_eq!(full.dimensions(), preview.dimensions());
+    let channel_means = |img: &image::RgbImage| -> [f32; 3] {
+        let mut sums = [0.0f64; 3];
+        for p in img.pixels() {
+            for c in 0..3 {
+                sums[c] += p.0[c] as f64;
+            }
+        }
+        let n = (img.width() * img.height()) as f64;
+        [
+            (sums[0] / n) as f32,
+            (sums[1] / n) as f32,
+            (sums[2] / n) as f32,
+        ]
+    };
+    let full_mean = channel_means(&full);
+    let preview_mean = channel_means(&preview);
+    for c in 0..3 {
+        let diff = (full_mean[c] - preview_mean[c]).abs();
+        assert!(
+            diff < 4.0,
+            "preview-edge channel {c} mean diverged from full-res: full={} preview={}",
+            full_mean[c],
+            preview_mean[c]
+        );
+    }
 }
 
 fn tap() -> rendered::Rendered {
@@ -663,6 +736,7 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
             color_space: OutputSpace::Srgb,
             quality: None,
             gpu,
+            preview_edge: 0,
         };
         let res = run(|console| {
             render_batch(
@@ -1759,6 +1833,7 @@ fn render_batch_supports_sidecar_and_layered_xmp() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -1803,6 +1878,7 @@ fn render_batch_supports_sidecar_and_layered_xmp() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -1976,6 +2052,7 @@ fn render_sidecar_keeps_hdr_off_on_hdr_rendered_photo() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -2096,6 +2173,7 @@ fn render_sidecar_keeps_layered_xmp_beside_photo_as_preset() {
                 color_space: OutputSpace::Srgb,
                 quality: None,
                 gpu: false,
+                preview_edge: 0,
             },
             &Desktop {
                 context: &context_for,
@@ -2114,5 +2192,160 @@ fn render_sidecar_keeps_layered_xmp_beside_photo_as_preset() {
         std::fs::read(&batch_beside).unwrap(),
         std::fs::read(&batch_elsewhere).unwrap(),
         "when render-batch job has sidecar, xmp beside photo must parse as a preset"
+    );
+}
+
+#[test]
+fn render_batch_preview_edge_uses_full_image_for_ai_denoise_jobs() {
+    use rawmakase_core::CacheLimits;
+    use rawmakase_decode::ai::cache::{AiCache, AiEntry};
+    use rawmakase_inference::Provider;
+
+    let dir = tempfile::tempdir().unwrap();
+    let photo_path = chart(dir.path(), "chart.dng");
+    let local = dir.path().join("local");
+    let cache_dir = dir.path().join("cache");
+    let build = "render-batch-ai-test";
+
+    // Place a stand-in AI Denoise model pack with a valid receipt so the
+    // service sees the pack as installed without downloading weights.
+    let pack = rawmakase_denoise::pack::dir(&local);
+    std::fs::create_dir_all(&pack).unwrap();
+    for file in rawmakase_denoise::pack::files() {
+        std::fs::File::create(pack.join(file.name))
+            .unwrap()
+            .set_len(file.size_bytes)
+            .unwrap();
+    }
+    std::fs::write(
+        pack.join(rawmakase_pack::RECEIPT),
+        rawmakase_pack::receipt(&rawmakase_denoise::pack::files()),
+    )
+    .unwrap();
+
+    // Seed the AI Denoise disk cache with a valid entry matching the full RAW
+    // mosaic layout so AI Denoise resolves from cache without loading ONNX.
+    let raw = rawmakase_decode::photo::open(&photo_path, &Default::default()).unwrap();
+    let packed = raw.packed_bayer(Cancel::NEVER).unwrap();
+    let identity = storage::Identity::read(&photo_path).unwrap();
+    let ai_cache = AiCache::under(&cache_dir, CacheLimits::default().ai_denoise, build);
+    let entry = AiEntry {
+        layout: packed.layout,
+        gain: 1.,
+        rgb: vec![0.25; 3 * packed.layout.output_pixels()],
+        clipped: packed.clipped,
+    };
+    for provider in [
+        Provider::Cpu,
+        Provider::Cuda,
+        Provider::CoreML,
+        Provider::NeuralEngine,
+    ] {
+        ai_cache
+            .store(
+                &rawmakase_denoise::key(&ai_cache, &identity, provider),
+                &entry,
+            )
+            .unwrap();
+    }
+
+    // Camera Raw Enhance (Denoise 50) photo sidecar.
+    const TABLE: &str = "n5000pY/cquVcVffup(T[k}as/H+T2Yttj4-p(NGE{9TVjT]|osF/bt%r%UblZt.U[G3wO:M|ePG#z7'`-7|/`1y`goF:3ufXr8G$ROCv|ed]3z2@V@b`/Moy`c#m3O)kVyC[IqrR'ir=AdrQSzz.LrD%L6ag4+^t79$R*a{37VKHvDy%-(t6I:Or@=@hV*TGSApKx!2U(%jJfygtB{{m89ZVNNr(Uuxv:GeD*:SD|bLsTYMlJKVluiW2tRyNX^^ij=SzPFks8D`jc^HG-pa{K`S{E+`Sl7umBWxkvl-W%X}ozm1)V]bRIq.O$T.CC{}peAZWo'wIY+K0FW(*{$|vhfB(:(RtHMv}@`Ogj36gKA0c5vA/G+0";
+    let denoise_sidecar = dir.path().join("denoise.xmp");
+    std::fs::write(
+        &denoise_sidecar,
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   photoshop:SidecarForExtension="DNG"
+   crs:Version="18.7"
+   crs:ProcessVersion="15.4"
+   crs:LuminanceSmoothing="0"
+   crs:ColorNoiseReduction="0"
+   crs:CompatibleVersion="285212672"
+   crs:AllowFilters="1"
+   crs:Table_BACB028467919733C28B990B0C544192="{TABLE}">
+   <crs:FilterList rdf:parseType="Resource">
+    <crs:Filters>
+     <rdf:Seq>
+      <rdf:li>
+       <rdf:Description
+        crs:Name="Enhance"
+        crs:Title="$$$/CRaw/Filter/Title/Denoise=Denoise"
+        crs:FilterID="1"
+        crs:CompressedSettings="BACB028467919733C28B990B0C544192"/>
+      </rdf:li>
+     </rdf:Seq>
+    </crs:Filters>
+   </crs:FilterList>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#
+        ),
+    )
+    .unwrap();
+    let plain_xmp = exposure_xmp(dir.path(), "plain.xmp", "+0.25");
+
+    let ctx_factory = |_gpu: bool| -> Result<Context> {
+        Ok(Context::builder()
+            .gpu(rawmakase_core::Gpu::Off)
+            .local_data_dir(&local)
+            .cache(&cache_dir, CacheLimits::default(), build)
+            .onnx_runtimes([dir.path().join("libonnxruntime.so")])
+            .build()?)
+    };
+
+    let render_pair = |label: &str, preview_edge: u32| {
+        let folder = dir.path().join(label);
+        std::fs::create_dir_all(&folder).unwrap();
+        let out_ai = folder.join("ai.png");
+        let out_plain = folder.join("plain.png");
+        let jobs = folder.join("jobs.json");
+        std::fs::write(
+            &jobs,
+            serde_json::json!([
+                { "sidecar": denoise_sidecar, "output": out_ai, "max_edge": 64 },
+                { "xmp": plain_xmp, "output": out_plain, "max_edge": 64 },
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let res = run(|console| {
+            render_batch(
+                &RenderBatch {
+                    input: photo_path.clone(),
+                    jobs,
+                    color_space: OutputSpace::Srgb,
+                    quality: None,
+                    gpu: false,
+                    preview_edge,
+                },
+                &Desktop {
+                    context: &ctx_factory,
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
+                    filter_resolver: None,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        });
+        assert!(res.result.is_ok(), "{:?}: {}", res.result, res.err);
+        assert!(res.err.is_empty(), "unexpected job error: {}", res.err);
+        assert!(out_ai.is_file());
+        assert!(out_plain.is_file());
+        (std::fs::read(&out_ai).unwrap(), out_plain)
+    };
+
+    let (ai_full, _) = render_pair("full", 0);
+    let (ai_with_preview, _) = render_pair("preview", 256);
+    assert_eq!(
+        ai_full, ai_with_preview,
+        "AI Denoise jobs under --preview-edge must render identically to full-res"
     );
 }

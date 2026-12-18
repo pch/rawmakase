@@ -27,11 +27,11 @@ pub struct DecodeStats {
     pub width: u32,
     /// Its height in pixels, before orientation and crop.
     pub height: u32,
-    /// Whether this is a RAW's reduced decode ([`Decode::Half`](crate::Decode::Half)),
-    /// a draft that a full decode follows: half size for a mosaic and for a DNG
-    /// beyond 100 megapixels, full size for a smaller RAW that is not a mosaic
-    /// (the size is [`DecodeStats::width`] and [`DecodeStats::height`]). Always
-    /// false for a rendered file (a JPEG, a PNG…), which has one decode.
+    /// Whether this is a reduced image rather than a full-resolution decode: either
+    /// a RAW's draft decode ([`Decode::Half`](crate::Decode::Half), half size for a
+    /// mosaic and for a DNG beyond 100 megapixels, full size for a smaller RAW that
+    /// is not a mosaic) or a shrunken copy made by [`Image::preview`]. Always false
+    /// for a full decode of a rendered file (a JPEG, a PNG…), which has one decode.
     pub reduced: bool,
     /// What the decoder multiplied the samples by to bring them to scale. Always
     /// 1 with RAWmakase's own decoders; here because the command line prints it.
@@ -74,6 +74,78 @@ impl Image {
 
     pub(crate) fn camera(&self) -> &Arc<CameraImage> {
         &self.image
+    }
+
+    /// A reduced-resolution, highlight-recovered copy of this decoded image whose long
+    /// edge fits within `max_edge` pixels, preserving `photo_scale()` for scale-aware
+    /// develop stages (Grain, Clarity, Texture, Sharpening, Vignette).
+    ///
+    /// Returns a clone unchanged when `max_edge == 0` or the image already fits within
+    /// `max_edge`. For a RAW image, highlights are recovered at the source resolution
+    /// before reduction (reusing any already-recovered buffer on this image) so small
+    /// clipped highlights are preserved and are not recovered a second time when
+    /// rendered or exported. Tone and local-tone measurements derived during a reduced
+    /// export read the reduced preview pixels rather than full-resolution signed shadow
+    /// samples; use full-resolution export for exact Lightroom parity.
+    pub fn preview(&self, max_edge: u32, cancel: crate::Cancel<'_>) -> crate::Result<Self> {
+        crate::photo::cancelled(cancel, "Preview cancelled")?;
+        if max_edge == 0 || self.image.width.max(self.image.height) <= max_edge {
+            return Ok(self.clone());
+        }
+        let mut reduced = if self.image.metadata.is_rendered() {
+            rawmakase_engine::develop::preview(&self.image, max_edge)
+        } else {
+            let recovered = rawmakase_engine::develop::quality::recovered(&self.image, cancel)
+                .map_err(crate::Error::of)?;
+            crate::photo::cancelled(cancel, "Preview cancelled")?;
+            rawmakase_engine::develop::preview(&recovered, max_edge)
+        };
+        crate::photo::cancelled(cancel, "Preview cancelled")?;
+        reduced.fast = true;
+        // Detach `lateral_ca` when the source decode has not been measured yet so
+        // rendering this reduced copy with Auto Lateral CA never writes a reduced-res
+        // measurement into the full-resolution decode's shared `OnceLock`.
+        if self.image.metadata.lateral_ca.get().is_none() {
+            reduced.metadata.lateral_ca = Default::default();
+        }
+        reduced.pixels.share();
+        let _ = reduced.recovered.set(Arc::new(reduced.clone()));
+        Ok(Self::new(
+            Arc::new(reduced),
+            &self.source,
+            self.identity.clone(),
+        ))
+    }
+
+    /// Whether `recipe` can be exported directly from this image without
+    /// dropping stages that require full-resolution data: AI Denoise, AI Film
+    /// Dust Removal with an active dust map, and Infrared Dust Removal on a
+    /// scan with an infrared plane. Always `true` for a full-resolution decode.
+    pub fn can_export(&self, recipe: &Recipe) -> bool {
+        self.full_size_only_feature(&recipe.0).is_none()
+    }
+
+    #[cfg_attr(not(feature = "export"), allow(dead_code))]
+    pub(crate) fn full_size_only_feature(
+        &self,
+        recipe: &rawmakase_model::model::recipe::Recipe,
+    ) -> Option<&'static str> {
+        if !self.image.fast {
+            return None;
+        }
+        let rendered = recipe.as_rendered();
+        if rendered.ai_denoise.renders() {
+            Some("AI Denoise")
+        } else if rendered.film_dust.enabled && rendered.film_dust.asset.is_some() {
+            Some("AI Film Dust Removal")
+        } else if rendered.infrared_dust.enabled
+            && self.image.metadata.has_infrared
+            && self.image.infrared.plane().is_none()
+        {
+            Some("Infrared Dust Removal")
+        } else {
+            None
+        }
     }
 
     /// The file this image was decoded from.

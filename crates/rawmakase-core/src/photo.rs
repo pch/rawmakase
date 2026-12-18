@@ -113,7 +113,7 @@ impl Context {
     }
 }
 
-fn cancelled(cancel: Cancel<'_>, message: &'static str) -> Result<()> {
+pub(crate) fn cancelled(cancel: Cancel<'_>, message: &'static str) -> Result<()> {
     cancel.check(message).map_err(|c| Error::of(c.into()))
 }
 
