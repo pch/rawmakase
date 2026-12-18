@@ -160,16 +160,16 @@ impl Availability {
         }
     }
 
-    /// Finds out which of `photos` are online, in the background. Local
-    /// directories are scanned eagerly; non-priority remote directories are
-    /// deferred until visited or checked by [`Self::start_full`].
+    /// Finds out which of `photos` are online, in the background, like
+    /// [`Self::start_prioritized`] with no priority directories.
     #[cfg(test)]
     fn start(&mut self, photos: &[Photo], wake: &Wake) {
         self.start_prioritized(photos, &[], wake);
     }
 
-    /// Like [`Self::start`], scanning `priority` directories first (local or
-    /// remote) while skipping unvisited remote directories.
+    /// Finds out which of `photos` are online, in the background, scanning
+    /// `priority` directories first (local or remote) while deferring unvisited
+    /// remote directories until visited or checked by [`Self::start_full`].
     pub(crate) fn start_prioritized(
         &mut self,
         photos: &[Photo],

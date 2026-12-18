@@ -9917,3 +9917,112 @@ fn photos_read_again_during_find_missing_photos_are_online() -> Result<()> {
     assert!(library.is_available(&added));
     Ok(())
 }
+
+/// Virtual-copy operations reload the catalog while a background import may
+/// have committed new photos ahead of its UI notification. Any photo gained by
+/// that reload must be marked online, while an already-offline photo keeps its
+/// offline status even when a virtual copy is made of it.
+#[test]
+fn virtual_copy_reload_marks_concurrently_added_photos_online_and_keeps_offline_photos_offline()
+-> Result<()> {
+    let d = tempfile::tempdir()?;
+    let (photos, more_b, more_c, more_d) = (
+        d.path().join("photos"),
+        d.path().join("more_b"),
+        d.path().join("more_c"),
+        d.path().join("more_d"),
+    );
+    std::fs::create_dir_all(&photos)?;
+    std::fs::write(photos.join("a.ARW"), b"raw")?;
+    std::fs::write(photos.join("offline.ARW"), b"raw")?;
+    for (dir, name) in [(&more_b, "b.ARW"), (&more_c, "c.ARW"), (&more_d, "d.ARW")] {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(dir.join(name), b"raw")?;
+    }
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+    let mut library = Library::load(&path, egui::Context::default())?;
+    library.wait_for_availability();
+
+    let a = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "a.ARW")
+        .expect("a")
+        .clone();
+    let offline = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "offline.ARW")
+        .expect("offline")
+        .clone();
+    let copy = library.create_virtual_copy(a.id)?.value;
+    // Mark only `a.ARW` online so `offline.ARW` is verified offline under `Checked::All`.
+    library.availability.set_available(HashSet::from([a.path]));
+    assert!(!library.is_available(&offline.path));
+
+    // Removing a virtual copy picks up concurrently committed `b.ARW`; it must
+    // be online immediately and remain online when `photos_added` arrives later.
+    Catalog::open(&path)?.add_folder(&more_b)?;
+    library.remove_virtual_copy(copy)?;
+    let b = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "b.ARW")
+        .expect("b listed")
+        .clone();
+    assert!(
+        library.is_available(&b.path),
+        "b.ARW should be online after copy removal"
+    );
+    library.photos_added(&[b.id])?;
+    assert!(
+        library.is_available(&b.path),
+        "b.ARW should stay online after photos_added"
+    );
+    assert!(!library.is_available(&offline.path));
+
+    // Creating a virtual copy of an offline photo picks up `c.ARW` as online
+    // without falsely marking `offline.ARW` online.
+    Catalog::open(&path)?.add_folder(&more_c)?;
+    let _offline_copy = library.create_virtual_copy(offline.id)?.value;
+    let c = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "c.ARW")
+        .expect("c listed")
+        .clone();
+    assert!(
+        library.is_available(&c.path),
+        "c.ARW should be online after copy creation"
+    );
+    assert!(
+        !library.is_available(&offline.path),
+        "virtual copy of offline photo must not mark it online"
+    );
+
+    // Creating a collection with new virtual copies also marks gained photos online
+    // without changing the offline master's status.
+    Catalog::open(&path)?.add_folder(&more_d)?;
+    library.create_collection(false, "Copies", None, &[offline.id], true)?;
+    let d_photo = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "d.ARW")
+        .expect("d listed")
+        .clone();
+    assert!(
+        library.is_available(&d_photo.path),
+        "d.ARW should be online after make_copies"
+    );
+    assert!(
+        !library.is_available(&offline.path),
+        "collection virtual copy of offline photo must not mark it online"
+    );
+    Ok(())
+}

@@ -682,19 +682,33 @@ impl LibraryCore {
         }
         reread
     }
-    /// [`Self::reload`] after a change that may have added photos: those the
-    /// catalog gained are online, as they were just added, while a check of
-    /// what is under way runs.
-    pub fn reload_after_added(&mut self) -> Result<()> {
-        let listed: HashSet<PhotoId> = self.session.photos().iter().map(|p| p.id).collect();
-        self.reload()?;
+    pub(super) fn listed_paths(&self) -> HashSet<PathBuf> {
+        self.session
+            .photos()
+            .iter()
+            .map(|p| p.path.clone())
+            .collect()
+    }
+    /// Marks every path the catalog gained since `before` as online, without
+    /// changing the availability of paths that were already listed (such as an
+    /// offline master when a virtual copy is made of it).
+    pub(super) fn mark_gained_available(&mut self, before: &HashSet<PathBuf>) {
         let gained: Vec<PathBuf> = (self.session.photos().iter())
-            .filter(|p| !listed.contains(&p.id))
+            .filter(|p| !before.contains(&p.path))
             .map(|p| p.path.clone())
             .collect();
         if !gained.is_empty() {
             self.availability.added(gained);
         }
+    }
+    /// [`Self::reload`] after a change that may have added photos: those the
+    /// catalog gained are online, as they were just added, while a check of
+    /// what is under way runs.
+    pub fn reload_after_added(&mut self) -> Result<()> {
+        let before = self.listed_paths();
+        self.session.reload()?;
+        self.mark_gained_available(&before);
+        self.reloaded();
         Ok(())
     }
     /// Reads the catalog again into the lists shown.
@@ -1963,10 +1977,11 @@ impl LibraryCore {
     /// Creates a virtual copy of `id` and selects it. Made while a
     /// collection is shown, the copy joins it, as in Lightroom.
     pub fn create_virtual_copy(&mut self, id: PhotoId) -> Result<Committed<PhotoId>> {
+        let before = self.listed_paths();
         let made = self
             .session
             .create_virtual_copy(id, self.filters.collection)?;
-        if self.listed_after(&made.listed, "Copy made") {
+        if self.listed_after(&made.listed, &before, "Copy made") {
             self.show(made.value);
             if let Some(p) = self.photo(made.value) {
                 self.messages
@@ -1979,6 +1994,7 @@ impl LibraryCore {
         // What the background reads read of the masters before is dropped; read
         // again after.
         self.stop_background_reads();
+        let before = self.listed_paths();
         let made = match self.session.set_copy_as_master(id) {
             Ok(made) => made,
             Err(e) => {
@@ -1987,7 +2003,7 @@ impl LibraryCore {
             }
         };
         self.people_master_changed();
-        if self.listed_after(&made.listed, "Master changed") {
+        if self.listed_after(&made.listed, &before, "Master changed") {
             self.show(id);
             if let Some(p) = self.photo(id) {
                 self.messages
@@ -2000,9 +2016,10 @@ impl LibraryCore {
     /// Brings what is shown in step after a change to the catalog, and says
     /// so when the catalog could not be read again after `done`. Returns
     /// whether it was.
-    fn listed_after(&mut self, listed: &Result<()>, done: &str) -> bool {
+    fn listed_after(&mut self, listed: &Result<()>, before: &HashSet<PathBuf>, done: &str) -> bool {
         match listed {
             Ok(()) => {
+                self.mark_gained_available(before);
                 self.reloaded();
                 true
             }
@@ -2017,6 +2034,7 @@ impl LibraryCore {
     /// Removes root `root`, named `name`, which has no folder left in the
     /// catalog; its folder stays on disk.
     pub fn remove_empty_root(&mut self, root: crate::catalog::RootId, name: &str) -> Result<()> {
+        let before = self.listed_paths();
         let removed = self.session.remove_empty_root(root)?;
         let key = format!("root:{root}");
         if self
@@ -2028,7 +2046,7 @@ impl LibraryCore {
             self.selected_folders.clear();
             self.filters.folder_scope = None;
         }
-        if self.listed_after(&removed.listed, "Root removed") {
+        if self.listed_after(&removed.listed, &before, "Root removed") {
             match removed.value {
                 true => self.messages.done(format!(
                     "Removed {name} from the catalog. Its folder is still on disk."
@@ -2077,6 +2095,7 @@ impl LibraryCore {
             .filter_map(|key| self.folder_ids(key, true))
             .flatten()
             .any(|f| folders.contains(&f));
+        let before = self.listed_paths();
         let ids: Vec<FolderId> = folders.iter().copied().collect();
         let removed = match self.session.remove_folders(&ids, exported) {
             Ok(removed) => removed,
@@ -2095,7 +2114,7 @@ impl LibraryCore {
             self.filter_badges_cache.borrow_mut().1.remove(id);
         }
         *self.filter_usage_counts_cache.borrow_mut() = None;
-        if self.listed_after(&removed.listed, "Folder removed") {
+        if self.listed_after(&removed.listed, &before, "Folder removed") {
             let n = removed.value.len();
             self.messages.done(format!(
                 "Removed {name} and its {n} photo{} from the catalog. The files are still on disk.",
@@ -2130,6 +2149,7 @@ impl LibraryCore {
         // What the background reads read before may hold the id: dropped, and read
         // again after.
         self.stop_background_reads();
+        let before = self.listed_paths();
         let removed = match self.session.remove_virtual_copy(id) {
             Ok(removed) => removed,
             Err(e) => {
@@ -2139,7 +2159,7 @@ impl LibraryCore {
         };
         self.selection.forget_photo(id);
         let master = photo.as_ref().and_then(|p| p.master);
-        if self.listed_after(&removed.listed, "Copy removed") {
+        if self.listed_after(&removed.listed, &before, "Copy removed") {
             if let Some(master) = master {
                 self.show(master);
             }
