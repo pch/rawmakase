@@ -2732,3 +2732,72 @@ fn auto_sync_waits_for_queued_autosave_on_target_photo() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// A target photo with a retained failed autosave must be skipped by Auto Sync
+/// (with a note, preserving its retained edit) instead of holding Auto Sync
+/// and blocking photo navigation indefinitely.
+#[test]
+fn auto_sync_skips_target_with_failed_autosave_without_blocking_navigation() -> anyhow::Result<()> {
+    let (_d, mut e, photos) = auto_syncing()?;
+    let ctx = e.context.clone();
+    let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    e.core.autosave = crate::app::develop::autosave::Autosave::gated(gate.clone());
+
+    // Edit photo 0 with Auto Sync off, move to photo 1 while photo 0's save is
+    // gated, then replace photo 0 on disk and release the gate so photo 0's
+    // background save fails and is retained.
+    e.core.session.auto_sync = false;
+    edit(&mut e, |r| r.contrast = 0.25);
+    open(&mut e, &photos[1]);
+    std::fs::write(&photos[0].1, b"replaced photo 0 on disk")?;
+    {
+        let (lock, cvar) = &*gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while e.core.autosave.busy() && Instant::now() < deadline {
+        e.autosave(&ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(e.core.autosave.has_failed());
+
+    // Turn Auto Sync on (photos 0, 1, 2 selected), edit photo 1, and move to
+    // photo 2: Auto Sync skips photo 0 with a note, writes photo 2, and does
+    // not block navigation.
+    e.core.session.auto_sync = true;
+    edit(&mut e, |r| r.exposure = 0.7);
+    assert!(
+        e.settle_auto_sync(),
+        "failed autosave on Auto Sync target must not block settling"
+    );
+    assert!(
+        e.core
+            .messages
+            .line()
+            .contains("000.png not changed: its earlier edit is not saved yet"),
+        "expected note for skipped target, got: {}",
+        e.core.messages.line()
+    );
+    assert_eq!(saved(&e, &photos[2]).exposure, 0.7);
+    assert!(
+        e.core.unsaved_autosave_for(photos[0].0).is_some(),
+        "photo 0's retained failed edit stays intact"
+    );
+
+    // Also verify navigation directly settles a waiting batch whose only
+    // target has a retained failed save (all targets skipped).
+    select(&mut e, &photos[0], &photos[1]);
+    edit(&mut e, |r| r.exposure = 0.9);
+    e.develop_catalog_photo(photos[2].0);
+    assert_eq!(
+        e.core.document.catalog_photo,
+        Some(photos[2].0),
+        "failed autosave on Auto Sync target must not block navigation"
+    );
+    assert!(
+        e.core.unsaved_autosave_for(photos[0].0).is_some(),
+        "photo 0's retained failed edit stays intact after all-target skip"
+    );
+    Ok(())
+}
