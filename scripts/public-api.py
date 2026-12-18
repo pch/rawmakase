@@ -48,8 +48,8 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # cached_develop_refusal, sync_availability_pause}`), and lazy remote
 # availability / Find Missing Photos (`Action::FindMissingPhotos`,
 # `Availability::is_full_check_running`,
-# `LibraryCore::{find_missing_photos, start_initial_availability}`,
-# `AppCore::install_ready_catalog_deferred`), which the app reads across the
+# `LibraryCore::{find_missing_photos, start_initial_availability,
+# carry_missing_check}`, `AppCore::install_ready_catalog_deferred`), which the app reads across the
 # crate boundary.
 APP_ITEM_BUDGET = 4313
 # A path into a crate under the library, as rustdoc prints a re-exported type.

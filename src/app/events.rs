@@ -846,6 +846,9 @@ impl Editor {
                         .messages
                         .warn("Save Metadata to Files was interrupted");
                 }
+                if let Some(old) = &self.core.library {
+                    l.carry_missing_check(old);
+                }
                 self.core.library = Some(l);
                 let layout = self.core.session.layout().clone();
                 if let (Some(mut library), Some(id)) = (self.library_host(), selected) {
@@ -904,6 +907,9 @@ impl Editor {
                     self.core
                         .messages
                         .warn("Save Metadata to Files was interrupted");
+                }
+                if reloaded && let Some(old) = &self.core.library {
+                    l.carry_missing_check(old);
                 }
                 self.core.library = Some(l);
                 self.core.module = Module::Library;

@@ -621,13 +621,7 @@ impl LocalityCache {
     /// offline Windows UNC shares so unmounted UNC shares are marked offline
     /// instead of skipped as mounted remote folders.
     pub(crate) fn classify(&mut self, dir: &Path) -> DirLocality {
-        self.classify_with(
-            dir,
-            is_local,
-            probe_mount_attachment,
-            is_unc_path,
-            Path::is_dir,
-        )
+        self.classify_with(dir, is_local, probe_mount_attachment, is_unc_path)
     }
 
     fn classify_with(
@@ -636,7 +630,6 @@ impl LocalityCache {
         probe: impl Fn(&Path) -> Option<bool>,
         mount_probe: impl Fn(&Path) -> MountProbe,
         is_unc: impl Fn(&Path) -> bool,
-        dir_accessible: impl Fn(&Path) -> bool,
     ) -> DirLocality {
         let target = self.target(dir);
         if let Some(&local) = self.known.get(&target.key) {
@@ -654,14 +647,11 @@ impl LocalityCache {
                 MountProbe::Attached => {}
                 MountProbe::Restricted => {
                     if is_unc(mount) {
-                        if dir != mount && dir_accessible(dir) {
-                            self.known.insert(target.key, false);
-                            return DirLocality::MountedRemote;
-                        }
-                        // Fall through to local scanning without poisoning
-                        // `unmounted_unc` so a single unreadable subfolder does
-                        // not mark readable sibling subfolders offline.
-                        return DirLocality::Local;
+                        // A PermissionDenied response from the UNC share root
+                        // means the share is reachable (traverse-only), so
+                        // cache MountedRemote once for the whole share.
+                        self.known.insert(target.key, false);
+                        return DirLocality::MountedRemote;
                     }
                     return match probe(dir) {
                         Some(false) => DirLocality::MountedRemote,
@@ -1290,7 +1280,6 @@ broken line
                     MountProbe::Unmounted
                 },
                 |_| true,
-                |_| false,
             ),
             DirLocality::Unmounted
         );
@@ -1301,14 +1290,12 @@ broken line
                 |_| unreachable!("cached unmounted UNC share must not re-probe"),
                 |_| unreachable!("cached unmounted UNC share must not re-check attachment"),
                 |_| true,
-                |_| false,
             ),
             DirLocality::Unmounted
         );
 
-        // Restricted (traverse-only) UNC share root: an inaccessible subfolder
-        // does not poison `unmounted_unc`, and a readable sibling caches
-        // `MountedRemote` for the share.
+        // Restricted (traverse-only) UNC share root: caches `MountedRemote` on
+        // the first probe so sibling subfolders do not re-probe.
         let mut restricted_cache = LocalityCache {
             mounts: MountHints {
                 #[cfg(target_os = "linux")]
@@ -1318,33 +1305,26 @@ broken line
             unmounted_unc: std::collections::HashSet::new(),
             loaded_at: std::time::Instant::now(),
         };
+        let restricted_checks = std::cell::Cell::new(0usize);
         assert_eq!(
             restricted_cache.classify_with(
                 &sub_a,
                 |_| Some(false),
-                |_| MountProbe::Restricted,
-                |_| true,
-                |_| false,
-            ),
-            DirLocality::Local
-        );
-        assert_eq!(
-            restricted_cache.classify_with(
-                &sub_b,
-                |_| Some(false),
-                |_| MountProbe::Restricted,
-                |_| true,
+                |_| {
+                    restricted_checks.set(restricted_checks.get() + 1);
+                    MountProbe::Restricted
+                },
                 |_| true,
             ),
             DirLocality::MountedRemote
         );
+        assert_eq!(restricted_checks.get(), 1);
         assert_eq!(
             restricted_cache.classify_with(
-                &sub_a,
-                |_| unreachable!("restricted UNC share should now be cached as MountedRemote"),
-                |_| unreachable!("restricted UNC share should now be cached as MountedRemote"),
+                &sub_b,
+                |_| unreachable!("restricted UNC share should be cached as MountedRemote"),
+                |_| unreachable!("restricted UNC share should be cached as MountedRemote"),
                 |_| true,
-                |_| false,
             ),
             DirLocality::MountedRemote
         );
@@ -1364,8 +1344,7 @@ broken line
                 &sub_a,
                 |_| Some(false),
                 |_| MountProbe::Attached,
-                |_| true,
-                |_| true,
+                |_| true
             ),
             DirLocality::MountedRemote
         );
@@ -1374,7 +1353,6 @@ broken line
                 &sub_b,
                 |_| unreachable!("cached mounted remote share must not re-probe"),
                 |_| unreachable!("cached mounted remote share must not re-check attachment"),
-                |_| true,
                 |_| true,
             ),
             DirLocality::MountedRemote

@@ -205,7 +205,9 @@ impl Availability {
 
     /// Incrementally scans only the catalog photos inside `dirs`, merging the
     /// verified directories into the existing availability state without
-    /// resetting previously verified folders.
+    /// resetting previously verified folders. If another incremental scan is
+    /// already in flight, its unfinished target directories and `restored` flag
+    /// are carried into the replacement scan so they are not dropped.
     pub(crate) fn start_incremental(
         &mut self,
         photos: &[Photo],
@@ -213,7 +215,21 @@ impl Availability {
         restored: bool,
         wake: &Wake,
     ) {
-        let targets: HashSet<PathBuf> = dirs.iter().cloned().collect();
+        let mut targets: HashSet<PathBuf> = dirs.iter().cloned().collect();
+        let mut priority: Vec<PathBuf> = dirs.to_vec();
+        let mut restored = restored;
+        if let Some(active) = &self.checking
+            && let ScanKind::Incremental {
+                restored: prev_restored,
+            } = active.kind
+        {
+            restored |= prev_restored;
+            for dir in &active.targets {
+                if targets.insert(dir.clone()) {
+                    priority.push(dir.clone());
+                }
+            }
+        }
         if targets.is_empty() {
             return;
         }
@@ -225,7 +241,6 @@ impl Availability {
         if subset.is_empty() {
             return;
         }
-        let priority: Vec<PathBuf> = dirs.to_vec();
         self.spawn_scan(
             &subset,
             &priority,
@@ -366,9 +381,26 @@ impl Availability {
                     Checked::Dirs(outcome.checked_dirs)
                 };
             }
-            (ScanKind::Replace { .. }, None) => {
+            (
+                ScanKind::Replace {
+                    optimistic_while_running: true,
+                    ..
+                },
+                None,
+            ) => {
                 self.available = photos.iter().map(|p| p.path.clone()).collect();
                 self.checked = Checked::All;
+            }
+            (
+                ScanKind::Replace {
+                    optimistic_while_running: false,
+                    ..
+                },
+                None,
+            ) => {
+                // Keep previously verified availability when an explicit
+                // non-optimistic full recheck fails so Offline Photographs does
+                // not lose confirmed offline entries.
             }
             (ScanKind::Incremental { .. }, Some(outcome)) => {
                 self.available.retain(|p| {
@@ -844,5 +876,68 @@ mod tests {
         assert!(!availability.is_full_check_running());
         assert!(availability.is_all_checked());
         assert!(!availability.is_available(&missing));
+
+        // If a non-optimistic full check disconnects, previously verified
+        // offline status must be preserved rather than overwritten to online.
+        let (tx, rx) = channel::<Update>();
+        drop(tx);
+        availability.checking = Some(ActiveScan {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            gate: Arc::new(super::super::thumbnails::ScanGate::new(false)),
+            kind: ScanKind::Replace {
+                mode: ScanMode::Full,
+                optimistic_while_running: false,
+            },
+            targets: HashSet::new(),
+            started: Instant::now(),
+            done: 0,
+            total: 1,
+        });
+        assert!(availability.poll(false, &photos));
+        assert!(availability.last_check_failed());
+        assert!(
+            !availability.is_available(&missing),
+            "failed manual full recheck must preserve prior verified offline status"
+        );
+    }
+
+    #[test]
+    fn replacing_incremental_scan_carries_unfinished_targets_and_restored_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir_a = dir.path().join("a");
+        let dir_b = dir.path().join("b");
+        std::fs::create_dir(&dir_a).unwrap();
+        std::fs::create_dir(&dir_b).unwrap();
+        let a_ok = dir_a.join("a.ARW");
+        let a_miss = dir_a.join("a_miss.ARW");
+        let b_ok = dir_b.join("b.ARW");
+        let b_miss = dir_b.join("b_miss.ARW");
+        std::fs::write(&a_ok, b"x").unwrap();
+        std::fs::write(&b_ok, b"x").unwrap();
+        let photos = vec![
+            photo(1, a_ok.clone()),
+            photo(2, a_miss.clone()),
+            photo(3, b_ok.clone()),
+            photo(4, b_miss.clone()),
+        ];
+
+        let mut availability = Availability::default();
+        availability.set_paused(true);
+        let wake = crate::app::shell::host::noop_wake();
+        availability.start_incremental(&photos, std::slice::from_ref(&dir_a), true, &wake);
+        // Second incremental scan (e.g. from another folder) must carry `dir_a`
+        // and preserve `restored: true`.
+        availability.start_incremental(&photos, std::slice::from_ref(&dir_b), false, &wake);
+        assert!(availability.poll(true, &photos));
+        assert_eq!(
+            availability.take_finished_kind(),
+            Some(FinishedKind::Incremental { restored: true })
+        );
+        assert!(availability.is_available(&a_ok));
+        assert!(!availability.is_available(&a_miss));
+        assert!(availability.is_available(&b_ok));
+        assert!(!availability.is_available(&b_miss));
+        assert!(availability.unchecked_dirs(&[dir_a, dir_b]).is_empty());
     }
 }

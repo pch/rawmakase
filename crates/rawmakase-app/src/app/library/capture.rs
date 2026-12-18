@@ -16,6 +16,7 @@ impl LibraryCore {
             self.filter();
             self.screen.retry_failed();
             if restored {
+                self.cache.retry_failed();
                 self.session.retry_capture_times();
                 self.retry_people();
                 self.start_capture_times();
@@ -62,6 +63,7 @@ impl LibraryCore {
         }
         self.note_missing_folders();
         // An original back online renders where it failed before.
+        self.cache.retry_failed();
         self.screen.retry_failed();
         self.session.retry_capture_times();
         self.retry_people();

@@ -1368,6 +1368,61 @@ fn check_files_preserves_full_scan_while_relink_report_is_pending() -> Result<()
     Ok(())
 }
 #[test]
+fn check_files_and_same_catalog_reload_preserve_active_find_missing_photos() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let file = photos.join("a.ARW");
+    std::fs::write(&file, b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+
+    let ctx = egui::Context::default();
+    let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
+    let open = |editor: &crate::app::Editor| -> Result<Box<crate::app::library::LibraryCore>> {
+        let opened = crate::catalog_session::CatalogSession::open(
+            &crate::catalog::CatalogLocation::File(path.clone()),
+        )?;
+        Ok(editor
+            .install_ready_catalog_deferred(crate::app::catalog::types::ReadyCatalog::new(opened)))
+    };
+
+    let initial = open(&editor)?;
+    editor.catalog_ready(Ok(initial));
+    editor
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .wait_for_availability();
+
+    // Start Find Missing Photos, then trigger `check_files()` mid-scan: must
+    // preserve Full scan and still emit the missing-photo report.
+    std::fs::remove_file(&file)?;
+    editor.find_missing_photos();
+    {
+        let lib = editor.core.library.as_mut().unwrap();
+        assert!(lib.availability.is_full_check_running());
+        lib.check_files();
+        assert!(lib.availability.is_full_check_running());
+    }
+
+    // Same-catalog replacement while Find Missing Photos is still running must
+    // carry the pending manual check onto the replacement LibraryCore.
+    let replacement = open(&editor)?;
+    editor.catalog_ready(Ok(replacement));
+    let lib = editor.core.library.as_mut().unwrap();
+    assert!(lib.availability.is_full_check_running());
+    lib.wait_for_availability();
+    assert!(lib.filters.only_missing);
+    assert!(
+        lib.messages.line().contains("1 missing photo found"),
+        "{}",
+        lib.messages.line()
+    );
+    Ok(())
+}
+#[test]
 fn volumes_checked_rechecks_when_attached_volume_detaches() -> Result<()> {
     let d = tempfile::tempdir()?;
     let photos = d.path().join("photos");

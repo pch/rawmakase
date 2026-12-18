@@ -247,8 +247,6 @@ const INITIAL_PRIORITY_PHOTOS: usize = 40;
 /// Maximum unique startup priority directories before the first Grid draw,
 /// preventing All Photographs from queueing hundreds of remote folders at launch.
 const INITIAL_PRIORITY_DIRS: usize = 16;
-/// Maximum visible photos considered once `grid_shown` reflects the viewport.
-const VISIBLE_PRIORITY_PHOTOS: usize = 200;
 
 impl LibraryCore {
     pub fn new_inner(
@@ -410,22 +408,35 @@ impl LibraryCore {
         s
     }
 
+    /// Carries an in-flight manual Find Missing Photos request across a
+    /// same-catalog replacement (such as adding a folder or synchronizing) so
+    /// [`Self::start_initial_availability`] restarts the full check on the new
+    /// photo list.
+    pub fn carry_missing_check(&mut self, previous: &Self) {
+        if previous.report_missing_check {
+            self.report_missing_check = true;
+        }
+    }
+
     /// Starts the catalog's initial availability check once, using the active
     /// restored source and selection for priority directories. Relinked
-    /// catalogs run a full scan so the reported availability count is verified;
+    /// catalogs and carried Find Missing Photos requests run a full scan;
     /// ordinary launches run a lazy scan that skips unvisited remote folders.
     pub fn start_initial_availability(&mut self) {
         if self.initial_check_started {
             return;
         }
-        if self.report_relink_availability {
+        if self.report_relink_availability || self.report_missing_check {
             self.initial_check_started = true;
             self.recheck_on_availability = false;
-            self.report_missing_check = false;
             let waker = self.wake();
             let priority = self.priority_directories();
-            self.availability
-                .start_full(self.session.photos(), &priority, true, &waker);
+            self.availability.start_full(
+                self.session.photos(),
+                &priority,
+                !self.report_missing_check,
+                &waker,
+            );
             self.cache.retry_failed();
             self.screen.retry_failed();
             self.filter();
@@ -537,11 +548,7 @@ impl LibraryCore {
             )
         } else {
             let start = self.grid_shown.start.min(self.visible.len());
-            let end = self
-                .grid_shown
-                .end
-                .min(self.visible.len())
-                .min(start + VISIBLE_PRIORITY_PHOTOS);
+            let end = self.grid_shown.end.min(self.visible.len());
             (start, end, None)
         };
         for &idx in &self.visible[start..end] {
@@ -560,16 +567,19 @@ impl LibraryCore {
     /// folders are scanned eagerly; unvisited folders on mounted network
     /// volumes are deferred until visited or checked with
     /// [`Self::find_missing_photos`]. Preserves a full scan while a relink
-    /// availability report is still pending.
+    /// availability report or manual Find Missing Photos check is pending.
     pub fn check_files(&mut self) {
         self.initial_check_started = true;
         self.recheck_on_availability = false;
-        self.report_missing_check = false;
         let waker = self.wake();
         let priority = self.priority_directories();
-        if self.report_relink_availability {
-            self.availability
-                .start_full(self.session.photos(), &priority, true, &waker);
+        if self.report_relink_availability || self.report_missing_check {
+            self.availability.start_full(
+                self.session.photos(),
+                &priority,
+                !self.report_missing_check,
+                &waker,
+            );
         } else {
             self.availability
                 .start_prioritized(self.session.photos(), &priority, &waker);
