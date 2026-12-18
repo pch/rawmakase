@@ -57,6 +57,10 @@ pub(crate) struct DngPlan {
     /// A film scan's infrared page ([`infrared_page`]), when the file has one
     /// this reader can read: one 16-bit sample a pixel, the image's size.
     pub infrared: Option<Box<DngPlan>>,
+    /// Whether a strip or tile holding fewer samples than its rows of the
+    /// image is an error (an infrared page's, where 0 is a value), not zeros
+    /// (a raw image's, which still opens).
+    pub whole: bool,
 }
 
 /// Where a DNG keeps DNGPrivateData (50740) and any out-of-line maker-note
@@ -418,6 +422,7 @@ pub(crate) fn open(bytes: &[u8], t: TiffFile) -> Result<RawInfo> {
             .then(|| infrared_page(&t, width, height))
             .flatten()
             .map(Box::new),
+        whole: false,
     });
     Ok(info)
 }
@@ -431,6 +436,9 @@ const INFRARED: &str = "Infrared";
 /// which SilverFast's HDRi TIFFs mark theirs with, is a transparency mask's in
 /// a DNG, which other readers would lay over the image.
 const INFRARED_PAGE: u32 = 0x8000_0000;
+/// The samples a tile of the infrared page may hold whatever the image's
+/// size: a small scan's tiles may be padded past it.
+const INFRARED_TILE_MIN: u64 = 1 << 20;
 
 /// The plan of the infrared page of a film scan RAWmakase Scanner wrote, over
 /// a `width` × `height` raw image of 16-bit linear RGB in the file's first
@@ -461,14 +469,23 @@ fn infrared_page(t: &TiffFile, width: u32, height: u32) -> Option<DngPlan> {
         && t.int(ifd, 277).unwrap_or(1) == 1
         && t.int(ifd, 258) == Some(16)
         && t.int(ifd, 339).unwrap_or(1) == 1
-        // No prediction, or horizontal differences: what `read_tiles` undoes
-        // for integers.
-        && matches!(t.int(ifd, 317).unwrap_or(1), 1 | 2)
-        && matches!(t.int(ifd, 259).unwrap_or(1), 1 | 8);
+        // Uncompressed, or Deflate with no prediction or horizontal
+        // differences, which `int_tile` undoes for Deflate alone.
+        && matches!(
+            (t.int(ifd, 259).unwrap_or(1), t.int(ifd, 317).unwrap_or(1)),
+            (1, 1) | (8, 1 | 2)
+        );
     if !fits {
         return None;
     }
     let (tile, tiles) = layout(t, ifd, width, height, 1).ok()?;
+    // A tile is decoded whole, whatever the recipe: one far larger than the
+    // image it tiles (`layout` allows any up to the size limit) would cost a
+    // small file gigabytes.
+    let image = u64::from(width) * u64::from(height);
+    if u64::from(tile[0]) * u64::from(tile[1]) > image.max(INFRARED_TILE_MIN) {
+        return None;
+    }
     Some(DngPlan {
         samples: 1,
         width,
@@ -480,13 +497,15 @@ fn infrared_page(t: &TiffFile, width: u32, height: u32) -> Option<DngPlan> {
         tile,
         tiles,
         little: t.little(),
+        whole: true,
         ..DngPlan::default()
     })
 }
 
 /// The samples of the scan's infrared page, row by row at the stored size, 0
 /// for no infrared through the film; `None` when the DNG has none (see
-/// [`infrared_page`]).
+/// [`infrared_page`]). A page whose strips or tiles hold less than their rows
+/// is an error: the zeros that would fill them in are dust to the removal.
 pub(crate) fn infrared(
     plan: &DngPlan,
     bytes: &[u8],
@@ -810,7 +829,7 @@ fn read_tiles(plan: &DngPlan, bytes: &[u8], cancel: Cancel<'_>) -> Result<Stored
     );
     if plan.sample_format == 3 {
         let jxl = |v: f32| if v.is_nan() { 0. } else { v };
-        return place(plan, &file, cancel, jxl, |tile, decoded| {
+        return place(plan, &file, cancel, jxl, |tile, _, decoded| {
             float_tile(plan, tile, decoded)
         })
         .map(Stored::Float);
@@ -823,14 +842,15 @@ fn read_tiles(plan: &DngPlan, bytes: &[u8], cancel: Cancel<'_>) -> Result<Stored
         }
     };
     let tile_row = plan.tile[0] as usize * plan.samples as usize;
-    place(plan, &file, cancel, jxl, |tile, decoded| {
-        int_tile(plan, tile, tile_row, cancel, decoded)
+    place(plan, &file, cancel, jxl, |tile, rows, decoded| {
+        int_tile(plan, tile, tile_row, rows, cancel, decoded)
     })
     .map(Stored::Int)
 }
 
 /// The image `plan` describes, of `T` samples: each tile decoded by `tile`
-/// (its samples in raster order, a tile row's apart) and put in place; JPEG XL
+/// (its samples in raster order, a tile row's apart; given how many of its
+/// rows lie in the image) and put in place; JPEG XL
 /// tiles are decoded here, their samples converted by `jxl`. The rows of
 /// tiles are decoded side by side (one at a time for tiles over
 /// [`PARALLEL_TILE_SAMPLES`], as JPEG XL's are): a merged DNG's hundreds of
@@ -840,7 +860,7 @@ fn place<T: Copy + Default + Send>(
     file: &Bytes,
     cancel: Cancel<'_>,
     jxl: impl Fn(f32) -> T + Sync,
-    tile: impl Fn(&[u8], &mut Vec<T>) -> Result<()> + Sync,
+    tile: impl Fn(&[u8], usize, &mut Vec<T>) -> Result<()> + Sync,
 ) -> Result<Vec<T>> {
     let (width, height) = (plan.width as usize, plan.height as usize);
     let spp = plan.samples as usize;
@@ -863,7 +883,8 @@ fn place<T: Copy + Default + Send>(
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            tile(file.slice(offset, len)?, decoded)?;
+            let inside = th.min(height.saturating_sub(row * th));
+            tile(file.slice(offset, len)?, inside, decoded)?;
             let tx = column * tw;
             for (k, &v) in decoded.iter().enumerate() {
                 let (y, x) = (k / tile_row, tx * spp + k % tile_row);
@@ -891,20 +912,33 @@ fn place<T: Copy + Default + Send>(
     Ok(data)
 }
 
-/// A tile of whole-number samples, `tile_row` a row, in raster order.
+/// A tile of whole-number samples, `tile_row` a row, in raster order; `rows`
+/// of its rows lie in the image, which a [`DngPlan::whole`] plan's tile must
+/// hold.
 fn int_tile(
     plan: &DngPlan,
     tile: &[u8],
     tile_row: usize,
+    rows: usize,
     cancel: Cancel<'_>,
     decoded: &mut Vec<u16>,
 ) -> Result<()> {
     let (th, spp) = (plan.tile[1] as usize, plan.samples as usize);
+    let bytes_per = (plan.bps as usize).div_ceil(8);
+    // The bytes of the tile's rows in the image, of whole bytes a sample.
+    let short = |held: usize| plan.whole && held < tile_row * rows * bytes_per;
     match plan.compression {
-        1 => unpack(tile, plan.bps, tile_row, th, plan.little, decoded)?,
+        1 => {
+            if short(tile.len()) {
+                return Err(corrupt("DNG infrared page"));
+            }
+            unpack(tile, plan.bps, tile_row, th, plan.little, decoded)?;
+        }
         8 => {
-            let bytes_per = (plan.bps as usize).div_ceil(8);
             let mut bytes = inflate(tile, tile_row * th * bytes_per)?;
+            if short(bytes.len()) {
+                return Err(corrupt("DNG infrared page"));
+            }
             bytes.resize(tile_row * th * bytes_per, 0);
             unpack(&bytes, plan.bps, tile_row, th, plan.little, decoded)?;
             if plan.predictor == 2 {
@@ -2293,6 +2327,13 @@ pub(crate) mod tests {
         size: (u32, u32),
         bits: u16,
         photometric: u16,
+        /// Whether the samples are Deflate's, not uncompressed.
+        deflate: bool,
+        predictor: u16,
+        /// How many of the samples' bytes the file holds, when not all.
+        held: Option<usize>,
+        /// The size of the one tile the page is stored as, when not a strip.
+        tile: Option<(u32, u32)>,
     }
 
     impl Default for InfraredPage {
@@ -2304,6 +2345,10 @@ pub(crate) mod tests {
                 size: (3, 2),
                 bits: 16,
                 photometric: 1,
+                deflate: false,
+                predictor: 1,
+                held: None,
+                tile: None,
             }
         }
     }
@@ -2313,8 +2358,8 @@ pub(crate) mod tests {
         (0..n).map(|i| 60000 - 7 * i as u16).collect()
     }
 
-    /// `f` with `page` chained after its last directory: one uncompressed
-    /// strip of [`infrared_samples`], its texts stored before it.
+    /// `f` with `page` chained after its last directory: one strip (or tile)
+    /// of [`infrared_samples`], its texts stored before it.
     fn with_infrared(mut f: Vec<u8>, page: &InfraredPage) -> Vec<u8> {
         let le16 = |v: u16| v.to_le_bytes().to_vec();
         let le32 = |v: u32| v.to_le_bytes().to_vec();
@@ -2330,13 +2375,31 @@ pub(crate) mod tests {
         f.resize(f.len() + f.len() % 2, 0);
         let (width, height) = page.size;
         let strip_at = f.len() as u32;
-        let strip: Vec<u8> = match page.bits {
-            16 => infrared_samples(width * height)
-                .iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect(),
+        // The samples as stored: a row's differences under predictor 2, and
+        // a tile's rows padded to its size (unless cut short by `held`).
+        let mut samples = infrared_samples(width * height);
+        if page.predictor == 2 {
+            for row in samples.chunks_mut(width as usize) {
+                for i in (1..row.len()).rev() {
+                    row[i] = row[i].wrapping_sub(row[i - 1]);
+                }
+            }
+        }
+        if let (Some((tw, th)), None) = (page.tile, page.held) {
+            let mut padded = vec![0; (tw * th) as usize];
+            for (y, row) in samples.chunks(width as usize).enumerate() {
+                padded[y * tw as usize..][..row.len()].copy_from_slice(row);
+            }
+            samples = padded;
+        }
+        let mut strip: Vec<u8> = match page.bits {
+            16 => samples.iter().flat_map(|v| v.to_le_bytes()).collect(),
             _ => vec![200; (width * height) as usize],
         };
+        strip.truncate(page.held.unwrap_or(strip.len()));
+        if page.deflate {
+            strip = miniz_oxide::deflate::compress_to_vec_zlib(&strip, 6);
+        }
         f.extend(&strip);
         f.resize(f.len() + f.len() % 2, 0);
         let text = |f: &mut Vec<u8>, v: &str| {
@@ -2350,19 +2413,34 @@ pub(crate) mod tests {
         let software = text(&mut f, page.software);
         let at = f.len() as u32;
         f[next..next + 4].copy_from_slice(&le32(at));
-        let entries: [(u16, u16, u32, Vec<u8>); 11] = [
+        let mut entries: Vec<(u16, u16, u32, Vec<u8>)> = vec![
             (254, 4, 1, le32(page.kind)),
             (256, 4, 1, le32(width)),
             (257, 4, 1, le32(height)),
             (258, 3, 1, le16(page.bits)),
-            (259, 3, 1, le16(1)),
+            (259, 3, 1, le16(if page.deflate { 8 } else { 1 })),
             (262, 3, 1, le16(page.photometric)),
             (270, 2, description.0, description.1),
-            (273, 4, 1, le32(strip_at)),
-            (278, 4, 1, le32(height)),
-            (279, 4, 1, le32(strip.len() as u32)),
             (305, 2, software.0, software.1),
+            (317, 3, 1, le16(page.predictor)),
         ];
+        let length = le32(strip.len() as u32);
+        entries.extend(match page.tile {
+            Some((tw, th)) => [
+                (322, 4, 1, le32(tw)),
+                (323, 4, 1, le32(th)),
+                (324, 4, 1, le32(strip_at)),
+                (325, 4, 1, length),
+            ]
+            .to_vec(),
+            None => [
+                (273, 4, 1, le32(strip_at)),
+                (278, 4, 1, le32(height)),
+                (279, 4, 1, length),
+            ]
+            .to_vec(),
+        });
+        entries.sort_by_key(|e| e.0);
         f.extend(le16(entries.len() as u16));
         for (tag, kind, count, v) in entries {
             f.extend(le16(tag));
@@ -2493,6 +2571,88 @@ pub(crate) mod tests {
                 !crate::has_infrared(&crate::open(&f).unwrap()),
                 "{software}"
             );
+        }
+    }
+
+    /// A page stored another way than the reader undoes is no plane:
+    /// uncompressed with horizontal differences, which only Deflate's are
+    /// undone for, or in a tile far larger than the image, which is decoded
+    /// whole. A small scan's padded tile, Deflate, and Deflate's differences
+    /// are read.
+    #[test]
+    fn an_infrared_page_stored_another_way_is_not_read() {
+        let page = InfraredPage::default();
+        let plain = scan(super::SCANNER);
+        let pages = [
+            (
+                "uncompressed differences",
+                InfraredPage {
+                    predictor: 2,
+                    ..page
+                },
+            ),
+            (
+                "a tile of a size the image isn't",
+                InfraredPage {
+                    tile: Some((40000, 40000)),
+                    held: Some(0),
+                    ..page
+                },
+            ),
+        ];
+        for (what, page) in pages {
+            let f = with_infrared(plain.clone(), &page);
+            let info = crate::open(&f).unwrap();
+            assert!(!crate::has_infrared(&info), "{what}");
+            assert_eq!(decode(&f).data.u16s(), decode(&plain).data.u16s(), "{what}");
+        }
+        // A padded tile of a small scan is read.
+        let tiled = InfraredPage {
+            tile: Some((16, 16)),
+            ..page
+        };
+        let differences = InfraredPage {
+            deflate: true,
+            predictor: 2,
+            ..page
+        };
+        let deflate = InfraredPage {
+            deflate: true,
+            ..page
+        };
+        for (what, page) in [
+            ("a padded tile", tiled),
+            ("Deflate", deflate),
+            ("Deflate differences", differences),
+        ] {
+            let f = with_infrared(plain.clone(), &page);
+            let info = crate::open(&f).unwrap();
+            assert_eq!(
+                crate::infrared(&info, &f, Cancel::NEVER).unwrap(),
+                Some(infrared_samples(6)),
+                "{what}"
+            );
+        }
+    }
+
+    /// A page whose strip holds fewer samples than the image is an error,
+    /// uncompressed or Deflate: zeros in their place would be dust.
+    #[test]
+    fn a_truncated_infrared_page_is_an_error() {
+        for deflate in [false, true] {
+            for held in [0, 6, 11] {
+                let page = InfraredPage {
+                    deflate,
+                    held: Some(held),
+                    ..InfraredPage::default()
+                };
+                let f = with_infrared(scan(super::SCANNER), &page);
+                let info = crate::open(&f).unwrap();
+                assert!(
+                    crate::infrared(&info, &f, Cancel::NEVER).is_err(),
+                    "{held} bytes, Deflate {deflate}"
+                );
+            }
         }
     }
 
