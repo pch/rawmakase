@@ -475,22 +475,20 @@ impl Photo {
             .map_err(Error::of)
     }
 
-    /// The film `image`, this photo's decode, is a negative of, as far as the
-    /// file says: [`Film::BlackWhite`] for a monochrome photo
-    /// ([`Metadata::monochrome`](crate::Metadata::monochrome), a one-sample
-    /// DNG) and for a rendered file (a TIFF, a PNG…) whose every pixel is
-    /// grey, as a file of one sample a pixel decodes; [`Film::Color`] for
-    /// any other. Nothing is guessed from the picture: black & white film
-    /// scanned in colour is a colour file.
-    ///
-    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
-    /// not this photo's decode.
-    pub fn film_of(&self, image: &Image) -> Result<Film> {
-        self.decoded_here(image)?;
-        let camera = image.camera();
-        let grey = camera.metadata.monochrome
-            || (camera.metadata.is_rendered() && is_grey(&camera.pixels[..]));
-        Ok(if grey { Film::BlackWhite } else { Film::Color })
+    /// The film this photo is a negative of, as far as its file says:
+    /// [`Film::BlackWhite`] for one that stores a single grey sample a pixel,
+    /// a monochrome DNG ([`Metadata::monochrome`](crate::Metadata::monochrome))
+    /// or a rendered file (a TIFF, a PNG…), as a scanner writes black & white
+    /// film; [`Film::Color`] for any other. Nothing is guessed from the
+    /// picture: black & white film scanned in colour, or saved as RGB, is a
+    /// colour file. Known once the photo is open, without decoding it.
+    pub fn film_of(&self) -> Film {
+        let facts = self.facts();
+        if facts.monochrome || facts.grey_file {
+            Film::BlackWhite
+        } else {
+            Film::Color
+        }
     }
 
     /// `recipe` converting a negative of `film`, as the Negative panel's Film
@@ -563,21 +561,6 @@ impl Film {
             FilmType::BlackWhite => Film::BlackWhite,
         }
     }
-}
-
-/// Whether every pixel of `pixels` is grey: its channels within a thousandth
-/// of the largest, or within 0.0001 of each other in dark pixels. A grey file
-/// stored as RGB decodes to channels that differ by the rounding of its colour
-/// conversion, a few hundred-thousandths whatever the level; a colour scan's
-/// noise, and an orange mask, are far outside both.
-fn is_grey(pixels: &[[f32; 3]]) -> bool {
-    use rayon::prelude::*;
-    pixels.par_iter().all(|p| {
-        let (low, high) = p.iter().fold((f32::MAX, f32::MIN), |(low, high), v| {
-            (low.min(*v), high.max(*v))
-        });
-        high - low <= (high.abs() * 1e-3).max(1e-4)
-    })
 }
 
 /// Measures what `recipe` has yet to measure of the photo on `image`, its

@@ -1117,7 +1117,7 @@ fn a_negative_is_converted_and_levelled_on_its_own_decode() {
     let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
     let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     assert_eq!(recipe.negative(), None);
-    assert_eq!(photo.film_of(&image).unwrap(), Film::Color);
+    assert_eq!(photo.film_of(), Film::Color);
     let e = (photo.auto_negative_levels(&recipe, &image, Cancel::NEVER)).unwrap_err();
     assert!(format!("{e:#}").contains("film"), "{e:#}");
     let converted = photo.convert_negative(&recipe, Film::Color);
@@ -1146,8 +1146,6 @@ fn a_negative_is_converted_and_levelled_on_its_own_decode() {
         )
         .unwrap();
     let image = theirs.decode(Decode::Half, Cancel::NEVER).unwrap();
-    let e = photo.film_of(&image).unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
     let e = (photo.auto_negative_levels(&levelled, &image, Cancel::NEVER)).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
 }

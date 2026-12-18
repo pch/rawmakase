@@ -471,6 +471,7 @@ impl Raw {
             hdr_source: None,
             // A RAW is never one: the rule is a rendered file's (`raster`).
             linear_scan: false,
+            grey_file: false,
             has_infrared: false,
             lens_profiles: Default::default(),
             lateral_ca: Default::default(),

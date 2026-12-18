@@ -2118,17 +2118,26 @@ fn render_sidecar_keeps_layered_xmp_beside_photo_as_preset() {
 }
 
 /// A synthetic scan of a negative in `dir`: a 16-bit PNG whose film is thin
-/// (bright) at the left and dense (dark) at the right, in grey, or with an
-/// orange mask's cast when `orange`.
+/// (bright) at the left and dense (dark) at the right, one grey sample a pixel,
+/// or RGB with an orange mask's cast when `orange`.
 fn negative_scan(dir: &Path, name: &str, orange: bool) -> PathBuf {
     let path = dir.join(name);
-    let cast = if orange { [1., 0.7, 0.45] } else { [1.; 3] };
-    image::ImageBuffer::<image::Rgb<u16>, _>::from_fn(96, 64, |x, y| {
+    let sample = |x: u32, y: u32, cast: f32| {
         let t = 0.8 * x as f32 / 95. + 0.2 * y as f32 / 63.;
         let v = 0.85 * 10f32.powf(-(0.2 + 1.2 * t));
-        image::Rgb(cast.map(|c: f32| (65535. * (v * c).powf(1. / 2.2)) as u16))
-    })
-    .save(&path)
+        (65535. * (v * cast).powf(1. / 2.2)) as u16
+    };
+    if orange {
+        image::ImageBuffer::<image::Rgb<u16>, _>::from_fn(96, 64, |x, y| {
+            image::Rgb([1., 0.7, 0.45].map(|cast| sample(x, y, cast)))
+        })
+        .save(&path)
+    } else {
+        image::ImageBuffer::<image::Luma<u16>, _>::from_fn(96, 64, |x, y| {
+            image::Luma([sample(x, y, 1.)])
+        })
+        .save(&path)
+    }
     .unwrap();
     path
 }
@@ -2241,9 +2250,10 @@ fn negative_and_auto_levels_convert_a_scan() {
     );
 }
 
-/// `--negative auto` takes the film from the file: black & white for a grey
-/// one, colour for one whose pixels have colour. `color` and `bw` say it
-/// whatever the file.
+/// `--negative auto` takes the film from the file: black & white for one of one
+/// grey sample a pixel, colour for any other, a grey picture stored as RGB among
+/// them: nothing is guessed from the picture. `color` and `bw` say it whatever
+/// the file.
 #[test]
 fn negative_auto_takes_the_film_from_the_file() {
     use rawmakase_model::model::negative::FilmType;
@@ -2259,18 +2269,79 @@ fn negative_auto_takes_the_film_from_the_file() {
     assert_eq!(film(&orange, NegativeArg::Auto), FilmType::Colour);
     assert_eq!(film(&grey, NegativeArg::Color), FilmType::Colour);
     assert_eq!(film(&orange, NegativeArg::Bw), FilmType::BlackWhite);
-    // A grey file stored as RGB over its whole range, black and white included,
-    // is grey: its channels decode apart by rounding alone.
-    let ramp = dir.path().join("ramp.png");
-    image::ImageBuffer::<image::Rgb<u16>, _>::from_fn(256, 256, |x, y| {
-        image::Rgb([(y * 256 + x) as u16; 3])
-    })
-    .save(&ramp)
-    .unwrap();
-    assert_eq!(film(&ramp, NegativeArg::Auto), FilmType::BlackWhite);
+    let as_rgb = dir.path().join("grey-as-rgb.png");
+    image::DynamicImage::from(image::open(&grey).unwrap().into_rgb16())
+        .save(&as_rgb)
+        .unwrap();
+    assert_eq!(film(&as_rgb, NegativeArg::Auto), FilmType::Colour);
     // A camera's RAW is a colour file.
     let raw = chart(dir.path(), "chart.dng");
     assert_eq!(film(&raw, NegativeArg::Auto), FilmType::Colour);
+}
+
+/// A profile chosen with `--profile` is kept by the conversion, a look named as
+/// the default one over the same base too; without `--profile` the default look
+/// gives way to RAWmakase Standard, as in the panel.
+#[test]
+fn a_profile_given_is_kept_by_a_colour_conversion() {
+    use rawmakase_model::camera_profiles::{self, open};
+    let dir = tempfile::tempdir().unwrap();
+    let raw = chart(dir.path(), "chart.dng");
+    let cube = dir.path().join(format!("{}.cube", open::COLOR));
+    std::fs::write(
+        &cube,
+        "LUT_3D_SIZE 2\n0 0 0\n.9 0 0\n0 .9 0\n.9 .9 0\n0 0 .8\n.9 0 .8\n0 .9 .8\n.9 .9 .8\n",
+    )
+    .unwrap();
+    let made =
+        camera_profiles::import_into_dir(&[cube], &dir.path().join("looks"), Default::default())
+            .unwrap();
+    let look = made[0].path.clone();
+    // The import names it apart from the built-in look; a file can say the same.
+    let text = std::fs::read_to_string(&look)
+        .unwrap()
+        .replace(&made[0].cube.as_ref().unwrap().name, open::COLOR);
+    let based = text.replacen(
+        "crs:PresetType=\"Look\"",
+        &format!(
+            "crs:PresetType=\"Look\" crs:CameraProfile=\"{}\"",
+            open::STANDARD
+        ),
+        1,
+    );
+    assert_ne!(based, text);
+    std::fs::write(&look, based).unwrap();
+
+    let given = |negative: Option<NegativeArg>| {
+        let made = converted(&raw, |o| {
+            o.profile = Some(look.clone());
+            o.negative = negative;
+        });
+        assert!(made.run.result.is_ok(), "{}", made.run.err);
+        (made.recipe.unwrap(), made.preset)
+    };
+    let (plain, preset) = given(None);
+    let profile = plain.profile.as_deref().unwrap();
+    // The look the conversion would replace, were it the default.
+    assert!(open::standard_of(profile).is_some(), "{}", profile.name);
+    for asked in [NegativeArg::Color, NegativeArg::Auto] {
+        let (kept, _) = given(Some(asked));
+        assert!(kept.negative.is_some());
+        assert_eq!(kept.profile, plain.profile);
+        assert_eq!(
+            (kept.temperature, kept.tint),
+            (plain.temperature, plain.tint)
+        );
+    }
+
+    // The same look from the starting edit, which `--profile` didn't name.
+    let default = converted(&raw, |o| {
+        o.recipe = Some(preset.clone());
+        o.negative = Some(NegativeArg::Color);
+    });
+    assert!(default.run.result.is_ok(), "{}", default.run.err);
+    let profile = default.recipe.unwrap().profile.unwrap();
+    assert_eq!(profile.name, open::STANDARD);
 }
 
 /// A conversion the edit starts with is kept: `--negative auto` leaves a

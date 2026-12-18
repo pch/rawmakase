@@ -266,6 +266,12 @@ pub struct Metadata {
     /// ([`crate::model::negative::ScanDecode`]). Read again on open, not saved.
     #[serde(skip)]
     pub linear_scan: bool,
+    /// A rendered file that stores grey alone, one sample a pixel (with or without
+    /// transparency), as a scanner writes black & white film. A grey picture stored
+    /// as RGB is not one. Read again on open and by the header-only metadata, not
+    /// saved. A one-sample DNG is [`Self::monochrome`].
+    #[serde(skip)]
+    pub grey_file: bool,
     /// The file carries a scanner's infrared scan of the film beside its colour
     /// image, which [`CameraImage::infrared`] holds once decoded: Infrared Dust
     /// Removal is offered. Read again on open, and from the page's tags by the

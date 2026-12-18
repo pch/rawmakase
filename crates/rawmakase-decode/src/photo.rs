@@ -1324,6 +1324,34 @@ mod tests {
         }
     }
 
+    /// A rendered file of one grey sample a pixel is a grey file, with
+    /// transparency too, to the header-only metadata as to an open; a grey
+    /// picture stored as RGB is not.
+    #[test]
+    fn a_file_of_one_grey_sample_a_pixel_is_a_grey_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let grey = image::ImageBuffer::<image::Luma<u16>, _>::from_fn(4, 2, |x, y| {
+            image::Luma([8000 * (y * 4 + x) as u16])
+        });
+        let grey = image::DynamicImage::from(grey);
+        let lenses = crate::photo::LensProfiles::none();
+        for (name, image, is_grey) in [
+            ("grey.tif", grey.clone(), true),
+            ("grey.png", grey.clone(), true),
+            ("grey.jpg", grey.to_luma8().into(), true),
+            ("alpha.png", grey.to_luma_alpha16().into(), true),
+            ("rgb.tif", grey.to_rgb16().into(), false),
+            ("rgb.png", grey.to_rgb8().into(), false),
+        ] {
+            let path = dir.path().join(name);
+            image.save(&path).unwrap();
+            let opened = super::open_source(&path, &lenses, Cancel::NEVER).unwrap();
+            assert_eq!(opened.metadata().grey_file, is_grey, "{name}");
+            let header = super::source_metadata(&path, &lenses).unwrap();
+            assert_eq!(header.grey_file, is_grey, "{name}");
+        }
+    }
+
     #[test]
     fn source_metadata_defers_hdr_files_to_open_source() {
         let fixtures =

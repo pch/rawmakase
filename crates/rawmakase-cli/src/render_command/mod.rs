@@ -20,7 +20,8 @@
 //! `--catalog`), else the catalog's edit, else the raw defaults (printing the
 //! warnings of a Lightroom edit or the note of raw defaults that could not be
 //! used); then `--exposure`, `--profile`, the decoded photo's `--xmp` preset (with
-//! `--exposure` again over it), Auto white balance and Auto. [`render_batch`]
+//! `--exposure` again over it), `--negative`, `--auto-levels`, Auto white balance
+//! and Auto. [`render_batch`]
 //! develops one photo once and renders each job with its own `sidecar` and/or
 //! `xmp` over the photo's Adobe Default, skipping jobs whose output exists.
 use anyhow::{Context as _, Result, anyhow, ensure};
@@ -80,7 +81,7 @@ pub enum HdrGamutArg {
 /// `render --negative`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum NegativeArg {
-    /// B&W for a monochrome DNG or a grey TIFF, color for any other file.
+    /// B&W for a monochrome DNG or a grayscale TIFF, color for any other file.
     Auto,
     Color,
     Bw,
@@ -136,7 +137,8 @@ pub struct Render {
     pub auto_wb: bool,
     /// Convert a film negative, as the Negative panel's Film choice does: color,
     /// bw, or auto, which keeps a conversion the edit already has and else takes
-    /// bw for a monochrome DNG or a grey TIFF and color for any other file. The
+    /// bw for a file of one grey sample a pixel (a monochrome DNG, a grayscale
+    /// TIFF) and color for any other. A profile given with --profile is kept. The
     /// levels are measured only with --auto-levels.
     #[arg(long, value_enum)]
     pub negative: Option<NegativeArg>,
@@ -413,6 +415,18 @@ pub fn library_raw_defaults(desktop: &raw_defaults::RawDefaults) -> RawDefaults 
     }
 }
 
+/// `converted` with the profile `edit` has. Converting a colour negative takes
+/// RAWmakase Color, the default look, for RAWmakase Standard; one the command
+/// line chose with `--profile` is no default, and stays. The library can't tell
+/// the two apart.
+fn with_profile_of(converted: &library::Recipe, edit: &library::Recipe) -> Result<library::Recipe> {
+    let mut recipe = model::saved_format::from_text(&converted.to_json())?;
+    recipe.profile = model::saved_format::from_text(&edit.to_json())?.profile;
+    Ok(library::Recipe::from_json(&model::saved_format::to_text(
+        &recipe,
+    ))?)
+}
+
 /// Refuses AI Denoise without its model in the command's words, before the
 /// library's checks of what the context was given: a missing model is what a
 /// user of the command line can do something about.
@@ -565,10 +579,14 @@ pub fn render(
             // The edit's own conversion, a recipe's or a catalog's, is someone's
             // choice and stays; only a photo without one is given the file's.
             NegativeArg::Auto if edit.negative().is_some() => None,
-            NegativeArg::Auto => Some(photo.film_of(image()?)?),
+            NegativeArg::Auto => Some(photo.film_of()),
         };
         if let Some(film) = film {
-            edit = photo.convert_negative(&edit, film);
+            let converted = photo.convert_negative(&edit, film);
+            edit = match explicit_profile {
+                Some(_) => with_profile_of(&converted, &edit)?,
+                None => converted,
+            };
         }
         let film = match edit.negative() {
             Some(Film::Color) => "color",
