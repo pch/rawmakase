@@ -58,6 +58,8 @@ struct Scan {
     catalog: CatalogLocation,
     /// The session's structural generation it started under.
     generation: u64,
+    /// True while reading scan inputs from the catalog before walking disk.
+    preparing: Arc<AtomicBool>,
     files: Arc<AtomicUsize>,
     cancel: Arc<AtomicBool>,
     /// Set once the thread has sent its result, so a thread that ended
@@ -105,15 +107,7 @@ impl Editor {
         let Some(library) = &self.core.library else {
             return;
         };
-        let inputs = match library.session.catalog().sync_inputs(scope) {
-            Ok(inputs) => inputs,
-            Err(e) => {
-                self.core
-                    .messages
-                    .fail(format!("Synchronize Folder failed: {e:#}"));
-                return;
-            }
-        };
+        let reader = library.session.catalog().sync_reader();
         let root = match scope {
             SyncScope::Folder(folder) => library
                 .session
@@ -131,7 +125,15 @@ impl Editor {
                 }),
             SyncScope::All => None,
         };
-        self.spawn_scan(name, root, false, move |stopped, progress| {
+        self.spawn_scan(name, root, false, move |stopped, ready, progress| {
+            if stopped.is_cancelled() {
+                return Err(rawmakase_cancel::Cancelled::new("Synchronization stopped").into());
+            }
+            let inputs = reader.sync_inputs(scope)?;
+            if stopped.is_cancelled() {
+                return Err(rawmakase_cancel::Cancelled::new("Synchronization stopped").into());
+            }
+            ready();
             scan(&inputs, &crate::volume_mounted, stopped, progress)
         });
     }
@@ -185,19 +187,21 @@ impl Editor {
         let Some(library) = &self.core.library else {
             return;
         };
-        let inputs = match library.session.catalog().find_inputs(photo, &file) {
-            Ok(inputs) => inputs,
-            Err(e) => {
-                self.core.messages.fail(format!("Find on Disk: {e:#}"));
-                return;
-            }
-        };
+        let reader = library.session.catalog().sync_reader();
         let name = library
             .photo(photo)
             .map(|p| p.filename.clone())
             .unwrap_or_default();
         let root = file.parent().map(PathBuf::from);
-        self.spawn_scan(name, root, true, move |stopped, progress| {
+        self.spawn_scan(name, root, true, move |stopped, ready, progress| {
+            if stopped.is_cancelled() {
+                return Err(rawmakase_cancel::Cancelled::new("Find on Disk stopped").into());
+            }
+            let inputs = reader.find_inputs(photo, &file)?;
+            if stopped.is_cancelled() {
+                return Err(rawmakase_cancel::Cancelled::new("Find on Disk stopped").into());
+            }
+            ready();
             find_on_disk(&inputs, &crate::volume_mounted, stopped, progress)
         });
     }
@@ -208,7 +212,9 @@ impl Editor {
         name: String,
         root: Option<PathBuf>,
         finding: bool,
-        work: impl FnOnce(Cancel<'_>, &dyn Fn(usize)) -> anyhow::Result<SyncPlan> + Send + 'static,
+        work: impl FnOnce(Cancel<'_>, &dyn Fn(), &dyn Fn(usize)) -> anyhow::Result<SyncPlan>
+        + Send
+        + 'static,
     ) {
         let Some(library) = &self.core.library else {
             return;
@@ -217,20 +223,30 @@ impl Editor {
         self.folder_sync.showing = false;
         self.folder_sync.started += 1;
         let id = self.folder_sync.started;
+        let preparing = Arc::new(AtomicBool::new(true));
         let files = Arc::new(AtomicUsize::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let sent = Arc::new(AtomicBool::new(false));
         let (tx, ctx) = (self.core.tx.clone(), self.context.clone());
-        let (counted, stopped, sending) = (files.clone(), cancel.clone(), sent.clone());
+        let (prep, counted, stopped, sending) = (
+            preparing.clone(),
+            files.clone(),
+            cancel.clone(),
+            sent.clone(),
+        );
         let thread = std::thread::Builder::new()
             .name("folder-sync-scan".into())
             .spawn(move || {
+                let ready = || {
+                    prep.store(false, Ordering::Release);
+                    ctx.request_repaint();
+                };
                 let progress = |n: usize| {
                     counted.store(n, Ordering::Relaxed);
                     ctx.request_repaint();
                 };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work(Cancel::new(&stopped), &progress)
+                    work(Cancel::new(&stopped), &ready, &progress)
                 }));
                 let result = match result {
                     Ok(Ok(plan)) => Ok(plan),
@@ -262,6 +278,7 @@ impl Editor {
             finding,
             catalog: library.session.catalog().location().clone(),
             generation: library.session.generation(),
+            preparing,
             files,
             cancel,
             sent,
@@ -526,7 +543,11 @@ impl Editor {
             painter.text(
                 rect.left_center() + egui::vec2(0., 8.),
                 egui::Align2::LEFT_CENTER,
-                format!("{} files looked at", thousands(files)),
+                if scan.preparing.load(Ordering::Acquire) {
+                    "Preparing\u{2026}".into()
+                } else {
+                    format!("{} files looked at", thousands(files))
+                },
                 egui::FontId::proportional(text::SMALL),
                 palette.tone(Tone::MUTED),
             );
@@ -2416,6 +2437,7 @@ mod tests {
                 .location()
                 .clone(),
             generation: 0,
+            preparing: Default::default(),
             files: Default::default(),
             cancel: Default::default(),
             sent: Default::default(),
@@ -2777,7 +2799,7 @@ mod tests {
     fn a_stopped_panicked_or_lost_search_clears_the_top_bar() -> anyhow::Result<()> {
         let (_dir, mut e, _) = editor()?;
         // Panicked.
-        e.spawn_scan("a.dng".into(), None, true, |_, _| panic!("synthetic"));
+        e.spawn_scan("a.dng".into(), None, true, |_, _, _| panic!("synthetic"));
         scanned(&mut e);
         assert!(
             e.core.messages.line().contains("Stopped unexpectedly"),
@@ -2785,7 +2807,7 @@ mod tests {
             e.core.messages.line()
         );
         // Stopped.
-        e.spawn_scan("a.dng".into(), None, true, |stopped, _| {
+        e.spawn_scan("a.dng".into(), None, true, |stopped, _, _| {
             while !stopped.is_cancelled() {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -2819,6 +2841,7 @@ mod tests {
                 .location()
                 .clone(),
             generation: 0,
+            preparing: Default::default(),
             files: Default::default(),
             cancel: Default::default(),
             sent: Default::default(),
@@ -3110,5 +3133,172 @@ mod tests {
             "SidecarWriter should be unpaused after successful folder sync"
         );
         Ok(())
+    }
+
+    #[test]
+    fn start_folder_sync_and_find_on_disk_do_not_read_the_catalog_on_the_ui_thread()
+    -> anyhow::Result<()> {
+        let (_dir, mut e, trip) = editor()?;
+        let location = e
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .location()
+            .clone();
+
+        // Hold an exclusive SQLite lock on a second connection so any
+        // synchronous catalog read on the UI thread would block and fail.
+        let lock = crate::catalog::Catalog::open(&location)?;
+        lock.db_for_tests().execute_batch("BEGIN EXCLUSIVE;")?;
+
+        let started = Instant::now();
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "start_folder_sync blocked the UI thread for {:?}",
+            started.elapsed()
+        );
+        assert!(
+            e.folder_sync.is_scanning(),
+            "scan should be running in background: {}",
+            e.core.messages.line()
+        );
+        assert!(
+            e.folder_sync
+                .scan
+                .as_ref()
+                .unwrap()
+                .preparing
+                .load(Ordering::Acquire),
+            "scan should report preparing while waiting on catalog read"
+        );
+        lock.db_for_tests().execute_batch("ROLLBACK;")?;
+        scanned(&mut e);
+        assert!(
+            e.core.messages.line().contains("is in sync"),
+            "{}",
+            e.core.messages.line()
+        );
+
+        // Same check for Find on Disk.
+        let a = id(&e, "a.dng");
+        let to = move_out(&trip, "a.dng")?;
+        lock.db_for_tests().execute_batch("BEGIN EXCLUSIVE;")?;
+        let started = Instant::now();
+        e.start_find_on_disk(a, to.clone());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "start_find_on_disk blocked the UI thread for {:?}",
+            started.elapsed()
+        );
+        assert!(
+            e.folder_sync.is_scanning(),
+            "find should be running in background: {}",
+            e.core.messages.line()
+        );
+        assert!(
+            e.folder_sync
+                .scan
+                .as_ref()
+                .unwrap()
+                .preparing
+                .load(Ordering::Acquire),
+            "find should report preparing while waiting on catalog read"
+        );
+        lock.db_for_tests().execute_batch("ROLLBACK;")?;
+        scanned(&mut e);
+        applied(&mut e);
+        assert_eq!(e.core.library.as_ref().unwrap().photo(a).unwrap().path, to);
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_while_preparing_cancels_cleanly() -> anyhow::Result<()> {
+        let (_dir, mut e, trip) = editor()?;
+        std::fs::remove_file(trip.join("a.dng"))?;
+        let location = e
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .location()
+            .clone();
+        let lock = crate::catalog::Catalog::open(&location)?;
+        lock.db_for_tests().execute_batch("BEGIN EXCLUSIVE;")?;
+
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        assert!(e.folder_sync.is_scanning());
+        e.folder_sync
+            .scan
+            .as_ref()
+            .unwrap()
+            .cancel
+            .store(true, Ordering::Relaxed);
+        lock.db_for_tests().execute_batch("ROLLBACK;")?;
+        scanned(&mut e);
+        assert!(e.folder_sync.review.is_none());
+        assert_eq!(e.core.messages.line(), "Synchronization stopped");
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_folder_scope_fails_cleanly_in_background() -> anyhow::Result<()> {
+        let (_dir, mut e, _) = editor()?;
+        e.start_folder_sync(
+            SyncScope::Folder(crate::catalog::FolderId(9999)),
+            "gone".into(),
+        );
+        scanned(&mut e);
+        assert!(!e.folder_sync.is_scanning());
+        assert!(e.folder_sync.review.is_none());
+        assert!(
+            e.core
+                .messages
+                .line()
+                .contains("Synchronize Folder failed: Unknown folder"),
+            "{}",
+            e.core.messages.line()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn shots_of_folder_sync_progress_in_top_bar() {
+        let dummy_scan = |name: &str, finding: bool, preparing: bool, files: usize| Scan {
+            id: 1,
+            name: name.into(),
+            root: None,
+            finding,
+            catalog: CatalogLocation::File(PathBuf::from("synthetic.rawmakase")),
+            generation: 0,
+            preparing: Arc::new(AtomicBool::new(preparing)),
+            files: Arc::new(AtomicUsize::new(files)),
+            cancel: Arc::new(AtomicBool::new(false)),
+            sent: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        };
+        for (shot_name, name, finding, preparing, files) in [
+            ("folder-sync-preparing", "Portugal 2026", false, true, 0),
+            ("folder-sync-scanning", "Portugal 2026", false, false, 1420),
+            ("find-on-disk-preparing", "IMG_1001.RAF", true, true, 0),
+        ] {
+            crate::app::ui::shots::shot(
+                shot_name,
+                egui::vec2(300., 52.),
+                move |e, _| {
+                    e.folder_sync.scan = Some(dummy_scan(name, finding, preparing, files));
+                },
+                |e, ctx| {
+                    crate::app::ui::shots::panel(ctx, 276., |ui| {
+                        e.folder_sync_progress(ui);
+                    });
+                },
+            );
+        }
     }
 }

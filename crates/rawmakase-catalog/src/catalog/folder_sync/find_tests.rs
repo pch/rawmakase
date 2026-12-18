@@ -652,3 +652,17 @@ fn two_files_for_one_photo_are_the_users_choice() -> Result<()> {
     assert_eq!(f.path_of(b), out.join("IMG_1002 copy.dng"));
     Ok(())
 }
+
+#[test]
+fn find_on_disk_digests_only_acted_on_families_and_uses_sync_reader() -> Result<()> {
+    let f = fixture()?;
+    let a = f.id("IMG_1001.dng");
+    let to = f.outside().join("IMG_1001.dng");
+    f.move_out("IMG_1001.dng", &to)?;
+    let _ = super::super::digest::take_family_digests();
+    let inputs = f.cat.sync_reader().find_inputs(a, &to)?;
+    let plan = find_on_disk(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+    assert_eq!(plan.moves.iter().map(|m| m.photo).collect::<Vec<_>>(), [a]);
+    assert_eq!(super::super::digest::take_family_digests(), vec![a]);
+    Ok(())
+}

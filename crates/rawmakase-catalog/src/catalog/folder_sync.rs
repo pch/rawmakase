@@ -2,11 +2,13 @@
 //! renamed outside RAWmakase, and brings the catalog in line while moved
 //! photos keep their rows, and with them their ratings, edits and copies.
 //!
-//! [`Catalog::sync_inputs`] reads what a scan needs, each family's digest
-//! included, in one snapshot; [`scan`](fn@scan) lists the folders on disk and matches
-//! unknown files with the checksums on record, touching no catalog; and
-//! [`Catalog::apply_folder_sync`] applies what the user accepted, checking
-//! each action again first. Nothing on disk is ever changed.
+//! [`Catalog::sync_inputs`] (and [`SyncReader::sync_inputs`] on a read-only
+//! connection) reads the folders, masters, checksums and matcher a scan needs
+//! in one snapshot; [`scan`](fn@scan) lists the folders on disk, matches
+//! unknown files with the checksums on record, and seals only the acted-on
+//! families' digests in a read-only snapshot; and [`Catalog::apply_folder_sync`]
+//! applies what the user accepted, checking each action again first. Nothing on
+//! disk is ever changed.
 //!
 //! Find on Disk (issue #693) builds the same kind of plan for one offline
 //! photo whose file the user picked ([`find_on_disk`]), and the other
@@ -16,14 +18,15 @@ pub(super) mod digest;
 mod find;
 mod scan;
 
-use super::db::{Reads, sql};
+use super::db::{Db, Reads, sql};
 use super::ingest::{Conflict, Matcher};
-use super::locations::{logical_from_legacy, resolve_anchored};
+use super::locations::{folder_path, logical_from_legacy, resolve_anchored};
 use super::value::row;
-use super::{Catalog, FolderId, PhotoId, RootId};
+use super::{Catalog, CatalogLocation, FolderId, PhotoId, RootId};
 use crate::storage::{FileChecksum, Identity};
 use anyhow::Result;
-use std::collections::HashMap;
+use rawmakase_cancel::Cancel;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 pub use apply::{Accepted, Applied};
@@ -64,9 +67,32 @@ pub(super) struct Master {
     pub filename: String,
 }
 
+/// Reads what Synchronize Folder or Find on Disk starts from on a read-only
+/// connection of its own, so a background thread can prepare scan inputs
+/// without blocking the thread holding the catalog or taking a write lock.
+#[derive(Clone, Debug)]
+pub struct SyncReader {
+    location: CatalogLocation,
+    computer: String,
+}
+
+impl SyncReader {
+    /// What synchronizing `scope` needs, read in one read-only snapshot.
+    pub fn sync_inputs(&self, scope: SyncScope) -> Result<SyncInputs> {
+        let db = Db::open_read_only(&self.location)?;
+        sync_inputs_in(&db, &self.location, &self.computer, scope)
+    }
+    /// What finding `photo` at `file` needs, read on a read-only connection.
+    pub fn find_inputs(&self, photo: PhotoId, file: &Path) -> Result<FindInputs> {
+        let db = Db::open_read_only(&self.location)?;
+        find::find_inputs_in(&db, &self.location, &self.computer, photo, file)
+    }
+}
+
 /// What a scan works from, read in one snapshot. Its photos and checksums
-/// are the catalog's as they were then; [`Catalog::apply_folder_sync`]
-/// checks each again before acting.
+/// are the catalog's as they were then; [`scan`](fn@scan) and
+/// [`find_on_disk`] seal only the acted-on families' digests, and
+/// [`Catalog::apply_folder_sync`] checks each again before acting.
 pub struct SyncInputs {
     pub(super) scope: Vec<FolderId>,
     /// Locations walked for new directories besides the scope's folders:
@@ -79,14 +105,17 @@ pub struct SyncInputs {
     pub(super) masters: HashMap<PhotoId, Master>,
     /// The checksums on record, by master.
     pub(super) checksums: HashMap<PhotoId, FileChecksum>,
+    /// Masters without a full checksum that had a parseable saved-edit
+    /// identity when the snapshot was read, for checking during sealing.
+    pub(super) edit_identities: HashMap<PhotoId, (u64, String)>,
     /// Masters by (size, quick hash).
     pub(super) by_quick: HashMap<(u64, String), Vec<PhotoId>>,
     /// Masters without a full checksum but with a saved edit, by the size
     /// and first bytes their edit was saved for.
     pub(super) by_edit: HashMap<(u64, String), Vec<PhotoId>>,
-    /// Every family's digest, by master.
-    pub(super) digests: HashMap<PhotoId, FamilyDigest>,
     pub(super) matcher: Matcher,
+    pub(super) location: CatalogLocation,
+    pub(super) computer: String,
 }
 
 impl SyncInputs {
@@ -235,139 +264,242 @@ impl SyncPlan {
 }
 
 impl Catalog {
+    /// A read-only handle that prepares Synchronize Folder or Find on Disk
+    /// inputs on a thread of its own.
+    pub fn sync_reader(&self) -> SyncReader {
+        SyncReader {
+            location: self.location.clone(),
+            computer: self.opener.computer.id.clone(),
+        }
+    }
     /// What synchronizing `scope` needs, read in one snapshot.
     pub fn sync_inputs(&self, scope: SyncScope) -> Result<SyncInputs> {
-        row! {
-            struct PhotoRow {
-                id: PhotoId,
-                folder: FolderId,
-                filename: String,
-                identity: Option<String>,
-            }
-        }
-        // One snapshot: the families' digests are of the very rows the
-        // checksums and paths matched come from.
-        row! {
-            struct RootRow {
-                id: RootId,
-                original: String,
-                location: Option<String>,
-            }
-        }
-        let (folders, photos, checksums, digests, roots) = self.db.snapshot(|s| {
-            let photos: Vec<PhotoRow> = s.read(
-                sql!("SELECT id, folder, filename, identity FROM photos WHERE master_id IS NULL"),
-                &[],
-            )?;
-            let roots: Vec<RootRow> = s.read(
-                sql!(
-                    "SELECT r.id, r.original_path, l.path FROM roots r LEFT JOIN folder_locations l
-                     ON l.root = r.id AND l.relative_path = '' AND l.computer = ?"
-                ),
-                &[&self.opener.computer.id],
-            )?;
-            Ok((
-                self.locate_folders(s)?,
-                photos,
-                super::checksums::stored(s)?,
-                digest::every_family(s)?,
-                roots,
-            ))
-        })?;
-        // Where each root is here: its location, else where it was added.
-        let roots: Vec<(RootId, PathBuf)> = roots
-            .into_iter()
-            .map(|r| (r.id, PathBuf::from(r.location.unwrap_or(r.original))))
-            .filter(|(_, path)| !path.as_os_str().is_empty())
-            .collect();
-        let walk = match scope {
-            SyncScope::All | SyncScope::Root(_) => {
-                let in_scope = |root: RootId| match scope {
-                    SyncScope::Root(r) => r == root,
-                    _ => true,
-                };
-                // Each root where it is here, and each folder located apart.
-                let mut anchors: Vec<PathBuf> = folders
-                    .values()
-                    .filter(|f| in_scope(f.root))
-                    .filter_map(|f| f.anchor.clone())
-                    .collect();
-                anchors.extend(
-                    roots
-                        .iter()
-                        .filter(|(root, _)| in_scope(*root))
-                        .map(|(_, path)| path.clone()),
-                );
-                anchors.sort();
-                anchors.dedup();
-                anchors
-            }
-            SyncScope::Folder(_) => Vec::new(),
-        };
-        let scope = match scope {
-            SyncScope::All => folders.keys().copied().collect(),
-            SyncScope::Root(root) => folders
-                .iter()
-                .filter(|(_, f)| f.root == root)
-                .map(|(id, _)| *id)
-                .collect(),
-            SyncScope::Folder(id) => {
-                let top = folders
-                    .get(&id)
-                    .ok_or_else(|| anyhow::anyhow!("Unknown folder"))?;
-                folders
-                    .iter()
-                    .filter(|(_, f)| f.root == top.root && below(&f.logical, &top.logical))
-                    .map(|(id, _)| *id)
-                    .collect()
-            }
-        };
-        let mut by_quick: HashMap<(u64, String), Vec<PhotoId>> = HashMap::new();
-        for (id, checksum) in &checksums {
-            by_quick
-                .entry((checksum.size, checksum.quick.clone()))
-                .or_default()
-                .push(*id);
-        }
-        let mut by_edit: HashMap<(u64, String), Vec<PhotoId>> = HashMap::new();
-        let mut masters = HashMap::new();
-        for p in photos {
-            let full = checksums.get(&p.id).is_some_and(|c| c.full.is_some());
-            if !full
-                && let Some(identity) = p
-                    .identity
-                    .and_then(|text| serde_json::from_str::<Identity>(&text).ok())
-            {
-                by_edit
-                    .entry((identity.size, identity.prefix_hash))
-                    .or_default()
-                    .push(p.id);
-            }
-            masters.insert(
-                p.id,
-                Master {
-                    id: p.id,
-                    folder: p.folder,
-                    filename: p.filename,
-                },
-            );
-        }
-        Ok(SyncInputs {
-            scope,
-            walk,
-            digests,
-            folders,
-            masters,
-            checksums,
-            by_quick,
-            by_edit,
-            matcher: Matcher::new(self)?,
-        })
+        sync_inputs_in(&self.db, &self.location, &self.opener.computer.id, scope)
     }
     /// Every catalog folder and where it is on this computer, read in `db`.
     pub(super) fn locate_folders(&self, db: &impl Reads) -> Result<HashMap<FolderId, Located>> {
         locate_folders(db, &self.opener.computer.id)
     }
+}
+
+/// What synchronizing `scope` needs, read in one snapshot from `db`.
+pub(super) fn sync_inputs_in(
+    db: &Db,
+    location: &CatalogLocation,
+    computer: &str,
+    scope: SyncScope,
+) -> Result<SyncInputs> {
+    row! {
+        struct PhotoRow {
+            id: PhotoId,
+            folder: FolderId,
+            filename: String,
+            identity: Option<String>,
+        }
+    }
+    row! {
+        struct RootRow {
+            id: RootId,
+            original: String,
+            location: Option<String>,
+        }
+    }
+    let (folders, photos, checksums, roots, matcher) = db.snapshot(|s| {
+        let photos: Vec<PhotoRow> = s.read(
+            sql!("SELECT id, folder, filename, identity FROM photos WHERE master_id IS NULL"),
+            &[],
+        )?;
+        let roots: Vec<RootRow> = s.read(
+            sql!(
+                "SELECT r.id, r.original_path, l.path FROM roots r LEFT JOIN folder_locations l
+                 ON l.root = r.id AND l.relative_path = '' AND l.computer = ?"
+            ),
+            &[&computer],
+        )?;
+        Ok((
+            locate_folders(s, computer)?,
+            photos,
+            super::checksums::stored(s)?,
+            roots,
+            Matcher::read(s, computer)?,
+        ))
+    })?;
+    // Where each root is here: its location, else where it was added.
+    let roots: Vec<(RootId, PathBuf)> = roots
+        .into_iter()
+        .map(|r| (r.id, PathBuf::from(r.location.unwrap_or(r.original))))
+        .filter(|(_, path)| !path.as_os_str().is_empty())
+        .collect();
+    let walk = match scope {
+        SyncScope::All | SyncScope::Root(_) => {
+            let in_scope = |root: RootId| match scope {
+                SyncScope::Root(r) => r == root,
+                _ => true,
+            };
+            // Each root where it is here, and each folder located apart.
+            let mut anchors: Vec<PathBuf> = folders
+                .values()
+                .filter(|f| in_scope(f.root))
+                .filter_map(|f| f.anchor.clone())
+                .collect();
+            anchors.extend(
+                roots
+                    .iter()
+                    .filter(|(root, _)| in_scope(*root))
+                    .map(|(_, path)| path.clone()),
+            );
+            anchors.sort();
+            anchors.dedup();
+            anchors
+        }
+        SyncScope::Folder(_) => Vec::new(),
+    };
+    let scope = match scope {
+        SyncScope::All => folders.keys().copied().collect(),
+        SyncScope::Root(root) => folders
+            .iter()
+            .filter(|(_, f)| f.root == root)
+            .map(|(id, _)| *id)
+            .collect(),
+        SyncScope::Folder(id) => {
+            let top = folders
+                .get(&id)
+                .ok_or_else(|| anyhow::anyhow!("Unknown folder"))?;
+            folders
+                .iter()
+                .filter(|(_, f)| f.root == top.root && below(&f.logical, &top.logical))
+                .map(|(id, _)| *id)
+                .collect()
+        }
+    };
+    let mut by_quick: HashMap<(u64, String), Vec<PhotoId>> = HashMap::new();
+    for (id, checksum) in &checksums {
+        by_quick
+            .entry((checksum.size, checksum.quick.clone()))
+            .or_default()
+            .push(*id);
+    }
+    let mut by_edit: HashMap<(u64, String), Vec<PhotoId>> = HashMap::new();
+    let mut edit_identities: HashMap<PhotoId, (u64, String)> = HashMap::new();
+    let mut masters = HashMap::new();
+    for p in photos {
+        let full = checksums.get(&p.id).is_some_and(|c| c.full.is_some());
+        if !full
+            && let Some(identity) = p
+                .identity
+                .and_then(|text| serde_json::from_str::<Identity>(&text).ok())
+        {
+            let key = (identity.size, identity.prefix_hash);
+            by_edit.entry(key.clone()).or_default().push(p.id);
+            edit_identities.insert(p.id, key);
+        }
+        masters.insert(
+            p.id,
+            Master {
+                id: p.id,
+                folder: p.folder,
+                filename: p.filename,
+            },
+        );
+    }
+    Ok(SyncInputs {
+        scope,
+        walk,
+        folders,
+        masters,
+        checksums,
+        edit_identities,
+        by_quick,
+        by_edit,
+        matcher,
+        location: location.clone(),
+        computer: computer.to_string(),
+    })
+}
+
+/// Seals each acted-on family's digest in one read-only snapshot, after
+/// checking that each photo's master row, resolved folder path, checksum and
+/// saved-edit identity still match the snapshot `inputs` was read from.
+/// Photos whose scan-relevant catalog state changed during the scan are left
+/// unsealed so [`Catalog::apply_folder_sync`] skips them.
+pub(super) fn seal_acted(
+    inputs: &SyncInputs,
+    acted: impl IntoIterator<Item = PhotoId>,
+    cancel: Cancel<'_>,
+    stopped: impl Fn() -> anyhow::Error,
+) -> Result<HashMap<PhotoId, (Master, FamilyDigest)>> {
+    let ids: BTreeSet<PhotoId> = acted.into_iter().collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    if cancel.is_cancelled() {
+        return Err(stopped());
+    }
+    row! {
+        struct MasterRow {
+            folder: FolderId,
+            filename: String,
+            master: Option<PhotoId>,
+            identity: Option<String>,
+        }
+    }
+    let db = Db::open_read_only(&inputs.location)?;
+    let mut folder_paths: HashMap<FolderId, Option<PathBuf>> = HashMap::new();
+    db.snapshot(|s| {
+        let mut scanned = HashMap::with_capacity(ids.len());
+        for id in ids {
+            if cancel.is_cancelled() {
+                return Err(stopped());
+            }
+            let Some(master) = inputs.masters.get(&id) else {
+                continue;
+            };
+            let Some(row): Option<MasterRow> = s.read_optional(
+                sql!("SELECT folder, filename, master_id, identity FROM photos WHERE id=?"),
+                &[&id],
+            )?
+            else {
+                continue;
+            };
+            if row.master.is_some()
+                || row.folder != master.folder
+                || row.filename != master.filename
+            {
+                continue;
+            }
+            let current_folder_path = match folder_paths.get(&master.folder) {
+                Some(path) => path.as_ref(),
+                None => {
+                    let path = folder_path(s, &inputs.computer, master.folder)?;
+                    folder_paths.entry(master.folder).or_insert(path).as_ref()
+                }
+            };
+            let expected_folder_path = inputs
+                .folders
+                .get(&master.folder)
+                .and_then(|f| f.path.as_ref());
+            if current_folder_path != expected_folder_path {
+                continue;
+            }
+            if super::checksums::stored_of(s, id)?.as_ref() != inputs.checksums.get(&id) {
+                continue;
+            }
+            let had_full = inputs.checksums.get(&id).is_some_and(|c| c.full.is_some());
+            if !had_full {
+                let current_edit = row
+                    .identity
+                    .and_then(|text| serde_json::from_str::<Identity>(&text).ok())
+                    .map(|i| (i.size, i.prefix_hash));
+                if current_edit.as_ref() != inputs.edit_identities.get(&id) {
+                    continue;
+                }
+            }
+            if let Some(digest) = digest::family(s, id)? {
+                scanned.insert(id, (master.clone(), digest));
+            }
+        }
+        Ok(scanned)
+    })
 }
 
 /// This computer's location rows, by root: each a logical path (`''` for the
