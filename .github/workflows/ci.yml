@@ -98,7 +98,9 @@ jobs:
       # again (clippy --all-targets checks them); the doctests run after them.
       - name: Check the model, file formats, catalog, renderer, control protocol, remote worker, client and extension crates
         run: |
-          cargo clippy --locked --all-targets -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-model -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi -p rawmakase-s3-upload -- -D warnings
+          # S3 Upload only where the source has it: release rebuilds of older tags run this too.
+          if [ -f extensions/s3/rawmakase-extension.toml ]; then s3=(-p rawmakase-s3-upload); else s3=(); fi
+          cargo clippy --locked --all-targets -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-model -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi "${s3[@]}" -- -D warnings
           cargo test --locked --lib --bins --tests -p rawmakase-model --all-features
           cargo test --locked --doc -p rawmakase-model --all-features
           cargo test --locked --lib --bins --tests -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine
@@ -120,8 +122,8 @@ jobs:
           done
           cargo clippy --locked --all-targets -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12 -- -D warnings
           cargo test --locked --lib --tests -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12
-          cargo test --locked --lib --bins --tests -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi -p rawmakase-s3-upload
-          cargo test --locked --doc -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi -p rawmakase-s3-upload
+          cargo test --locked --lib --bins --tests -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi "${s3[@]}"
+          cargo test --locked --doc -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi "${s3[@]}"
       - name: Check rawmakase-wasm (native + wasm32)
         run: |
           cargo clippy --locked --all-targets -p rawmakase-wasm -- -D warnings
@@ -132,7 +134,10 @@ jobs:
       # The app's tests run `rawmakase mcp`, which runs this program from
       # beside it in target/debug, and the MIDI and AI masks programs found
       # there.
-      - run: cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks -p rawmakase-s3-upload
+      - run: |
+          # S3 Upload only where the source has it: release rebuilds of older tags run this too.
+          if [ -f extensions/s3/rawmakase-extension.toml ]; then s3=(-p rawmakase-s3-upload); else s3=(); fi
+          cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks "${s3[@]}"
       # Tests that need private RAW files, camera profiles or a GPU are #[ignore]d.
       # exiftool reads exported metadata back as an independent reader; Arch
       # installs it in vendor_perl, outside PATH.
@@ -174,7 +179,9 @@ jobs:
       # Every target but the examples, as in the lint job, then the doctests.
       - name: Test
         run: |
-          cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks -p rawmakase-s3-upload
+          # S3 Upload only where the source has it: release rebuilds of older tags run this too.
+          if [ -f extensions/s3/rawmakase-extension.toml ]; then s3=(-p rawmakase-s3-upload); else s3=(); fi
+          cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks "${s3[@]}"
           cargo test --locked --workspace --lib --bins --tests
           cargo test --locked --workspace --doc
 
@@ -235,7 +242,10 @@ jobs:
       # binary itself) exited at once when the tests ran from it.
       - if: steps.source.outputs.windows == 'true'
         run: |
-          cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks -p rawmakase-s3-upload
+          # S3 Upload only where the source has it: release rebuilds of older tags run this too.
+          $s3 = @()
+          if (Test-Path extensions/s3/rawmakase-extension.toml) { $s3 = @('-p', 'rawmakase-s3-upload') }
+          cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks @s3
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked --workspace --lib --bins --tests
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -268,7 +278,9 @@ jobs:
       # beside it in target/debug, and the MIDI program found there.
       # Every target but the examples, as in the lint job, then the doctests.
       - run: |
-          cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks -p rawmakase-s3-upload
+          # S3 Upload only where the source has it: release rebuilds of older tags run this too.
+          if [ -f extensions/s3/rawmakase-extension.toml ]; then s3=(-p rawmakase-s3-upload); else s3=(); fi
+          cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks "${s3[@]}"
           cargo test --locked --workspace --lib --bins --tests
           cargo test --locked --workspace --doc
       # The library compiles for iPadOS and iOS (docs/embedding-plan.md, steps

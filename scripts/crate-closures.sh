@@ -110,7 +110,7 @@ FEATURES=edit,export,gpu-metal,gpu-vulkan,gpu-dx12 check rawmakase-core "$infere
 # its GUI/windowing stack, its file chooser, SQLite/catalogs, the edit session,
 # extensions, selection or face models, merge tools, or C imaging libraries. wgpu stays
 # linked through the engine (docs/headless-plan.md).
-check rawmakase-cli "rawmakase|rawmakase-app|rawmakase-catalog|rawmakase-editing|rawmakase-extensions|rawmakase-extension.*|rawmakase-selection|rawmakase-faces|rawmakase-dust|rawmakase-remote|rawmakase-ai-masks|rawmakase-mcp|rawmakase-midi|rawmakase-ctl|rawmakase-hdr-merge|rawmakase-pano|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|$gui|$c_imaging|$wasm_runtime"
+check rawmakase-cli "rawmakase|rawmakase-app|rawmakase-catalog|rawmakase-editing|rawmakase-extensions|rawmakase-extension.*|rawmakase-selection|rawmakase-faces|rawmakase-dust|rawmakase-remote|rawmakase-ai-masks|rawmakase-mcp|rawmakase-midi|rawmakase-s3-upload|rawmakase-ctl|rawmakase-hdr-merge|rawmakase-pano|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|$gui|$c_imaging|$wasm_runtime"
 # Headless desktop application core (`rawmakase-app`): never the root binary/UI
 # crate, its GUI/windowing stack (`egui`, `eframe`, `winit`, `rfd`, `emath`,
 # `ecolor`, GUI `fastframe-*` crates — `fastframe-update` stays allowed),
