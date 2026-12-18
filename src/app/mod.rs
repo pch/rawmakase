@@ -55,6 +55,9 @@ pub(crate) struct Editor {
     /// with what it writes: a Paste's step, made before the batch pastes the
     /// other selected photos.
     batch_joins: Vec<u64>,
+    /// UI-thread half of automatic AI mask generation for the running Sync/Paste
+    /// batch, forwarding `mask.generate` requests to the extension host.
+    batch_masks: Option<crate::app::library::sync::BatchMaskHost>,
     /// The Point Curve menu's saved curves and its Save window.
     curves: crate::app::develop::panels::curve_menu::CurveMenu,
     /// Manage Profiles, while it is open.
@@ -673,6 +676,7 @@ impl Editor {
             auto_sync: Default::default(),
             sync_scope: Default::default(),
             batch_joins: Vec::new(),
+            batch_masks: None,
             curves: Default::default(),
             profile_manager: None,
             restoring_maximized: if session.maximized {

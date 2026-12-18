@@ -10,11 +10,15 @@ use crate::model::panels::Panel;
 use crate::model::recipe::Recipe;
 use crate::{camera_data::Metadata, camera_profiles::CameraProfile};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 mod mask_transfer;
 pub use mask_transfer::{
-    Frames, LeftOff, MaskChange, MaskChoice, MaskOutcome, MaskReport, MaskTally, travels,
+    Frames, GeneratedRaster, LeftOff, MaskChange, MaskChoice, MaskOutcome, MaskReport, MaskTally,
+    travels,
 };
 
 /// A setting group, the smallest unit Copy Settings can choose.
@@ -709,6 +713,24 @@ fn display_axes(r: &Recipe, m: &Metadata) -> [[f32; 2]; 2] {
     crate::model::transform::display_axes((turns + r.rotation) % 4, r.flip_x, r.flip_y)
 }
 
+/// Automatic model features (`FEATURE_SUBJECT`, `FEATURE_SKY`) that transferring
+/// `source`'s masks in `selection` over `to` needs generated for `target`.
+pub fn needed_mask_features(
+    source: Source<'_>,
+    to: &Recipe,
+    selection: &GroupSelection,
+    target_metadata: &Metadata,
+) -> Vec<&'static str> {
+    if !selection.contains(SettingGroup::Masking) {
+        return Vec::new();
+    }
+    let frames = Frames {
+        source: frame_shape(source.recipe, source.metadata),
+        target: frame_shape(to, target_metadata),
+    };
+    mask_transfer::needed_features(&source.recipe.masks, &to.masks, &selection.masks, frames)
+}
+
 /// The source's settings in `selection` applied over `to`, with everything that depends
 /// on the photo worked out again for `target`. A Lensfun lens takes the target's camera
 /// as `lensfun`, the database installed now, knows it.
@@ -718,6 +740,19 @@ pub fn transfer(
     selection: &GroupSelection,
     target: Target<'_>,
     lensfun: &crate::lens::lensfun::installed::Handle,
+) -> Transferred {
+    transfer_with(source, to, selection, target, lensfun, &BTreeMap::new())
+}
+
+/// Like [`transfer`], supplying `generated` rasters for automatic model masks
+/// (`FEATURE_SUBJECT`, `FEATURE_SKY`) the target photo does not yet have.
+pub fn transfer_with(
+    source: Source<'_>,
+    to: &Recipe,
+    selection: &GroupSelection,
+    target: Target<'_>,
+    lensfun: &crate::lens::lensfun::installed::Handle,
+    generated: &BTreeMap<&'static str, GeneratedRaster>,
 ) -> Transferred {
     let from = source.recipe;
     let mut recipe = to.clone();
@@ -781,7 +816,7 @@ pub fn transfer(
             target: frame_shape(&recipe, m),
         };
         (recipe.masks, masks) =
-            mask_transfer::merge(&from.masks, &to.masks, &selection.masks, frames);
+            mask_transfer::merge(&from.masks, &to.masks, &selection.masks, frames, generated);
     }
     if selection.contains(SettingGroup::TransformAdjustments) {
         // The sliders as shown on the source photo, along the target's displayed axes.

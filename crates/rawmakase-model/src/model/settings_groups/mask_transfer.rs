@@ -25,7 +25,8 @@
 //! the first not yet replaced, which can guess wrong after a rename or a
 //! delete.
 use super::super::masks::{
-    self, FEATURE_SKY, FEATURE_SUBJECT, MAX_GROUPS, MaskComponent, MaskGroup, MaskId, MaskShape,
+    self, BitmapMask, FEATURE_SKY, FEATURE_SUBJECT, MAX_GROUPS, MaskComponent, MaskGroup, MaskId,
+    MaskShape,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -342,11 +343,27 @@ pub enum LeftOff {
     /// It has a part a model made, of this kind ("Sky"), and the target has
     /// none of its own to reuse.
     NeedsModel(&'static str),
+    /// A model ran on the target for this kind ("Subject", "Sky") and found
+    /// nothing to select.
+    NothingFound(&'static str),
     /// The target's mask of its name has a part picked with clicks there,
     /// which a whole copy would take away.
     PickedThere,
     /// The target holds [`MAX_GROUPS`] masks already.
     NoRoom,
+}
+
+/// Outcome of generating an automatic model raster for a target photo during a
+/// batch Sync or Paste.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GeneratedRaster {
+    /// Coverage generated for this target photo.
+    Ready(BitmapMask),
+    /// The model ran on this photo and found nothing of that kind.
+    Empty,
+    /// The model could not run for this photo (extension disabled, needs setup,
+    /// or runtime failure).
+    Unavailable,
 }
 
 /// How one part of a source mask can go.
@@ -374,6 +391,13 @@ fn feature(c: &MaskComponent) -> Option<&str> {
         _ => None,
     }
 }
+fn canonical_feature(feature: &str) -> &'static str {
+    if feature == FEATURE_SKY {
+        FEATURE_SKY
+    } else {
+        FEATURE_SUBJECT
+    }
+}
 fn model_kind(feature: &str) -> &'static str {
     if feature == FEATURE_SKY {
         "Sky"
@@ -396,13 +420,47 @@ pub fn travels(mask: &MaskGroup) -> bool {
         .any(|c| matches!(part(c, anywhere), Part::Stays(_)))
 }
 
+/// Automatic model features (`FEATURE_SUBJECT`, `FEATURE_SKY`) that `from`'s
+/// masks chosen by `choice` need generated on `to` because `to` has no raster
+/// of its own to reuse for them.
+pub(super) fn needed_features(
+    from: &[MaskGroup],
+    to: &[MaskGroup],
+    choice: &MaskChoice,
+    frames: Frames,
+) -> Vec<&'static str> {
+    let mut needed = BTreeSet::new();
+    let _ = merge_inner(
+        from,
+        to,
+        choice,
+        frames,
+        &BTreeMap::new(),
+        Some(&mut needed),
+    );
+    needed.into_iter().collect()
+}
+
 /// `to`'s masks with `from`'s that `choice` takes, matched by name, and what
-/// became of each of them.
+/// became of each of them. `generated` supplies rasters newly generated for
+/// this target photo, keyed by feature (`FEATURE_SUBJECT`, `FEATURE_SKY`).
 pub(super) fn merge(
     from: &[MaskGroup],
     to: &[MaskGroup],
     choice: &MaskChoice,
     frames: Frames,
+    generated: &BTreeMap<&'static str, GeneratedRaster>,
+) -> (Vec<MaskGroup>, Vec<MaskReport>) {
+    merge_inner(from, to, choice, frames, generated, None)
+}
+
+fn merge_inner(
+    from: &[MaskGroup],
+    to: &[MaskGroup],
+    choice: &MaskChoice,
+    frames: Frames,
+    generated: &BTreeMap<&'static str, GeneratedRaster>,
+    mut needed: Option<&mut BTreeSet<&'static str>>,
 ) -> (Vec<MaskGroup>, Vec<MaskReport>) {
     let from_names = masks::display_names(from);
     let mut reports = Vec::new();
@@ -493,13 +551,32 @@ pub(super) fn merge(
             report(MaskOutcome::LeftOff(LeftOff::PickedThere));
             continue;
         }
+        if matched.is_none() && out.len() >= MAX_GROUPS {
+            report(MaskOutcome::LeftOff(LeftOff::NoRoom));
+            continue;
+        }
         let built = match matched {
             Some(j) if !goes_whole => Ok(with_settings(&out[j], mask, name)),
-            _ => whole(mask, name, matched.map(|j| &to[j])),
+            _ => whole(
+                mask,
+                name,
+                matched.map(|j| &to[j]),
+                to,
+                generated,
+                needed.as_deref_mut(),
+            ),
         };
         let mut copy = match built {
             Ok(copy) => copy,
             Err(why) => {
+                // When scanning for needed features, still reserve the slot as
+                // if the generated raster were present so MAX_GROUPS is respected.
+                if needed.is_some() {
+                    match matched {
+                        Some(j) => claimed[j] = true,
+                        None => out.push(mask.clone()),
+                    }
+                }
                 report(MaskOutcome::LeftOff(why));
                 continue;
             }
@@ -513,7 +590,6 @@ pub(super) fn merge(
                 out[j] = copy;
                 report(MaskOutcome::Replaced);
             }
-            None if out.len() >= MAX_GROUPS => report(MaskOutcome::LeftOff(LeftOff::NoRoom)),
             None => {
                 copy.id = None;
                 out.push(copy);
@@ -547,32 +623,58 @@ fn with_settings(target: &MaskGroup, source: &MaskGroup, name: &str) -> MaskGrou
 }
 
 /// `source` whole, saved with the name it matched by, its parts made by a
-/// model taking their rasters from `matched`, the target's mask it replaces:
-/// the n-th part of a generator from the n-th of `matched`'s by the same.
+/// model taking their rasters from `matched` (the target's mask it replaces),
+/// else from another mask on `to` of the same feature, else from `generated`.
 fn whole(
     source: &MaskGroup,
     name: &str,
     matched: Option<&MaskGroup>,
+    to: &[MaskGroup],
+    generated: &BTreeMap<&'static str, GeneratedRaster>,
+    mut needed: Option<&mut BTreeSet<&'static str>>,
 ) -> Result<MaskGroup, LeftOff> {
     let mut copy = source.clone();
     copy.name = name.to_string();
     let mut used: BTreeMap<String, usize> = BTreeMap::new();
+    let mut missing = None;
     for c in &mut copy.components {
         let Some(f) = feature(c).map(str::to_string) else {
             continue;
         };
         let nth = used.entry(f.clone()).or_default();
-        let own = matched.and_then(|m| {
-            m.components
-                .iter()
-                .filter(|t| feature(t) == Some(f.as_str()))
-                .nth(*nth)
-        });
+        let own = matched
+            .and_then(|m| {
+                m.components
+                    .iter()
+                    .filter(|t| feature(t) == Some(f.as_str()))
+                    .nth(*nth)
+            })
+            .or_else(|| {
+                to.iter()
+                    .flat_map(|m| &m.components)
+                    .find(|t| feature(t) == Some(f.as_str()))
+            });
         *nth += 1;
-        match own {
-            Some(own) => c.shape = own.shape.clone(),
-            None => return Err(LeftOff::NeedsModel(model_kind(&f))),
+        if let Some(own) = own {
+            c.shape = own.shape.clone();
+            continue;
         }
+        let canon = canonical_feature(&f);
+        if let Some(set) = needed.as_deref_mut() {
+            set.insert(canon);
+            missing.get_or_insert(LeftOff::NeedsModel(model_kind(&f)));
+            continue;
+        }
+        match generated.get(canon) {
+            Some(GeneratedRaster::Ready(bitmap)) => c.shape = MaskShape::Bitmap(bitmap.clone()),
+            Some(GeneratedRaster::Empty) => return Err(LeftOff::NothingFound(model_kind(&f))),
+            Some(GeneratedRaster::Unavailable) | None => {
+                return Err(LeftOff::NeedsModel(model_kind(&f)));
+            }
+        }
+    }
+    if let Some(why) = missing {
+        return Err(why);
     }
     Ok(copy)
 }
@@ -669,6 +771,9 @@ impl MaskTally {
                     }
                     LeftOff::NeedsModel(kind) => {
                         format!("{name} left off{} (needs Select {kind} there)", count(*n))
+                    }
+                    LeftOff::NothingFound(kind) => {
+                        format!("{name} left off{} (no {kind} found)", count(*n))
                     }
                     LeftOff::PickedThere => {
                         format!("{name} left off{} (picked with clicks there)", count(*n))

@@ -34,6 +34,10 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+#[path = "sync_masks.rs"]
+mod sync_masks;
+pub use sync_masks::{BatchMaskClient, BatchMaskHost};
+
 /// A photo settings are synchronized to.
 #[derive(Clone, Debug)]
 pub struct SyncTarget {
@@ -108,6 +112,25 @@ pub fn synchronize(
     defaults: &DevelopDefaults,
     decoding: &Decoding,
     progress: &BatchProgress,
+) -> SyncResult {
+    synchronize_with(
+        catalog, source, change, targets, defaults, decoding, progress, None,
+    )
+}
+
+/// Like [`synchronize`], with an optional [`BatchMaskClient`] to generate
+/// automatic AI masks (`Subject`, `Sky`, `Background`) on target photos that
+/// do not yet have one.
+#[allow(clippy::too_many_arguments)]
+pub fn synchronize_with(
+    catalog: &mut Catalog,
+    source: Option<&SyncSource>,
+    change: &BatchChange,
+    targets: &[SyncTarget],
+    defaults: &DevelopDefaults,
+    decoding: &Decoding,
+    progress: &BatchProgress,
+    masks: Option<&BatchMaskClient>,
 ) -> SyncResult {
     let mut result = SyncResult {
         change: change.clone(),
@@ -196,7 +219,7 @@ pub fn synchronize(
                 progress.preparing(&target.name);
                 let prepared = record.and_then(|record| {
                     prepare_record(
-                        &record, source, change, target, defaults, decoding, None, cancel,
+                        &record, source, change, target, defaults, decoding, None, masks, cancel,
                     )
                 });
                 out.push(Some(prepared));
@@ -235,6 +258,7 @@ pub fn synchronize(
                                     defaults,
                                     decoding,
                                     Some(&decode_gate),
+                                    masks,
                                     cancel,
                                 ),
                                 Err(e) => Err(anyhow::anyhow!("{e:#}")),
@@ -651,7 +675,7 @@ fn prepare(
 ) -> Result<Prepared> {
     let record = catalog.edit_record(target.id)?;
     let prepared = prepare_record(
-        &record, source, change, target, defaults, decoding, None, cancel,
+        &record, source, change, target, defaults, decoding, None, None, cancel,
     )?;
     finish_prepared(catalog, change, prepared)
 }
@@ -711,6 +735,7 @@ fn prepare_record(
     defaults: &DevelopDefaults,
     decoding: &Decoding,
     decode_gate: Option<&Mutex<()>>,
+    masks: Option<&BatchMaskClient>,
     cancel: Cancel<'_>,
 ) -> Result<PreparedWithoutHistory> {
     // Read first, so a file replaced while its settings are worked out is noticed.
@@ -862,11 +887,37 @@ fn prepare_record(
     let transferred = match change {
         BatchChange::Settings(groups) | BatchChange::Paste(groups) => {
             let source = source()?;
-            settings_groups::transfer(
-                Source {
-                    recipe: &source.recipe,
-                    metadata: &source.metadata,
-                },
+            let src = Source {
+                recipe: &source.recipe,
+                metadata: &source.metadata,
+            };
+            let mut generated = std::collections::BTreeMap::new();
+            let mut gen_notes = Vec::new();
+            if let Some(client) = masks {
+                let needed =
+                    settings_groups::needed_mask_features(src, before.recipe(), groups, &metadata);
+                let runnable: Vec<_> = needed.into_iter().filter(|&f| client.can_try(f)).collect();
+                if !runnable.is_empty() {
+                    let _decode =
+                        decode_gate.map(|gate| gate.lock().unwrap_or_else(|e| e.into_inner()));
+                    cancel.check("Batch cancelled")?;
+                    let image = photo.image(decoding, cancel)?;
+                    for feature in runnable {
+                        if !client.can_try(feature) {
+                            continue;
+                        }
+                        let (raster, note) = client.generate(feature, image, &start, cancel)?;
+                        if let Some(note) = note {
+                            gen_notes.push(note);
+                        }
+                        generated.insert(feature, raster);
+                    }
+                    // Release decoded pixels once the selection inputs have been rendered.
+                    photo.image = None;
+                }
+            }
+            let mut out = settings_groups::transfer_with(
+                src,
                 before.recipe(),
                 groups,
                 Target {
@@ -874,7 +925,10 @@ fn prepare_record(
                     profiles: &profiles,
                 },
                 &decoding.libraries.lensfun,
-            )
+                &generated,
+            );
+            out.notes.extend(gen_notes);
+            out
         }
         BatchChange::MatchTotalExposures => settings_groups::Transferred {
             recipe: crate::model::recipe::Recipe {
@@ -3003,6 +3057,263 @@ mod tests {
                 0.75
             );
         }
+        Ok(())
+    }
+
+    /// Syncing a Background mask generates a Subject raster for unmasked
+    /// targets, persists it in the catalog's bitmap store, reuses a target's
+    /// existing Subject raster without calling the generator, and reports
+    /// `NothingFound` when the model finds no subject.
+    #[test]
+    fn sync_generates_ai_masks_persists_bitmaps_and_reuses_existing() -> Result<()> {
+        use crate::model::masks::{
+            BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_SUBJECT, LocalAdjust, MaskComponent,
+            MaskGroup, MaskShape,
+        };
+        use crate::model::settings_groups::{
+            GeneratedRaster, GroupInclusion, LeftOff, MaskOutcome, SettingGroup,
+        };
+        use crate::storage::bitmaps::Bitmap;
+        use crate::storage::mask_assets;
+        use std::sync::atomic::AtomicUsize;
+
+        let mut f = catalog()?;
+        let png = scenes(&mut f, &["p1.png", "p2.png", "p3.png"])?;
+
+        // Give p2 an existing Subject mask so syncing Background reuses its
+        // raster without invoking the generator.
+        let existing_id = mask_assets::register(Bitmap {
+            width: 4,
+            height: 4,
+            channels: 1,
+            depth: 1,
+            data: vec![200u8; 16],
+        })?;
+        let existing_bitmap = BitmapMask {
+            id: existing_id,
+            width: 4,
+            height: 4,
+            sampling: BITMAP_SAMPLING,
+            source: Some(BitmapSource {
+                feature: FEATURE_SUBJECT.into(),
+                model: "existing".into(),
+                input: "0123456789abcdef".into(),
+            }),
+        };
+        let p2_before = Recipe {
+            masks: vec![MaskGroup {
+                name: "Subject".into(),
+                components: vec![MaskComponent::new(MaskShape::Bitmap(
+                    existing_bitmap.clone(),
+                ))],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let p2_id_file = crate::storage::Identity::read(&png[1].1)?;
+        f.catalog.save_edits(&[EditToSave {
+            id: png[1].0,
+            original: (&png[1].1).into(),
+            source: &p2_id_file,
+            recipe: &p2_before,
+            export: &ExportOptions::default(),
+            history: HistoryUpdate::Keep,
+        }])?;
+
+        // Source photo has a Background mask (inverted Subject) with cooler WB.
+        let mut bg_comp = MaskComponent::new(MaskShape::Bitmap(BitmapMask {
+            id: format!("sha256:{}", "a".repeat(64)),
+            width: 4,
+            height: 4,
+            sampling: BITMAP_SAMPLING,
+            source: Some(BitmapSource {
+                feature: FEATURE_SUBJECT.into(),
+                model: "src".into(),
+                input: "fedcba9876543210".into(),
+            }),
+        }));
+        bg_comp.invert = true;
+        let source = Settings {
+            recipe: Recipe {
+                masks: vec![MaskGroup {
+                    name: "Background".into(),
+                    components: vec![bg_comp],
+                    adjust: LocalAdjust {
+                        temperature: -0.25,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            metadata: Default::default(),
+        };
+        let mut masking = GroupSelection::none();
+        masking.set(SettingGroup::Masking, GroupInclusion::Included);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_fake = calls.clone();
+        let generated_id = Arc::new(Mutex::new(String::new()));
+        let generated_id_for_fake = generated_id.clone();
+        let client = BatchMaskClient::fake(move |feature, _img, _recipe, _cancel| {
+            assert_eq!(feature, FEATURE_SUBJECT);
+            let n = calls_for_fake.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                let id = mask_assets::register(Bitmap {
+                    width: 4,
+                    height: 4,
+                    channels: 1,
+                    depth: 1,
+                    data: vec![128u8; 16],
+                })?;
+                *generated_id_for_fake.lock().unwrap() = id.clone();
+                Ok((
+                    GeneratedRaster::Ready(BitmapMask {
+                        id,
+                        width: 4,
+                        height: 4,
+                        sampling: BITMAP_SAMPLING,
+                        source: Some(BitmapSource {
+                            feature: FEATURE_SUBJECT.into(),
+                            model: "fake-subject".into(),
+                            input: "1111222233334444".into(),
+                        }),
+                    }),
+                    None,
+                ))
+            } else {
+                Ok((GeneratedRaster::Empty, None))
+            }
+        });
+
+        let targets: Vec<_> = png.iter().map(|(id, p)| target(*id, p)).collect();
+        let progress = BatchProgress::new("Sync Settings", targets.len());
+        let result = synchronize_with(
+            &mut f.catalog,
+            Some(&SyncSource::Open(Box::new(source))),
+            &BatchChange::Settings(masking),
+            &targets,
+            &DevelopDefaults::default(),
+            &Decoding::default(),
+            &progress,
+            Some(&client),
+        );
+        assert!(
+            !result.cancelled && result.failed.is_empty(),
+            "{:?}",
+            result.failed
+        );
+        // Generator ran for p1 and p3 only; p2 reused its own Subject raster.
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(result.synced.len(), 2);
+
+        // Exactly one of p1/p3 got the generated raster and the other got Empty.
+        let gen_id = generated_id.lock().unwrap().clone();
+        let p1_edit = f.catalog.load_edit(png[0].0, &png[0].1)?;
+        let p3_edit = f.catalog.load_edit(png[2].0, &png[2].1)?;
+        let got_edit = match (p1_edit, p3_edit) {
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (a, b) => panic!("expected exactly one of p1/p3 to get Background, got ({a:?}, {b:?})"),
+        };
+        assert_eq!(got_edit.recipe.masks.len(), 1);
+        let got_bg = &got_edit.recipe.masks[0];
+        assert_eq!(got_bg.name, "Background");
+        assert!(got_bg.components[0].invert);
+        assert_eq!(got_bg.adjust.temperature, -0.25);
+        match &got_bg.components[0].shape {
+            MaskShape::Bitmap(b) => assert_eq!(b.id, gen_id),
+            other => panic!("expected bitmap mask, got {other:?}"),
+        }
+        assert!(mask_assets::resolve(&gen_id).is_ok());
+
+        // p2 kept Subject and gained Background reusing its existing Subject raster.
+        let p2_edit = f.catalog.load_edit(png[1].0, &png[1].1)?.expect("p2 saved");
+        assert_eq!(p2_edit.recipe.masks.len(), 2);
+        assert_eq!(p2_edit.recipe.masks[1].name, "Background");
+        assert!(p2_edit.recipe.masks[1].components[0].invert);
+        assert_eq!(p2_edit.recipe.masks[1].adjust.temperature, -0.25);
+        assert_eq!(
+            p2_edit.recipe.masks[1].components[0].shape,
+            MaskShape::Bitmap(existing_bitmap)
+        );
+
+        let sentences = result.masks.sentences(true);
+        assert!(
+            sentences
+                .iter()
+                .any(|s| s == "Background added to 2 photos"),
+            "{sentences:?}"
+        );
+        assert!(
+            sentences
+                .iter()
+                .any(|s| s == "Background left off 1 photo (no Subject found)"),
+            "{sentences:?}"
+        );
+        let _ = (MaskOutcome::Added, LeftOff::NothingFound("Subject"));
+        Ok(())
+    }
+
+    /// Cancelling while AI mask generation is running aborts the batch without
+    /// writing any edits to the catalog.
+    #[test]
+    fn sync_ai_mask_cancel_stops_and_saves_nothing() -> Result<()> {
+        use crate::model::masks::{
+            BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_SUBJECT, MaskComponent, MaskGroup,
+            MaskShape,
+        };
+        use crate::model::settings_groups::{GroupInclusion, SettingGroup};
+
+        let mut f = catalog()?;
+        let png = scenes(&mut f, &["p1.png", "p2.png"])?;
+        let mut bg = MaskComponent::new(MaskShape::Bitmap(BitmapMask {
+            id: format!("sha256:{}", "b".repeat(64)),
+            width: 4,
+            height: 4,
+            sampling: BITMAP_SAMPLING,
+            source: Some(BitmapSource {
+                feature: FEATURE_SUBJECT.into(),
+                model: "src".into(),
+                input: "1111111111111111".into(),
+            }),
+        }));
+        bg.invert = true;
+        let source = Settings {
+            recipe: Recipe {
+                masks: vec![MaskGroup {
+                    name: "Background".into(),
+                    components: vec![bg],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            metadata: Default::default(),
+        };
+        let mut masking = GroupSelection::none();
+        masking.set(SettingGroup::Masking, GroupInclusion::Included);
+        let targets: Vec<_> = png.iter().map(|(id, p)| target(*id, p)).collect();
+        let progress = Arc::new(BatchProgress::new("Sync Settings", targets.len()));
+        let progress_cancel = progress.clone();
+        let client = BatchMaskClient::fake(move |_feature, _img, _recipe, cancel| {
+            progress_cancel.cancel();
+            cancel.check("Batch cancelled")?;
+            unreachable!("cancelled")
+        });
+        let result = synchronize_with(
+            &mut f.catalog,
+            Some(&SyncSource::Open(Box::new(source))),
+            &BatchChange::Settings(masking),
+            &targets,
+            &DevelopDefaults::default(),
+            &Decoding::default(),
+            &progress,
+            Some(&client),
+        );
+        assert!(result.cancelled);
+        assert!(result.synced.is_empty());
+        assert!(f.catalog.load_edit(png[0].0, &png[0].1)?.is_none());
+        assert!(f.catalog.load_edit(png[1].0, &png[1].1)?.is_none());
         Ok(())
     }
 }
