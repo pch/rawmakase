@@ -521,15 +521,25 @@ pub struct Session {
     /// `copy_infrared_dust`.
     #[serde(default, with = "known_groups")]
     pub copy_groups: Option<crate::model::settings_groups::GroupSelection>,
-    /// The groups Synchronize Settings applied last time, which Auto Sync applies;
-    /// None until it has been used. Read leniently, skipping names this release does
-    /// not know.
+    /// The sync scope: the groups Sync and Auto Sync apply, Sync's own and apart
+    /// from `copy_groups`. None until it has been changed, when Sync uses
+    /// `GroupSelection::sync_default`. Read leniently, skipping names this release
+    /// does not know.
     #[serde(
         default,
         deserialize_with = "known_groups::deserialize",
         skip_serializing_if = "Option::is_none"
     )]
     pub sync_groups: Option<crate::model::settings_groups::GroupSelection>,
+    /// The masks Sync Scope leaves out of Masking, by name. Apart from
+    /// `sync_groups`, which releases before masks went by name read as a
+    /// list of groups, so they skip it.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::collections::BTreeSet::is_empty"
+    )]
+    pub sync_masks_left_out: std::collections::BTreeSet<String>,
     /// Develop's Auto Sync: an edit of the open photo goes to the other selected
     /// photos too.
     #[serde(

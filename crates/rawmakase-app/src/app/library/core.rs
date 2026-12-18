@@ -239,6 +239,12 @@ pub struct LibraryCore {
     /// Deferred on app launch until session source restoration finishes so the
     /// restored folder (not unfiltered All Photographs) is prioritized first.
     initial_check_started: bool,
+    /// Photos the editor is about to write an edit to (Auto Sync's steps
+    /// waiting or being written), as [`Self::set_edits_coming`] last gave them.
+    edits_coming: HashSet<PhotoId>,
+    /// Photos Auto Sync would write the open photo's next edit to, as
+    /// [`Self::set_edits_linked`] last gave them.
+    edits_linked: HashSet<PhotoId>,
 }
 
 /// Maximum visible photos scanned for startup priority directories before the
@@ -347,6 +353,8 @@ impl LibraryCore {
             report_relink_availability: false,
             report_missing_check: false,
             initial_check_started: false,
+            edits_coming: HashSet::new(),
+            edits_linked: HashSet::new(),
         };
         s.reloaded();
         // Start with a selection, as Lightroom does, so the side panels are
@@ -1248,15 +1256,47 @@ impl LibraryCore {
         }
         *self.filter_usage_counts_cache.borrow_mut() = None;
     }
-    /// Edits written elsewhere (Sync, its Undo): their previews render again.
+    /// Edits written elsewhere (Sync, its Undo): their previews render again,
+    /// the ones shown staying until the new ones come.
     pub fn edits_changed(&mut self, ids: impl IntoIterator<Item = PhotoId>) {
         let ids: Vec<PhotoId> = ids.into_iter().collect();
         self.edits_written(&ids);
         for id in ids {
-            self.cache.forget(id);
+            self.cache.renew_edited(id);
         }
         // Edit Time order reads when each photo was last edited.
         self.resort_in_place(|l| l.sort_keys = None);
+    }
+    /// The photos the editor is about to write an edit to, replacing the last.
+    pub fn set_edits_coming(&mut self, ids: HashSet<PhotoId>) {
+        self.edits_coming = ids;
+    }
+    /// The photos Auto Sync would write the open photo's next edit to,
+    /// replacing the last.
+    pub fn set_edits_linked(&mut self, ids: HashSet<PhotoId>) {
+        self.edits_linked = ids;
+    }
+    /// Whether Auto Sync would write the open photo's next edit to the photo:
+    /// the filmstrip marks it as linked to the open photo.
+    pub fn edit_linked(&self, id: PhotoId) -> bool {
+        self.edits_linked.contains(&id)
+    }
+    /// Whether Auto Sync would write the open photo's next edit anywhere: the
+    /// filmstrip then marks the open photo as its source.
+    pub fn edits_linked_any(&self) -> bool {
+        !self.edits_linked.is_empty()
+    }
+    /// Whether any photo linked to the open one is still being written or
+    /// waiting for its new preview: the open photo's card then shows the write
+    /// going out.
+    pub fn linked_updating(&self) -> bool {
+        self.edits_linked.iter().any(|&id| self.edit_pending(id))
+    }
+    /// Whether the photo's thumbnail is about to change: an edit is about to
+    /// be written to it, or was and its new preview is still on its way. The
+    /// grid and filmstrip mark it.
+    pub fn edit_pending(&self, id: PhotoId) -> bool {
+        self.edits_coming.contains(&id) || self.cache.renewing(id)
     }
     /// Whether `id` is selected, shown or hidden by the filters.
     pub fn is_selected(&self, id: PhotoId) -> bool {

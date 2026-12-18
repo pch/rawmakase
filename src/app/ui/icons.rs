@@ -70,6 +70,7 @@ fastframe_icons::icons! {
         Add => lucide "plus",
         More => lucide "ellipsis",
         ChevronDown => lucide "chevron-down",
+        ChevronUp => lucide "chevron-up",
         ChevronRight => lucide "chevron-right",
         ChevronLeft => lucide "chevron-left",
         PanelLeft => lucide "panel-left",

@@ -16,6 +16,8 @@ const READS: [&str; 4] = [
 const FIXED: &[(&str, &str, usize)] = &[
     // Dialogs: Enter confirms; a text field's Enter or Escape when it lets go.
     ("develop/settings_transfer.rs", "consume_key(", 1),
+    // Escape closes the Sync Scope popover, as it does a menu.
+    ("develop/sync_scope.rs", "consume_key(", 1),
     ("export/dialog.rs", "consume_key(", 1),
     ("export/naming/editor.rs", "consume_key(", 1),
     ("export/naming/presets.rs", "consume_key(", 1),

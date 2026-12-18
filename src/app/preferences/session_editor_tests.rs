@@ -992,6 +992,61 @@ mod compatibility_tests {
         }
     }
 
+    /// Sync Scope's masks left out are saved beside its groups, not in their
+    /// list, which every release reads as groups; and read back with them.
+    #[test]
+    fn the_masks_sync_scope_leaves_out_are_saved_beside_its_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let mut e = Editor::with_context(
+            &eframe::egui::Context::default(),
+            None,
+            Session::default(),
+            None,
+        );
+        e.core.session.set_file(Some(path.clone()));
+        let mut scope = crate::model::settings_groups::GroupSelection::none();
+        scope.set(SettingGroup::Masking, GroupInclusion::Included);
+        scope.masks_mut().set("Sky", false);
+        e.core.session.sync_groups = Some(scope.clone());
+        e.save_session().unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(json["sync_groups"], serde_json::json!(["masking"]));
+        assert_eq!(json["sync_masks_left_out"], serde_json::json!(["Sky"]));
+        let back: Session = crate::storage::read_json_or_default(&path);
+        let e = Editor::with_context(&eframe::egui::Context::default(), None, back, None);
+        assert_eq!(e.core.session.sync_groups, Some(scope));
+    }
+
+    /// A session from before Sync had a scope of its own, with Auto Sync on,
+    /// keeps syncing Copy's groups, as it did: nothing Copy left out starts
+    /// going to the other photos. With Auto Sync off, Sync Scope starts from
+    /// its own default.
+    #[test]
+    fn an_older_session_with_auto_sync_on_syncs_copys_groups() {
+        for auto_sync in [true, false] {
+            let mut copy = crate::model::settings_groups::GroupSelection::none();
+            copy.set(SettingGroup::Exposure, GroupInclusion::Included);
+            let session = Session {
+                copy_groups: Some(copy),
+                auto_sync,
+                sync_groups: None,
+                ..Default::default()
+            };
+            let e = Editor::with_context(&eframe::egui::Context::default(), None, session, None);
+            let scope = e.sync_groups();
+            assert_eq!(
+                scope.contains(SettingGroup::WhiteBalance),
+                !auto_sync,
+                "auto sync {auto_sync}"
+            );
+            if auto_sync {
+                assert_eq!(scope, e.core.session.copy_groups);
+            }
+        }
+    }
+
     /// Pinned panels, retired in v0.4.8, are still read strictly by v0.3.0 to v0.4.7:
     /// kept when they read as those releases expect, dropped when they do not.
     #[test]

@@ -668,6 +668,7 @@ fn photo_cells_preserve_texture_proportions_at_different_grid_widths() {
                     remove_from: None,
                     editors: std::sync::Arc::from(Vec::new()),
                     filter_badge: None,
+                    pending: false,
                 };
                 let _ = photo_cell(ui, &photo, Some(&texture), shown, width, |_| None);
             });

@@ -646,9 +646,7 @@ impl Editor {
                                 "Select destination photos to synchronize",
                             ));
                         }
-                        self.open_copy_dialog(
-                            crate::app::develop::settings_transfer::Transfer::Sync,
-                        );
+                        self.open_sync_scope();
                     }
                     Reset => self.reset_settings(),
                     AutoTone | AutoWhiteBalance => {

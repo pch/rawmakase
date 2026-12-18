@@ -16,6 +16,7 @@ use crate::edit_session::history::History;
 use crate::model::recipe::Recipe;
 #[cfg(test)]
 use crate::model::settings_groups::GroupSelection;
+use crate::model::settings_groups::MaskReport;
 use crate::{
     catalog::{
         Catalog, CatalogLocation, EditChange, EditToSave, HistoryUpdate, PhotoId, SavedHistory,
@@ -44,7 +45,8 @@ pub struct SyncTarget {
 /// Where a Sync's settings come from.
 #[derive(Clone, Debug)]
 pub enum SyncSource {
-    /// The open photo's settings, as Develop shows them.
+    /// Settings in hand: the open photo's as Develop shows them, or those Copy
+    /// took, for Paste.
     Open(Box<Settings>),
     /// A photo not open in Develop: its edit as Develop would open it with, worked
     /// out with the targets'.
@@ -113,6 +115,7 @@ pub fn synchronize(
         synced: Vec::new(),
         failed: Vec::new(),
         notes: Vec::new(),
+        masks: Default::default(),
         cancelled: false,
     };
     let read;
@@ -162,6 +165,7 @@ pub fn synchronize(
         result.cancelled = true;
         result.failed.clear();
         result.notes.clear();
+        result.masks = Default::default();
         result
     };
     if progress.cancelled() {
@@ -266,7 +270,11 @@ pub fn synchronize(
                     name: target.name.clone(),
                     note: note.clone(),
                 }));
-                prepared.extend(p.edit);
+                // A photo the batch writes is counted once written, below.
+                match p.edit {
+                    Some(edit) => prepared.push(edit),
+                    None => result.masks.add(&p.masks),
+                }
             }
             Err(e) => result.failed.push(SyncFailure {
                 name: target.name.clone(),
@@ -295,7 +303,12 @@ pub fn synchronize(
     }
     let edits: Vec<EditToSave> = prepared.iter().map(PreparedEdit::to_save).collect();
     match catalog.save_edits(&edits) {
-        Ok(()) => result.synced = prepared.into_iter().map(|p| p.synced).collect(),
+        Ok(()) => {
+            for p in &prepared {
+                result.masks.add(&p.masks);
+            }
+            result.synced = prepared.into_iter().map(|p| p.synced).collect();
+        }
         Err(e) => result.failed.extend(prepared.iter().map(|p| SyncFailure {
             name: p.name.clone(),
             reason: format!("{e:#}"),
@@ -537,6 +550,8 @@ struct PreparedEdit {
     synced: Synced,
     name: String,
     export: ExportOptions,
+    /// What became of the masks sent to it.
+    masks: Vec<MaskReport>,
 }
 impl PreparedEdit {
     fn to_save(&self) -> EditToSave<'_> {
@@ -556,6 +571,9 @@ impl PreparedEdit {
 struct Prepared {
     edit: Option<PreparedEdit>,
     notes: Vec<String>,
+    /// What became of the masks sent, when it changes nothing; otherwise the
+    /// edit's.
+    masks: Vec<MaskReport>,
 }
 
 /// A target as it was opened, decoded in full the first time a setting measures it.
@@ -619,6 +637,7 @@ struct PreparedEditWithoutHistory {
 struct PreparedWithoutHistory {
     edit: Option<PreparedEditWithoutHistory>,
     notes: Vec<String>,
+    masks: Vec<MaskReport>,
 }
 
 fn prepare(
@@ -646,6 +665,7 @@ fn finish_prepared(
         return Ok(Prepared {
             edit: None,
             notes: prepared.notes,
+            masks: prepared.masks,
         });
     };
     let before_recipe = edit.before.recipe().clone();
@@ -675,8 +695,10 @@ fn finish_prepared(
             },
             name: edit.name,
             export: edit.export,
+            masks: prepared.masks,
         }),
         notes: prepared.notes,
+        masks: Vec::new(),
     })
 }
 
@@ -699,7 +721,7 @@ fn prepare_record(
     let saved_edit = record.saved_for(&identity)?;
     let (needs_metadata, needs_profiles) = match (&saved_edit, change) {
         (None, _) => (true, true),
-        (Some(_), BatchChange::Settings(groups)) => (
+        (Some(_), BatchChange::Settings(groups) | BatchChange::Paste(groups)) => (
             groups.needs_target_metadata(),
             groups.needs_target_profiles(),
         ),
@@ -724,6 +746,7 @@ fn prepare_record(
     let sets_only = match change {
         BatchChange::Proposed(_)
         | BatchChange::Settings(_)
+        | BatchChange::Paste(_)
         | BatchChange::Turn(_)
         | BatchChange::MatchTotalExposures => true,
         BatchChange::AutoSync(c) => c.measure.is_none(),
@@ -812,6 +835,7 @@ fn prepare_record(
         return Ok(PreparedWithoutHistory {
             edit: None,
             notes: Vec::new(),
+            masks: Vec::new(),
         });
     }
     // A source's new negative is converted only while nothing has edited it: an
@@ -823,6 +847,7 @@ fn prepare_record(
         return Ok(PreparedWithoutHistory {
             edit: None,
             notes: Vec::new(),
+            masks: Vec::new(),
         });
     }
     let source = || source.context("there is no photo to take settings from");
@@ -835,7 +860,7 @@ fn prepare_record(
         crate::develop::upright::complete(&mut start, photo.image(decoding, cancel)?);
     }
     let transferred = match change {
-        BatchChange::Settings(groups) => {
+        BatchChange::Settings(groups) | BatchChange::Paste(groups) => {
             let source = source()?;
             settings_groups::transfer(
                 Source {
@@ -859,11 +884,13 @@ fn prepare_record(
                 ..before.recipe().clone()
             },
             notes: Vec::new(),
+            masks: Vec::new(),
         },
         // Develop's Auto: the same estimate on the same image.
         BatchChange::AutoSettings => settings_groups::Transferred {
             recipe: crate::develop::auto_tone(photo.image(decoding, cancel)?, &start, cancel)?,
             notes: Vec::new(),
+            masks: Vec::new(),
         },
         // The Negative panel's Auto: only the levels change. A frame it can't level
         // (blank or flat inside the crop) fails whole.
@@ -873,6 +900,7 @@ fn prepare_record(
             settings_groups::Transferred {
                 recipe,
                 notes: Vec::new(),
+                masks: Vec::new(),
             }
         }
         // The Negative panel's Film choice, then its Auto. A frame Auto can't level
@@ -892,7 +920,11 @@ fn prepare_record(
                 cancel.check("Batch cancelled")?;
                 notes.push(format!("levels not measured: {e:#}"));
             }
-            settings_groups::Transferred { recipe, notes }
+            settings_groups::Transferred {
+                recipe,
+                notes,
+                masks: Vec::new(),
+            }
         }
         BatchChange::AutoSync(c) => {
             use crate::app::worker::AutoKind;
@@ -953,6 +985,7 @@ fn prepare_record(
                     settings_groups::Transferred {
                         recipe,
                         notes: Vec::new(),
+                        masks: Vec::new(),
                     }
                 }
             }
@@ -984,6 +1017,7 @@ fn prepare_record(
             settings_groups::Transferred {
                 recipe: applied.recipe,
                 notes,
+                masks: Vec::new(),
             }
         }
         BatchChange::Turn(turn) => {
@@ -992,6 +1026,7 @@ fn prepare_record(
             settings_groups::Transferred {
                 recipe,
                 notes: Vec::new(),
+                masks: Vec::new(),
             }
         }
         // As `set` changes the open photo's settings (see `command_parameter`).
@@ -1023,12 +1058,14 @@ fn prepare_record(
             settings_groups::Transferred {
                 recipe,
                 notes: Vec::new(),
+                masks: Vec::new(),
             }
         }
     };
     // What its starting edit could not bring along is said, as when it is opened.
     let mut notes = starting_warnings;
     notes.extend(transferred.notes);
+    let masks = transferred.masks;
     let mut after = transferred.recipe;
     // As the same change made in Develop: one that only edits a switched-off panel
     // turns it on. The change is from the photo as analysed: an analysis landing is
@@ -1051,7 +1088,11 @@ fn prepare_record(
         }
     }
     if after == *before.recipe() {
-        return Ok(PreparedWithoutHistory { edit: None, notes });
+        return Ok(PreparedWithoutHistory {
+            edit: None,
+            notes,
+            masks,
+        });
     }
     Ok(PreparedWithoutHistory {
         edit: Some(PreparedEditWithoutHistory {
@@ -1064,6 +1105,7 @@ fn prepare_record(
             export,
         }),
         notes,
+        masks,
     })
 }
 
@@ -1306,6 +1348,7 @@ pub fn finished(
             change: change.clone(),
             catalog: catalog.clone(),
             notes: Vec::new(),
+            masks: Default::default(),
             synced: Vec::new(),
             failed: vec![SyncFailure {
                 name: "Catalog".into(),
@@ -2338,6 +2381,7 @@ mod tests {
             synced: Vec::new(),
             failed: Vec::new(),
             notes: Vec::new(),
+            masks: Default::default(),
             cancelled: false,
         };
         save_unedited(&mut f.catalog, prepared, &read, &mut result);

@@ -695,7 +695,10 @@ impl Editor {
         photos: Vec<ProposedPhoto>,
         deadline: Option<Instant>,
     ) -> Arc<BatchProgress> {
-        let progress = Arc::new(BatchProgress::new(name, photos.len()));
+        let progress = Arc::new(
+            BatchProgress::new(name, photos.len())
+                .with_photos(photos.iter().map(|p| p.target.id).collect()),
+        );
         let catalog = self
             .core
             .library

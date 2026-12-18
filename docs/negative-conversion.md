@@ -129,7 +129,8 @@ only while you set up the conversion, before the open frame is levelled.
 
 1. Give the roll the conversion, as in step 5. In the Library, select the frames
    with the converted frame as the active photo, which Sync takes its settings
-   from, and click **Sync Settings…** with **Negative Conversion** checked.
+   from, click **Sync Settings…**, check **Negative** in the Sync Scope
+   that opens, and click **Sync Now**.
 2. Select the frames to level in the grid.
 3. In the right panel, under **Quick Develop**, click **Auto Negative Levels**.
 
@@ -144,10 +145,10 @@ read is left as it was and named in the status line; the other frames are saved.
 
 1. Open a frame of the roll that Auto hasn't levelled yet, and select the other
    frames with it in the filmstrip (Shift-click or Cmd/Ctrl-click).
-2. Turn on **Auto Sync** with the switch at the left of the filmstrip's bar. Each
-   change to the open frame then goes to the selected frames too, in the groups
-   Synchronize Settings applied last time; **Negative Conversion** is one of them
-   unless you unchecked it.
+2. Turn on **Auto Sync** with its button at the left of the filmstrip's bar. Each
+   change to the open frame then goes to the selected frames too, in the settings
+   of the sync scope (the arrow beside the button opens it); **Negative
+   Conversion** is one of them unless you unchecked it.
 3. Set **Film** on the open frame, and pick its base if you want one. With Auto
    Sync on, these go to the selected frames as well.
 4. Press **Auto** on the Negative panel's Levels row. The open frame gets its levels,

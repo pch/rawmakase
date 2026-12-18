@@ -666,6 +666,7 @@ pub mod bindings {
             d(&[Key::E], CMD_ALT_SHIFT).once_per_press(),
         ]);
         LIBRARY_SYNC = b("sync", Library, &[d(&[Key::S], CMD_SHIFT)]).consuming();
+        LIBRARY_PASTE = b("paste", Library, &[d(&[Key::V], CMD_SHIFT)]).consuming();
         LIBRARY_AUTO = b("auto_tone", Library, &[d(&[Key::U], CMD_SHIFT)]).consuming();
         // Lightroom's Rotate Left and Rotate Right.
         LIBRARY_ROTATE_LEFT = b("rotate_left", Library, &[d(OPEN_BRACKETS, CMD).once_per_press()]);

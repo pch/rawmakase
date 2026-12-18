@@ -41,11 +41,11 @@ impl Default for PresetForm {
     }
 }
 
-/// Where the chosen groups go: the clipboard, or the other selected photos.
+/// Where the chosen groups go: the clipboard, or a new preset. Sync's groups
+/// are chosen in its own popover.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transfer {
     Copy,
-    Sync,
     /// New Develop Preset: the chosen groups as a preset in the user library.
     NewPreset,
 }
@@ -53,15 +53,20 @@ impl Transfer {
     pub fn title(self) -> &'static str {
         match self {
             Transfer::Copy => "Copy Settings",
-            Transfer::Sync => "Synchronize Settings",
             Transfer::NewPreset => "New Develop Preset",
         }
     }
     pub fn button(self) -> &'static str {
         match self {
             Transfer::Copy => "Copy",
-            Transfer::Sync => "Synchronize",
             Transfer::NewPreset => "Create",
+        }
+    }
+    /// Why the dialog's button is off while no setting is checked.
+    pub fn nothing_checked(self) -> &'static str {
+        match self {
+            Transfer::Copy => "Check a setting to copy",
+            Transfer::NewPreset => "Check a setting for the preset",
         }
     }
 }

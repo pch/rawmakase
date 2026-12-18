@@ -1011,8 +1011,9 @@ fn clicking_the_selected_mask_again_selects_none() {
             |ui, editor: &mut Option<Editor>| {
                 let editor = editor.get_or_insert_with(|| {
                     let mut e = Editor::with_context(ui.ctx(), None, Default::default(), None);
-                    for _ in 0..2 {
+                    for n in 1..=2 {
                         e.core.document.edit.setup_mut().masks.push(MaskGroup {
+                            name: format!("Mask {n}"),
                             components: vec![MaskComponent::new(MaskShape::Brush {
                                 strokes: Vec::new(),
                             })],
@@ -1587,6 +1588,21 @@ fn a_press_held_through_the_delete_that_drops_its_gradient_drags_nothing() {
         gradient_a(),
         "A is left as it was"
     );
+}
+
+/// Sync Scope open over Masking holds the tool's keys, as a menu does:
+/// Delete there deletes no mask.
+#[test]
+fn delete_with_sync_scope_open_deletes_no_mask() {
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![brush_mask("B"), brush_mask("C")]);
+    editor.select_mask(Some(0), Some(0));
+    editor.sync_scope.open = true;
+    photo_frame(&mut editor, vec![delete_key()]);
+    assert_eq!(editor.core.document.edit.recipe().masks.len(), 2);
+    editor.sync_scope.open = false;
+    photo_frame(&mut editor, vec![delete_key()]);
+    assert_eq!(editor.core.document.edit.recipe().masks.len(), 1);
 }
 
 /// Escape drops a waiting gradient and keeps the mask selected; the press
@@ -2280,6 +2296,21 @@ fn undoing_a_rename_keeps_its_mask_selected() {
         undo_key_frame,
     );
     assert_eq!(mask_names(&e), ["A", "B"]);
+}
+
+/// A rename to the name another mask of the photo goes by is refused, with a
+/// warning, so Sync can tell the masks apart; its own name, trimmed, or a
+/// free one goes.
+#[test]
+fn a_rename_to_another_masks_name_is_refused() {
+    let ctx = egui::Context::default();
+    let mut e = masking_on_photo(&ctx, vec![brush_mask("A"), brush_mask("B")]);
+    e.rename_mask(1, " A ");
+    assert_eq!(mask_names(&e), ["A", "B"]);
+    let line = e.core.messages.line();
+    assert!(line.contains("Another mask is already named “A”"), "{line}");
+    e.rename_mask(1, "Sky");
+    assert_eq!(mask_names(&e), ["A", "Sky"]);
 }
 
 #[test]
@@ -3570,7 +3601,19 @@ fn the_inspector_follows_the_selected_part() {
         Some((1, 0))
     );
     assert!(shows(&h, "Size"), "a new mask's part");
-    assert!(shows(&h, "Mask 2"));
+    assert_eq!(
+        h.state()
+            .as_ref()
+            .unwrap()
+            .core
+            .document
+            .edit
+            .recipe()
+            .masks[1]
+            .name,
+        "Brush",
+        "a new mask is named by its kind"
+    );
     assert!(shows(&h, "Amount"));
 }
 

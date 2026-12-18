@@ -3010,6 +3010,26 @@ fn segment_track(
         })
         .collect()
 }
+/// [`action_button`]'s plain neighbour: as tall and as rounded, in the
+/// toolbar buttons' grey, for a second action beside a primary one.
+pub(in crate::app) fn secondary_action_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    enabled: bool,
+) -> egui::Response {
+    let width = ui
+        .painter()
+        .layout_no_wrap(
+            label.into(),
+            egui::FontId::proportional(text::LABEL),
+            Color32::WHITE,
+        )
+        .size()
+        .x
+        + 24.;
+    let size = Vec2::new(width, TOOLBAR_SEGMENTS.height);
+    toolbar_action_sized(ui, label, size, false, enabled, 0)
+}
 /// A primary button sized to its content, in the accent color: an optional
 /// icon and the label centred together, with the segmented controls' height
 /// and rounding.

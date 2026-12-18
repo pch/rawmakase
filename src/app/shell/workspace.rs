@@ -452,6 +452,7 @@ impl Editor {
         // A batch finished or steps waiting, while the window is not drawn too.
         self.sync_undo();
         self.run_auto_sync();
+        self.mark_edits_coming();
         self.save_when_due_at(host.now);
         // Files an external editor may save, followed in front or behind.
         self.watch_sent_at(host.now, ctx);
@@ -610,6 +611,9 @@ impl Editor {
         // Slider Keys took its keys in `raw_input_hook`; a step ends first.
         self.slider_keys();
         if !modal {
+            // Sync Scope is a popover of its own, not an egui popup: like a
+            // menu, it takes Escape before the lights, the chrome and a tool.
+            self.sync_scope_escape(&ctx);
             // Escape turns the lights back on, then leaves the whole-window
             // mode, as it does in Lightroom. It is taken here, before the
             // Library's views and Develop's tools, so they keep it while the
@@ -823,6 +827,7 @@ impl Editor {
             }
         }
         self.remove_copy_window(&ctx);
+        self.delete_synced_mask_window(&ctx);
         self.remove_folder_window(&ctx);
         self.catalog_exported_window(&ctx);
         self.folder_sync_window(&ctx);
@@ -844,6 +849,7 @@ impl Editor {
         self.shortcuts_window(&ctx);
         self.report_issue_window(&ctx);
         self.copy_dialog_window(&ctx);
+        self.sync_scope_window(&ctx);
         self.preset_rename_window(&ctx);
         self.preset_manager_window(&ctx);
         self.curve_save_window(&ctx);
@@ -883,6 +889,7 @@ impl Editor {
         self.remember_maximized(&ctx);
         self.sync_undo();
         self.run_auto_sync();
+        self.mark_edits_coming();
         // The layout is kept once a drag (the thumbnail size) or typing (the search)
         // ends, or when the window closes.
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -1730,9 +1737,12 @@ impl Editor {
             }
             // Lightroom's Sync Settings, from the active photo to the rest of the
             // selection.
-            let sync = keys.take(&bindings::LIBRARY_SYNC).is_some();
-            if sync && !self.sync_targets().is_empty() {
-                self.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Sync);
+            if keys.take(&bindings::LIBRARY_SYNC).is_some() {
+                self.toggle_sync_scope();
+            }
+            // Lightroom's Paste Settings, here on every selected photo.
+            if keys.take(&bindings::LIBRARY_PASTE).is_some() {
+                self.paste_settings();
             }
             // Lightroom's Auto Settings, here on each selected photo; in Develop it
             // stays the open photo's.
@@ -2231,27 +2241,44 @@ impl Editor {
                 // Sync Settings at the foot, as in Lightroom: the active photo's
                 // settings onto the rest of the selection.
                 let mut sync = false;
+                let mut paste = false;
+                let mut anchor = None;
                 if self.core.library.is_some() {
-                    let targets = self.sync_target_count();
+                    let pasted = self.paste_target_count();
+                    let can_paste = self.core.clipboard.is_some() && pasted > 0;
                     egui::Panel::bottom("library-sync")
                         .frame(egui::Frame::new().inner_margin(design::margin(0., space::M)))
                         .show_separator_line(false)
                         .show(ui, |ui| {
                             let layout = egui::Layout::right_to_left(egui::Align::Center);
                             ui.with_layout(layout, |ui| {
-                                sync = crate::app::ui::widgets::action_button(
+                                let button = crate::app::ui::widgets::action_button(
                                     ui,
                                     "Sync Settings…",
                                     None,
-                                    targets > 0,
+                                    true,
                                 )
-                                .on_hover_text(sync_hover(targets))
+                                .on_hover_text(sync_hover());
+                                sync = button.clicked();
+                                anchor = Some(button.rect);
+                                // How many photos it writes is in its hover
+                                // tip, beside the selection's own count.
+                                paste = crate::app::ui::widgets::secondary_action_button(
+                                    ui, "Paste", can_paste,
+                                )
+                                .on_hover_text(paste_hover(self.core.clipboard.is_some(), pasted))
                                 .clicked();
                             });
                         });
                 }
+                if let Some(anchor) = anchor {
+                    self.sync_scope_anchor(anchor);
+                }
                 if sync {
-                    self.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Sync);
+                    self.toggle_sync_scope();
+                }
+                if paste {
+                    self.paste_settings();
                 }
                 // Quick Develop's Saved Preset, Auto Settings and Auto Negative Levels, on
                 // the selection.
@@ -2664,8 +2691,8 @@ impl Editor {
             if new_snapshot && !egui::Popup::is_any_open(ctx) {
                 self.new_snapshot();
             }
-            if sync && !self.sync_targets().is_empty() && !self.core.activity.is_busy() {
-                self.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Sync);
+            if sync {
+                self.toggle_sync_scope();
             }
             if reset {
                 self.reset_settings();
@@ -2792,11 +2819,16 @@ impl Editor {
     /// The Library's filmstrip, the same panel as in the Library, with the
     /// photo open here highlighted.
     fn filmstrip(&mut self, ui: &mut egui::Ui) {
+        let sync_targets = self.sync_target_count();
+        let sync_blocked = self.sync_now_blocked(sync_targets, &self.sync_groups());
         let buttons = crate::app::develop::settings_transfer::TransferButtons {
             can_copy: !self.core.activity.is_busy(),
             can_paste: self.core.clipboard.is_some(),
-            can_sync: self.sync_target_count() > 0 && !self.core.activity.is_busy(),
+            paste_targets: self.paste_target_count(),
             auto_sync: self.core.session.auto_sync,
+            sync_targets,
+            sync_blocked,
+            scope_open: self.sync_scope.open,
             syncing: self.auto_sync_slow(),
         };
         // The indicator shows once a batch has run for a while.
@@ -2824,6 +2856,9 @@ impl Editor {
         self.filmstrip_magnifier_ui(ui);
 
         if let Some((strip, selected)) = strip_outcome {
+            if let Some(anchor) = strip.scope_anchor {
+                self.sync_scope_anchor(anchor);
+            }
             if let Some(click) = strip.transfer {
                 self.transfer_clicked(click);
                 return;
@@ -3719,19 +3754,28 @@ fn refuse_close(ctx: &egui::Context) {
     }
 }
 
-/// The Library's Sync Settings button's hover, for `targets` photos to sync to.
-fn sync_hover(targets: usize) -> String {
+/// The Library's Paste button's hover text: its keys, or why it is off.
+fn paste_hover(copied: bool, targets: usize) -> String {
+    let keys = if cfg!(target_os = "macos") {
+        "⇧⌘V"
+    } else {
+        "Ctrl+Shift+V"
+    };
+    match (copied, targets) {
+        (false, _) => "Copy settings in Develop first".into(),
+        (true, 0) => "Select the photos to paste to".into(),
+        (true, 1) => format!("Paste settings · {keys}"),
+        (true, n) => format!("Paste settings to {n} photos · {keys}"),
+    }
+}
+/// The Library's Sync Settings… button's hover text: its keys.
+fn sync_hover() -> String {
     let keys = if cfg!(target_os = "macos") {
         "⇧⌘S"
     } else {
         "Ctrl+Shift+S"
     };
-    if targets == 0 {
-        return format!("Select the photos to sync with the active photo · {keys}");
-    }
-    let photos =
-        crate::app::ui::widgets::plural(targets, "other selected photo", "other selected photos");
-    format!("Sync the active photo's settings to {photos} · {keys}")
+    format!("Sync Scope · {keys}")
 }
 
 #[cfg(test)]

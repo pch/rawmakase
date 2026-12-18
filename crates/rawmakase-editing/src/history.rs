@@ -742,7 +742,7 @@ fn mask_step(before: &Recipe, after: &Recipe) -> Step {
         return Step::new("Masking", "");
     };
     let (m, old) = (&a[i], &b[i]);
-    let name = m.display_name(i);
+    let name = model::masks::display_name(a, i);
     if m.components.len() != old.components.len() {
         let what = if m.components.len() > old.components.len() {
             m.components.last().map_or("Add", |c| c.shape.kind())
@@ -997,7 +997,7 @@ mod tests {
         let mut exposed = masked.clone();
         exposed.masks[1].adjust.exposure = 1.;
         assert_eq!(describe(&before, &masked).name, "Brush Mask");
-        assert_eq!(describe(&masked, &exposed).name, "Mask 2");
+        assert_eq!(describe(&masked, &exposed).name, "Brush 2");
         // A copy put before the last mask is named for what it copies.
         let mut gradient = masked.clone();
         gradient.masks[1].components = vec![model::masks::MaskComponent::new(

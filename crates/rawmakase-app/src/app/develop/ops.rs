@@ -366,9 +366,13 @@ pub fn apply_param(
     let channel = channel.min(2);
     let before = recipe.clone();
     let (label, shown) = if let Some(index) = mask {
-        let m = recipe.masks.get_mut(index).ok_or(ParamError::UnknownMask)?;
+        if index >= recipe.masks.len() {
+            return Err(ParamError::UnknownMask);
+        }
+        let name = crate::model::masks::display_name(&recipe.masks, index);
+        let m = &mut recipe.masks[index];
         let shown = param.local_set(&mut m.adjust, value, ticks)?;
-        let label = format!("{} {}", m.display_name(index), param.label(channel));
+        let label = format!("{name} {}", param.label(channel));
         (label, shown)
     } else {
         let change = |r: &mut Recipe| match value {
@@ -420,8 +424,10 @@ pub fn apply_key_steps(
 ) -> Option<KeyStepOutcome> {
     if let Some(index) = mask {
         let local = local_parameter_id(id)?;
-        let m = recipe.masks.get_mut(index)?;
-        let label = format!("{} {}", m.display_name(index), id.descriptor().label);
+        let name = (index < recipe.masks.len())
+            .then(|| crate::model::masks::display_name(&recipe.masks, index))?;
+        let m = &mut recipe.masks[index];
+        let label = format!("{name} {}", id.descriptor().label);
         let before = m.adjust;
         let mut adjust = m.adjust;
         for &(size, amount) in steps {
@@ -569,7 +575,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(recipe.masks[0].adjust.exposure, 0.5);
-        assert_eq!(mask_step.name, "Mask 1 Exposure");
+        assert_eq!(mask_step.name, "Linear Gradient Exposure");
         assert_eq!(mask_step.value, "+0.50");
     }
 

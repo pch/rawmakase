@@ -568,7 +568,7 @@ impl Editor {
             let mut adjust = mask.adjust;
             // A mask has no Vibrance.
             let text = Param::Setting(id).local_set(&mut adjust, None, 0).ok()?;
-            let name = mask.display_name(index);
+            let name = crate::model::masks::display_name(&recipe.masks, index);
             return Some((format!("{name} {}", id.descriptor().label), text));
         }
         let id = id.for_photo(photo);
