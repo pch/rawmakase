@@ -652,13 +652,14 @@ fn switching_loupe_to_develop_mid_load_returns_to_library_on_refusal() -> anyhow
     crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
     let ctx = egui::Context::default();
     let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
-    let id = library.session.photos()[0].id;
+    let photo = library.session.photos()[0].clone();
+    let id = photo.id;
     let mut e = Editor::with_context(&ctx, None, Default::default(), None);
     e.set_library(library);
     e.core.module = Module::Library;
 
     // Loupe starts loading the photo while still in Library.
-    assert!(e.load_raw(path, Some(id)));
+    assert!(e.load_raw(photo.path, Some(id)));
     assert_eq!(e.core.module, Module::Library);
     assert!(e.core.document.loading());
     assert!(e.core.document.full().is_none());
@@ -758,7 +759,7 @@ fn file_rewritten_invalidates_cached_refusal() -> anyhow::Result<()> {
     );
     assert!(library.cached_develop_refusal(&photo).is_some());
 
-    library.file_rewritten(&path);
+    library.file_rewritten(&photo.path);
     assert_eq!(library.cached_develop_refusal(&photo), None);
     Ok(())
 }
