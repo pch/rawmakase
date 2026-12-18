@@ -178,13 +178,15 @@ impl CatalogSession {
     ) -> Result<Committed<crate::catalog::KeywordChange>> {
         let change = match edit {
             KeywordListEdit::Create { name, parent } => {
-                self.catalog.create_keyword(&name, parent)?.1
+                self.catalog_for_write().create_keyword(&name, parent)?.1
             }
-            KeywordListEdit::Rename { id, name } => self.catalog.rename_keyword(id, &name)?,
-            KeywordListEdit::Delete(ids) => self.catalog.delete_keywords(&ids)?,
+            KeywordListEdit::Rename { id, name } => {
+                self.catalog_for_write().rename_keyword(id, &name)?
+            }
+            KeywordListEdit::Delete(ids) => self.catalog_for_write().delete_keywords(&ids)?,
             KeywordListEdit::PurgeUnused => {
                 let unused = self.catalog.unused_keywords()?;
-                self.catalog.delete_keywords(&unused)?
+                self.catalog_for_write().delete_keywords(&unused)?
             }
         };
         self.note_sidecar_dirty();
@@ -201,7 +203,7 @@ impl CatalogSession {
         rows: &crate::catalog::KeywordRows,
         other: &crate::catalog::KeywordRows,
     ) -> Result<()> {
-        self.catalog.restore_keywords(rows)?;
+        self.catalog_for_write().restore_keywords(rows)?;
         self.note_sidecar_dirty();
         self.relist_keywords(rows, other)
     }

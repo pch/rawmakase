@@ -16,7 +16,9 @@ impl CatalogSession {
         add: &[PhotoId],
         remove: &[PhotoId],
     ) -> Result<MembershipChange> {
-        let change = self.catalog.change_collection(collection, add, remove)?;
+        let change = self
+            .catalog_for_write()
+            .change_collection(collection, add, remove)?;
         self.follow_members(collection, &change);
         Ok(change)
     }
@@ -30,7 +32,7 @@ impl CatalogSession {
         positions: &[Member],
     ) -> Result<MembershipChange> {
         let change = self
-            .catalog
+            .catalog_for_write()
             .put_back_members(collection, add, remove, positions)?;
         self.follow_members(collection, &change);
         Ok(change)
@@ -86,11 +88,15 @@ impl CatalogSession {
             "A collection set can't take photos"
         );
         let id = if kind == CollectionKind::Collection {
-            let (id, change) = self.catalog.create_collection_of(name, parent, photos)?;
+            let (id, change) = self
+                .catalog_for_write()
+                .create_collection_of(name, parent, photos)?;
             self.follow_members(id, &change);
             id
         } else {
-            let id = self.catalog.create_collection(kind, name, parent)?;
+            let id = self
+                .catalog_for_write()
+                .create_collection(kind, name, parent)?;
             self.changed();
             id
         };
@@ -105,7 +111,7 @@ impl CatalogSession {
     }
     /// Renames a collection or set, in the catalog and the lists.
     pub fn rename_collection(&mut self, id: CollectionId, name: &str) -> Result<()> {
-        self.catalog.rename_collection(id, name)?;
+        self.catalog_for_write().rename_collection(id, name)?;
         // What smart collections see (the Collection rule's names) changed.
         self.changed();
         if let Some(i) = self.collections.iter().position(|c| c.id == id) {
@@ -122,7 +128,7 @@ impl CatalogSession {
         id: CollectionId,
         parent: Option<CollectionId>,
     ) -> Result<()> {
-        self.catalog.move_collection(id, parent)?;
+        self.catalog_for_write().move_collection(id, parent)?;
         // What smart collections see (the Collection rule's names) changed.
         self.changed();
         if let Some(c) = self.collections.iter_mut().find(|c| c.id == id) {
@@ -133,7 +139,7 @@ impl CatalogSession {
     /// Deletes collections and sets with everything inside them, in the
     /// catalog and the lists.
     pub fn remove_collections(&mut self, ids: &[CollectionId]) -> Result<RemovedCollections> {
-        let removed = self.catalog.remove_collections(ids)?;
+        let removed = self.catalog_for_write().remove_collections(ids)?;
         // What smart collections see (the Collection rule's names) changed.
         self.changed();
         let gone: std::collections::HashSet<CollectionId> = removed.ids().collect();
@@ -143,12 +149,19 @@ impl CatalogSession {
         if self.target_collection.is_some_and(|id| gone.contains(&id)) {
             self.deleted_target = self.target_collection.take();
         }
+        if !self
+            .collections
+            .iter()
+            .any(|c| c.kind == CollectionKind::Smart)
+        {
+            self.smart.clear();
+        }
         Ok(removed)
     }
     /// Puts back what [`Self::remove_collections`] deleted, in the catalog
     /// and the lists; photos no longer in the catalog stay out.
     pub fn restore_collections(&mut self, removed: &RemovedCollections) -> Result<()> {
-        self.catalog.restore_collections(removed)?;
+        self.catalog_for_write().restore_collections(removed)?;
         self.list_restored(removed);
         self.refresh_restored_target();
         Ok(())
@@ -184,7 +197,9 @@ impl CatalogSession {
         let quick = self
             .quick_collection()
             .ok_or_else(|| anyhow::anyhow!("There is no Quick Collection"))?;
-        let (id, cleared) = self.catalog.save_quick_collection(name, clear)?;
+        let (id, cleared) = self
+            .catalog_for_write()
+            .save_quick_collection(name, clear)?;
         let members = self
             .collection_photos
             .get(&quick)
@@ -209,7 +224,9 @@ impl CatalogSession {
         quick: CollectionId,
         cleared: &[Member],
     ) -> Result<RemovedCollections> {
-        let removed = self.catalog.unsave_quick_collection(id, quick, cleared)?;
+        let removed = self
+            .catalog_for_write()
+            .unsave_quick_collection(id, quick, cleared)?;
         let listed: std::collections::HashSet<PhotoId> = self.photos.iter().map(|p| p.id).collect();
         let back = MembershipChange {
             added: cleared
@@ -236,7 +253,7 @@ impl CatalogSession {
         cleared: &[PhotoId],
     ) -> Result<()> {
         let change = self
-            .catalog
+            .catalog_for_write()
             .resave_quick_collection(removed, quick, cleared)?;
         self.list_restored(removed);
         self.follow_members(quick, &change);
@@ -252,7 +269,7 @@ impl CatalogSession {
     }
     /// Makes `id` Lightroom's target collection; `None` the Quick Collection.
     pub fn set_target_collection(&mut self, id: Option<CollectionId>) -> Result<()> {
-        self.catalog.set_target_collection(id)?;
+        self.catalog_for_write().set_target_collection(id)?;
         self.target_collection = self
             .catalog
             .target_collection()
@@ -310,7 +327,7 @@ impl CatalogSession {
         id: CollectionId,
         options: &crate::catalog::CollectionOptions,
     ) -> Result<()> {
-        self.catalog.set_collection_options(id, options)
+        self.catalog_for_write().set_collection_options(id, options)
     }
     /// Makes the lists follow a change the catalog made: removals first, as
     /// the catalog makes them.

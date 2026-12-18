@@ -8,7 +8,7 @@ use anyhow::Result;
 impl CatalogSession {
     /// Turns finding people on or off for this catalog.
     pub(crate) fn set_finds_people(&mut self, on: bool) -> Result<()> {
-        self.catalog.set_finds_people(on)
+        self.catalog_for_write().set_finds_people(on)
     }
     /// Records scans read in the background, started when all face data had been
     /// deleted `deletions` times, where that was read. Names carried to a face found
@@ -21,8 +21,10 @@ impl CatalogSession {
         deletions: Option<i64>,
     ) -> Result<Committed<SavedScans>> {
         let saved = match deletions {
-            Some(deletions) => self.catalog.save_face_scans_since(scans, deletions)?,
-            None => self.catalog.save_face_scans(scans)?,
+            Some(deletions) => self
+                .catalog_for_write()
+                .save_face_scans_since(scans, deletions)?,
+            None => self.catalog_for_write().save_face_scans(scans)?,
         };
         let listed = if saved.untagged.is_empty() {
             Ok(())
@@ -47,7 +49,7 @@ impl CatalogSession {
         groups: &std::collections::BTreeMap<FaceId, i64>,
         suggestions: &std::collections::BTreeMap<FaceId, PersonId>,
     ) -> Result<bool> {
-        self.catalog
+        self.catalog_for_write()
             .save_face_grouping(model, known, groups, suggestions)
     }
     /// Makes `change` to faces and people, then lists again the photos whose person
@@ -55,12 +57,18 @@ impl CatalogSession {
     /// saved even when listing again fails, so it can still be undone.
     pub(crate) fn change_people(&mut self, change: PeopleEdit) -> Result<Committed<PeopleChange>> {
         let change = match change {
-            PeopleEdit::Name(faces, name) => self.catalog.name_faces(&faces, &name)?.1,
-            PeopleEdit::Confirm(faces, person) => self.catalog.confirm_faces(&faces, person)?,
-            PeopleEdit::Unname(faces) => self.catalog.unname_faces(&faces)?,
-            PeopleEdit::Reject(faces, person) => self.catalog.reject_faces(&faces, person)?,
-            PeopleEdit::Merge { from, into } => self.catalog.merge_people(from, into)?,
-            PeopleEdit::Delete(person) => self.catalog.delete_person(person)?,
+            PeopleEdit::Name(faces, name) => self.catalog_for_write().name_faces(&faces, &name)?.1,
+            PeopleEdit::Confirm(faces, person) => {
+                self.catalog_for_write().confirm_faces(&faces, person)?
+            }
+            PeopleEdit::Unname(faces) => self.catalog_for_write().unname_faces(&faces)?,
+            PeopleEdit::Reject(faces, person) => {
+                self.catalog_for_write().reject_faces(&faces, person)?
+            }
+            PeopleEdit::Merge { from, into } => {
+                self.catalog_for_write().merge_people(from, into)?
+            }
+            PeopleEdit::Delete(person) => self.catalog_for_write().delete_person(person)?,
         };
         self.note_sidecar_dirty();
         let listed = self.relist_people(&change.before, &change.after, &[]);
@@ -80,7 +88,7 @@ impl CatalogSession {
         rows: &PeopleRows,
         other: &PeopleRows,
     ) -> Result<Committed<bool>> {
-        let restored = self.catalog.restore_people(rows)?;
+        let restored = self.catalog_for_write().restore_people(rows)?;
         self.note_sidecar_dirty();
         let listed = self.relist_people(rows, other, &restored.photos);
         Ok(Committed {
@@ -91,11 +99,11 @@ impl CatalogSession {
     /// Hides a person from the People view, or shows them again; not undone, as
     /// Lightroom's isn't.
     pub(crate) fn set_person_hidden(&mut self, person: PersonId, hidden: bool) -> Result<()> {
-        self.catalog.set_person_hidden(person, hidden)
+        self.catalog_for_write().set_person_hidden(person, hidden)
     }
     /// Deletes every face, scan, rejection and person; keywords stay.
     pub(crate) fn delete_face_data(&mut self) -> Result<()> {
-        self.catalog.delete_face_data()
+        self.catalog_for_write().delete_face_data()
     }
     fn relist_people(&mut self, a: &PeopleRows, b: &PeopleRows, more: &[PhotoId]) -> Result<()> {
         let mut ids: Vec<PhotoId> = a
