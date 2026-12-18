@@ -559,15 +559,21 @@ impl LibraryCore {
     /// Checks which files are online again, after the catalog was read. Local
     /// folders are scanned eagerly; unvisited folders on mounted network
     /// volumes are deferred until visited or checked with
-    /// [`Self::find_missing_photos`].
+    /// [`Self::find_missing_photos`]. Preserves a full scan while a relink
+    /// availability report is still pending.
     pub fn check_files(&mut self) {
         self.initial_check_started = true;
         self.recheck_on_availability = false;
         self.report_missing_check = false;
         let waker = self.wake();
         let priority = self.priority_directories();
-        self.availability
-            .start_prioritized(self.session.photos(), &priority, &waker);
+        if self.report_relink_availability {
+            self.availability
+                .start_full(self.session.photos(), &priority, true, &waker);
+        } else {
+            self.availability
+                .start_prioritized(self.session.photos(), &priority, &waker);
+        }
         self.cache.retry_failed();
         self.screen.retry_failed();
         self.filter();
@@ -588,17 +594,19 @@ impl LibraryCore {
             .start_full(self.session.photos(), &priority, false, &waker);
     }
     /// Lazily schedules an incremental availability check for any currently
-    /// visible directories that were skipped during a lazy remote scan.
+    /// visible directories that were skipped during a lazy remote scan. Waits
+    /// while any availability scan is already active so at most one scan thread
+    /// runs at a time and fast scrolling coalesces cleanly.
     pub(crate) fn ensure_visible_checked(&mut self) {
         if !self.initial_check_started
             || self.availability.is_all_checked()
-            || self.availability.is_replace_running()
+            || self.availability.checking()
         {
             return;
         }
         let priority = self.priority_directories();
         let unchecked = self.availability.unchecked_dirs(&priority);
-        if unchecked.is_empty() || self.availability.incremental_covers(&unchecked) {
+        if unchecked.is_empty() {
             return;
         }
         let waker = self.wake();
@@ -726,7 +734,7 @@ impl LibraryCore {
                 before.iter().any(|volume| !attached.contains(volume)),
             ),
             None => {
-                if self.availability.checking() {
+                if self.availability.is_replace_running() {
                     defer_recheck = true;
                     self.recheck_on_availability = true;
                     (false, false)
@@ -769,16 +777,37 @@ impl LibraryCore {
     }
     /// Checks again, in the background, which photos are online when one
     /// counted offline turns out to be there, e.g. restored in place on a
-    /// drive that stayed attached.
+    /// drive that stayed attached. Preserves any active full-catalog scan and
+    /// avoids wiping previously verified remote directories.
     pub fn found(&mut self, path: &std::path::Path) {
         if !self.is_available(path) {
+            self.availability.mark_available(path);
             let waker = self.wake();
-            let mut priority = self.priority_directories();
-            if let Some(parent) = path.parent() {
-                priority.insert(0, parent.to_path_buf());
+            if self.availability.is_full_check_running()
+                || self.report_missing_check
+                || self.report_relink_availability
+            {
+                let mut priority = self.priority_directories();
+                if let Some(parent) = path.parent() {
+                    priority.insert(0, parent.to_path_buf());
+                }
+                self.availability.start_full(
+                    self.session.photos(),
+                    &priority,
+                    !self.report_missing_check,
+                    &waker,
+                );
+            } else if let Some(parent) = path.parent() {
+                self.availability.start_incremental(
+                    self.session.photos(),
+                    &[parent.to_path_buf()],
+                    &waker,
+                );
+            } else {
+                let priority = self.priority_directories();
+                self.availability
+                    .start_prioritized(self.session.photos(), &priority, &waker);
             }
-            self.availability
-                .start_prioritized(self.session.photos(), &priority, &waker);
         }
     }
     /// Asks for a repaint, for a background read with something to show.
@@ -1088,7 +1117,6 @@ impl LibraryCore {
             self.facets(),
         );
         self.keep_shown_selected();
-        self.ensure_visible_checked();
     }
     /// Applies `change` and filters again, keeping the selected photo where
     /// it was on screen: for a re-sort the user did not ask for, such as
@@ -2459,6 +2487,93 @@ mod priority_tests {
             last_photo.path.parent(),
             "active photo's folder must lead priority directories"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_visible_checked_coalesces_while_checking_and_advances_after_completion()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos_dir = dir.path().join("photos");
+        let dir_a = photos_dir.join("a");
+        let dir_b = photos_dir.join("b");
+        std::fs::create_dir_all(&dir_a)?;
+        std::fs::create_dir_all(&dir_b)?;
+        std::fs::write(dir_a.join("a.ARW"), b"raw")?;
+        std::fs::write(dir_b.join("b.ARW"), b"raw")?;
+        let catalog_path = dir.path().join("catalog.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos_dir)?;
+        let opened = crate::catalog_session::CatalogSession::open(
+            &crate::catalog::CatalogLocation::File(catalog_path),
+        )?;
+        let mut library = LibraryCore::from_ready(
+            crate::app::catalog::types::ReadyCatalog::new(opened),
+            crate::app::shell::host::noop_wake(),
+            &Default::default(),
+        );
+        library.wait_for_availability();
+
+        let stored_a = library
+            .session
+            .photos()
+            .iter()
+            .find(|p| p.filename == "a.ARW")
+            .unwrap()
+            .path
+            .clone();
+        let stored_b = library
+            .session
+            .photos()
+            .iter()
+            .find(|p| p.filename == "b.ARW")
+            .unwrap()
+            .path
+            .clone();
+        let parent_a = stored_a.parent().unwrap().to_path_buf();
+        let parent_b = stored_b.parent().unwrap().to_path_buf();
+
+        // Simulate a partial lazy state where neither `a` nor `b` is checked yet.
+        library.availability = availability::Availability::default();
+        // Start an incremental scan for `a` only, paused so it stays in flight.
+        library.availability.set_paused(true);
+        let wake = library.wake();
+        library
+            .availability
+            .start_incremental(library.session.photos(), &[parent_a], &wake);
+        assert!(library.availability.checking());
+        assert!(!library.availability.is_replace_running());
+
+        // Scrolling/focusing `b` while `a` is scanning must NOT cancel `a` or
+        // spawn a second concurrent scan thread.
+        let root_id = library.session.roots()[0].0;
+        library.click_folder_for_tests(&format!("root:{root_id}/b"));
+        library.sync_availability_pause(false);
+        assert!(library.availability.checking());
+
+        // First volume survey arriving during an incremental scan must not
+        // latch `recheck_on_availability` onto an incremental scan.
+        let mut online = HashMap::new();
+        online.insert(
+            crate::platform::volume::Volume {
+                name: "NAS".into(),
+                mount: Some(PathBuf::from("/Volumes/NAS")),
+                id: None,
+            },
+            (true, None),
+        );
+        library.volumes_checked(&online);
+        assert!(!library.recheck_on_availability);
+
+        // Once the first incremental scan finishes, `availability_known()`
+        // automatically starts the sequential incremental scan for visible `b`.
+        library.wait_for_availability();
+        assert!(
+            library.availability.checking(),
+            "finishing one incremental scan must start the next unchecked visible folder"
+        );
+        library.wait_for_availability();
+        assert!(!library.availability.checking());
+        assert!(library.availability.unchecked_dirs(&[parent_b]).is_empty());
         Ok(())
     }
 }

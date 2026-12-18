@@ -769,15 +769,17 @@ impl Editor {
         }
     }
     /// Builds a `LibraryCore` on the UI thread from a catalog opened on a worker.
+    #[cfg(test)]
     pub(in crate::app) fn install_ready_catalog(
         &self,
         ready: crate::app::catalog::types::ReadyCatalog,
     ) -> Box<crate::app::library::LibraryCore> {
         self.core.install_ready_catalog(ready)
     }
-    /// Like [`Self::install_ready_catalog`], deferring the initial availability
-    /// scan until [`Self::catalog_arrived_with`] restores the session source or
-    /// newly added folders.
+    /// Builds a `LibraryCore` on the UI thread from a catalog opened on a
+    /// worker, deferring the initial availability scan until
+    /// [`Self::catalog_arrived_with`] restores the session source or newly
+    /// added folders.
     pub(in crate::app) fn install_ready_catalog_deferred(
         &self,
         ready: crate::app::catalog::types::ReadyCatalog,

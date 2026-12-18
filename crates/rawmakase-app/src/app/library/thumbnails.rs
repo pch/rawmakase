@@ -1,4 +1,5 @@
 use crate::catalog::Photo;
+use crate::platform::volume::DirLocality;
 use anyhow::Result;
 use rawmakase_cancel::Cancel;
 use std::{
@@ -315,7 +316,7 @@ where
         mode,
         cancel,
         gate.map(|g| (g, REMOTE_DIR_YIELD)),
-        |dir| locality.is_local(dir),
+        |dir| locality.classify(dir),
         on_dir,
     )
 }
@@ -325,7 +326,7 @@ fn scan_available_paths_with<F>(
     mode: ScanMode,
     cancel: Cancel<'_>,
     remote_pace: Option<(&ScanGate, Duration)>,
-    mut is_local: impl FnMut(&Path) -> bool,
+    mut classify: impl FnMut(&Path) -> DirLocality,
     mut on_dir: F,
 ) -> usize
 where
@@ -350,20 +351,35 @@ where
         }
         let mut local = Vec::new();
         let mut remote = Vec::new();
+        let mut unmounted = Vec::new();
         for entry in batch {
             if cancel.is_cancelled() {
                 return skipped_remote;
             }
-            if is_local(&entry.0) {
-                local.push(entry);
-            } else {
-                remote.push(entry);
+            match classify(&entry.0) {
+                DirLocality::Local => local.push(entry),
+                DirLocality::MountedRemote => remote.push(entry),
+                DirLocality::Unmounted => unmounted.push(entry.0),
             }
         }
         if is_remainder && mode == ScanMode::Lazy && !remote.is_empty() {
             skipped_remote += remote.len();
             total = total.saturating_sub(remote.len());
             remote.clear();
+        }
+        for directory in unmounted {
+            if cancel.is_cancelled() {
+                return skipped_remote;
+            }
+            done += 1;
+            on_dir(
+                DirScan {
+                    directory,
+                    found: Vec::new(),
+                },
+                done,
+                total,
+            );
         }
         scan_partition(
             &local,
@@ -583,7 +599,11 @@ mod tests {
                 events
                     .borrow_mut()
                     .push(if local { "probe:local" } else { "probe:remote" });
-                local
+                if local {
+                    super::DirLocality::Local
+                } else {
+                    super::DirLocality::MountedRemote
+                }
             },
             |scanned, _, _| {
                 for path in scanned.found {
@@ -706,7 +726,7 @@ mod tests {
                 super::ScanMode::Full,
                 rawmakase_cancel::Cancel::new(&cancel_bg),
                 Some((&gate_bg, std::time::Duration::from_secs(60))),
-                |_| false,
+                |_| super::DirLocality::MountedRemote,
                 |scanned, done, total| {
                     let _ = done_tx.send((scanned.found, done, total));
                 },
@@ -767,7 +787,13 @@ mod tests {
                 super::ScanMode::Lazy,
                 rawmakase_cancel::Cancel::new(&cancel_flag),
                 Some((&gate_bg, std::time::Duration::ZERO)),
-                |path| path.starts_with(&local_prefix),
+                |path| {
+                    if path.starts_with(&local_prefix) {
+                        super::DirLocality::Local
+                    } else {
+                        super::DirLocality::MountedRemote
+                    }
+                },
                 |scanned, done, total| {
                     let _ = done_tx.send((scanned.found, done, total));
                 },
@@ -822,7 +848,13 @@ mod tests {
             stub_photo(5, remote_rem_b.join("a.ARW")),
         ];
         let active = std::sync::atomic::AtomicBool::new(false);
-        let is_local = |p: &std::path::Path| p == local_prio || p == local_rem;
+        let classify = |p: &std::path::Path| {
+            if p == local_prio || p == local_rem {
+                super::DirLocality::Local
+            } else {
+                super::DirLocality::MountedRemote
+            }
+        };
 
         // Lazy mode scans local priority, remote priority, and local remainder,
         // skipping both non-priority remote directories.
@@ -833,7 +865,7 @@ mod tests {
             super::ScanMode::Lazy,
             rawmakase_cancel::Cancel::new(&active),
             None,
-            is_local,
+            classify,
             |scanned, done, total| {
                 scanned_dirs.insert(scanned.directory);
                 last_progress = Some((done, total));
@@ -857,13 +889,51 @@ mod tests {
             super::ScanMode::Full,
             rawmakase_cancel::Cancel::new(&active),
             None,
-            is_local,
+            classify,
             |scanned, _, _| {
                 full_dirs.insert(scanned.directory);
             },
         );
         assert_eq!(full_skipped, 0);
         assert_eq!(full_dirs.len(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn unmounted_directories_are_marked_checked_offline_even_in_lazy_mode() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let unmounted_a = dir.path().join("unmounted_a");
+        let unmounted_b = dir.path().join("unmounted_b");
+        std::fs::create_dir(&unmounted_a)?;
+        std::fs::create_dir(&unmounted_b)?;
+        // Even if files happen to exist at the test path, Unmounted reports
+        // checked-empty without calling read_dir and without counting as skipped.
+        std::fs::write(unmounted_a.join("a.ARW"), b"raw")?;
+        std::fs::write(unmounted_b.join("b.ARW"), b"raw")?;
+        let photos = vec![
+            stub_photo(1, unmounted_a.join("a.ARW")),
+            stub_photo(2, unmounted_b.join("b.ARW")),
+        ];
+        let active = std::sync::atomic::AtomicBool::new(false);
+        let mut checked = std::collections::HashSet::new();
+        let mut found = Vec::new();
+        let skipped = super::scan_available_paths_with(
+            super::group_directories(&photos, &[]),
+            super::ScanMode::Lazy,
+            rawmakase_cancel::Cancel::new(&active),
+            None,
+            |_| super::DirLocality::Unmounted,
+            |scanned, _, _| {
+                checked.insert(scanned.directory);
+                found.extend(scanned.found);
+            },
+        );
+        assert_eq!(skipped, 0);
+        assert_eq!(
+            checked,
+            std::collections::HashSet::from([unmounted_a, unmounted_b])
+        );
+        assert!(found.is_empty());
         Ok(())
     }
 }

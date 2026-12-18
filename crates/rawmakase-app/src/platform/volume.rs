@@ -492,12 +492,40 @@ impl LocalityTarget {
     }
 }
 
+/// Classification of a catalog directory's mount locality for availability scans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DirLocality {
+    /// Local volume (or non-UNC path whose mount is not attached, where
+    /// `read_dir` resolves locally without network I/O).
+    Local,
+    /// Currently mounted network/FUSE share (deferred in lazy scans and
+    /// serialized/gated when scanned).
+    MountedRemote,
+    /// Known offline network share (such as an unmounted Windows UNC share),
+    /// whose directories can be recorded checked-offline immediately without
+    /// issuing per-folder remote filesystem probes.
+    Unmounted,
+}
+
+/// Whether `path` names a Windows UNC share (`\\server\share\...` or
+/// `\\?\UNC\server\share\...`).
+fn is_unc_path(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(p))
+            if matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    )
+}
+
 /// Mount-grouped locality cache for background workers, probing the filesystem
 /// at most once per mount or top-level folder prefix to avoid a per-subfolder
 /// `statfs` storm over SMB.
 pub(crate) struct LocalityCache {
     mounts: MountHints,
     known: std::collections::HashMap<PathBuf, bool>,
+    /// Offline UNC share roots seen during this cache's lifetime so sibling
+    /// subfolders do not each re-probe an unreachable share.
+    unmounted_unc: std::collections::HashSet<PathBuf>,
     loaded_at: std::time::Instant,
 }
 
@@ -506,6 +534,7 @@ impl LocalityCache {
         Self {
             mounts: MountHints::load(),
             known: std::collections::HashMap::new(),
+            unmounted_unc: std::collections::HashSet::new(),
             loaded_at: std::time::Instant::now(),
         }
     }
@@ -555,10 +584,52 @@ impl LocalityCache {
         self.known.get(&target.key).copied()
     }
 
-    /// Classifies `dir` as local (`true`) or network/FUSE (`false`), probing
-    /// the filesystem at most once per mount or prefix.
-    pub(crate) fn is_local(&mut self, dir: &Path) -> bool {
-        self.is_local_with_mount_check(dir, is_local, mount_currently_attached)
+    /// Classifies `dir` for availability scanning, distinguishing mounted
+    /// remote shares from offline Windows UNC shares so unmounted UNC shares
+    /// are marked offline instead of skipped as mounted remote folders.
+    pub(crate) fn classify(&mut self, dir: &Path) -> DirLocality {
+        self.classify_with(dir, is_local, mount_currently_attached, is_unc_path)
+    }
+
+    fn classify_with(
+        &mut self,
+        dir: &Path,
+        probe: impl Fn(&Path) -> Option<bool>,
+        mount_attached: impl Fn(&Path) -> bool,
+        is_unc: impl Fn(&Path) -> bool,
+    ) -> DirLocality {
+        let target = self.target(dir);
+        if let Some(&local) = self.known.get(&target.key) {
+            return if local {
+                DirLocality::Local
+            } else {
+                DirLocality::MountedRemote
+            };
+        }
+        if let Some(mount) = target.mount.as_deref() {
+            if self.unmounted_unc.contains(mount) {
+                return DirLocality::Unmounted;
+            }
+            if !mount_attached(mount) {
+                if is_unc(mount) {
+                    self.unmounted_unc.insert(mount.to_path_buf());
+                    return DirLocality::Unmounted;
+                }
+                return match probe(dir) {
+                    Some(false) => DirLocality::MountedRemote,
+                    _ => DirLocality::Local,
+                };
+            }
+        }
+        let (local, cacheable) = target.probe_with(dir, probe, |_| true);
+        if cacheable {
+            self.known.insert(target.key, local);
+        }
+        if local {
+            DirLocality::Local
+        } else {
+            DirLocality::MountedRemote
+        }
     }
 
     /// Classifies `dir` using `probe`, probing at most once per mount or
@@ -574,6 +645,7 @@ impl LocalityCache {
         self.is_local_with_mount_check(dir, probe, mount_currently_attached)
     }
 
+    #[cfg(test)]
     fn is_local_with_mount_check(
         &mut self,
         dir: &Path,
@@ -1057,6 +1129,7 @@ broken line
                 entries: vec![(PathBuf::from("/mnt/nas"), "cifs".to_string())],
             },
             known: std::collections::HashMap::new(),
+            unmounted_unc: std::collections::HashSet::new(),
             loaded_at: std::time::Instant::now(),
         };
         let mount = Path::new("/mnt/nas");
@@ -1081,6 +1154,7 @@ broken line
                 entries: Vec::new(),
             },
             known: std::collections::HashMap::new(),
+            unmounted_unc: std::collections::HashSet::new(),
             loaded_at: std::time::Instant::now(),
         };
         let mount = if cfg!(target_os = "macos") {
@@ -1121,5 +1195,78 @@ broken line
             |_| true,
         ));
         assert_eq!(cache.cached(&sub), Some(false));
+    }
+
+    #[test]
+    fn classify_marks_unmounted_unc_shares_offline_without_reprobing_subfolders() {
+        let mut cache = LocalityCache {
+            mounts: MountHints {
+                #[cfg(target_os = "linux")]
+                entries: Vec::new(),
+            },
+            known: std::collections::HashMap::new(),
+            unmounted_unc: std::collections::HashSet::new(),
+            loaded_at: std::time::Instant::now(),
+        };
+        let mount = if cfg!(target_os = "macos") {
+            Path::new("/Volumes/NAS")
+        } else if cfg!(windows) {
+            Path::new(r"\\nas\photos\")
+        } else {
+            Path::new("/mnt/nas")
+        };
+        let sub_a = mount.join("2025");
+        let sub_b = mount.join("2026");
+
+        // Unmounted UNC share: first subfolder checks mount attachment once,
+        // returns Unmounted, and caches the unmounted share so sibling
+        // subfolders do not re-probe.
+        let attach_checks = std::cell::Cell::new(0usize);
+        assert_eq!(
+            cache.classify_with(
+                &sub_a,
+                |_| Some(false),
+                |_| {
+                    attach_checks.set(attach_checks.get() + 1);
+                    false
+                },
+                |_| true,
+            ),
+            DirLocality::Unmounted
+        );
+        assert_eq!(attach_checks.get(), 1);
+        assert_eq!(
+            cache.classify_with(
+                &sub_b,
+                |_| unreachable!("cached unmounted UNC share must not re-probe"),
+                |_| unreachable!("cached unmounted UNC share must not re-check attachment"),
+                |_| true,
+            ),
+            DirLocality::Unmounted
+        );
+
+        // Mounted share caches MountedRemote across sibling subfolders.
+        let mut mounted_cache = LocalityCache {
+            mounts: MountHints {
+                #[cfg(target_os = "linux")]
+                entries: Vec::new(),
+            },
+            known: std::collections::HashMap::new(),
+            unmounted_unc: std::collections::HashSet::new(),
+            loaded_at: std::time::Instant::now(),
+        };
+        assert_eq!(
+            mounted_cache.classify_with(&sub_a, |_| Some(false), |_| true, |_| true),
+            DirLocality::MountedRemote
+        );
+        assert_eq!(
+            mounted_cache.classify_with(
+                &sub_b,
+                |_| unreachable!("cached mounted remote share must not re-probe"),
+                |_| unreachable!("cached mounted remote share must not re-check attachment"),
+                |_| true,
+            ),
+            DirLocality::MountedRemote
+        );
     }
 }

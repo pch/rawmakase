@@ -14,6 +14,7 @@ impl LibraryCore {
         if self.availability.take_finished_kind() == Some(FinishedKind::Incremental) {
             self.filter();
             self.screen.retry_failed();
+            self.ensure_visible_checked();
             return;
         }
         // The first volume survey answered while the initial scan was running:
@@ -71,6 +72,10 @@ impl LibraryCore {
         let available = self.availability.count(self.session.photos());
         let missing = total.saturating_sub(available);
         if missing == 0 {
+            if self.filters.only_missing {
+                self.filters.only_missing = false;
+                self.filter();
+            }
             self.messages.done("No missing photos found.");
         } else {
             self.filters.folder_scope = None;
@@ -79,6 +84,7 @@ impl LibraryCore {
             self.filters.previous_import = false;
             self.filters.only_missing = true;
             self.filter();
+            self.show_grid_view();
             self.messages.warn(format!(
                 "{} found. Locate their folders in Preferences › Catalog › \
                  Folder locations, or right-click a folder.",

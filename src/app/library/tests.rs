@@ -1221,15 +1221,18 @@ fn find_missing_photos_switches_to_offline_and_reports_results() -> Result<()> {
     let mut library = Library::load(&path, egui::Context::default())?;
     library.wait_for_availability();
 
-    // Remove `b` while scoped to folder `a`: Find Missing Photos checks all
-    // folders, switches to Offline Photographs, and reports the missing count.
+    // Remove `b` while scoped to folder `a` and on People view: Find Missing
+    // Photos checks all folders, leaves People view for Grid, switches to
+    // Offline Photographs, and reports the missing count.
     let root_id = library.session.roots()[0].0;
     library.click_folder_for_tests(&format!("root:{root_id}/a"));
+    library.view = super::core::View::People;
     std::fs::remove_file(&b)?;
     library.find_missing_photos();
     assert!(library.availability.is_full_check_running());
     library.wait_for_availability();
     assert!(!library.availability.is_full_check_running());
+    assert_eq!(library.view, super::core::View::Grid);
     assert!(library.filters.only_missing);
     assert!(library.filters.folder_scope.is_none());
     assert_eq!(library.visible.len(), 1);
@@ -1239,13 +1242,14 @@ fn find_missing_photos_switches_to_offline_and_reports_results() -> Result<()> {
         library.messages.line()
     );
 
-    // Restoring `b` and running Find Missing Photos reports no missing photos.
+    // Restoring `b` and running Find Missing Photos while still on Offline
+    // Photographs clears `only_missing` so the user is not stuck on an empty
+    // hidden view, and reports no missing photos.
     std::fs::write(&b, b"raw")?;
-    library.filters.only_missing = false;
-    library.filter();
     library.find_missing_photos();
     library.wait_for_availability();
     assert!(!library.filters.only_missing);
+    assert_eq!(library.visible.len(), 2);
     assert_eq!(library.messages.line(), "No missing photos found.");
 
     // A disconnected Find Missing Photos scan warns instead of claiming 0 missing.
@@ -1256,6 +1260,110 @@ fn find_missing_photos_switches_to_offline_and_reports_results() -> Result<()> {
         library.messages.line().contains("failed"),
         "{}",
         library.messages.line()
+    );
+    Ok(())
+}
+#[test]
+fn found_preserves_active_find_missing_full_scan_and_other_offline_folders() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    let sub_a = photos.join("a");
+    let sub_b = photos.join("b");
+    std::fs::create_dir_all(&sub_a)?;
+    std::fs::create_dir_all(&sub_b)?;
+    let a = sub_a.join("a.ARW");
+    let b = sub_b.join("b.ARW");
+    std::fs::write(&a, b"raw")?;
+    std::fs::write(&b, b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+    let mut library = Library::load(&path, egui::Context::default())?;
+    library.wait_for_availability();
+    let stored_a = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "a.ARW")
+        .unwrap()
+        .path
+        .clone();
+    let stored_b = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "b.ARW")
+        .unwrap()
+        .path
+        .clone();
+
+    // Mark both offline, then restore `a` while leaving `b` missing.
+    std::fs::remove_file(&a)?;
+    std::fs::remove_file(&b)?;
+    library.check_files();
+    library.wait_for_availability();
+    assert!(!library.is_available(&stored_a));
+    assert!(!library.is_available(&stored_b));
+
+    // Case 1: `found(&stored_a)` while idle must mark `a` online immediately
+    // and re-verify `a`'s folder incrementally without flickering `b` online.
+    std::fs::write(&a, b"raw")?;
+    library.found(&stored_a);
+    assert!(library.is_available(&stored_a));
+    assert!(
+        !library.is_available(&stored_b),
+        "found() on folder a must not flicker confirmed-offline folder b online"
+    );
+    library.wait_for_availability();
+    assert!(library.is_available(&stored_a));
+    assert!(!library.is_available(&stored_b));
+
+    // Case 2: `found(&stored_b)` during an active Find Missing Photos full scan
+    // must keep the scan Full (never downgrade to Lazy) and report 0 missing.
+    std::fs::write(&b, b"raw")?;
+    library.find_missing_photos();
+    assert!(library.availability.is_full_check_running());
+    library.found(&stored_b);
+    assert!(
+        library.availability.is_full_check_running(),
+        "found() during Find Missing Photos must preserve a Full scan"
+    );
+    library.wait_for_availability();
+    assert!(library.is_available(&stored_b));
+    assert_eq!(library.messages.line(), "No missing photos found.");
+    Ok(())
+}
+#[test]
+fn check_files_preserves_full_scan_while_relink_report_is_pending() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    std::fs::write(photos.join("a.ARW"), b"raw")?;
+    let path = d.path().join("catalog.rawmakase");
+    Catalog::create(&path)?.add_folder(&photos)?;
+
+    let opened =
+        crate::catalog_session::CatalogSession::open(&crate::catalog::CatalogLocation::File(path))?;
+    let mut ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+    ready.relinked = true;
+    let mut library = crate::app::library::LibraryCore::from_ready(
+        ready,
+        crate::app::shell::host::noop_wake(),
+        &Default::default(),
+    );
+    assert!(library.availability.is_full_check_running());
+    // A concurrent reload (`check_files`) while the relink report is still
+    // pending must keep running a Full scan rather than downgrading to Lazy.
+    library.check_files();
+    assert!(
+        library.availability.is_full_check_running(),
+        "check_files must keep a Full scan while report_relink_availability is pending"
+    );
+    library.wait_for_availability();
+    assert!(
+        library
+            .messages
+            .line()
+            .contains("1 of 1 photos are available")
     );
     Ok(())
 }

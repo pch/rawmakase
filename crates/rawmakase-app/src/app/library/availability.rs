@@ -436,14 +436,13 @@ impl Availability {
             .collect()
     }
 
-    /// Whether an in-flight incremental scan already covers every directory in
-    /// `dirs`.
-    pub(crate) fn incremental_covers(&self, dirs: &[PathBuf]) -> bool {
-        let Some(scan) = &self.checking else {
-            return false;
-        };
-        matches!(scan.kind, ScanKind::Incremental)
-            && dirs.iter().all(|dir| scan.targets.contains(dir))
+    /// Marks `path` as available immediately in memory (e.g. when opening an
+    /// offline photo discovers its original back on disk), without discarding
+    /// verified availability for other directories.
+    pub(crate) fn mark_available(&mut self, path: &Path) {
+        if self.available.insert(path.to_path_buf()) {
+            self.forget_count();
+        }
     }
 
     /// `(folders_done, folders_total)` while an availability scan has been
@@ -724,7 +723,8 @@ mod tests {
         // while `dir_b` is scanning (no flicker).
         let wake = crate::app::shell::host::noop_wake();
         availability.start_incremental(&photos, std::slice::from_ref(&dir_b), &wake);
-        assert!(availability.incremental_covers(std::slice::from_ref(&dir_b)));
+        assert!(availability.checking());
+        assert!(!availability.is_replace_running());
         assert!(!availability.is_available(&a_miss));
         assert!(availability.is_available(&b_miss));
 
