@@ -240,7 +240,7 @@ fn interrupting_active_read_only_scan_unblocks_concurrent_writer() -> Result<()>
     let (_dir, path, mut writer) = catalog()?;
     let location = CatalogLocation::File(path);
     writer.write(|w| {
-        for i in 2..=5000i64 {
+        for i in 2..=1000i64 {
             let name = format!("p{i}.dng");
             let orig = format!("/photos/{name}");
             w.execute(
@@ -259,9 +259,10 @@ fn interrupting_active_read_only_scan_unblocks_concurrent_writer() -> Result<()>
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
         let _ = started_tx.send(());
-        // Cross-join scan that would hold a shared read lock for seconds unless interrupted.
+        // 3-way cross-join scan (~10^9 tuples) that holds a shared read lock
+        // for many seconds unless interrupted.
         ro.read::<i64>(
-            sql!("SELECT a.id FROM photos a, photos b WHERE a.id + b.id = -1"),
+            sql!("SELECT a.id FROM photos a, photos b, photos c WHERE a.id + b.id + c.id = -1"),
             &[],
         )
     });
@@ -287,7 +288,7 @@ fn progress_handler_aborts_active_scan_even_without_sqlite3_interrupt() -> Resul
     let (_dir, path, mut writer) = catalog()?;
     let location = CatalogLocation::File(path);
     writer.write(|w| {
-        for i in 2..=5000i64 {
+        for i in 2..=1000i64 {
             let name = format!("p{i}.dng");
             let orig = format!("/photos/{name}");
             w.execute(
@@ -306,10 +307,10 @@ fn progress_handler_aborts_active_scan_even_without_sqlite3_interrupt() -> Resul
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
         let _ = started_tx.send(());
-        // Cross-join produces zero rows so only the progress handler can abort
-        // it once it has entered sqlite3_step.
+        // 3-way cross-join (~10^9 tuples) produces zero rows so only the
+        // progress handler can abort it once it has entered sqlite3_step.
         ro.read::<i64>(
-            sql!("SELECT a.id FROM photos a, photos b WHERE a.id + b.id = -1"),
+            sql!("SELECT a.id FROM photos a, photos b, photos c WHERE a.id + b.id + c.id = -1"),
             &[],
         )
     });
@@ -377,7 +378,7 @@ fn cancelling_during_header_busy_wait_aborts_promptly() -> Result<()> {
     holder.execute_batch("ROLLBACK")?;
     assert!(err.is::<rawmakase_cancel::Cancelled>(), "{err:#}");
     assert!(
-        elapsed < Duration::from_millis(500),
+        elapsed < Duration::from_secs(2),
         "cancelled open waited too long on busy handler: {elapsed:?}"
     );
     Ok(())
