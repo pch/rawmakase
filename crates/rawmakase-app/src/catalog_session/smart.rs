@@ -1,29 +1,42 @@
-//! Smart collections' members. Working them out at 100,000 photos took
-//! about 0.3 s (the catalog reads and the evaluation about half each, issue
-//! 998's benchmark below), so it runs on a background thread with a catalog
-//! connection of its own, never on the UI thread.
+//! Smart collections' members. Working them out at 100,000 photos runs on a
+//! background thread with a cancellable read-only catalog connection of its
+//! own, never on the UI thread.
 //!
 //! A job is started for one query revision and one local day, with the rules
 //! as the session lists them; the worker reads everything else the rules see
 //! from the catalog: the photos, their folders' paths, the static
 //! collections they are in, their keywords with ancestors and synonyms, their
-//! title, caption, copyright, creators and note, photo info, and (only when a rule asks) when
-//! each edit was saved and what it does. Each photo or virtual copy is one
-//! [`Entry`]. A result for an older revision or another day is dropped, and a
-//! new job starts; a failed read keeps no members and shows its error until
-//! the revision or the day changes.
+//! title, caption, copyright, creators and note, photo info, and (only when a
+//! rule asks) when each edit was saved and what it does. Each photo or virtual
+//! copy is one [`Entry`].
+//!
+//! Rating, flag and label edits ([`CatalogSession::set_ratings`]) cancel and
+//! interrupt any in-flight evaluation before acquiring SQLite's write lock,
+//! and once a baseline for the current day is ready they re-evaluate only the
+//! changed photos via indexed lookups instead of rescanning the entire
+//! catalog. Every other catalog mutation cancels and interrupts any running
+//! job and falls back to a full re-evaluation. A result for an older revision
+//! or another day is dropped, and a new job starts; a failed read keeps no
+//! members and shows its error until the revision or the day changes.
 use super::CatalogSession;
-use crate::catalog::{Catalog, CatalogLocation, CollectionId, CollectionKind, Photo, PhotoId};
+use crate::catalog::{
+    Catalog, CatalogLocation, CollectionId, CollectionKind, FolderId, KeywordNode, PhotoId,
+    ReadInterrupt, RulePhoto,
+};
 use crate::collection_rules::{Clock, Date, EditFacts, Entry, Group, Matcher, Unsupported};
 use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
     mpsc::{Receiver, TryRecvError, channel},
 };
+
+/// Maximum number of rating-changed photos evaluated incrementally before
+/// falling back to a parallel full-catalog scan.
+const INCREMENTAL_LIMIT: usize = 256;
 
 /// Each smart collection's photos, or the rule that keeps it from listing
 /// any.
@@ -50,18 +63,148 @@ pub(super) struct Smart {
     /// The revision and day of `result`.
     at: Option<(u64, Date)>,
     result: Option<Result<Members, String>>,
+    /// Photos whose rating/flag/label changed since `at` while `result` holds
+    /// a valid `Ok(Members)` baseline for the same day. `None` means a full
+    /// catalog evaluation is required.
+    incremental: Option<HashSet<PhotoId>>,
     job: Option<Job>,
+    #[cfg(test)]
+    last_job_was_incremental: Option<bool>,
+}
+
+impl Smart {
+    /// Cancels and interrupts any background smart-collection read currently
+    /// running so a foreground catalog write does not wait on its SQLite
+    /// shared lock.
+    fn cancel_running(&self) {
+        if let Some(job) = &self.job {
+            job.signal.cancel();
+        }
+    }
+
+    /// Invalidates any incremental baseline and cancels any running job.
+    pub(super) fn invalidate_full(&mut self) {
+        self.cancel_running();
+        self.incremental = None;
+    }
+
+    /// Cancels any running job before a rating/flag/label write and records
+    /// `ids` for incremental re-evaluation when a baseline is already ready.
+    pub(super) fn note_ratings_changed(&mut self, ids: impl IntoIterator<Item = PhotoId>) {
+        self.cancel_running();
+        if let Some(dirty) = &mut self.incremental {
+            dirty.extend(ids);
+            if dirty.len() > INCREMENTAL_LIMIT {
+                self.incremental = None;
+            }
+        }
+    }
+
+    /// Cancels any running job and forgets cached state when no smart
+    /// collections exist.
+    fn clear(&mut self) {
+        self.cancel_running();
+        self.at = None;
+        self.result = None;
+        self.incremental = None;
+        self.job = None;
+    }
+}
+
+/// Shared cancellation flag and SQLite interrupt handle for one background
+/// smart-collection evaluation job.
+struct CancelSignal {
+    cancelled: Arc<AtomicBool>,
+    interrupt: Mutex<Option<ReadInterrupt>>,
+}
+
+impl CancelSignal {
+    fn new() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            interrupt: Mutex::new(None),
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        if let Some(interrupt) = self
+            .interrupt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            interrupt.cancel();
+        }
+    }
+
+    /// Attaches the connection's interrupt handle. Returns `false` if the job
+    /// was already cancelled before attachment.
+    fn attach(&self, interrupt: ReadInterrupt) -> bool {
+        let mut slot = self.interrupt.lock().unwrap_or_else(|e| e.into_inner());
+        if self.cancelled.load(Ordering::Acquire) {
+            interrupt.cancel();
+            return false;
+        }
+        *slot = Some(interrupt);
+        true
+    }
+}
+
+/// Result produced by one background smart-collection job.
+enum Outcome {
+    Full(Members),
+    Incremental(Delta),
+}
+
+/// Re-evaluated memberships for a small set of photos whose ratings changed.
+struct Delta {
+    evaluated: Vec<PhotoId>,
+    matches: HashMap<CollectionId, Result<HashSet<PhotoId>, Unsupported>>,
 }
 
 struct Job {
     at: (u64, Date),
-    rx: Receiver<Result<Members, String>>,
+    rx: Receiver<Result<Outcome, String>>,
+    signal: Arc<CancelSignal>,
+    /// Alias of `signal.cancelled` for tests inspecting job cancellation.
+    #[cfg(test)]
     cancel: Arc<AtomicBool>,
 }
+
 impl Drop for Job {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.signal.cancel();
     }
+}
+
+/// Applies `delta` to `baseline` in place. Returns `false` if a collection is
+/// missing from `baseline` (caller falls back to a full re-evaluation).
+fn apply_delta(baseline: &mut Members, delta: Delta) -> bool {
+    for (id, entry) in delta.matches {
+        match entry {
+            Ok(matched) => {
+                let Some(Ok(set)) = baseline.get_mut(&id) else {
+                    return false;
+                };
+                for &photo in &delta.evaluated {
+                    if matched.contains(&photo) {
+                        set.insert(photo);
+                    } else {
+                        set.remove(&photo);
+                    }
+                }
+            }
+            Err(why) => {
+                baseline.insert(id, Err(why));
+            }
+        }
+    }
+    true
 }
 
 impl CatalogSession {
@@ -73,7 +216,15 @@ impl CatalogSession {
         let smart = self.smart_rules_listed();
         let lightroom = self.smart_rules_from_lightroom();
         if smart.is_empty() {
+            self.smart.clear();
             return SmartStatus::None;
+        }
+        // Relative date rules depend on the local calendar day: a new day
+        // invalidates any incremental baseline from yesterday.
+        if self.smart.at.is_some_and(|(_, day)| day != clock.today) {
+            self.smart.at = None;
+            self.smart.result = None;
+            self.smart.incremental = None;
         }
         let at = (self.query_revision, clock.today);
         if let Some(job) = &self.smart.job {
@@ -82,39 +233,90 @@ impl CatalogSession {
                     let job_at = job.at;
                     self.smart.job = None;
                     if job_at == at {
-                        self.smart.at = Some(at);
-                        self.smart.result = Some(result);
+                        match result {
+                            Ok(Outcome::Full(members)) => {
+                                self.smart.at = Some(at);
+                                self.smart.result = Some(Ok(members));
+                                self.smart.incremental = Some(HashSet::new());
+                            }
+                            Ok(Outcome::Incremental(delta)) => {
+                                let applied = match &mut self.smart.result {
+                                    Some(Ok(baseline)) => apply_delta(baseline, delta),
+                                    _ => false,
+                                };
+                                if applied {
+                                    self.smart.at = Some(at);
+                                    self.smart.incremental = Some(HashSet::new());
+                                } else {
+                                    self.smart.at = None;
+                                    self.smart.result = None;
+                                    self.smart.incremental = None;
+                                }
+                            }
+                            Err(error) => {
+                                self.smart.at = Some(at);
+                                self.smart.result = Some(Err(error));
+                                self.smart.incremental = None;
+                            }
+                        }
                     }
                 }
                 Err(TryRecvError::Disconnected) => {
                     // Ended without a result: cancelled, or gone.
-                    let (job_at, cancelled) = (job.at, job.cancel.load(Ordering::Relaxed));
+                    let (job_at, cancelled) = (job.at, job.signal.is_cancelled());
                     self.smart.job = None;
                     if job_at == at && !cancelled {
                         self.smart.at = Some(at);
                         self.smart.result =
                             Some(Err("Smart collections stopped unexpectedly".into()));
+                        self.smart.incremental = None;
                     }
                 }
                 // Working out what no longer applies: it stops at its next
                 // check, and the one for now starts once it has.
                 Err(TryRecvError::Empty) if job.at != at => {
-                    job.cancel.store(true, Ordering::Relaxed);
+                    job.signal.cancel();
                 }
                 Err(TryRecvError::Empty) => {}
             }
         }
         if self.smart.at != Some(at) {
-            self.smart.result = None;
+            let can_incremental = matches!(self.smart.result, Some(Ok(_)))
+                && self.smart.at.is_some_and(|(_, day)| day == clock.today)
+                && self.smart.incremental.is_some();
+            if !can_incremental {
+                self.smart.result = None;
+                self.smart.incremental = None;
+            }
             // One worker at a time: a superseded one is waited for, never
             // left running beside its replacement.
             if self.smart.job.is_none() {
+                let mode = if can_incremental {
+                    let ids: Vec<PhotoId> = self
+                        .smart
+                        .incremental
+                        .as_ref()
+                        .map(|dirty| dirty.iter().copied().collect())
+                        .unwrap_or_default();
+                    #[cfg(test)]
+                    {
+                        self.smart.last_job_was_incremental = Some(true);
+                    }
+                    Mode::Incremental(ids)
+                } else {
+                    #[cfg(test)]
+                    {
+                        self.smart.last_job_was_incremental = Some(false);
+                    }
+                    Mode::Full
+                };
                 self.smart.job = Some(start(
                     self.catalog.location().clone(),
                     smart,
                     lightroom,
                     *clock,
                     at,
+                    mode,
                     self.wake.clone(),
                 ));
             }
@@ -164,36 +366,257 @@ impl CatalogSession {
     }
 }
 
-/// Starts working out `smart`'s members on a thread of its own.
+enum Mode {
+    Full,
+    Incremental(Vec<PhotoId>),
+}
+
+/// Starts working out `smart`'s members on a thread of its own, reading through
+/// a cancellable read-only catalog connection.
 fn start(
     location: CatalogLocation,
     smart: Vec<(CollectionId, Result<Group, Unsupported>)>,
     lightroom: HashSet<CollectionId>,
     clock: Clock,
     at: (u64, Date),
+    mode: Mode,
     wake: super::Wake,
 ) -> Job {
     let (tx, rx) = channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let cancelled = cancel.clone();
+    let signal = Arc::new(CancelSignal::new());
+    #[cfg(test)]
+    let cancel = Arc::clone(&signal.cancelled);
+    let worker_signal = Arc::clone(&signal);
     crate::raw::spawn_background(move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let catalog = crate::catalog_environment::catalogs().open(location)?;
-            let synonyms = catalog.keyword_synonyms()?;
-            evaluate(&catalog, &smart, &lightroom, &clock, &synonyms, &cancelled)
-        }));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || -> Result<Option<Outcome>> {
+                if worker_signal.is_cancelled() {
+                    return Ok(None);
+                }
+                let (catalog, interrupt) = crate::catalog_environment::catalogs()
+                    .open_read_only(location, Arc::clone(&worker_signal.cancelled))?;
+                if !worker_signal.attach(interrupt) {
+                    return Ok(None);
+                }
+                let outcome = match mode {
+                    Mode::Full => {
+                        let synonyms = catalog.keyword_synonyms()?;
+                        let members = evaluate(
+                            &catalog,
+                            &smart,
+                            &lightroom,
+                            &clock,
+                            &synonyms,
+                            &worker_signal.cancelled,
+                        )?;
+                        Outcome::Full(members)
+                    }
+                    Mode::Incremental(ids) => {
+                        let delta = evaluate_incremental(
+                            &catalog,
+                            &ids,
+                            &smart,
+                            &lightroom,
+                            &clock,
+                            &worker_signal.cancelled,
+                        )?;
+                        Outcome::Incremental(delta)
+                    }
+                };
+                Ok(Some(outcome))
+            },
+        ));
         let result = match result {
-            Ok(result) => result.map_err(|e| format!("Smart collections could not be read: {e}")),
-            Err(_) => Err("Smart collections stopped unexpectedly".into()),
+            Ok(Ok(Some(outcome))) => Some(Ok(outcome)),
+            Ok(Ok(None)) => None,
+            Ok(Err(e))
+                if e.chain()
+                    .any(|cause| cause.is::<rawmakase_cancel::Cancelled>())
+                    || worker_signal.is_cancelled() =>
+            {
+                None
+            }
+            Ok(Err(e)) => Some(Err(format!("Smart collections could not be read: {e}"))),
+            Err(_) => Some(Err("Smart collections stopped unexpectedly".into())),
         };
-        if !cancelled.load(Ordering::Relaxed) {
+        if let Some(result) = result
+            && !worker_signal.is_cancelled()
+        {
             let _ = tx.send(result);
         }
         // Also when cancelled: the job for now waits for this one to end.
         drop(tx);
         wake();
     });
-    Job { at, rx, cancel }
+    Job {
+        at,
+        rx,
+        signal,
+        #[cfg(test)]
+        cancel,
+    }
+}
+
+/// Evaluates `smart` collections for `ids` alone via per-photo indexed catalog
+/// lookups, avoiding a full-catalog scan after rating/flag/label changes.
+fn evaluate_incremental(
+    catalog: &Catalog,
+    ids: &[PhotoId],
+    smart: &[(CollectionId, Result<Group, Unsupported>)],
+    lightroom: &HashSet<CollectionId>,
+    clock: &Clock,
+    cancel: &AtomicBool,
+) -> Result<Delta> {
+    let mut matches: HashMap<CollectionId, Result<HashSet<PhotoId>, Unsupported>> = HashMap::new();
+    let mut matchers: Vec<(CollectionId, Matcher)> = Vec::new();
+    for (id, group) in smart {
+        match group
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|g| g.compile(clock))
+        {
+            Ok(matcher) => {
+                matches.insert(*id, Ok(HashSet::new()));
+                matchers.push((*id, matcher));
+            }
+            Err(why) => {
+                matches.insert(*id, Err(why));
+            }
+        }
+    }
+    if matchers.is_empty() || ids.is_empty() {
+        return Ok(Delta {
+            evaluated: ids.to_vec(),
+            matches,
+        });
+    }
+    let edit_facts = smart
+        .iter()
+        .any(|(_, g)| g.as_ref().is_ok_and(Group::needs_edit_facts));
+    let mut folders: HashMap<FolderId, String> = HashMap::new();
+    let mut kw_nodes: HashMap<i64, Option<KeywordNode>> = HashMap::new();
+    let mut kw_synonyms: HashMap<i64, Vec<String>> = HashMap::new();
+    for &id in ids {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(Delta {
+                evaluated: Vec::new(),
+                matches: HashMap::new(),
+            });
+        }
+        let Some(photo) = catalog.rule_photo(id)? else {
+            continue;
+        };
+        if crate::storage::is_hidden(Path::new(&photo.filename)) {
+            continue;
+        }
+        let folder = match folders.get(&photo.folder) {
+            Some(path) => path.clone(),
+            None => {
+                let path = catalog
+                    .folder_path(photo.folder)?
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                folders.insert(photo.folder, path.clone());
+                path
+            }
+        };
+        let collections = catalog.static_collection_names_of(id)?.join("\n");
+        let kw_ids = catalog.keyword_ids_of(id)?;
+        let keyword_terms = if kw_ids.is_empty() {
+            String::new()
+        } else {
+            let mut terms: Vec<String> = Vec::new();
+            for kw in kw_ids {
+                let mut at = Some(kw);
+                let mut visited = HashSet::new();
+                while let Some(k) = at {
+                    if !visited.insert(k) {
+                        break;
+                    }
+                    let node = match kw_nodes.get(&k) {
+                        Some(cached) => cached.clone(),
+                        None => {
+                            let fetched = catalog.keyword_node(k)?;
+                            kw_nodes.insert(k, fetched.clone());
+                            fetched
+                        }
+                    };
+                    let Some(node) = node else {
+                        break;
+                    };
+                    if !node.name.trim().is_empty() {
+                        terms.push(node.name.clone());
+                    }
+                    let synonyms = match kw_synonyms.get(&node.id) {
+                        Some(cached) => cached.as_slice(),
+                        None => {
+                            let fetched = catalog.keyword_synonyms_of(node.id)?;
+                            kw_synonyms.entry(node.id).or_insert(fetched).as_slice()
+                        }
+                    };
+                    terms.extend(synonyms.iter().cloned());
+                    at = node.parent;
+                }
+            }
+            terms.sort_unstable();
+            terms.dedup();
+            terms.join("\n")
+        };
+        let text = catalog.rule_texts_of(id)?;
+        let creators = text
+            .as_ref()
+            .map(|t| t.creators.join("\n"))
+            .unwrap_or_default();
+        let info = catalog.photo_info(id)?;
+        let (edited, edit) = if edit_facts {
+            let edited = catalog
+                .edit_time_of(id)?
+                .and_then(|utc| local_date_of(&utc));
+            let edit = catalog.edit_facts_of(id)?.unwrap_or_default();
+            (edited, edit)
+        } else {
+            (None, EditFacts::default())
+        };
+        let entry = Entry {
+            id: photo.id,
+            is_copy: photo.master.is_some(),
+            flag: photo.flag,
+            rating: photo.rating,
+            label: &photo.label,
+            filename: &photo.filename,
+            copy_name: &photo.copy_name,
+            captured: &photo.captured,
+            keywords: &[],
+            facets: None,
+            folder: &folder,
+            collections: &collections,
+            keyword_terms: &keyword_terms,
+            title: text.as_ref().map_or("", |t| t.title.as_str()),
+            caption: text.as_ref().map_or("", |t| t.caption.as_str()),
+            note: text.as_ref().map_or("", |t| t.note.as_str()),
+            copyright: text.as_ref().map_or("", |t| t.copyright.as_str()),
+            creator: &creators,
+            info: info.as_ref(),
+            gps: text.as_ref().and_then(|t| t.gps),
+            edited,
+            edit,
+        };
+        let without_note = Entry { note: "", ..entry };
+        for (coll_id, matcher) in &matchers {
+            if matcher.matches(if lightroom.contains(coll_id) {
+                &without_note
+            } else {
+                &entry
+            }) && let Some(Ok(set)) = matches.get_mut(coll_id)
+            {
+                set.insert(id);
+            }
+        }
+    }
+    Ok(Delta {
+        evaluated: ids.to_vec(),
+        matches,
+    })
 }
 
 /// The members of `smart` collections in `catalog` as it is now, relative
@@ -272,8 +695,8 @@ pub fn evaluate(
 
 /// What the rules read, gathered once.
 struct Inputs {
-    photos: Vec<Photo>,
-    folders: HashMap<crate::catalog::FolderId, String>,
+    photos: Vec<RulePhoto>,
+    folders: HashMap<FolderId, String>,
     collections: HashMap<PhotoId, String>,
     keywords: HashMap<PhotoId, String>,
     texts: HashMap<PhotoId, (crate::catalog::RuleTexts, String)>,
@@ -290,16 +713,16 @@ impl Inputs {
         cancel: &AtomicBool,
     ) -> Result<Option<Self>> {
         let stop = || cancel.load(Ordering::Relaxed);
-        let mut photos = catalog.photos()?;
+        let mut photos = catalog.rule_photos()?;
         if stop() {
             return Ok(None);
         }
         // As the session lists them.
         photos.retain(|p| !crate::storage::is_hidden(Path::new(&p.filename)));
         let folders = catalog
-            .folders()?
+            .folder_paths()?
             .into_iter()
-            .map(|f| (f.id, f.path.to_string_lossy().into_owned()))
+            .map(|(id, path)| (id, path.to_string_lossy().into_owned()))
             .collect();
         // Static collections' names, never smart ones', as Lightroom matches.
         let names: HashMap<CollectionId, String> = catalog
@@ -368,7 +791,7 @@ impl Inputs {
             edits,
         }))
     }
-    fn entry<'a>(&'a self, p: &'a Photo) -> Entry<'a> {
+    fn entry<'a>(&'a self, p: &'a RulePhoto) -> Entry<'a> {
         let text = self.texts.get(&p.id);
         Entry {
             id: p.id,
@@ -379,7 +802,7 @@ impl Inputs {
             filename: &p.filename,
             copy_name: &p.copy_name,
             captured: &p.captured,
-            keywords: &p.keywords,
+            keywords: &[],
             facets: None,
             folder: self.folders.get(&p.folder).map_or("", String::as_str),
             collections: self.collections.get(&p.id).map_or("", String::as_str),

@@ -5,11 +5,156 @@
 //! `collection_rules::Entry` values.
 use super::db::{Reads, sql};
 use super::value::row;
-use super::{Catalog, PhotoId};
+use super::{Catalog, CollectionKind, FolderId, PhotoId};
 use crate::metadata::DEFAULT_LANG;
 use anyhow::Result;
 use rawmakase_model::collection_rules::EditFacts;
 use std::collections::HashMap;
+
+/// The photo columns smart-collection rules inspect, read without sorting,
+/// stack joins, keyword labels, or `lightroom_develop` blobs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RulePhoto {
+    pub id: PhotoId,
+    pub folder: FolderId,
+    pub filename: String,
+    pub captured: String,
+    pub rating: i32,
+    pub flag: i32,
+    pub label: String,
+    pub copy_name: String,
+    pub master: Option<PhotoId>,
+}
+
+row! {
+    struct RulePhotoRow {
+        id: PhotoId,
+        folder: FolderId,
+        filename: String,
+        captured: String,
+        rating: i32,
+        flag: i32,
+        label: String,
+        copy_name: String,
+        master: Option<PhotoId>,
+    }
+}
+
+impl From<RulePhotoRow> for RulePhoto {
+    fn from(r: RulePhotoRow) -> Self {
+        Self {
+            id: r.id,
+            folder: r.folder,
+            filename: r.filename,
+            captured: r.captured,
+            rating: r.rating,
+            flag: r.flag,
+            label: r.label,
+            copy_name: r.copy_name,
+            master: r.master,
+        }
+    }
+}
+
+row! {
+    struct TextRow {
+        photo: PhotoId,
+        field: String,
+        lang: String,
+        value: String,
+    }
+}
+
+row! {
+    struct CreatorRow {
+        photo: PhotoId,
+        name: String,
+    }
+}
+
+row! {
+    struct LocatedRow {
+        photo: PhotoId,
+        at: bool,
+    }
+}
+
+row! {
+    struct NoteRow {
+        photo: PhotoId,
+        text: String,
+    }
+}
+
+row! {
+    struct EditRow {
+        id: PhotoId,
+        recipe: Option<String>,
+        lightroom: Option<String>,
+    }
+}
+
+/// Assembles [`RuleTexts`] per photo from the four descriptive-text queries.
+fn assemble_rule_texts(
+    texts: Vec<TextRow>,
+    creators: Vec<CreatorRow>,
+    located: Vec<LocatedRow>,
+    notes: Vec<NoteRow>,
+) -> HashMap<PhotoId, RuleTexts> {
+    let mut out: HashMap<PhotoId, RuleTexts> = HashMap::new();
+    // The first language seen, unless `x-default` comes later.
+    let mut chosen_default: HashMap<(PhotoId, String), bool> = HashMap::new();
+    for t in texts {
+        let is_default = t.lang == DEFAULT_LANG;
+        let seen = chosen_default.get(&(t.photo, t.field.clone())).copied();
+        if seen == Some(true) || (seen == Some(false) && !is_default) {
+            continue;
+        }
+        chosen_default.insert((t.photo, t.field.clone()), is_default);
+        let entry = out.entry(t.photo).or_default();
+        match t.field.as_str() {
+            "title" => entry.title = t.value,
+            "caption" => entry.caption = t.value,
+            _ => entry.copyright = t.value,
+        }
+    }
+    for c in creators {
+        out.entry(c.photo).or_default().creators.push(c.name);
+    }
+    for l in located {
+        out.entry(l.photo).or_default().gps = Some(l.at);
+    }
+    for n in notes {
+        out.entry(n.photo).or_default().note = n.text;
+    }
+    out
+}
+
+/// Resolves one photo's [`EditFacts`] from its stored RAWmakase or Lightroom
+/// edit columns.
+fn edit_facts_from_row(db: &impl Reads, e: &EditRow) -> EditFacts {
+    let mut facts = EditFacts {
+        adjusted: true,
+        ..EditFacts::default()
+    };
+    if let Some(recipe) = &e.recipe {
+        // The stored form names its profile and calibration, which only a read
+        // through the catalog's assets resolves.
+        let source = super::recipe_assets::ReadsSource(db);
+        if let Ok(recipe) = crate::model::stored_recipe::from_text(&source, recipe) {
+            facts.cropped = recipe.crop != [0., 0., 1., 1.];
+            facts.grayscale = recipe.treatment() == crate::model::recipe::Treatment::BlackWhite;
+        }
+    } else if let Some((cropped, grayscale)) = e
+        .lightroom
+        .as_deref()
+        .and_then(rawmakase_interop::lr_develop::edit_facts)
+    {
+        facts.cropped = cropped;
+        facts.grayscale = grayscale;
+    }
+    facts
+}
 
 /// A photo's searchable descriptive text, as rules compare it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,24 +181,91 @@ pub struct KeywordNode {
 }
 
 impl Catalog {
+    /// Every photo's fields needed by smart-collection rules, read in one
+    /// unordered scan without stack joins, folder counts, or develop blobs.
+    pub fn rule_photos(&self) -> Result<Vec<RulePhoto>> {
+        let rows: Vec<RulePhotoRow> = self.db.read(
+            sql!(
+                "SELECT id, folder, filename, captured, rating, flag, label, copy_name, master_id
+                 FROM photos"
+            ),
+            &[],
+        )?;
+        Ok(rows.into_iter().map(RulePhoto::from).collect())
+    }
+    /// One photo's fields needed by smart-collection rules, by primary key.
+    pub fn rule_photo(&self, id: PhotoId) -> Result<Option<RulePhoto>> {
+        let row: Option<RulePhotoRow> = self.db.read_optional(
+            sql!(
+                "SELECT id, folder, filename, captured, rating, flag, label, copy_name, master_id
+                 FROM photos WHERE id = ?"
+            ),
+            &[&id],
+        )?;
+        Ok(row.map(RulePhoto::from))
+    }
+    /// Names of the static (non-system, non-smart) collections containing `id`.
+    pub fn static_collection_names_of(&self, id: PhotoId) -> Result<Vec<String>> {
+        row! {
+            struct CollectionNameRow {
+                name: String,
+                kind: String,
+            }
+        }
+        let rows: Vec<CollectionNameRow> = self.db.read(
+            sql!(
+                "SELECT c.name, c.kind FROM collection_photos cp
+                 JOIN collections c ON c.id = cp.collection
+                 WHERE cp.photo = ?
+                 ORDER BY c.name, c.id"
+            ),
+            &[&id],
+        )?;
+        Ok(rows
+            .into_iter()
+            .filter(|r| {
+                CollectionKind::from_lightroom(&r.kind, &r.name) == CollectionKind::Collection
+            })
+            .map(|r| r.name)
+            .collect())
+    }
+    /// Keyword ids attached to photo `id`.
+    pub fn keyword_ids_of(&self, id: PhotoId) -> Result<Vec<i64>> {
+        self.db.read(
+            sql!("SELECT keyword FROM photo_keywords WHERE photo = ? ORDER BY keyword"),
+            &[&id],
+        )
+    }
+    /// One keyword node by id, for incremental ancestor walks.
+    pub fn keyword_node(&self, id: i64) -> Result<Option<KeywordNode>> {
+        row! {
+            struct Node {
+                id: i64,
+                name: String,
+                parent: Option<i64>,
+            }
+        }
+        let node: Option<Node> = self.db.read_optional(
+            sql!("SELECT id, name, parent FROM keywords WHERE id = ?"),
+            &[&id],
+        )?;
+        Ok(node.map(|n| KeywordNode {
+            id: n.id,
+            name: n.name,
+            parent: n.parent,
+        }))
+    }
+    /// Synonyms of keyword `id`, for incremental keyword matching.
+    pub fn keyword_synonyms_of(&self, id: i64) -> Result<Vec<String>> {
+        self.db.read(
+            sql!("SELECT name FROM keyword_synonyms WHERE keyword = ? ORDER BY name"),
+            &[&id],
+        )
+    }
     /// Every photo's title, caption, copyright, creators, GPS location and
     /// note that are set; a photo with none is left out.
     pub fn rule_texts(&self) -> Result<HashMap<PhotoId, RuleTexts>> {
-        row! {
-            struct Text {
-                photo: PhotoId,
-                field: String,
-                lang: String,
-                value: String,
-            }
-        }
-        row! {
-            struct Creator {
-                photo: PhotoId,
-                name: String,
-            }
-        }
-        let texts: Vec<Text> = self.db.read(
+        let texts: Vec<TextRow> = self.db.read(
             sql!(
                 "SELECT photo, field, lang, value FROM photo_text
                  WHERE field IN ('title', 'caption', 'copyright')
@@ -61,59 +273,49 @@ impl Catalog {
             ),
             &[],
         )?;
-        let mut out: HashMap<PhotoId, RuleTexts> = HashMap::new();
-        // The first language seen, unless `x-default` comes later.
-        let mut chosen_default: HashMap<(PhotoId, String), bool> = HashMap::new();
-        for t in texts {
-            let is_default = t.lang == DEFAULT_LANG;
-            let seen = chosen_default.get(&(t.photo, t.field.clone())).copied();
-            if seen == Some(true) || (seen == Some(false) && !is_default) {
-                continue;
-            }
-            chosen_default.insert((t.photo, t.field.clone()), is_default);
-            let entry = out.entry(t.photo).or_default();
-            match t.field.as_str() {
-                "title" => entry.title = t.value,
-                "caption" => entry.caption = t.value,
-                _ => entry.copyright = t.value,
-            }
-        }
-        let creators: Vec<Creator> = self.db.read(
+        let creators: Vec<CreatorRow> = self.db.read(
             sql!("SELECT photo, name FROM photo_creators ORDER BY photo, position"),
             &[],
         )?;
-        for c in creators {
-            out.entry(c.photo).or_default().creators.push(c.name);
-        }
-        row! {
-            struct Located {
-                photo: PhotoId,
-                at: bool,
-            }
-        }
-        let located: Vec<Located> = self.db.read(
+        let located: Vec<LocatedRow> = self.db.read(
             sql!(
                 "SELECT photo, (cleared = 0 AND lat IS NOT NULL AND lon IS NOT NULL)
                  FROM photo_location"
             ),
             &[],
         )?;
-        for l in located {
-            out.entry(l.photo).or_default().gps = Some(l.at);
-        }
-        row! {
-            struct Note {
-                photo: PhotoId,
-                text: String,
-            }
-        }
-        let notes: Vec<Note> = self
+        let notes: Vec<NoteRow> = self
             .db
             .read(sql!("SELECT photo, text FROM photo_notes"), &[])?;
-        for n in notes {
-            out.entry(n.photo).or_default().note = n.text;
-        }
-        Ok(out)
+        Ok(assemble_rule_texts(texts, creators, located, notes))
+    }
+    /// One photo's searchable descriptive text, GPS flag, and note, read by
+    /// primary/prefix index.
+    pub fn rule_texts_of(&self, id: PhotoId) -> Result<Option<RuleTexts>> {
+        let texts: Vec<TextRow> = self.db.read(
+            sql!(
+                "SELECT photo, field, lang, value FROM photo_text
+                 WHERE photo = ? AND field IN ('title', 'caption', 'copyright')
+                 ORDER BY field, position"
+            ),
+            &[&id],
+        )?;
+        let creators: Vec<CreatorRow> = self.db.read(
+            sql!("SELECT photo, name FROM photo_creators WHERE photo = ? ORDER BY position"),
+            &[&id],
+        )?;
+        let located: Vec<LocatedRow> = self.db.read(
+            sql!(
+                "SELECT photo, (cleared = 0 AND lat IS NOT NULL AND lon IS NOT NULL)
+                 FROM photo_location WHERE photo = ?"
+            ),
+            &[&id],
+        )?;
+        let notes: Vec<NoteRow> = self.db.read(
+            sql!("SELECT photo, text FROM photo_notes WHERE photo = ?"),
+            &[&id],
+        )?;
+        Ok(assemble_rule_texts(texts, creators, located, notes).remove(&id))
     }
     /// Every keyword, with its parent.
     pub fn keyword_tree(&self) -> Result<Vec<KeywordNode>> {
@@ -143,14 +345,7 @@ impl Catalog {
     /// ([`rawmakase_interop::lr_develop::grayscale`]). An edit that
     /// can't be read counts as adjusted, neither cropped nor Black & White.
     pub fn edit_facts(&self) -> Result<HashMap<PhotoId, EditFacts>> {
-        row! {
-            struct Edit {
-                id: PhotoId,
-                recipe: Option<String>,
-                lightroom: Option<String>,
-            }
-        }
-        let edits: Vec<Edit> = self.db.read(
+        let edits: Vec<EditRow> = self.db.read(
             sql!(
                 "SELECT id, recipe, lightroom_develop FROM photos
                  WHERE recipe IS NOT NULL OR length(COALESCE(lightroom_develop, '')) > 0"
@@ -159,31 +354,21 @@ impl Catalog {
         )?;
         Ok(edits
             .into_iter()
-            .map(|e| {
-                let mut facts = EditFacts {
-                    adjusted: true,
-                    ..EditFacts::default()
-                };
-                if let Some(recipe) = &e.recipe {
-                    // The stored form names its profile and calibration, which
-                    // only a read through the catalog's assets resolves.
-                    let source = super::recipe_assets::ReadsSource(&self.db);
-                    if let Ok(recipe) = crate::model::stored_recipe::from_text(&source, recipe) {
-                        facts.cropped = recipe.crop != [0., 0., 1., 1.];
-                        facts.grayscale =
-                            recipe.treatment() == crate::model::recipe::Treatment::BlackWhite;
-                    }
-                } else if let Some((cropped, grayscale)) = e
-                    .lightroom
-                    .as_deref()
-                    .and_then(rawmakase_interop::lr_develop::edit_facts)
-                {
-                    facts.cropped = cropped;
-                    facts.grayscale = grayscale;
-                }
-                (e.id, facts)
-            })
+            .map(|e| (e.id, edit_facts_from_row(&self.db, &e)))
             .collect())
+    }
+    /// What photo `id`'s saved edit does, or `None` when it has neither a
+    /// RAWmakase nor a Lightroom edit.
+    pub fn edit_facts_of(&self, id: PhotoId) -> Result<Option<EditFacts>> {
+        let edit: Option<EditRow> = self.db.read_optional(
+            sql!(
+                "SELECT id, recipe, lightroom_develop FROM photos
+                 WHERE id = ?
+                   AND (recipe IS NOT NULL OR length(COALESCE(lightroom_develop, '')) > 0)"
+            ),
+            &[&id],
+        )?;
+        Ok(edit.map(|e| edit_facts_from_row(&self.db, &e)))
     }
 }
 
@@ -241,6 +426,26 @@ mod tests {
         let places = tree.iter().find(|k| k.name == "Places").unwrap();
         assert_eq!(japan.parent, Some(places.id));
         assert_eq!(catalog.photo_keyword_ids()?, [(a, japan.id)]);
+        // Per-photo lookups match the bulk queries and leave out Quick Collection.
+        let quick = catalog.quick_collection()?;
+        catalog.change_collection(quick, &[a], &[])?;
+        let fav = catalog.create_collection(CollectionKind::Collection, "Favorites", None)?;
+        catalog.change_collection(fav, &[a], &[])?;
+        let rule_photos = catalog.rule_photos()?;
+        assert_eq!(rule_photos.len(), 2);
+        let one = catalog.rule_photo(a)?.unwrap();
+        assert_eq!(one.id, a);
+        assert_eq!(catalog.folder_path(one.folder)?, Some(folder.clone()));
+        assert_eq!(catalog.folder_paths()?.get(&one.folder), Some(&folder));
+        assert_eq!(catalog.static_collection_names_of(a)?, ["Favorites"]);
+        assert!(catalog.static_collection_names_of(b)?.is_empty());
+        assert_eq!(catalog.keyword_ids_of(a)?, [japan.id]);
+        assert!(catalog.keyword_ids_of(b)?.is_empty());
+        assert_eq!(catalog.keyword_node(japan.id)?, Some(japan.clone()));
+        assert_eq!(catalog.rule_texts_of(a)?, texts.get(&a).cloned());
+        assert_eq!(catalog.rule_texts_of(b)?, texts.get(&b).cloned());
+        assert_eq!(catalog.edit_facts_of(a)?, None);
+        assert_eq!(catalog.edit_time_of(a)?, None);
         Ok(())
     }
 }

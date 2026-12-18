@@ -192,6 +192,35 @@ impl Catalog {
             })
             .collect()
     }
+    /// When photo `id` was last edited, as "YYYY-MM-DD HH:MM:SS" UTC, or
+    /// `None` if it has neither a RAWmakase edit time nor a Lightroom history
+    /// timestamp.
+    pub fn edit_time_of(&self, id: PhotoId) -> Result<Option<String>> {
+        row! {
+            struct Edited {
+                edited: Option<String>,
+                created: Option<f64>,
+            }
+        }
+        let row: Option<Edited> = self.db.read_optional(
+            sql!(
+                "SELECT p.edited_at,
+                     (SELECT MAX(h.created) FROM lightroom_history h WHERE h.photo = p.id)
+                 FROM photos p
+                 WHERE p.id = ?
+                   AND (p.edited_at IS NOT NULL
+                        OR EXISTS (SELECT 1 FROM lightroom_history h
+                                   WHERE h.photo = p.id AND h.created IS NOT NULL))"
+            ),
+            &[&id],
+        )?;
+        row.map(|row| {
+            row.edited
+                .or_else(|| row.created.and_then(lightroom_time))
+                .context("Lightroom edit time out of range")
+        })
+        .transpose()
+    }
     /// Changes whenever the photo's edit does: a hash of its recipe, its
     /// spots and masks, and its Lightroom settings. Cheaper than reading
     /// the edit itself, for previews to notice an edit saved elsewhere.

@@ -42,6 +42,10 @@ use super::CatalogLocation;
 use super::value::{FromRow, FromValue, ToValue, ValueRef};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{path::Path, time::Duration};
 
 pub use sql::assert_shape;
@@ -105,10 +109,27 @@ pub(in crate::catalog) fn opens(version: i64, newest: i64) -> bool {
     (FIRST_VERSION..=newest).contains(&version)
 }
 
+/// Cancels reads on a read-only catalog connection, interrupting any active
+/// SQLite query so concurrent writers do not stall waiting on its shared lock.
+pub struct ReadInterrupt {
+    cancel: Arc<AtomicBool>,
+    interrupt: rusqlite::InterruptHandle,
+}
+
+impl ReadInterrupt {
+    /// Signals cancellation and interrupts any SQLite query currently running
+    /// on the associated read-only connection.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+        self.interrupt.interrupt();
+    }
+}
+
 /// The catalog's database. Opaque: nothing outside this module sees which
 /// backend it is or its connection.
 pub(in crate::catalog) struct Db {
     backend: Backend,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 /// Where the catalog's rows live.
@@ -169,25 +190,59 @@ impl Db {
         db.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         Ok(Self {
             backend: Backend::Sqlite(db),
+            cancel: None,
         })
     }
 
     /// A second connection to the catalog at `location` that only reads, for a
     /// thread of its own: it writes nothing and takes no write lock.
     pub(in crate::catalog) fn open_read_only(location: &CatalogLocation) -> Result<Self> {
+        let (db, _) = Self::open_read_only_inner(location, None)?;
+        Ok(db)
+    }
+
+    /// Like [`Self::open_read_only`], returning a [`ReadInterrupt`] that
+    /// cancels subsequent reads and interrupts any SQLite query in flight.
+    pub(in crate::catalog) fn open_read_only_cancellable(
+        location: &CatalogLocation,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<(Self, ReadInterrupt)> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(rawmakase_cancel::Cancelled::new("Catalog read cancelled").into());
+        }
+        let (db, interrupt) = Self::open_read_only_inner(location, Some(Arc::clone(&cancel)))?;
+        Ok((db, ReadInterrupt { cancel, interrupt }))
+    }
+
+    fn open_read_only_inner(
+        location: &CatalogLocation,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<(Self, rusqlite::InterruptHandle)> {
         let CatalogLocation::File(path) = location;
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         ensure!(
             db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == APPLICATION_ID,
             "Not a RAWmakase catalog"
         );
+        ensure!(
+            opens(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+                NEWEST
+            ),
+            "Unsupported RAWmakase catalog version; file left unchanged"
+        );
         db.busy_timeout(Duration::from_secs(5))?;
-        // A write over many photos runs more distinct statements than the
+        // A read over many photos runs more distinct statements than the
         // default cache keeps, which then prepares them again for each photo.
         db.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
-        Ok(Self {
-            backend: Backend::Sqlite(db),
-        })
+        let interrupt = db.get_interrupt_handle();
+        Ok((
+            Self {
+                backend: Backend::Sqlite(db),
+                cancel,
+            },
+            interrupt,
+        ))
     }
 
     /// The catalog's format version.
@@ -340,7 +395,10 @@ impl Db {
                 // BEGIN DEFERRED: the first read takes a shared lock, which
                 // the rollback journal catalogs use keeps until it ends.
                 let tx = db.unchecked_transaction()?;
-                let result = f(&Snapshot { db: &tx })?;
+                let result = f(&Snapshot {
+                    db: &tx,
+                    cancel: self.cancel.as_deref(),
+                })?;
                 tx.commit()?;
                 Ok(result)
             }
@@ -612,19 +670,43 @@ pub(in crate::catalog) trait Reads {
     }
 }
 
-/// Reads on a connection, refusing statements that would write.
+/// Reads on a connection, refusing statements that would write. When `cancel`
+/// is provided, checks it before preparing, every 256 rows while stepping, and
+/// maps SQLite query interruption to [`rawmakase_cancel::Cancelled`].
 fn query<T: FromRow>(
     db: &Connection,
+    cancel: Option<&AtomicBool>,
     sql: &str,
     params: &[&dyn ToValue],
     limit: Option<usize>,
 ) -> Result<Vec<T>> {
-    let mut statement = db.prepare_cached(sql)?;
+    let cancelled = || rawmakase_cancel::Cancelled::new("Catalog read cancelled");
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err(cancelled().into());
+    }
+    let map_err = |e: rusqlite::Error| -> anyhow::Error {
+        if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+            || cancel.is_some_and(|c| c.load(Ordering::Acquire))
+        {
+            cancelled().into()
+        } else {
+            e.into()
+        }
+    };
+    let mut statement = db.prepare_cached(sql).map_err(map_err)?;
     ensure!(statement.readonly(), "A read can't write: {sql}");
-    let mut rows = statement.query(params_of(params))?;
+    let mut rows = statement.query(params_of(params)).map_err(map_err)?;
     let mut read = Vec::new();
     while limit.is_none_or(|limit| read.len() < limit) {
-        let Some(row) = rows.next()? else { break };
+        if let Some(flag) = cancel
+            && read.len() & 255 == 0
+            && flag.load(Ordering::Relaxed)
+        {
+            return Err(cancelled().into());
+        }
+        let Some(row) = rows.next().map_err(map_err)? else {
+            break;
+        };
         read.push(T::from_row(&Row { row })?);
     }
     Ok(read)
@@ -642,7 +724,7 @@ macro_rules! reads_on_connection {
     ($($ty:ty),*) => {$(
         impl Reads for $ty {
             fn read<T: FromRow>(&self, sql: Sql, params: &[&dyn ToValue]) -> Result<Vec<T>> {
-                query(self.connection(), sql.text(), params, None)
+                query(self.connection(), self.cancel(), sql.text(), params, None)
             }
 
             fn read_optional<T: FromRow>(
@@ -650,7 +732,7 @@ macro_rules! reads_on_connection {
                 sql: Sql,
                 params: &[&dyn ToValue],
             ) -> Result<Option<T>> {
-                Ok(query(self.connection(), sql.text(), params, Some(1))?.pop())
+                Ok(query(self.connection(), self.cancel(), sql.text(), params, Some(1))?.pop())
             }
         }
     )*};
@@ -665,6 +747,10 @@ impl Db {
         }
     }
 
+    fn cancel(&self) -> Option<&AtomicBool> {
+        self.cancel.as_deref()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     fn connection_mut(&mut self) -> &mut Connection {
         match &mut self.backend {
@@ -676,11 +762,16 @@ impl Db {
 /// A consistent view for several reads (see [`Db::snapshot`]).
 pub(in crate::catalog) struct Snapshot<'db> {
     db: &'db Connection,
+    cancel: Option<&'db AtomicBool>,
 }
 
 impl Snapshot<'_> {
     fn connection(&self) -> &Connection {
         self.db
+    }
+
+    fn cancel(&self) -> Option<&AtomicBool> {
+        self.cancel
     }
 }
 
@@ -694,6 +785,10 @@ pub(in crate::catalog) struct Write<'db> {
 impl Write<'_> {
     fn connection(&self) -> &Connection {
         self.db
+    }
+
+    fn cancel(&self) -> Option<&AtomicBool> {
+        None
     }
 
     /// Whether this transaction acquired the write lock up front (`BEGIN IMMEDIATE`).
@@ -803,7 +898,7 @@ impl<'db> LightroomWrite<'db> {
         sql: SqliteSql,
         params: &[&dyn ToValue],
     ) -> Result<Vec<T>> {
-        query(self.write.db, sql.text(), params, None)
+        query(self.write.db, None, sql.text(), params, None)
     }
 
     /// Whether table `table` of the attached catalog has column `column`.

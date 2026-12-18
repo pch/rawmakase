@@ -4,10 +4,12 @@
 //! makes one from its own configuration (the desktop's and the command line's
 //! is `catalog_environment::catalogs`); nothing here is looked up.
 use super::locations::Computer;
-use super::{CameraExifReader, Catalog, CatalogLocation, OpeningProgress, RawXmpReader};
+use super::{
+    CameraExifReader, Catalog, CatalogLocation, OpeningProgress, RawXmpReader, ReadInterrupt,
+};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
 
 /// How a program opens catalogs, as values. Every catalog it opens keeps it:
 /// file operations, recovery and the catalogs a catalog makes (Export as
@@ -89,6 +91,19 @@ impl Opener {
         progress: &mut dyn FnMut(OpeningProgress),
     ) -> Result<Catalog> {
         Catalog::open_with(location.into(), Arc::new(self.clone()), progress)
+    }
+
+    /// Opens an already-ready catalog at `location` read-only for a background
+    /// reader, skipping format upgrades and computer registration. Cancelling
+    /// through the returned [`ReadInterrupt`] interrupts any in-flight SQLite
+    /// query and stops subsequent reads with
+    /// [`rawmakase_cancel::Cancelled`].
+    pub fn open_read_only(
+        &self,
+        location: impl Into<CatalogLocation>,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<(Catalog, ReadInterrupt)> {
+        Catalog::open_read_only_with(location.into(), Arc::new(self.clone()), cancel)
     }
 
     /// Creates an empty catalog at `path` and opens it, refusing a path

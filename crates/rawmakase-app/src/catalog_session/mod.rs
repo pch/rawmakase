@@ -189,6 +189,20 @@ impl CatalogSession {
         let &pos = map.get(&id)?;
         self.photos.get(pos)
     }
+    /// Mutable lookup of photo `id` through [`Self::photo_index`], preserving
+    /// the index when updating fields in place without changing length or order.
+    fn photo_mut(&mut self, id: PhotoId) -> Option<&mut Photo> {
+        let index = self.photo_index.get_mut();
+        let map = index.get_or_insert_with(|| {
+            self.photos
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.id, i))
+                .collect()
+        });
+        let &pos = map.get(&id)?;
+        self.photos.get_mut(pos)
+    }
     /// Clears the cached `PhotoId -> index` table after `self.photos` changes
     /// length or order.
     pub(super) fn invalidate_photo_index(&mut self) {
@@ -484,6 +498,12 @@ impl CatalogSession {
     }
     fn changed(&mut self) {
         self.query_revision += 1;
+        self.smart.invalidate_full();
+    }
+    fn ratings_changed(&mut self, values: &[(PhotoId, i32, i32, String)]) {
+        self.query_revision += 1;
+        self.smart
+            .note_ratings_changed(values.iter().map(|(id, ..)| *id));
     }
     /// Calls `wake` whenever a background read has something to save, for
     /// whoever shows the catalog to poll it.
@@ -523,11 +543,11 @@ impl CatalogSession {
     /// Sets rating, flag and label in the catalog, in one transaction, then
     /// in `photos`.
     pub fn set_ratings(&mut self, values: &[(PhotoId, i32, i32, String)]) -> Result<()> {
-        self.changed();
+        self.ratings_changed(values);
         self.catalog.set_metadata_of(values)?;
         self.note_sidecar_dirty();
         for (id, rating, flag, label) in values {
-            if let Some(p) = self.photos.iter_mut().find(|p| p.id == *id) {
+            if let Some(p) = self.photo_mut(*id) {
                 p.rating = *rating;
                 p.flag = *flag;
                 p.label = label.clone();
